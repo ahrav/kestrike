@@ -1598,6 +1598,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let patience = u64::try_from(self.config.patience.as_micros()).unwrap_or(u64::MAX);
         let mut owed: Vec<(u64, u8)> = Vec::new();
         let mut begun: Option<(Instant, u64)> = None;
+        let mut swept = false;
         loop {
             let first = begun.map(|(first, _)| first);
             if let Some(cause) = self.volume.authority_withdrawal() {
@@ -1612,10 +1613,14 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 #[cfg(test)]
                 true,
             );
+            // After patience expires, the loop polls before calling `overdue` so it can credit read completions
+            // already waiting at the device: on every pass while `owed` holds a read, and on one pass for a
+            // workload read still in `reads`.
             if let Some((_, limit)) = begun
                 && expired
-                && !owed.is_empty()
+                && (!owed.is_empty() || !(swept || self.reads.is_empty()))
             {
+                swept = true;
                 self.collect(None, false);
                 self.overdue(limit);
                 continue;

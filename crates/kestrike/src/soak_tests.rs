@@ -994,6 +994,56 @@ fn a_read_back_read_whose_completion_waits_at_the_device_as_the_patience_passes_
 }
 
 #[test]
+fn a_workload_read_whose_completion_waits_at_the_device_as_the_read_back_s_patience_passes_is_credited()
+ {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let (storage, arena) = fixture();
+    let patience = Duration::from_millis(200);
+    let config = SoakConfig {
+        patience,
+        keys: NonZeroU8::new(1).unwrap(),
+        body_cap: 1,
+        capacity: 1,
+        pressure: 0,
+        ..CONFIG
+    };
+    let (mut soak, control) = soak(&storage, &arena, config);
+    filled_alone(&mut soak, 0);
+    assert!(soak.witnesses().served, "premise: the volume served");
+    let token = hold_a_read(&mut soak, &control);
+    assert_eq!(
+        (soak.unsettled(), soak.failure()),
+        (1, None),
+        "premise: the workload's one read of key 0 fills the ledger of one entry"
+    );
+    let before = read_tokens(&control).len();
+    let heads = Rc::new(Cell::new(0_u32));
+    let (passes, device) = (Rc::clone(&heads), control.clone());
+    crate::soak::AT_EXPIRY.set(Some(Box::new(move |head| {
+        passes.set(passes.get() + u32::from(head));
+        if head && passes.get() == 2 {
+            device.release(token);
+            std::thread::sleep(patience);
+        }
+    })));
+    let ended = soak.close();
+    crate::soak::AT_EXPIRY.take();
+    let line = lifecycle(&ended);
+    assert!(
+        heads.get() >= 2,
+        "premise: the device released the workload's read at the head of the read-back's second pass, behind \
+         its first submit attempt, and the patience passed there: {line}"
+    );
+    assert_eq!(
+        (read_tokens(&control).len() - before, ended.failure),
+        (0, None),
+        "(the reads the read-back submitted with the ledger full, the run's failure): {line}"
+    );
+    assert!(matches!(ended.closed, Closed::Drained(_)), "{line}");
+}
+
+#[test]
 fn a_run_that_recorded_a_failure_reads_nothing_back_at_its_close() {
     let (storage, arena) = fixture();
     let (mut soak, control) = soak(&storage, &arena, CONFIG);

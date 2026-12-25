@@ -262,7 +262,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   read-back read still live at its end fails the run `Stalled`, whether or not another record is still unread,
   and where no read-back read is live there and a record is still unread, the run fails `Inconclusive`.
   A read whose completion stands at the one poll behind the patience counts as whole, since its bytes are
-  checked: the patience ends the wait for a read that does not come, and the read-back submits no read behind
+  checked, a read of the workload that is still out there as well as a read of the read-back: the patience
+  ends the wait for a read that does not come, and the read-back submits no read behind
   it.
 - The state directory stands on XFS or on ext4 with its journal, as the entry conditions state. Both of its
   checks refuse a tmpfs or a ramfs state directory by the file system type `fstatfs` reports, the path's

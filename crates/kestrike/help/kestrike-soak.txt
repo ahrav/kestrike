@@ -231,7 +231,9 @@ the earlier receipt names the same file, which the run empties at its first
 line.
 
 The close reads back, once, each record the soak holds, ahead of its last
-cut, and judges each read as every read of the run. A pass therefore states
+cut, and judges each read as every read of the run. It releases the leases
+the workload holds ahead of that read-back, so the read-back's lookups have
+the rights those leases held. A pass therefore states
 that the run recorded no failure, that every record the soak held at its
 close read back whole, and that the teardown ended. A pass leaves unshown
 what the soak did not hold at its close (a record evicted, expired or
@@ -242,7 +244,9 @@ its end fails the run `Stalled`, whether or not another record is still
 unread, and where no read-back read is live there and a record is still
 unread, the run fails `Inconclusive`. A read whose completion stands at
 the one poll behind the patience counts as whole, since its bytes are
-checked: the patience ends the wait for a read that does not come, and the
+checked, and that holds for a read of the workload that is still out there
+as for a read of the read-back: the patience ends the wait for a read that
+does not come, and the
 read-back submits no read behind it. A withdrawal of the run's authority
 that the close learns of, up to the end of the volume's close, fails a run
 that served `Withdrawn` where it recorded no other failure, or one whose
