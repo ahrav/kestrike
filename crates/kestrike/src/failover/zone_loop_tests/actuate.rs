@@ -29,7 +29,7 @@ use crate::failover::zone_loop::directory::{Color, DirectoryState, ShardEntry};
 use crate::failover::zone_loop::evidence::InstanceState;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
-    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, RequestSink, Witness,
+    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, LoopClock, RequestSink, Witness,
 };
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
@@ -305,6 +305,12 @@ impl RequestSink for Calls<'_> {
     }
 }
 
+impl LoopClock for Calls<'_> {
+    fn read_us(&mut self) -> Option<u64> {
+        self.world.read_us()
+    }
+}
+
 impl Attacher for Calls<'_> {
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {
         if self.faults.borrow().dead {
@@ -395,6 +401,7 @@ impl Cell {
             }
         }
         fixture.world.store = Some(fixture.store.clone());
+        fixture.owners_serve = true;
         let faults = Faults::default();
         let hook = Hook::default();
         let after = After::default();
@@ -767,7 +774,7 @@ pub(super) fn plan_breaks(survey: &Survey) -> Vec<String> {
     let mut breaks = Vec::new();
     if let Ok(view) = &survey.observation().zone {
         for step in &survey.plan().steps {
-            let (Step::End { shard, host }
+            let (Step::End { shard, host, .. }
             | Step::Detach { shard, host }
             | Step::ReleaseAttach { shard, host }) = *step
             else {

@@ -1086,8 +1086,8 @@ fn the_case_launcher_scrubs_an_inherited_case_marker() {
         super::owner_tests::private(&made);
         let made = made.as_os_str();
         let inherited = [(DIGEST_LAUNCH, made), ("TMPDIR", made)];
-        let child =
-            crate::exact_child::ExactChild::spawn(CASE, child_env(&inherited).as_slice()).unwrap();
+        let inherited = child_env(&inherited);
+        let child = crate::exact_child::ExactChild::spawn(CASE, inherited.as_slice()).unwrap();
         let outcome = child.finish(Instant::now() + Duration::from_secs(LIMIT_S));
         assert!(crate::exact_child::credited(CASE, &outcome), "{outcome:?}");
         return;

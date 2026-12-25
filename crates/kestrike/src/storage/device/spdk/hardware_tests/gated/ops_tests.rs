@@ -1577,7 +1577,7 @@ fn a_reply_landing_at(op: Op, early_us: u64) -> (Vec<Replied>, Vec<Seen>, bool) 
     let (jump, shown) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let ticks = jumping(Rc::clone(&jump), Rc::clone(&shown));
     let (kind, bound_us) = match op {
-        Op::Fill | Op::Replace => (Kind::PutResult, WAIT_US + ops::BACKSTOP_US),
+        Op::Fill => (Kind::PutResult, WAIT_US + ops::BACKSTOP_US),
         Op::Get => (Kind::Complete, WAIT_US + ops::BACKSTOP_US),
         Op::Invalidate => (Kind::Invalidated, WAIT_US),
     };
@@ -1622,7 +1622,7 @@ fn a_reply_landing_at(op: Op, early_us: u64) -> (Vec<Replied>, Vec<Seen>, bool) 
         ..Plant::default()
     });
     let requests = match op {
-        Op::Fill | Op::Replace => vec![fill(33, 1, 0)],
+        Op::Fill => vec![fill(33, 1, 0)],
         Op::Get => vec![fill(33, 1, 0), get(33, 0)],
         Op::Invalidate => vec![fill(33, 1, 0), invalidate(33, 1)],
     };

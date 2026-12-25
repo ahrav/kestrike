@@ -538,9 +538,10 @@ tag, and a verifier accepts `status.sealed` alone. A tick whose seal failed
 still writes `status.json` with its `part`. An absent or `null` member of
 `part` does not mean its condition ended. Three rules bound what a member
 shows. A document that prints no `part`, on a zone that runs an earlier
-executable or whose unit stopped before its first publish of format 5 or above as
-well as in the upgrade gap, leaves the member unread: where no document of
-format 5 or above arrives inside the step's timeout, record the member as unread,
+executable or whose unit stopped before its first publish of format 5 or
+above as well as in the upgrade gap, leaves the member unread: where no
+document of format 5 or above arrives inside the step's timeout, record the
+member as unread,
 and never as zero or unchanged. A member that reads zero, lower or `null`
 beside `complete.store` false in the same document is no end of a condition
 whose alarm row guards on `zones.flags.store`: such a record is held, so
