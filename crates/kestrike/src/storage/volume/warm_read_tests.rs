@@ -5126,6 +5126,16 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
             );
         }
         for label in labels {
+            for (medium, root) in [(&at_a, "an 8192-byte"), (&longer_a, "a 12,288-byte")] {
+                assert_eq!(
+                    labeled_attach(medium, label, (named, layout), Some((4096, 0))),
+                    (
+                        MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                        nominal.clone()
+                    ),
+                    "{label:?}: a failed nominal slot B read behind the header of {root} slot A root stops the probes at the two nominal reads, another version {other_version}"
+                );
+            }
             assert_eq!(
                 labeled_attach(&longer_a, label, (named, layout), Some((8192, 0))),
                 (

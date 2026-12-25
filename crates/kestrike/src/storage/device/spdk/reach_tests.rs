@@ -2193,7 +2193,11 @@ fn a_fresh_sequence_over_a_function_its_connect_refuses_ends_at_its_admission_wi
                     !matches!(released, Release::Driver(_)),
                     "{case}: no driver was attached"
                 );
-                attached().remove(&bdf);
+                assert_eq!(
+                    attached().remove(&bdf),
+                    held,
+                    "{case}: the refused admission left the registry's entry for the address as it stood"
+                );
             }
             None => {
                 let (bumped, attempts) = stored();

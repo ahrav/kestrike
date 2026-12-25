@@ -565,7 +565,7 @@ fn a_bring_up_enrolls_no_read_of_another_tenure_and_holds_before_any_device_writ
 
 #[derive(Debug, PartialEq, Eq)]
 struct Unstarted {
-    held: bool,
+    exit: Exit,
     driver: bool,
     issued: bool,
     commands: usize,
@@ -575,7 +575,32 @@ struct Unstarted {
     enrolled: bool,
 }
 
-fn unstarted(state: Option<LabelState>, handle: bool, read: bool) -> (Unstarted, Option<Label>) {
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Handle {
+    Absent,
+    Fresh,
+    Planted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Read {
+    Absent,
+    Named,
+    Misbound,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Behind {
+    Attach,
+    IssuedFacade,
+    RefusedShape,
+}
+
+fn unstarted(
+    state: Option<LabelState>,
+    (handle, read): (Handle, Read),
+    behind: Behind,
+) -> (Unstarted, Option<Label>, crate::failover::retire::Target) {
     let (own_roots, id) = formatted();
     let held = state.and_then(|state| label(state, id));
     let device = match state {
@@ -595,33 +620,68 @@ fn unstarted(state: Option<LabelState>, handle: bool, read: bool) -> (Unstarted,
     tenure.authority = tenure
         .authority
         .labeled(crate::host::recover::labeled(&named));
-    tenure.enrolled = read.then(|| {
+    let target = crate::failover::retire::Target {
+        generation: named.generation,
+        owner: named.owner,
+        attempts: named.attempts,
+    };
+    let named_read = || {
         crate::host::recover::Enrollment::planted(
             crate::storage::store_tests::client(&world.store)
                 .read::<ShardRecord>(key())
                 .expect("the tenure's record"),
         )
-    });
+    };
+    tenure.enrolled = match read {
+        Read::Absent => None,
+        Read::Named => Some(named_read()),
+        Read::Misbound => {
+            let other = ShardRecord {
+                active: crate::failover::records::VolumeId::new("vol-0fedcba9876543210").unwrap(),
+                ..named
+            };
+            let planted = crate::storage::store_tests::planted(&other);
+            Some(crate::host::recover::Enrollment::planted(
+                crate::storage::store_tests::client(&planted)
+                    .read::<ShardRecord>(crate::storage::store::Key::Shard(other.shard))
+                    .expect("the misbound read"),
+            ))
+        }
+    };
     let requests = world.timed.writes.get();
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
+    if handle == Handle::Planted {
+        renewal.enroll(Some(named_read()));
+    }
     let storage = storage(1);
+    let _facade = (behind == Behind::IssuedFacade).then(|| storage.issue_cache());
     let wire = Wire::new();
     let receive = wire.pool();
     let mut budget = EngineBudget::new(1 << 26);
-    let gate = HostGate::qualified();
+    let gate = match behind {
+        Behind::RefusedShape => HostGate::serving(),
+        Behind::Attach | Behind::IssuedFacade => HostGate::qualified(),
+    };
+    let attachment = match behind {
+        Behind::RefusedShape => crate::host::serve::Attachment {
+            depth: 1,
+            ..attachment(&storage)
+        },
+        Behind::Attach | Behind::IssuedFacade => attachment(&storage),
+    };
     let before = device.borrow().clone();
     let started = start_up(
         &gate,
         tenure,
-        attachment(&storage),
+        attachment,
         endpoint(&wire, &receive),
         &mut budget,
-        handle.then_some(&mut renewal),
+        (handle != Handle::Absent).then_some(&mut renewal),
     );
-    let unbrought = started.map(drop).expect_err("the start holds the tenure");
+    let unbrought = started.map(drop).expect_err("the start ends the tenure");
     let left = Unstarted {
-        held: matches!(unbrought.exit, Exit::Held { .. }),
+        exit: unbrought.exit.clone(),
         driver: matches!(
             unbrought.custody,
             crate::host::serve::Custody::Driver { .. }
@@ -633,40 +693,66 @@ fn unstarted(state: Option<LabelState>, handle: bool, read: bool) -> (Unstarted,
         label: shard_now(&world.store).1.label,
         enrolled: renewal.enrolled().is_some(),
     };
-    (left, held)
+    (left, held, target)
 }
 
-fn held_ahead_of_the_attach(state: Option<LabelState>, handle: bool, read: bool) {
-    let (left, label) = unstarted(state, handle, read);
+fn held_ahead_of(state: Option<LabelState>, handed: (Handle, Read), behind: Behind) {
+    let (left, label, recovery) = unstarted(state, handed, behind);
     assert_eq!(
         left,
         Unstarted {
-            held: true,
+            exit: Exit::Held { recovery },
             driver: true,
-            issued: false,
+            issued: behind == Behind::IssuedFacade,
             commands: 0,
             unchanged: true,
             requests: 0,
             label,
             enrolled: false,
         },
-        "{state:?}, a store handle {handle}, an enrolled read {read}: the start holds with the driver in its custody, the facade unissued, no device command and no store write"
+        "{state:?}, {handed:?}, {behind:?}: the start holds at the tenure's target with the driver in its custody, the facade as it stood, no device command, no store write and no read on its handle"
     );
+}
+
+fn held_ahead_of_the_attach(state: Option<LabelState>, handed: (Handle, Read)) {
+    held_ahead_of(state, handed, Behind::Attach);
 }
 
 #[test]
 fn a_stepped_bring_up_with_no_enrolled_read_holds_before_any_device_write() {
     for state in [None, Some(LabelState::Pending), Some(LabelState::Committed)] {
-        held_ahead_of_the_attach(state, true, false);
+        held_ahead_of_the_attach(state, (Handle::Fresh, Read::Absent));
+        held_ahead_of_the_attach(state, (Handle::Fresh, Read::Misbound));
+        held_ahead_of_the_attach(state, (Handle::Planted, Read::Absent));
     }
 }
 
 #[test]
 fn a_labeled_start_handed_no_store_handle_holds_before_any_device_write() {
     for state in [Some(LabelState::Pending), Some(LabelState::Committed), None] {
-        for read in [true, false] {
-            held_ahead_of_the_attach(state, false, read);
+        for read in [Read::Named, Read::Absent] {
+            held_ahead_of_the_attach(state, (Handle::Absent, read));
         }
+    }
+}
+
+#[test]
+fn an_unenrolled_labeled_start_holds_ahead_of_an_issued_facade_and_of_a_refused_shape() {
+    let state = Some(LabelState::Committed);
+    for (behind, fault) in [
+        (
+            Behind::IssuedFacade,
+            "storage: the facade is already issued",
+        ),
+        (Behind::RefusedShape, "attach shape: "),
+    ] {
+        let (enrolled, ..) = unstarted(state, (Handle::Fresh, Read::Named), behind);
+        assert!(
+            matches!(&enrolled.exit, Exit::Fault(text) if text.starts_with(fault)),
+            "{behind:?}: control: an enrolled start is refused there: {:?}",
+            enrolled.exit
+        );
+        held_ahead_of(state, (Handle::Fresh, Read::Absent), behind);
     }
 }
 
