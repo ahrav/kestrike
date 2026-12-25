@@ -708,7 +708,7 @@ census place, and each
 later survey judges its own record and listing: the slot asks for a unit
 again on the first one that admits the binding. A slot that still needs its
 first record takes its unit and its record step by one answer
-(`Zone::records_next`): its host's report shows an era at the floor or
+(`Zone::records_next`): its host's report, where the survey holds one, shows an era at the floor or
 later, the survey reads the volume's listing and finds the host's instance
 omitted, the host stands under no move, and the record is admitted. A slot
 whose host's instance an attach or ended entry already binds is parked the

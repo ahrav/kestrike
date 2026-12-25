@@ -11265,10 +11265,11 @@ fn a_full_record_whose_one_shed_is_the_owner_s_gone_entry_takes_it_from_the_fenc
     let unlisted = &listing[1..];
     let store = seeded_with(held.clone());
     assert_eq!(record_the_standby(&store, unlisted), Ok(()));
-    assert!(fence_room_behind(
-        &stored_volume(&store, held.volume),
-        unlisted
-    ));
+    let shed = stored_volume(&store, held.volume);
+    assert_eq!(shed.event(first), None, "the owner's gone entry leaves");
+    let second = held.events[1].seq;
+    assert!(shed.event(second).is_some(), "the other host's entry stays");
+    assert!(fence_room_behind(&shed, unlisted));
 }
 
 #[test]
@@ -15420,4 +15421,18 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
             "naming {named:?}: the gone entry"
         );
     }
+}
+
+#[test]
+fn a_first_record_reads_an_unread_listing_as_showing_every_instance() {
+    use crate::failover::reconcile::{UNREAD, shed_of};
+    let peers = fence_peers();
+    let theirs = peers[1].instance;
+    let held = around_the_owner_s_attach(&[(STANDBY, theirs); 15], &[]);
+    let entry = (host(STANDBY), theirs);
+    let fence = (host(OWNER), &peers[..]);
+    let unread = shed_of(&held, entry, fence, Some(UNREAD));
+    assert_eq!(unread, Err(ReconcileError::Conflict));
+    let read = shed_of(&held, entry, fence, Some(&[]));
+    assert_eq!(read.map(|shed| shed.gone.len()), Ok(2), "control");
 }

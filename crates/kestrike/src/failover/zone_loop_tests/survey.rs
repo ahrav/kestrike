@@ -10750,3 +10750,24 @@ fn a_full_volume_ends_the_attach_whose_entry_alone_binds_the_slot_host_s_instanc
         "its pair keeps the binding"
     );
 }
+
+#[test]
+fn a_bare_slot_on_a_full_record_takes_its_record_where_the_filled_record_has_an_entry_to_remove() {
+    use crate::failover::records::{MAX_EVENTS, attachment_key};
+    let mut held = volume_record();
+    (held.events[0].kind, held.events[0].instance) = (EventKind::Gone, Some(instance(OWNER)));
+    while held.events.len() < MAX_EVENTS - 1 {
+        gone_entry(&mut held, OWNER, Some(OWNER));
+    }
+    let seq = held.push(EventKind::Attach, host(OWNER), ERA).unwrap();
+    for recorded in &mut held.pairs {
+        recorded.attach = seq;
+        recorded.pair.key = attachment_key(seq).unwrap();
+    }
+    let mut scene = Scene::new(vec![records(1, OWNER, None, held)]);
+    scene.census = census_of(&[(scene.shards[0].record, 12)]);
+    scene.volumes = vec![listed(volume(1), &[OWNER])];
+    let plan = scene.plan();
+    assert!(records_attach(&plan), "{:?}", plan.steps);
+    assert_eq!(plan.shards[0].unit, Unit::Held);
+}
