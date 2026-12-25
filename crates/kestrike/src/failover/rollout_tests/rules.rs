@@ -2484,10 +2484,13 @@ fn a_fresh_acquisition_s_refusal_on_a_replacement_volume_is_no_refused_restart()
 /// host 1 on shard 1 stands unreleased and the shard flips to its spare on the same host. Host 1's report holds the
 /// final entry of a fresh first acquisition of the replacement volume that refused and reruns: the role `owner`, no
 /// tenure, the phase `starting`, the label `rerun`, the kind `fresh`, the outcome `refused` and the next step
-/// `stop`. The action grades `Inconclusive` on it. Two other entries with no tenure, the kind `fresh` and the
-/// outcome `refused` grade `RestartRefused`: the same entry in the phase `parked` with the label `retire` and the
-/// next step `flip`, the form the alarm catalog's control `retirement_parked_fresh` gives a fresh acquisition that
-/// refused with a request for the flip and parked, and the rerun's entry with its phase alone taken out.
+/// `stop`. The action grades `Inconclusive` on it. The same entry with its phase alone changed grades
+/// `RestartRefused` in each other phase a report names, `recovering`, `held`, `standby`, `serving`, `withdrawn`,
+/// `closing` and `parked`, which states the gate's rule and no entry that a host builds. Two more entries with no
+/// tenure, the kind `fresh` and the outcome `refused` grade `RestartRefused`: the same entry in the phase `parked`
+/// with the label `retire` and the next step `flip`, the form the alarm catalog's control `retirement_parked_fresh`
+/// gives a fresh acquisition that refused with a request for the flip and parked, and the rerun's entry with its
+/// phase alone taken out.
 #[test]
 fn a_fresh_refusal_on_an_untenured_entry_in_another_phase_or_none_is_a_refused_restart() {
     use crate::failover::flip::flipped;
@@ -2522,6 +2525,28 @@ fn a_fresh_refusal_on_an_untenured_entry_in_another_phase_or_none_is_a_refused_r
         Grade::Inconclusive,
         "the final entry of a fresh acquisition that refused and reruns"
     );
+    // Each phase but `Starting`, listed by hand: the report's table of its phases is private to its module.
+    let others = [
+        Phase::Recovering,
+        Phase::Held,
+        Phase::Standby,
+        Phase::Serving,
+        Phase::Withdrawn,
+        Phase::Closing,
+        Phase::Parked,
+    ];
+    for phase in others {
+        let moved = VolumeEntry {
+            phase: Some(phase),
+            ..rerun
+        };
+        world.entries.insert(shard(1), moved);
+        assert_eq!(
+            grade(&restart, &world.observation(), &bounds()),
+            Grade::Unhealthy(Reason::RestartRefused),
+            "the rerun's entry with its phase alone changed to {phase:?}"
+        );
+    }
     let parked = VolumeEntry {
         recovery: Recovery {
             next: Some(RecoveryNext::Flip),
