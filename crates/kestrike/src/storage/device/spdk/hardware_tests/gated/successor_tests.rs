@@ -149,7 +149,10 @@ fn succeeded_in<'a>(
 ) -> Succeeded {
     let (mut rig, drivers): (Sim<'a>, _) = rig(arena);
     rig.media = Rc::clone(&former.media);
-    started(&setup, ordinal, BOOTS[usize::from(ordinal > 1)]);
+    if !(setup.state.join(format!("cell-start.{ordinal}"))).exists() {
+        started(&setup, ordinal, BOOTS[usize::from(ordinal > 1)]);
+    }
+    entered(&setup, ordinal);
     if judges {
         super::super::cell::commands::taken(&setup.state, ordinal, FIRST_BOOT, true).unwrap();
     }
@@ -200,6 +203,11 @@ fn started(setup: &Setup, ordinal: u64, boot: &str) {
     });
     let name = setup.state.join(format!("cell-start.{ordinal}"));
     std::fs::write(name, format!("{start}\n")).unwrap();
+}
+
+fn entered(setup: &Setup, ordinal: u64) {
+    let name = setup.state.join(format!("cell-tenure.{ordinal}"));
+    std::fs::write(name, "{}\n").unwrap();
 }
 
 fn issued_by(doubled: &Doubled, pair: Pair) -> Vec<ReservationCommand> {
@@ -675,6 +683,13 @@ fn an_invalidation_the_former_owner_s_coverage_write_dropped_reads_check_2_on_th
 }
 
 fn taken_over() -> (Former, Doubled, Succeeded, LocalRecord) {
+    taken_over_at(1, |_| {})
+}
+
+fn taken_over_at(
+    ordinal: u64,
+    lay: impl FnOnce(&Setup),
+) -> (Former, Doubled, Succeeded, LocalRecord) {
     let mut doubled = Doubled::new();
     let former = former(&mut doubled, false);
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -682,6 +697,7 @@ fn taken_over() -> (Former, Doubled, Succeeded, LocalRecord) {
     let mut setup = owner_setup();
     let record = laid(&mut setup, successor::pair());
     carried(&former.setup, &setup);
+    lay(&setup);
     let by = (&taking, successor::pair());
     let took = succeeded_in(
         setup,
@@ -690,7 +706,7 @@ fn taken_over() -> (Former, Doubled, Succeeded, LocalRecord) {
         &mut doubled,
         &arena,
         by,
-        (1, false),
+        (ordinal, false),
     );
     assert_eq!(took.tenured.open, Opened::Warm, "{:?}", took.tenured);
     assert_eq!(took.tenured.stopped, Stopped::Clean, "{:?}", took.tenured);
@@ -792,13 +808,19 @@ fn the_record_s_reader_refuses_a_missing_act_another_tenure_and_a_member_out_of_
     assert!(Record::parse(text.trim_end()).is_err(), "no line feed");
 }
 
-fn restarted(
+fn restarted(taken: (&Former, &mut Doubled, Succeeded, &LocalRecord)) -> Succeeded {
+    restarted_at(taken, 2)
+}
+
+fn restarted_at(
     (former, doubled, took, record): (&Former, &mut Doubled, Succeeded, &LocalRecord),
+    ordinal: u64,
 ) -> Succeeded {
     let arena = shape().arena(TestPlatform::heap(4096));
     let restart = taking(None);
     let by = (&restart, successor::pair());
-    succeeded_in(took.setup, record, former, doubled, &arena, by, (2, false))
+    let start = (ordinal, false);
+    succeeded_in(took.setup, record, former, doubled, &arena, by, start)
 }
 
 #[test]
@@ -833,26 +855,34 @@ fn the_successor_restarts_on_the_store_it_wrote_and_its_record_keeps_its_first_r
     parsed.held_to(&opening(&again.setup.state, 2)).unwrap();
     assert_eq!(again.drivers, 1);
     assert_eq!(
-        (&value["behind"], &value["boot_id"]),
+        (&value["behind"], &value["boot_id"], &value["tries"]),
         (
             &serde_json::json!({"boot_id": FIRST_BOOT, "ordinal": 1, "session": session}),
-            &SECOND_BOOT.into()
+            &SECOND_BOOT.into(),
+            &0.into()
         ),
-        "the takeover's start with its boot and tenure, and the restart's own boot: {value}"
+        "the takeover's start with its boot and tenure, the restart's own boot, and no try \
+         between the two: {value}"
     );
     let open = opening(&again.setup.state, 2);
-    for stated in [serde_json::json!(7), serde_json::json!(2)] {
+    let parted = "the restart names no takeover that its tries alone part from its own start";
+    for (member, stated) in [("ordinal", 7), ("ordinal", 2), ("tries", 1)] {
         let mut elsewhere = value.clone();
-        elsewhere["behind"]["ordinal"] = stated;
+        match member {
+            "tries" => elsewhere["tries"] = stated.into(),
+            _ => elsewhere["behind"][member] = stated.into(),
+        }
         let elsewhere = Record::parse(&format!("{elsewhere}\n")).unwrap();
         assert_eq!(
             elsewhere.held_to(&open),
-            Err("the restart names no takeover at the start before its own".to_owned())
+            Err(parted.to_owned()),
+            "{member} {stated}"
         );
     }
     let mut alone = value.clone();
     alone["behind"] = serde_json::Value::Null;
     alone["boot_id"] = serde_json::Value::Null;
+    alone["tries"] = serde_json::Value::Null;
     let alone = Record::parse(&format!("{alone}\n")).unwrap();
     assert!(
         alone.held_to(&open).is_err(),
@@ -1755,5 +1785,96 @@ fn a_carried_store_with_a_link_a_file_past_a_record_s_size_or_too_many_files_is_
             serde_json::Value::Null,
             "{what}: a store that was not read whole states no digest: {value}"
         );
+    }
+}
+
+#[test]
+fn a_restart_admits_the_start_records_a_refused_bind_left_and_no_start_that_entered_a_tenure() {
+    let tried = |setup: &Setup| {
+        started(setup, 1, FIRST_BOOT);
+        started(setup, 2, FIRST_BOOT);
+    };
+    let (former, mut doubled, took, record) = taken_over_at(2, tried);
+    let dir = took.setup.state.clone();
+    assert_eq!(
+        successor::recorded(&dir, true, 1),
+        0,
+        "a takeover behind a start record with no tenure passes its start's verdict"
+    );
+    let session = opening(&dir, 2).session.unwrap();
+    started(&took.setup, 3, SECOND_BOOT);
+    started(&took.setup, 4, SECOND_BOOT);
+    let again = restarted_at((&former, &mut doubled, took, &record), 5);
+    let tenured = &again.tenured;
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Warm, OPENED_WARM, &Stopped::Clean),
+        "two start records with no tenure and no open stand between: {tenured:?}"
+    );
+    let (value, parsed) = successor_record(&again.setup, 5);
+    assert_eq!(
+        (&value["behind"], &value["boot_id"], &value["tries"]),
+        (
+            &serde_json::json!({"boot_id": FIRST_BOOT, "ordinal": 2, "session": session}),
+            &SECOND_BOOT.into(),
+            &2.into()
+        ),
+        "{value}"
+    );
+    parsed.held_to(&opening(&dir, 5)).unwrap();
+    assert_eq!(successor::recorded(&dir, false, 4), 0);
+
+    type Lay = fn(&Setup);
+    let forms: [(&str, Lay, &str); 4] = [
+        (
+            "a tenure and no open",
+            |setup| {
+                started(setup, 2, SECOND_BOOT);
+                entered(setup, 2);
+            },
+            "cell-successor.2 is absent",
+        ),
+        (
+            "an open and no tenure",
+            |setup| {
+                started(setup, 2, SECOND_BOOT);
+                std::fs::write(setup.state.join("cell-open.2"), "{}\n").unwrap();
+            },
+            "start 2 left an open record and entered no tenure",
+        ),
+        ("no start record", |_| {}, "cell-start.2 is absent"),
+        (
+            "a start record of another cycle",
+            |setup| {
+                let elsewhere = serde_json::json!({
+                    "run": super::super::cell::sim::RUN,
+                    "cycle": super::super::cell::sim::CYCLE + 1,
+                    "ordinal": 2,
+                    "boot_id": SECOND_BOOT,
+                });
+                let name = setup.state.join("cell-start.2");
+                std::fs::write(name, format!("{elsewhere}\n")).unwrap();
+            },
+            "cell-start.2 states no boot of this start",
+        ),
+    ];
+    for (what, lay, why) in forms {
+        let (former, mut doubled, took, record) = taken_over();
+        lay(&took.setup);
+        let before = doubled.registry().borrow().log.len();
+        let again = restarted_at((&former, &mut doubled, took, &record), 3);
+        let tenured = &again.tenured;
+        let reason = format!("a restart follows an accepted takeover: {why}");
+        assert_eq!(
+            (
+                tenured.open,
+                tenured.code.as_str(),
+                tenured.reason.as_deref()
+            ),
+            (Opened::Refused, "carried", Some(reason.as_str())),
+            "{what}: {tenured:?}"
+        );
+        assert_eq!(doubled.registry().borrow().log.len(), before, "{what}");
+        assert_eq!(again.drivers, 0, "{what}");
     }
 }

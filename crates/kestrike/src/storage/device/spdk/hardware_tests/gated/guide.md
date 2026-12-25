@@ -1200,13 +1200,17 @@ same names and bytes.
   its takeover, with no carried store, no act and no wait: the product's same-host restart under B's pair.
   The owner refuses, with the code `carried` and ahead of every device step, a store whose shard record
   names no tenure of B on the bound volume, and a state directory with no store. It refuses the same way a
-  restart whose start before is no accepted takeover: `cell-successor.<ordinal - 1>` and
-  `cell-open.<ordinal - 1>` must read as a takeover of this run and cycle that its reader accepts beside an
-  accepted open, the shard record must still name that takeover's tenure, and the start records of both
-  ordinals must state their boot. So a restart follows the
-  takeover's start directly, and a restart behind a refused start or behind another restart is refused.
+  restart that follows no accepted takeover. The takeover's start is the last start ahead of the restart
+  that entered a tenure, the one whose `cell-tenure.<n>` stands: its `cell-successor.<n>` and
+  `cell-open.<n>` must read as a takeover of this run and cycle that its reader accepts beside an accepted
+  open, and the shard record must still name that takeover's tenure. Each start between the two must be a
+  try that a refused bind left: its `cell-start.<n>` stands for this run and cycle, with no
+  `cell-tenure.<n>` and no `cell-open.<n>`. So a caller may ask a start whose bind was refused again, and a
+  restart behind a start that entered a tenure and left no accepted takeover, another restart among them,
+  is refused. `successor_start` holds no rule on the starts ahead of it, so it may be asked again behind a
+  refused bind of its own as well.
   `successor_restart` judges the start its launch made as `successor_start` does, and exits 1 as well where
-  the record's `behind` and `boot_id` differ from what the state directory's records hold.
+  the record's `behind`, `boot_id` and `tries` differ from what the state directory's records hold.
 
 Both owners publish `cell-successor.<ordinal>` ahead of the open record of a start that reached the gated
 tenure, accepted or refused.
@@ -1222,8 +1226,9 @@ product's error), `carried` and three sentences: `zone_loop`, `waits` and `write
 with one object for each file of the carried store, `{"name": <file name>, "sha256": <64 lowercase
 hexadecimal digits>}`, in the byte order of the names, or null where the store directory was not read
 whole. A restart's record also holds `behind`, `{"boot_id", "ordinal", "session"}` of the takeover's start
-as its start record and its `cell-successor` state them, and `boot_id`, the boot its own start record
-states; both are null where the restart was refused ahead of them. Each `at_us` is a reading of the
+as its start record and its `cell-successor` state them, `boot_id`, the boot its own start record
+states, and `tries`, the count of start records with no tenure that stand between the two; the three are
+null where the restart was refused ahead of them. Each `at_us` is a reading of the
 host's Unix time in microseconds. The three sentences are fixed text that every takeover's record holds, a
 refused one among them. The record's reader refuses a member that is missing or unknown in the record, in
 `successor`, `former` and `behind`, and in each Report, listing, act and carried file; it reads no member
@@ -1232,8 +1237,8 @@ refuses an act out of order, a reading of an act or a Report that is no number o
 reading before it, and a refused takeover's record that holds a Report with one of the six acts not
 played. Beside an accepted open it also refuses a missing act, no Report, another session than the open
 record's, a takeover's record whose detach and two listings stand nearer than the settle time or that
-holds no digest of a carried file, and a restart's record that names no takeover at the ordinal before
-its own.
+holds no digest of a carried file, and a restart's record whose takeover's ordinal and `tries` do not
+lead to the ordinal before its own.
 
 A pass of the two starts on a device shows that B's driver read A's registration holding, registered B's
 pair, preempted A's key and read B's pair as the one holder, that the product's takeover and warm load

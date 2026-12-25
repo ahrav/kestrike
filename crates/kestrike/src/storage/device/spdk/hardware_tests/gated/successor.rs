@@ -185,6 +185,7 @@ pub(crate) struct Behind {
     pub(crate) ordinal: u64,
     pub(crate) session: u64,
     pub(crate) boots: [String; 2],
+    pub(crate) tries: u64,
 }
 
 pub(crate) struct Taking {
@@ -249,8 +250,36 @@ fn digests(lock: &crate::bind::OwnerLock) -> Result<Digests, String> {
 }
 
 fn followed(dir: &Path, (run, cycle, ordinal): (&str, u64, u64)) -> Result<Behind, String> {
-    let before = ordinal.checked_sub(1).filter(|before| *before > 0);
-    let before = before.ok_or("no start stands ahead of this one")?;
+    let stands = |name: String| match state::read(dir, &name) {
+        Ok(read) => Ok(read.is_some()),
+        Err(error) => Err(format!("{name}: {:?}", error.kind())),
+    };
+    let boot = |ordinal: u64| {
+        let name = format!("cell-start.{ordinal}");
+        let value: Value = serde_json::from_str(&text_of(dir, &name)?)
+            .map_err(|_| format!("{name} is no JSON text"))?;
+        let named = value["run"] == run && value["cycle"] == cycle && value["ordinal"] == ordinal;
+        let boot = value["boot_id"].as_str().filter(|boot| !boot.is_empty());
+        (boot.filter(|_| named).map(str::to_owned))
+            .ok_or_else(|| format!("{name} states no boot of this start"))
+    };
+    let (mut before, mut tries) = (ordinal, 0_u64);
+    loop {
+        before = before
+            .checked_sub(1)
+            .filter(|before| *before > 0)
+            .ok_or("no start ahead of this one entered a tenure")?;
+        if stands(format!("cell-tenure.{before}"))? {
+            break;
+        }
+        if stands(format!("cell-open.{before}"))? {
+            return Err(format!(
+                "start {before} left an open record and entered no tenure"
+            ));
+        }
+        boot(before)?;
+        tries += 1;
+    }
     let record = Record::parse(&text_of(dir, &record_name(before))?)?;
     let open = Opening::parse(&text_of(dir, &format!("cell-open.{before}"))?);
     let open = open.ok_or("the open record does not parse")?;
@@ -262,19 +291,11 @@ fn followed(dir: &Path, (run, cycle, ordinal): (&str, u64, u64)) -> Result<Behin
     }
     record.held_to(&open)?;
     let session = record.session.ok_or("the takeover names no tenure")?;
-    let boot = |ordinal: u64| {
-        let name = format!("cell-start.{ordinal}");
-        let value: Value = serde_json::from_str(&text_of(dir, &name)?)
-            .map_err(|_| format!("{name} is no JSON text"))?;
-        let named = value["run"] == run && value["cycle"] == cycle && value["ordinal"] == ordinal;
-        let boot = value["boot_id"].as_str().filter(|boot| !boot.is_empty());
-        (boot.filter(|_| named).map(str::to_owned))
-            .ok_or_else(|| format!("{name} states no boot of this start"))
-    };
     Ok(Behind {
         ordinal: before,
         session,
         boots: [boot(before)?, boot(ordinal)?],
+        tries,
     })
 }
 
@@ -730,6 +751,7 @@ impl Taking {
                 .map(|behind| json!({"ordinal": behind.ordinal, "session": behind.session, "boot_id": behind.boots[0]}))
                 .into();
             value["boot_id"] = behind.as_ref().map(|behind| behind.boots[1].clone()).into();
+            value["tries"] = behind.as_ref().map(|behind| behind.tries).into();
             return format!("{value}\n");
         };
         let former = self.former.get().map(|former| {
@@ -806,7 +828,7 @@ const RESTART: [&str; 10] = [
     "store",
     "successor",
 ];
-const RESTARTED: [&str; 2] = ["behind", "boot_id"];
+const RESTARTED: [&str; 3] = ["behind", "boot_id", "tries"];
 const TAKEOVER: [&str; 9] = [
     "acts",
     "carried",
@@ -950,14 +972,18 @@ impl Record {
                     Some(whole.ok_or("behind states no ordinal, session and boot")?)
                 }
             };
-            record.behind = match (behind, own) {
-                (Some(((ordinal, session), boot)), Some(own)) => Some(Behind {
+            let tries = optional(&object["tries"], "tries")?;
+            record.behind = match (behind, own, tries) {
+                (Some(((ordinal, session), boot)), Some(own), Some(tries)) => Some(Behind {
                     ordinal,
                     session,
                     boots: [boot.to_owned(), own],
+                    tries,
                 }),
-                (None, None) => None,
-                _ => return Err("behind and boot_id stand one without the other".to_owned()),
+                (None, None, None) => None,
+                _ => {
+                    return Err("behind, boot_id and tries stand one without another".to_owned());
+                }
             };
             return Ok(record);
         }
@@ -1083,9 +1109,13 @@ impl Record {
                         .to_owned(),
                 );
             }
-            let before = self.ordinal.checked_sub(1);
-            if self.behind.as_ref().map(|behind| behind.ordinal) != before {
-                return Err("the restart names no takeover at the start before its own".to_owned());
+            let own = (self.behind.as_ref())
+                .and_then(|behind| behind.ordinal.checked_add(behind.tries)?.checked_add(1));
+            if own != Some(self.ordinal) {
+                return Err(
+                    "the restart names no takeover that its tries alone part from its own start"
+                        .to_owned(),
+                );
             }
             return Ok(());
         }
