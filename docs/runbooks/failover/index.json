@@ -80,6 +80,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/lane.rs",
+     "symbol": "pub(crate) fn admits_transfer",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/reconcile.rs",
      "symbol": "pub struct StandbyGate",
      "sha256": null
