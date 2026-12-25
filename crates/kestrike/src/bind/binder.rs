@@ -58,7 +58,7 @@ const KERNEL_DRIVER: &str = "nvme";
 /// `formed_boot_id` returns `true` for the kernel's boot ID form: five
 /// groups of 8, 4, 4, 4 and 12 lowercase hexadecimal digits joined by
 /// hyphens.
-fn formed_boot_id(text: &str) -> bool {
+pub(super) fn formed_boot_id(text: &str) -> bool {
     let mut groups = text.split('-');
     let formed = |width: usize| {
         (groups.next()).is_some_and(|group| {
