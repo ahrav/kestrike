@@ -1807,6 +1807,47 @@ fn a_child_a_signal_ends_behind_its_last_frame_opens_no_hand_over_and_the_cell_k
     );
 }
 
+/// A hand-over that the cell refuses on each of its tries is abandoned ahead of the next start: the case
+/// holds the cell, as its other side would, from the child's frames until the second start stands, so each
+/// publication and each of the hand-over's three tries is refused. The next child starts behind the end all
+/// the same, with the end's label, and the cell holds nothing, under the hold and behind it. A shell that
+/// tried until the cell took the status would start no child while the cell is held, and the wait for the
+/// second start would fail.
+#[test]
+fn a_hand_over_the_cell_refuses_on_each_try_is_abandoned_and_the_next_child_starts() {
+    exact_child::run(
+        "bind::supervise::tests::a_hand_over_the_cell_refuses_on_each_try_is_abandoned_and_the_next_child_starts",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-abandoned");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                let mut frames = tenure(incarnation, ended);
+                let held = status(incarnation, Phase::Held, Some(Ended::Held));
+                frames.push(("final", held));
+                frames
+            };
+            let read = std::sync::OnceLock::new();
+            let first = "f=starting,f=serving,f=final,b,w=go,x=4";
+            let (ended, said) = staged(&stage, &[first, "serve"], &cell, &laid, |stage| {
+                let other_side = cell.hold();
+                stage.recorded("status ", " phase=Held");
+                stage.make("go");
+                until("the second start", || stage.starts().get(1).cloned());
+                let under = *other_side;
+                drop(other_side);
+                read.set((under, cell.take())).unwrap();
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            assert_eq!(read.into_inner(), Some((None, None)));
+            let starts = stage.starts();
+            let labels: Vec<&str> = starts.iter().map(|began| began.label.as_str()).collect();
+            assert_eq!(labels, ["none", "held"]);
+        },
+    );
+}
+
 /// Ends the process `pid` with `SIGKILL`, through a process descriptor of the case's own.
 fn kill(pid: u32) {
     let process = kept_threads::descriptor::of_process(pid).unwrap();
