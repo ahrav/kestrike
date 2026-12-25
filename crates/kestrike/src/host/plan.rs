@@ -25,9 +25,10 @@
 //!   that puts its host on the no-IOMMU allowlist; a value that passes its type, under the largest object's
 //!   key, the entry cap's two keys, the key count's or the volume's, the last two by checked conversions that
 //!   no value fails on the 64-bit targets the storage builds for; a warm load's guard above the plan's own
-//!   limit and a sizing that keeps no object at rest, under the three sizing keys; and, under the reservation
-//!   pool's key, a reservation report above the storage driver's largest command. A reservation command count
-//!   that leaves a write no slot is refused with no key: the count is the command reserve, which no key of the
+//!   limit and a sizing that keeps no object at rest, under the three sizing keys; under the reservation
+//!   pool's key, a reservation report above the storage driver's largest command; and, under the clients' key,
+//!   a client count the write share of the command table does not cover. A reservation command count that
+//!   leaves a write no slot is refused with no key: the count is the command reserve, which no key of the
 //!   configuration sets, and the refusal's printed form says so. The plan holds two ceilings that no key sets,
 //!   the engine budget and the guard's limit, and the refusal at each says which keys lower the charge and
 //!   that a sizing which needs them as they are needs more than one owner.
@@ -172,7 +173,9 @@
 //!   Fewer rest while a PUT holds a slot. More than the count stay resident for as long as maintenance cannot
 //!   evict them: an object under a lease is not evicted, and a tenure whose journal stands at its bound refuses
 //!   each removal that needs a record, as the text on the delta region says, until the tenure ends. A fresh
-//!   tenure ahead of its first publication records no removal and evicts.
+//!   tenure ahead of its first publication records no removal and evicts, but for two spans in which a capture
+//!   pass holds the suffix required ahead of its opening, and a removal is refused: a pass behind one that an
+//!   unrecorded change released, and the time from a pass's proof to the log's opening.
 //! - The plan refuses a sizing whose count by that rule is zero: beside one resident of `c` units the most
 //!   placeable units lie under the mark, so every placement of such an object reads short of units while no
 //!   eviction is in flight, and maintenance takes the object for a victim once its lease ends. The check shows
