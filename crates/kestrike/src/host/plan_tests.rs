@@ -173,24 +173,40 @@ fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
     assert_eq!(admitted, Ok(()));
 }
 
-/// The recovery CPUs are the thread's permitted CPUs less one, the CPU it ran on at the read: a set of one CPU
-/// fewer and inside the permitted ones. A thread that is permitted one CPU has none apart from its own.
+/// The recovery CPUs are the thread's permitted CPUs less one, and the CPU the read returns beside them is that
+/// one: it lies inside the permitted set and outside the recovery set, and no other CPU is left out. A thread
+/// bound to the returned CPU, as a start binds its thread ahead of the dataplane, runs on it, so on no CPU of
+/// the recovery set. Such a thread is permitted one CPU, and the read from it refuses and names that CPU. A
+/// read that leaves out another CPU than the one it returns, or that returns a CPU of the set, fails it.
 #[test]
-fn the_recovery_cpus_are_the_permitted_cpus_less_the_threads_own() {
-    let permitted = CpuSet::current().expect("the thread's affinity mask");
-    match recovery_cpus() {
-        Ok(recovery) => {
-            assert_eq!(recovery.len() + 1, permitted.len());
-            assert!(recovery.cpus().all(|cpu| permitted.contains(cpu)));
-        }
-        Err(words) => {
-            assert_eq!(permitted.len(), 1, "{words}");
-            assert!(
-                words.starts_with("recovery CPUs: none apart from"),
-                "{words}"
-            );
-        }
-    }
+fn the_recovery_cpus_leave_out_the_one_cpu_the_read_returns_as_the_owner_s() {
+    // On a thread of its own: the case binds the thread it reads on.
+    let case = std::thread::spawn(|| {
+        let permitted = CpuSet::current().expect("the thread's affinity mask");
+        let (recovery, owner) = match recovery_cpus() {
+            Ok(read) => read,
+            Err(words) => {
+                assert_eq!(permitted.len(), 1, "{words}");
+                assert!(
+                    words.starts_with("recovery CPUs: none apart from"),
+                    "{words}"
+                );
+                return;
+            }
+        };
+        let left_out: Vec<usize> = (permitted.cpus())
+            .filter(|&cpu| !recovery.contains(cpu))
+            .collect();
+        assert_eq!(left_out, [owner as usize]);
+        assert!(recovery.cpus().all(|cpu| permitted.contains(cpu)));
+        let one = CpuSet::from_cpus(&[owner as usize]).expect("a CPU of the mask");
+        one.apply_current().expect("the bind to the owner's CPU");
+        assert_eq!(crate::soak::current_cpu(), Some(owner));
+        let refused = recovery_cpus().expect_err("a thread of one CPU has no recovery CPU");
+        let words = format!("recovery CPUs: none apart from the owner's CPU {owner}");
+        assert_eq!(refused, words);
+    });
+    case.join().expect("the case's thread");
 }
 
 /// Two sizings whose layouts are equal hold equal slot counts. 120 keys of 1 KiB objects take two entries a

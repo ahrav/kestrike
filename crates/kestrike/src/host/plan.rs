@@ -221,13 +221,15 @@ fn refused(keys: &'static [&'static str]) -> impl Fn(String) -> Refused {
     move |refusal| Refused { keys, refusal }
 }
 
-/// The calling thread's permitted CPUs other than the one it runs on: the set an owner's recovery helpers and
-/// its store lane run on, since the dataplane's start pins the owner's thread to its current CPU.
+/// The calling thread's permitted CPUs other than the one it runs on, and that CPU, from one read of each: the
+/// set is the one an owner's recovery helpers and its store lane run on, and the CPU is the owner's. The
+/// dataplane's start pins the owner's thread to the CPU it reads the thread on, so a start binds its thread to
+/// the returned CPU ahead of the dataplane's start: the thread is then pinned to no CPU of the set.
 ///
 /// # Errors
 ///
 /// The words of a read that failed, and of a thread that is permitted no second CPU.
-pub fn recovery_cpus() -> Result<CpuSet, String> {
+pub fn recovery_cpus() -> Result<(CpuSet, u32), String> {
     let mut cpus = CpuSet::current().map_err(|error| format!("recovery CPUs: {error}"))?;
     let owner =
         crate::soak::current_cpu().ok_or("recovery CPUs: the thread's CPU does not read")?;
@@ -237,7 +239,7 @@ pub fn recovery_cpus() -> Result<CpuSet, String> {
             "recovery CPUs: none apart from the owner's CPU {owner}"
         ));
     }
-    Ok(cpus)
+    Ok((cpus, owner))
 }
 
 /// The volume record's layout for `keys` keys whose largest object holds `largest` bytes: the checkpoint
