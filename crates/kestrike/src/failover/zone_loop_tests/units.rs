@@ -619,6 +619,10 @@ fn no_history_of_four_events_over_two_shards_counts_more_units_than_the_limit() 
 /// The walk's control: every history of two events reads and leaves, behind the walk's saves and restores, what its
 /// run from a fresh scene does. A restore that left out a part of the scene an event or a tick moves would hand
 /// the next history that part as the one before left it.
+///
+/// The slots the last survey marked, which U3 reads, are written by every tick, so a trace's ticks never read
+/// the marks a restore put back. The case's last lines hold the restore to them: a tick moves the marks, and the
+/// restore leaves them as the save found them.
 #[test]
 fn a_walked_history_reads_and_leaves_what_its_run_from_a_fresh_scene_does() {
     let mut all = Vec::new();
@@ -636,6 +640,12 @@ fn a_walked_history_reads_and_leaves_what_its_run_from_a_fresh_scene_does() {
         },
     );
     assert!(walked == all, "the walk gives every history, in order");
+    let mut scene = Scene::new();
+    let (stand, marked) = (scene.save(), scene.cell.last.clone());
+    scene.tick().unwrap();
+    assert_ne!(scene.cell.last, marked, "a tick moves the marks");
+    scene.restore(&stand);
+    assert_eq!(scene.cell.last, marked);
 }
 
 fn attaches(survey: &Survey, number: u32) -> bool {
