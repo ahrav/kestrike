@@ -393,12 +393,12 @@ fn a_line_that_is_no_text_names_its_principal_only_where_the_configuration_holds
     assert!(PrincipalKeys::load(&path, &PEERS, &PUT).is_ok());
 }
 
-/// The keys of a configuration load from the file its `keys` line names, for its own clients in the order of
-/// their `client.<n>` lines and for its own PUT grant. The configuration names principal 12 as peer 0 and 11 as
-/// peer 1 and grants PUT to 12 alone: the view holds the peers in that order, where a load of the principals in
-/// the order of their numbers holds 11 first, and the grant of 12 alone, where a load that grants each client
-/// holds both. The same configuration with a grant for principal 13, which is no client of it, is refused by
-/// the grant's rule, where a load with no grant accepts the file.
+/// The keys of a configuration load from the file its `keys` line names, for its own clients in peer order,
+/// `client.<n>` as peer `n` whatever the order of the lines, and for its own PUT grant. The configuration names
+/// principal 12 as peer 0 and 11 as peer 1 and grants PUT to 12 alone: the view holds the peers in that order,
+/// where a load of the principals in the order of their numbers holds 11 first, and the grant of 12 alone,
+/// where a load that grants each client holds both. The same configuration with a grant for principal 13,
+/// which is no client of it, is refused by the grant's rule, where a load with no grant accepts the file.
 #[test]
 fn the_keys_of_a_configuration_load_for_its_own_clients_and_its_own_put_grant() {
     let scratch = Scratch::new("owner-keys");
