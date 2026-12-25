@@ -15,7 +15,7 @@
 //! at the writes' terminals; and a volume without a sequence arena, which
 //! refuses a multi-extent fill that the same volume with an arena reserves.
 
-use super::attempt::CacheVersion;
+use super::attempt::{CacheVersion, FillHold};
 use super::attempt_tests::{begin, departed, gate, live, records, service, shard_control};
 use super::claim_exit_tests::{
     FILLING, FREE, PARKED, conserved_after_service, conserved_at, judged,
@@ -1470,22 +1470,27 @@ struct HoldClaims {
     reserved: usize,
 }
 
-/// Runs `with` on the fill table's place words under the shard gate.
-fn with_place_words<R>(storage: &Storage<TestPlatform>, with: impl FnOnce(&mut [u64]) -> R) -> R {
+/// Runs `with` on the fill table's hold under the shard gate. The caller
+/// chooses the words it reads or writes, so the reading and a hand-written
+/// place word each name the place words themselves.
+fn with_fill_hold<R>(
+    storage: &Storage<TestPlatform>,
+    with: impl FnOnce(FillHold<'_, '_>) -> R,
+) -> R {
     let table = storage.fill_table(SHARD).unwrap();
     let _held = gate(storage).try_lock().expect("the shard gate is free");
     // SAFETY: `fill_table` returned `table`, so the storage is live and
     // `table` is one of its root image's fill tables; `SHARD` is shard zero,
     // whose gate `_held` holds until `with` returns, so the `&mut`s formed
     // here are the only references into the keys, fingerprints and place words.
-    with(unsafe { storage.fill_hold(table) }.places)
+    with(unsafe { storage.fill_hold(table) })
 }
 
 fn hold_claims(storage: &Storage<TestPlatform>) -> HoldClaims {
     HoldClaims {
         credits: storage.lease_report().unwrap().reserved,
-        places: with_place_words(storage, |words| {
-            words.iter().map(|&word| Claimed::of(word)).collect()
+        places: with_fill_hold(storage, |hold| {
+            hold.places.iter().map(|&word| Claimed::of(word)).collect()
         }),
         reserved: storage.shard_report(SHARD).unwrap().reserved,
     }
@@ -1564,7 +1569,10 @@ fn a_complete_placement_refused_closed_takes_no_credit_and_names_no_place() {
 /// Two credits, a place word that names a pair and one additional-key claim,
 /// each written by hand behind the refusal, are what a hold that claims ahead
 /// of its check leaves beside its pending pair. Each write moves its own
-/// reading and no other, and the judgment names all three.
+/// reading and no other, and the judgment names all three. Each write names
+/// its word apart from the reading: the lease controls' count, the hold's
+/// place words and the shard control's count. A reading that takes another
+/// word stays as it was behind that write and fails the check there.
 #[test]
 #[should_panic(
     expected = "the refused hold moved the credit count, a place word, the shard's reserved count:"
@@ -1577,7 +1585,7 @@ fn negative_control_claims_left_behind_a_refused_hold_fail_by_the_name_of_each_r
     let credited = hold_claims(&storage);
     assert_eq!(moved_claims(&ahead, &credited), ["the credit count"]);
     let named = Claimed { bucket: 0, pair: 0 };
-    with_place_words(&storage, |words| words[0] = named.word());
+    with_fill_hold(&storage, |hold| hold.places[0] = named.word());
     let placed = hold_claims(&storage);
     assert_eq!(moved_claims(&credited, &placed), ["a place word"]);
     shard_control(&storage).reserved.fetch_add(1, Relaxed);
