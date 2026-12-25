@@ -61,7 +61,11 @@ pub(crate) const PLAYED: &str = "the harness established the mark this takeover 
                                  zone loop's record writes through the product's reconciler behind the \
                                  provider's detach and both listings, with no attach recorded ahead of the \
                                  attach, no end ahead of the detach, no live nomination, no fresh listing \
-                                 of its own and no host report read";
+                                 of its own and no host report read. The last listing that the product \
+                                 takes behind its read of the volume record is the second listing given \
+                                 again, so the exercise shows nothing of an attach between the two: the \
+                                 caller holds every attachment of the volume and lists them once more \
+                                 behind this act";
 pub(crate) const WAITED: &str = "the enrollment ran in a first call of the product's wait and the takeover in a \
                                  second one, as a standby's process that was started again between the two";
 pub(crate) const WRITERS: &str = "one host at a time wrote the store: the former owner's directory was copied \
@@ -556,8 +560,11 @@ impl Taking {
             requested: words.detached_us,
             settle: SETTLE_US,
         };
-        let marked = (steps.deposition(gate, shard, target, standby, former, &peers))
-            .and_then(|witness| steps.mark_deposed(gate, &witness, &peers, &listings, timing));
+        let newest = || Ok(words.listings[1].rows.clone());
+        let marked =
+            (steps.deposition(gate, shard, target, standby, former, &peers)).and_then(|witness| {
+                steps.mark_deposed(gate, &witness, &peers, &listings, timing, newest)
+            });
         self.act("mark", marked)
     }
 }

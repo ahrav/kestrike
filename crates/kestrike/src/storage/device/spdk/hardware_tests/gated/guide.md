@@ -1520,7 +1520,10 @@ the readings, the listings and the copy, and it shows nothing of A's writes behi
 The takeover starts from a mark that the harness established. The zone loop records a standby's attach ahead
 of the attach request, ends the owner's attach ahead of its detach, acts on a live nomination, takes a
 fresh listing of its own and reads its own host report. The harness writes the same records behind the
-provider's detach from the caller's two listings and does none of those. A pass therefore shows the
+provider's detach from the caller's two listings and does none of those. The last listing that the product
+takes behind its read of the volume record is the second listing given again here, so the exercise shows
+nothing of an attach between the two: the caller holds every attachment of the volume and lists them once
+more behind this act. A pass therefore shows the
 product's takeover from a standing mark, and leaves the zone loop's own ordering to its own cases.
 
 A start that is refused ahead of the gated tenure publishes the open record alone and leaves no
