@@ -82,8 +82,23 @@ fn negative_control_a_read_written_through_its_own_client_commits_and_changes_it
     );
 }
 
+/// The file store reports its directory's device and inode, as the file system gives them for the store
+/// directory's name.
+#[test]
+fn a_file_store_s_instance_is_its_directory_s_device_and_inode() {
+    let state = state("instance-directory");
+    let lock = Held::acquire(&state).unwrap();
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let store = LocalStore::over(dir, owner).unwrap();
+    let named = fs::metadata(state.join(STORE_DIR)).unwrap();
+    let reported = store.instance();
+    drop((store, lock));
+    remove(&state);
+    assert_eq!(reported, Instance::directory(named.dev(), named.ino()));
+}
+
 /// The instance is the directory's and not the store value's. A read made through one store value is sent
-/// through the client of a later store value over the same directory: the later run moved the record to the next
+/// through the client of a later store value over the same directory: the later run moved the record to another
 /// version, so the store refuses the write on its condition, the client stays admitted and the record file keeps
 /// every byte.
 #[test]

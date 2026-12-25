@@ -2902,8 +2902,9 @@ fn a_read_that_names_no_namespace_is_refused_through_a_client_of_another_store_i
     );
 }
 
-/// A directory's instance holds its device and its inode apart: a directory of the same inode on another device,
-/// one of another inode on the same device and one whose device and inode are exchanged each differ from it.
+/// A directory's instance holds its device and its inode apart, each in full: a directory of the same inode on
+/// another device, one of another inode on the same device, one whose device and inode are exchanged, and one
+/// that differs in the highest bit of its device or of its inode each differ from it.
 #[test]
 fn a_directory_s_instance_tells_its_device_and_its_inode_apart() {
     use super::store::Instance;
@@ -2913,6 +2914,8 @@ fn a_directory_s_instance_tells_its_device_and_its_inode_apart() {
         Instance::directory(2, 7),
         Instance::directory(1, 8),
         Instance::directory(7, 1),
+        Instance::directory(1 | (1 << 63), 7),
+        Instance::directory(1, 7 | (1 << 63)),
     ] {
         assert_ne!(instance, other);
     }
