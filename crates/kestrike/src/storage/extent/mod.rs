@@ -15,6 +15,8 @@
 //!   A reservation of `n` units from the low end of a run of `L` units changes it by `f(L - n) - f(L)`, a return joining `low..start` and `end..high` by `f(high - low) - f(start - low) - f(high - end)`, and a bulk fill sets it to the sum of `f` over the runs it frees, with `f(L) = L - L mod c`; each update takes maximal free-run lengths from the bitmap, from an index entry that names one, or from the runs a bulk fill marks, so the count is the same whichever runs the index drops.
 //! - Ledger conservation: [`RawPartition`] transitions keep metadata fixed; metadata, free, reserved, resident, retired, and waste sum to the volume's raw bytes after every call.
 //! - Fixed tables: the allocator borrows its root record, its space words and its index nodes ([`index_table_nodes`] for the slot count) from the caller, initializes them in place and keeps their sizes fixed; every call runs without heap allocation.
+//! - Critical level: while a level of whole charges is set, a reservation of fewer units than the charge takes one extent, from a run shorter than a charge or from the units an indexed run holds above its whole charges where one exists, and a reservation below the level's short length that finds neither is refused `NoFit` unless the placeable count stays at or above the level behind it.
+//!   The index names a run by the units above its whole charges among its runs below 256 units and among the long runs of one leaf. No level is set outside the module's tests, so every reservation of a storage follows the fit rule alone.
 //! - Every refusal leaves the bitmap, the summaries, the index, the placeable count and the ledger unchanged; a `NoFit` or `Ledger` refusal debits its search's visits capped at the limit, and a `Length` or `BudgetExhausted` refusal debits nothing.
 //! - An [`ExtentLocator`] packs a start below `2^37` and a length below `2^24` units and decodes to exactly those values; its record-end tail changes neither.
 
@@ -42,6 +44,8 @@ mod partition_tests;
 #[cfg(test)]
 mod placeable_join_tests;
 mod plan;
+#[cfg(test)]
+mod ration_tests;
 #[cfg(test)]
 mod replay_tests;
 #[cfg(test)]

@@ -309,6 +309,27 @@ impl ExtentAllocator<'_> {
         self.long_fit(n)
     }
 
+    /// The key of an indexed run that holds `n` units above its whole charges of `c` units, for `1 <= n < c`: the first key of the lowest exact tree whose length is at least `c` and leaves `n` or more past a multiple of `c`, else the first such key of tree 0's first leaf with a length below the saturated one.
+    /// The lookup counts two visits at most: the tree mask and one first leaf.
+    pub(super) fn index_loose_fit(&mut self, n: u64, c: u64) -> Option<u64> {
+        self.work += 1;
+        let mask = self.root.index.mask;
+        for tree in (c as usize).min(TREES)..TREES {
+            if mask[tree / 64] >> (tree % 64) & 1 != 0 && tree as u64 % c >= n {
+                return Some(self.first_of(tree).key);
+            }
+        }
+        if mask[0] & 1 == 0 {
+            return None;
+        }
+        self.work += 1;
+        let leaf = self.root.index.firsts[0];
+        self.nodes[leaf as usize].0.iter().copied().find(|&key| {
+            let len = key_run(key).1;
+            key != EMPTY && len != SATURATED && len >= c && len % c >= n
+        })
+    }
+
     /// [`index_best_fit`](Self::index_best_fit) for `n` of at least 256 units in tree 0, which holds a key.
     #[inline(never)]
     fn long_fit(&mut self, n: u64) -> Option<Found> {

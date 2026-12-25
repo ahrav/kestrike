@@ -37,6 +37,10 @@ pub(crate) struct ExtentRoot {
     pub(super) charge: u64,
     /// `placeable` sums [`plan::placeable`]`(len, charge)` over the maximal free runs, where `len` is each run's length; the sum is at most the free units.
     pub(super) placeable: u64,
+    /// The critical level of the whole charges, in units: a reservation of fewer than `short` units takes units of a whole charge only where the placeable count stays at or above this level behind it; zero, the value [`ExtentAllocator::init`] writes, rations nothing.
+    pub(super) protect: u64,
+    /// Units below which a reservation is rationed under the critical level: at most the charge, and zero while nothing is rationed.
+    pub(super) short: u64,
 }
 
 /// The refusal an allocator constructor reports for its volume size, full-extent charge, index capacity, tables or held extents.
@@ -177,6 +181,8 @@ enum Fit {
     Indexed { found: Found, start: u64, len: u64 },
     /// The first fit at `start`, which begins the unindexed maximal run `start..high`.
     Fallback { start: u64, high: u64 },
+    /// The indexed maximal run `start..start + len` of at least one whole charge, which holds the reservation above its whole charges.
+    Loose { start: u64, len: u64 },
 }
 
 /// The extent allocator of one volume, over tables it borrows and never grows.
@@ -274,6 +280,8 @@ impl<'t> ExtentAllocator<'t> {
             edge: edge_chunk(payload_units),
             charge,
             placeable: 0,
+            protect: 0,
+            short: 0,
         };
         let mut allocator = Self::attach(root, space, nodes);
         allocator.index_init(capacity);
@@ -420,13 +428,30 @@ impl<'t> ExtentAllocator<'t> {
         }
     }
 
-    /// [`bound`] for an extent of `units` units on this volume and index.
+    /// [`bound`] for an extent of `units` units on this volume and index; under a critical level, with the visits a reservation shorter than a charge adds: the tree mask and one first leaf of the index, and the descent and removal that take a named run's entry out.
     pub(super) fn bound_for(&self, units: u64) -> usize {
-        bound(
-            self.root.payload_units,
-            self.root.index.capacity as usize,
-            units,
-        )
+        let capacity = self.root.index.capacity as usize;
+        let rationed = match self.root.protect {
+            0 => 0,
+            _ => 2 + 4 * index_height(capacity) as usize + 1,
+        };
+        rationed + bound(self.root.payload_units, capacity, units)
+    }
+
+    /// Sets the critical level of the whole charges and the length below which a reservation is rationed, both in units; a level of zero rations nothing.
+    ///
+    /// Under a level a reservation of fewer units than the charge takes one extent and no tail, from the first of these that exists: the fit rule's run, where that run is shorter than a charge or holds the reservation above its whole charges; an indexed run that holds it above its whole charges; the fit rule's run, for a reservation of `short` units or more, or where the placeable count stays at or above the level behind it.
+    /// A reservation none of them places is refused `NoFit`, and a reservation of a charge or more is placed by the fit rule alone.
+    /// So a reservation of fewer than `short` units never lowers the placeable count below the level: the whole charges stay with the reservations that need one, and a short reservation that finds no other run waits for a return.
+    /// A caller that sets a level passes [`bound_for`](Self::bound_for) as each reservation's limit.
+    #[cfg(test)]
+    pub(crate) fn set_protect(&mut self, units: u64, short: u64) {
+        self.root.protect = units;
+        self.root.short = if units == 0 {
+            0
+        } else {
+            short.min(self.root.charge)
+        };
     }
 
     /// Reserves `units` units, with `payload` of them counted as payload bytes and the rest as waste, by the module's fit rule.
@@ -455,6 +480,7 @@ impl<'t> ExtentAllocator<'t> {
     /// Reserves up to `count` adjoining extents of `units` units each, with `payload` bytes of each counted as payload, from the start of the run the fit rule selects for one extent; extent `i` starts `i * units` units after the first.
     /// An indexed fit takes as many of the `count` extents as its run holds; a first-fit fallback takes one.
     /// A `tail` of `(units, payload)` adds one extent right after them when the call takes all `count`, the selected run is the tail's own best fit in the index, and the run's remainder holds the tail.
+    /// Under a critical level a reservation of fewer units than the charge takes one extent and no tail.
     /// The caller passes a `limit` that covers the search, the tail's index lookup and the updates for the whole span requested.
     /// [`reserve`](Self::reserve) inlines this call with `count` fixed at one.
     ///
@@ -514,17 +540,25 @@ impl<'t> ExtentAllocator<'t> {
             _ => return Err(ExtentRefusal::NoFit { units }),
         };
         self.prefetch(match fit {
-            Fit::Indexed { start, .. } | Fit::Fallback { start, .. } => start,
+            Fit::Indexed { start, .. } | Fit::Fallback { start, .. } | Fit::Loose { start, .. } => {
+                start
+            }
         });
+        let rationed = self.root.protect != 0 && n < self.root.charge;
         let taken = match fit {
             // The minimum precedes the narrowing: a run can hold `2^32` or more extents of `n` units.
-            Fit::Indexed { len, .. } if count > 1 => (len / n).min(u64::from(count)) as u32,
+            Fit::Indexed { len, .. } if count > 1 && !rationed => {
+                (len / n).min(u64::from(count)) as u32
+            }
             _ => 1,
         };
         let full = n * u64::from(taken);
         let tail = match (&fit, tail) {
             (Fit::Indexed { found, len, .. }, Some((m, bytes)))
-                if taken == count && tail_key == Some(found.key) && *len - full >= u64::from(m) =>
+                if !rationed
+                    && taken == count
+                    && tail_key == Some(found.key)
+                    && *len - full >= u64::from(m) =>
             {
                 Some((m, bytes))
             }
@@ -576,6 +610,24 @@ impl<'t> ExtentAllocator<'t> {
                 self.split_placeable(high - start, rest_len);
                 start
             }
+            Fit::Loose { start, len } => {
+                self.unindex(start, len);
+                self.mark(start, span, false);
+                self.update(
+                    start,
+                    start + span,
+                    Change::Split {
+                        low: start,
+                        start,
+                        end: start + span,
+                        high: start + len,
+                    },
+                );
+                let (rest, rest_len) = plan::remainder(start, span, start + len);
+                self.offer(rest, rest_len);
+                self.split_placeable(len, rest_len);
+                start
+            }
         };
         self.root.ledger = ledger;
         self.debug_check_placeable();
@@ -591,13 +643,57 @@ impl<'t> ExtentAllocator<'t> {
         })
     }
 
-    /// The placement of `n` units, leaving the tables unchanged: the smallest indexed key at least `(n, 0)`, else first fit, which then finds the maximal run around its start.
-    /// An index miss with a root that shows a fitting run means every fitting run was dropped, so the first fit lies in an unindexed run.
+    /// The placement of `n` units, leaving the tables unchanged: the fit rule's run, and under a critical level, for fewer units than the charge, the first of these that exists: the fit rule's run where it is shorter than a charge or holds the units above its whole charges; an indexed run that holds them above its whole charges; the fit rule's run, for `n` at or above the level's short length, or where the placeable count stays at or above the level behind the reservation. `None` where no run holds `n` units or the level refuses.
     #[inline(always)]
     fn search(&mut self, n: u64) -> Option<Fit> {
         if self.longest_run() < n {
             return None;
         }
+        let fit = self.fit(n)?;
+        let c = self.root.charge;
+        if self.root.protect == 0 || n >= c {
+            return Some(fit);
+        }
+        match self.loose(n, fit) {
+            Ok(fit) => Some(fit),
+            Err(fit) => (n >= self.root.short || self.root.placeable >= self.root.protect + c)
+                .then_some(fit),
+        }
+    }
+
+    /// The run that holds `n` units, fewer than the charge, outside every whole charge: `fit`, the fit rule's run, where it is shorter than a charge or holds them above its whole charges, else an indexed run that holds them above its whole charges.
+    ///
+    /// # Errors
+    ///
+    /// `fit` itself where every run that holds `n` units holds them inside a whole charge, or where the index names no other.
+    fn loose(&mut self, n: u64, fit: Fit) -> Result<Fit, Fit> {
+        let c = self.root.charge;
+        let len = match fit {
+            Fit::Indexed { len, .. } | Fit::Loose { len, .. } => len,
+            Fit::Fallback { start, high } => high - start,
+        };
+        if len < c || len % c >= n {
+            return Ok(fit);
+        }
+        match self.index_loose_fit(n, c) {
+            Some(key) => {
+                let (start, len) = key_run(key);
+                Ok(Fit::Loose { start, len })
+            }
+            None => Err(fit),
+        }
+    }
+
+    /// Whether a reservation of `n` units, fewer than the charge, has a run that holds it outside every whole charge, as [`set_protect`](Self::set_protect) places it.
+    #[cfg(test)]
+    pub(crate) fn holds_loose(&mut self, n: u64) -> bool {
+        self.longest_run() >= n && self.fit(n).is_some_and(|fit| self.loose(n, fit).is_ok())
+    }
+
+    /// The module's fit rule for `n` units a free run holds: the smallest indexed key at least `(n, 0)`, else first fit, which then finds the maximal run around its start.
+    /// An index miss with a root that shows a fitting run means every fitting run was dropped, so the first fit lies in an unindexed run.
+    #[inline(always)]
+    fn fit(&mut self, n: u64) -> Option<Fit> {
         if let Some(found) = self.index_best_fit(n) {
             let (start, mut len) = key_run(found.key);
             if len == SATURATED {
