@@ -6,6 +6,8 @@
 //! run's bound claim holds the function to. The driver stands on the counting seam over the scripted layer, so a
 //! case reads both what the seam counted and what reached the layer below it.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -13,7 +15,7 @@ use spdk_sys as sys;
 
 use super::super::super::attach_tests::CONFIG;
 use super::super::super::checks::IdentityPart;
-use super::super::super::connect_tests::{bound, reservation_calls};
+use super::super::super::connect_tests::{bound, bound_as, reservation_calls};
 use super::super::super::disk::{BoundClaim, SpdkAttachError, attached};
 use super::super::super::disk_tests::{Call, SCRIPT, Scripted, calls};
 use super::super::super::native::Native;
@@ -27,7 +29,7 @@ use super::seam_tests::ignored;
 use super::station::{Station, limits, scripted};
 use crate::bind::authority_tests::{Placement, Setup};
 use crate::bind::fixture::data_opened;
-use crate::bind::{INSTANCE_MARK, InstanceMark, NvmeBinding};
+use crate::bind::{DeviceKind, INSTANCE_MARK, InstanceMark, NvmeBinding};
 use crate::failover::admission::AdmissionError;
 use crate::failover::restart::LocalSource;
 use crate::native::{Environment, registration_tests};
@@ -914,17 +916,149 @@ fn a_record_of_no_reservation_device_leaves_the_function_unopened() {
 fn mappings_read_ahead_of_the_lock_are_held_to_the_ones_the_lock_reads() {
     let rig = rig("0000:d1:1f.0", left_enabled);
     let locked = rig.setup.lock.mappings().unwrap();
-    assert_eq!(locked_as_read(&rig.setup.lock, &locked), Ok(()));
+    assert_eq!(locked_as_read(&rig.setup.lock, &locked, None), Ok(()));
     let mut other = locked.clone();
     other.nvme.as_mut().unwrap().bdf = "0000:d1:00.0".to_owned();
     assert_eq!(
-        locked_as_read(&rig.setup.lock, &other),
+        locked_as_read(&rig.setup.lock, &other, None),
         Err(
             "the mappings KESTRIKE_MAPPINGS names are not the ones the owner lock holds: the variable names the \
              state directory's own mappings file, and nothing changes it between the two reads"
                 .to_owned()
         )
     );
+}
+
+/// The volume of the binder's sample record, which each rig's locked mappings hold.
+const VOLUME: &str = "vol-0123456789abcdef0";
+
+/// The reason a case that was handed a volume ends with, where its locked mappings do not record that volume on
+/// a row whose serial is the volume ID.
+const UNRECORDED: &str = "the mappings the owner lock holds do not record the volume KESTRIKE_FIS_EXPECTED_VOLUME \
+                          names on a kind and PCI pair whose serial is the volume ID: a fault case runs on the \
+                          volume its start handed it and on no other device";
+
+/// The identity row of an `ebs` volume on the EBS controller, whose serial is the volume ID.
+const EBS: (DeviceKind, (u16, u16)) = (DeviceKind::Ebs, (0x1d0f, 0x8061));
+
+/// The identity row of a local NVMe device, whose serial the operator states.
+const LOCAL: (DeviceKind, (u16, u16)) = (DeviceKind::Nvme, (0x1d0f, 0xcd01));
+
+/// The check's answer as a case takes it: the device step, which `steps` counts, runs only behind `Ok`.
+fn stepped(answer: Result<(), String>, steps: &mut u32) -> Result<(), String> {
+    if answer.is_ok() {
+        *steps += 1;
+    }
+    answer
+}
+
+/// A case that was handed a volume takes its device step only where the mappings its owner lock holds record
+/// that volume. Over the `ebs` record on the EBS controller, whose serial is the volume ID, the record's own
+/// volume passes; another volume, and the record's volume with a byte behind it that is no UTF-8, are refused
+/// with the reason of their own and take no step.
+#[test]
+fn a_handed_volume_that_the_locked_mappings_do_not_record_takes_no_device_step() {
+    let rig = rig("0000:d3:00.0", left_enabled);
+    let read = rig.setup.lock.mappings().unwrap();
+    let entry = read.nvme.as_ref().unwrap();
+    assert_eq!(
+        (entry.volume.as_str(), (entry.kind, entry.pci)),
+        (VOLUME, EBS),
+        "premise: the rig's record is the sample volume on the EBS controller"
+    );
+    let undecodable = [VOLUME.as_bytes(), &[0xff]].concat();
+    let rows: [(&OsStr, Result<(), String>, u32); 3] = [
+        (
+            OsStr::new("vol-0fedcba9876543210"),
+            Err(UNRECORDED.to_owned()),
+            0,
+        ),
+        (OsStr::new(VOLUME), Ok(()), 1),
+        (
+            OsStr::from_bytes(&undecodable),
+            Err(UNRECORDED.to_owned()),
+            0,
+        ),
+    ];
+    for (handed, answer, taken) in rows {
+        let mut steps = 0;
+        assert_eq!(
+            stepped(
+                locked_as_read(&rig.setup.lock, &read, Some(handed)),
+                &mut steps
+            ),
+            answer,
+            "{handed:?}"
+        );
+        assert_eq!(steps, taken, "{handed:?}");
+    }
+}
+
+/// A local device's record that carries the handed volume as its name stands on a row whose serial the operator
+/// states, so the volume alone does not pass it: the case is refused with the same reason and takes no step.
+#[test]
+fn a_local_device_recorded_under_the_handed_volume_takes_no_device_step() {
+    let setup = bound_as("0000:d3:01.0", Some(false), Some(LOCAL));
+    let read = setup.lock.mappings().unwrap();
+    let entry = read.nvme.as_ref().unwrap();
+    assert_eq!(
+        (entry.volume.as_str(), (entry.kind, entry.pci)),
+        (VOLUME, LOCAL),
+        "premise: the local device's record names the handed volume"
+    );
+    let mut steps = 0;
+    assert_eq!(
+        stepped(
+            locked_as_read(&setup.lock, &read, Some(OsStr::new(VOLUME))),
+            &mut steps
+        ),
+        Err(UNRECORDED.to_owned())
+    );
+    assert_eq!(steps, 0);
+}
+
+/// A case that is handed no volume holds its two reads equal and nothing more: it takes its step over the `ebs`
+/// record and over a local device's record alike.
+#[test]
+fn a_case_handed_no_volume_takes_its_step_over_a_volume_and_over_a_local_device() {
+    let rig = rig("0000:d3:02.0", left_enabled);
+    let local = bound_as("0000:d3:03.0", Some(false), Some(LOCAL));
+    for (lock, row) in [(&rig.setup.lock, EBS), (&local.lock, LOCAL)] {
+        let read = lock.mappings().unwrap();
+        let entry = read.nvme.as_ref().unwrap();
+        assert_eq!((entry.kind, entry.pci), row, "premise: the record's row");
+        let mut steps = 0;
+        assert_eq!(
+            stepped(locked_as_read(lock, &read, None), &mut steps),
+            Ok(()),
+            "{row:?}"
+        );
+        assert_eq!(steps, 1, "{row:?}");
+    }
+}
+
+/// Mappings that differ across the lock are refused with their own reason whatever volume was handed: here the
+/// locked record's volume is handed, and the read ahead of the lock names another volume.
+#[test]
+fn mappings_that_differ_across_the_lock_are_refused_ahead_of_the_handed_volume() {
+    let rig = rig("0000:d3:04.0", left_enabled);
+    let locked = rig.setup.lock.mappings().unwrap();
+    assert_eq!(locked.nvme.as_ref().unwrap().volume, VOLUME);
+    let mut other = locked.clone();
+    other.nvme.as_mut().unwrap().volume = "vol-0fedcba9876543210".to_owned();
+    let mut steps = 0;
+    assert_eq!(
+        stepped(
+            locked_as_read(&rig.setup.lock, &other, Some(OsStr::new(VOLUME))),
+            &mut steps
+        ),
+        Err(
+            "the mappings KESTRIKE_MAPPINGS names are not the ones the owner lock holds: the variable names the \
+             state directory's own mappings file, and nothing changes it between the two reads"
+                .to_owned()
+        )
+    );
+    assert_eq!(steps, 0);
 }
 
 /// A kill run registers its arena only under an IOMMU: its process dies with its controller enabled, which in

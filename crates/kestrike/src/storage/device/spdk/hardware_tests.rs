@@ -75,6 +75,8 @@ pub(crate) use cell::owner::cpus_of;
 pub use cell::subcommands::main as measure;
 
 #[cfg(test)]
+use std::ffi::OsStr;
+#[cfg(test)]
 use std::path::Path;
 #[cfg(test)]
 use std::sync::Arc;
@@ -99,7 +101,7 @@ use super::disk_tests::{SCRIPT, Scripted, limits};
 #[cfg(test)]
 use super::native::{Native, Spdk};
 #[cfg(test)]
-use crate::bind::{Host, Mappings, OwnerLock};
+use crate::bind::{Host, Mappings, OwnerLock, SerialRule, identity_row};
 #[cfg(test)]
 use crate::native::{
     ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationStep, Reserved, Watchdog,
@@ -597,14 +599,23 @@ fn mapped() -> (std::path::PathBuf, Mappings) {
     (path, mappings)
 }
 
-/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller. The
-/// mappings read through the variable's path, ahead of the lock, are held to the ones the lock reads
-/// ([`locked_as_read`]) before the environment is given their address.
+/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller, for a
+/// case that is handed no volume: [`bound_to`] with no expectation.
 #[cfg(test)]
 fn bound() -> (OwnerLock, Environment) {
+    bound_to(None)
+}
+
+/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller. The
+/// mappings read through the variable's path, ahead of the lock, are held to the ones the lock reads, and those
+/// to `expected`, the volume the case was handed, where one is given ([`locked_as_read`]), before the environment
+/// is given their address. A refusal panics ahead of the environment's initialization, so the case takes no
+/// device step.
+#[cfg(test)]
+fn bound_to(expected: Option<&OsStr>) -> (OwnerLock, Environment) {
     let (path, mappings) = mapped();
     let lock = OwnerLock::acquire(path.parent().unwrap()).unwrap();
-    locked_as_read(&lock, &mappings).unwrap_or_else(|why| panic!("{why}"));
+    locked_as_read(&lock, &mappings, expected).unwrap_or_else(|why| panic!("{why}"));
     // SAFETY: reads this thread's CPU.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).unwrap();
     let allowed = [address(
@@ -629,16 +640,43 @@ fn bound() -> (OwnerLock, Environment) {
 /// differ where the variable names another file than the state directory's own, or the file changed between the
 /// two reads.
 ///
+/// Where the two are equal and `expected` is given, the locked mappings pass only where they record an NVMe
+/// entry whose `volume` is `expected`, byte for byte, on a kind and PCI pair whose row of the binder's identity
+/// table takes the volume ID as its serial ([`identity_row`]). A local device recorded under that volume's name
+/// stands on a row whose serial the operator states, and is refused. The binder refuses a bind and a release
+/// while the lock is held, so neither replaces the entry that passed until the case drops its lock.
+///
 /// # Errors
 ///
-/// In words: the lock's mappings do not read, or are not the ones read ahead of the lock.
+/// In words, the first that holds: the lock's mappings do not read; they are not the ones read ahead of the lock;
+/// they do not record `expected` on a row whose serial is the volume ID.
 #[cfg(test)]
-fn locked_as_read(lock: &OwnerLock, read: &Mappings) -> Result<(), String> {
+fn locked_as_read(
+    lock: &OwnerLock,
+    read: &Mappings,
+    expected: Option<&OsStr>,
+) -> Result<(), String> {
     let locked = lock
         .mappings()
         .map_err(|error| format!("the owner lock's mappings file does not read: {error:?}"))?;
     if &locked == read {
-        return Ok(());
+        let Some(expected) = expected else {
+            return Ok(());
+        };
+        let held = locked.nvme.as_ref().is_some_and(|entry| {
+            OsStr::new(&entry.volume) == expected
+                && identity_row(entry.kind, entry.pci)
+                    .is_some_and(|row| row.serial == SerialRule::VolumeId)
+        });
+        if held {
+            return Ok(());
+        }
+        return Err(
+            "the mappings the owner lock holds do not record the volume KESTRIKE_FIS_EXPECTED_VOLUME names on a \
+             kind and PCI pair whose serial is the volume ID: a fault case runs on the volume its start handed it \
+             and on no other device"
+                .to_owned(),
+        );
     }
     Err(
         "the mappings KESTRIKE_MAPPINGS names are not the ones the owner lock holds: the variable names the \
@@ -2122,9 +2160,17 @@ fn io_timeouts<N: Native>(volume: &mut SpdkVolume<'_, '_, '_, N>) -> (u64, Optio
 /// and, once the controller marks the fault ended, checks a read or a fill
 /// exact at normal latency. A stop row closes the volume with the read
 /// outstanding; a stop it cannot prove keeps every hold and parks.
+///
+/// The row runs on the volume its start handed it. Its first act reads `KESTRIKE_FIS_EXPECTED_VOLUME` as the
+/// operating system holds the value, and panics where the variable is absent; a value that is no UTF-8 stays a
+/// handed volume, one that equals no recorded volume. [`bound_to`] then ends the row, ahead of the environment
+/// and of every device step, unless the mappings its owner lock holds record that volume on a row whose serial
+/// is the volume ID.
 #[cfg(test)]
 fn under_fault(fault: Fault) {
-    let (mut lock, env) = bound();
+    let handed =
+        std::env::var_os("KESTRIKE_FIS_EXPECTED_VOLUME").expect("the controller's contract volume");
+    let (mut lock, env) = bound_to(Some(handed.as_os_str()));
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     faulted(fault, &mut lock, &env, &arena);
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();

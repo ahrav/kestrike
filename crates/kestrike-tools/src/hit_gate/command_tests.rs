@@ -819,8 +819,54 @@ fn the_recorded_document_names_its_three_scripts_by_digest_and_its_judge_is_the_
 /// leaves it when the rows are recorded again over a manifest that holds it. One recorded value
 /// follows the committed manifest and not the recorded one: the receipt's `manifest_sha256` in the
 /// `stdout` of the row `judge over the committed manifest in place`, which runs over the committed
-/// file. The change that adds a profile here also writes that file's SHA-256 there.
+/// file. The change that adds a profile here also writes that file's SHA-256 there, and so does the
+/// change that adds [`INPUT_ADDED_SINCE_THE_RECORDING`] to a case.
 const ADDED_SINCE_THE_RECORDING: [&str; 2] = ["ena-failed-start", "spdk-grant-shape"];
+
+/// The input that cases of the committed manifest gained since the rows were recorded: the name
+/// under which the fault controller hands a fault case its volume. The recorded rows replay none of
+/// the cases that gained it.
+const INPUT_ADDED_SINCE_THE_RECORDING: &str = "KESTRIKE_FIS_EXPECTED_VOLUME";
+
+/// The cases that gained [`INPUT_ADDED_SINCE_THE_RECORDING`], each by its id: the one case of the
+/// profile `fis-read`, of `fis-write` and of `fis-stop`.
+const CASES_OF_THE_ADDED_INPUT: [&str; 3] = [
+    "storage::device::spdk::hardware_tests::a_read_under_an_injected_fault_reports_its_timeout_and_ends_exact_at_its_late_terminal",
+    "storage::device::spdk::hardware_tests::a_write_under_an_injected_fault_reports_its_timeout_and_reads_back_exact",
+    "storage::device::spdk::hardware_tests::a_stop_under_an_injected_fault_with_a_read_outstanding_is_proven_or_holds_custody",
+];
+
+/// `manifest` with [`INPUT_ADDED_SINCE_THE_RECORDING`] taken out of the line of the case `id`,
+/// where it stands once: as the member that follows `KESTRIKE_FIS_DEADLINE_SECONDS` and ends a
+/// list, which the comparison with the recorded manifest then holds to the case's `inputs`.
+///
+/// # Panics
+///
+/// Where `manifest` holds no line of such a case, or two, or the line holds the name otherwise than
+/// once in that place.
+fn without_added_input(manifest: &str, id: &str) -> String {
+    let opening = format!("        {{\"id\": \"{id}\", ");
+    let last = "\"KESTRIKE_FIS_DEADLINE_SECONDS\"";
+    let added = format!("{last}, \"{INPUT_ADDED_SINCE_THE_RECORDING}\"]");
+    let lines: Vec<&str> = manifest.split_inclusive('\n').collect();
+    let declared: Vec<usize> = (0..lines.len())
+        .filter(|&at| lines[at].starts_with(&opening))
+        .collect();
+    assert_eq!(declared.len(), 1, "the manifest holds the case {id} once");
+    let line = lines[declared[0]];
+    assert_eq!(
+        (
+            line.matches(&added).count(),
+            line.matches(INPUT_ADDED_SINCE_THE_RECORDING).count()
+        ),
+        (1, 1),
+        "the case {id} names {INPUT_ADDED_SINCE_THE_RECORDING} once, as the last of a list"
+    );
+    let cut = line.replacen(&added, &format!("{last}]"), 1);
+    let ahead = lines[..declared[0]].iter().copied();
+    let behind = lines[declared[0] + 1..].iter().copied();
+    ahead.chain([cut.as_str()]).chain(behind).collect()
+}
 
 /// `manifest` with the lines of the profile `id` taken out: the line that opens it at the profiles'
 /// indent, the lines of its roles below, and the line that closes it.
@@ -846,16 +892,26 @@ fn without_profile(manifest: &str, id: &str) -> String {
 #[test]
 fn the_committed_manifest_checks_and_judges_no_pass() {
     let committed = fs::read_to_string(top().join(MANIFEST)).expect("the committed manifest reads");
+    assert_eq!(
+        committed.matches(INPUT_ADDED_SINCE_THE_RECORDING).count(),
+        CASES_OF_THE_ADDED_INPUT.len(),
+        "the committed manifest names {INPUT_ADDED_SINCE_THE_RECORDING} on the cases of \
+         CASES_OF_THE_ADDED_INPUT and nowhere else"
+    );
+    let recorded = CASES_OF_THE_ADDED_INPUT
+        .iter()
+        .fold(committed.clone(), |text, id| without_added_input(&text, id));
     let recorded = ADDED_SINCE_THE_RECORDING
         .iter()
-        .fold(committed.clone(), |text, id| without_profile(&text, id));
+        .fold(recorded, |text, id| without_profile(&text, id));
     assert!(
         recorded == input("manifest"),
-        "the committed manifest, with exactly the profiles of ADDED_SINCE_THE_RECORDING taken out, is \
-         the recorded one; where it changes otherwise, the rows are recorded again in a checkout of \
+        "the committed manifest, with exactly the profiles of ADDED_SINCE_THE_RECORDING and the input \
+         KESTRIKE_FIS_EXPECTED_VOLUME of the cases of CASES_OF_THE_ADDED_INPUT taken out, is the \
+         recorded one; where it changes otherwise, the rows are recorded again in a checkout of \
          commit 03158855b88a152aed10f333d5d8ad9be557997f, the last to hold the whole \
          scripts/hit-gate.py, with the changed manifest committed on top. The recorded rows replay \
-         none of the listed profiles"
+         none of the listed profiles and none of the listed cases"
     );
     let manifest = json::parse_unique(&committed).expect("the committed manifest is JSON");
     // The lines taken out end at a line's spelling, so the profiles' names are held as well: a
