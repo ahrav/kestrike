@@ -15,7 +15,7 @@ use super::checker::PROFILED;
 use super::completion::Completion;
 use super::controls::control_gaps;
 use super::envelope::{
-    Executed, console_gaps, evidence_text, filled, get, iterated, namespace_ids,
+    ARCHIVE_ROWS, Executed, console_gaps, evidence_text, filled, get, iterated, namespace_ids,
     qualification_gaps, shown,
 };
 use super::evidence::{opened, read_once};
@@ -25,7 +25,7 @@ use super::shared::READ_LIMIT;
 use super::values::{items, key, member, members, said};
 use super::workspace::{contract_passed, raw_gaps};
 use crate::json::{Integer, Object, Text, Value};
-use crate::qualified_envelope::Domain;
+use crate::qualified_envelope::{Domain, archive_rows_gap};
 use crate::text::text;
 use crate::{python, tla_check};
 
@@ -65,6 +65,8 @@ pub struct Workspace<'a> {
     pub processes: &'a [&'a OsStr],
     /// The most MiB a library test process may peak at.
     pub peak_mib: &'a Integer,
+    /// `tree_mib` bounds a library test process's tree in MiB.
+    pub tree_mib: Option<&'a Integer>,
     pub unheld_gap: UnheldGap<'a>,
 }
 
@@ -238,6 +240,7 @@ enum Read {
 struct Judged {
     pins: Read,
     console: Read,
+    rows: Read,
 }
 
 /// `input_refusals` refuses, as `unbound-input`, each name of `required` that `inputs` lacks,
@@ -256,6 +259,7 @@ fn input_refusals(
     let mut judged = Judged {
         pins: Read::Unnamed,
         console: Read::Unnamed,
+        rows: Read::Unnamed,
     };
     for name in required {
         if inputs.get_text(name).is_none() {
@@ -298,6 +302,7 @@ fn input_refusals(
         let kept = match name.to_str() {
             Some("pins.txt") => &mut judged.pins,
             Some("run.txt") if console => &mut judged.console,
+            Some(ARCHIVE_ROWS) => &mut judged.rows,
             _ => continue,
         };
         if !committed {
@@ -703,6 +708,7 @@ pub fn credit<'a>(
         contract_case,
         processes,
         peak_mib,
+        tree_mib,
         unheld_gap,
     } = lane.workspace;
     if workspace && !contract_passed(lane.evidence, &inputs, contract_case)? {
@@ -713,7 +719,9 @@ pub fn credit<'a>(
         );
         refusals.refuse("missing-result", reason);
     }
-    if workspace && let Some(reason) = peak_gap(lane.evidence, &inputs, processes, peak_mib)? {
+    if workspace
+        && let Some(reason) = peak_gap(lane.evidence, &inputs, processes, peak_mib, tree_mib)?
+    {
         refusals.refuse("missing-result", reason);
     }
     if job == "qemu" {
@@ -731,6 +739,11 @@ pub fn credit<'a>(
         }
     }
     if let Some(domain) = enveloped {
+        if let Read::Bound(rows) = &judged.rows
+            && let Some(gap) = archive_rows_gap(rows)
+        {
+            refusals.refuse("unqualified", gap.sentence(&Text::from(ARCHIVE_ROWS)));
+        }
         for (code, reason) in qualification_gaps(domain, receipt, inventory, lane.top)? {
             refusals.refuse(code, reason);
         }

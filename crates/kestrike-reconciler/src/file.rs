@@ -1,14 +1,17 @@
-//! `read` opens a path once with `O_NONBLOCK`, so a FIFO opens immediately even when it has no writer, and accepts
+//! `read` rejects a FIFO with `FileError::NotRegular`, leaving a waiting writer blocked.
+//! `read` accepts
 //! only a regular file of at most its limit that belongs to root or to the process's user and whose group and other
 //! write bits are clear. A key file ([`Access::Private`]) must belong to the process's user and give no permission
 //! to its group or to others. The checks read the opened file, the inode whose bytes `read` returns; the
 //! directories above it are the deployment's to protect.
 
+use std::ffi::OsString;
 use std::fmt;
-use std::fs::{Metadata, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug)]
 pub enum FileError {
@@ -66,6 +69,98 @@ fn trusted(owner: u32, user: u32) -> bool {
     owner == 0 || owner == user
 }
 
+/// A file's or a directory's device and inode numbers.
+pub(crate) type Place = (u64, u64);
+
+/// `passed` applies this limit to the entire path resolution, including nested symbolic links.
+const LINKS_MAX: usize = 40;
+
+enum Step {
+    Root,
+    Up,
+    Name(OsString),
+}
+
+/// `steps` returns the components in reverse, so `Vec::pop` yields them in path order.
+fn steps(path: &Path) -> Vec<Step> {
+    let step = |component| match component {
+        Component::RootDir => Some(Step::Root),
+        Component::ParentDir => Some(Step::Up),
+        Component::Normal(name) => Some(Step::Name(name.to_owned())),
+        Component::CurDir | Component::Prefix(_) => None,
+    };
+    path.components().rev().filter_map(step).collect()
+}
+
+/// `passed` identifies, by device and inode number, each directory in which the resolution of the absolute `path`
+/// looks a name up, including the directories that a symbolic link's target passes.
+///
+/// # Errors
+///
+/// `passed` returns `ELOOP` when resolution encounters a symbolic link after following [`LINKS_MAX`] links.
+pub(crate) fn passed(path: &Path) -> Result<Vec<Place>, FileError> {
+    route(path).map(|(passed, _)| passed)
+}
+
+/// `route` returns [`passed`]'s directory identities and the resolved entry's `(device, inode)` pair.
+fn route(path: &Path) -> Result<(Vec<Place>, Place), FileError> {
+    let mut rest = steps(path);
+    let mut at = PathBuf::from("/");
+    let mut passed = Vec::new();
+    let mut links = 0;
+    while let Some(step) = rest.pop() {
+        let name = match step {
+            Step::Root => {
+                at = PathBuf::from("/");
+                continue;
+            }
+            Step::Up => {
+                at.pop();
+                continue;
+            }
+            Step::Name(name) => name,
+        };
+        let held = std::fs::metadata(&at).map_err(FileError::Io)?;
+        passed.push((held.dev(), held.ino()));
+        let entry = at.join(name);
+        let meta = std::fs::symlink_metadata(&entry).map_err(FileError::Io)?;
+        if !meta.is_symlink() {
+            at = entry;
+            continue;
+        }
+        links += 1;
+        if links > LINKS_MAX {
+            return Err(FileError::Io(io::Error::from_raw_os_error(libc::ELOOP)));
+        }
+        let target = std::fs::read_link(&entry).map_err(FileError::Io)?;
+        rest.extend(steps(&target));
+    }
+    let end = std::fs::metadata(&at).map_err(FileError::Io)?;
+    Ok((passed, (end.dev(), end.ino())))
+}
+
+/// `pin` must be an `O_PATH` descriptor of the calling thread. `/proc/thread-self/fd` names that thread's
+/// descriptor table; `/proc/self/fd` names the thread group leader's.
+fn reopened(pin: &File) -> io::Result<File> {
+    let reopen = |error: io::Error| {
+        let named = format!("the reopen of the checked file through /proc/thread-self/fd: {error}");
+        io::Error::new(error.kind(), named)
+    };
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(format!("/proc/thread-self/fd/{}", pin.as_raw_fd()))
+        .map_err(reopen)?;
+    let opened = file.metadata().map_err(reopen)?;
+    let pinned = pin.metadata().map_err(reopen)?;
+    if (opened.dev(), opened.ino()) != (pinned.dev(), pinned.ino()) {
+        return Err(io::Error::other(
+            "the reopen through /proc/thread-self/fd reached another file than the checked one",
+        ));
+    }
+    Ok(file)
+}
+
 /// The bytes of the regular file at the absolute `path`, at most `limit` of them, under the rule `access` names.
 ///
 /// # Errors
@@ -75,15 +170,42 @@ fn trusted(owner: u32, user: u32) -> bool {
 /// [`FileError::NotRegular`], [`FileError::Owner`], [`FileError::Writable`], [`FileError::Shared`],
 /// [`FileError::TooLarge`], or [`FileError::Io`] for a failed open, metadata read or read.
 pub fn read(path: &Path, limit: u64, access: Access) -> Result<Vec<u8>, FileError> {
+    bytes(&pinned(path, access)?, limit)
+}
+
+/// `read_passed` returns [`read`]'s bytes and [`passed`]'s directory identities, read while the checked file is
+/// held open.
+///
+/// # Errors
+///
+/// `read_passed` returns [`FileError::Io`] when the walk ends at another file than the checked one.
+pub(crate) fn read_passed(
+    path: &Path,
+    limit: u64,
+    access: Access,
+) -> Result<(Vec<u8>, Vec<Place>), FileError> {
+    let pin = pinned(path, access)?;
+    let (passed, end) = route(path)?;
+    let meta = pin.metadata().map_err(FileError::Io)?;
+    if end != (meta.dev(), meta.ino()) {
+        return Err(FileError::Io(io::Error::other(
+            "the path came to name another file while it was read",
+        )));
+    }
+    Ok((bytes(&pin, limit)?, passed))
+}
+
+/// `pinned` returns a descriptor for the file that passed [`read`]'s checks.
+fn pinned(path: &Path, access: Access) -> Result<File, FileError> {
     if !path.is_absolute() {
         return Err(FileError::Relative);
     }
-    let file = OpenOptions::new()
+    let pin = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .custom_flags(libc::O_PATH)
         .open(path)
         .map_err(FileError::Io)?;
-    let meta = file.metadata().map_err(FileError::Io)?;
+    let meta = pin.metadata().map_err(FileError::Io)?;
     if !meta.is_file() {
         return Err(FileError::NotRegular);
     }
@@ -96,6 +218,11 @@ pub fn read(path: &Path, limit: u64, access: Access) -> Result<Vec<u8>, FileErro
     if access == Access::Private && !private(&meta).map_err(FileError::Io)? {
         return Err(FileError::Shared);
     }
+    Ok(pin)
+}
+
+fn bytes(pin: &File, limit: u64) -> Result<Vec<u8>, FileError> {
+    let file = reopened(pin).map_err(FileError::Io)?;
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
