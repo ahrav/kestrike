@@ -2118,9 +2118,14 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   so a row of the port list for one line of a literal covers no start on another: two forms on
   two lines of one literal are two starting lines, and two on one line are one. The rule reads a
   literal's text one line at a time. A line that a backslash at a line's end carries on is one
-  line of the text, and its form stands on the line of the source on which it opens, also where
-  the name stands on the next: `"exec \` with `python3 run"` on the line below is a starting
-  line at the first of the two. The first form stands on the line on which its literal opens,
+  line of the text, and where it stands on more lines of the source than one its form stands on
+  each of those lines that holds a byte of the text which the literal spells, whichever of them
+  holds the form's own bytes: `"exec \` with `python3 run"` on the line below is a starting
+  line at both of the two, and so are `"set -e; \` and `exec python3 run"` below it. Each such
+  line needs its own row of the port list, and a start added or rewritten on any of them is a
+  line with no row. A line of the source that holds white space alone, which the backslash takes
+  with the line feed, or nothing but the backslash that carries the text on, holds no such byte
+  and is no starting line. The first form stands on the line on which its literal opens,
   where its `#!` stands. An `exec` of an absolute path in a script's text, which the item above
   takes with the line on which the literal opens, is a line of that item alone and no starting
   line beside it.
@@ -2219,11 +2224,7 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   `Command::new(String::from("python3"))`, which passes the reader of ordinary calls as a
   literal in parentheses does: that reader takes a literal of the name with a method call
   directly behind it, as `Command::new("python3".to_owned())`, as a line of the class on a
-  program's name, which no row of the port list passes, and reads no other conversion. And the
-  place of a form on a line of a literal's text that a
-  backslash at a line's end carries on: such a line is one line of the text, reported at the line
-  of the source on which it opens, so a row of the port list for that line stands for the lines
-  it is carried on to as well;
+  program's name, which no row of the port list passes, and reads no other conversion;
 - a start of Python in a file outside the classes above, as a source in another language than Rust;
 - a new helper written in shell that starts no Python, at the hooks and in the build: the rule on a
   tree fails no file for being a shell file, and

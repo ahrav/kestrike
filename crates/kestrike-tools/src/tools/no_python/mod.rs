@@ -119,8 +119,10 @@ fn help() -> String {
          spaces or tabs, and python, alone or with a version, as the executable's one shell\n\
          word, by itself or as the last part of a path. The text is read one line at a time,\n\
          with the escapes \\n, \\r, \\t, \\0, \\\\, \\' and \\\" as the bytes they spell, and the\n\
-         second form stands on the line of the file that holds it, a line that a backslash at\n\
-         its end carries on counting with the line it opens on. The second form is read in the\n\
+         second form stands on the line of the file that holds it. A line of the text that a\n\
+         backslash at a line's end carries on is one line of the text, and its form stands on\n\
+         each line of the file that holds a byte of that line which the literal spells, so\n\
+         each such line needs its own row of the port list. The second form is read in the\n\
          file's code as well, outside its comments: a word that ends in exec or env, spaces or\n\
          tabs behind it, and the executable's word. A line that holds a quote mark followed by\n\
          # can wait in no row of the port list, and its cure is its removal.\n\n\

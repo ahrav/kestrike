@@ -1282,8 +1282,14 @@ fn calls(ahead: &[u8]) -> bool {
 /// A comment and a char literal hold no form. A form of `exec` or `env` stands on the line of
 /// the source that holds it, and two forms on one line are one line of the list. A form of the
 /// code stands on its line. A literal's text is read one line at a time, a line that a
-/// backslash at a line's end carries on being one line by [`carried`], and a form of it stands
-/// on the line of the source on which that line of the text opens. The first form stands on
+/// backslash at a line's end carries on being one line by [`carried`]. A form of a line of the
+/// text that stands on one line of the source stands on that line. A form of a line of the
+/// text that a backslash carries over more lines of the source than one stands on each of
+/// those lines that holds a byte of the text which the literal spells, whichever of them
+/// holds the form's own bytes: a row of the port list then stands for one line of the source
+/// alone, and a start added or rewritten on any of them is a line with no row. A line of the
+/// source that holds white space alone, which the backslash takes with the line feed, or only
+/// the backslash that carries the text on, holds no such byte. The first form stands on
 /// the line on which its literal opens, where its `#!` stands. So does an `exec` of an
 /// absolute path in a script's text, which [`launches`] takes with the line on which the
 /// literal opens: the form stays on that line, so the one start is one finding. A
@@ -1381,9 +1387,27 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                             // An `exec` of an absolute path in a script's text is a line of
                             // the class on a program's name, on the line on which the
                             // literal opens.
-                            let classed = scripted && lines.any(executes);
-                            let on = if classed { open } else { lined(from + at) };
-                            formed(&mut opened, on)?;
+                            if scripted && lines.any(executes) {
+                                formed(&mut opened, open)?;
+                            } else {
+                                // Every other form stands on each line of the source that
+                                // holds a byte of this line of the text which the literal
+                                // spells. Behind the first, a line of the source opens in
+                                // the white space that the backslash ahead of it takes, and
+                                // a line that holds nothing more, or only the backslash
+                                // that carries the text on, holds no such byte.
+                                let mut on = from + at;
+                                for part in line.split_inclusive(|&byte| byte == b'\n') {
+                                    let left = match on > from + at {
+                                        true => part.trim_ascii_start(),
+                                        false => part,
+                                    };
+                                    if !matches!(left, b"" | b"\\\n" | b"\\\r\n") {
+                                        formed(&mut opened, lined(on))?;
+                                    }
+                                    on += part.len();
+                                }
+                            }
                         }
                     }
                     at += length;

@@ -1696,6 +1696,74 @@ fn a_start_rewritten_in_a_listed_literal_together_with_its_row_fails_the_hosted_
     );
 }
 
+/// The path and the first line of the source of the two cases below, whose literal a backslash
+/// at that line's end carries on to the next line of the source: the two are one line of the
+/// literal's text.
+const CARRIED: (&str, &str) = ("src/plant.rs", "    script(\"set -e; \\");
+
+/// The text of the source at [`CARRIED`] whose literal goes on with `behind` on its next line.
+fn carried(behind: &str) -> String {
+    format!("fn plant() {{\n{}\n{behind}\n}}\n", CARRIED.1)
+}
+
+/// A row for one line of the source stands for no other line that a backslash carries the same
+/// line of a literal's text on to. The first parent holds a literal whose first line of text
+/// stands on two lines of the source, with an `exec` of the interpreter on the second, and
+/// lists both lines: its tree passes. The commit rewrites the second line to two other starts
+/// and keeps the first line and both rows byte for byte: its tree fails for the line that no
+/// row holds and for the row that no line takes, in the tool's verdict on the commit and in
+/// the hosted step alike. A reading that reports the forms of such a line of the text on the
+/// line of the source on which it opens holds the first parent to the row of that line alone,
+/// and passes the commit's start on that row.
+#[test]
+fn a_start_rewritten_on_a_line_that_a_listed_line_is_carried_on_to_fails_the_hosted_step() {
+    let repo = passing("no-python-range-carried-rewritten");
+    let (path, opener) = CARRIED;
+    let first = "        exec python3 first\");";
+    let other = "        exec python3 other; exec python3 third\");";
+    added(&repo, path, &carried(first));
+    added(
+        &repo,
+        LEFT_PATH,
+        &with_rows(&[(path, opener), (path, first)]),
+    );
+    let parent = repo.commit(NOTHING);
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        passed(&parent)
+    );
+    added(&repo, path, &carried(other));
+    let tip = repo.commit(NOTHING);
+    let started = format!("{path}: the line starts a Python interpreter: {other}");
+    let gone = format!(
+        "{path}: the port list names a line the file does not hold; remove its row from the \
+         list: {first}"
+    );
+    let refused = || (Some(1), String::new(), lines(&tip, &[&started, &gone]));
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), refused());
+    assert_eq!(read(step(&repo, &parent)), refused());
+}
+
+/// Each line of the source that holds text of such a line needs its own row. The first parent
+/// holds the two lines and lists neither. The commit lists the first of the two alone: its
+/// tree fails for the second line, which no row holds, in the tool's verdict on the commit and
+/// in the hosted step alike, where the one row enters for a line that the first parent holds. A
+/// reading that reports the form on the first of the two lines alone passes the commit.
+#[test]
+fn a_line_that_a_listed_line_is_carried_on_to_fails_the_hosted_step_without_a_row_of_its_own() {
+    let repo = passing("no-python-range-carried-unlisted");
+    let (path, opener) = CARRIED;
+    let second = "        exec python3 first\");";
+    added(&repo, path, &carried(second));
+    let parent = repo.commit(NOTHING);
+    added(&repo, LEFT_PATH, &with_row(path, opener));
+    let tip = repo.commit(NOTHING);
+    let fault = format!("{path}: the line starts a Python interpreter: {second}");
+    let refused = || (Some(1), String::new(), lines(&tip, &[&fault]));
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), refused());
+    assert_eq!(read(step(&repo, &parent)), refused());
+}
+
 #[test]
 fn a_range_the_tool_cannot_read_has_no_verdict() {
     let repo = passing("no-python-range-unread");
