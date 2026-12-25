@@ -298,7 +298,8 @@ fn another_shard_s_request_is_refused_before_any_write(
         .collect();
     assert!(
         wrong.is_empty(),
-        "a step served another shard's request, or wrote before it refused: {wrong:#?}"
+        "a step served another shard's request, or wrote before it refused:\n{}",
+        wrong.join("\n")
     );
 }
 
@@ -327,9 +328,10 @@ fn admits_under_any_shard(request: &Retirement, record: &ShardRecord) -> Result<
 }
 
 /// Negative control for the admission's rows: under the planted admission the second shard's record admits the
-/// first shard's request for the active volume, and the case fails at that row.
+/// first shard's request for the active volume, and the case fails at that row, which the expected text names
+/// with the row's wrong result.
 #[test]
-#[should_panic(expected = "a step served another shard's request, or wrote before it refused")]
+#[should_panic(expected = "the admission of the active request: (\"Ok(Flip)\", [], true)")]
 fn negative_control_an_admission_that_compares_no_shard_admits_another_shard_s_request() {
     another_shard_s_request_is_refused_before_any_write(admits_under_any_shard);
 }

@@ -1829,7 +1829,7 @@
       "controls": [
         {
           "test": "failover::request_shard_tests::negative_control_an_admission_that_compares_no_shard_admits_another_shard_s_request",
-          "violation": "a step served another shard's request, or wrote before it refused"
+          "violation": "the admission of the active request: (\"Ok(Flip)\", [], true)"
         }
       ],
       "reference": "what each step returned, the store requests that a recording store saw from the one call, and the version and value of both shard records and of both volume records read before and behind it, each expected value written by hand: the stale target's refusal, no store request from the flip or the spare retirement and the one read of the judged record from the row of the store client's removal, the table as it was; the requests are the ones the fresh check and the spare check return over the first shard's record and a listing that shows an instance no check admits, so the issuing shard is the one the check stamps; LIMITS: one table of the simulated store with two shard records made equal by the fixture, the later generation of the one row written by a store write that asks no successor rule; no request crosses a process or a wire, since no production road carries one to the reconciler; the owner's poll, whose caller passes the shard beside the target, is held by its own cases beside the one cited here"
