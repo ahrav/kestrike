@@ -211,14 +211,16 @@ pub(crate) fn fence_among(
     let record = restart_tests::shard_now_of(store, shard);
     let standby = record.standby.expect("the fenced shard names a standby");
     let target = Target::of(&record);
-    let peers = [crate::failover::attachments::Peer {
-        host: standby,
-        instance: instance_of(standby),
-    }];
     let held = crate::storage::store_tests::client(store)
         .read::<VolumeRecord>(Key::Volume(record.active))
         .unwrap()
         .into_value();
+    let peers: Vec<_> = (held.hosts_with_attach_event())
+        .map(|host| crate::failover::attachments::Peer {
+            host,
+            instance: instance_of(host),
+        })
+        .collect();
     let bound = held.live(standby).and_then(|seq| held.event(seq)?.instance);
     let shown = [bound.unwrap_or(instance_of(standby)).as_str().to_owned()];
     let displaced = |host: Host| {
