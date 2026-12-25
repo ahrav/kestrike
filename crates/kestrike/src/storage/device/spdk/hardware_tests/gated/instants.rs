@@ -618,13 +618,16 @@ pub(crate) struct Journal {
     pub(crate) head: u64,
 }
 
-/// The tries that found one of the storage's locks held, as the tenure's counters stood at the record's turn.
-/// `pool_gate` is the pool gate's failed tries as the pool's telemetry record counts them. A record is written
-/// behind a sample of the log, which a live pool alone gives, so the member reads 0 for a drained storage in no
-/// record. `shard_gates` sums the failed tries of the shards that report and is 0 where the storage holds no
-/// index. Both are read with no lock. `capture_owner` and `capture_lane` are the capture mutex's lost tries at
-/// its two ends, from the owner's report: the owner thread's as the pool counts them, and the store lane's by
-/// kind as the owner adopted them with its jobs' completions.
+/// The storage's counts of failed and lost lock tries at the record's turn. `pool_gate` is the pool gate's failed
+/// tries as the pool's telemetry record counts them, and `shard_gates` sums the failed tries of the shards that
+/// report; a gate's failed try found the gate busy or poisoned. A record is written behind a sample of the log,
+/// which a live pool alone gives, so `pool_gate` reads 0 for a drained storage in no record, and `shard_gates` is 0
+/// where the storage holds no index. Both are read with no lock. `capture_owner` and `capture_lane` are the capture
+/// mutex's lost tries at its two ends, from the owner's report: the owner thread's as the pool counts them, and the
+/// store lane's by kind as the owner adopted them with its jobs' completions. The gates' counts and
+/// `capture_owner` run from the storage's initialization, across every owner and tenure over it, and
+/// `capture_lane` from the owner's start. The reads of the log that the tenure's rig and its watch make through the
+/// uncounted suffix entry stand in neither count of the capture mutex.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Tries {

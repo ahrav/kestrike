@@ -6,7 +6,7 @@
 //!
 //! # Locks
 //!
-//! The `capture` mutex serializes every membership change against capture progress and the tenure's suffix: insertion and removal paths hold it while they append the change's record (`capture_record`, while the suffix is open) and call `capture_insert`, `capture_remove` or `capture_unpublish`, and `begin_capture` reads `t0` and `eligible` under it. Every acquisition of the `capture` mutex is a nonblocking try, so the retire path (pool gate held, then the mutex) and `capture_visit` (the mutex, then the pool gate) coexist without deadlock. `capture_lock` returns `GateError::Contended` on a busy mutex; the `Storage` surface returns `CaptureError::Unavailable`. Deferred retirement leaves the object pending when capture serialization is busy. A try that finds the mutex held changes nothing but a count: a taker on the owner thread raises the pool's one count (`PoolReport::capture_lost`) through `capture_any_lock`, which the membership lock and the capture pass's visit take, through `capture_lock_counted` or through `with_suffix_counted`, and a job of the store lane, which enters through `capture_lock`, carries its counts in its completion. A try that lands raises no count.
+//! The `capture` mutex serializes every membership change against capture progress and the tenure's suffix: insertion and removal paths hold it while they append the change's record (`capture_record`, while the suffix is open) and call `capture_insert`, `capture_remove` or `capture_unpublish`, and `begin_capture` reads `t0` and `eligible` under it. Every acquisition of the `capture` mutex is a nonblocking try, so the retire path (pool gate held, then the mutex) and `capture_visit` (the mutex, then the pool gate) coexist without deadlock. `capture_lock` returns `GateError::Contended` on a busy mutex; the `Storage` surface returns `CaptureError::Unavailable`. Deferred retirement leaves the object pending when capture serialization is busy. A try that finds the mutex held changes nothing but a count: a taker on the owner thread raises the pool's one count (`PoolReport::capture_lost`) through `capture_any_lock`, which the membership lock and the capture pass's visit take, through `capture_lock_counted`, which the capture pass's other calls, the owner's read of the suffix backlog, the warm install and the Headroom stage's read of the suffix queue take, or through `with_suffix_counted`, and a job of the store lane, which enters through `capture_lock`, carries its counts in its completion. A try that lands raises no count.
 //!
 //! Publication and removal try the pool gate under their shard gate when the in-flight pass needs the departing member's entry, so the entry is copied while the member still owns its units. A required suffix also needs that try for every FILL publication and every recorded removal, to copy the record's entry or identity; a failed try refuses the change.
 //!
@@ -101,8 +101,10 @@ impl Pool {
     }
     /// One nonblocking try at the `capture` mutex, taken by [`with_suffix_attached`](Storage::with_suffix_attached),
     /// by [`capture_lock_counted`](Self::capture_lock_counted) and, in a test build, by the read of a pass's
-    /// overflow mark. It raises no count: a try that finds the mutex held is counted by `capture_lock_counted`, by
-    /// [`with_suffix_counted`](Storage::with_suffix_counted) or by the store lane's job in its completion.
+    /// overflow mark. It raises no count. Of the product's takers, a try that finds the mutex held is counted by
+    /// `capture_lock_counted`, by [`with_suffix_counted`](Storage::with_suffix_counted) or by the store lane's job
+    /// in its completion; a read that a case or a hardware case's rig makes through this lock or through
+    /// [`with_suffix`](Storage::with_suffix) stands in neither count.
     ///
     /// # Errors
     ///
@@ -143,7 +145,7 @@ impl Pool {
         GateError::Contended
     }
     /// One nonblocking try at the `capture` mutex for a membership change and for the delta writer's drain. It takes the guard of a poisoned mutex too and returns with it whether the mutex is poisoned: its holder panicked, or a holder called `Capture::poison`. A poisoned mutex stays poisoned, and its guard is returned as it stands inside an [`Unsettled`], which reads the capture and yields the mutable guard through [`Unsettled::settle`] alone; `settle` runs [`Capture::settle_poisoned`] on a poisoned mutex first. [`capture_membership_guard`](Self::capture_membership_guard) settles it at once for a membership change, and the delta writer settles it behind its test of the log's pair, so a log of another pair is left as the writer found it.
-    /// The takers of the owner thread that share this entry are a fill's publication, a removal, a retirement and the delta writer's stage. A fired `capture-busy` point of the simulation, which its taker reads as a lost try, raises the pool's count of lost tries by one; behind the point the entry takes [`capture_any_lock`](Self::capture_any_lock), which raises that count on a held mutex and raises nothing on a try that lands.
+    /// The takers of the owner thread that share this entry are a fill's publication, a removal, a retirement and the delta writer's stage; in a test build the hardware cases' rigs take it as well, for a membership change and for their reads of the journal, and a try of theirs that finds the mutex held raises the same count. A fired `capture-busy` point of the simulation, which its taker reads as a lost try, raises the pool's count of lost tries by one; behind the point the entry takes [`capture_any_lock`](Self::capture_any_lock), which raises that count on a held mutex and raises nothing on a try that lands.
     ///
     /// # Errors
     ///
@@ -741,7 +743,8 @@ impl<P: Platform> Storage<P> {
     /// start interleaves with it, then publishes the log's next due time to the delta writer; `f` makes no store call.
     /// The store lane's jobs call it, and a try of theirs that finds the mutex held is counted in the job's
     /// completion and raises nothing of the pool's count; a caller on the owner thread takes
-    /// [`with_suffix_counted`](Self::with_suffix_counted).
+    /// [`with_suffix_counted`](Self::with_suffix_counted). A read that a hardware case's rig makes through this
+    /// entry is counted nowhere.
     /// Where the storage holds a block-write verdict, an unused log packs under it before `f` runs
     /// ([`seals`](super::recovery::suffix::SuffixLog::seals)), which changes only a log that never opened. A caller
     /// whose closure can refuse such a log for the storage's attached pair takes
