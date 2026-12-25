@@ -21,8 +21,11 @@ use kestrike::bind::{Host, OwnerLock};
 use kestrike::failover::report::Ended as Label;
 use kestrike::host::config::Config;
 use kestrike::host::link::Incarnation;
-use kestrike::native::{Cause, Ended, Held, ReleaseReport, ReleaseStage, StartError};
-use kestrike::storage::CpuSet;
+use kestrike::native::{
+    Cause, DataplaneError, Ended, EnvError, Held, RegistrationError, RegistrationStep,
+    ReleaseReport, ReleaseStage, StartError,
+};
+use kestrike::storage::{BufferConfigError, CpuSet};
 
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::in_reach;
@@ -552,13 +555,17 @@ fn the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_t
     removed([files, state]);
 }
 
-/// KEPT-IN-REACH, by the stage a start was refused at and by what its release shows. A start refused at its
-/// claim, or as a second start or for an unreadable core, reached no device. A start refused at its attach,
-/// behind the environment's probe, with a release that stopped no port, left one in reach, though the
-/// release ran to its end. A start whose release ran through the port's stop left none, whether its body ran
-/// or a stage behind the port's attach refused. A held release leaves a device in reach where it is held at
-/// the caller's stop, at the port's stop or at the registration's undo, and none where it is held behind the
-/// undo. A rule that reads a release that ran to its end as proof, or a held release as none, fails it.
+/// KEPT-IN-REACH, by the stage a start was refused at and by what its release shows, each row with the
+/// release the bring-up returns for it. A start refused at its claim, as a second start, for an unreadable
+/// core or for its arena's configuration reached no device. A start refused at the environment's stage, at
+/// the registration, at its caller's attach or at the port's attach, each behind the environment's probe
+/// with a release that stopped no port, left one in reach, though the release ran to its end. A start whose
+/// release ran through the port's stop left none, whether its body ran or a stage behind the port's attach
+/// refused. A held release leaves a device in reach where it is held at the caller's stop, at the port's
+/// stop or at the registration's undo, and where its undo ran with no port's stop ahead of it; it leaves
+/// none where it is held behind the undo with the port's stop in it. A rule that moves the boundary off the
+/// environment's stage, that reads a release that ran to its end as proof, that reads the undo alone as
+/// proof, or that reads a held release as none fails it.
 #[test]
 fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_its_stops_are_proven()
  {
@@ -588,7 +595,8 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
         release,
     };
     let words = || "refused".to_owned();
-    // A release in the order the one release path runs its stages, for a start with a controller and a port.
+    // The release of a body that ran, in the order the one release path runs its stages, for a start with a
+    // controller and a port.
     let down = [
         PortBack,
         CallerStop,
@@ -603,7 +611,17 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
         ViewDrop,
         ArenaRelease,
     ];
-    // Behind a refused attach: the controller's stop and detach with no port, and the registration's undo.
+    // Behind a stage that refused between the port's attach and its view: no body, no view and no pool.
+    let unstarted = [
+        CallerStop,
+        PortStop,
+        Undo,
+        PortClose,
+        CallerDetach,
+        EnvironmentFinish,
+        ArenaRelease,
+    ];
+    // Behind a refused attach of the port: the controller's stop and detach around the undo, and no port.
     let portless = [
         CallerStop,
         Undo,
@@ -611,7 +629,14 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
         EnvironmentFinish,
         ArenaRelease,
     ];
-    let rows: [(&str, Start, bool); 10] = [
+    let mode = RegistrationError {
+        step: RegistrationStep::Mode,
+        code: None,
+        page: None,
+        retained: false,
+    };
+    let unpooled = StartError::Config(BufferConfigError::NoPools);
+    let rows: [(&str, Start, bool); 16] = [
         (
             "the claim",
             refused(StartError::CallerClaim(words()), whole(&[])),
@@ -624,13 +649,61 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
         ),
         ("the core", refused(StartError::Core, whole(&[])), false),
         (
-            "the attach",
-            refused(StartError::CallerAttach(words()), whole(&portless)),
+            "the arena's configuration",
+            refused(unpooled, whole(&[])),
+            false,
+        ),
+        (
+            "the environment",
+            refused(
+                StartError::Environment(EnvError::Init(-1)),
+                whole(&[ArenaRelease]),
+            ),
+            true,
+        ),
+        (
+            "the registration",
+            refused(
+                StartError::Registration(mode),
+                whole(&[EnvironmentFinish, ArenaRelease]),
+            ),
+            true,
+        ),
+        (
+            "the caller's attach",
+            refused(
+                StartError::CallerAttach(words()),
+                whole(&[Undo, EnvironmentFinish, ArenaRelease]),
+            ),
+            true,
+        ),
+        (
+            "the caller's attach with its lease kept",
+            refused(
+                StartError::CallerAttach(words()),
+                held(Undo, Cause::CallerUnstopped(1), &[]),
+            ),
+            true,
+        ),
+        (
+            "the port's attach",
+            refused(
+                StartError::PortAttach(DataplaneError::NoEni),
+                whole(&portless),
+            ),
+            true,
+        ),
+        (
+            "the port's attach, held at the caller's detach",
+            refused(
+                StartError::PortAttach(DataplaneError::NoEni),
+                held(CallerDetach, Cause::Caller(words()), &portless[..2]),
+            ),
             true,
         ),
         (
             "the check",
-            refused(StartError::CallerCheck(words()), whole(&down)),
+            refused(StartError::CallerCheck(words()), whole(&unstarted)),
             false,
         ),
         ("a body that ran", ran(whole(&down)), false),
@@ -646,12 +719,16 @@ fn a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_
         ),
         (
             "held at the undo",
-            ran(held(Undo, Cause::Expired, &down[..6])),
+            ran(held(
+                Undo,
+                Cause::Watchdog(io::ErrorKind::Other),
+                &down[..6],
+            )),
             true,
         ),
         (
-            "held at the port's close",
-            ran(held(PortClose, Cause::Expired, &down[..7])),
+            "held at the caller's detach",
+            ran(held(CallerDetach, Cause::Caller(words()), &down[..8])),
             false,
         ),
     ];
