@@ -1153,6 +1153,9 @@ mod tests {
     /// the poll are 1, 2, 4, 8, 16 and 20 milliseconds, 51 together, so a poll that ends at
     /// a grace of 50 asks at most seven times behind the kill, eight with the first, however
     /// late the thread runs. A `stopped` that polls on behind the grace asks more often.
+    /// A child that exits at the second question behind its kill is reported with no note,
+    /// by three questions and one signal: its grace cannot expire, so no thread that runs
+    /// late turns that exit into a timeout.
     /// The counts are the scripted child's own, and no clock of the case bounds the run.
     #[test]
     fn a_kill_that_fails_or_a_child_that_stays_is_reported_within_the_grace() {
@@ -1168,7 +1171,8 @@ mod tests {
         assert_eq!(child.signals, 1);
         assert!((2..=8).contains(&child.asked), "{}", child.asked);
         let mut child = scripted(vec![Ok(None), Ok(None), Ok(Some(ExitStatus::from_raw(9)))]);
-        assert_eq!(stopped(&mut child, GRACE), None);
+        assert_eq!(stopped(&mut child, Duration::MAX), None);
+        assert_eq!((child.asked, child.signals), (3, 1));
     }
 
     const ID: &str = "0123456789012345678901234567890123456789";
