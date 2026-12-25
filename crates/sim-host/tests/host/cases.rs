@@ -35,6 +35,10 @@ pub const CASES: &[(&str, fn())] = &[
         a_second_runner_of_one_instance_exits_and_names_the_instance,
     ),
     (
+        "a_second_runner_under_another_spelling_of_the_metadata_address_exits_and_names_the_instance",
+        a_second_runner_under_another_spelling_of_the_metadata_address_exits_and_names_the_instance,
+    ),
+    (
         "run_refuses_a_relative_state_as_a_usage_error",
         run_refuses_a_relative_state_as_a_usage_error,
     ),
@@ -1479,6 +1483,40 @@ fn a_second_runner_of_one_instance_exits_and_names_the_instance() {
     case.wait_on(&mut second, "a runner of the freed instance", |_| {
         read_lenient(&other.join("health.json"))["instance"] == "i-0000000a"
     });
+}
+
+fn a_second_runner_under_another_spelling_of_the_metadata_address_exits_and_names_the_instance() {
+    const REFUSAL: &str = "another runner serves instance i-0000000a";
+    let case = Case::new("second-spelling");
+    let build = case.build("one");
+    case.assign(&build, &["a"], 30);
+    let first = case.start();
+    case.wait_for("the first stint in state.json", |case| {
+        case.current()["stints"] == 1
+            && stored_record(case, RECORD).is_some_and(|record| record["phase"] == "sweeping")
+    });
+    let port = case
+        .metadata
+        .address
+        .strip_prefix("127.0.0.1:")
+        .expect("the service's loopback address");
+    let respelled = Metadata {
+        address: format!("127.1:{port}"),
+        id: Arc::clone(&case.metadata.id),
+    };
+    let other = case.dir.join("state-b");
+    let cgroup = case.dir.join("cgroup-b");
+    make_cgroup(&cgroup);
+    let second = case.start_at(&other, &cgroup, &respelled);
+    let (output, _) = exited(second);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("sim-host run: {REFUSAL}\n")
+    );
+    let local = read_json(&other.join("health.json"));
+    assert_eq!(local["reason"], REFUSAL, "{local:#}");
+    stop(first);
 }
 
 fn run_refuses_a_relative_state_as_a_usage_error() {

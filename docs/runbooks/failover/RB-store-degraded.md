@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -190,8 +190,9 @@
       failed before any request to the store, which no store outage gives. Follow
       [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) by the exit status, and
       go on to step 2 for the outage with the hosts' entries.
-  - No client withdrew and the unit runs, while `complete.store` reads false tick after tick and the
-    provider's check of this step passes: make this step's two reads on `{reconciler_host}`. A lookup of a
+  - No client withdrew and the unit runs, while `complete.store` reads false tick after tick, the
+    provider's check of this step passes and the tick's line names no code, as `Unsent` and `Transport` name
+    none, or was not read: make this step's two reads on `{reconciler_host}`. A lookup of a
     second or more or with no address names the host's name service: a run's read fails at its lookup once no
     lookup has answered for 30 s. An issuer that is no public authority, or an `openssl` read that does not
     connect, names the host's network path. Under a run each tick prints one line for the store's failed
@@ -202,7 +203,9 @@
     tick of the running invocation where the journal (`journalctl -u kestrike-reconciler -n 50`) holds one;
     record a line that was not found as not found. Tell `{escalation_owner}`, and go on to
     step 2 for the hosts. Change no resolver file and no trust store under this runbook. Where the readings
-    are clean, go on to step 2. Clean readings name no fault of the host's network path, and none of its
+    are clean, go on to step 2. Both reads run in the operator's shell and outside the unit, so clean
+    readings show nothing of the unit's own lookup and connection: where the tick's line still reads
+    `Unsent` beside them, tell `{escalation_owner}` with the line. Clean readings name no fault of the host's network path, and none of its
     name service where the host holds an IPv6 address beyond its loopback's: `getent` asks for the address
     families in which the host holds such an address and the run asks for both, so on a host with no IPv6
     address the lookup can answer at once while the run waits for an IPv6 query that the name server drops.

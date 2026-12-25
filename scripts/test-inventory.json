@@ -7586,6 +7586,7 @@
       "targets": [
         "doc:kestrike_reconciler",
         "kestrike_reconciler",
+        "refusal_words",
         "service"
       ],
       "required": {
