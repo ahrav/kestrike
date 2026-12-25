@@ -22,6 +22,7 @@ const BODY: &[u8] = include_bytes!("../src/storage/record/fixtures/body.rec");
 /// The record unit and the chunk length the fixture was written under.
 const UNIT: usize = 4096;
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
+  a first argument of clock-probe, bind-record or bind-starts runs that command in place of the scan
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   exit 0: a record found, every record valid and, where the root slots are read, one whole
@@ -308,6 +309,144 @@ fn a_report_that_standard_output_refuses_exits_2_and_names_the_write() {
     assert!(stderr.contains(": writing the report of "), "{stderr}");
     assert_eq!(fs::read(&image).unwrap(), golden());
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The image scan reads one image over one range. A second `--image` or `--range` ends 2 with the sentence the
+/// clock probe has for a word given twice, and no scan runs. In each command line the last value alone gives a
+/// scan that exits 0 and the first alone a run that does not, so a program that keeps either value fails the
+/// status, the sentence or the empty report.
+#[test]
+fn a_word_of_the_image_scan_given_twice_is_refused() {
+    let dir = scratch("twice");
+    let image = dir.join("golden.img");
+    fs::write(&image, golden()).unwrap();
+    let missing = dir.join("missing.img");
+    let (image, missing) = (image.as_os_str(), missing.as_os_str());
+    let ranged = |range: &'static str| {
+        inspect(&[
+            "--image".as_ref(),
+            image,
+            "--range".as_ref(),
+            range.as_ref(),
+        ])
+    };
+    assert_eq!(
+        [status(&ranged("0:1024")), status(&ranged("0:4096"))],
+        [Some(1), Some(0)],
+        "premise: the first range alone exits 1 and the last alone 0"
+    );
+    let lines: [(&str, Vec<&OsStr>); 2] = [
+        (
+            "--image",
+            vec!["--image".as_ref(), missing, "--image".as_ref(), image],
+        ),
+        (
+            "--range",
+            vec![
+                "--image".as_ref(),
+                image,
+                "--range".as_ref(),
+                "0:1024".as_ref(),
+                "--range".as_ref(),
+                "0:4096".as_ref(),
+            ],
+        ),
+    ];
+    for (word, args) in lines {
+        let output = inspect(&args);
+        assert_eq!(status(&output), Some(2), "{args:?}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("kestrike-inspect: {word} is given twice; {SCAN_USAGE}"),
+            "{args:?}"
+        );
+        assert_eq!(
+            output.stdout, b"",
+            "{args:?}: a refused command line scans nothing"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A scan that is stopped has written the lines it had. The image is one record and a hole of a tebibyte
+/// behind it, which the scan reads for longer than the case waits. The case stops the scan by a signal once
+/// the record's line stands in the file that is its standard output, and at ten seconds where it does not.
+/// The file then holds the image's line and the record's line and no closing line. A scan that keeps its
+/// lines to its end leaves the file empty.
+#[test]
+fn a_stopped_scan_has_written_the_lines_it_found() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = scratch("stopped");
+    let image = dir.join("sparse.img");
+    fs::write(&image, golden()).unwrap();
+    let len: u64 = 1 << 40;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&image)
+        .unwrap()
+        .set_len(len)
+        .expect("premise: the scratch file system holds a sparse file of a tebibyte");
+    let report = dir.join("report");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+        .env_clear()
+        .args(["--image".as_ref(), image.as_os_str()])
+        .stdout(fs::File::create(&report).unwrap())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let found = || {
+        fs::read_to_string(&report)
+            .unwrap()
+            .contains("\nrecord at 0 ")
+    };
+    while !found() && child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let ended = child.wait().unwrap();
+    let held = fs::read_to_string(&report).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        ended.signal(),
+        Some(libc::SIGKILL),
+        "premise: the scan was reading the hole when the signal stopped it: {held}"
+    );
+    let lines: Vec<&str> = held.lines().collect();
+    assert_eq!(lines.len(), 2, "{held}");
+    assert_eq!(lines[0], format!("image {image:?} ({len} bytes)"));
+    assert!(
+        lines[1].starts_with("record at 0 ") && lines[1].ends_with(" valid"),
+        "{held}"
+    );
+    assert!(held.ends_with('\n'), "{held}");
+}
+
+/// The bytes of a record header's fixed fields, which the scan reads at a unit's start.
+const FIXED: usize = 108;
+
+/// A read that fails ends the scan with a line that names that read, its length and its offset, ahead of the
+/// image and the error. The image is a file of the kernel's device tree, which states a length of a unit or
+/// more and gives fewer bytes than a header's fixed fields, so the scan's first read fails at offset 0.
+#[test]
+fn a_read_that_fails_ends_the_scan_with_a_line_that_names_its_length_and_offset() {
+    let image = Path::new("/sys/devices/system/cpu/online");
+    let stated = fs::metadata(image).map(|meta| meta.len()).ok();
+    let given = fs::read(image).map(|bytes| bytes.len()).ok();
+    assert!(
+        stated.is_some_and(|stated| stated >= UNIT as u64)
+            && given.is_some_and(|given| given < FIXED),
+        "premise: {image:?} states a unit or more and gives fewer bytes than a header's fixed fields: {stated:?}, {given:?}"
+    );
+    let output = scan(image);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(status(&output), Some(2), "{stderr}");
+    assert!(
+        stderr.starts_with(&format!(
+            "kestrike-inspect: reading {FIXED} bytes at 0 of {image:?}: "
+        )),
+        "{stderr}"
+    );
 }
 
 /// Command lines that only near the clock probe's word, which `main` sends to the image scan: the scan refuses
