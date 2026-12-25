@@ -4092,8 +4092,8 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
         .collect();
     assert_eq!(held, [(12, unknown)]);
     // The bump committed, and the plant leaves shard 3 on its boot tenure alone, at the bumped attempt 6, as it leaves
-    // shard 6: each period of H1004, shard 3's standby, names the record ahead of the bump, at attempt 5, reads the
-    // bumped record and ends `Stopped` with no write and no command.
+    // shard 6: each logged takeover period of shard 3 is H1004's, its standby's, names the record ahead of the bump, at
+    // attempt 5, reads the bumped record and ends `Stopped` with no write and no command.
     let shard = shard_of(&planted, 3);
     assert_eq!(shard.blockers, ["Bump"]);
     assert_eq!(tenures(&shard), [(10, 1001)]);
