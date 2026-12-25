@@ -195,7 +195,7 @@
   },
   {
    "path": "verification/measurement/targets/value-rules-ebs-full.md",
-   "sha256": "7ac3e808507b1d994f52f58bb6518bbafdd7e99ede73085c72c019f1aa06c166"
+   "sha256": "7fe38d5c263617daecf572374707230c04b9e29a448821db4d3ad1e0eaca4e14"
   },
   {
    "path": "crates/kestrike/src/bin/kestrike-measure.rs",
@@ -215,7 +215,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/file.rs",
-   "sha256": "060e820deacb15e71a83cb40b8ef19a723ad28d1864b9e848fc7120b9dbab033"
+   "sha256": "de379ff209b1227e78bcbf79ab629caef504d8dbd933040514ddba31b84758cb"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/input.rs",
@@ -223,7 +223,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/measure.rs",
-   "sha256": "0ed2fde6a0d9737543e3a03181a3592b536133d1f2656e51b67bf8e4eceba04e"
+   "sha256": "23d63fbe4e9a9b48a9556d1b8d8191af6f22075b9fbc0a7b31c82074a8d14df7"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/mod.rs",
@@ -243,7 +243,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/run.rs",
-   "sha256": "bec20926f302ea7ebe51c3eaf6863bb639257fb687bd199f7eb41f4a00b12423"
+   "sha256": "2a4b6ce34de1ea4b5bb8550f0cb955adc66171dd8f8ff83e5b8505a69d14759a"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/tape.rs",
@@ -251,7 +251,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_composed/command.rs",
-   "sha256": "d31b8c535a39f67ef824edcc8b092270225638ae78bd83162a6ebc5e0951dc91"
+   "sha256": "433ffb586087038b6f4a2eca30533cf4e629b17dd83c17e61605e93ea4598da9"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_composed/member.rs",
@@ -267,7 +267,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_composed/third.rs",
-   "sha256": "fa1f0d8c98bccbba8f38f3744340251359c4ecf9555dc5c7335131b5e93df5a1"
+   "sha256": "3e7bf581df31e566f21a92dd36ae7edbfd592a3b5e9a282a0837c4a36a7413ba"
   }
  ],
  "sizes": {

@@ -85,7 +85,7 @@ fn tape_prints_the_cell_s_fixture_tape_and_prints_nothing_for_a_seed_or_a_file_i
 fn judge_prints_the_lines_measure_judge_prints_for_the_run_s_samples_under_the_file_without_its_member()
  {
     let (workload, samples) = (golden("workload.json"), golden("samples.jsonl"));
-    let composed = golden("composed.jsonl");
+    let composed = golden("composed-sealed.jsonl");
     let scratch = Scratch::within(scratch_root(), "measure-composed");
     let plain = scratch.0.join("plain.json");
     let cut = split(text(&workload).as_bytes())
@@ -135,7 +135,14 @@ fn judge_prints_the_lines_measure_judge_prints_for_the_run_s_samples_under_the_f
     assert_eq!(judge(&composed), (Some(0), lines, renamed));
 
     let other = scratch.0.join("composed.jsonl");
-    let changed = text(&composed).replace(&own, &"0".repeat(64));
+    let sealed = text(&composed);
+    let body = &sealed[..sealed.trim_end().rfind('\n').expect("a last line") + 1];
+    let body = body.replace(&own, &"0".repeat(64));
+    let changed = format!(
+        "{body}{{\"composed_sha256\":\"{}\",\"samples_sha256\":\"{}\"}}\n",
+        hexdigest(body.as_bytes()),
+        hexdigest(golden_samples.as_bytes())
+    );
     fs::write(&other, changed).expect("the composed file is written");
     let refused =
         "measure-composed: the composed file names another workload file's digest\n".to_owned();
@@ -169,7 +176,7 @@ fn a_missing_or_unknown_word_exits_2_with_its_reason_and_the_usage() {
 fn both_words_read_a_workload_file_named_by_a_descriptor_of_the_process_that_starts_them() {
     use std::os::fd::AsRawFd;
     let (workload, samples) = (golden("workload.json"), golden("samples.jsonl"));
-    let composed = golden("composed.jsonl");
+    let composed = golden("composed-sealed.jsonl");
     let held = fs::File::open(&workload).expect("the fixture opens");
     let by_descriptor = format!("/proc/{}/fd/{}", std::process::id(), held.as_raw_fd());
     let tape = ran(

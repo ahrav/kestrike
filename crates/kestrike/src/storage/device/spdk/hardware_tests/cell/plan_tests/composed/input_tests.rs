@@ -457,4 +457,5 @@ fn the_input_check_holds_the_dry_charge_with_the_invalidation_history_inside_the
     let short = "KESTRIKE_CELL_WORKLOAD: composition.attach_budget_bytes: the invalidation history of 8 keys at 48 bytes a key exceeds the budget of 383 bytes";
     assert_eq!(with(history - 1), (None, Err(short.to_owned())));
     assert_eq!(parsed().member.room(u64::MAX), None);
+    assert_eq!(parsed().member.room(1 << 60), None, "48 << 60 wraps to 0");
 }

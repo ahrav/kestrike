@@ -1,5 +1,6 @@
 //! `run` returns 0 after writing the full output, 1 for a file read error, file rejection, or seed outside the workload's seeds, 2 for a usage error or unsupported platform, and 3 for an error duplicating or writing to standard output.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Write};
@@ -10,7 +11,7 @@ use super::NAME;
 use super::member::{Split, split};
 use super::tape::{self, Refusal};
 use super::third::{ACKED, Composed, Row};
-use crate::measure::judge;
+use crate::measure::judge::{self, Line, MEASURES, Unit, Verdict};
 use crate::measure::reader::{self, Value};
 use crate::measure::samples::{Op, Outcome, PhaseName, Samples};
 use crate::measure::targets::Targets;
@@ -35,13 +36,15 @@ against the two shares: it becomes an invalidate at version 1 with the first sha
 version index + 2 with the second's.
 judge reads the samples file cell-samples and the file cell-composed of one run of the cell's composed
 measure. It refuses files that name another digest than the workload file's SHA-256, another kind, run or
-seed than each other, another retired_units or attach_budget_bytes than the member's, a composed file with
+seed than each other, another retired_units or attach_budget_bytes than the member's, a composed file whose
+last line states another SHA-256 than its bytes ahead of that line or the samples file hold, one with
 fewer than five closed phases, a phase whose rows count by word and outcome otherwise than the samples file and
 the composed file hold them, and an invalidate or replace row that stands outside its phase's span in the
 samples file, names a key outside the population or a size that is none of sizes.object_bytes. It
 then prints the MEASURE lines of measure-judge samples for the samples file. Where the restart phase holds an
-acknowledged replace that ends inside the restart's span, it prints no first-recovered-hit line and says so
-on standard error. Where a phase counts failed payload write commands beside fills or replaces that count as
+acknowledged replace that ends inside the restart's span, it prints first-recovered-hit over the hits that no
+acknowledged fill or replace of their key ended ahead of, the span's seconds where none is left, and names the
+count of such replaces on standard error. Where a phase counts failed payload write commands beside fills or replaces that count as
 revoked, it names both counts on standard error.
 A workload or targets file is read up to 1 MiB, a samples file up to 8 GiB and a composed file up to 2 GiB,
 of which each line holds at most 65536 bytes. tape writes its lines as it draws them, and judge writes its
@@ -113,6 +116,16 @@ pub fn judged(
     let digest = sha256::hex(workload);
     let read = Workload::read(plain.as_bytes()).map_err(|why| format!("the workload: {why}"))?;
     let third = Composed::read(composed).map_err(|why| format!("the composed file: {why}"))?;
+    if sha256::hex(&composed[..third.sealed.bytes]) != third.sealed.composed_sha256 {
+        return Err(
+            "the composed file's last line states another digest than its bytes hold".to_owned(),
+        );
+    }
+    if sha256::hex(samples) != third.sealed.samples_sha256 {
+        return Err(
+            "the composed file's last line states another samples file's digest".to_owned(),
+        );
+    }
     let run = &third.run;
     let stated = |what: &str| Err(format!("the composed file {what}"));
     if run.workload_sha256 != digest {
@@ -191,6 +204,70 @@ pub fn judged(
     }
     let verdict =
         judge::judge(&read, &sampled).map_err(|why| format!("the samples file: {why}"))?;
+    let restart = third
+        .phases
+        .iter()
+        .find(|phase| phase.name == PhaseName::Restart);
+    let sampled_restart = sampled.phase(PhaseName::Restart);
+    let timed = sampled_restart.and_then(|phase| Some((phase, phase.command_us()?)));
+    let (Some(restart), Some((sampled_restart, command))) = (restart, timed) else {
+        return stated("holds fewer than five closed phases");
+    };
+    let span_us = u128::from(read.restart_span_s()) * 1_000_000;
+    let span_end = u128::from(command) + span_us;
+    let inside = |end_us: u64| u128::from(end_us) <= span_end;
+    let population = read.population_objects();
+    let replaces = restart
+        .rows
+        .iter()
+        .filter(|row| row.replace && row.outcome == ACKED);
+    let replaces = replaces.map(|row| (row.key, row.end_us));
+    let replaced = replaces
+        .clone()
+        .filter(|&(_, end_us)| inside(end_us))
+        .count();
+    let verdict = match replaced {
+        0 => verdict,
+        _ => {
+            let fills = sampled_restart.rows().iter().filter(|row| {
+                row.op() == Op::Fill && row.outcome() == Outcome::Acked && row.key() < population
+            });
+            let fills = fills.map(|row| (row.key(), row.end_us()));
+            let mut own: HashMap<u64, u64> = HashMap::new();
+            for (key, end_us) in fills.chain(replaces).filter(|&(_, end_us)| inside(end_us)) {
+                let least = own.entry(key).or_insert(end_us);
+                *least = (*least).min(end_us);
+            }
+            let hits = sampled_restart.rows().iter().filter(|row| {
+                row.op() == Op::Get && row.outcome() == Outcome::Hit && row.key() < population
+            });
+            let recovered = hits
+                .filter(|hit| inside(hit.end_us()))
+                .filter(|hit| {
+                    own.get(&hit.key())
+                        .is_none_or(|&end_us| end_us >= hit.end_us())
+                })
+                .map(|hit| u128::from(hit.end_us().saturating_sub(command)))
+                .min();
+            let mut notes = verdict.notes().to_vec();
+            notes.push(format!(
+                "{RECOVERED}: the restart acknowledged {replaced} replaces inside its span; a hit that ends behind such a replace of its key is no recovered hit{}",
+                match recovered {
+                    Some(_) => "",
+                    None => ", and none is left: the line reads restart_span_s",
+                }
+            ));
+            let value = recovered.unwrap_or(span_us);
+            let lines = verdict
+                .lines()
+                .iter()
+                .map(|line| match line.name() == RECOVERED {
+                    true => Line::clamped(RECOVERED, Unit::MicrosAsSeconds, value, value, value),
+                    false => line.clone(),
+                });
+            Verdict::new(read.kind(), &MEASURES, lines.collect(), notes)
+        }
+    };
     let verdict = match targets {
         Some(targets) => {
             let targets = Targets::read(targets, read.kind());
@@ -211,25 +288,7 @@ pub fn judged(
             ));
         }
     }
-    let restart = (third.phases.iter()).find(|phase| phase.name == PhaseName::Restart);
-    let command = sampled
-        .phase(PhaseName::Restart)
-        .and_then(|phase| phase.command_us());
-    let span_us = u128::from(read.restart_span_s()) * 1_000_000;
-    let span_end = command.map_or(0, |command| u128::from(command) + span_us);
-    let acked =
-        |row: &&Row| row.replace && row.outcome == ACKED && u128::from(row.end_us) <= span_end;
-    let replaced = restart.map_or(0, |phase| phase.rows.iter().filter(acked).count());
-    let left_out = format!("\"target\": \"{}.{RECOVERED}\"", read.kind());
-    let kept = |line: &&str| replaced == 0 || !line.contains(&left_out);
-    let text = verdict.text();
-    let lines: String = text.split_inclusive('\n').filter(kept).collect();
-    if replaced > 0 {
-        notes.push(format!(
-            "\"{}.{RECOVERED}\": left out; the restart acknowledged {replaced} replaces inside its span, so a hit of it may read a replaced object",
-            read.kind()
-        ));
-    }
+    let lines = verdict.text();
     Ok(Judged { lines, notes })
 }
 

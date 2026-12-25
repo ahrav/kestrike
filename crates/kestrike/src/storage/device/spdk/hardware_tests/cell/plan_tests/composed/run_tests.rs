@@ -3,7 +3,7 @@ use std::cell::Cell;
 use serde_json::Value;
 
 use super::cell::ops::SHARDS;
-use super::cell::owner::{Cut, Opened, Shape};
+use super::cell::owner::{Cut, ENGINE_BUDGET, Opened, Shape};
 use super::cell::owner_tests::Scratch;
 use super::cell::phases::{self, PHASES, Plan};
 use super::cell::phases_tests::{FIRST_US, WARM_TAPE, planned};
@@ -713,6 +713,24 @@ fn a_run_whose_invalidation_history_exceeds_its_budget_is_cut_ahead_of_its_first
         Some(now)
     });
     let cut = ran.cell.cut.map(|cut| cut.what);
-    let over = "composition: the invalidation history exceeds the attach budget";
+    let over = "composition.attach_budget_bytes: the invalidation history exceeds the budget";
     assert_eq!((cut.as_deref(), ran.cell.opens.len()), (Some(over), 0));
+    assert!(ran.cell.drained.is_empty() && ran.cell.written.is_empty());
+    assert_eq!(rig.budget, ENGINE_BUDGET, "no attach reached the rig");
+}
+
+#[test]
+fn the_digest_line_names_the_bytes_ahead_of_it_and_the_samples_as_the_sealed_golden_file_holds_them()
+ {
+    use super::file::seal;
+    let mut text = GOLDEN_COMPOSED.to_owned();
+    let samples = "dd15da487288adfe64b163dd60d37657746207c04cae7575fb2b9710b0c8cfbd";
+    assert_eq!(sha256_of(GOLDEN_SAMPLES.as_bytes()), samples);
+    assert_eq!(seal(&mut text, samples), Ok(()));
+    assert_eq!(text, include_str!("fixtures/composed-sealed.jsonl"));
+    let line = text.strip_prefix(GOLDEN_COMPOSED).unwrap();
+    let composed = "a0971d9d0dfe6c8a78c88a886e15c72012b9907d7c3d3fcac55bf09fb7b64df1";
+    let stated =
+        format!("{{\"composed_sha256\":\"{composed}\",\"samples_sha256\":\"{samples}\"}}\n");
+    assert_eq!(line, stated);
 }

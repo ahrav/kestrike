@@ -15,8 +15,13 @@ fn changed(text: &str, from: &str, to: &str) -> String {
     text.replace(from, to)
 }
 
+fn sealed(text: &str) -> String {
+    let zeros = "0".repeat(64);
+    format!("{text}{{\"composed_sha256\":\"{zeros}\",\"samples_sha256\":\"{zeros}\"}}\n")
+}
+
 fn refusal(text: &str) -> String {
-    match Composed::read(text.as_bytes()) {
+    match Composed::read(sealed(text).as_bytes()) {
         Ok(read) => panic!("the text is read: {:?}", read.run),
         Err(refused) => refused,
     }
@@ -24,7 +29,10 @@ fn refusal(text: &str) -> String {
 
 #[test]
 fn the_golden_text_reads_to_its_run_line_its_five_phases_and_their_rows() {
-    let read = Composed::read(golden().as_bytes()).unwrap();
+    let golden = golden();
+    let read = Composed::read(sealed(&golden).as_bytes()).unwrap();
+    assert_eq!(read.sealed.bytes, golden.len());
+    assert_eq!(read.sealed.composed_sha256, "0".repeat(64));
     let run = &read.run;
     assert_eq!(
         (run.run.as_str(), run.kind.as_str(), run.seed),
@@ -90,8 +98,10 @@ fn a_text_of_another_form_order_or_row_is_refused_at_its_line() {
     let behind = format!("{golden}{row}\n");
     assert_eq!(refusal(&behind), "a row stands behind the last phase line");
     let unended = golden.strip_suffix('\n').unwrap();
-    assert_eq!(refusal(unended), "line 21");
+    assert_eq!(refusal(unended), "the last line states no digests");
+    let unsealed = Composed::read(golden.as_bytes()).map(|read| read.run);
+    assert_eq!(unsealed, Err("the last line states no digests".to_owned()));
     let null = changed(&golden, "\"elapsed_us\":2838500", "\"elapsed_us\":null");
-    let read = Composed::read(null.as_bytes()).unwrap();
+    let read = Composed::read(sealed(&null).as_bytes()).unwrap();
     assert_eq!(read.phases[3].elapsed_us, None);
 }

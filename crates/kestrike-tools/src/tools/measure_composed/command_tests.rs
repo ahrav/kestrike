@@ -35,8 +35,13 @@ impl Files {
     fn judged(&self, targets: Option<&str>) -> Result<super::Judged, String> {
         let targets = targets.map(str::as_bytes);
         let mut samples = self.samples.clone().into_bytes();
-        let composed = self.composed.as_bytes();
-        judged(self.workload.as_bytes(), &mut samples, composed, targets)
+        let composed = sealed(&self.composed, &self.samples);
+        judged(
+            self.workload.as_bytes(),
+            &mut samples,
+            composed.as_bytes(),
+            targets,
+        )
     }
 
     fn refusal(&self) -> String {
@@ -45,6 +50,14 @@ impl Files {
             Err(refused) => refused,
         }
     }
+}
+
+fn sealed(composed: &str, samples: &str) -> String {
+    format!(
+        "{composed}{{\"composed_sha256\":\"{}\",\"samples_sha256\":\"{}\"}}\n",
+        sha256::hex(composed.as_bytes()),
+        sha256::hex(samples.as_bytes())
+    )
 }
 
 fn changed(text: &str, from: &str, to: &str) -> String {
@@ -73,68 +86,86 @@ fn the_golden_run_s_files_judge_to_the_lines_of_the_present_judge_for_its_sample
     assert_eq!(unsplit.to_string(), "composition: the key is unknown");
 }
 
+fn recovered(value: &str) -> String {
+    format!(
+        "MEASURE {{\"target\": \"made-composed.first-recovered-hit\", \"value\": {value}, \"low\": {value}, \"high\": {value}}}\n"
+    )
+}
+
+fn spanning(files: &Files, seconds: u64) -> Files {
+    let span = format!("\"restart_span_s\": {seconds}");
+    let workload = changed(&files.workload, "\"restart_span_s\": 3", &span);
+    let (was, is) = (
+        sha256::hex(files.workload.as_bytes()),
+        sha256::hex(workload.as_bytes()),
+    );
+    Files {
+        samples: changed(&files.samples, &was, &is),
+        composed: changed(&files.composed, &was, &is),
+        workload,
+    }
+}
+
 #[test]
-fn an_acknowledged_replace_inside_the_restart_s_span_leaves_the_recovered_hit_out_with_a_note() {
-    let files = files();
-    let whole = files.judged(None).unwrap().lines;
-    let row = "[7871750,7875250,7877500,\"replace\",0,4096,\"refused\"]";
+fn the_first_recovered_hit_is_the_first_hit_that_no_acknowledged_write_of_its_key_ended_ahead_of() {
+    let whole = files().judged(None).unwrap();
+    assert!(
+        whole.lines.contains(&recovered("0.517500")),
+        "key 4's hit ends at 8389250, 517500 us behind the command at 7871750"
+    );
     let acked = RESTART_REPLACES.replace("\"acked\":0", "\"acked\":1");
     let acked = acked.replace("\"refused\":5", "\"refused\":4");
-    let summed = changed(&files.composed, RESTART_REPLACES, &acked);
-    let inside = changed(&summed, row, &row.replace("refused", "acked"));
-    let left = Files {
-        composed: inside,
-        ..files
+    let summed = changed(&files().composed, RESTART_REPLACES, &acked);
+    let with = |row: &str, acknowledged: &str| Files {
+        composed: changed(&summed, row, acknowledged),
+        ..files()
     };
-    let judged = left.judged(None).unwrap();
-    assert_eq!(judged.lines.lines().count() + 1, whole.lines().count());
-    assert!(whole.contains(RECOVERED) && !judged.lines.contains(RECOVERED));
-    let kept: String = (whole.split_inclusive('\n'))
-        .filter(|line| !line.contains(RECOVERED))
-        .collect();
-    assert_eq!(judged.lines, kept);
-    let note = judged.notes.last().unwrap();
+    let first = "[7871750,7875250,7877500,\"replace\",0,4096,\"refused\"]";
+    let note = "first-recovered-hit: the restart acknowledged 1 replaces inside its span; a hit that ends behind such a replace of its key is no recovered hit";
+
+    let of_another_key = with(first, &first.replace("refused", "acked"));
+    let judged = of_another_key.judged(None).unwrap();
+    assert_eq!(judged.lines, whole.lines, "key 4's hit stays the first");
+    let (last, others) = judged.notes.split_last().unwrap();
+    assert_eq!((last.as_str(), others), (note, whole.notes.as_slice()));
+
+    let of_its_key = with(
+        first,
+        "[7871750,7875250,7877500,\"replace\",4,200000,\"acked\"]",
+    );
+    let judged = of_its_key.judged(None).unwrap();
+    let moved = whole
+        .lines
+        .replace(&recovered("0.517500"), &recovered("1.002000"));
+    assert_eq!(judged.lines, moved, "key 0's hit ends at 8873750");
+
+    let later = "[8705083,8706000,8709500,\"replace\",4,200000,\"refused\"]";
+    let behind_the_hit = with(later, &later.replace("refused", "acked"));
+    let judged = behind_the_hit.judged(None).unwrap();
     assert_eq!(
-        note,
-        "\"made-composed.first-recovered-hit\": left out; the restart acknowledged 1 replaces inside its span, so a hit of it may read a replaced object"
+        judged.lines, whole.lines,
+        "the replace ends behind key 4's hit"
     );
-    let shorter = |files: &Files| {
-        let workload = changed(
-            &files.workload,
-            "\"restart_span_s\": 3",
-            "\"restart_span_s\": 2",
-        );
-        let (was, is) = (
-            sha256::hex(files.workload.as_bytes()),
-            sha256::hex(workload.as_bytes()),
-        );
-        Files {
-            samples: changed(&files.samples, &was, &is),
-            composed: changed(&files.composed, &was, &is),
-            workload,
-        }
-    };
-    let judged = shorter(&left).judged(None).unwrap();
+
+    let none = spanning(&of_its_key, 1).judged(None).unwrap();
     assert!(
-        !judged.lines.contains(RECOVERED),
-        "7877500 stands inside a span of 2 s"
+        none.lines.contains(&recovered("1.000000")),
+        "a span of 1 s ends at 8871750, ahead of key 0's hit: {}",
+        none.lines
     );
+    let left = format!("{note}, and none is left: the line reads restart_span_s");
+    assert_eq!(none.notes.last(), Some(&left));
+
     let last = "[10705083,10707000,10709750,\"replace\",1,200000,\"refused\"]";
-    let behind = Files {
-        composed: changed(&summed, last, &last.replace("refused", "acked")),
-        workload: left.workload.clone(),
-        samples: left.samples.clone(),
-    };
-    let judged = behind.judged(None).unwrap();
-    assert!(
-        !judged.lines.contains(RECOVERED),
-        "10709750 stands inside a span of 3 s"
-    );
-    let judged = shorter(&behind).judged(None).unwrap();
-    assert!(
-        judged.lines.contains(RECOVERED),
-        "a span of 2 s ends at 9871750, ahead of the replace's end"
-    );
+    let behind_the_span = with(last, &last.replace("refused", "acked"));
+    let plain = spanning(&files(), 1).judged(None).unwrap();
+    assert!(plain.lines.contains(&recovered("0.517500")));
+    assert_eq!(spanning(&behind_the_span, 1).judged(None), Ok(plain));
+
+    let targets = "{\"kind\": \"made-composed\", \"targets\": [{\"id\": \"made-composed.fill-throughput\", \"description\": \"d\", \"unit\": \"bytes/s\", \"direction\": \"higher\", \"value\": 1, \"noise_floor\": 0, \"rule\": \"median\", \"runs\": 5, \"phase\": \"load\"}]}";
+    let selected = of_its_key.judged(Some(targets)).unwrap();
+    assert_eq!(selected.lines.lines().count(), 1);
+    assert!(!selected.lines.contains(RECOVERED));
 }
 
 #[test]
@@ -335,7 +366,8 @@ fn the_judge_restates_the_digest_in_the_samples_it_is_given_and_copies_no_row() 
         sha256::hex(plain.as_bytes()),
     );
     let mut samples = files.samples.clone().into_bytes();
-    let composed = files.composed.as_bytes();
+    let composed = sealed(&files.composed, &files.samples);
+    let composed = composed.as_bytes();
     let whole = judged(files.workload.as_bytes(), &mut samples, composed, None).unwrap();
     assert_eq!(
         String::from_utf8(samples).unwrap(),
@@ -382,4 +414,58 @@ fn a_phase_that_counts_failed_writes_beside_revoked_fills_gets_a_note_and_either
     assert_eq!(alone, whole);
     let alone = with(revoked, failed).judged(None).unwrap();
     assert_eq!(alone, whole);
+}
+
+#[test]
+fn the_judge_holds_both_files_to_the_digests_of_the_composed_file_s_last_line() {
+    let files = files();
+    let whole = files.judged(None).unwrap();
+    let by_the_cell = golden("composed-sealed.jsonl");
+    assert_eq!(by_the_cell, sealed(&files.composed, &files.samples));
+    let judge = |samples: &str, composed: &str| {
+        let mut samples = samples.to_owned().into_bytes();
+        judged(
+            files.workload.as_bytes(),
+            &mut samples,
+            composed.as_bytes(),
+            None,
+        )
+    };
+    assert_eq!(judge(&files.samples, &by_the_cell), Ok(whole));
+    let other = "the composed file's last line states another digest than its bytes hold";
+    for (from, to) in [
+        ("[5190166,5191250,5192250,", "[5190166,5191250,5192251,"),
+        (
+            "[8538416,8540250,8542500,\"replace\",2,4096,\"refused\"]\n[8705083,8706000,8709500,\"replace\",4,200000,\"refused\"]",
+            "[8538416,8540250,8542500,\"replace\",4,200000,\"refused\"]\n[8705083,8706000,8709500,\"replace\",2,4096,\"refused\"]",
+        ),
+        ("\"us\":564500", "\"us\":564499"),
+    ] {
+        let edited = changed(&by_the_cell, from, to);
+        assert_eq!(
+            judge(&files.samples, &edited),
+            Err(other.to_owned()),
+            "{to}"
+        );
+    }
+    let samples = changed(
+        &files.samples,
+        "[8371750,8373500,8389250,\"get\",4,200000,\"hit\"]",
+        "[8371750,8373500,8389249,\"get\",4,200000,\"hit\"]",
+    );
+    assert_eq!(
+        judge(&samples, &by_the_cell),
+        Err("the composed file's last line states another samples file's digest".to_owned())
+    );
+    let unsealed = "the composed file: the last line states no digests";
+    assert_eq!(
+        judge(&files.samples, &files.composed),
+        Err(unsealed.to_owned())
+    );
+    let upper = by_the_cell.replace(
+        "\"composed_sha256\":\"a0971d9d",
+        "\"composed_sha256\":\"A0971D9D",
+    );
+    assert_ne!(upper, by_the_cell);
+    assert_eq!(judge(&files.samples, &upper), Err(unsealed.to_owned()));
 }

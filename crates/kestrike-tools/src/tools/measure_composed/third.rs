@@ -50,9 +50,17 @@ pub struct Phase {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sealed {
+    pub bytes: usize,
+    pub composed_sha256: String,
+    pub samples_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Composed {
     pub run: Run,
     pub phases: Vec<Phase>,
+    pub sealed: Sealed,
 }
 
 fn exactly<'v, const N: usize>(value: &'v Value, keys: [&str; N]) -> Option<[&'v Value; N]> {
@@ -224,7 +232,6 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
 impl Composed {
     /// `read` reports a malformed line `n` as `line n`. Phases follow [`PHASES`] order, and the file ends with a line feed after the final phase line.
     pub fn read(bytes: &[u8]) -> Result<Composed, String> {
-        let mut lines = bytes.split_inclusive(|&byte| byte == b'\n');
         let refuse = |number: usize| format!("line {number}");
         let value = |line: &[u8], number: usize| {
             let body = line.strip_suffix(b"\n").ok_or_else(|| refuse(number))?;
@@ -233,6 +240,26 @@ impl Composed {
             }
             reader::parse(body).map_err(|_| refuse(number))
         };
+        let last = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+        let ahead = last
+            .iter()
+            .rposition(|&byte| byte == b'\n')
+            .map_or(0, |at| at + 1);
+        let unsealed = || "the last line states no digests".to_owned();
+        let hex = |value: &Value| {
+            text(value)
+                .filter(|hex| sha256::is_hex(hex))
+                .map(str::to_owned)
+        };
+        let stated = value(&bytes[ahead..], 0).map_err(|_| unsealed())?;
+        let [composed, samples] =
+            exactly(&stated, ["composed_sha256", "samples_sha256"]).ok_or_else(unsealed)?;
+        let sealed = Sealed {
+            bytes: ahead,
+            composed_sha256: hex(composed).ok_or_else(unsealed)?,
+            samples_sha256: hex(samples).ok_or_else(unsealed)?,
+        };
+        let mut lines = bytes[..ahead].split_inclusive(|&byte| byte == b'\n');
         let first = lines.next().ok_or_else(|| refuse(1))?;
         let run = run(&value(first, 1)?).ok_or_else(|| refuse(1))?;
         let (mut phases, mut rows) = (Vec::new(), Vec::new());
@@ -251,7 +278,11 @@ impl Composed {
             }
         }
         match rows.is_empty() {
-            true => Ok(Composed { run, phases }),
+            true => Ok(Composed {
+                run,
+                phases,
+                sealed,
+            }),
             false => Err("a row stands behind the last phase line".to_owned()),
         }
     }

@@ -72,6 +72,7 @@ pub(super) struct Runner<'r, C> {
     plan: &'r Plan,
     tape: &'r Taped,
     member: Option<Member>,
+    within: Option<Member>,
     slots: NonZeroUsize,
     clock: C,
     samples: Samples,
@@ -473,6 +474,14 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let shaped = |refused: String| Cut::new(format!("shape {refused}"));
         plan.shape.prefix().map_err(shaped)?;
         if let Some(member) = self.member {
+            let over =
+                "composition.attach_budget_bytes: the invalidation history exceeds the budget";
+            let attach_budget = member.room(plan.population);
+            let attach_budget = attach_budget.ok_or_else(|| Cut::new(over))?;
+            self.within = Some(Member {
+                attach_budget,
+                ..member
+            });
             let planned = watermarked(&plan.shape, false, member.retired_units).map_err(shaped)?;
             let figures = Figures {
                 retired_units: member.retired_units,
@@ -575,15 +584,11 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
     ) -> Result<(), Cut> {
         let plan = self.plan;
         match self.member {
-            Some(member) => {
-                let loaded = u64::try_from(self.tape.load().len()).unwrap_or(u64::MAX);
-                let over = "composition: the invalidation history exceeds the attach budget";
-                let attach_budget = member.room(loaded).ok_or_else(|| Cut::new(over))?;
-                let member = Member {
-                    attach_budget,
-                    ..member
-                };
-                self.over(&mut Composed::over(rig, &plan.shape, member), stretch)
+            Some(_) => {
+                let within = self
+                    .within
+                    .ok_or_else(|| Cut::new("composition: unfitted"))?;
+                self.over(&mut Composed::over(rig, &plan.shape, within), stretch)
             }
             None => self.over(rig, stretch),
         }
@@ -622,6 +627,7 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
         plan,
         tape,
         member,
+        within: None,
         slots: slots.unwrap_or(NonZeroUsize::MIN),
         clock: forward(clock),
         samples: Samples::bounded(plan.samples_limit),
