@@ -598,7 +598,13 @@ const K0: &str = "K0-clock-writer-fenced";
 #[test]
 fn a_run_of_the_aarch64_set_is_credited_with_the_outcomes_its_own_declaration_states() {
     let top = Top::of(&AARCH64, "rc11-aarch64-judge");
-    top.evidence_for(&|_, text| text);
+    let flagged = |text: String| {
+        text.replace(
+            "\nCondition ",
+            "\nFlag Assuming-common-inner-shareable-domain\nCondition ",
+        )
+    };
+    top.evidence_for(&|_, text| flagged(text));
     let expected = declaration_of(&AARCH64);
     let judge_in = |set| {
         judge(
@@ -634,14 +640,17 @@ fn a_run_of_the_aarch64_set_is_credited_with_the_outcomes_its_own_declaration_st
         "{other}"
     );
     top.evidence_for(&|name, text| match name {
-        K0 => text.replace("Never 0 3", "Sometimes 1 3"),
-        _ => text,
+        K0 => flagged(text)
+            .replace("\nNo\n", "\nOk\n")
+            .replace("Positive: 0 ", "Positive: 1 ")
+            .replace("Never 0 3", "Sometimes 1 3"),
+        _ => flagged(text),
     });
     assert_eq!(
         judge_in(&AARCH64)
             .expect_err("the base reaches its condition")
             .to_string(),
-        format!("{K0} observation counts differ from its witnesses")
+        format!("{K0} is Sometimes, declared Never")
     );
 }
 
@@ -699,4 +708,167 @@ fn a_command_of_the_aarch64_set_is_held_to_that_set_s_options_and_litmus_directo
             ["/", "srv", "checkout"].map(str::to_owned).to_vec()
         ))
     );
+}
+
+#[test]
+fn a_sometimes_result_over_no_final_state_is_refused_and_over_one_is_credited() {
+    let declared = declared(SOMETIMES);
+    let run = |states| {
+        let ok = Herd {
+            header: "Allowed",
+            verdict: "Ok",
+            states,
+            positive: 1,
+            negative: 3,
+        };
+        herd(SOMETIMES, field(&declared, "condition"), &ok)
+    };
+    assert_eq!(
+        outcome(SOMETIMES, &run("0"), 0),
+        Err((
+            Code::Mismatch,
+            format!("{SOMETIMES} Sometimes needs a final state, not States 0"),
+            "completed"
+        ))
+    );
+    assert_eq!(outcome(SOMETIMES, &run("1"), 0), Ok(()));
+}
+
+fn rewritten(top: &Top, set: &crate::rc11::Set, change: &dyn Fn(&mut crate::json::Object)) {
+    let mut expected = declaration_of(set);
+    let Value::Object(members) = &mut expected else {
+        panic!("the declaration is an object");
+    };
+    change(members);
+    top.write_declaration(&expected);
+    top.evidence_for(&|_, text| text);
+}
+
+fn judged_in(top: &Top, set: &crate::rc11::Set) -> Result<usize, String> {
+    let expected =
+        crate::json::parse(&fs::read_to_string(top.path.join(set.expected)).expect("reads"))
+            .expect("parses");
+    judge(
+        &top.path,
+        set,
+        &top.evidence,
+        &expected,
+        true,
+        &mut Reads::new(),
+    )
+    .map(|results| results.len())
+    .map_err(|failure| failure.to_string())
+}
+
+/// The run and the declaration agree on the other model, and the closure, the litmus files and
+/// every outcome pass, so the options alone refuse the run.
+#[test]
+fn options_that_name_another_model_than_the_one_whose_closure_is_pinned_are_refused() {
+    for (set, declared, other) in [
+        (&RC11, "rc11.cat", "sc.cat"),
+        (&AARCH64, "aarch64.cat", "rc11.cat"),
+    ] {
+        let top = Top::of(set, "rc11-other-model");
+        let options = |words: &[&str]| {
+            Value::Array(
+                words
+                    .iter()
+                    .map(|word| Value::String((*word).into()))
+                    .collect(),
+            )
+        };
+        rewritten(&top, set, &|members| {
+            members.insert(
+                "options",
+                options(&["-model", other, "-speedcheck", "false"]),
+            );
+        });
+        let reason = format!(
+            "the declared options ['-model', '{other}', '-speedcheck', 'false'] are not -model, \
+             the declared model '{declared}', -speedcheck and false"
+        );
+        assert_eq!(judged_in(&top, set), Err(reason.clone()), "{}", set.name);
+        let derived = crate::rc11::report::derive(
+            &top.path,
+            set,
+            &top.evidence,
+            None,
+            true,
+            &crate::environ::Environ::new(),
+        )
+        .unwrap_or_else(|failure| panic!("{failure}"));
+        assert_eq!(
+            (derived.code, derived.reason),
+            (2, Some(reason)),
+            "{}",
+            set.name
+        );
+        for (words, shown) in [
+            (
+                &["-model", declared, "-speedcheck", "false", "-cat", "sc.cat"][..],
+                format!("['-model', '{declared}', '-speedcheck', 'false', '-cat', 'sc.cat']"),
+            ),
+            (
+                &["-speedcheck", "false"][..],
+                "['-speedcheck', 'false']".to_owned(),
+            ),
+        ] {
+            rewritten(&top, set, &|members| {
+                members.insert("options", options(words));
+            });
+            assert_eq!(
+                judged_in(&top, set),
+                Err(format!(
+                    "the declared options {shown} are not -model, the declared model \
+                     '{declared}', -speedcheck and false"
+                )),
+                "{}",
+                set.name
+            );
+        }
+        rewritten(&top, set, &|_| {});
+        assert!(judged_in(&top, set).is_ok(), "{}", set.name);
+    }
+}
+
+/// The recorded identity equals each malformed declared closure, so the comparison of the two
+/// passes and the declared closure's own form refuses the run.
+#[test]
+fn a_declared_closure_without_the_declared_model_s_digest_is_refused_beside_an_equal_record() {
+    for set in [&RC11, &AARCH64] {
+        let top = Top::of(set, "rc11-closure");
+        let model = format!("{}.cat", set.name);
+        let without = |members: &mut crate::json::Object| {
+            if let Some(Value::Object(closure)) = members.get_mut("closure") {
+                closure.remove(model.as_str());
+            }
+        };
+        let rows: [(&dyn Fn(&mut crate::json::Object), &str); 3] = [
+            (&|members| members.insert("closure", Value::Null), "None"),
+            (
+                &|members| members.insert("closure", Value::Object(crate::json::Object::new())),
+                "{}",
+            ),
+            (&without, "{"),
+        ];
+        for (change, shown) in rows {
+            rewritten(&top, set, change);
+            if shown == "None" {
+                let identity = top.evidence.join("identity.json");
+                let held = fs::read_to_string(&identity).expect("reads");
+                let record = held.replacen("\"closure\": null, ", "", 1);
+                assert_ne!(record, held);
+                fs::write(&identity, record).expect("writes");
+            }
+            let refused = judged_in(&top, set).expect_err("refused");
+            assert!(
+                refused.starts_with(&format!("the declared closure {shown}"))
+                    && refused.ends_with(" holds no digest of the declared model"),
+                "{}: {refused}",
+                set.name
+            );
+        }
+        rewritten(&top, set, &|_| {});
+        assert!(judged_in(&top, set).is_ok(), "{}", set.name);
+    }
 }

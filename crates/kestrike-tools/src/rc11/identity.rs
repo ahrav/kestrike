@@ -67,6 +67,7 @@ pub fn identity(
     let version = version(herd7, environ)?;
     let binary = Reads::new().digest(Path::new(herd7)).map_err(Error::Os)?;
     let model = text(member(&expected, "model")?, "the declared model")?;
+    model_options(&expected)?;
     let closure = closure(Path::new(libdir), model)?;
     let tests = litmus_digests(top, set, &mut Reads::new())?;
     let mut shadowing: Vec<Value> = Vec::new();
@@ -333,7 +334,18 @@ pub fn check_identity(
             str_of(options)
         )));
     }
+    model_options(expected)?;
     let declared = member(expected, "closure")?;
+    let rooted = match (declared, member(expected, "model")?) {
+        (Value::Object(pinned), Value::String(model)) => pinned.get_text(model).is_some(),
+        _ => false,
+    };
+    if !rooted {
+        return Err(tool_failure(format!(
+            "the declared closure {} holds no digest of the declared model",
+            str_of(declared)
+        )));
+    }
     let closure = recorded("closure")?.unwrap_or(&Value::Null);
     if !equal(closure, declared) {
         return Err(tool_failure(format!(
@@ -379,4 +391,31 @@ fn text_of<'v>(value: &'v Value, what: &str) -> Result<&'v Text, Error> {
         Value::String(text) => Ok(text),
         _ => Err(Error::Type(format!("{what} is no string"))),
     }
+}
+
+/// `model_options` holds the declared options to `-model`, the declared model, `-speedcheck` and
+/// `false`, so herd7 runs the model whose closure the declaration pins.
+///
+/// # Errors
+///
+/// `model_options` returns a tool failure for any other options, and [`Error::Key`] for a
+/// declaration without `options` or without `model`.
+pub fn model_options(expected: &Value) -> Result<(), Error> {
+    let options = member(expected, "options")?;
+    let model = member(expected, "model")?;
+    let held = ["-model", "", "-speedcheck", "false"].map(|word| Value::String(word.into()));
+    let named = match iterated(options) {
+        Some(listed) if matches!(options, Value::Array(_)) && listed.len() == held.len() => {
+            (0..held.len()).all(|at| listed[at] == *if at == 1 { model } else { &held[at] })
+        }
+        _ => false,
+    };
+    if !named || !matches!(model, Value::String(_)) {
+        return Err(tool_failure(format!(
+            "the declared options {} are not -model, the declared model {}, -speedcheck and false",
+            str_of(options),
+            repr(model)
+        )));
+    }
+    Ok(())
 }

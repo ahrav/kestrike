@@ -593,3 +593,40 @@ fn the_set_option_selects_the_declaration_every_command_reads() {
         derived.1
     );
 }
+
+#[test]
+fn identity_refuses_options_that_name_another_model_than_the_declared_one_and_writes_no_record() {
+    let top = Top::new("rc11-other-model");
+    let declared = fs::read_to_string(top.path.join(crate::rc11::EXPECTED)).expect("reads");
+    let other = declared.replacen(
+        "\"-model\",\n    \"rc11.cat\"",
+        "\"-model\",\n    \"sc.cat\"",
+        1,
+    );
+    assert_ne!(other, declared);
+    fs::write(top.path.join(crate::rc11::EXPECTED), other).expect("writes");
+    let herd = top.evidence.join("herd7");
+    crate::fixtures::tests::script(&herd, "#!/bin/sh\necho '7.58, Rev: exported'\n");
+    let (herd, out) = (herd.display().to_string(), top.evidence.join("identity"));
+    let evidence = out.display().to_string();
+    let args = [
+        "identity",
+        "--herd7",
+        &herd,
+        "--libdir",
+        "/nonexistent",
+        "--evidence",
+        &evidence,
+    ];
+    assert_eq!(
+        ran(&top.path, &args, &Environ::new()),
+        (
+            2,
+            String::new(),
+            "judge-rc11: the declared options ['-model', 'sc.cat', '-speedcheck', 'false'] are \
+             not -model, the declared model 'rc11.cat', -speedcheck and false\n"
+                .to_owned()
+        )
+    );
+    assert!(!out.exists(), "the refused identity left a record");
+}

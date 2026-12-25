@@ -329,6 +329,12 @@ pub fn judge_test(
             ),
         ));
     }
+    if outcome == "Sometimes" && states == zero {
+        return Err(refused(
+            Code::Mismatch,
+            format!("{name} Sometimes needs a final state, not States {states}"),
+        ));
+    }
     if outcome == "Never"
         && !(verdict_word == "No" && positive == zero && negative > zero && states > zero)
     {
