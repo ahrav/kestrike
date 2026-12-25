@@ -33,15 +33,16 @@ use kestrike::storage::device::BoundClaim;
 use kestrike::storage::{BufferArena, LinuxPlatform, ReservationLimits};
 
 /// How long a stop of the controller keeps polling for its proof.
-pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
+const PATIENCE: Duration = Duration::from_secs(30);
 
 /// The owner role's stage: what the withheld attach is called with, and the controller's one place from its
 /// attach to its detach.
 pub(crate) struct Stage<'l> {
-    pub(crate) host: &'l Host,
+    host: &'l Host,
+    /// The owner lock the attach borrowed, which the connect reads a restart's local record through.
     pub(crate) lock: &'l OwnerLock,
-    pub(crate) inventory: &'l Mappings,
-    pub(crate) limits: ReservationLimits,
+    inventory: &'l Mappings,
+    limits: ReservationLimits,
     /// The bound claim of the inventory's device entry, from the stage's claim until its attach takes it.
     claim: Option<BoundClaim>,
     /// The handle of the withheld attach, until a connect or a stop takes it.
