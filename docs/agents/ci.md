@@ -661,26 +661,70 @@ and under each other name; the
 recorded identity equals the declaration, each recorded command is the
 identified herd7 with exactly the declared options on the set's committed
 litmus file, each test has one completed result with the declared header,
-condition and outcome over one final state at least, and the base and variant
-rules of
-`crates/kestrike-tools/src/rc11/relation.rs` hold. A base is declared `Never`,
+condition and outcome over one final state at least, and over two for
+`Sometimes`, which herd7 prints where one final state satisfies the condition
+and another fails it, and the base and variant rules of
+`crates/kestrike-tools/src/rc11/relation.rs` hold. The condition line of each
+litmus file is its test's declared condition, in the words herd7 prints for
+it, with white space set aside; another line is a relation defect. A base is
+declared `Never`,
 each of its fences is dropped alone by a variant, and one variant at least is
 `Sometimes`. A fence is an `atomic_thread_fence` statement in a C test and a
-`DMB` instruction in an AArch64 test. To add a set, add its row to `SETS` and
-its name to `SET_NAMES` of `crates/kestrike-tools/src/rc11/mod.rs`, to the
-help of `crates/kestrike-tools/src/rc11/command.rs` and to `RC11_SETS` of
-`scripts/rust-lane.sh`; a case of `rc11_declaration` holds the script's list
-equal to `SETS`.
+`DMB` instruction in an AArch64 test.
+
+The identity step takes the closure as the model, `stdlib.cat` and each file
+that an `include "NAME"` at a line's start of one of them names. A closure
+file that holds the word `include` in another place ends the step with exit 2
+and one line that names the file and the word's line.
+
+To add a set:
+
+1. Add its declaration and its litmus files as
+   `verification/<name>/expected.json` and `verification/<name>/litmus/`. The
+   lane reads the litmus files at that path by the set's name.
+2. Add its row to `SETS` and its name to `SET_NAMES` of
+   `crates/kestrike-tools/src/rc11/mod.rs`, and its name to the two `--set`
+   lists in the help of `crates/kestrike-tools/src/rc11/command.rs` and to
+   the usage that `TOOL_USAGE` of
+   `crates/kestrike-tools/src/rc11/replay_tests.rs` expects. A set in a litmus
+   language other than C and AArch64 also needs its `Form` with that form's
+   syntax rules in `crates/kestrike-tools/src/rc11/reader.rs`.
+3. Add its name to `RC11_SETS` of `scripts/rust-lane.sh` behind the first
+   name. The first set's evidence is the lane's evidence directory, and each
+   later set's is the directory of its name below it. A case of
+   `crates/kestrike-tools/tests/rc11_declaration/mod.rs` holds the script's
+   list equal to `SETS` and each row's paths to the set's name; add the name
+   to that case's list and the outcomes of the set's tests to a case of that
+   file.
+4. Add its model to `herd_library` and its row to the set rows of
+   `crates/kestrike-tools/tests/rust_lane_checkers/rc11.rs`.
+5. Add its row to the table above, and state below what a pass of the set
+   shows and leaves out.
 
 The lane unlinks its own `exit.txt` with its judged records ahead of its stop
-handler. Ahead of each set's runs the lane unlinks that set's `herd-*`
+handler, and with them the evidence's own `summary.md` where
+`GITHUB_STEP_SUMMARY` is unset or names that file. The lane owns that
+summary: a refusal unlinks the name and writes its red line into a new file,
+and writes no line where that unlink fails. A set's evidence directory that
+is a symbolic link ends the lane behind that unlink, ahead of the stop
+handler and of every run, with exit 2 and one line on standard error that
+names the set and the path; the lane unlinks no name behind the link.
+Ahead of each set's runs the lane unlinks that set's `herd-*`
 records, its `exit.txt`, the identity step's log and a link at its graph
 directory, and ahead of each test's run that test's graph file, so a
 record of an earlier run, a link or a FIFO left at one of those names is gone
 before the lane opens the name. A set's evidence directory that the lane
-cannot list ends the lane ahead of that set's runs, with one sentence in
-`failure.txt`. A name made while the run goes is opened as
+cannot list, and an unlink of a set's records or of the link at its graph
+directory that fails, each end the lane ahead of that set's runs, with one
+sentence in `failure.txt`. A name made while the run goes is opened as
 it stands.
+
+From ahead of the first set's judgment until the last set's judgment has
+passed, `failure.txt` holds `the lane stopped ahead of the end of its
+judgments`. A refusal replaces the sentence with its own, and the lane
+unlinks the file behind the last judgment. A run that a stop ends in between
+exits 143 and leaves the sentence, so its summary is red beside the first
+set's credited `report.json`.
 
 Each judgment writes `report.json` and `receipt.json` into its set's evidence
 directory, and the receipt of the set `aarch64` names the set in `module`.
