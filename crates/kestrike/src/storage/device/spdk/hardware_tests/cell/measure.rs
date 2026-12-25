@@ -17,7 +17,9 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
-use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
+use super::binding::{
+    self, Binder, Host, Manifest, MarkedBoot, OwnerLock, Recorded, Resolved, Unbound,
+};
 pub(crate) use super::binding::{cleared, stale_step};
 use super::device::{
     Bound, Sessions, bound, cell_arena, drawn, finish, held_dir, no_iommu_allowed, reported,
@@ -38,7 +40,6 @@ use super::tools::{
     Clock, MEASURES, Pinned, Printed, Reading, TAPE, Tools, Unpinned, built, children_awaited,
     judged, limits_as_errors, sha256_of, taped, threaded, until,
 };
-use crate::bind::MarkedBoot;
 use crate::native::Environment;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle;
@@ -48,7 +49,7 @@ const NODE_POLL_US: u64 = 50_000;
 pub(crate) const NODE_POLL: Duration = Duration::from_micros(NODE_POLL_US);
 const FILE_BYTES: u64 = 1 << 20;
 const ATTRIBUTE_BYTES: usize = 4096;
-pub(crate) const UNSTOPPED: &str = crate::bind::BOOT_MARK_NAME;
+pub(crate) const UNSTOPPED: &str = "cell-unstopped";
 const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
 #[cfg(test)]
@@ -268,8 +269,8 @@ fn unstale(state: &Path, boot: &str) -> io::Result<()> {
     state::remove_read(state, UNSTOPPED, BOOT_BYTES, |held| stale(held, boot)).map(drop)
 }
 
-/// A stale mark holds the well-formed id of another boot than the well-formed `boot`, by the judgment an
-/// owner's start makes of the same record ([`MarkedBoot::of`]).
+/// A stale mark holds the well-formed id of another boot than the well-formed `boot`, by the binding file's
+/// judgment of a mark ([`MarkedBoot::of`]).
 fn stale(held: &[u8], boot: &str) -> bool {
     MarkedBoot::of(held, boot) == MarkedBoot::Stale
 }

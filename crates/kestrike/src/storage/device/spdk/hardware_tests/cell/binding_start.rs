@@ -119,6 +119,29 @@ pub(crate) fn boot_id(text: &str) -> bool {
     [8, 4, 4, 4, 12].into_iter().all(formed) && groups.next().is_none()
 }
 
+/// The boot a custody mark holds, as the running boot's id reads it: `Current` where the mark holds that id byte
+/// for byte, `Stale` where the mark and the running boot's id are two well-formed ids, `Malformed` where the
+/// mark's other bytes are no boot's id, and `Unbooted` where the mark holds an id and the running boot's is none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MarkedBoot {
+    Current,
+    Stale,
+    Malformed,
+    Unbooted,
+}
+
+impl MarkedBoot {
+    pub(crate) fn of(held: &[u8], boot: &str) -> Self {
+        let formed = |id: &[u8]| std::str::from_utf8(id).is_ok_and(boot_id);
+        match (held == boot.as_bytes(), formed(held), boot_id(boot)) {
+            (true, ..) => Self::Current,
+            (false, false, _) => Self::Malformed,
+            (false, true, false) => Self::Unbooted,
+            (false, true, true) => Self::Stale,
+        }
+    }
+}
+
 impl OwnerLock {
     pub(crate) fn acquire(state: &Path) -> io::Result<Self> {
         bind::OwnerLock::acquire(state).map(Self)

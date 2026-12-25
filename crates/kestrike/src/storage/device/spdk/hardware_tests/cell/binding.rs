@@ -110,6 +110,8 @@ pub(crate) fn boot_id(text: &str) -> bool {
     [8, 4, 4, 4, 12].into_iter().all(formed) && groups.next().is_none()
 }
 
+pub(crate) use bind::MarkedBoot;
+
 impl OwnerLock {
     pub(crate) fn acquire(state: &Path) -> io::Result<Self> {
         bind::OwnerLock::acquire(state).map(Self)
