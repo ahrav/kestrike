@@ -418,10 +418,10 @@ impl In<'_> {
     }
 }
 
-fn header(out: &mut [u8], len: usize, kind: Kind) -> Result<Out<'_>, LinkError> {
+fn header(out: &mut [u8], len: usize, kind: Kind, version: u16) -> Result<Out<'_>, LinkError> {
     let bytes = out.get_mut(..len).ok_or(LinkError::Length)?;
     let mut out = Out { bytes, at: 0 };
-    out.put(&VERSION.to_be_bytes());
+    out.put(&version.to_be_bytes());
     out.put(&[kind as u8]);
     Ok(out)
 }
@@ -439,7 +439,7 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         .map(VolumeEntry::encode)
         .transpose()
         .map_err(LinkError::Entry)?;
-    let mut out = header(out, STATUS_LEN, Kind::Status)?;
+    let mut out = header(out, STATUS_LEN, Kind::Status, VERSION)?;
     let present = [
         (status.tenure.is_some(), TENURE),
         (status.target.is_some(), TARGET),
@@ -477,17 +477,20 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
 /// # Errors
 ///
 /// `Length` when `out` is shorter than the message's layout.
-pub fn encode(message: &Inbound, out: &mut [u8]) -> Result<usize, LinkError> {
+pub fn encode(message: &Inbound, version: u16, out: &mut [u8]) -> Result<usize, LinkError> {
+    if !(READS.0..=READS.1).contains(&version) {
+        return Err(LinkError::Version);
+    }
     match message {
         Inbound::Nominate(witness) => {
-            let mut out = header(out, NOMINATE_LEN, Kind::Nominate)?;
+            let mut out = header(out, NOMINATE_LEN, Kind::Nominate, version)?;
             out.put(&witness.shard.get().to_be_bytes());
             out.target(Some(witness.target));
             out.put(&witness.until_us.to_be_bytes());
             Ok(NOMINATE_LEN)
         }
         Inbound::Peer { read_at } => {
-            let mut out = header(out, PEER_LEN, Kind::Peer)?;
+            let mut out = header(out, PEER_LEN, Kind::Peer, version)?;
             out.put(&[u8::from(read_at.is_some())]);
             out.put(&read_at.unwrap_or(0).to_be_bytes());
             Ok(PEER_LEN)
@@ -495,7 +498,7 @@ pub fn encode(message: &Inbound, out: &mut [u8]) -> Result<usize, LinkError> {
         Inbound::Request(request) => {
             let bytes = request.as_bytes();
             let len = HEADER + 2 + bytes.len();
-            let mut out = header(out, len, Kind::Request)?;
+            let mut out = header(out, len, Kind::Request, version)?;
             out.put(&(bytes.len() as u16).to_be_bytes());
             out.put(bytes);
             Ok(len)
@@ -503,14 +506,20 @@ pub fn encode(message: &Inbound, out: &mut [u8]) -> Result<usize, LinkError> {
     }
 }
 
+pub fn version_of(bytes: &[u8]) -> Result<u16, LinkError> {
+    let head = bytes.first_chunk::<2>().ok_or(LinkError::Length)?;
+    let version = u16::from_be_bytes(*head);
+    match (READS.0..=READS.1).contains(&version) {
+        true => Ok(version),
+        false => Err(LinkError::Version),
+    }
+}
+
 fn expected(bytes: &[u8]) -> Result<(Kind, usize), LinkError> {
     if bytes.len() < HEADER {
         return Err(LinkError::Length);
     }
-    let version = u16::from_be_bytes([bytes[0], bytes[1]]);
-    if !(READS.0..=READS.1).contains(&version) {
-        return Err(LinkError::Version);
-    }
+    let version = version_of(bytes)?;
     let kind = match bytes[2] {
         1 => Kind::Status,
         2 => Kind::Nominate,

@@ -112,7 +112,7 @@ fn encoded(message: &Message) -> Vec<u8> {
     let mut out = vec![0; STATUS_LEN];
     let len = match message {
         Message::Status(status) => encode_status(status, &mut out),
-        Message::Inbound(inbound) => encode(inbound, &mut out),
+        Message::Inbound(inbound) => encode(inbound, VERSION, &mut out),
     }
     .unwrap();
     out.truncate(len);
@@ -671,4 +671,59 @@ fn a_version_7_status_decodes_the_end_labels_of_schema_7_and_refuses_an_ended_ex
     carrying.extend(kept.encode_as::<ENTRY_7>().unwrap());
     assert_eq!(decode(&carrying), Err(LinkError::Field));
     assert_eq!(decode(&sealed), Ok(same));
+}
+
+#[test]
+fn a_message_for_a_process_is_written_under_the_version_of_its_last_status() {
+    use super::{READS, version_of};
+    use crate::failover::report::{ENTRY_6, ENTRY_7};
+    let status = full(Phase::Standby, None);
+    let sealed = encoded(&Message::Status(Box::new(status)));
+    let mut earlier = sealed[..sealed.len() - ENTRY_7].to_vec();
+    earlier[..2].copy_from_slice(&6_u16.to_be_bytes());
+    earlier.extend(status.entry.unwrap().encode_as::<ENTRY_6>().unwrap());
+    assert_eq!(decode(&earlier), Ok(Message::Status(Box::new(status))));
+    assert_eq!((version_of(&earlier), version_of(&sealed)), (Ok(6), Ok(7)));
+    let witness = Revalidated {
+        shard: Shard::new(7).unwrap(),
+        target: target(3, 2, 4),
+        until_us: 0x0102_0304_0506_0708,
+    };
+    let request = Request::new(&[0xAB, 0xCD, 0xEF]).unwrap();
+    for version in [6_u16, 7] {
+        let low = version.to_be_bytes()[1];
+        let mut nominate = vec![0, low, 2];
+        nominate.extend(7_u32.to_be_bytes());
+        nominate.extend(3_u64.to_be_bytes());
+        nominate.extend(2_u64.to_be_bytes());
+        nominate.extend(4_u32.to_be_bytes());
+        nominate.extend(0x0102_0304_0506_0708_u64.to_be_bytes());
+        let rows = [
+            (Inbound::Nominate(witness), nominate),
+            (
+                Inbound::Request(request),
+                vec![0, low, 4, 0, 3, 0xAB, 0xCD, 0xEF],
+            ),
+        ];
+        for (message, expected) in rows {
+            let mut out = [0; NOMINATE_LEN];
+            let len = encode(&message, version, &mut out).unwrap();
+            assert_eq!(out[..len], expected[..], "{message:?} at {version}");
+            assert_eq!(decode(&out[..len]), Ok(Message::Inbound(message)));
+        }
+    }
+    let mut out = [0; PEER_LEN];
+    let peer = Inbound::Peer { read_at: Some(9) };
+    for version in [READS.0 - 1, READS.1 + 1] {
+        assert_eq!(
+            encode(&peer, version, &mut out),
+            Err(LinkError::Version),
+            "{version}"
+        );
+        assert_eq!(out, [0; PEER_LEN], "{version}");
+        let mut unread = earlier.clone();
+        unread[..2].copy_from_slice(&version.to_be_bytes());
+        assert_eq!(version_of(&unread), Err(LinkError::Version), "{version}");
+    }
+    assert_eq!(version_of(&[0]), Err(LinkError::Length));
 }
