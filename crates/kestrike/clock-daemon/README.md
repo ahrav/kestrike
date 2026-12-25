@@ -197,17 +197,25 @@ and the unit goes on asking. A record that cannot be made leaves the daemon
 running: each start of the daemon resets chronyd's sources, for every user of the host's clock, so the
 record's failure must not restart it.
 
-An owner's unit names `After=kestrike-clock-record.service` and `Wants=kestrike-clock-record.service`. It
-starts behind the record, or 30 s later without it, when the record unit's start times out; the record
-unit then starts again and goes on asking, and the owner's reader admits the writer once the record stands.
-Where the daemon's own start fails, the record's unit fails with it, and the owner starts at once.
+An owner's unit waits for the record's file by a line of its own, and names neither unit of this directory
+in its `After=`, `Wants=` or `Requires=`:
+
+```
+ExecStartPre=/bin/sh -c 'n=0; until [ -s /run/kestrike-clock-writer ] || [ "$$n" -ge 30 ]; do sleep 1; n=$$((n + 1)); done'
+```
+
+It starts once the record stands, or 30 s later without it; the record's unit goes on asking, and the owner's
+reader admits the writer once the record stands. An order behind the record's unit gives no such bound: where
+the daemon's own start is refused, its next start queues the record's unit again each second, and an owner's
+start that was ordered behind it was still waiting after 45 s.
 
 Measured on one AArch64 host with the daemon, both units and an owner's unit: the record stood about 1 s
 behind a start of the daemon, and the status read synchronized 7.2 s behind it. Behind a SIGKILL of the daemon the record
 stood in 1.3 s and the status read synchronized in 8.5 to 9 s. With the inspector taken away for 40 s the
-daemon and chronyd went on, an owner's start waited 30 s and then ran, and the record stood 0.3 s behind
-the inspector's return. At a stop of the daemon the record's unit ended with it. These are single runs on
-one host and bound no other host.
+daemon and chronyd went on, and the record stood 0.3 s behind the inspector's return. A unit with the line
+above started in 0.01 s beside a record that stood, in 1.1 s where the daemon started in the same second, and
+in 30.1 s both beside a daemon whose start is refused and beside one that ends each second. At a stop of the
+daemon the record's unit ended with it. These are single runs on one host and bound no other host.
 
 Do not run the vendor's daemon beside this one on a host. The two share no file, and they share chronyd:
 each start of either resets chronyd's sources, and one restart behind such a start took 37 s to read
@@ -229,8 +237,8 @@ synchronized, past the 30 s of a start's wait. A host of an owner runs this daem
 6. Lay `kestrike-clock.service` and `kestrike-clock-record.service` in `/etc/systemd/system`, run
    `systemctl daemon-reload` and `systemctl enable --now kestrike-clock.service`. The daemon's unit pulls
    the record's unit in.
-7. Name `After=kestrike-clock-record.service` and `Wants=kestrike-clock-record.service` in each owner's
-   unit.
+7. Put the `ExecStartPre=` line of "The units" in each owner's unit, which waits at most 30 s for the record,
+   and name neither unit of this directory in its `After=`, `Wants=` or `Requires=`.
 8. Read `/run/kestrike-clock-writer`: one line that names this boot, the daemon's process, its user, its
    start time, the segment file and the digest of step 1. Root owns the file, and root alone can write it.
    Where the clock is given to a container, bind the record's file read-only and the segment's directory

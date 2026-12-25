@@ -1353,9 +1353,10 @@ blocked for a host that lacks one of the three conditions of its Pass.
     did not move or in which, on AArch64, no admitted process stood;
     it ends at once where no wait changes the reading (on either target where the segment did not open, at a segment of another layout version or with disruption support off; on x86-64 where the marker device did not open; and on AArch64 where the recorded process lives with a digest outside the table of audited executables, or in a build whose table holds no entry;
     check 12.12), the soak's wait ends at a SIGTERM, and at each end the start goes on with the reader it has. A daemon that is stopped and
-    whose segment file stands therefore costs a start about one second. On AArch64 an owner's unit names
-    `After=kestrike-clock-record.service` and `Wants=kestrike-clock-record.service` (check 12.12): it starts
-    behind the record, or 30 s later without it, and the record's unit goes on asking; where the daemon's own start fails, the record's unit fails with it and the owner starts at once; where no record could
+    whose segment file stands therefore costs a start about one second. On AArch64 an owner's unit waits for the record
+    by the `ExecStartPre=` line that the readme of `crates/kestrike/clock-daemon` gives it, and is ordered behind neither
+    unit of that directory (check 12.12): it starts once the record stands, or 30 s later without it, also where the
+    daemon's own start is refused, and the record's unit goes on asking; where no record could
     be made, the reader's wait behind those 30 s ends inside a second. A start that holds for the clock ends
     its process, and the supervisor's rule of step 1 starts the owner again behind its backoff, so a clock
     that synchronizes late is met with nobody's act: each start waits at most 30 s, holds and ends, and the
