@@ -3458,9 +3458,9 @@ impl Gate {
     /// holds no unreleased restart other than `except`. [`Gate::advance`] and [`Gate::retry`] pass no `except`;
     /// [`Gate::deliverable`] passes the restart it delivers.
     ///
-    /// A host that holds an unreleased restart is exempt whatever its report reads, a fresh report that names no
-    /// build as well as a missing one: the restart replaces the process the report describes, and the wave goes on
-    /// with the other hosts meanwhile. Three rules bound the exemption:
+    /// A host that holds an unreleased restart is exempt until a report of the restarted process names a build.
+    /// The exemption covers a missing report and a fresh report that names no build.
+    /// The restart replaces the process that the earlier report describes, and the wave goes on beside the host.
     ///
     /// - A restart's request reaches a host only while that host's fresh report names a build. A retry replaces its
     ///   parent before this check and a delivery passes its own restart as `except`, so neither is exempt by its
@@ -3476,6 +3476,8 @@ impl Gate {
     ///   place stands outside that bound and waits for its retry, which reads its own host's build as the first
     ///   rule states: the gate holds `Stale`, with the hold alarm running, until a report of the host names one.
     ///   An abandoned restart exempts its host no longer.
+    /// - The exemption ends at a report of another boot than [`Action::seen`] that names a build.
+    ///   Once the exemption ends, a stale report from the restarted process holds the wave `Stale`.
     ///
     /// An unreleased transfer exempts neither its outgoing owner nor its target.
     fn unknown_build(
@@ -3492,8 +3494,19 @@ impl Gate {
             let built = observation
                 .report(fact.host)
                 .and_then(|report| report.host.build.digest);
+            let named = fact
+                .report
+                .filter(|report| report.host.build.digest.is_some());
+            let reported = named.map(|report| report.writer.boot);
             let restarting = (self.unreleased()).any(|action| {
-                Some(action.id) != except && action.host == fact.host && target(action).is_none()
+                let returned = action
+                    .seen
+                    .zip(reported)
+                    .is_some_and(|((read, _), boot)| read != boot);
+                Some(action.id) != except
+                    && action.host == fact.host
+                    && target(action).is_none()
+                    && !returned
             });
             !restarting && built.is_none()
         });
