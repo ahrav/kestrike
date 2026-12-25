@@ -1776,6 +1776,94 @@ fn the_floor_rises_behind_an_admission_whose_own_brackets_were_too_wide() {
 }
 
 #[test]
+fn a_reversed_monotonic_clock_refuses_a_held_snapshot() {
+    let (mut reader, now) = trusting();
+    let sampled = reader.host_mut().segment_reads;
+    now.set(MONO - 1);
+    assert_eq!(cause(reader.read()), Some(Untrusted::Malformed));
+    assert_eq!(reader.host_mut().segment_reads, sampled + 3);
+}
+
+#[test]
+fn a_failed_realtime_sample_refuses_a_fresh_snapshot() {
+    let (mut reader, now) = trusting();
+    now.set(MONO + 200 * MS);
+    let read = reader.host_mut().clock_reads;
+    reader.host_mut().failing = vec![read + 1, read + 5, read + 9];
+    assert_eq!(read, 16);
+    reader.host_mut().current = Some(image(Fields {
+        generation: 7,
+        ..update(8, MONO + 150 * MS)
+    }));
+    assert_eq!(cause(reader.read()), Some(Untrusted::UnboundedBracket));
+}
+
+#[test]
+fn a_bound_or_realtime_sum_past_u64_is_refused_without_wrapping() {
+    for (fields, real) in [
+        (
+            Fields {
+                bound: i64::MAX,
+                ..SYNCED
+            },
+            u64::MAX,
+        ),
+        (SYNCED, u64::MAX),
+        (
+            Fields {
+                bound: 550_001,
+                ..SYNCED
+            },
+            u64::MAX - 550_000,
+        ),
+    ] {
+        let mut host = Fake::holding(fields);
+        host.clock_queue(ClockId::Realtime, &[real, real]);
+        let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::Malformed),
+            "realtime {real}"
+        );
+    }
+    let mut host = Fake::holding(SYNCED);
+    host.clock_queue(ClockId::Realtime, &[u64::MAX - 550_000; 2]);
+    let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
+    assert_eq!(
+        reader.read(),
+        Reading {
+            earliest: u64::MAX - 1_100_000,
+            latest: u64::MAX,
+            trust: Trust::Trusted,
+        }
+    );
+}
+
+#[test]
+fn the_100_ms_boundary_renews_the_snapshot_before_judging_expiry() {
+    let (mut reader, now) = recorded(SYNCED);
+    assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
+    reader.host_mut().current = Some(image(Fields {
+        generation: 6,
+        as_of: MONO + MS,
+        void_after: MONO + 102 * MS,
+        ..SYNCED
+    }));
+    now.set(MONO + 2 * MS);
+    assert_eq!(cause(reader.read()), None);
+    let sampled = reader.host_mut().segment_reads;
+    now.set(MONO + 102 * MS - 1);
+    assert_eq!(cause(reader.read()), None);
+    assert_eq!(reader.host_mut().segment_reads, sampled);
+    now.set(MONO + 102 * MS);
+    assert_eq!(cause(reader.read()), None);
+    assert_eq!(reader.host_mut().segment_reads, sampled + 3);
+    now.set(MONO + 102 * MS + 1);
+    assert_eq!(cause(reader.read()), Some(Untrusted::Stale));
+    assert_eq!(reader.host_mut().segment_reads, sampled + 3);
+}
+
+#[test]
 fn an_attempt_checks_the_writer_ahead_of_its_first_read_and_behind_its_last() {
     let (mut reader, _now) = recorded(SYNCED);
     assert!(matches!(reader.attempt(), Attempt::Fresh(4, _)));
