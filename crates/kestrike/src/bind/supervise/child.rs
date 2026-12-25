@@ -4,10 +4,12 @@
 //! Invariants owned by this module:
 //!
 //! - DESCRIPTOR-OR-NO-CHILD: a launch ends in one of three ways, which its caller tells apart
-//!   ([`Launch`]). It started a child and holds the process descriptor that
-//!   `kept_threads::descriptor::of_child` opened for it, behind that function's wait and parent check; it
+//!   ([`Launch`]). It started a child and holds the process descriptor that `kept_threads::descriptor`
+//!   opened for it, behind that module's wait and parent check; it
 //!   made no child; or it made a child and holds no descriptor of it. Only the first is a child the shell
-//!   supervises: every wait and every signal of the shell goes through that descriptor.
+//!   supervises: every wait and every signal of the shell goes through that descriptor. The module's checks
+//!   of `/proc` do not depend on the child and run ahead of the spawn, so a `/proc` that cannot pass them
+//!   makes no child.
 //! - ORPHAN-ENDS: the hook gives `SIGTERM` its default action in the child and takes it out of the child's
 //!   mask, whatever action and mask the starter handed down, so that the forwarded stop and the signal below
 //!   reach a child that has not chosen otherwise, and a signal that arrives ahead of the exec ends the
@@ -58,7 +60,7 @@ pub(super) struct Child {
 #[derive(Debug)]
 pub(super) enum Launch {
     Started(Child),
-    /// No child was made: the pipe, its flag or the spawn failed.
+    /// No child was made: the pipe, its flag, the checks of `/proc` or the spawn failed.
     None(io::Error),
     /// A child was made and the shell holds no descriptor of it.
     Partial {
@@ -84,6 +86,11 @@ pub(super) fn launch(
         Ok(piped) => piped,
         Err(error) => return Launch::None(error),
     };
+    // The checks of `/proc` do not depend on the child, so a `/proc` that cannot pass them makes no child.
+    let proc = match kept_threads::descriptor::check_proc() {
+        Ok(proc) => proc,
+        Err(error) => return Launch::None(error),
+    };
     let mut command = Command::new(program);
     command.args(words).stdin(Stdio::null()).stdout(theirs);
     let starter = std::process::id();
@@ -97,7 +104,7 @@ pub(super) fn launch(
         Ok(child) => child.id(),
         Err(error) => return Launch::None(error),
     };
-    match kept_threads::descriptor::of_child(pid) {
+    match proc.of_child(pid) {
         Ok(descriptor) => Launch::Started(Child {
             incarnation,
             carried,
