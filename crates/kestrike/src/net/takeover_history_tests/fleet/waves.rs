@@ -69,6 +69,8 @@ pub(crate) const UNPROTECTED_HOLDS: [&str; 2] = ["NoStandby", "Enrolling"];
 /// For [`Scenario::HandoffWave`], `behind_due` uses this many rounds as the minimum age of a release in the
 /// reconciler's zone.
 pub(crate) const BEHIND_ROUNDS: u64 = 300;
+/// A host of [`Scenario::HandoffWave`] sets its agent's staleness bound to this many rounds.
+pub(crate) const STALE_ROUNDS: u64 = 3;
 
 /// The gate's bounds at simulation scale: `hosts` hosts and one handoff in flight per zone, an observation window
 /// of four report periods, a progress bound of 600 rounds, a hold alarm after 400 rounds, a retry backoff of 40 rounds
@@ -1120,12 +1122,7 @@ impl<'c> Fleet<'c> {
                                         | crate::failover::report::ExitStatus::Resumed(_)
                                 )
                             });
-                            let stored = (records.iter())
-                                .map(|(_, record)| record)
-                                .find(|record| record.shard == entry.shard);
-                            let passed =
-                                stored.is_some_and(|record| moved(entry, host.entry.host, record));
-                            (exit && !passed) || entry.roll_active == Some(true)
+                            exit || entry.roll_active == Some(true)
                         })
                     })
                 })
@@ -1551,20 +1548,6 @@ pub(crate) fn witnesses(report: &super::Report) -> Vec<(bool, &'static str)> {
         witnesses.push((retried, super::hosts::WAVE_RETRIED));
     }
     witnesses
-}
-
-/// `log_wave` reads an exit as ended where `moved` holds for its entry and the stored record of its shard.
-fn moved(entry: &crate::failover::report::VolumeEntry, host: Host, record: &ShardRecord) -> bool {
-    use crate::failover::report::{ExitStatus, Withdrawal};
-    let waits = entry
-        .exit
-        .is_some_and(|exit| matches!(exit.status, ExitStatus::Withdrawn | ExitStatus::Waiting));
-    let planned = entry.withdrawal == Some(Withdrawal::Planned);
-    let held = entry
-        .tenure
-        .map(|(generation, epoch)| (generation, u64::from(epoch.get())));
-    let reached = (record.generation, u64::from(record.attempts) * 2);
-    waits && planned && record.owner != host && held.is_some_and(|held| reached > held)
 }
 
 /// `behind_witnesses` returns the handoff witnesses unchanged when `log.transfers` is empty.

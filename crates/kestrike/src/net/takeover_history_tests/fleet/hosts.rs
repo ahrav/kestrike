@@ -4088,6 +4088,9 @@ impl<'c> Fleet<'c> {
         if let Some(grace) = self.grace_us.or_else(super::ended::grace) {
             agent.set_restart_grace(grace);
         }
+        if matches!(self.config.scenario, Scenario::HandoffWave { .. }) {
+            agent.set_stale(super::waves::STALE_ROUNDS * ROUND_US);
+        }
         let host = &mut self.hosts[member];
         host.agent = Some(agent);
         // A boot behind the first is a return: the stop ended the host's supervisors with its processes.
