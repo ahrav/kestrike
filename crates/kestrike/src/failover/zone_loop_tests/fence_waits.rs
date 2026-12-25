@@ -722,6 +722,40 @@ fn the_fleet_s_judge_drops_each_clock_with_the_loop_while_the_directory_omits_th
 }
 
 #[test]
+fn a_report_that_serves_beside_the_refused_attempt_nominates_for_neither_the_loop_nor_the_judge() {
+    use crate::failover::serving::State;
+    for serving in [None, Some(State::Serving)] {
+        let mut case = Case::new(false, false);
+        case.hold(Wait::NoRoom, true);
+        case.cell.restart();
+        let mut entry = super::takeover_fence::nomination(&case.cell, FRESH_US);
+        entry.serving = serving;
+        let config = case.bounds.config();
+        let periods = (
+            config.tick_us,
+            case.bounds.fence_us(),
+            case.bounds.silent_us(),
+        );
+        let (mut judge, mut due) = (Deadlines::default(), 0);
+        let past = case.cell.now_us + periods.1 + 4 * periods.0;
+        while case.cell.now_us <= past {
+            let at = case.cell.now_us;
+            let standby = case.standby;
+            let survey = case.cell.survey_of(|number| match number == standby.get() {
+                true => vec![entry],
+                false => Vec::new(),
+            });
+            let awaited = !survey.plan().awaited.is_empty();
+            assert_eq!(awaited, serving.is_none(), "{serving:?} at {at}");
+            due += judge.overdue(&survey, &[], at, periods).len();
+            case.cell.actuate(&survey);
+            case.cell.after_actuate();
+        }
+        assert_eq!(due > 0, serving.is_none(), "{serving:?}: {due} lines");
+    }
+}
+
+#[test]
 fn a_nomination_of_age_zero_ends_the_held_end_s_wait_once_the_standby_falls_silent() {
     let mut case = Case::new(false, false);
     case.hold(Wait::NoRoom, true);

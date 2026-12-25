@@ -1079,7 +1079,12 @@ nothing: step F1 reads every shard of the zone.
     A full record: as for an end held back, above.
   - An entry that can take no mark, an owner's entry with no pair, or an ended owner with no standby: no step of this
     procedure changes a record, so escalate to `{escalation_owner}` with the shard record and the volume record, and
-    detach nothing.
+    detach nothing. An ended owner with no standby waits for a standby that the loop can still name. The other two end
+    by no act of the loop: each end of the shard stays held back and the count rises on every tick, until the volume
+    record holds another entry for that host or the shard record names another active volume. State the two ways out in
+    the escalation. One is a repair of that entry in the volume record, which no production command makes
+    (`TBD - BLOCKS EXECUTION`). The other is the loss flip, for a volume that EC2 reports lost alone
+    ([RB-correlated-hold](RB-correlated-hold.md#a-volume-lost-alone)): it asks that host for no mark.
   - The listing unread: where `complete.volumes` reads false, go to
     [RB-route-control-plane](RB-route-control-plane.md) for `volumes-unread`. Where it reads true, the row of this
     volume alone is unreadable: escalate to `{escalation_provider}` with the row. The fence goes on once the row reads.

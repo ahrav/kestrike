@@ -136,12 +136,11 @@ fn an_overdue_line_that_moves_to_another_host_of_its_shard_fails_the_unplanned_r
     let mut report = passing(&Config::store_outage(1));
     let at = tick_at(&report, |tick| tick.actuated);
     let shard = report.shards[0].placement.shard;
-    let line = |host: u32| Step::ReleaseAttach {
-        shard,
-        host: report.shards[host as usize].owner,
-    };
-    let [own, other] = [line(0), line(1)];
-    assert_ne!(own, other);
+    let line = |host: Host| Step::ReleaseAttach { shard, host };
+    let owner = report.shards[0].owner;
+    let mut others = report.shards.iter().map(|of| of.owner);
+    let other = others.find(|&host| host != owner).expect("two owners");
+    let [own, other] = [line(owner), line(other)];
     let (round, actor) = {
         let tick = &mut report.degraded.ticks[at];
         tick.overdue.push(own);

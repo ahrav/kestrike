@@ -1975,7 +1975,7 @@
             "failover::zone_loop::tests::fence_steps::a_detach_over_an_entry_that_binds_another_instance_since_the_survey_asks_none",
             "failover::zone_loop::tests::fence_steps::an_owners_end_with_its_directory_instance_bound_by_another_entry_alarms_binding",
             "failover::zone_loop::tests::first_binding::a_first_record_binds_a_terminated_unbound_owner_beside_an_unbound_enrolled_host",
-            "failover::zone_loop::tests::first_binding::a_first_record_waits_unlisted_while_the_survey_s_volume_listing_comes_late",
+            "failover::zone_loop::tests::first_binding::a_first_record_waits_unlisted_while_each_listing_comes_late_and_the_enrollment_s_bound_tickets_it",
             "failover::zone_loop::tests::first_binding::a_first_record_binds_an_unbound_owner_beside_a_terminated_unbound_enrolled_host",
             "failover::zone_loop::tests::first_binding::a_first_record_binds_an_unbound_owner_beside_its_terminated_unbound_standby",
             "failover::zone_loop::tests::first_binding::a_first_row_naming_an_unattached_instance_is_refused_and_a_true_row_binds",
