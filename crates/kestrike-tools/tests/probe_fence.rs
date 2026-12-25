@@ -1240,19 +1240,24 @@ fn a_removal_that_cannot_be_synced_starts_no_command() {
 }
 
 /// The tool's one line is one line, also where the fence's id ends in a line feed, which the
-/// ledger's form of an id admits. An id of that form that the ledger does not hold ends the tool
+/// ledger's form of an id admits. Such an id that the ledger does not hold, the id of the
+/// ledger's one fence with a line feed behind it, ends the tool
 /// with status 2 and one line on standard error, which holds the id with its line feed as
-/// `\n`. A row of that id is recorded: the tool ends with status 0 and one line on standard
+/// `\n`; no stand-in starts and no receipt stands. A row of that id is recorded: the tool ends
+/// with status 0 and one line on standard
 /// output that starts with the id in the same form, its receipt's name holds the id as it is,
 /// and the receipt records it as it is. A tool that writes the id as it is into its line ends
-/// either run with two lines.
+/// either run with two lines, and a tool whose lookup drops the line feed records the first
+/// run from the row of the other id.
 #[test]
 fn a_line_stays_one_line_where_the_fence_s_id_ends_in_a_line_feed() {
     let tree = tree(IDENTITY, REFUSED, EXPECT);
-    let unknown = probed(&tree.0, "other-fence\n");
+    let unknown = probed(&tree.0, "one-fence\n");
     stopped(&unknown, 2, "an unknown id that ends in a line feed");
     let cause = text(&unknown.stderr);
-    assert!(cause.contains(r"other-fence\n"), "{cause}");
+    assert!(cause.contains(r"one-fence\n"), "{cause}");
+    assert_eq!(made(&tree.0), NONE);
+    assert_eq!(receipts(&tree.0), NONE);
     let held = listed(&[row_of(r"one-fence\n", IDENTITY, REFUSED, EXPECT)]);
     fs::write(tree.0.join("chaos/ledger.json"), held).expect("the ledger is written");
     let ran = probed(&tree.0, "one-fence\n");
