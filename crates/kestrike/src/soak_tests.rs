@@ -1424,9 +1424,12 @@ fn forwarded(
 #[test]
 fn a_receipt_forwarded_to_a_log_adds_its_lines_behind_the_bytes_the_log_holds() {
     use std::io::Write as _;
+    use std::os::unix::fs::MetadataExt as _;
     const HELD: &str = "a line the log held\n";
-    let name = format!("kestrike-soak-forwarded-{}", std::process::id());
-    let path = std::env::temp_dir().join(name);
+    let owner = std::fs::metadata("/proc/self").unwrap().uid();
+    let base = crate::scratch::temp_base(owner);
+    let scratch = crate::scratch::own_dir(&base, "soak-forwarded", 0o700);
+    let path = scratch.join("log");
     std::fs::write(&path, HELD).unwrap();
     let log = std::fs::OpenOptions::new()
         .append(true)
@@ -1446,6 +1449,7 @@ fn a_receipt_forwarded_to_a_log_adds_its_lines_behind_the_bytes_the_log_holds() 
     let forwarded = forwarder.join().unwrap();
     let held = std::fs::read_to_string(&path);
     std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir(&scratch).unwrap();
     assert!(
         written.is_ok() && forwarded.is_ok(),
         "{written:?} {forwarded:?}"
