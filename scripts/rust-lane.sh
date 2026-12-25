@@ -494,7 +494,7 @@ EARLIER=()
 case ${1:-} in
   quint) ;;
   rc11)
-    EARLIER=("$RECORD" receipt.json credit.json failure.txt)
+    EARLIER=("$RECORD" receipt.json credit.json failure.txt exit.txt)
     for set in "${RC11_SETS[@]:1}"; do
       if [ -L "$EVIDENCE/$set" ]; then
         LINKED_SET=$set
@@ -2043,6 +2043,8 @@ rc11() {
   for set in "${RC11_SETS[@]}"; do
     held=$EVIDENCE log=identity chosen=()
     [ "$set" = "${RC11_SETS[0]}" ] || held=$EVIDENCE/$set log=identity-$set chosen=(--set "$set")
+    [ ! -d "$held" ] || [ -r "$held" ] \
+      || fail "the lane cannot list the evidence directory of the set $set to unlink an earlier run's records there, and starts no run of the set"
     cleared=$(set +h; command -p rm -f -- "$held"/herd-*.argv "$held"/herd-*.txt "$held"/herd-*.exit \
       "$held/exit.txt" "$EVIDENCE/$log.txt" 2>&1) \
       || fail "the lane could not unlink an earlier run's records of the set $set: ${cleared//$'\n'/; }"
@@ -2057,6 +2059,10 @@ rc11() {
     # The judge reads herd-<test>.argv, so the record and the run share one array.
     for test in "$root/verification/$set/litmus"/*.litmus; do
       name=$(basename "$test" .litmus)
+      # herd7 opens `<test>.dot` in its `-o` directory for writing. Unlinking the name first keeps herd7 from writing
+      # through a link an earlier run left there.
+      cleared=$(set +h; command -p rm -f -- "$held/graphs/$name.dot" 2>&1) \
+        || fail "the lane could not unlink an earlier run's graph of the test $name: ${cleared//$'\n'/; }"
       argv=("$herd" "${options[@]}" -show prop -o "$held/graphs" "$test")
       printf '%s\n' "${argv[@]}" > "$held/herd-$name.argv"
       code=0

@@ -3,12 +3,12 @@
 //! contains only `Cargo.lock`.
 
 use std::ffi::OsString;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use super::kani::left::stopped_in_the_lock_digest;
+use super::kani::left::{Left, assert_stopped_in_the_lock_digest, stopped_in_the_lock_digest};
 use super::{
     SCRIPT, checkout, cleared, commands, exists, lane_run, made, member, names, parsed, read_file,
     written,
@@ -331,6 +331,7 @@ fn an_rc11_run_ends_at_a_linked_set_directory_with_the_records_behind_the_link_k
         earlier.contains("### RC11 litmus oracle: credited"),
         "the earlier run: {earlier}"
     );
+    written(&lane.path("evidence/failure.txt"), "an earlier refusal\n");
     let step = lane.run_within(
         lane.lane(&root, &checkout(SCRIPT), &["rc11"]),
         Duration::from_secs(120),
@@ -373,6 +374,9 @@ fn an_rc11_run_unlinks_its_record_names_ahead_of_its_runs_and_writes_through_no_
         concat!(
             "#!/usr/bin/env bash\n",
             "case \"$1\" in -version) echo \"7.58, Rev: stub\"; exit 0 ;; -libdir) echo \"$HERD_LIBDIR\"; exit 0 ;; esac\n",
+            "graphs=\n",
+            "while [ $# -gt 1 ]; do [ \"$1\" != -o ] || graphs=$2; shift; done\n",
+            "[ -z \"$graphs\" ] || echo graph > \"$graphs/$(basename \"$1\" .litmus).dot\"\n",
             "echo stub\n",
         ),
     );
@@ -380,6 +384,7 @@ fn an_rc11_run_unlinks_its_record_names_ahead_of_its_runs_and_writes_through_no_
     let set = evidence.join("aarch64");
     made(&set);
     made(&kept.join("graphs"));
+    made(&evidence.join("graphs"));
     let linked = [
         (
             evidence.join("herd-L1-both-fences.txt"),
@@ -399,6 +404,12 @@ fn an_rc11_run_unlinks_its_record_names_ahead_of_its_runs_and_writes_through_no_
             true,
         ),
         (set.join("exit.txt"), "set-exit", true),
+        (
+            evidence.join("graphs/L1-both-fences.dot"),
+            "graph-linked",
+            false,
+        ),
+        (evidence.join("graphs/L0-no-fences.dot"), "graph-hard", true),
     ];
     for (name, target, hard) in &linked {
         let target = kept.join(target);
@@ -416,6 +427,8 @@ fn an_rc11_run_unlinks_its_record_names_ahead_of_its_runs_and_writes_through_no_
         .status()
         .expect("mkfifo starts");
     assert!(status.success(), "mkfifo: {status}");
+    let graph = evidence.join("graphs/L2a-park-fence-dropped.dot");
+    super::kani::left::fifo(&graph);
     let retired = [
         evidence.join("herd-Z9-retired.txt"),
         set.join("herd-K9-retired.txt"),
@@ -460,6 +473,19 @@ fn an_rc11_run_unlinks_its_record_names_ahead_of_its_runs_and_writes_through_no_
         lane.read("evidence/aarch64/herd-K0-clock-writer-fenced.txt"),
         "stub\n"
     );
+    for name in ["L0-no-fences", "L1-both-fences", "L2a-park-fence-dropped"] {
+        let graph = evidence.join(format!("graphs/{name}.dot"));
+        let entry = std::fs::symlink_metadata(&graph).expect("the graph stands");
+        assert!(
+            entry.is_file(),
+            "the entry of an earlier run stayed at the graph of {name}"
+        );
+        assert_eq!(read_file(&graph), "graph\n", "{name}");
+    }
+    assert!(
+        !exists(&set.join("exit.txt")),
+        "exit.txt of an earlier run stayed in the set aarch64, whose judgment did not run"
+    );
     for stale in &retired {
         assert!(
             !exists(stale),
@@ -467,6 +493,66 @@ fn an_rc11_run_unlinks_its_record_names_ahead_of_its_runs_and_writes_through_no_
             stale.display()
         );
     }
+}
+
+#[test]
+fn a_stop_ahead_of_the_rc11_lane_s_function_writes_143_through_no_entry_left_at_exit_txt() {
+    for kind in Left::ALL {
+        let lane = Lane::new();
+        let root = planted(&lane);
+        let command = lane.lane(&root, &checkout(SCRIPT), &["rc11"]);
+        assert_stopped_in_the_lock_digest(&lane, &lane.path("evidence"), command, kind);
+    }
+}
+
+#[test]
+fn an_rc11_run_ends_with_one_sentence_at_a_set_directory_it_cannot_list() {
+    let lane = Lane::new();
+    built(&lane);
+    let library = herd_library(&lane);
+    executable(
+        &lane.bin().join("herd7"),
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "case \"$1\" in -version) echo \"7.58, Rev: stub\"; exit 0 ;; -libdir) echo \"$HERD_LIBDIR\"; exit 0 ;; esac\n",
+            "echo stub\n",
+        ),
+    );
+    let set = lane.path("evidence/aarch64");
+    made(&set);
+    let stale = set.join("herd-K9-retired.txt");
+    written(&stale, "an earlier run\n");
+    let mode = |mode| {
+        std::fs::set_permissions(&set, std::fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
+    };
+    mode(0o300);
+    let listed = std::fs::read_dir(&set).is_ok();
+    let step = lane_run(
+        &lane,
+        top(),
+        &["rc11"],
+        &[("HERD_LIBDIR", library.as_os_str())],
+        Duration::from_secs(120),
+    );
+    mode(0o700);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    if listed {
+        assert!(!exists(&stale), "{step:?}");
+        return;
+    }
+    let sentence = "the lane cannot list the evidence directory of the set aarch64 to unlink an \
+                    earlier run's records there, and starts no run of the set\n";
+    assert_eq!(lane.read("evidence/failure.txt"), sentence, "{step:?}");
+    assert!(
+        step.stdout.contains(&format!("::error::{sentence}")),
+        "{step:?}"
+    );
+    assert_eq!(read_file(&stale), "an earlier run\n");
+    assert!(
+        !exists(&set.join("identity.json")),
+        "a run of the set started behind the directory the lane could not list"
+    );
 }
 
 #[test]

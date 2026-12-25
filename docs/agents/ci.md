@@ -670,10 +670,14 @@ help of `crates/kestrike-tools/src/rc11/command.rs` and to `RC11_SETS` of
 `scripts/rust-lane.sh`; a case of `rc11_declaration` holds the script's list
 equal to `SETS`.
 
-Ahead of each set's runs the lane unlinks that set's `herd-*` records, its
-`exit.txt`, the identity step's log and a link at its graph directory, so a
+The lane unlinks its own `exit.txt` with its judged records ahead of its stop
+handler. Ahead of each set's runs the lane unlinks that set's `herd-*`
+records, its `exit.txt`, the identity step's log and a link at its graph
+directory, and ahead of each test's run that test's graph file, so a
 record of an earlier run, a link or a FIFO left at one of those names is gone
-before the lane opens the name. A name made while the run goes is opened as
+before the lane opens the name. A set's evidence directory that the lane
+cannot list ends the lane ahead of that set's runs, with one sentence in
+`failure.txt`. A name made while the run goes is opened as
 it stands.
 
 Each judgment writes `report.json` and `receipt.json` into its set's evidence
@@ -739,7 +743,9 @@ the judge reads the run as incomplete and exits 3, and the lane fails with
 `the aarch64 judgment refused: <test> was interrupted (exit 124)` in
 `failure.txt` and in its summary; `aarch64/report.json` holds the verdict
 `incomplete` and `aarch64/receipt.json` the completion `timeout`, and the
-lane's `exit.txt` and `aarch64/exit.txt` hold 3. That is a run to repeat on a
+lane's `exit.txt` and `aarch64/exit.txt` hold 3. The judge names its first
+refusal alone; a later test that met the limit holds 124 in its
+`herd-<test>.exit` record. That is a run to repeat on a
 faster host or with a longer limit, and no finding against the tests. No x64
 runner of the lane is measured.
 
