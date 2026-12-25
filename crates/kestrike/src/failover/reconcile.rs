@@ -1503,6 +1503,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// (SPARE-CLOSES-ATTACH).
     /// `record_standby` propagates [`ReconcileError::RowUnlisted`] from `standby_successor` before writing
     /// (BIND-LISTED).
+    /// `record_standby` returns [`ReconcileError::Conflict`] when the [`Attach::reserving`] result differs from
+    /// [`Attach::Open`], or when the owner has no live attach and `attach_fits` returns false.
     #[expect(clippy::too_many_arguments)]
     pub fn record_standby(
         &mut self,
