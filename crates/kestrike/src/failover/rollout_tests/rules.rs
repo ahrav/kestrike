@@ -2488,13 +2488,15 @@ fn a_fresh_acquisition_s_refusal_on_a_replacement_volume_is_no_refused_restart()
 /// check `records`, the next step `stop`, a store class, one attempt and an age. The action grades `Inconclusive` on
 /// it. The same entry with its phase alone changed grades `RestartRefused` in each other phase a report names,
 /// `recovering`, `held`, `standby`, `serving`, `withdrawn`, `closing` and `parked`, which states the gate's rule and
-/// no entry that a host builds. Two more entries with no tenure, the kind `fresh` and the outcome `refused` grade
-/// `RestartRefused`: the entry in the phase `parked` with the label `retire` and the recovery part of the catalog's
-/// control `retirement_parked_fresh`, the form that control gives a fresh acquisition that refused with a request for
-/// the flip and parked, and the rerun's entry with its phase alone taken out. Last, the record stands one attempt up,
-/// as behind the acquisition's acknowledged bump, and the report holds the rerun's final entry for a Confirm read that
-/// the store failed there: the check `confirm` and the next step `restart`. It is the same exempt entry in the other
-/// form its builder gives it, and it grades `Inconclusive`: the next step is no part of the exemption.
+/// no entry that a host builds. Those rows reject a predicate that holds the exemption in a second phase, one that
+/// denies it to `parked` and to no phase alone among them. Two more entries with no tenure, the kind `fresh` and the
+/// outcome `refused` grade `RestartRefused`: the entry in the phase `parked` with the label `retire` and the recovery
+/// part of the catalog's control `retirement_parked_fresh`, the form that control gives a fresh acquisition that
+/// refused with a request for the flip and parked, and the rerun's entry with its phase alone taken out. Last, the
+/// record stands one attempt up, as behind the acquisition's acknowledged bump, and the report holds the rerun's final
+/// entry for a Confirm read that the store failed there: the check `confirm` and the next step `restart`. It is the
+/// same exempt entry in the other form its builder gives it, and it grades `Inconclusive`: the next step is no part of
+/// the exemption. That row rejects a predicate that leaves an entry whose next step is `restart` out of the exemption.
 #[test]
 fn a_fresh_refusal_on_an_untenured_entry_in_another_phase_or_none_is_a_refused_restart() {
     use crate::failover::flip::flipped;
@@ -2589,7 +2591,9 @@ fn a_fresh_refusal_on_an_untenured_entry_in_another_phase_or_none_is_a_refused_r
 /// the restart. The entry reads the phase `starting`, the one phase in which an untenured fresh refusal is exempt, so
 /// its tenure alone denies the exemption. The same entry with the kind `fresh` and the outcome `refused` states a
 /// refused recovery at the record's tenure, which no early end's entry does (EARLY-END in `host::recover`): it grades
-/// `RestartRefused` ahead of basic evidence, the gate halts on it, and the restart keeps its slot.
+/// `RestartRefused` ahead of basic evidence, the gate halts on it, and the restart keeps its slot. That grade rejects
+/// a predicate that exempts a fresh refusal in the phase `starting` whatever tenure its entry names: under it the
+/// refusal grades `Healthy`.
 #[test]
 fn a_fresh_refusal_on_an_entry_at_the_record_s_tenure_is_a_refused_restart_and_keeps_the_slot() {
     use crate::failover::report::{Phase, RecoveryKind};
