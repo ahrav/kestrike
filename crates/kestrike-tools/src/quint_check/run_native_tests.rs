@@ -11,7 +11,7 @@ use regex::Regex;
 
 use super::super::super::run::{CASE_SECONDS, Runner};
 use super::super::super::{Case, DISPATCH, End, LoadedCases};
-use super::live::{Logged, compare, signal_of, signaled_at_marker};
+use super::live::{Logged, compare, signal_of, signaled_at_marker, stub};
 use super::{DOCUMENT, Evidence, check_provenance, compare_evidence, read_rows, recorded_status};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
@@ -140,7 +140,7 @@ fn native(
     let fault = text(row.get("fault").unwrap());
     let quint = scratch.0.join("quint 'stub");
     if fault != "missing-quint" {
-        script(&quint, text(document.get("quint").unwrap()));
+        script(&quint, &stub(document));
     }
     script(
         &scratch.0.join("tools/cargo"),

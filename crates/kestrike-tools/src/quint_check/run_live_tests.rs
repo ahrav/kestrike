@@ -37,16 +37,24 @@ impl std::io::Write for Progress<'_> {
     }
 }
 
+pub(super) fn stub(document: &Object) -> String {
+    const RECORDED: &str = "exec sleep 5 ;;";
+    let recorded = text(document.get("quint").unwrap());
+    assert_eq!(
+        recorded.matches(RECORDED).count(),
+        2,
+        "the recorded stub sleeps in its deadline arm and in its signal arm"
+    );
+    recorded.replace(RECORDED, "exec sleep 3600 ;;")
+}
+
 fn fixture(row: &Object, document: &Object, root: &Path) -> Environ {
     let fault = text(row.get("fault").unwrap());
     let bin = root.join("tools");
     fs::create_dir(&bin).unwrap();
     script(&bin.join("cargo"), text(document.get("cargo").unwrap()));
     if fault != "missing-quint" {
-        script(
-            &root.join("quint 'stub"),
-            text(document.get("quint").unwrap()),
-        );
+        script(&root.join("quint 'stub"), &stub(document));
     }
     let report = root.join("report");
     fs::write(&report, text(row.get("report").unwrap())).unwrap();
