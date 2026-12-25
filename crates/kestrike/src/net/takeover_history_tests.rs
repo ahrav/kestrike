@@ -3515,7 +3515,8 @@ thread_local! {
 
 impl Grounds {
     fn over(storage: Storage<TestPlatform>) -> Self {
-        Self::reading(storage, IO_UNIT as u32)
+        let read_len = crate::storage::volume_fixture::MAINTENANCE_LEN.get();
+        Self::reading(storage, read_len.max(IO_UNIT as u32))
     }
 
     fn reading(storage: Storage<TestPlatform>, read_len: u32) -> Self {
