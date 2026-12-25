@@ -296,6 +296,8 @@ mod entering_ring_tests;
 #[cfg(test)]
 mod entering_task_tests;
 #[cfg(test)]
+mod equated_names_tests;
+#[cfg(test)]
 mod expected_identity_tests;
 #[cfg(test)]
 mod fake_disk;

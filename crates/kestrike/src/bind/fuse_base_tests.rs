@@ -27,19 +27,19 @@ const LOCAL_TWIN_REFUSED: i32 = 23;
 const SERVED_AS_FOREIGN: i32 = 24;
 const ROOT_READ: i32 = 25;
 const SERVER_UNKEPT: i32 = 26;
-const NO_NAMESPACE: i32 = 30;
-const NO_FUSE: i32 = 31;
+pub(super) const NO_NAMESPACE: i32 = 30;
+pub(super) const NO_FUSE: i32 = 31;
 const NO_TMPFS: i32 = 32;
 const NO_PROC: i32 = 33;
 const NO_CHROOT: i32 = 34;
 
-const LOOKUP: u32 = 1;
-const FORGET: u32 = 2;
-const GETATTR: u32 = 3;
-const STATFS: u32 = 17;
-const INTERRUPT: u32 = 36;
-const INIT: u32 = 26;
-const BATCH_FORGET: u32 = 42;
+pub(super) const LOOKUP: u32 = 1;
+pub(super) const FORGET: u32 = 2;
+pub(super) const GETATTR: u32 = 3;
+pub(super) const STATFS: u32 = 17;
+pub(super) const INTERRUPT: u32 = 36;
+pub(super) const INIT: u32 = 26;
+pub(super) const BATCH_FORGET: u32 = 42;
 const GETXATTR: u32 = 22;
 const LISTXATTR: u32 = 23;
 const ACCESS: u32 = 34;
@@ -67,13 +67,13 @@ const IN_HEADER: usize = 40;
 
 /// The server threads' handles. The forked copy ends with `_exit` while its server may still wait in a device
 /// read, so each handle stays here unjoined and undropped.
-static SERVERS: kept_threads::Kept<()> = kept_threads::Kept::new();
+pub(super) static SERVERS: kept_threads::Kept<()> = kept_threads::Kept::new();
 
 fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
-fn long(bytes: &[u8], at: usize) -> u64 {
+pub(super) fn long(bytes: &[u8], at: usize) -> u64 {
     u64::from_ne_bytes(bytes[at..at + 8].try_into().unwrap())
 }
 
@@ -105,7 +105,7 @@ fn attr_out(node: u64) -> Vec<u8> {
     out
 }
 
-fn init_out() -> Vec<u8> {
+pub(super) fn init_out() -> Vec<u8> {
     let mut out = Vec::with_capacity(64);
     for value in [7_u32, 31, 0, 0, 0, 4096, 1, 0, 0, 0] {
         out.extend_from_slice(&value.to_ne_bytes());
@@ -114,7 +114,7 @@ fn init_out() -> Vec<u8> {
     out
 }
 
-fn statfs_out() -> Vec<u8> {
+pub(super) fn statfs_out() -> Vec<u8> {
     let mut out = vec![0; 40];
     for value in [4096_u32, 255, 4096] {
         out.extend_from_slice(&value.to_ne_bytes());
@@ -143,7 +143,11 @@ fn answer(opcode: u32, node: u64, body: &[u8], unread_root: bool) -> Option<Resu
     }
 }
 
-fn serve(mut device: File, seen: &Mutex<Vec<u32>>, unread_root: bool) {
+pub(super) fn serve(
+    mut device: File,
+    seen: &Mutex<Vec<u32>>,
+    mut answer: impl FnMut(u32, u64, &[u8]) -> Option<Result<Vec<u8>, i32>>,
+) {
     let mut buffer = vec![0; 1 << 17];
     loop {
         let read = match device.read(&mut buffer) {
@@ -156,12 +160,7 @@ fn serve(mut device: File, seen: &Mutex<Vec<u32>>, unread_root: bool) {
         let request = &buffer[..read];
         let opcode = word(request, 4);
         seen.lock().unwrap().push(opcode);
-        let Some(answer) = answer(
-            opcode,
-            long(request, 16),
-            &request[IN_HEADER..],
-            unread_root,
-        ) else {
+        let Some(answer) = answer(opcode, long(request, 16), &request[IN_HEADER..]) else {
             continue;
         };
         let (error, payload) = match answer {
@@ -185,7 +184,7 @@ enum Case {
     StateDir,
 }
 
-fn mount_fuse(over: &Path, device: &File) -> bool {
+pub(super) fn mount_fuse(over: &Path, device: &File) -> bool {
     let data = format!(
         "fd={},rootmode=40000,user_id=0,group_id=0\0",
         device.as_raw_fd()
@@ -237,7 +236,9 @@ fn under_fuse(root: &Path, case: Case) -> i32 {
     let served = Arc::clone(&seen);
     let unread_root = matches!(case, Case::UnreadMount);
     SERVERS.keep([std::thread::spawn(move || {
-        serve(device, &served, unread_root)
+        serve(device, &served, |opcode, node, body| {
+            answer(opcode, node, body, unread_root)
+        })
     })]);
     let mut path = root.as_os_str().as_bytes().to_vec();
     path.push(0);

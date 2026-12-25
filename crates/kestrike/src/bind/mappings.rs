@@ -1379,6 +1379,12 @@ impl Mappings {
             .and_then(|user| Ok((user, super::lock::overflow_uid()?)))
             .map_err(Keeping::Unexamined)
             .and_then(|users| {
+                let listed = directory
+                    .names_where(|listed| listed == staging.as_bytes())
+                    .map_err(Keeping::Unexamined)?;
+                if listed.is_empty() {
+                    return Err(Keeping::Spelling);
+                }
                 let (pinned, meta) = pinned_own(directory, &staging, users)?;
                 if meta.len() > 0 {
                     return Err(Keeping::Bytes(meta.len()));
