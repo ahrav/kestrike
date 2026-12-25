@@ -50,8 +50,9 @@ use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, b_host, b_pair, c_host, c_pair, designate, fence_owner, stored_b,
-    stored_c, takeover_of, with_c, with_c_and_b,
+    Card, a_holds_c_registered, b_host, b_pair, c_host, c_pair, d_host, designate,
+    designate_fresh_host, fence_owner, fence_page_zero, stored_b, stored_c, takeover_of, with_c,
+    with_c_and_b,
 };
 use crate::storage::budget::WorkBudget;
 use crate::storage::store::sim::Shared;
@@ -1871,12 +1872,19 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
         (crate::failover::restart::Check::Deposed, None),
         "the predecessor's restart requests no replacement"
     );
-    designate(&records, Some(b_host()));
-    let mut card_b = Card::new(b_pair(), &reservation);
+    fence_page_zero(&records);
+    let fresh = designate_fresh_host(&records);
+    let registered = registrant(fresh.pair(), 4, false);
+    reservation.borrow_mut().entries.push(registered);
+    let mut card_d = Card::new(fresh.pair(), &reservation);
     takeover(
         &records,
         &store,
-        (b_host(), &mut card_b, &stored_b()),
+        (
+            d_host(),
+            &mut card_d,
+            &restart_tests::Stored(Ok(fresh.clone())),
+        ),
         |storage, volume, control| {
             load(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
@@ -1890,7 +1898,7 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
         },
     );
     assert_eq!(
-        card_b.log,
+        card_d.log,
         restart_tests::FULL,
         "the named standby preempts the superseded holder"
     );
@@ -1901,7 +1909,7 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
         .filter(|e| e.holder)
         .map(|e| e.pair)
         .collect();
-    assert_eq!(holders, [b_pair()]);
+    assert_eq!(holders, [fresh.pair()]);
     assert_eq!(
         manifest(&records),
         before,

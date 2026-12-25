@@ -2625,6 +2625,69 @@ fn a_reservation_behind_the_owner_s_fenced_end_takes_no_slot_for_an_attach_the_m
 }
 
 #[test]
+fn a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_row() {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::records::MAX_EVENTS;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let gone = InstanceId::new("i-0000000000000000c").unwrap();
+    let shown = [gone.as_str().to_owned()];
+    for (listing, admitted) in [
+        (None, false),
+        (Some(&shown[..]), false),
+        (Some(&[][..]), true),
+    ] {
+        let store = activated();
+        bump(&store);
+        edit_volume(&store, active, |held| {
+            let mut next = ended(held, OWNER);
+            let at = next.latest(host(OWNER)).unwrap().0;
+            let entry = next.events.iter_mut().find(|event| event.seq == at);
+            entry.unwrap().instance = Some(InstanceId::new("i-0000000000000000b").unwrap());
+            next.push(EventKind::Attach, host(78), ERA).unwrap();
+            next.events.last_mut().unwrap().instance = Some(gone);
+            next
+        });
+        for kind in [EventKind::Ended, EventKind::Gone] {
+            edit_volume(&store, active, |held| {
+                let mut next = held.clone();
+                let entry = next.events.iter_mut().rfind(|event| event.host == host(78));
+                entry.unwrap().kind = kind;
+                next
+            });
+        }
+        edit_volume(&store, active, |held| {
+            let mut next = held.clone();
+            while next.events.len() < MAX_EVENTS - 1 {
+                next.push(EventKind::Detach, host(77), ERA).unwrap();
+            }
+            next
+        });
+        let held = stored_volume(&store, active);
+        let planned = Attach::reserving(&held, host(OWNER), host(SPARE), &wide());
+        assert_eq!(planned, Attach::Open, "the plan reads the record alone");
+        let binding = crate::failover::reconcile::Binding {
+            listing,
+            ..crate::failover::sim::binding(host(SPARE))
+        };
+        let recorded = reconciler(&store).record_standby(
+            &gate,
+            sid(),
+            active,
+            host(SPARE),
+            ERA,
+            &wide(),
+            &binding,
+        );
+        let refused = (!admitted).then_some(ReconcileError::Conflict);
+        assert_eq!(recorded.err(), refused, "{listing:?}");
+        let after = stored_volume(&store, active);
+        assert_eq!(after != held, admitted, "{listing:?}");
+        assert_eq!(after.live(host(SPARE)).is_some(), admitted, "{listing:?}");
+    }
+}
+
+#[test]
 fn a_page_zero_fence_whose_low_word_is_no_activated_epoch_records_no_standby() {
     let gate = StandbyGate::qualified();
     let active = record().active;
@@ -7516,6 +7579,55 @@ fn every_hold_whose_write_back_loses_to_the_parked_flip_returns_hold_lost() {
             assert_eq!(shard_held(&store).active, made, "{path} {held_first}");
             assert_eq!(provider.calls, 0, "{path} {held_first}");
         }
+    }
+}
+
+#[test]
+fn a_create_whose_hold_barrier_fails_at_its_read_reports_no_store_write() {
+    use crate::storage::store::{Item, Store, Unavailable, Write};
+    struct Unread(Shared, bool);
+    impl Store for Unread {
+        fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+            match (key, self.1) {
+                (Key::Shard(_), true) => Err(Unavailable),
+                _ => self.0.read(key),
+            }
+        }
+
+        fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+            self.0.write(key, write)
+        }
+
+        fn namespace(&self) -> crate::failover::records::Namespace {
+            self.0.namespace()
+        }
+    }
+    for unread in [false, true] {
+        let store = world();
+        bump(&store);
+        receipt_after(&store, 0);
+        create(&store, &mut Provisioner::default()).unwrap();
+        assert!(receipt_after(&store, 1).value().held);
+        let held = stored_receipt(&store);
+        let admitted = (held.request, held.attempt);
+        let before = commits(&store, Key::Shard(sid()));
+        let client = Client::open(Unread(store.clone(), unread), MemLog::default()).unwrap();
+        let mut provider = Provisioner::default();
+        let (made, wrote) = Reconciler::new(client).create_attempt(
+            &StandbyGate::qualified(),
+            admitted,
+            1,
+            &mut provider,
+        );
+        let expected = match unread {
+            true => ReconcileError::Store(StoreError::Unavailable),
+            false => ReconcileError::Held,
+        };
+        assert_eq!(made.map(drop), Err(expected), "{unread}");
+        assert_eq!(wrote, !unread, "{unread}");
+        let after = commits(&store, Key::Shard(sid()));
+        assert_eq!(after - before, usize::from(!unread), "{unread}");
+        assert_eq!(provider.calls, 0, "{unread}");
     }
 }
 

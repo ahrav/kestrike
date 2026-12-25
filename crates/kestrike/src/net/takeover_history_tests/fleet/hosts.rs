@@ -3377,6 +3377,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                             Step::End {
                                 shard: of,
                                 host: at,
+                                ..
                             } => !mark && (of.get(), at.get()) == (shard, host),
                             Step::ReleaseAttach {
                                 shard: of,
