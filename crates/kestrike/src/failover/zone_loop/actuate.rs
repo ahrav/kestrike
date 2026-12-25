@@ -229,7 +229,7 @@ use crate::failover::reconcile::{
     Binding, ReconcileError, StandbyGate, belongs, bindings_hold, foreign, nameable, reservable,
 };
 use crate::failover::records::{
-    EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    EventKind, Host, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::HostReport;
 use crate::failover::report::status::{Alarmed, AttachOutcome, Reclaim as Reclaimed};
@@ -403,8 +403,7 @@ pub enum Reclaim {
     DetachUnknown,
     /// `Reconciler::release_attach` recorded the ended entry gone.
     Gone,
-    /// `Reconciler::record_standby` succeeded on a volume record the survey read with `MAX_EVENTS` entries and no
-    /// live entry of the host, so the write removed a gone entry to make room for the new one.
+    /// `Reconciler::record_standby` returned `Ok(recorded)` with `recorded.removed() > 0`.
     Removed,
 }
 
@@ -2058,9 +2057,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         *writes -= 1;
         let recorded =
             (self.reconciler).record_standby(gate, shard, volume, host, era, bounds, &binding);
-        let full = held.events.len() >= MAX_EVENTS && held.live(host).is_none();
         match recorded {
-            Ok(_) => (Verdict::Advance, full),
+            Ok(recorded) => (Verdict::Advance, recorded.removed() > 0),
             Err(ReconcileError::Conflict) => {
                 self.telemetry.events.failed(ReconcileError::Conflict);
                 (Verdict::Wait(Reason::OwnerNotReady), false)

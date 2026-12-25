@@ -3878,33 +3878,72 @@ fn an_end_whose_record_takes_a_gone_entry_of_its_instance_behind_its_survey_alar
     cell.clean();
 }
 
-fn standby_on_a_full_record(fill: impl Fn(&mut VolumeRecord, Host)) -> (Cell, Host, Host, u32) {
-    use crate::failover::records::{ERA, MAX_EVENTS};
+fn standby_recorded_over(
+    build: impl Fn(&mut VolumeRecord, Host, Host),
+) -> (Cell, Host, Host, VolumeRecord) {
     let mut cell = Cell::new(6, 1);
     cell.fixture.waiting = true;
     cell.run_until(40, |cell| super::first_binding::slot(cell, 1).is_some());
     let owner = cell.shard(1).owner;
     let candidate = super::first_binding::slot(&cell, 1).unwrap().host;
     assert_eq!(cell.volume(1).live(candidate), None);
-    let own = instance(owner.get());
     let bounds = *cell.bounds.bounds();
     plant_volume(&cell, 1, |held| {
         held.pairs.clear();
+        build(held, owner, candidate);
+        let pair = super::actuate::attach_pair(held, owner.get());
+        *held = held.enroll(owner, pair, &bounds).unwrap().unwrap();
+    });
+    let planted = cell.volume(1);
+    cell.run_until(200, enrolled);
+    assert_eq!(cell.shard(1).standby, Some(candidate));
+    (cell, owner, candidate, planted)
+}
+
+fn standby_on_a_full_record(fill: impl Fn(&mut VolumeRecord, Host)) -> (Cell, Host, Host, u32) {
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    let build = |held: &mut VolumeRecord, owner: Host, candidate: Host| {
+        let own = instance(owner.get());
         (held.events[0].kind, held.events[0].instance) = (EventKind::Gone, Some(own));
         while held.events.len() < MAX_EVENTS - 1 {
             fill(held, candidate);
         }
         held.push(EventKind::Attach, owner, ERA).unwrap();
         held.events.last_mut().unwrap().instance = Some(own);
-        let pair = super::actuate::attach_pair(held, owner.get());
-        *held = held.enroll(owner, pair, &bounds).unwrap().unwrap();
-    });
-    let full = cell.volume(1);
+    };
+    let (mut cell, owner, candidate, full) = standby_recorded_over(build);
     assert_eq!(full.events.len(), MAX_EVENTS);
-    cell.run_until(200, enrolled);
-    assert_eq!(cell.shard(1).standby, Some(candidate));
     cell.lose(owner.get());
     (cell, owner, candidate, full.events[0].seq)
+}
+
+#[test]
+fn a_returning_standby_s_record_keeps_the_row_of_the_owner_s_mark_and_the_standby_takes_over() {
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    for (ahead, behind) in [(0, 14), (15, 0)] {
+        let build = |held: &mut VolumeRecord, owner: Host, candidate: Host| {
+            let theirs = instance(candidate.get());
+            held.events.clear();
+            (0..ahead).for_each(|_| plant_gone(held, candidate, theirs));
+            held.push(EventKind::Attach, owner, ERA).unwrap();
+            held.events.last_mut().unwrap().instance = Some(instance(owner.get()));
+            (0..behind).for_each(|_| plant_gone(held, candidate, theirs));
+        };
+        let (mut cell, owner, standby, planted) = standby_recorded_over(build);
+        assert_eq!(planted.events.len(), ahead + behind + 1);
+        let recorded = cell.volume(1).events.len();
+        assert_eq!(recorded, MAX_EVENTS - 1, "{ahead} ahead");
+        cell.lose(owner.get());
+        let seen = run(&mut cell, Some(standby), TICKS, |cell| {
+            marked(&cell.volume(1), owner)
+        });
+        let mut outcomes = seen.iter().flat_map(|(_, outcomes)| outcomes);
+        let capped = outcomes.any(end_alarmed(owner, Reason::EntryCap));
+        assert!(!capped, "{ahead} ahead: {seen:?}");
+        assert!(marked(&cell.volume(1), owner), "{ahead} ahead");
+        assert_eq!(take_over(&cell, 1), standby, "{ahead} ahead");
+        cell.clean();
+    }
 }
 
 #[test]

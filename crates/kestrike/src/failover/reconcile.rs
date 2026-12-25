@@ -89,9 +89,7 @@
 //!   BIND-LISTED: [`Reconciler::record_standby`] propagates [`ReconcileError::RowUnlisted`] from
 //!   `standby_successor` before writing.
 //!   ATTACH-AFTER-GONE: an ended entry of a host, or a format-2 detach or force-detach as its latest event, closes
-//!   the host to a new entry. At `MAX_EVENTS`, the record sheds a gone entry that `removable_gone` yields for the host,
-//!   preferring entries of the host or entries clear of their own host's takeover-fence mark
-//!   (`VolumeRecord::preferred_shed`).
+//!   the host to a new entry.
 //!   [`Reconciler::designate`] names the host standby only while the volume record enrolls a
 //!   pair for its live attach, so the named standby's takeover finds its pair, and only at the `(g, owner, E)` of a
 //!   census slot [`Reconciler::reserve`] wrote or read, so the designations of every reconciler stay under the AZ's
@@ -367,6 +365,15 @@ pub struct AttachRecorded {
 pub struct StandbyRecorded {
     volume: VolumeId,
     host: Host,
+    removed: usize,
+}
+
+impl StandbyRecorded {
+    /// `removed` counts the gone entries the standby write removed from the volume record.
+    /// A retry that finds the entry recorded counts 0.
+    pub fn removed(&self) -> usize {
+        self.removed
+    }
 }
 
 /// The reconciler makes this witness of `host`'s entry `seq` of `volume` after its own acknowledged end write, or
@@ -1437,9 +1444,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// the instance `binding.unbound` names for each live entry that binds none. A retry that finds the host's live
     /// entry at `era` bound to the same instance, on a record that still passes STANDBY-TENURE, `serving` and
     /// `bindings_hold`, reuses the recorded entry: `confirm_standby` writes the shard record back and rechecks
-    /// `serving` before the retry returns its witness. When the record holds [`MAX_EVENTS`] entries, the write removes a
-    /// gone entry that `removable_gone` yields for `host` under [`VolumeRecord::preferred_shed`]. The write retains
-    /// unbound gone entries and all live and ended entries.
+    /// `serving` before the retry returns its witness. The write removes the gone entries [`shed_of`] selects
+    /// (FENCE-ROOM) and retains unbound gone entries and all live and ended entries.
     ///
     /// # Errors
     ///
@@ -1502,13 +1508,18 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 return Err(ReconcileError::Conflict);
             }
             self.confirm_standby(&tenure, held, host)?;
-            return Ok(StandbyRecorded { volume, host });
+            let removed = 0;
+            return Ok(StandbyRecorded {
+                volume,
+                host,
+                removed,
+            });
         }
         if Attach::reserving(held, tenure.value().owner, host, bounds) != Attach::Open {
             return Err(ReconcileError::Conflict);
         }
         let owner = tenure.value().owner;
-        let next = standby_successor(held, host, era, binding, owner)?;
+        let (next, removed) = standby_successor(held, host, era, binding, owner)?;
         let peers = binding.unbound;
         let listing = binding.listing.unwrap_or(UNREAD);
         let leaves = |gone| omits(listing, Some(gone)) && !admits(held, peers, gone);
@@ -1520,12 +1531,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         // itself and refuses as it does for a record whose own entries share an instance.
         let twice_bound = || {
             let again = standby_successor(held, host, era, binding, owner).ok();
-            again.is_none_or(|next| !bindings_hold(&next))
+            again.is_none_or(|(next, _)| !bindings_hold(&next))
         };
         let written = (self.client.replace(&read, next))
             .map_err(|refused| binding_refusal(refused, twice_bound))?;
         self.confirm_standby(&tenure, written.value(), host)?;
-        Ok(StandbyRecorded { volume, host })
+        Ok(StandbyRecorded {
+            volume,
+            host,
+            removed,
+        })
     }
 
     fn confirm_standby(
@@ -3950,8 +3965,7 @@ fn shared(record: &ShardRecord) -> Result<(), ReconcileError> {
 /// `standby_successor` builds a candidate successor to `held` for a standby attach of `host` at `era`.
 /// Each live attach of `held` that binds no instance takes the one instance `binding.unbound` names for its host.
 /// The pushed attach entry binds `binding.instance`.
-/// At [`MAX_EVENTS`] entries the successor omits the gone entry [`VolumeRecord::preferred_shed`] selects for `host`.
-/// `preferred_shed` favors an entry of `host` or one clear of its host's takeover-fence mark, first in record order.
+/// The successor omits the gone entries [`shed_of`] selects, and the second value returned is their count.
 ///
 /// The result is [`ReconcileError::Conflict`] in each of these cases:
 /// - `binding.listing` holds a row that fails [`InstanceId::new`] or equals `binding.instance`;
@@ -3970,78 +3984,170 @@ fn standby_successor(
     era: u32,
     binding: &Binding<'_>,
     owner: Host,
-) -> Result<VolumeRecord, ReconcileError> {
-    let listed = match binding.listing {
-        Some(rows) => Some(
-            rows.iter()
-                .map(|row| InstanceId::new(row))
-                .collect::<Option<Vec<_>>>()
-                .ok_or(CONFLICT)?,
-        ),
-        None => None,
-    };
-    let shows = |rows: &Vec<InstanceId>| rows.contains(&binding.instance);
-    if listed.as_ref().is_some_and(shows) {
+) -> Result<(VolumeRecord, usize), ReconcileError> {
+    let shown = |rows: &[String]| !omits(rows, Some(binding.instance));
+    if binding.listing.is_some_and(shown) {
         return Err(CONFLICT);
     }
     let filled = bind_listed(held, binding.unbound, binding.listing)?;
     let entry = (host, binding.instance);
-    let fence = (owner, binding.unbound);
-    let shed = shed_of(held, &filled, entry, fence, binding.listing)?;
-    successor(filled, shed, entry, era).ok_or(CONFLICT)
+    let shed = shed_of(&filled, entry, (owner, binding.unbound), binding.listing)?;
+    let next = successor(&filled, &shed.gone, entry, era).ok_or(CONFLICT)?;
+    Ok((next, shed.gone.len()))
 }
 
 fn successor(
-    mut next: VolumeRecord,
-    shed: Option<usize>,
+    filled: &VolumeRecord,
+    gone: &[u32],
     (host, instance): (Host, InstanceId),
     era: u32,
 ) -> Option<VolumeRecord> {
-    if let Some(at) = shed {
-        next.events.remove(at);
-    }
+    let mut next = filled.clone();
+    next.events.retain(|event| !gone.contains(&event.seq));
     let seq = next.push(EventKind::Attach, host, era)?;
     let pushed = next.events.iter_mut().rfind(|event| event.seq == seq)?;
     pushed.instance = Some(instance);
     Some(next)
 }
 
-pub(crate) fn shed_of(
-    held: &VolumeRecord,
-    filled: &VolumeRecord,
-    entry: (Host, InstanceId),
-    (owner, rows): (Host, &[Peer]),
-    listing: Option<&[String]>,
-) -> Result<Option<usize>, ReconcileError> {
-    if held.events.len() < MAX_EVENTS {
-        return Ok(None);
-    }
-    let listed = listing.ok_or(CONFLICT)?;
-    let live = |gone: InstanceId| {
+/// `gone` holds the sequence numbers of the gone entries a standby's first record removes.
+/// `roomy` is true when the successor holds a row for each mark the takeover fence owes ([`mark_room`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Shed {
+    pub(crate) gone: Vec<u32>,
+    pub(crate) roomy: bool,
+}
+
+fn sheddable<'a>(
+    filled: &'a VolumeRecord,
+    host: Host,
+    listing: &'a [String],
+) -> impl Iterator<Item = usize> + 'a {
+    let live = move |gone: InstanceId| {
         let binds = |(seq, _): (u32, Host)| {
             (filled.event(seq)).is_some_and(|event| event.instance == Some(gone))
         };
         filled.live_attaches().any(binds)
     };
-    let sheds = |gone: InstanceId| listed.iter().all(|id| id != gone.as_str()) || live(gone);
-    let removable = held.removable_gone(entry.0);
-    let candidates: Vec<usize> = removable
-        .filter(|&at| held.events[at].instance.is_some_and(sheds))
-        .collect();
-    let latest = filled.latest_entry(owner);
-    let own = latest.and_then(|(_, event)| event.instance);
+    let sheds = move |gone: InstanceId| omits(listing, Some(gone)) || live(gone);
+    (filled.removable_gone(host)).filter(move |&at| filled.events[at].instance.is_some_and(sheds))
+}
+
+/// `sheds` returns true when `filled` holds fewer than [`MAX_EVENTS`] entries or [`sheddable`] yields an entry.
+/// When `sheds` returns false, the row limit blocks the first record of `host`.
+pub(crate) fn sheds(filled: &VolumeRecord, host: Host, listing: &[String]) -> bool {
+    filled.events.len() < MAX_EVENTS || sheddable(filled, host, listing).next().is_some()
+}
+
+fn shed_rank(
+    filled: &VolumeRecord,
+    at: usize,
+    (host, instance): (Host, InstanceId),
+    rows: &[Peer],
+) -> (bool, bool, usize) {
+    let gone = &filled.events[at];
+    let mut older = filled.events[..at].iter().rev();
+    let older = older.find(|event| event.host == gone.host);
+    let kept =
+        older.is_some_and(|event| event.kind == EventKind::Gone && event.instance == gone.instance);
+    let names = || relist_ready(filled, gone.host, rows).is_some_and(|(seq, _)| seq == gone.seq);
+    let witness = gone.host != host && gone.instance != Some(instance) && !kept && names();
+    (filled.shed_closes(at, Some(host)), witness, at)
+}
+
+fn first_choice(items: &[u32], size: usize, holds: impl Fn(&[u32]) -> bool) -> Option<Vec<u32>> {
+    let mut at: Vec<usize> = (0..size).collect();
+    let mut chosen = Vec::with_capacity(size);
+    while size <= items.len() {
+        chosen.clear();
+        chosen.extend(at.iter().map(|&position| items[position]));
+        if holds(&chosen) {
+            return Some(chosen);
+        }
+        let moves = (0..size).rfind(|&slot| at[slot] < items.len() - size + slot)?;
+        at[moves] += 1;
+        for slot in moves + 1..size {
+            at[slot] = at[slot - 1] + 1;
+        }
+    }
+    None
+}
+
+pub(crate) fn shed_of(
+    filled: &VolumeRecord,
+    entry: (Host, InstanceId),
+    (owner, rows): (Host, &[Peer]),
+    listing: Option<&[String]>,
+) -> Result<Shed, ReconcileError> {
+    let least = usize::from(filled.events.len() >= MAX_EVENTS);
+    if listing.is_some_and(|shown| !omits(shown, Some(entry.1))) {
+        return Err(CONFLICT);
+    }
+    let marked =
+        |event: &&AttachmentEvent| matches!(event.kind, EventKind::Attach | EventKind::Ended);
+    let marks_at_most = filled.events.iter().filter(marked).count();
+    let rows_free = MAX_EVENTS.saturating_sub(filled.events.len());
+    let pushes = u32::try_from(1 + marks_at_most).ok();
+    let numbered = pushes.is_some_and(|pushes| filled.next < u32::MAX - pushes);
+    if 1 + marks_at_most <= rows_free && numbered {
+        let gone = Vec::new();
+        return Ok(Shed { gone, roomy: true });
+    }
+    let own = filled
+        .latest_entry(owner)
+        .and_then(|(_, event)| event.instance);
     let own = own.or_else(|| row_of(rows, owner));
-    let mut attached = listed.to_vec();
-    attached.push(entry.1.as_str().to_owned());
-    let fence = (entry.0, owner);
-    let roomy = |record: &VolumeRecord, listing| mark_room(record, fence, own, rows, listing);
-    let keeps = |at: &usize| {
-        let next = successor(filled.clone(), Some(*at), entry, 0);
-        next.is_some_and(|next| roomy(&next, listed) && roomy(&next, &attached))
+    let shown = listing.unwrap_or(UNREAD);
+    let roomy = |gone: &[u32]| {
+        let next = successor(filled, gone, entry, 0);
+        next.is_some_and(|next| mark_room(&next, (entry.0, owner), own, rows, shown))
     };
-    let kept = held.preferred_shed(Some(entry.0), candidates.iter().copied().filter(keeps));
-    let shed = kept.or_else(|| held.preferred_shed(Some(entry.0), candidates.iter().copied()));
-    shed.map(Some).ok_or(CONFLICT)
+    let Some(listing) = listing else {
+        let gone = Vec::new();
+        let roomy = least == 0 && roomy(&gone);
+        return (least == 0).then_some(Shed { gone, roomy }).ok_or(CONFLICT);
+    };
+    let without = |gone: &[u32]| {
+        let mut rest = filled.clone();
+        rest.events.retain(|event| !gone.contains(&event.seq));
+        rest
+    };
+    let ranked = |rest: &VolumeRecord| {
+        let mut order: Vec<usize> = sheddable(rest, entry.0, listing).collect();
+        order.sort_by_key(|&at| shed_rank(rest, at, entry, rows));
+        order
+            .into_iter()
+            .map(|at| rest.events[at].seq)
+            .collect::<Vec<u32>>()
+    };
+    let mut chain: Vec<u32> = Vec::new();
+    let mut found = roomy(&chain) && least == 0;
+    while !found {
+        let Some(&seq) = ranked(&without(&chain)).first() else {
+            break;
+        };
+        chain.push(seq);
+        found = roomy(&chain);
+    }
+    if !found {
+        chain.truncate(least);
+        let (enough, roomy) = (chain.len() == least, false);
+        return enough
+            .then_some(Shed { gone: chain, roomy })
+            .ok_or(CONFLICT);
+    }
+    let candidates = ranked(filled);
+    let removable = |gone: &[u32]| {
+        let mut rest = filled.clone();
+        gone.iter().all(|&seq| {
+            let found = sheddable(&rest, entry.0, listing).find(|&at| rest.events[at].seq == seq);
+            found.map(|at| rest.events.remove(at)).is_some()
+        })
+    };
+    let fits = |gone: &[u32]| removable(gone) && roomy(gone);
+    let fewer = (least..chain.len()).find_map(|size| first_choice(&candidates, size, fits));
+    let gone = fewer.unwrap_or(chain);
+    Ok(Shed { gone, roomy: true })
 }
 
 /// `bind_listed` returns a copy of `held` whose unbound live attaches each bind the instance [`row_of`] gives.

@@ -11272,27 +11272,25 @@ fn a_full_record_whose_one_shed_is_the_owner_s_gone_entry_takes_it_from_the_fenc
 }
 
 #[test]
-fn a_standby_s_first_record_takes_the_room_for_the_owner_s_mark_only_with_no_other_shed() {
+fn a_first_record_removes_the_fewest_gone_entries_that_leave_the_owner_s_mark_its_row() {
     use crate::failover::attachments::InstanceId;
     use crate::failover::records::MAX_EVENTS;
     use crate::failover::sim::instance_of_host;
+    use crate::failover::standbys::Closed;
+    use crate::storage::seeded::SplitMix64;
     let own = owner_peer()[0].instance;
     let theirs = fence_peers()[1].instance;
     let third = instance_of_host(host(SPARE + 1));
     let stray = InstanceId::new("i-0fffffffffffffff0").unwrap();
-    let pool = [own, theirs, third, stray];
-    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
-    let mut draw = |bound: u64| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state % bound
-    };
-    let (mut kept, mut full, mut taken, mut filled) = (0, 0, 0, 0);
+    let pool = [own, third, stray];
+    let mut rng = SplitMix64::new(0x4513);
+    let mut draw = |bound: u64| rng.below(bound);
+    let (mut plain, mut extra, mut swapped, mut tight) = (0, 0, 0, 0);
+    let (mut refused, mut barred, mut unjudged) = (0, 0, 0);
     for _ in 0..4000 {
         let mut held = stored_volume(&activated(), record().active);
         held.pairs.clear();
-        let renewed = draw(2) == 0;
+        let (renewed, heavy) = (draw(2) == 0, draw(4));
         let first = match renewed {
             true => EventKind::Gone,
             false => EventKind::Attach,
@@ -11307,10 +11305,11 @@ fn a_standby_s_first_record_takes_the_room_for_the_owner_s_mark_only_with_no_oth
             };
             held.push(EventKind::Attach, host(of), ERA).unwrap();
             let entry = held.events.last_mut().unwrap();
-            (entry.kind, entry.instance) = match (of, draw(4)) {
+            (entry.kind, entry.instance) = match (of, draw(10)) {
                 (OWNER, _) => (EventKind::Gone, Some(own)),
-                (_, 0) => (EventKind::Detach, None),
-                (_, at) => (EventKind::Gone, Some(pool[at as usize])),
+                (_, 0..=3) => (EventKind::Detach, None),
+                (_, at) if at + heavy >= 10 => (EventKind::Gone, Some(theirs)),
+                (_, at) => (EventKind::Gone, Some(pool[at as usize % 3])),
             };
         }
         if renewed {
@@ -11326,38 +11325,169 @@ fn a_standby_s_first_record_takes_the_room_for_the_owner_s_mark_only_with_no_oth
         }
         let shown = [own, third, stray].into_iter().filter(|_| draw(2) == 0);
         let listing: Vec<String> = shown.map(|id| id.as_str().to_owned()).collect();
+        let least = usize::from(held.events.len() == MAX_EVENTS);
+        let sheds = |record: &VolumeRecord, at: usize| {
+            let gone = record.events[at].instance.unwrap();
+            gone == own || listing.iter().all(|id| id != gone.as_str())
+        };
+        let candidates = |record: &VolumeRecord| -> Vec<u32> {
+            let removable = record.removable_gone(host(STANDBY));
+            let seqs = removable.filter(|&at| sheds(record, at));
+            seqs.map(|at| record.events[at].seq).collect()
+        };
+        let all = candidates(&held);
         let store = seeded_with(held.clone());
-        if !fence_room(&held, &listing, false) || record_the_standby(&store, &listing).is_err() {
+        if record_the_standby(&store, &listing).is_err() {
+            let bounds = wide();
+            let open = Closed::reserving(&held, host(OWNER), host(STANDBY), &bounds).is_none();
+            assert!(
+                !open || (least == 1 && all.is_empty()),
+                "{held:?} {listing:?}"
+            );
+            refused += usize::from(open);
             continue;
         }
         let after = stored_volume(&store, held.volume);
-        if fence_room_behind(&after, &listing) {
-            kept += 1;
-            full += usize::from(held.events.len() == MAX_EVENTS);
-            continue;
-        }
-        if held.events.len() < MAX_EVENTS {
-            filled += 1;
-            continue;
-        }
-        let sheds = |at: &usize| {
-            let gone = held.events[*at].instance.unwrap();
-            gone == own || listing.iter().all(|id| id != gone.as_str())
-        };
-        for at in held.removable_gone(host(STANDBY)).filter(sheds) {
+        let pushed = *after.events.last().unwrap();
+        let fits = |set: &[u32]| {
             let mut other = held.clone();
-            other.events.remove(at);
+            let leaves = |seq: &u32| {
+                let at = other.events.iter().position(|entry| entry.seq == *seq);
+                let free = candidates(&other).contains(seq);
+                at.filter(|_| free)
+                    .map(|at| other.events.remove(at))
+                    .is_some()
+            };
+            if !set.iter().all(leaves) {
+                return false;
+            }
             other.next = after.next;
-            other.events.push(*after.events.last().unwrap());
-            assert!(
-                !fence_room_behind(&other, &listing),
-                "{held:?} {listing:?} {at}"
-            );
-        }
-        taken += 1;
+            other.events.push(pushed);
+            fence_room_behind(&other, &listing)
+        };
+        let most = match all.len() > 10 {
+            true => 2,
+            false => all.len(),
+        };
+        let sized = (0u32..1 << all.len()).filter(|mask| mask.count_ones() as usize <= most);
+        let sets = sized.map(|mask| {
+            let chosen = (0..all.len()).filter(|at| mask & (1 << at) != 0);
+            chosen.map(|at| all[at]).collect::<Vec<u32>>()
+        });
+        let fewest = sets
+            .filter(|set| set.len() >= least && fits(set))
+            .map(|set| set.len())
+            .min();
+        let removed = held.events.len() + 1 - after.events.len();
+        barred += usize::from(!fence_room(&held, &listing, false));
+        let Some(fewest) = fewest else {
+            if most < all.len() {
+                unjudged += 1;
+                continue;
+            }
+            assert_eq!(removed, least, "{held:?} {listing:?}");
+            assert!(!fence_room_behind(&after, &listing));
+            tight += 1;
+            continue;
+        };
+        assert!(fence_room_behind(&after, &listing), "{held:?} {listing:?}");
+        assert_eq!(removed, fewest, "{held:?} {listing:?}");
+        plain += usize::from(fewest == least);
+        extra += usize::from(fewest > least);
+        swapped += usize::from(fewest == 1 && least == 1 && !fits(&all[..1]));
     }
-    assert!(kept > 400 && full > 100, "{kept} {full}");
-    assert!(taken > 0 && filled > 0, "{taken} {filled}");
+    let counts = [plain, extra, swapped, tight, refused, barred, unjudged];
+    let [plain, extra, swapped, tight, refused, barred, unjudged] = counts;
+    assert!(plain > 2000 && extra > 30 && swapped > 5, "{counts:?}");
+    assert!(tight > 5 && refused > 0 && barred > 0, "{counts:?}");
+    assert!(unjudged < 20, "{counts:?}");
+}
+
+fn around_the_owner_s_attach(
+    ahead: &[(u64, crate::failover::attachments::InstanceId)],
+    behind: &[(u64, crate::failover::attachments::InstanceId)],
+) -> VolumeRecord {
+    let own = owner_peer()[0].instance;
+    let mut held = stored_volume(&activated(), record().active);
+    held.pairs.clear();
+    held.events.clear();
+    let gone = |held: &mut VolumeRecord, entries: &[(u64, _)]| {
+        for &(h, instance) in entries {
+            held.push(EventKind::Attach, host(h), ERA).unwrap();
+            let entry = held.events.last_mut().unwrap();
+            (entry.kind, entry.instance) = (EventKind::Gone, Some(instance));
+        }
+    };
+    gone(&mut held, ahead);
+    held.push(EventKind::Attach, host(OWNER), ERA).unwrap();
+    held.events.last_mut().unwrap().instance = Some(own);
+    gone(&mut held, behind);
+    let pair = attach_pair(&held, OWNER);
+    let held = held.enroll(host(OWNER), pair, &wide()).unwrap().unwrap();
+    assert_eq!(VolumeRecord::decode(&held.encode()), Ok(held.clone()));
+    held
+}
+
+#[test]
+fn a_first_record_removes_each_gone_entry_the_owner_s_mark_needs_gone_and_no_more() {
+    use crate::failover::records::MAX_EVENTS;
+    let theirs = fence_peers()[1].instance;
+    let listing = [OWNER_INSTANCE.to_owned()];
+    for (ahead, behind, removed) in [(0, 14, 1), (15, 0, 2)] {
+        let held = around_the_owner_s_attach(
+            &[(STANDBY, theirs); 15][..ahead],
+            &[(STANDBY, theirs); 14][..behind],
+        );
+        assert_eq!(held.events.len(), ahead + behind + 1);
+        let store = seeded_with(held.clone());
+        assert_eq!(record_the_standby(&store, &listing), Ok(()));
+        let after = stored_volume(&store, held.volume);
+        assert_eq!(after.events.len(), MAX_EVENTS - 1, "{ahead} ahead");
+        assert!(fence_room_behind(&after, &listing), "{ahead} ahead");
+        let oldest = held
+            .events
+            .iter()
+            .filter(|entry| entry.host == host(STANDBY));
+        let left: Vec<u32> = oldest.take(removed).map(|entry| entry.seq).collect();
+        let stays = |seq: &u32| after.event(*seq).is_some();
+        assert!(!left.iter().any(stays), "{ahead} ahead: {after:?}");
+    }
+    let roomy = around_the_owner_s_attach(&[], &[(STANDBY, theirs); 13]);
+    let store = seeded_with(roomy.clone());
+    assert_eq!(record_the_standby(&store, &listing), Ok(()));
+    let after = stored_volume(&store, roomy.volume);
+    assert_eq!(after.events.len(), roomy.events.len() + 1);
+}
+
+#[test]
+fn a_full_record_keeps_the_one_gone_entry_that_admits_a_relisted_instance_s_detach() {
+    use crate::failover::reconcile::relist_ready;
+    use crate::failover::records::MAX_EVENTS;
+    use crate::failover::sim::instance_of_host;
+    let own = owner_peer()[0].instance;
+    let bystander = SPARE + 1;
+    let stray = instance_of_host(host(bystander));
+    let ahead = [[(bystander, stray)].as_slice(), &[(OWNER, own); 14]].concat();
+    let held = around_the_owner_s_attach(&ahead, &[]);
+    assert_eq!(held.events.len(), MAX_EVENTS);
+    let (witness, redundant) = (held.events[0].seq, held.events[1].seq);
+    let listing = [OWNER_INSTANCE.to_owned()];
+    let store = seeded_with(held.clone());
+    assert_eq!(record_the_standby(&store, &listing), Ok(()));
+    let after = stored_volume(&store, held.volume);
+    assert!(
+        after.event(witness).is_some(),
+        "the bystander's entry stays"
+    );
+    assert_eq!(
+        after.event(redundant),
+        None,
+        "the owner's oldest gone entry"
+    );
+    assert_eq!(after.events.len(), MAX_EVENTS);
+    assert!(fence_room_behind(&after, &listing));
+    let relisted = relist_ready(&after, host(bystander), &fence_peers());
+    assert_eq!(relisted, Some((witness, stray)));
 }
 
 /// One instance binds at most one attach or ended entry: a standby attach under the instance of another host's live

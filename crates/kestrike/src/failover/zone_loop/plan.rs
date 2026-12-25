@@ -320,7 +320,7 @@ use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
     self, ReconcileError, bind_listed, bindings_hold, bound, detach_ready, end_binds, end_ready,
-    end_refused, flip_pends, foreign, relist_ready, reservable, shed_of,
+    end_refused, flip_pends, foreign, relist_ready, reservable, sheds,
 };
 use crate::failover::records::{
     AttachmentEvent, EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair,
@@ -1200,10 +1200,7 @@ impl<'a> Zone<'a> {
         let unbound = |(seq, _): (u32, Host)| {
             (volume.event(seq)).is_some_and(|event| event.instance.is_none())
         };
-        let entry = (host, row.instance);
-        let fence = (records.record.owner, &self.peers[..]);
-        let full =
-            |filled: &VolumeRecord| shed_of(volume, filled, entry, fence, Some(listing)).is_err();
+        let full = |filled: &VolumeRecord| !sheds(filled, host, listing);
         if !volume.live_attaches().any(unbound) && bindings_hold(volume) {
             return self.row_bound(volume, host) || full(volume);
         }

@@ -380,7 +380,11 @@ fn a_full_record_whose_gone_entries_the_listing_shows_parks_the_slot(owner_bound
     let recorded = seen.iter().find(recording).unwrap();
     assert_eq!(recorded.reclaim, Some(Reclaim::Removed));
     let held = cell.volume(1);
-    assert_eq!(held.events.len(), MAX_EVENTS);
+    assert_eq!(
+        held.events.len(),
+        MAX_EVENTS - 1,
+        "a second entry leaves for the owner's mark"
+    );
     let shed = |event: &crate::failover::records::AttachmentEvent| {
         event.kind == EventKind::Gone && event.host == host(40)
     };
