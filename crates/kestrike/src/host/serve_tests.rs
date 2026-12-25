@@ -211,6 +211,10 @@ pub(crate) fn endpoint<'w, 'm>(
     endpoint_on(wire, receive, owner_end)
 }
 
+thread_local! {
+    pub(crate) static REPLIES: Cell<u32> = const { Cell::new(OWNER.serve.replies) };
+}
+
 /// The single-peer owner endpoint over `owner_end`, the owner's end of a link. Its one principal holds the PUT grant.
 pub(crate) fn endpoint_on<'w, 'm>(
     wire: &'w Wire,
@@ -218,7 +222,13 @@ pub(crate) fn endpoint_on<'w, 'm>(
     owner_end: LinkEnd<'w>,
 ) -> Endpoint<'w, 'm, 'w, Mux<'w>> {
     Endpoint {
-        config: OWNER,
+        config: crate::net::OwnerConfig {
+            serve: crate::net::ServeConfig {
+                replies: REPLIES.with(Cell::get),
+                ..OWNER.serve
+            },
+            ..OWNER
+        },
         keys: Keys {
             principals: &PRINCIPALS[..1],
             entries: &wire.entries[..1],
@@ -1650,7 +1660,13 @@ fn a_lapse_during_a_slow_bring_up_holds_at_the_tenure_with_no_flip() {
     let receive = wire.pool();
     let mut budget = EngineBudget::new(1 << 26);
     let endpoint = Endpoint {
-        config: OWNER,
+        config: crate::net::OwnerConfig {
+            serve: crate::net::ServeConfig {
+                replies: REPLIES.with(Cell::get),
+                ..OWNER.serve
+            },
+            ..OWNER
+        },
         ..endpoint(&wire, &receive)
     };
     let attachment = Attachment {

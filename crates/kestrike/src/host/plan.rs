@@ -237,6 +237,8 @@ const BUFFER_BYTES: u32 = 16_384;
 /// configuration follow the count: its lease credits, twice the slots and 16 more, 32, and the rights one
 /// object's holders take, one more than the slots, 9.
 const REQUESTS: u32 = 8;
+
+pub(crate) const REPLIES: u32 = crate::net::INVALIDATIONS as u32;
 /// Fill records of an index shard: a PUT takes one at its BEGIN, and maintenance returns it behind the fill. The
 /// volume's attach asks a receive-write buffer for each record and one more, so the eight receive-write buffers
 /// of the plan's arena admit seven records at the most.
@@ -437,7 +439,7 @@ fn owner(endpoint: u32) -> OwnerConfig {
             rate_per_sec: 10_000_000,
             burst: 64,
             slots: 4,
-            replies: 8,
+            replies: REPLIES,
             max_wait_us: 30_000_000,
         },
         batch: 8,
