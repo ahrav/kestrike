@@ -995,17 +995,16 @@ fn a_slot_whose_host_holds_on_a_device_fault_fails_at_the_bound_and_another_host
         let held = slot_host(&cell, 1).unwrap();
         let mut moved = None;
         for at in 0..300 {
-            if paused > 0 && (at == 0 || at == paused) {
-                hold_zone(&mut cell, at == 0);
+            if paused > 0 && (at == 30 || at == 30 + paused) {
+                hold_zone(&mut cell, at == 30);
             }
             if held_round(&mut cell, held) != Some(held) {
                 moved = Some(at);
                 break;
             }
         }
-        // 900 s at ticks of 10 s: the ninety-first survey behind the one that starts the clock, and behind the
-        // last survey under the operator hold.
-        assert_eq!(moved, Some(paused.max(1) - 1 + 91), "{paused}");
+        // At 10 s per tick, the slot moves on the 91st counted survey after the 900 s clock starts.
+        assert_eq!(moved, Some(paused + 91), "{paused}");
         for _ in 0..10 {
             held_round(&mut cell, held);
         }
