@@ -436,7 +436,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 return (Verdict::Alarm(Reason::Foreign), None);
             }
             let stated = stated(&tick.view.hosts);
-            let ended = (self.deposed(gate, &record, &peers)).and_then(|witness| {
+            let ended = (self.deposed(gate, &record, &peers, &stated)).and_then(|witness| {
                 let ended = (self.reconciler)
                     .end_deposed(gate, &witness, lookup, &peers, surveyed, &stated);
                 ended.map_err(|error| match error {
@@ -650,8 +650,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let surveyed = |at: u32, bound: InstanceId| at == seq && Some(bound) == event.instance;
         let peers = tick.view.directory.peers();
+        let stated = stated(&tick.view.hosts);
         let deposed = match owner {
-            true => match self.deposed(gate, &record, &peers) {
+            true => match self.deposed(gate, &record, &peers, &stated) {
                 Ok(witness) => Some(witness),
                 Err(verdict) => return (contradicted(verdict), None),
             },
@@ -660,7 +661,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (ended, relisted) = if owner {
             (None, None)
         } else if gone {
-            let stated = stated(&tick.view.hosts);
             match self
                 .reconciler
                 .relisted(&record, volume, host, &peers, &stated)
@@ -670,7 +670,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Err(error) => return (self.failed(error), None),
             }
         } else {
-            match self.reconciler.detachable(&record, volume, host, &peers) {
+            match (self.reconciler).detachable(&record, volume, host, &peers, &stated) {
                 Ok(witness) if surveyed(witness.seq(), witness.instance()) => (Some(witness), None),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
                 Err(error) => return (self.failed(error), None),
@@ -888,7 +888,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (requested, budget),
             );
         }
-        let witness = match self.reconciler.detachable(&record, volume, host, &peers) {
+        let stated = stated(&tick.view.hosts);
+        let detachable = (self.reconciler).detachable(&record, volume, host, &peers, &stated);
+        let witness = match detachable {
             Ok(witness) if witness.seq() == seq && witness.instance() == instance => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
             Err(error) => return (self.failed(error), None),
@@ -926,12 +928,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         record: &ShardRecord,
         peers: &[Peer],
+        stated: &[Peer],
     ) -> Result<Deposition, Verdict> {
         let Some(standby) = record.standby else {
             return Err(Verdict::Wait(Reason::Moved));
         };
         let target = Target::of(record);
-        let read = (self.reconciler).deposition(gate, record.shard, target, standby, peers);
+        let read = (self.reconciler).deposition(gate, record.shard, target, standby, peers, stated);
         read.map_err(|error| self.failed(error))
     }
 
@@ -1021,7 +1024,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (requested, budget): (u64, &mut Budget),
     ) -> (Verdict, Option<Reclaim>) {
         let volume = record.active;
-        let witness = match self.deposed(gate, record, peers) {
+        let stated = stated(&tick.view.hosts);
+        let witness = match self.deposed(gate, record, peers, &stated) {
             Ok(witness) => witness,
             Err(verdict) => return (verdict, None),
         };
@@ -1046,7 +1050,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             requested,
             settle: self.bounds.config().detach_settle_us,
         };
-        let stated = stated(&tick.view.hosts);
         let marked =
             (self.reconciler).mark_deposed(gate, &witness, peers, &listings, &stated, timing);
         match marked {
@@ -1336,7 +1339,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 instance: entry.instance,
             })
             .collect();
-        let Ok(witness) = (self.reconciler).displacement(gate, shard, target, spare, &peers) else {
+        let restaged = (self.reconciler).displacement(gate, shard, target, spare, &peers, &[]);
+        let Ok(witness) = restaged else {
             return;
         };
         let tick_us = self.bounds.config().tick_us;

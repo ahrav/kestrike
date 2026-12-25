@@ -445,3 +445,64 @@ fn a_host_that_states_another_instance_than_its_row_holds_no_relisted_instance_t
     let both = [peer(earlier, own), peer(OWNER, other)];
     assert_eq!(witness(&both), Ok((seq, own)));
 }
+
+/// BIND-STATED at the two detach witnesses. A fresh report of a host that is live in the record and is not the
+/// entry's own states the instance the entry binds, so the detach would remove that host's attachment: the
+/// relisted detach of a gone entry and the detach of an ended entry give no witness, whatever the rows name.
+/// The first form exchanges two rows: the owner's row names another instance and its report states the entry's,
+/// a third live host's row names the entry's instance and its report states another. The second form has no
+/// third row. A report of a host with no entry in the record holds nothing, and neither does the report of the
+/// entry's own host. A guard that reads rows alone gives both witnesses under the owner's statement, and a
+/// relisted guard that drops each contradicted row gives its witness in the first form.
+#[test]
+fn a_live_host_s_statement_of_an_entry_s_instance_holds_its_detach_whatever_the_rows_name() {
+    let active = record().active;
+    let (earlier, third, absent) = (SPARE + 5, SPARE + 1, SPARE + 2);
+    let (own, other) = (owner_peer()[0].instance, id(OLDER));
+    let scene = |kind: EventKind| {
+        let mut held = stored_volume(&activated(), active);
+        held.push(EventKind::Attach, host(third), ERA);
+        held.push(EventKind::Attach, host(earlier), ERA);
+        let entry = held.events.last_mut().unwrap();
+        (entry.kind, entry.instance) = (kind, Some(own));
+        let seq = entry.seq;
+        assert_eq!(bound(&held, OWNER), None);
+        assert_eq!(bound(&held, third), None);
+        assert!(held.latest(host(absent)).is_none());
+        (seeded_with(held), seq)
+    };
+    let exchanged = [peer(OWNER, other), peer(third, own)];
+    let alone = [peer(OWNER, other)];
+    let held_back = Err(ReconcileError::Conflict);
+
+    let (store, seq) = scene(EventKind::Gone);
+    let free = Ok((seq, own));
+    let relisted = |rows: &[Peer], stated: &[Peer]| {
+        reconciler(&store)
+            .relisted(&shard_held(&store), active, host(earlier), rows, stated)
+            .map(|witness| (witness.seq(), witness.instance()))
+    };
+    assert_eq!(relisted(&exchanged, &[]), held_back);
+    assert_eq!(relisted(&exchanged, &[peer(third, other)]), free);
+    let both = [peer(OWNER, own), peer(third, other)];
+    assert_eq!(relisted(&exchanged, &both), held_back);
+    assert_eq!(relisted(&alone, &[]), free);
+    assert_eq!(relisted(&alone, &[peer(OWNER, own)]), held_back);
+    assert_eq!(relisted(&alone, &[peer(absent, own)]), free);
+    assert_eq!(relisted(&alone, &[peer(earlier, own)]), free);
+
+    let (store, seq) = scene(EventKind::Ended);
+    let free = Ok((seq, own));
+    let detachable = |rows: &[Peer], stated: &[Peer]| {
+        reconciler(&store)
+            .detachable(&shard_held(&store), active, host(earlier), rows, stated)
+            .map(|witness| (witness.seq(), witness.instance()))
+    };
+    assert_eq!(detachable(&alone, &[]), free);
+    assert_eq!(detachable(&alone, &[peer(OWNER, own)]), held_back);
+    assert_eq!(detachable(&alone, &[peer(absent, own)]), free);
+    assert_eq!(detachable(&alone, &[peer(earlier, own)]), free);
+    assert_eq!(detachable(&exchanged, &[]), held_back);
+    assert_eq!(detachable(&exchanged, &[peer(third, other)]), held_back);
+    assert_eq!(detachable(&exchanged, &both), held_back);
+}

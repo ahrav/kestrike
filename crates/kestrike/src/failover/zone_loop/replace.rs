@@ -239,7 +239,7 @@ use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{ShardRecords, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
     attacher, complete_loss, created, listed_layout, names_other_spare, next_generation, pending,
-    retired, unissuable,
+    retired, stated, unissuable,
 };
 use crate::failover::zone_loop::reclaim::{Fenced, sighted, sights};
 use crate::failover::zone_loop::sources::{AttachReply, Attacher, DetachReply, Witness};
@@ -929,7 +929,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let peers = tick.view.directory.peers();
         let witness =
-            match (self.reconciler).witness(gate, shard, Target::of(record), spare, &peers) {
+            match (self.reconciler).witness(gate, shard, Target::of(record), spare, &peers, &[]) {
                 Ok(witness) if witness.volume() == volume => witness,
                 Ok(_) => return Ok(None),
                 Err(Unwitnessed::Stale { active }) if active != volume => return Ok(None),
@@ -1367,9 +1367,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             );
         }
         let peers = tick.view.directory.peers();
-        let mut witness = match (self.reconciler).witness(gate, shard, target, spare, &peers) {
+        let stated = stated(&tick.view.hosts);
+        let witnessed = (self.reconciler).witness(gate, shard, target, spare, &peers, &stated);
+        let mut witness = match witnessed {
             Ok(witness) if witness.volume() == displaced => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
+            Err(Unwitnessed::Refused(ReconcileError::RowMismatch)) => {
+                self.telemetry.events.failed(ReconcileError::RowMismatch);
+                let alarm = Verdict::Alarm(Reason::RowMismatch);
+                let verdict = match records(tick.view, shard) {
+                    Some(held) => self.barred(gate, tick, (shard, held), alarm),
+                    None => alarm,
+                };
+                return (verdict, None);
+            }
             Err(Unwitnessed::Stale { active }) => {
                 // The witness's own shard read names another active volume: a flip displaced this one.
                 if active != displaced {

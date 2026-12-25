@@ -36,7 +36,7 @@
 //!   while a census host whose entry is gone or absent keeps
 //!   its slot and takes a new attach entry. An entry at the record's target whose host holds no attach entry takes
 //!   an attach record only while `Zone::opens` admits the host, as `Zone::choose` requires of a new attach; with a
-//!   readable listing the shard otherwise reads `NoEligibleHost` and plans no step.
+//!   readable listing, the shard reads `NoEligibleHost` when `Zone::vacant` refuses the host.
 //! - ONE-CANDIDATE-PER-SLOT: a census slot keeps its host until that host reads `Lost`, the shard record names it
 //!   owner, or ATTACH-EVIDENCE or DRAIN-YIELDS moves the slot (see ONE-HOST-PER-SLOT in `failover::standbys`).
 //!   `plan` emits `Release` for a slot at a stale target when the record names no standby and the slot's host is
@@ -1278,9 +1278,13 @@ impl<'a> Zone<'a> {
         Some(ids.iter().any(|id| id == instance.as_str()))
     }
 
+    fn opens(&self, view: &HostView, listing: Option<&[String]>) -> bool {
+        self.vacant(view, listing) && !self.disowned(view.entry.host)
+    }
+
     /// Whether `view`'s host can take a new attach entry: its report's era is `MIN_ERA` or later and `listing`, the
     /// active volume's readable listing, omits its directory instance.
-    fn opens(&self, view: &HostView, listing: Option<&[String]>) -> bool {
+    fn vacant(&self, view: &HostView, listing: Option<&[String]>) -> bool {
         let era = view.report.as_ref().map(|report| report.host.build.era);
         let instance = self
             .view
@@ -1290,9 +1294,12 @@ impl<'a> Zone<'a> {
         let unlisted = listing
             .zip(instance)
             .is_some_and(|(ids, instance)| ids.iter().all(|id| id != instance.as_str()));
-        let host = view.entry.host;
-        let disowned = || instance.is_some_and(|row| self.stated.misstates(host, row));
-        era.is_none_or(|era| era >= MIN_ERA) && unlisted && !disowned()
+        era.is_none_or(|era| era >= MIN_ERA) && unlisted
+    }
+
+    fn disowned(&self, host: Host) -> bool {
+        let row = self.view.directory.host(host);
+        row.is_some_and(|row| self.stated.misstates(host, row.instance))
     }
 
     fn record_misstated(&self, volume: &VolumeRecord, host: Host) -> bool {
@@ -1854,10 +1861,13 @@ impl<'a> Zone<'a> {
                 let blocker = Some(Blocker::ControlPlaneUnavailable);
                 (EnrollPhase::Reserved, blocker, None)
             } else if !(self.hosts.get(&host))
-                .is_some_and(|view| self.opens(view, self.view.listing(record.active)))
+                .is_some_and(|view| self.vacant(view, self.view.listing(record.active)))
             {
                 // The host `choose` passes over for a new attach takes no attach record.
                 (EnrollPhase::Reserved, Some(Blocker::NoEligibleHost), None)
+            } else if self.disowned(host) {
+                parked.set(Some(Parked::Stated));
+                (EnrollPhase::Reserved, None, None)
             } else if (self.unlisted(records, host))
                 .inspect(|&cause| parked.set(Some(cause)))
                 .is_some()
@@ -2224,7 +2234,7 @@ impl<'a> Zone<'a> {
         }
         let (seq, event) = volume.latest(owner)?;
         let (view, peers, stated) = (self.view, &self.peers, &self.stated);
-        let shared = || reconcile::owner_shares_instance(volume, owner, peers);
+        let shared = || reconcile::owner_shares_instance(volume, owner, peers, stated.rows());
         if let Some((_, instance)) = volume.deposed(owner) {
             let detach = Step::Detach { shard, host: owner };
             return match self.shows(records, instance)? {
@@ -2358,7 +2368,7 @@ impl<'a> Zone<'a> {
                 }
                 continue;
             }
-            let Some((_, instance)) = detach_ready(volume, host, peers) else {
+            let Some((_, instance)) = detach_ready(volume, host, peers, self.stated.rows()) else {
                 continue;
             };
             match self.shows(records, instance) {

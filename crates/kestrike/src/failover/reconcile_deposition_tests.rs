@@ -64,6 +64,7 @@ fn witness(steps: &mut Steps, store: &Shared) -> Result<Deposition, ReconcileErr
         Target::of(&record),
         standby,
         &[],
+        &[],
     )
 }
 
@@ -398,7 +399,9 @@ fn refused_deposition(
     let (target, standby) = asked(Target::of(&shard_now(&store)));
     let mut steps = steps(&store);
     let gate = StandbyGate::qualified();
-    steps.deposition(&gate, shard(), target, standby, &[]).err()
+    steps
+        .deposition(&gate, shard(), target, standby, &[], &[])
+        .err()
 }
 
 #[test]
@@ -408,7 +411,7 @@ fn a_deposition_reads_for_the_records_standby_alone() {
     let target = Target::of(&shard_now(&store));
     let gate = StandbyGate::qualified();
     let refused = steps
-        .deposition(&gate, shard(), target, b_host(), &[])
+        .deposition(&gate, shard(), target, b_host(), &[], &[])
         .err();
     assert_eq!(refused, Some(ReconcileError::Conflict));
 }
@@ -477,13 +480,13 @@ fn depositions_under(
     let mut steps = steps(&store);
     let gate = StandbyGate::qualified();
     let target = Target::of(&shard_now(&store));
-    let live = steps.deposition(&gate, shard(), target, c_host(), peers);
+    let live = steps.deposition(&gate, shard(), target, c_host(), peers, &[]);
     rewrite_volume(&store, |volume| {
         let own = volume.events.iter_mut().find(|event| event.host == owner);
         own.unwrap().kind = EventKind::Ended;
     });
     assert!(volume_now(&store).pinned(owner, 0).is_some());
-    let ended = steps.deposition(&gate, shard(), target, c_host(), peers);
+    let ended = steps.deposition(&gate, shard(), target, c_host(), peers, &[]);
     [live.err(), ended.err()]
 }
 
@@ -540,6 +543,79 @@ fn a_deposition_reads_lookup_rows_that_disagree_as_a_hold_of_each_instance_they_
     }
     let agreed = [row(c_host(), other), row(c_host(), other)];
     assert_eq!(depositions_under(held, unbound, &agreed), [None; 2]);
+}
+
+/// BIND-STATED at the fence's guard. The owner's entry binds its instance and no row gives that instance to
+/// another host. A fresh report of the standby, which is live and paired, or of B, whose pair the record holds
+/// behind its detach marker, states the instance, so the fence's detach would remove the stating host's
+/// attachment: the deposition refuses for the live and for the ended owner entry, and the fenced end refuses
+/// with no write. The owner's own report, a report of a host with no entry in the record and a report of
+/// another instance hold nothing. A guard that reads rows alone gives the witness and ends the entry under the
+/// standby's statement.
+#[test]
+fn a_deposition_and_a_fenced_end_refuse_a_bound_owner_instance_that_another_live_or_paired_host_states()
+ {
+    use crate::failover::records::RecordedPair;
+    use crate::failover::takeover::tests::b_pair;
+    let owner = shard_record().owner;
+    let own = instance_of(owner);
+    let gate = StandbyGate::qualified();
+    let scene = || {
+        let store = world();
+        rewrite_volume(&store, |volume| {
+            let attach = volume.push(EventKind::Attach, b_host(), ERA).unwrap();
+            let pair = b_pair();
+            (volume.pairs).push(RecordedPair {
+                host: b_host(),
+                pair,
+                attach,
+            });
+            volume.push(EventKind::Detach, b_host(), ERA).unwrap();
+            let entry = volume.events.iter_mut().find(|event| event.host == owner);
+            entry.unwrap().instance = Some(own);
+        });
+        store
+    };
+    let depositions = |stated: &[Peer]| {
+        let store = scene();
+        let mut steps = steps(&store);
+        let target = Target::of(&shard_now(&store));
+        let live = steps.deposition(&gate, shard(), target, c_host(), &[], stated);
+        rewrite_volume(&store, |volume| {
+            let entry = volume.events.iter_mut().find(|event| event.host == owner);
+            entry.unwrap().kind = EventKind::Ended;
+        });
+        let ended = steps.deposition(&gate, shard(), target, c_host(), &[], stated);
+        [live.err(), ended.err()]
+    };
+    let fenced_end = |stated: &[Peer]| {
+        let store = scene();
+        let mut steps = steps(&store);
+        let read = witness(&mut steps, &store).unwrap();
+        let before = volume_now(&store);
+        let listing = [own.as_str().to_owned(), shown()[0].clone()];
+        let ended = steps.end_deposed(&gate, &read, Some(own), &[], &listing, stated);
+        (ended.err(), volume_now(&store) == before)
+    };
+    let held = Some(ReconcileError::Conflict);
+    let cases: [(&str, Peer, Option<ReconcileError>); 5] = [
+        ("the owner states its instance", row(owner, own), None),
+        ("the standby states it", row(c_host(), own), held),
+        ("a paired host states it", row(b_host(), own), held),
+        ("a host with no entry states it", row(d_host(), own), None),
+        (
+            "the standby states its own instance",
+            row(c_host(), instance_of(c_host())),
+            None,
+        ),
+    ];
+    assert_eq!(depositions(&[]), [None; 2]);
+    assert_eq!(fenced_end(&[]), (None, false));
+    for (what, statement, refused) in cases {
+        assert_eq!(depositions(&[statement]), [refused; 2], "{what}");
+        let unwritten = refused.is_some();
+        assert_eq!(fenced_end(&[statement]), (refused, unwritten), "{what}");
+    }
 }
 
 /// C's attach resolves its instance through the caller's lookup, and the owner's entry binds C's instance. The
@@ -686,7 +762,7 @@ fn a_deposition_refuses_a_record_of_single_reach_as_single_reach() {
     let target = Target::of(&shard_now(&store));
     let gate = StandbyGate::qualified();
     let refused = steps
-        .deposition(&gate, shard(), target, c_host(), &[])
+        .deposition(&gate, shard(), target, c_host(), &[], &[])
         .err();
     assert_eq!(refused, Some(ReconcileError::SingleReach));
 }
@@ -704,7 +780,7 @@ fn a_deposition_refuses_a_record_of_no_attempt() {
     let mut steps = steps(&store);
     let record = shard_now(&store);
     let gate = StandbyGate::qualified();
-    let read = steps.deposition(&gate, shard(), Target::of(&record), c_host(), &[]);
+    let read = steps.deposition(&gate, shard(), Target::of(&record), c_host(), &[], &[]);
     assert_eq!(
         (record.attempts, read.err()),
         (0, Some(ReconcileError::Conflict))
@@ -751,7 +827,7 @@ fn an_end_whose_shard_record_moved_behind_its_write_returns_conflict() {
     let target = Target::of(&shard_now(&store));
     let gate = StandbyGate::qualified();
     let read = steps
-        .deposition(&gate, shard(), target, c_host(), &[])
+        .deposition(&gate, shard(), target, c_host(), &[], &[])
         .unwrap();
     let owner = read.owner();
     let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &shown(), &[]);
@@ -1097,7 +1173,7 @@ fn a_fence_whose_unbound_owner_and_another_unbound_attach_share_one_row_instance
         assert!(unbound(owner) && unbound(d_host()));
         let gate = StandbyGate::qualified();
         let target = Target::of(&shard_now(&store));
-        let witness = steps.deposition(&gate, shard(), target, c_host(), &rows);
+        let witness = steps.deposition(&gate, shard(), target, c_host(), &rows, &[]);
         assert_eq!(witness.err(), refused, "{rows:?}: the witness");
         let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &shown(), &[]);
         assert_eq!(
@@ -1455,7 +1531,7 @@ fn a_fenced_end_binds_no_relisted_instance_of_another_host_s_gone_entry() {
         let gate = StandbyGate::qualified();
         let ended = steps.end_deposed(&gate, &read, Some(instance), &rows, &listing, stated);
         let after = volume_now(&store);
-        let detach = steps.detachable(&shard_now(&store), before.volume, owner, &rows);
+        let detach = steps.detachable(&shard_now(&store), before.volume, owner, &rows, &[]);
         if ends {
             let entry = after.event(seq).unwrap();
             assert_eq!(

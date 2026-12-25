@@ -1710,7 +1710,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         return Err(ReconcileError::Stale);
                     }
                     // A fenced write requires room in `held` for the fence's mark.
-                    if owner_shares_instance(held, host, fenced.peers)
+                    if owner_shares_instance(held, host, fenced.peers, fenced.stated)
                         || unrecorded(held, fenced.peers, fenced.listing.iter())
                         || !mark_room(held, host, own, fenced.peers, fenced.listing)
                     {
@@ -1813,12 +1813,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         volume: VolumeId,
         host: Host,
         peers: &[Peer],
+        stated: &[Peer],
     ) -> Result<Detachable, ReconcileError> {
         reclaims(record, volume)?;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         nameable(read.value(), record.shard)?;
         let (seq, instance) =
-            detach_ready(read.value(), host, peers).ok_or(ReconcileError::Conflict)?;
+            detach_ready(read.value(), host, peers, stated).ok_or(ReconcileError::Conflict)?;
         Ok(Detachable {
             volume,
             host,
@@ -1938,8 +1939,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         target: Target,
         spare: (VolumeId, Host),
         peers: &[Peer],
+        stated: &[Peer],
     ) -> Result<Displacement, ReconcileError> {
-        (self.witness(gate, shard, target, spare, peers)).map_err(Unwitnessed::error)
+        (self.witness(gate, shard, target, spare, peers, stated)).map_err(Unwitnessed::error)
     }
 
     /// [`Reconciler::displacement`], whose [`ReconcileError::Stale`] carries the active volume its shard read names
@@ -1951,6 +1953,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         target: Target,
         spare: (VolumeId, Host),
         peers: &[Peer],
+        stated: &[Peer],
     ) -> Result<Displacement, Unwitnessed> {
         let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
         let (record, shard_version) = (*read.value(), read.version());
@@ -1989,9 +1992,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let unbound = |event: &&AttachmentEvent| {
             event.instance.is_none() && matches!(event.kind, EventKind::Attach | EventKind::Ended)
         };
-        let looked_up = (held.events.iter().filter(unbound))
+        let looked_up: Vec<_> = (held.events.iter().filter(unbound))
             .filter_map(|event| Some((event.host, event.seq, row_of(peers, event.host)?)))
             .collect();
+        if (looked_up.iter()).any(|&(host, _, row)| misstated(stated, host, row)) {
+            return Err(ReconcileError::RowMismatch.into());
+        }
         Ok(Displacement {
             shard,
             target,
@@ -2102,6 +2108,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         target: Target,
         standby: Host,
         peers: &[Peer],
+        stated: &[Peer],
     ) -> Result<Deposition, ReconcileError> {
         let record = *self.client.read::<ShardRecord>(Key::Shard(shard))?.value();
         shared(&record)?;
@@ -2120,7 +2127,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         let owner = target.owner;
-        if owner_shares_instance(held, owner, peers) {
+        if owner_shares_instance(held, owner, peers, stated) {
             return Err(ReconcileError::Conflict);
         }
         let entry = |event: &AttachmentEvent| DeposedEntry {
@@ -2269,7 +2276,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             Some((seq, _)) if seq == witness.seq => {}
             _ => return Err(ReconcileError::Conflict),
         }
-        let (seq, instance) = detach_ready(held, witness.host, peers)
+        let (seq, instance) = detach_ready(held, witness.host, peers, &[])
             .filter(|&(_, instance)| instance == witness.instance)
             .ok_or(ReconcileError::Conflict)?;
         let [first, second] = listings else {
@@ -4580,11 +4587,13 @@ pub(crate) fn detach_ready(
     held: &VolumeRecord,
     host: Host,
     peers: &[Peer],
+    stated: &[Peer],
 ) -> Option<(u32, InstanceId)> {
     let (seq, event) = held.latest_entry(host)?;
     let instance = event.instance?;
     let unpinned = event.kind == EventKind::Ended && held.pinned(host, seq).is_none();
-    (unpinned && !held_elsewhere(held, peers, (host, seq), instance)).then_some((seq, instance))
+    let shared = || held_elsewhere(held, peers, stated, (host, seq), instance);
+    (unpinned && !shared()).then_some((seq, instance))
 }
 
 /// `held_elsewhere` checks whether a detach of `instance`, which `host`'s entry `seq` binds, would also remove an
@@ -4593,10 +4602,11 @@ pub(crate) fn detach_ready(
 fn held_elsewhere(
     held: &VolumeRecord,
     peers: &[Peer],
+    stated: &[Peer],
     (host, seq): (Host, u32),
     instance: InstanceId,
 ) -> bool {
-    shares_instance(held, seq, instance) || lookup_holds(held, peers, &[], host, instance)
+    shares_instance(held, seq, instance) || lookup_holds(held, peers.iter(), stated, host, instance)
 }
 
 /// A detach of `instance` would also remove an attachment another entry of `held` holds.
@@ -4610,41 +4620,44 @@ fn shares_instance(held: &VolumeRecord, seq: u32, instance: InstanceId) -> bool 
 
 /// `owner_shares_instance` checks whether detaching `owner`'s instance would also detach another host's
 /// attachment ([`held_elsewhere`]).
-pub(crate) fn owner_shares_instance(held: &VolumeRecord, owner: Host, peers: &[Peer]) -> bool {
+pub(crate) fn owner_shares_instance(
+    held: &VolumeRecord,
+    owner: Host,
+    peers: &[Peer],
+    stated: &[Peer],
+) -> bool {
     let Some((seq, entry)) = held.latest_entry(owner) else {
         return false;
     };
     let Some(instance) = entry.instance.or_else(|| row_of(peers, owner)) else {
         return false;
     };
-    held_elsewhere(held, peers, (owner, seq), instance)
+    // `held_elsewhere` consults `stated` only when the owner's entry already binds the instance.
+    let stated = entry.instance.map_or(&[][..], |_| stated);
+    held_elsewhere(held, peers, stated, (owner, seq), instance)
 }
 
 /// Whether a host other than `except` holds `instance` through `peers`, the caller's directory lookup. For a host
 /// that satisfies `VolumeRecord::bound_by_lookup` and is live or satisfies `VolumeRecord::records_pair_of`, a
 /// detach guard treats every instance that host's rows name as held, so it reads an ambiguous lookup as a
 /// binding.
-fn lookup_holds(
+fn lookup_holds<'a>(
     held: &VolumeRecord,
-    peers: &[Peer],
+    mut peers: impl Iterator<Item = &'a Peer>,
     stated: &[Peer],
     except: Host,
     instance: InstanceId,
 ) -> bool {
     let protected = |host: Host| held.live(host).is_some() || held.records_pair_of(host);
-    let disowned = |host: Host| states(stated, host).is_some_and(|own| own != instance);
-    peers.iter().any(|peer| {
-        peer.host != except
-            && peer.instance == instance
-            && held.bound_by_lookup(peer.host)
-            && protected(peer.host)
-            && !disowned(peer.host)
-    })
+    let names =
+        |peer: &Peer| peer.host != except && peer.instance == instance && protected(peer.host);
+    stated.iter().any(names) || peers.any(|peer| names(peer) && held.bound_by_lookup(peer.host))
 }
 
 /// DETACH-RELISTED: a relisted detach requires `host`'s latest entry in `held` to be gone. An attach or ended
 /// entry of `held` that binds its instance ([`bound`]), or a host other than `host` that holds the instance through
-/// `peers`, the caller's directory lookup ([`lookup_holds`]), blocks the detach.
+/// `peers`, the caller's directory lookup ([`lookup_holds`]), blocks the detach. The lookup excludes each row of
+/// `peers` for which `states(stated, peer.host)` returns an instance other than the entry's instance.
 pub(crate) fn relist_ready(
     held: &VolumeRecord,
     host: Host,
@@ -4653,8 +4666,10 @@ pub(crate) fn relist_ready(
 ) -> Option<(u32, InstanceId)> {
     let (seq, event) = held.latest_entry(host)?;
     let instance = event.instance?;
+    let disowned = |peer: &Peer| states(stated, peer.host).is_some_and(|own| own != instance);
+    let rows = (peers.iter()).filter(|peer| peer.instance == instance && !disowned(peer));
     let held_by_other =
-        || bound(held, instance) || lookup_holds(held, peers, stated, host, instance);
+        || bound(held, instance) || lookup_holds(held, rows, stated, host, instance);
     (event.kind == EventKind::Gone && !held_by_other()).then_some((seq, instance))
 }
 

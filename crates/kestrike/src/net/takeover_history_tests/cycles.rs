@@ -735,7 +735,7 @@ pub(super) fn readmit(world: &mut World, host: Host) {
     let (gate, volume_id) = (StandbyGate::qualified(), restart_tests::volume_id());
     let tenure = record_now(world);
     let mut reconciler = Reconciling::new(store_client(&world.records));
-    let witness = reconciler.detachable(&tenure, volume_id, host, &[]);
+    let witness = reconciler.detachable(&tenure, volume_id, host, &[], &[]);
     let witness = witness.expect("the fenced entry's detach witness");
     let held = volume_now(world);
     let listed: Vec<String> = (held.live_hosts())
@@ -1836,7 +1836,7 @@ fn released(
         .event(seq)
         .and_then(|entry| entry.instance);
     let unreleased = "the replaced host was not detached and released";
-    let witness = match reconciler.detachable(&tenure, volume_id, replaced, &[]) {
+    let witness = match reconciler.detachable(&tenure, volume_id, replaced, &[], &[]) {
         Ok(witness) => witness,
         Err(error) => {
             let at = format!("{at}: detachable: {error:?}");

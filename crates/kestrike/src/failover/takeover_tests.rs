@@ -190,7 +190,7 @@ pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
     let standby = record.standby.expect("the fenced shard names a standby");
     let target = Target::of(&record);
     let witness = steps
-        .deposition(&gate, shard, target, standby, &[])
+        .deposition(&gate, shard, target, standby, &[], &[])
         .unwrap();
     let lookup = Some(instance_of(record.owner));
     let peers = [crate::failover::attachments::Peer {
@@ -207,7 +207,7 @@ pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
         .end_deposed(&gate, &witness, lookup, &peers, &shown, &[])
         .unwrap();
     let witness = steps
-        .deposition(&gate, shard, target, standby, &[])
+        .deposition(&gate, shard, target, standby, &[], &[])
         .unwrap();
     let listings = [1, 2].map(|at| Listing { at, instances: &[] });
     let timing = Settle {
@@ -1179,7 +1179,7 @@ fn a_fence_whose_write_back_got_no_reply_holds_the_takeover_until_a_later_write_
         let mut steps = open();
         let target = Target::of(&shard_record());
         let fence = steps
-            .deposition(&gate, shard(), target, c_host(), &[])
+            .deposition(&gate, shard(), target, c_host(), &[], &[])
             .unwrap();
         for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Timeout { commit }] {
             store.schedule(arm);
@@ -1207,14 +1207,14 @@ fn a_fence_whose_write_back_got_no_reply_holds_the_takeover_until_a_later_write_
 
         let mut steps = open();
         let fence = steps
-            .deposition(&gate, shard(), target, c_host(), &[])
+            .deposition(&gate, shard(), target, c_host(), &[], &[])
             .unwrap();
         steps
             .end_deposed(&gate, &fence, owner_s, &[], &[], &[])
             .unwrap();
         assert_eq!(writes(), before + 1, "commit {commit}");
         let fence = steps
-            .deposition(&gate, shard(), target, c_host(), &[])
+            .deposition(&gate, shard(), target, c_host(), &[], &[])
             .unwrap();
         let listings = [1, 2].map(|at| Listing { at, instances: &[] });
         let timing = Settle {
@@ -1333,7 +1333,7 @@ fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_costs_
         let client = Client::open(AsReconciler(st.clone()), MemLog::default()).unwrap();
         let mut steps = Reconciler::new(client);
         let target = Target::of(&shard_record());
-        let fence = (steps.deposition(&gate, shard(), target, c_host(), &[])).unwrap();
+        let fence = (steps.deposition(&gate, shard(), target, c_host(), &[], &[])).unwrap();
         let lost = Arm::Timeout { commit: false };
         for arm in [Arm::Pass, Arm::Pass, Arm::Pass, lost] {
             st.schedule(arm);
@@ -1341,7 +1341,7 @@ fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_costs_
         let owner_s = Some(instance_of(shard_record().owner));
         let ended = steps.end_deposed(&gate, &fence, owner_s, &[], &[], &[]);
         assert_eq!(ended, Err(ReconcileError::Store(StoreError::Unknown)));
-        let fence = (steps.deposition(&gate, shard(), target, c_host(), &[])).unwrap();
+        let fence = (steps.deposition(&gate, shard(), target, c_host(), &[], &[])).unwrap();
         let listings = [1, 2].map(|at| Listing { at, instances: &[] });
         let timing = Settle {
             requested: 0,
@@ -5394,7 +5394,7 @@ fn a_late_register_under_a_dropped_key_does_not_strand_the_takeover() {
         writer.replace(&read, dropped).unwrap();
         if gone {
             let witness = reconciler
-                .detachable(&shard_now(&store), volume_id(), b_host(), &[])
+                .detachable(&shard_now(&store), volume_id(), b_host(), &[], &[])
                 .unwrap();
             let others: Vec<String> = [owner_host(), c_host()]
                 .map(|host| instance_of(host).as_str().to_owned())

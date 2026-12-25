@@ -3150,7 +3150,7 @@ fn a_loss_fence_past_its_bound_over_a_receipt_that_holds_a_fence_mark_keeps_the_
             let gate = StandbyGate::qualified();
             let mut other = peer(&cell);
             let (target, spare) = (Target::of(&record), record.spare.unwrap());
-            let witness = other.displacement(&gate, record.shard, target, spare, &[]);
+            let witness = other.displacement(&gate, record.shard, target, spare, &[], &[]);
             let mark = FenceMark {
                 volume: lost.active,
                 streak: 1,

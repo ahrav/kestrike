@@ -525,3 +525,93 @@ fn the_owner_s_statement_decides_a_relisted_instance_that_its_row_and_a_gone_ent
     ];
     assert_eq!(read, held);
 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Holding {
+    Exchanged,
+    Alone,
+    Unrecorded,
+}
+
+/// DETACH-RELISTED beside a statement of the instance. The owner's entry binds no instance, its row names a
+/// stray instance and its fresh report states the instance that the listing shows and that a gone entry of
+/// another host binds. In the first form a third live host's row names that instance and its report states the
+/// stray one; the second form has no third host. The loop sends no detach of the instance over sixty ticks in
+/// either. In the third form a host with no entry in the record states the instance, which holds nothing, and
+/// the detach goes out. A loop whose relisted guard reads rows alone, or passes over each contradicted row,
+/// detaches the owner's attachment in the first two forms.
+#[test]
+fn a_live_host_s_statement_of_a_relisted_instance_holds_its_detach_over_sixty_ticks() {
+    let detached = |form: Holding| {
+        let mut cell = Cell::new(6, 1);
+        let owner = cell.shard(1).owner;
+        let own = instance(owner.get());
+        let stray = run_stray(&mut cell);
+        let mut others = (1..=6).map(host).filter(|host| *host != owner);
+        let [earlier, third, unrecorded] = [(); 3].map(|()| others.next().unwrap());
+        rebind(&cell, owner, None);
+        plant_volume(&cell, 1, |held| {
+            let seq = held.push(EventKind::Attach, earlier, ERA).unwrap();
+            let entry = held.events.iter_mut().find(|event| event.seq == seq);
+            let entry = entry.unwrap();
+            (entry.kind, entry.instance) = (EventKind::Gone, Some(own));
+            if form == Holding::Exchanged {
+                held.push(EventKind::Attach, third, ERA).unwrap();
+            }
+        });
+        name(&mut cell, owner, stray);
+        let stated = &mut cell.fixture.stated;
+        match form {
+            Holding::Exchanged => {
+                stated.insert(owner.get(), own);
+                stated.insert(third.get(), stray);
+                name(&mut cell, third, own);
+            }
+            Holding::Alone => drop(stated.insert(owner.get(), own)),
+            Holding::Unrecorded => drop(stated.insert(unrecorded.get(), own)),
+        }
+        for _ in 0..60 {
+            cell.tick();
+        }
+        assert!(cell.volume(1).latest(unrecorded).is_none(), "{form:?}");
+        detaches(&cell).contains(&own)
+    };
+    let forms = [Holding::Exchanged, Holding::Alone, Holding::Unrecorded];
+    assert_eq!(forms.map(detached), [false, false, true]);
+}
+
+/// BIND-STATED at a reserved slot. A host holds the shard's census slot and has no attach entry when its first
+/// report states another instance than its row. The plan keeps the slot, records no attach for the host and
+/// names the cause: each survey holds the slot's `RecordAttach` in `Plan::mismatched` with no blocker on the
+/// shard's row, and each tick reads `Alarm(RowMismatch)` on it. Once the report states the row's instance, the
+/// record goes out and the shard names the host. A plan that reads the refused host as one that takes no new
+/// attach shows `NoEligibleHost` on the row and `RowMismatch` on no line.
+#[test]
+fn a_reserved_host_whose_first_report_contradicts_its_row_reads_row_mismatch_on_its_first_record() {
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(40, |cell| slot(cell, 1).is_some());
+    let candidate = slot(&cell, 1).unwrap().host;
+    assert!(cell.volume(1).latest(candidate).is_none());
+    let stray = run_stray(&mut cell);
+    cell.fixture.stated.insert(candidate.get(), stray);
+    let before = cell.volume(1);
+    for _ in 0..30 {
+        let (survey, outcomes) = cell.tick();
+        assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
+        let record = Step::RecordAttach {
+            shard: shard(1),
+            host: candidate,
+            target: Target::of(&cell.shard(1)),
+        };
+        assert_eq!(survey.plan().mismatched, [record]);
+        assert_eq!(survey.plan().parked, []);
+        assert_eq!(recorded(&outcomes, 1), STATED);
+    }
+    assert_eq!(cell.volume(1), before);
+    assert_eq!(slot(&cell, 1).map(|slot| slot.host), Some(candidate));
+
+    let own = instance(candidate.get());
+    cell.fixture.stated.insert(candidate.get(), own);
+    cell.run_until(80, |cell| cell.shard(1).standby.is_some());
+    assert_eq!(cell.shard(1).standby, Some(candidate));
+}

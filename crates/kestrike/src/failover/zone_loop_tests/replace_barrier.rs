@@ -289,7 +289,7 @@ fn parked_peer_flip(store: Shared) -> Result<Flip, ReconcileError> {
     let mut peer = Reconciler::new(client.unwrap());
     let gate = StandbyGate::qualified();
     let (target, named) = (Target::of(&record), record.spare.unwrap());
-    let witness = peer.displacement(&gate, shard(1), target, named, &[])?;
+    let witness = peer.displacement(&gate, shard(1), target, named, &[], &[])?;
     let listings = witness.emptied([SETTLE_US, 2 * SETTLE_US]);
     let timing = Settle {
         requested: 0,
@@ -406,7 +406,7 @@ fn flip_to_refuses_a_witness_whose_shard_or_receipt_version_moved_with_no_write(
         let mut peer = Reconciler::new(reconciler_client(cell.store()));
         let (target, named) = (Target::of(&record), record.spare.unwrap());
         let witness = peer
-            .displacement(&gate, shard(1), target, named, &[])
+            .displacement(&gate, shard(1), target, named, &[], &[])
             .unwrap();
         written_back(cell.store().clone(), key)();
         let commits = |cell: &Cell| {
@@ -481,7 +481,7 @@ fn bar_returns_conflict_where_a_peer_moves_the_shard_or_the_receipt_version_behi
         let mut peer = Reconciler::new(Client::open(store, MemLog::default()).unwrap());
         let (target, named) = (Target::of(&record), record.spare.unwrap());
         let witness = peer
-            .displacement(&gate, shard(1), target, named, &[])
+            .displacement(&gate, shard(1), target, named, &[], &[])
             .unwrap();
         let barred = peer.bar(&gate, &witness).map(drop);
         assert_eq!(barred, Err(ReconcileError::Conflict), "{key:?}");
@@ -502,7 +502,7 @@ fn bar_refuses_a_witness_whose_shard_or_receipt_version_moved_ahead_of_its_read(
         let mut peer = Reconciler::new(reconciler_client(cell.store()));
         let (target, named) = (Target::of(&record), record.spare.unwrap());
         let witness = peer
-            .displacement(&gate, shard(1), target, named, &[])
+            .displacement(&gate, shard(1), target, named, &[], &[])
             .unwrap();
         if let Some(key) = moved {
             written_back(cell.store().clone(), key)();
@@ -535,7 +535,7 @@ fn bar_marked_writes_its_mark_into_an_unmarked_receipt_and_keeps_a_standing_one(
         streak: 3,
         origin_us,
     };
-    let witness = (peer.displacement(&gate, shard(1), target, named, &[])).unwrap();
+    let witness = (peer.displacement(&gate, shard(1), target, named, &[], &[])).unwrap();
     let other = FenceMark {
         volume: named.0,
         ..mark(1)
@@ -574,7 +574,7 @@ fn a_held_mark_writer_refuses_every_first_mark_and_keeps_a_stored_one() {
         streak: 3,
         origin_us: 1,
     };
-    let witness = (peer.displacement(&gate, shard(1), target, named, &[])).unwrap();
+    let witness = (peer.displacement(&gate, shard(1), target, named, &[], &[])).unwrap();
     let receipt = Key::Replacement(shard(1));
     let commits = |cell: &Cell| {
         let store = cell.store().0.borrow();
@@ -646,7 +646,7 @@ fn flip_to_refuses_a_receipt_version_that_moved_behind_its_first_receipt_read() 
     let mut peer = Reconciler::new(client);
     let (target, named) = (Target::of(&record), record.spare.unwrap());
     let witness = peer
-        .displacement(&gate, shard(1), target, named, &[])
+        .displacement(&gate, shard(1), target, named, &[], &[])
         .unwrap();
     let receipts = |cell: &Cell| {
         let store = cell.store().0.borrow();
@@ -815,7 +815,7 @@ fn looked_up_flip(cell: &Cell) -> Result<Flip, ReconcileError> {
         })
         .collect();
     let (target, named) = (Target::of(&record), record.spare.unwrap());
-    let witness = peer.displacement(&gate, shard(1), target, named, &peers)?;
+    let witness = peer.displacement(&gate, shard(1), target, named, &peers, &[])?;
     let listings = witness.emptied([SETTLE_US, 2 * SETTLE_US]);
     let timing = Settle {
         requested: 0,
@@ -954,7 +954,7 @@ fn a_flip_over_a_full_displaced_record_with_no_gone_entry_refuses_with_no_write(
     let mut peer = Reconciler::new(reconciler_client(cell.store()));
     let (target, named) = (Target::of(&record), record.spare.unwrap());
     let witness = peer
-        .displacement(&gate, shard(1), target, named, &[])
+        .displacement(&gate, shard(1), target, named, &[], &[])
         .unwrap();
     let commits = |cell: &Cell| {
         let store = cell.store().0.borrow();
@@ -2711,6 +2711,81 @@ fn the_mark_binds_the_owner_s_looked_up_instance_and_the_retirement_ends_that_en
         own_events(&retired, lost.owner),
         [(EventKind::Ended, Some(owner))],
         "the retirement ends the owner's entry with the instance the mark bound"
+    );
+}
+
+/// The displaced owner's live entry with its instance taken out, as a record of the older form holds it.
+fn unbound_owner(cell: &Cell, lost: &Lost) {
+    plant_record(cell, lost.active, |held| {
+        let seq = held.live(lost.owner).expect("the owner's live attach");
+        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+        entry.unwrap().instance = None;
+    });
+}
+
+/// BIND-STATED at the loss fence's witness. The displaced owner's live entry binds no instance, so the witness
+/// looks its instance up in the caller's rows and binds it for the fence's detaches and the flip's mark. A fresh
+/// report that gives the owner another instance, or gives the row's instance to another host, refuses the
+/// witness `RowMismatch`. No report, the owner's report of the row's instance and another host's report of
+/// another instance leave it. A witness that reads no report binds the row's instance under each of them.
+#[test]
+fn a_displacement_takes_no_looked_up_row_that_a_fresh_report_contradicts() {
+    let (mut cell, lost) = lost_zone();
+    unbound_owner(&cell, &lost);
+    named(&mut cell);
+    let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));
+    let (target, spare) = (Target::of(&record), record.spare.unwrap());
+    let gate = StandbyGate::qualified();
+    let mut peer = Reconciler::new(reconciler_client(cell.store()));
+    let (own, stray) = (instance(lost.owner.get()), instance(99));
+    let other = unrecorded_hosts(&cell, lost.active)[0];
+    let row = |host: Host, instance: InstanceId| Peer { host, instance };
+    let rows = [row(lost.owner, own)];
+    let mut binds = |stated: &[Peer]| {
+        let witness = peer.displacement(&gate, shard(1), target, spare, &rows, stated);
+        witness.map(|witness| witness.bound(own.as_str()).is_some())
+    };
+    assert_eq!(binds(&[]), Ok(true));
+    assert_eq!(binds(&[row(lost.owner, own)]), Ok(true));
+    assert_eq!(binds(&[row(other, stray)]), Ok(true));
+    let mismatch = Err(ReconcileError::RowMismatch);
+    assert_eq!(binds(&[row(lost.owner, stray)]), mismatch);
+    assert_eq!(binds(&[row(other, own)]), mismatch);
+}
+
+/// BIND-STATED at the loss fence. While the displaced owner's fresh report states another instance than its
+/// row, the `Replace` step alarms `RowMismatch` on every tick, sends no detach and leaves the displaced record
+/// and the shard's generation as they stand. Once the report states the row's instance, the fence detaches
+/// that instance, the mark binds it and the flip commits. A step that takes the row under the contradicting
+/// report detaches the looked-up instance and writes it into the owner's entry.
+#[test]
+fn the_loss_fence_takes_no_looked_up_instance_that_its_host_s_report_contradicts() {
+    let (mut cell, lost) = lost_zone();
+    unbound_owner(&cell, &lost);
+    let (own, stray) = (instance(lost.owner.get()), instance(99));
+    cell.fixture.stated.insert(lost.owner.get(), stray);
+    named(&mut cell);
+    let before = record_of(&cell, lost.active);
+    assert_eq!(own_events(&before, lost.owner), [(EventKind::Attach, None)]);
+    for _ in 0..40 {
+        let held = turn(&mut cell);
+        let alarm = Some(Verdict::Alarm(Reason::RowMismatch));
+        assert_eq!(verdict(&held), alarm, "at {}", held.at);
+        assert_eq!(held.detaches, [], "at {}", held.at);
+    }
+    assert!(!flipped(&cell, &lost));
+    assert_eq!(record_of(&cell, lost.active), before);
+
+    cell.fixture.stated.insert(lost.owner.get(), own);
+    let turns = turns_to_flip(&mut cell, &lost);
+    let mut detached = turns.iter().flat_map(|turn| &turn.detaches);
+    assert!(detached.any(|sent| *sent == (lost.active, own)));
+    turn(&mut cell);
+    let retired = record_of(&cell, lost.active);
+    assert_eq!(retired.state, VolumeState::Retired);
+    assert_eq!(
+        own_events(&retired, lost.owner),
+        [(EventKind::Ended, Some(own))]
     );
 }
 

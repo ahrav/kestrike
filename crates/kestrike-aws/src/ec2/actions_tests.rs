@@ -161,7 +161,7 @@ fn owning() -> ShardRecord {
 
 fn witness() -> Detachable {
     let witness = reconciler(EventKind::Ended)
-        .detachable(&owning(), volume(), host(), &[])
+        .detachable(&owning(), volume(), host(), &[], &[])
         .unwrap();
     assert_eq!(
         (witness.volume(), witness.instance()),
