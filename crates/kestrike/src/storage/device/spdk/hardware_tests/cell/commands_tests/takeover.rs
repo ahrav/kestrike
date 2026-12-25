@@ -228,13 +228,13 @@ fn a_successor_that_opened_cold_or_lost_an_acknowledged_fill_reads_check_3() {
     );
     drop(cell);
 
-    for fate in [Fate::Once, Fate::Twice] {
+    for key in [key_of(Fate::Once), key_of(Fate::Twice)] {
         let (mut cell, mut mem) = taken_over(Opened::Warm, true);
         let record = probed(&cell, &ANSWERED);
         given(&mut cell, &record);
-        mem.held.remove(&key_of(fate));
+        mem.held.remove(&key);
         let (exit, result, _) = judged(&cell, &mut mem);
-        assert_eq!((exit, result), (0, failed("3")), "{fate:?}: a lost fill");
+        assert_eq!((exit, result), (0, failed("3")), "key {key}: a lost fill");
     }
 }
 
@@ -278,7 +278,7 @@ fn a_boundary_of_another_run_cycle_session_or_pair_of_cells_is_refused_ahead_of_
             record.former.1 = (2 << 32) + 4
         }),
         ("another successor session", |record| {
-            record.successor.1 = Some((3 << 32) + 6);
+            record.successor.1 = Some((2 << 32) + 4);
         }),
         ("no successor session", |record| {
             record.successor.1 = None;
@@ -428,7 +428,7 @@ fn a_later_open_of_the_successor_s_cell_passes_by_the_boundary_of_its_first_open
     );
 
     let neither = Record {
-        successor: (B.to_owned(), Some((3 << 32) + 6)),
+        successor: (B.to_owned(), Some((2 << 32) + 4)),
         ..probed(&cell, &ANSWERED)
     };
     given(&mut cell, &neither);

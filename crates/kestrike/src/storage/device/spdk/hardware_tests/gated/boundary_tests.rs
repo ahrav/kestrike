@@ -238,9 +238,10 @@ fn mark_refuses_a_fill_under_way_a_held_lifecycle_lock_and_each_word_outside_its
     let held = lifecycle(former.dir()).unwrap();
     refused(&words(&[]), "a command that holds the lifecycle lock");
     drop(held);
+    let swapped = words(&[(FORMER, B), (SUCCESSOR, A)]);
+    refused(&swapped, "a former that is another host than this one");
     for (name, value, what) in [
-        (FORMER, B, "a former that is another host than this one"),
-        (SUCCESSOR, A, "one cell as the former and the successor"),
+        (FORMER, B, "one cell as the former and the successor"),
         (SUCCESSOR, "host-b", "a successor that is no instance ID"),
         (
             DETACHED,

@@ -5062,14 +5062,25 @@ struct Carried {
 
 impl Carried {
     fn new() -> Self {
-        let pattern = pattern();
+        Self::of(pattern())
+    }
+
+    fn of(pattern: Pattern) -> Self {
         let acts = pattern.acts();
-        let former = ledger_of(lines(&acts, &vec![session(3, 2); acts.len()]));
+        let ledger = |lines: Vec<Line>| {
+            let header = Header::new("made-run-1", 4, pattern.seed, KEYS);
+            let text = format!("{}\n", serde_json::json!(header));
+            let mut ledger = Ledger::parse(&text, None).unwrap();
+            ledger.lines = lines;
+            ledger
+        };
+        let former = ledger(lines(&acts, &vec![session(3, 2); acts.len()]));
+        let own = ledger(Vec::new());
         Self {
             based: pattern.clone().starting_at(3).unwrap(),
             pattern,
             former,
-            own: ledger_of(Vec::new()),
+            own,
             peer: opening(Opened::Cold, session(3, 2)),
             pair: (session(3, 2), session(3, 6)),
         }
@@ -5148,18 +5159,19 @@ fn a_successor_over_the_carried_store_owes_a_warm_open_and_each_fill_the_former_
         "a successor over a store of its own may open cold"
     );
 
-    for fate in [Fate::Once, Fate::Twice] {
+    let filled = (0..KEYS).filter(|key| scene.pattern.fate(*key) != Fate::Invalidated);
+    for key in filled {
         let mut lost = held.clone();
-        lost[scene.key(fate) as usize] = Answer::Miss;
+        lost[key as usize] = Answer::Miss;
         assert_eq!(
             both(&scene.case(&warm, &lost, carried)),
             (Ok(Some("3")), Ok(Some("3"))),
-            "{fate:?}: a miss of a fill the former acknowledged"
+            "key {key}: a miss of a fill the former acknowledged"
         );
         assert_eq!(
             scene.case(&warm, &lost, apart).verdict(),
             Ok(None),
-            "{fate:?}: a successor over a store of its own holds none of the former's fills"
+            "key {key}: a successor over a store of its own holds none of the former's fills"
         );
     }
 }
@@ -5331,5 +5343,36 @@ fn a_silent_former_fails_rule_6_and_a_former_that_answers_two_errors_passes() {
         scene.case(&warm, &held, behind).successor(),
         Ok(Err(Six::Late)),
         "a line of the former's ledger behind the boundary"
+    );
+}
+
+#[test]
+fn a_successor_with_no_line_of_its_own_owes_the_former_s_fill_of_its_first_key() {
+    let seeded = (0..64)
+        .map(|seed| Pattern::new(seed, KEYS, classes(), &[1, 3]).unwrap())
+        .find(|pattern| pattern.fate(0) == Fate::Once)
+        .expect("a seed whose first key is filled once");
+    let mut scene = Carried::of(seeded);
+    let warm = opening(Opened::Warm, session(3, 6));
+    let mut lost = scene.answers();
+    lost[0] = Answer::Miss;
+    let carried = scene.record(Store::Carried, &ANSWERED);
+    assert_eq!(
+        scene.case(&warm, &scene.answers(), carried).verdict(),
+        Ok(None)
+    );
+    assert_eq!(
+        scene.case(&warm, &lost, carried).verdict(),
+        Ok(Some("3")),
+        "the key of the successor's own first act, with no line of the successor"
+    );
+    let own: Vec<_> = scene.based.acts().into_iter().skip(1).take(1).collect();
+    scene.own.lines = lines(&own, &[session(3, 6)]);
+    scene.own.lines[0].seq = 0;
+    let refilled = scene.case(&warm, &lost, carried);
+    assert_eq!(
+        refilled.history().err(),
+        Some("the ledger's lines are not the pattern's".to_owned()),
+        "a successor's ledger that begins behind its first act is no fill of its pattern"
     );
 }

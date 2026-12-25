@@ -964,6 +964,8 @@ impl Judged<'_> {
         let tail = &case.ledger.lines[self.written..];
         let skipped =
             (self.next.map(|act| act.key)).filter(|key| !tail.iter().any(|line| line.key == *key));
+        // After takeover, only a nonempty ledger lets rule 3 excuse a miss on `self.next`'s key through `skipped`.
+        let skipped = skipped.filter(|_| !took_over || !case.ledger.lines.is_empty());
         // The former's first unrecorded act may have taken effect, so rule 3 permits a miss for that key until the successor writes a line for it.
         let untouched = |key: &u64| !case.ledger.lines.iter().any(|line| line.key == *key);
         let cut = (self.unwritten.map(|act| act.key)).filter(|key| carried && untouched(key));
