@@ -376,6 +376,36 @@ fn a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_o
         let digest = sha256(file).expect("the file hashes");
         assert_eq!(inputs.get(bound), Some(&string(&digest)), "{bound}");
     }
+    // The loop above takes its files from the judge's own list. The files that the receipt
+    // owes come from outside the judge: Git's list, by a call of the case's own, of each
+    // package that the case's own walk of the manifests reaches. A judge whose listing left
+    // a tracked file of such a package out would pass the loop above and fails here.
+    for package in &reached {
+        let tracked = tracked(&top, package);
+        assert!(!tracked.is_empty(), "{package}");
+        for name in &tracked {
+            let digest = sha256(&top.join(name)).expect("the file hashes");
+            assert_eq!(inputs.get(name), Some(&string(&digest)), "{name}");
+        }
+    }
+}
+
+/// `tracked` is each file of `package` that Git tracks in the checkout at `top`, by its path
+/// below the top: one `git ls-files` of the cases' own, apart from the judge's listing, with
+/// no repository named in its environment.
+fn tracked(top: &Path, package: &str) -> Vec<String> {
+    let mut git = std::process::Command::new("git");
+    git.arg("-C").arg(top);
+    git.args(["ls-files", "-z", "--", package]);
+    for name in crate::git::REPOSITORY_VARIABLES {
+        git.env_remove(name);
+    }
+    let listed = git.output().expect("git starts");
+    let said = String::from_utf8_lossy(&listed.stderr);
+    assert!(listed.status.success(), "{package}: {said}");
+    let names = String::from_utf8(listed.stdout).expect("paths of UTF-8");
+    let names = names.split('\0').filter(|name| !name.is_empty());
+    names.map(str::to_owned).collect()
 }
 
 fn local_packages(top: &Path) -> Vec<String> {
