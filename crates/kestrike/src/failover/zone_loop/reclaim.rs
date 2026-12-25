@@ -843,6 +843,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         });
     }
 
+    /// At the loop's next actuation, `settle_marks` settles a fence's last write if its outcome is unknown.
     pub(super) fn settle_marks(&mut self, gate: &StandbyGate, view: Option<&ZoneView>) {
         let read = view.into_iter().flat_map(|view| &view.shards);
         let read = read.filter_map(|held| held.records.as_ref().ok()?.as_ref());
@@ -914,13 +915,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Moved), None);
         };
         let fenced = takes_mark(records, host);
+        let waited = waited(records, host);
         let entry = waiting(&record, seq);
         let Some(survey) = listing(tick.view, volume) else {
             self.unread(volume);
-            return (self.fencing(tick, fenced, entry, Reason::Unlisted), None);
+            return (self.fencing(tick, waited, entry, Reason::Unlisted), None);
         };
         if self.unread_now.contains(&volume) {
-            return (self.fencing(tick, fenced, entry, Reason::Unlisted), None);
+            return (self.fencing(tick, waited, entry, Reason::Unlisted), None);
         }
         let sighted = seen(&tick.fresh, volume);
         if survey
@@ -928,54 +930,53 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .chain(sighted)
             .any(|id| id == instance.as_str())
         {
-            return (self.fencing(tick, fenced, entry, Reason::Moved), None);
+            return (self.fencing(tick, waited, entry, Reason::Moved), None);
         }
         let config = self.bounds.config();
         let (settle_us, tick_us) = (config.detach_settle_us, config.tick_us);
         let requested = match self.requests.get(&(volume, seq)) {
             Some(sent) => match sent.returned_us {
                 Some(returned) => returned,
-                None => return (self.fencing(tick, fenced, entry, Reason::Settling), None),
+                None => return (self.fencing(tick, waited, entry, Reason::Settling), None),
             },
             None => tick.started_us.saturating_add(tick_us),
         };
         let requested = match self.detached.get(&(volume, instance)) {
             Some(sent) => match sent.returned_us {
                 Some(returned) => requested.max(returned),
-                None => return (self.fencing(tick, fenced, entry, Reason::Settling), None),
+                None => return (self.fencing(tick, waited, entry, Reason::Settling), None),
             },
             None => requested,
         };
         let at = tick.surveyed_us;
         if at.saturating_sub(requested) < settle_us {
-            return (self.fencing(tick, fenced, entry, Reason::Settling), None);
+            return (self.fencing(tick, waited, entry, Reason::Settling), None);
         }
         if !tick.fresh.contains_key(&volume) {
             match effects.attachments(&volume) {
                 Ok(read) => self.saw(&mut tick.fresh, volume, &read),
                 Err(Unlisted) => {
                     self.unread(volume);
-                    return (self.fencing(tick, fenced, entry, Reason::Unlisted), None);
+                    return (self.fencing(tick, waited, entry, Reason::Unlisted), None);
                 }
             }
         }
         let sighted = || seen(&tick.fresh, volume);
         if sighted().any(|id| id == instance.as_str()) {
-            return (self.fencing(tick, fenced, entry, Reason::Moved), None);
+            return (self.fencing(tick, waited, entry, Reason::Moved), None);
         }
         if sighted().any(|id| InstanceId::new(id).is_none()) {
-            return (self.fencing(tick, fenced, entry, Reason::Unlisted), None);
+            return (self.fencing(tick, waited, entry, Reason::Unlisted), None);
         }
         let peers = tick.view.directory.peers();
         let held = &records.active;
-        let waited = waited(records, host);
         if waited && foreign(held, &peers, survey.iter().chain(sighted())) {
             self.clean.remove(&(shard, volume, seq));
             return (Verdict::Alarm(Reason::Foreign), None);
         }
         if waited && shows_marked(held, survey.iter().chain(sighted())) {
             self.clean.remove(&(shard, volume, seq));
-            return (self.fencing(tick, fenced, entry, Reason::Moved), None);
+            return (self.fencing(tick, waited, entry, Reason::Moved), None);
         }
         let marks = |listings: &[&[String]]| {
             let set = record.standby.map(|standby| (standby, host));
@@ -1000,13 +1001,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 attempt,
             };
             self.clean.insert((shard, volume, seq), kept);
-            return (self.fencing(tick, fenced, entry, Reason::Settling), None);
+            return (self.fencing(tick, waited, entry, Reason::Settling), None);
         };
         let settled = kept
             .at
             .filter(|&first| at.saturating_sub(first) >= settle_us);
         let Some(first) = settled else {
-            return (self.fencing(tick, fenced, entry, Reason::Settling), None);
+            return (self.fencing(tick, waited, entry, Reason::Settling), None);
         };
         if fenced {
             return self.mark(
@@ -1053,11 +1054,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         match released {
             Ok(()) => {
                 self.clean.remove(&(shard, volume, seq));
+                self.deposing.remove(&entry);
                 (Verdict::Advance, Some(Reclaim::Gone))
+            }
+            Err(ReconcileError::Conflict) => {
+                self.telemetry.events.failed(ReconcileError::Conflict);
+                (self.fencing(tick, waited, entry, Reason::Moved), None)
             }
             Err(ReconcileError::Unlisted) => {
                 self.unread(volume);
-                (Verdict::Wait(Reason::Unlisted), None)
+                (self.fencing(tick, waited, entry, Reason::Unlisted), None)
             }
             Err(error) => {
                 if error.may_commit() {

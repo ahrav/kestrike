@@ -1,6 +1,6 @@
 //! The tests exercise takeover-fence refusals directly through `Reconciler` steps.
 
-use crate::failover::attachments::{InstanceId, Peer};
+use crate::failover::attachments::{InstanceId, Peer, Unlisted};
 use crate::failover::reconcile::{
     Deposition, Listing, ReconcileError, Reconciler, Settle, StandbyGate,
 };
@@ -2580,6 +2580,79 @@ fn a_mark_behind_a_standby_whose_attach_ended_after_the_deposition_writes_nothin
     let wrote = mark(&mut steps, &behind, [(15, &shown), (20, &shown)], SETTLE);
     assert_eq!(wrote, Err(ReconcileError::Stale));
     assert_eq!(volume_now(&store), before);
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Newest {
+    Clean,
+    BehindAPeersMark,
+    Unread,
+    Unreadable,
+}
+
+#[test]
+fn a_last_write_reads_its_record_and_then_its_newest_listing_and_writes_behind_a_clean_one_alone() {
+    let (owner, b, c) = (shard_record().owner, b_host(), c_host());
+    let gate = StandbyGate::qualified();
+    let each = [
+        Newest::Clean,
+        Newest::BehindAPeersMark,
+        Newest::Unread,
+        Newest::Unreadable,
+    ];
+    for (last, paired) in [(b, true), (owner, true), (b, false)] {
+        for newest in each {
+            let row = format!("{last:?} last, paired {paired}, {newest:?}");
+            let store = world_with_b();
+            rewrite_volume(&store, |volume| {
+                for entry in &mut volume.events {
+                    if entry.host != c {
+                        let bound = Some(instance_of(entry.host));
+                        (entry.kind, entry.instance) = (EventKind::Ended, bound);
+                    }
+                }
+                volume.pairs.retain(|pair| paired || pair.host != b);
+            });
+            let other = if last == b { owner } else { b };
+            let (mut steps, mut peer) = (steps(&store), steps(&store));
+            let theirs = witness_of(&mut peer, &store, other).unwrap();
+            let clean = shown();
+            let rows = [(15, &clean[..]), (20, &clean[..])];
+            let before = volume_now(&store);
+            let listed = || match newest {
+                Newest::Clean => Ok(clean.to_vec()),
+                Newest::BehindAPeersMark => {
+                    assert_eq!(mark(&mut peer, &theirs, rows, SETTLE), Ok(()), "{row}");
+                    Ok(clean.to_vec())
+                }
+                Newest::Unread => Err(Unlisted),
+                Newest::Unreadable => Ok([&clean[..], &["unreadable".to_owned()]].concat()),
+            };
+            let listings = rows.map(|(at, instances)| Listing { at, instances });
+            let wrote = if paired {
+                let witness = witness_of(&mut steps, &store, last).unwrap();
+                steps.mark_deposed(&gate, &witness, &[], &listings, SETTLE, listed)
+            } else {
+                let record = shard_now(&store);
+                let witness = steps.detachable(&record, record.active, last, &[]).unwrap();
+                steps.release_attach(&gate, &record, &witness, &listings, SETTLE, &[], listed)
+            };
+            let moved = ReconcileError::Store(StoreError::Refused(Refusal::Condition));
+            let expected = match newest {
+                Newest::Clean => Ok(()),
+                Newest::BehindAPeersMark => Err(moved),
+                Newest::Unread => Err(ReconcileError::Unlisted),
+                Newest::Unreadable => Err(ReconcileError::Conflict),
+            };
+            assert_eq!(wrote, expected, "{row}");
+            let held = volume_now(&store);
+            assert_eq!(held.fenced(last), wrote.is_ok(), "{row}");
+            assert!(held.fenced_beside(c).is_err(), "{row}: a complete set");
+            if matches!(newest, Newest::Unread | Newest::Unreadable) {
+                assert_eq!(held, before, "{row}");
+            }
+        }
+    }
 }
 
 #[test]

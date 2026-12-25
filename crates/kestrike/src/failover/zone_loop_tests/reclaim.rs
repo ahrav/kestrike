@@ -855,6 +855,30 @@ fn a_full_volume_ends_the_third_hosts_attach_before_it_records_the_candidate() {
 }
 
 #[test]
+fn a_capacity_end_beside_an_owner_that_does_not_serve_ends_a_paired_attach() {
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let standby = cell.shard(1).standby.unwrap();
+    let third = attach_third(&mut cell);
+    assert!(cell.volume(1).enrolled(third).is_some());
+    (cell.drops, cell.fixture.owners_serve) = (false, false);
+    cell.lose(standby.get());
+    let ended = |cell: &Cell| cell.volume(1).ended(third);
+    let seen = run(&mut cell, 100, ended);
+    assert!(ended(&cell), "no capacity end");
+    let end = Step::End {
+        shard: shard(1),
+        host: third,
+        fenced: false,
+    };
+    let ends = seen.iter().filter(|(_, outcome)| outcome.step == end);
+    let verdicts: Vec<Verdict> = ends.map(|(_, outcome)| outcome.verdict).collect();
+    assert_eq!(verdicts, [Verdict::Advance]);
+    assert!(cell.volume(1).records_pair_of(third), "the pair stays");
+    cell.clean();
+}
+
+#[test]
 fn the_owner_and_the_named_standby_keep_their_attaches_and_a_deposed_owner_ranks_first() {
     let mut cell = Cell::new(6, 1);
     cell.run_until(40, |cell| cell.shard(1).standby.is_some());

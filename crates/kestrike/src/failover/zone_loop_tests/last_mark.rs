@@ -704,6 +704,49 @@ fn a_relisting_that_one_survey_or_one_writer_alone_sees_starts_the_kept_listing_
     }
 }
 
+fn release_verdicts(seen: &[(u64, Vec<Outcome>)], last: Host, from: u64) -> Vec<Verdict> {
+    let release = Step::ReleaseAttach {
+        shard: shard(1),
+        host: last,
+    };
+    let behind = seen.iter().filter(|(at, _)| *at >= from);
+    let rows = behind.flat_map(|(_, outcomes)| outcomes);
+    let rows = rows.filter(|of| of.step == release);
+    rows.map(|of| of.verdict).collect()
+}
+
+#[test]
+fn a_marked_host_that_stays_listed_holds_the_other_s_release_to_the_fence_s_bound() {
+    for paired in [true, false] {
+        for owner_first in [true, false] {
+            let name = format!("paired {paired}, owner first {owner_first}");
+            let (mut set, first, last) = Set::due(paired, owner_first);
+            let bounds = set.cell.bounds.clone();
+            let (from, tick_us) = (set.cell.now_us, bounds.config().tick_us);
+            list(&mut set.cell, first);
+            let mut seen = Vec::new();
+            while set.cell.now_us <= from + bounds.fence_us() + 3 * tick_us {
+                let at = set.cell.now_us;
+                seen.push((at, set.tick()));
+                set.holds(&name);
+            }
+            let alarm = first_at(&seen, alarmed(last, Reason::Fence));
+            let alarm = alarm.unwrap_or_else(|| panic!("{name}: no alarm of {last:?}"));
+            assert!(
+                alarm <= from + bounds.fence_us(),
+                "{name}: the alarm at {alarm}"
+            );
+            let behind = release_verdicts(&seen, last, alarm);
+            let bounded = |verdict: &Verdict| matches!(verdict, Verdict::Alarm(_));
+            assert!(
+                behind.len() > 2 && behind.iter().all(bounded),
+                "{name}: {behind:?}"
+            );
+            set.completes(&name);
+        }
+    }
+}
+
 #[test]
 fn a_host_that_comes_and_goes_costs_no_write_and_alarms_fence_for_the_host_still_owed() {
     for paired in [true, false] {
@@ -770,6 +813,9 @@ fn a_last_listing_that_fails_on_every_tick_keeps_the_fence_open_and_alarms_fence
                 alarm <= from + fence_us,
                 "{name}: the alarm at {alarm}, from {from}"
             );
+            let behind = release_verdicts(&seen, last, alarm);
+            let bounded = |verdict: &Verdict| *verdict == Verdict::Alarm(Reason::Fence);
+            assert!(behind.iter().all(bounded), "{name}: {behind:?}");
             set.cell.fixture.world.faults.answers.clear();
             set.completes(&name);
         }
