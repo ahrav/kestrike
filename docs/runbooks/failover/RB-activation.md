@@ -782,7 +782,7 @@ the deployment runs on AArch64.
     strictly more than `BOOTSTRAP_COMMAND_BOUND_US` (30,000,000 microseconds of awake time, so a suspend of the host
     adds nothing; `storage/volume/metadata.rs`) past the stamp of a command still outstanding, and only where one more pick, made behind that sample, also ran with room, returned
     no completion and read the driver's queue empty. An accepted submit leaves its command without a stamp, and the command takes as its stamp, once, the first valid sample at or
-    above the highest sample the bootstrap has observed that a check of the metadata step takes in a drained tick behind that submit. The count starts at that check, behind the
+    above the highest sample the bootstrap has observed that a check of the metadata step which reads no command overdue takes in a drained tick behind that submit. The count starts at that check, behind the
     driver's poll of that tick, by which on the SPDK driver the command's doorbell has rung, in that poll or an earlier one: it omits the awake time between the acceptance and the stamp, a
     stall of the owner ahead of that poll included, can run short of the command's awake age and never over it, and is no admission age. The cases of a stall ahead of that poll stand over the reserving test double, and none runs the SPDK driver's native poll across a stall. A failed sample, and a sample below that
     highest one, starts no count and shows no expiry, and nothing is rebased; while samples keep failing no count starts, no check reads an expiry and no finite time to a held
@@ -792,7 +792,7 @@ the deployment runs on AArch64.
     drained tick that takes that reading compares every older stamp with it, while a check in any other tick
     compares none. A terminal delivered in that tick is applied ahead of the deadline's check, so the deadline does not act in that tick,
     while a loss the same pick observed still ends the bootstrap lost. A completion that the pick behind an overdue sample returns defers
-    the hold, and a later tick applies it ahead of its check; a loss that pick observes ends the bootstrap
+    the hold, and a later tick or terminals call of the owner applies it ahead of the next check; a loss that pick observes ends the bootstrap
     lost. No finite time to a held exit holds without drained ticks and progress of
     the clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver does not state
     the queue empty. A driver that states nothing reads no expiry. The measurement cell's capped driver forwards its inner driver's
