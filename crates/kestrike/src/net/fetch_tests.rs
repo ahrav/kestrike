@@ -500,6 +500,7 @@ struct Run {
     bytes: Vec<Vec<u8>>,
     lost: u64,
     get_retries: u64,
+    get_probes: u64,
     ack_retries: u64,
     owner_retries: u64,
     /// Fetches refused because the promised receive boxes were all reserved.
@@ -877,6 +878,7 @@ fn run(scenario: Scenario<'_>) -> Run {
     assert_eq!(client.reserved(), 0, "every reservation returned");
     out.lost = lost;
     out.get_retries = client.report().get_retries;
+    out.get_probes = client.report().get_probes;
     out.ack_retries = client.report().ack_retries;
     assert_eq!(
         client.report().data_pressure,
@@ -971,6 +973,39 @@ fn lost_final_controls_are_recovered() {
             Lose::Complete => assert!(run.ack_retries > 0),
         }
     }
+}
+
+/// With receive boxes for one request at a time, each fetch behind the first starts on a session that has a round-trip bound, and a GET or START lost to seeded loss is asked for again by the GET probe: every object still arrives whole under the oracle, and the runs sent probes.
+#[test]
+fn fetches_behind_the_first_recover_lost_gets_and_starts_through_probes() {
+    let objects: Vec<Object> = (0..8).map(|n| object(20 + n, 0, 20_000)).collect();
+    let mut probes = 0;
+    for seed in 0..8 {
+        let run = run(Scenario {
+            seed,
+            objects: &objects,
+            stored: &[true; 8],
+            faults: Faults {
+                loss: 20,
+                duplicate: 0,
+                reorder: 0,
+            },
+            window: 4,
+            data_boxes: 6,
+            turns: 60_000,
+            ..Scenario::BASE
+        });
+        assert!(
+            run.receive_refusals > 0,
+            "seed {seed}: one request at a time"
+        );
+        for (at, object) in objects.iter().enumerate() {
+            assert_eq!(run.outcomes[at], Some(Outcome::Complete), "seed {seed}");
+            assert_eq!(run.bytes[at], object.payload, "seed {seed}");
+        }
+        probes += run.get_probes;
+    }
+    assert!(probes > 0, "no run sent a probe");
 }
 
 /// The client's retry budget counts silent intervals since the last progress, so a long transfer under heavy loss with more recovered gaps than the budget still completes.

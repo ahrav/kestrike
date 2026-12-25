@@ -687,9 +687,15 @@ fn settle<'m, D: Datagrams<'m>>(
 /// 1,000, which its caller intended for 900, adds 0 and one entry of `first_sends[0]`: the time runs from admission. GETs admitted at 2,000, 2,100 and 2,200 and taken together at
 /// 2,200 add 300 and one entry of `gets_per_datagram[2]`. Three GETs at 3,000 whose datagram the transport refuses
 /// move nothing until it takes them at 3,500, which adds 1,500. Three GETs at 4,000 whose call fails move nothing until
-/// their retries leave packed at 7,000, which adds 9,000. A GET at 8,000 that the link loses moves
-/// `gets_per_datagram[0]` when it is taken and again when its retry is taken at 11,000, and adds one entry to
+/// their probes leave packed at 5,500, which adds 4,500. A GET at 8,000 that the link loses moves
+/// `gets_per_datagram[0]` when it is taken and again when its probe is taken at 9,500, and adds one entry to
 /// `first_sends` only. A GET that the transport refuses and the application then cancels moves nothing.
+///
+/// The probes' times follow from the session's STARTs, which came 200 microseconds behind the admission at 1,000,
+/// then 200, 400 and 300 behind the admissions at 2,200, 2,000 and 2,100, then 700 behind each admission at 3,000:
+/// a smoothed round trip of 388 and four deviations of 1,092, a bound of 1,480. A probe due 1,480 behind its
+/// admission leaves in the first poll at or behind that time, the one at 5,500 and the one at 9,500; a START
+/// behind a probe moves the bound nowhere.
 #[test]
 fn gets_per_datagram_and_first_sends_count_taken_datagrams() {
     let pool = receive_pool();
@@ -784,22 +790,23 @@ fn gets_per_datagram_and_first_sends_count_taken_datagrams() {
         &mut owner,
         &mut owner_end,
         &net,
-        (4_100, 6_900),
+        (4_100, 5_400),
         true,
         &three,
     );
     assert_eq!(counters(&client), (gets_per_datagram, 1_800, first_sends));
-    assert_eq!(client.poll(7_000).sent, 1, "the three retries leave packed");
+    assert_eq!(client.poll(5_500).sent, 1, "the three probes leave packed");
     gets_per_datagram[2] = 3;
-    first_sends[11] = 3;
-    assert_eq!(counters(&client), (gets_per_datagram, 10_800, first_sends));
-    assert_eq!(client.fetch_report().get_retries, 3);
+    first_sends[10] = 3;
+    assert_eq!(counters(&client), (gets_per_datagram, 6_300, first_sends));
+    let report = client.fetch_report();
+    assert_eq!((report.get_probes, report.get_retries), (3, 0));
     settle(
         &mut client,
         &mut owner,
         &mut owner_end,
         &net,
-        (7_100, 7_900),
+        (5_600, 6_400),
         &three,
     );
 
@@ -812,7 +819,7 @@ fn gets_per_datagram_and_first_sends_count_taken_datagrams() {
     assert!(client.retire(ended));
     assert_eq!(
         counters(&client),
-        (gets_per_datagram, 10_800, first_sends),
+        (gets_per_datagram, 6_300, first_sends),
         "a GET that ends before a taken send records nothing"
     );
     run_between(
@@ -836,13 +843,13 @@ fn gets_per_datagram_and_first_sends_count_taken_datagrams() {
     assert_eq!(client.poll(8_000).sent, 1);
     gets_per_datagram[0] = 2;
     first_sends[0] = 3;
-    assert_eq!(counters(&client), (gets_per_datagram, 10_800, first_sends));
+    assert_eq!(counters(&client), (gets_per_datagram, 6_300, first_sends));
     run_between(
         &mut client,
         &mut owner,
         &mut owner_end,
         &net,
-        (8_100, 10_900),
+        (8_100, 9_400),
         true,
         &[alone],
     );
@@ -851,20 +858,21 @@ fn gets_per_datagram_and_first_sends_count_taken_datagrams() {
         None,
         "premise: the link lost the GET"
     );
-    assert_eq!(client.poll(11_000).sent, 1);
+    assert_eq!(client.poll(9_500).sent, 1);
     gets_per_datagram[0] = 3;
     assert_eq!(
         counters(&client),
-        (gets_per_datagram, 10_800, first_sends),
+        (gets_per_datagram, 6_300, first_sends),
         "a resent GET adds no first send"
     );
-    assert_eq!(client.fetch_report().get_retries, 4);
+    let report = client.fetch_report();
+    assert_eq!((report.get_probes, report.get_retries), (4, 0));
     settle(
         &mut client,
         &mut owner,
         &mut owner_end,
         &net,
-        (11_100, 11_900),
+        (9_600, 10_400),
         &[alone],
     );
 }

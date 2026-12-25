@@ -11,8 +11,9 @@
 //! - Success requires START, every DATA fragment and COMPLETE. An ERROR, a deadline, a cancel or exhausted retries after any fragment was handed out ends the request `Incomplete`; before that, the status decides between miss, pressure and failure. A failed request returns its untaken fragments to their pool when it ends.
 //! - A fragment held above the base means the base's fragment is missing, and the request is in a gap. A gap that outlasts [`GAP_WAIT_US`] queues a gap ACK carrying the receipt mask of the fragments held above the base, and one more after each further [`GAP_ACK_US`], outside the retry count; every other ACK carries an empty mask. Fragments the network reorders within the wait fill their gap before any ACK names it, a lost fragment is named within the wait and filled a round trip later, and the deadline and the retry count bound a gap the owner never fills.
 //! - GET retries before START and ACK retries after it run on an interval that starts at `retry_us` and doubles with each retry the count holds, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, from a clock that restarts on each retry, on START, on a grant advance and on each DATA fragment the window holds, and a finite count, each GET carrying the request's immutable fingerprint and the remaining duration; the count restarts when START binds the manifest or the receipt base or the grant advances, and pauses while every granted fragment has arrived and awaits the application's release, and a resent fragment below the base queues the ACK again.
+//! - A GET's probe. The core keeps an estimate of the round trip from a GET's admission to the START that binds its manifest ([`RoundTrip`], whose module states it). A request admitted while its session's round-trip bound, taken as at least [`GAP_WAIT_US`], lies below `retry_us` queues its GET once more when that long has passed since its admission with no START: the probe, which TCP sends for a tail it cannot see lost (Cheng et al., *The RACK-TLP Loss Detection Algorithm for TCP*, RFC 8985, 2021, section 7). The probe stands outside the retry count and moves neither that count nor the retry clock, so the retries, their doublings and the time they span are those of a request without a probe, and a lost GET or START costs about the bound and a round trip where it cost a retry interval. A request sends at most one probe, and a probe whose time comes with a retry due, or with the first GET still waiting for `poll`, sends nothing. A START gives the estimate its round trip only behind one GET: once the probe's time has come or a retry has queued the GET again, a START answers either GET. A request's first retry before START gives the estimate the time since its admission, which its round trip has outlasted, so a session whose STARTs come later than `retry_us` reads a bound at or above it and arms no probe.
 //! - Application releases raise the grant the next ACK carries. The request tracks the owner's burst, the most fragments received beyond the last acknowledged base; a grant-only ACK becomes due when the grant exceeds the advertised one, fragments remain owed and the advertised grant admits at most a burst beyond the highest fragment received, whether the release or the fragment that ran the credit low came last, so an owner at its credit limit learns of released credit at once, while one held by its own buffers reads the grant from its next receipt ACK.
-//! - Each table slot carries its request's timer: the deadline while every granted fragment awaits the application's release, otherwise the earlier of the deadline and the retry; a free slot or a decided request carries none. Every change to a request's progress, retry count, grant, base, manifest or outcome rewrites its timer, so `deadline`, the earliest timer `tick` acts on, is the least timer, and `tick` visits only the slots whose timer has come. `due` holds exactly when the next `poll` sends a frame; a request with a frame to send is marked by the core, or by the release board when the frame carries released credit, so `due` reads only the marked slots. `cancel_all` and `end_session` end every undecided request they cover, and `unsend` puts back a frame the transport refused so it stays due.
+//! - Each table slot carries its request's timer: the deadline while every granted fragment awaits the application's release, otherwise the earliest of the deadline, the retry, the next gap ACK and the GET probe; a free slot or a decided request carries none. Every change to a request's progress, retry count, grant, base, manifest or outcome rewrites its timer, so `deadline`, the earliest timer `tick` acts on, is the least timer, and `tick` visits only the slots whose timer has come. `due` holds exactly when the next `poll` sends a frame; a request with a frame to send is marked by the core, or by the release board when the frame carries released credit, so `due` reads only the marked slots. `cancel_all` and `end_session` end every undecided request they cover, and `unsend` puts back a frame the transport refused so it stays due.
 //! - A fragment's window entry follows from the base's entry by one offset and one conditional subtraction. `tick` returns at once before the timers' floor, which is at most the least timer: a lower timer becomes the floor, raising the timer at the floor recomputes the bounds on its path, at once for the first raise after a read and at the next `deadline` otherwise, and a scan folds once after its retries. `poll` goes round robin from its cursor, visiting only the slots the core marks as having a frame to send and the slots the release board marks as having a release to fold. It hands the GET frames of one poll to `send` with no other frame between them: the slot of an ACK or CANCEL it selects after a GET waits until the scan ends, and its frame, of the kind selected, is built then. A lease that `send` releases for a waiting request marks its slot on the release board, and the scan folds that release when it reaches the slot again, so a waiting ACK carries the raised grant. Each visit clears the core's mark of its slot, so a slot that reaches a visit with that mark clear and with a CANCEL or an ACK already due is a waiting one, and it keeps its one place. A request's GET is selected ahead of its ACK and never after its CANCEL, so each request's frames reach `send` in the order of their selection.
 
 use std::cell::Cell;
@@ -26,6 +27,7 @@ use super::geometry::FRAGMENT_LEN;
 use super::namespace::Operation;
 use super::packet::PacketLease;
 use super::requests::{GENERATION_LIMIT, RequestId};
+use super::round_trip::RoundTrip;
 use super::serve::{Manifest, header, manifest_header};
 use super::session::Admitted;
 use super::slot_index::{Marks, Timers};
@@ -399,6 +401,12 @@ pub struct Fetch {
     cancel_due: Option<Status>,
     progress_us: u64,
     attempts: u32,
+    /// When the request was admitted, while its round trip can still give the core's estimate a sample; `None` once START bound a manifest or the first retry came.
+    asked_us: Option<u64>,
+    /// When the request's GET probe is due; `None` for a request admitted with no round-trip bound below the retry interval, and once the probe's time came, a retry queued the GET or START bound.
+    probe_us: Option<u64>,
+    /// The probe's time came, so a START no longer ends a round trip that one GET started.
+    probed: bool,
     /// When the current gap opened, or when its last gap ACK was queued; `None` outside a gap.
     gap_us: Option<u64>,
     /// A gap ACK went out for the current gap, so the next one waits [`GAP_ACK_US`] rather than [`GAP_WAIT_US`].
@@ -496,14 +504,15 @@ impl Fetch {
         self.advertised.saturating_sub(self.seen_to) <= self.burst
     }
 
-    /// The time [`FetchCore::tick`] next acts on an undecided request: its deadline while every granted fragment awaits the application's release, and otherwise the earliest of its deadline, its retry and its next gap ACK.
+    /// The time [`FetchCore::tick`] next acts on an undecided request: its deadline while every granted fragment awaits the application's release, and otherwise the earliest of its deadline, its retry, its next gap ACK and its GET probe.
     fn timer(&self, retry_us: u64) -> u64 {
         let timer = if self.held_back() {
             self.deadline_us
         } else {
             self.deadline_us.min(self.retry_from_progress(retry_us))
         };
-        self.gap_due().map_or(timer, |due| timer.min(due))
+        let timer = self.gap_due().map_or(timer, |due| timer.min(due));
+        self.probe_us.map_or(timer, |due| timer.min(due))
     }
 
     /// The request's next retry time from its last progress: `retry_us` doubled once for each retry since then, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times.
@@ -539,6 +548,8 @@ struct Held<'p> {
 pub struct FetchReport {
     pub get_retries: u64,
     pub ack_retries: u64,
+    /// GET probes sent: a GET queued once more, outside the retry count, because no START came within its session's round-trip bound.
+    pub get_probes: u64,
     /// Gap ACKs queued: one when a gap outlasts the wait, and one per interval it outlasts after that.
     pub gap_acks: u64,
     /// Fragments held after a higher fragment of their request: the network delivered them out of order.
@@ -688,6 +699,8 @@ pub struct FetchCore<'p> {
     report: FetchReport,
     /// GETs decided over the core's life, the sum of the classes of `report.outcomes`, which a turn reads at its start and end.
     decided: u64,
+    /// The round trip from a GET's admission to the START that binds it, over the requests whose GET was queued once, with the wait of each request's first retry before START.
+    round_trip: RoundTrip,
 }
 
 impl<'p> FetchCore<'p> {
@@ -742,6 +755,7 @@ impl<'p> FetchCore<'p> {
             now_us: 0,
             report: FetchReport::default(),
             decided: 0,
+            round_trip: RoundTrip::default(),
         })
     }
 
@@ -821,6 +835,13 @@ impl<'p> FetchCore<'p> {
         if u64::from(self.reserved()) + u64::from(initial) > u64::from(self.config.boxes) {
             return Err(FetchPressure::Receive);
         }
+        // A bound at or above the retry interval arms no probe: the retry comes first.
+        let probe_us = self
+            .round_trip
+            .bound(session.epoch)
+            .map(|bound| bound.max(GAP_WAIT_US))
+            .filter(|wait| *wait < self.config.retry_us)
+            .map(|wait| now_us.saturating_add(wait));
         let id = requests
             .admit(session.peer, session.caps.slots, |wire| {
                 ClientRequest::Get(Fetch {
@@ -848,6 +869,9 @@ impl<'p> FetchCore<'p> {
                     cancel_due: None,
                     progress_us: now_us,
                     attempts: 0,
+                    asked_us: Some(now_us),
+                    probe_us,
+                    probed: false,
                     gap_us: None,
                     gap_reported: false,
                     gap_ack_due: false,
@@ -898,6 +922,13 @@ impl<'p> FetchCore<'p> {
                     return;
                 }
                 fetch.manifest = Some(manifest);
+                fetch.probe_us = None;
+                if let Some(asked_us) = fetch.asked_us.take()
+                    && !fetch.probed
+                {
+                    self.round_trip
+                        .sample(fetch.epoch, now_us.saturating_sub(asked_us));
+                }
             }
         }
         fetch.get_due = false;
@@ -1216,7 +1247,7 @@ impl<'p> FetchCore<'p> {
         }
     }
 
-    /// Advances timers at `now_us`: a deadline ends the request and queues CANCEL `TimedOut` for the next `poll`; a silent request resends its GET before START or its ACK after it, at most `attempts` times, then ends.
+    /// Advances timers at `now_us`: a deadline ends the request and queues CANCEL `TimedOut` for the next `poll`; a silent request resends its GET before START or its ACK after it, at most `attempts` times, then ends; and a request whose probe is due resends its GET once, outside that count.
     #[inline]
     pub fn tick(&mut self, requests: &mut ClientRequests<'p>, now_us: u64) {
         self.check_pair(requests);
@@ -1247,7 +1278,7 @@ impl<'p> FetchCore<'p> {
             if !retries {
                 continue;
             }
-            // A timer before the deadline is a due gap ACK or a due retry; a request held back by the application times out only at its deadline, and the release that ends a held-back wait restarts the retry clock in `poll`.
+            // A timer before the deadline is a due gap ACK, a due GET probe or a due retry; a request held back by the application times out only at its deadline, and the release that ends a held-back wait restarts the retry clock in `poll`.
             let gap_due = fetch.gap_due().is_some_and(|due| now_us >= due);
             if gap_due {
                 fetch.ack_due = true;
@@ -1257,10 +1288,21 @@ impl<'p> FetchCore<'p> {
                 self.report.gap_acks += 1;
                 self.marked.set(id.slot());
             }
-            if fetch.held_back() || now_us < fetch.retry_from_progress(retry_us) {
+            let retry_due = !fetch.held_back() && now_us >= fetch.retry_from_progress(retry_us);
+            // A probe whose time has come is spent whether or not it sends: a retry due in the same tick sends the GET inside the count, and a GET still waiting for `poll` has not left once.
+            let probe_due = fetch.probe_us.take_if(|due| now_us >= *due).is_some();
+            if probe_due {
+                fetch.probed = true;
+                if !retry_due && !fetch.get_due {
+                    fetch.get_due = true;
+                    self.report.get_probes += 1;
+                    self.marked.set(id.slot());
+                }
+            }
+            if !retry_due {
                 debug_assert!(
-                    gap_due,
-                    "a timer before the deadline is a due gap ACK or retry"
+                    gap_due || probe_due,
+                    "a timer before the deadline is a due gap ACK, probe or retry"
                 );
                 self.timers.set(slot, Some(fetch.timer(retry_us)));
                 continue;
@@ -1274,6 +1316,12 @@ impl<'p> FetchCore<'p> {
             self.marked.set(id.slot());
             if fetch.manifest.is_none() {
                 fetch.get_due = true;
+                fetch.probe_us = None;
+                // The round trip this retry cuts short has lasted since the admission at least, and the estimate takes that time: a session whose STARTs come later than its retries would otherwise learn only from the requests that were answered early.
+                if let Some(asked_us) = fetch.asked_us.take() {
+                    self.round_trip
+                        .sample(fetch.epoch, now_us.saturating_sub(asked_us));
+                }
                 self.report.get_retries += 1;
             } else {
                 fetch.ack_due = true;

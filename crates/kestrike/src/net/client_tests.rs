@@ -13,7 +13,7 @@ use super::client::{
 };
 use super::datagram::{DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use super::ena_hardware_tests::hex;
-use super::fetch::{Decider, FetchConfig, Outcome, OutcomeCounts, Releases, Terminal};
+use super::fetch::{Decider, FetchConfig, GAP_WAIT_US, Outcome, OutcomeCounts, Releases, Terminal};
 use super::frame::{Direction, Header, Kind, Status, encode, parse, seal};
 use super::frame_tests::put_frame;
 use super::link::{Faults, LinkEnd, Net, network};
@@ -1485,7 +1485,7 @@ fn finish_all<'m, D: Datagrams<'m>>(
     turn
 }
 
-/// One poll hands its request frames to the transport together: three due GETs leave as one packed datagram, which a transport taking one datagram per call takes in that poll; a refused datagram's frames stay due until the next poll sends them; a call that fails counts its packed datagram as sent and lost, and each of its GETs completes through its own retry. Every GET then completes.
+/// One poll hands its request frames to the transport together: three due GETs leave as one packed datagram, which a transport taking one datagram per call takes in that poll; a refused datagram's frames stay due until the next poll sends them; a call that fails counts its packed datagram as sent and lost, and each of its GETs completes through its own probe: the six STARTs before came 200 or 300 microseconds behind their GETs' admissions, in the order 200, 200, 300, 200, 200 and 300, which leaves the session a round-trip bound of 465, below the gap wait, so each probe is due one gap wait behind its GET's admission. Every GET then completes.
 #[test]
 fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
     let source = object(20_000, 11);
@@ -1565,11 +1565,8 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
     );
     assert!(take_toward(&net, 1).is_empty());
     assert_eq!(client.poll(turn * 100).sent, 0, "none of the three is due");
-    assert_eq!(
-        client.next_deadline_us(),
-        Some(turn * 100 + CONFIG.fetch.retry_us)
-    );
-    let retries = client.fetch_report().get_retries;
+    assert_eq!(client.next_deadline_us(), Some(turn * 100 + GAP_WAIT_US));
+    let before = client.fetch_report();
     finish_all(
         &mut client,
         &mut owner,
@@ -1579,10 +1576,14 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
         &ids,
         &source,
     );
+    let after = client.fetch_report();
     assert_eq!(
-        client.fetch_report().get_retries - retries,
-        3,
-        "each GET of the lost datagram retried"
+        (
+            after.get_probes - before.get_probes,
+            after.get_retries - before.get_retries
+        ),
+        (3, 0),
+        "each GET of the lost datagram left once more as its probe"
     );
     assert_eq!(
         owner.serve.report().requests,

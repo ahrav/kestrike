@@ -203,6 +203,8 @@ mod geometry;
 #[cfg(test)]
 mod geometry_tests;
 #[cfg(test)]
+mod get_probe_tests;
+#[cfg(test)]
 mod get_retry_wait_tests;
 #[cfg(test)]
 mod held_get_retry_tests;
@@ -374,6 +376,9 @@ mod restart;
 mod restart_tests;
 #[cfg(test)]
 mod retired_upload_reply_tests;
+mod round_trip;
+#[cfg(test)]
+mod round_trip_tests;
 #[cfg(test)]
 pub(crate) mod rules;
 #[cfg(test)]
