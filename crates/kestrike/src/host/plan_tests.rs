@@ -607,6 +607,8 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
 ///   the largest size place 20, and the sizing is refused.
 /// - Objects of 1 KiB charge one unit, and the mark is 5. On five units the four beside one object place
 ///   four; on six the five beside it place five.
+/// - Objects of 8,128 bytes charge three units, and the mark is 13. On 17 units the 14 beside one object place
+///   12; on 18 the 15 beside it place 15.
 /// - Objects of 300,000 bytes span two extents, which this storage places none of: the largest object it
 ///   places fills the first extent, 63 units, while the floor counts the cap's 75 units, 301. On 377 units the
 ///   314 beside one such object place 252; on 378 the 315 beside it place 315.
@@ -629,55 +631,61 @@ fn a_sizing_that_keeps_no_object_of_the_largest_size_at_rest_is_refused() {
         (16 << 10, 29, 20, 21),
         (16 << 10, 26, 20, 21),
         (1 << 10, 5, 4, 5),
+        (8_128, 17, 12, 13),
         (300_000, 377, 252, 301),
     ];
     for (object_bytes, payload, beside, floor) in rows {
         let refused = refusal(&sized(object_bytes, payload));
         assert_eq!(refused, (sizing.clone(), words(beside, floor)));
     }
-    for (object_bytes, payload) in [(16 << 10, 30), (1 << 10, 6), (300_000, 378)] {
+    for (object_bytes, payload) in [(16 << 10, 30), (1 << 10, 6), (8_128, 18), (300_000, 378)] {
         let plan = planned(&sized(object_bytes, payload)).expect("one object rests");
         let units = plan.layout().units;
         assert_eq!(units, 276);
     }
 }
 
-/// One object of the largest size rests on the least volume the plan admits for it. Six keys of 1 KiB on a
-/// payload of six units hold the floor of five units beside one object's unit. An owner from that plan
-/// publishes one PUT of 1 KiB, and 3,000 rounds behind the PUT's end, with no lease on the object, a GET of the
-/// key completes with its bytes: maintenance evicted nothing.
+/// One object of the largest size rests on the least volume the plan admits for it, placed on a fresh volume.
+/// Six keys of 1 KiB on a payload of six units hold the mark of five units beside one object's unit, where the
+/// placeable units equal the mark; six keys of 8,128 bytes on 18 units hold the mark of 13 beside one object's
+/// three. An owner from each plan publishes one PUT of the largest size, and 3,000 rounds behind the PUT's end,
+/// with no lease on the object, a GET of the key completes with its bytes: maintenance evicted nothing. The
+/// object is the volume's one resident, so the case shows nothing of a volume whose free units lie in more runs
+/// than one.
 #[test]
 fn one_object_of_the_largest_size_rests_on_the_least_volume_the_plan_admits() {
-    let config = Config {
-        volume_bytes: (276 + 6) * IO_UNIT as u64,
-        object_bytes: 1 << 10,
-        ..six_keys()
-    };
-    let plan = planned(&config).expect("the sizing plans");
-    let volume = Volume::fresh(&plan, config.volume_bytes);
-    let (key, object) = (object_key(1), vec![0x5A_u8; 1 << 10]);
-    let (mut upload, mut outcome, mut idle) = (None, None, 0_u32);
-    let (mut fetch, mut fetched) = (None, None);
-    let script = &mut |round: &mut Round<'_, '_>| {
-        let client = &mut round.clients[0];
-        if outcome.is_none() {
-            (outcome, _) = put(client, &mut upload, (key, 0), &object, round.now);
-            return;
-        }
-        idle += 1;
-        if idle <= 3_000 || fetched.is_some() {
-            return;
-        }
-        fetched = get(client, &mut fetch, key, round.now);
-        if fetched.is_some() {
-            round.stop.store(true, Ordering::Relaxed);
-        }
-    };
-    let fresh = (Role::Fresh, &volume);
-    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, false), script);
-    assert_eq!(exit, Exit::Stopped);
-    assert_eq!(outcome, Some(UploadOutcome::Published));
-    assert_eq!(fetched, Some((Fetched::Complete, object)));
+    for (object_bytes, payload) in [(1_u64 << 10, 6_u64), (8_128, 18)] {
+        let config = Config {
+            volume_bytes: (276 + payload) * IO_UNIT as u64,
+            object_bytes,
+            ..six_keys()
+        };
+        let plan = planned(&config).expect("the sizing plans");
+        let volume = Volume::fresh(&plan, config.volume_bytes);
+        let (key, object) = (object_key(1), vec![0x5A_u8; object_bytes as usize]);
+        let (mut upload, mut outcome, mut idle) = (None, None, 0_u32);
+        let (mut fetch, mut fetched) = (None, None);
+        let script = &mut |round: &mut Round<'_, '_>| {
+            let client = &mut round.clients[0];
+            if outcome.is_none() {
+                (outcome, _) = put(client, &mut upload, (key, 0), &object, round.now);
+                return;
+            }
+            idle += 1;
+            if idle <= 3_000 || fetched.is_some() {
+                return;
+            }
+            fetched = get(client, &mut fetch, key, round.now);
+            if fetched.is_some() {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+        };
+        let fresh = (Role::Fresh, &volume);
+        let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, false), script);
+        assert_eq!(exit, Exit::Stopped);
+        assert_eq!(outcome, Some(UploadOutcome::Published));
+        assert_eq!(fetched, Some((Fetched::Complete, object)));
+    }
 }
 
 /// The vetting step passes a volume record that holds the plan's layout and refuses one of another layout
