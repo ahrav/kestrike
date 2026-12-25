@@ -166,6 +166,51 @@ unrecorded and leaves no
 unit then gets for the crash's reader alone. A refusal of `root-slot-landed` and of a standing `cell-writes` prints the gated module's text
 of the two words ahead of the cell's usage text.
 
+## The clock's word
+
+| Variable | Value |
+| --- | --- |
+| `KESTRIKE_CELL_CLOCK` | unset, or `scripted`: the owner's volume reads the cases' clock, which reports each reading trusted, under the sizing's clock contract. `segment`: the owner opens the shipped clock provider over `/var/run/clockbound/shm0` and `/dev/vmclock0` with the soak's arguments (smeared UTC, 4 read attempts, a bracket of 1 ms), and its volume takes the soak's clock contract (10 ms, 200 ppm). Another word, an empty one included, exits 2 at the `start` and at the owner ahead of every write, with the gated module's text of the word ahead of the cell's usage text. |
+
+The `start` and the owner read the word. `start` hands its owner's unit the word `segment` and no other, and
+the unit unsets the variable where `start` hands it none. `fill`, `stop` and `check` read no word: they take
+the provider from the open record. A cycle sets the word on both of its starts.
+
+A state directory's volume is written under one provider. Under `segment` the owner lodges `cell-clock`, one
+line, in the state directory ahead of its tenure, and the entry stands until a `wipe`. The `start` and the
+owner exit 2:
+
+- under `segment`, over a state directory that holds no `cell-clock` and in which an earlier start entered a
+  tenure or the soak store's directory stands: an owner under the scripted clock wrote that volume;
+- under `scripted`, over a state directory that holds `cell-clock`;
+- under either word, over an entry at that name that does not read or holds other bytes.
+
+Under `segment` a provider whose segment or marker device does not open ends the tenure with a refused open
+of the reason code `clock-provider`, ahead of every store and device write. The owner builds no other clock
+in its place. The bounded-clock daemon therefore runs ahead of the first `start`.
+
+Under `segment` the open record holds two members more, and under `scripted` it holds neither:
+
+- `clock`, an object of `provider` (`segment`), `reading` (`trusted`, `untrusted` or `unread`) and `reason`
+  (the reader's cause beside `untrusted`, as `UnorderedWriter`, else null). It is the volume's report of the
+  provider's last reading at the turn that submits the record, which behind a warm load is that load's
+  sample. A cold open that took no reading and a refused open state `unread`; a refused open's reason code
+  holds the load's own refusal.
+- `load`, null beside a cold or refused open and, beside a warm open, an object of `installed` and `omitted`,
+  the counts of the warm load's report, and `cause` and `reason`, that report's refusal class and clock
+  reason, each null where the report holds none.
+
+`fill` and `check` exit 2 for an open record that names `segment` over a state directory with no
+`cell-clock`, and for one that names no provider over a state directory that holds it.
+
+The `check` takes from the record what the reader said. Behind a warm open whose reading is `untrusted`, the
+cache holds no entry of an earlier process. The `check` reads each key, writes again each key that missed
+and whose last ledger line is a fill, and reads those keys again. Rule 3 then asks of each such key that its
+last ledger line stands under the open's session and that it answers a hit. A hit of an earlier session's
+entry, a refill that misses and an open that serves nothing all read `check:3`; a hit of a version that an
+acknowledged invalidation covers reads `check:2`, as under every open. Behind a warm open whose reading is
+`trusted`, rule 3 stands as the cell's usage text states it.
+
 ## The writes record
 
 `cell-writes` stands in the state directory, on a local filesystem whose data sync makes an append durable, whose

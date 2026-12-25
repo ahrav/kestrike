@@ -74,6 +74,65 @@ impl Composition {
     }
 }
 
+/// The owner of a state directory lodges this entry before its first tenure under the shipped clock provider.
+pub(crate) const CLOCK_MARK: &str = "cell-clock";
+
+/// The physical-clock provider an open record names. A record with no `clock` member names `Scripted`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Clock {
+    Scripted,
+    /// The shipped provider, with its verdict on its last reading before the open.
+    Segment(Said),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Said {
+    Unread,
+    Trusted,
+    /// The provider's own cause.
+    Untrusted(String),
+}
+
+impl Clock {
+    pub(crate) const SEGMENT: &'static str = "segment";
+
+    pub(crate) fn mark() -> String {
+        format!(
+            "{}\n",
+            serde_json::json!({"form": FORM, "clock": Self::SEGMENT})
+        )
+    }
+
+    fn parse(value: &serde_json::Value) -> Option<Self> {
+        let object = value.as_object().filter(|object| object.len() == 3)?;
+        if object.get("provider")?.as_str()? != Self::SEGMENT {
+            return None;
+        }
+        let said = match (object.get("reading")?.as_str()?, object.get("reason")?) {
+            ("unread", serde_json::Value::Null) => Said::Unread,
+            ("trusted", serde_json::Value::Null) => Said::Trusted,
+            ("untrusted", reason) => {
+                Said::Untrusted(reason.as_str().filter(|why| !why.is_empty())?.to_owned())
+            }
+            _ => return None,
+        };
+        Some(Self::Segment(said))
+    }
+}
+
+fn loaded(value: &serde_json::Value, warm: bool) -> bool {
+    let Some(object) = value.as_object() else {
+        return value.is_null() && !warm;
+    };
+    let text = |key: &str| (object.get(key)).is_some_and(|text| text.is_null() || text.is_string());
+    let count = |key: &str| object.get(key).is_some_and(serde_json::Value::is_u64);
+    warm && object.len() == 4
+        && count("installed")
+        && count("omitted")
+        && text("cause")
+        && text("reason")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Opening {
     pub(crate) open: Opened,
@@ -85,10 +144,11 @@ pub(crate) struct Opening {
     pub(crate) cycle: u64,
     pub(crate) format_version: u16,
     pub(crate) composition: Composition,
+    pub(crate) clock: Clock,
 }
 
 impl Opening {
-    /// `parse` requires the exact `serde_json::to_string` representation of an object followed by one line feed. Required members: `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run`, `session`. Optional members: `launch`, `warm_reads_peak`. `launch` must contain 32 lowercase hexadecimal digits. A cold or refused open permits `warm_reads_peak: null`, and a warm open permits an integer in `1..=u32::MAX`. `ordinal` must be a positive integer, and the record must satisfy `consistent`. A cold `Composition::Fixture` open with an owner file requires `fallback: "harness"`. A refused `Composition::Cache` open permits null or a value from `CACHE_FALLBACKS`. All other opens require `fallback: null`.
+    /// `parse` requires the exact `serde_json::to_string` representation of an object followed by one line feed. Required members: `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run`, `session`. Optional members: `launch`, `warm_reads_peak`, and `clock` with `load`. `launch` must contain 32 lowercase hexadecimal digits. A cold or refused open permits `warm_reads_peak: null`, and a warm open permits an integer in `1..=u32::MAX`. `clock` and `load` must appear together and satisfy [`Clock::parse`] and [`loaded`]; a record with neither yields [`Clock::Scripted`]. `ordinal` must be a positive integer, and the record must satisfy `consistent`. A cold `Composition::Fixture` open with an owner file requires `fallback: "harness"`. A refused `Composition::Cache` open permits null or a value from `CACHE_FALLBACKS`. All other opens require `fallback: null`.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let line = text.strip_suffix('\n')?;
         let value: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -114,7 +174,17 @@ impl Opening {
                 .filter(|peak| warm && (1..=u64::from(u32::MAX)).contains(peak))
                 .map(|_| 1),
         };
-        let optional = launch.zip(peak).map(|(launch, peak)| launch + peak);
+        let clock = match (object.get("clock"), object.get("load")) {
+            (None, None) => Some((Clock::Scripted, 0)),
+            (Some(clock), Some(load)) if loaded(load, warm) => {
+                Clock::parse(clock).map(|clock| (clock, 2))
+            }
+            _ => None,
+        };
+        let (clock, clocked) = clock?;
+        let optional = launch
+            .zip(peak)
+            .map(|(launch, peak)| launch + peak + clocked);
         if optional.map(|optional| MEMBERS + optional) != Some(object.len()) {
             return None;
         }
@@ -154,6 +224,7 @@ impl Opening {
             cycle: object.get("cycle")?.as_u64()?,
             format_version,
             composition,
+            clock,
         };
         (fallback == opening.fallback() && opening.consistent()).then_some(opening)
     }
@@ -166,6 +237,10 @@ impl Opening {
     /// `exercise::composed` has not read the gated start's record of the open's start.
     pub(crate) fn unread(&self) -> bool {
         self.open != Opened::Refused && self.composition == (Composition::Cache { named: None })
+    }
+
+    pub(crate) fn emptied(&self) -> bool {
+        self.open == Opened::Warm && matches!(self.clock, Clock::Segment(Said::Untrusted(_)))
     }
 
     /// Parsed and caller-built open records must satisfy the same cross-field invariants.
@@ -194,7 +269,15 @@ impl Opening {
             }
         };
         let formed = self.format_version == crate::storage::recovery::BLOCK_VERSION;
-        sessions && loaded && reasoned && formed && named(&self.run)
+        let clocked = match &self.clock {
+            Clock::Scripted => true,
+            Clock::Segment(said) => {
+                matches!(self.composition, Composition::Cache { .. })
+                    && !(self.open == Opened::Warm && *said == Said::Unread)
+                    && !matches!(said, Said::Untrusted(reason) if reason.is_empty())
+            }
+        };
+        sessions && loaded && reasoned && formed && clocked && named(&self.run)
     }
 }
 
@@ -872,12 +955,15 @@ impl Judged<'_> {
 
     fn rule_3(&self, own: &[Vec<&Line>]) -> bool {
         let case = self.case;
-        if !demanded(case.open, case.clean, case.event) {
-            return !warm_owed(case.open, case.clean, case.event) || case.open.open == Opened::Warm;
-        }
         let tail = &case.ledger.lines[self.written..];
         let skipped =
             (self.next.map(|act| act.key)).filter(|key| !tail.iter().any(|line| line.key == *key));
+        if case.open.emptied() {
+            return self.refilled(own, skipped);
+        }
+        if !demanded(case.open, case.clean, case.event) {
+            return !warm_owed(case.open, case.clean, case.event) || case.open.open == Opened::Warm;
+        }
         let lifted = case.event == Event::Successor && case.here() == Some(true);
         case.open.open == Opened::Warm
             && (lifted
@@ -887,6 +973,25 @@ impl Judged<'_> {
                         || last.is_none_or(|line| line.op != Op::Fill)
                         || matches!(case.answers[key as usize], Answer::Hit(_))
                 }))
+    }
+
+    /// A key whose last ledger line is a fill passes when that line's session is the open's and the key answers
+    /// a hit; every other key passes when it answers no hit. `skipped`, the key of the pattern's cut act, passes
+    /// when the last pattern line's session is the open's.
+    fn refilled(&self, own: &[Vec<&Line>], skipped: Option<u64>) -> bool {
+        let case = self.case;
+        let session = case.open.session;
+        let pattern = case.ledger.lines[..self.written].last();
+        let cut_here = pattern.is_some_and(|line| Some(line.session) == session);
+        (0..case.pattern.keys).all(|key| {
+            let hit = matches!(case.answers[key as usize], Answer::Hit(_));
+            let filled = own[key as usize].last().filter(|line| line.op == Op::Fill);
+            (Some(key) == skipped && cut_here)
+                || match filled {
+                    Some(line) => hit && Some(line.session) == session,
+                    None => !hit,
+                }
+        })
     }
 
     /// Rules 4 and 7 use the highest generation among the pattern's lines and the lines under another session than the open's. Each check of one open reads that baseline, including a check behind an earlier check that appended refills under the open's session.

@@ -12,7 +12,8 @@ use super::owner::{
 };
 use super::pattern::{DEFAULT_KEYS, Pattern};
 use super::rules::{
-    Answer, Arm, Case, Composition, Event, Opening, Peer, UNREAD, admitted, unwritten,
+    Answer, Arm, CLOCK_MARK, Case, Clock, Composition, Event, Opening, Peer, UNREAD, admitted,
+    unwritten,
 };
 use super::state;
 use crate::storage::warm_cycle::{Patience, Rig};
@@ -48,7 +49,12 @@ start runs the case owner as the transient unit <run>-<cycle>-<ordinal> and prin
 pattern and the ledger; stop ends the unit, releases the device and prints RELEASE; check reads every key,
 holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
 check refills each key that missed and whose last ledger line is a fill, appends each acknowledged refill to
-the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. An owner
+the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. Behind a warm
+gated open whose record names the clock segment with an untrusted reading, check refills in the same way and
+rule 3 asks of each key whose last ledger line is a fill that the line stands under the open's session and
+that the key answers a hit: under such a reading the cache keeps no entry of an earlier process, so a hit of
+such an entry fails rule 3, and so does a refill that misses. A record that names segment with a trusted
+reading, and a record that names no clock, leave rule 3 as it stands. An owner
 whose session is below the ledger's last row's gets no refill. Where such an owner's open was accepted, a check
 with no event, of a cut or of a replace exits 1, and so does the control arm of a check of a return or of a
 successor.
@@ -408,7 +414,8 @@ refused open. Beside a refused open, a failed end record leaves check going on t
 end record's name whose entry is no regular file exits 2 ahead of
 those reads. A ledger that the reader would refuse is not reached there.
 first_hit_ms runs from the start's reading to the owner's reading of the first counted hit. refill_s, behind a
-cold open that rule 3 admits, runs from the start's reading to check's own reading at the last counted hit. A
+cold open that rule 3 admits or a warm open under an untrusted reading of the clock segment, runs from the
+start's reading to check's own reading at the last counted hit. A
 hit counts where its bytes are the pattern's at the version of its key's last ledger fill, and a refill counts
 through the hit that reads its key again. Each span is null unless all of these hold: the open is warm or a
 cold open that rule 3 admits; check and each reading the span subtracts were in the host's time namespace of
@@ -1035,13 +1042,24 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
     }))
 }
 
+pub(crate) fn clock_marked(dir: &Path) -> Result<bool, String> {
+    match state::read(dir, CLOCK_MARK) {
+        Ok(None) => Ok(false),
+        Ok(Some(text)) if text == Clock::mark() => Ok(true),
+        Ok(Some(_)) => Err(format!("{CLOCK_MARK} holds another line than the mark's")),
+        Err(error) => Err(format!("{CLOCK_MARK}: {:?}", error.kind())),
+    }
+}
+
 /// For `Composition::Cache`, `composed` sets `named` from `checkpoint_named` in the gated start's record of
 /// `ordinal`, which states the command's `pattern`, its seed and key count. An opening of `Composition::Fixture`
 /// returns unchanged, with no record read.
 ///
 /// # Errors
 ///
-/// For `Composition::Cache`, `composed` returns `gated`'s error for the record, and an error for a record that
+/// For `Composition::Cache`, `composed` propagates errors from [`clock_marked`]. It returns an error when the
+/// open record names the shipped clock provider and no clock mark stands, and when the record names no provider
+/// and the mark stands. It returns `gated`'s error for the record, and an error for a record that
 /// states another seed or key count than `pattern`. Beside a warm or cold open it returns an error where no
 /// record stands and where the record names no turn of a committed first Publish. A refused open with no record
 /// returns unchanged.
@@ -1056,6 +1074,18 @@ pub(crate) fn composed(
         return Ok(opening);
     };
     let name = record_name("gated", ordinal);
+    let segment = matches!(opening.clock, Clock::Segment(_));
+    if clock_marked(dir)? != segment {
+        let (said, stands) = match segment {
+            true => ("names the shipped clock provider", "no clock mark stands"),
+            false => ("names no clock provider", "the clock mark stands"),
+        };
+        let open = record_name("open", ordinal);
+        return Err(format!(
+            "{open} {said} and {stands} in the state directory: the record is of another clock than the \
+             directory's volume was written under"
+        ));
+    }
     let refused = opening.open == Opened::Refused;
     let gated = match gated(dir, ordinal, base)? {
         Some(gated) => gated,
@@ -1528,6 +1558,7 @@ pub(crate) fn judged_under(
     };
     history.history_under(arm)?;
     let admitted = admitted(open, scene.clean, scene.event);
+    let refills = admitted || open.emptied();
     let keys = usize::try_from(pattern.keys).map_err(|_| "the pattern's keys")?;
     let mut fills = vec![None::<u64>; keys];
     for line in &ledger.lines {
@@ -1592,7 +1623,7 @@ pub(crate) fn judged_under(
             unanswered = (0..keys).filter(|&key| missed(key)).count() as u64;
         }
         let tail = ledger.lines.last().map(|line| line.session);
-        let own = (open.session).filter(|own| admitted && rises(tail, *own));
+        let own = (open.session).filter(|own| refills && rises(tail, *own));
         let missed: Vec<(u64, u64)> = (0..pattern.keys)
             .filter(|&key| own.is_some() && answers[key as usize] == Answer::Miss)
             .filter_map(|key| Some((key, fills[key as usize]?)))
@@ -1640,7 +1671,7 @@ pub(crate) fn judged_under(
         "reason_code": failed.map_or(open.reason_code.clone(), |rule| format!("check:{rule}")),
         "format_version": open.format_version,
         "first_hit_ms": since(first_us.flatten()).map(|us| us / 1_000),
-        "refill_s": since(last_us.filter(|_| admitted && refilled)).map(|us| us as f64 / 1e6),
+        "refill_s": since(last_us.filter(|_| refills && refilled)).map(|us| us as f64 / 1e6),
     });
     if let Some(order) = case.order().filter(|_| failed.is_none()) {
         result["order"] = order.word().into();

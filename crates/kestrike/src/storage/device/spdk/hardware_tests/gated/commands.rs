@@ -28,6 +28,7 @@ use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::{Systemd, unit_name};
+use super::clock::{self, Provider};
 use super::hold::{self, Arming, Header, WRITES, Writes};
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
@@ -71,6 +72,7 @@ pub(crate) struct Worded(
     pub(crate) Cased,
     pub(crate) hold::Armed,
     pub(crate) Option<Prebind>,
+    pub(crate) Provider,
 );
 
 /// `named` reads the instant the words of `var` name for a command of the network-disk kind. `root-slot-landed`
@@ -147,6 +149,7 @@ pub(crate) fn worded(var: Var<'_>, cased: Cased) -> Result<Box<dyn Owner>, Strin
     };
     let armed = arms(var, &base.state, (&base.run, base.cycle))?;
     let armed = written(armed, &base)?;
+    let clock = clock::named(var)?;
     let ahead = match armed {
         hold::Armed::Later(..) => {
             let device = reader.device()?;
@@ -163,7 +166,7 @@ pub(crate) fn worded(var: Var<'_>, cased: Cased) -> Result<Box<dyn Owner>, Strin
         }
         hold::Armed::Nothing | hold::Armed::First(_) => None,
     };
-    Ok(Box::new(Worded(cased, armed, ahead)))
+    Ok(Box::new(Worded(cased, armed, ahead, clock)))
 }
 
 /// The part of a start's limit its reading takes: a quarter, of which the reading waits seven eighths for the
@@ -424,6 +427,7 @@ impl Owner for Worded {
     fn passed(&self) -> Vec<(String, String)> {
         let mut passed = Owner::passed(&self.0);
         passed.extend(self.1.instant().into_iter().flat_map(Instant::passed));
+        passed.extend(self.3.passed());
         passed
     }
 
@@ -433,6 +437,7 @@ impl Owner for Worded {
         let mut names = Owner::read_names(&self.0);
         let unlisted = |name: &String| !names.contains(name);
         let own: Vec<String> = (instant::read_names().into_iter())
+            .chain([Reader::name(clock::CLOCK)])
             .filter(unlisted)
             .collect();
         names.extend(own);
@@ -619,12 +624,16 @@ pub(crate) fn owner_under(
     // The cell's reader of the exercise and the writes record's reader each read the arm's word: both
     // take the one value observed here, behind the crash's read, which knows no arm.
     let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));
+    let clock = match clock::named(var) {
+        Ok(clock) => clock,
+        Err(why) => return usage(&why),
+    };
     commands::owner_by(var, caller, kind, |exercise, given, binder| match admitted(
         var,
         &exercise.base,
         given.0,
     ) {
-        Ok(armed) => served(exercise, given, binder, (records, &crash), armed),
+        Ok(armed) => served(exercise, given, binder, (records, &crash), armed, clock),
         Err(why) => usage(&why),
     })
 }
@@ -801,6 +810,7 @@ pub(crate) fn served(
     binder: &dyn Owner,
     (records, crash): (&Records<'_>, &Given),
     armed: hold::Armed,
+    clock: Provider,
 ) -> i32 {
     let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {
         Ok(pattern) => pattern,
@@ -815,6 +825,9 @@ pub(crate) fn served(
     if let Err(why) = Armed::lodged(&base.state, base, ordinal, crash) {
         return usage(&why);
     }
+    if let Err(why) = clock::entered(clock, &base.state, base, ordinal) {
+        return usage(&why);
+    }
     let _composed = composing(Composition::Cache { named: None });
     let watching = instants::watching(watch);
     let exit = commands::owner_held(&exercise.base, ordinal, |lock| {
@@ -825,7 +838,7 @@ pub(crate) fn served(
             (shape, pattern),
             binder,
             records,
-            armed,
+            (armed, clock),
         )
     });
     drop(watching);
@@ -929,7 +942,7 @@ fn tenure(
     (shape, (pattern, width)): (&Shape, (Pattern, u32)),
     binder: &dyn Owner,
     records: &Records<'_>,
-    armed: hold::Armed,
+    (armed, clock): (hold::Armed, Provider),
 ) -> bool {
     let shape = &Wide { shape, width };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
@@ -1068,6 +1081,7 @@ fn tenure(
         timed: &timed,
         publish: &commands::put,
         launch: base.launch.as_ref().map(|launch| launch.id.clone()),
+        clock: clock.source(),
     };
     let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);
     if let Some(readying) = readying.borrow().as_ref() {
@@ -1357,6 +1371,11 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
     };
     let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));
+    let var: Var<'_> = &instant::once(var, Reader::name(clock::CLOCK));
+    let clock = match clock::named(var) {
+        Ok(clock) => clock,
+        Err(why) => return usage(&why),
+    };
     let kind = |binder: Binder, _: Option<&str>| worded(var, Cased(binder, crash));
     commands::start_by(
         var,
@@ -1365,6 +1384,10 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
         units,
         |exercise, held, manifest, units, binder, workload_sha256| {
             if let Err(why) = ahead_of_launch(exercise, workload_sha256, &crash) {
+                return usage(&why);
+            }
+            let base = &exercise.base;
+            if let Err(why) = clock::held(clock, &base.state, base, u64::MAX) {
                 return usage(&why);
             }
             let exit = launch(exercise, held, manifest, units, binder, workload_sha256);

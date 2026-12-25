@@ -300,7 +300,7 @@ pub(super) fn judge_refused(dir: &std::path::Path, open: &Opening, event: (Event
     judge_behind(dir, None, open, (false, event))
 }
 
-fn judge_behind(
+pub(super) fn judge_behind(
     dir: &std::path::Path,
     call: Option<&mut dyn Call>,
     open: &Opening,
@@ -2345,6 +2345,7 @@ fn the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_
                 &*binder,
                 (&records, &crash),
                 super::hold::Armed::Nothing,
+                super::clock::Provider::Scripted,
             );
             assert_eq!(
                 (served, log.borrow().len()),
@@ -2691,8 +2692,16 @@ fn held_owner(row: Row) -> (HeldServing, String, Option<String>) {
         let given = (1, (serial.serial.as_str(), digest.as_str()), &shape);
         let crash = super::instants::Given::default();
         let armed = super::hold::Armed::Nothing;
-        let served =
-            || super::commands::served(&exercise, given, &binder, (&records, &crash), armed);
+        let served = || {
+            super::commands::served(
+                &exercise,
+                given,
+                &binder,
+                (&records, &crash),
+                armed,
+                super::clock::Provider::Scripted,
+            )
+        };
         let exit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(served));
         let exit = exit.map_or_else(|_| "unwound".to_owned(), |exit| exit.to_string());
         std::thread::sleep(lingers);
