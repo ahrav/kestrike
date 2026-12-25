@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once-third",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once. A stall the control plane reports healthy moved the shard once with the status naming DeviceFailureHold in one continuous run from the first host's hold; the takeover fence now ends the stalled owner's attach at its standby's nomination, detaches it and writes its mark before the successor's takeover commits, so the successor holds in a later report round than the first owner and the run starts at the successor's hold, with the loop's device-hold guard reading the deposed owner's hold behind the mark. The control of the at-most-once rule enrolled the former owner back; the fence's designation hold keeps the deposed owner out while its entry stays ended, so the control's reconciler enrolls another host for the held successor and the shard moves again. The cases are net::takeover_history_tests::fleet::volume_tests::a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_recovers_by_the_successor_s_restart and net::takeover_history_tests::fleet::volume_tests::control_a_reconciler_that_enrolls_a_standby_for_the_held_successor_moves_a_stalled_shard_twice, the latter renamed from control_a_reconciler_that_enrolls_the_former_owner_moves_a_stalled_shard_twice.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once",
+    "reason": "Its invariant states the stall's order behind the takeover fence that the fleet cases now assert: the fence's mark of the first owner stands between the two holds, the DeviceFailureHold run starts at the successor's hold and ends at its recovery, and no standby is designated while the successor holds, since the device-hold guard reads a host whose entry stands ended behind the fence's mark. The at-most-once rule and its violation text are unchanged."
+  }
+}

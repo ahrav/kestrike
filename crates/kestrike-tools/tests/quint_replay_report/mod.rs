@@ -515,7 +515,7 @@ fn over_of(recording: &str) -> Result<Object, String> {
     }
 }
 
-pub(crate) fn swept() -> Result<&'static Object, String> {
+fn swept() -> Result<&'static Object, String> {
     static OVER: LazyLock<Result<Object, String>> = LazyLock::new(|| over_of(SWEEP));
     OVER.as_ref().map_err(String::clone)
 }

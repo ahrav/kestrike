@@ -406,7 +406,7 @@ pub(crate) fn replay_tool(tool: &str, args: &[&str], output: &Path) -> Command {
     command
 }
 
-/// Owns the private trace directory from creation through the replay.
+/// `ReplayScratch` owns a private scratch directory and removes it on drop.
 #[cfg(test)]
 pub(crate) struct ReplayScratch(PathBuf);
 
@@ -443,10 +443,57 @@ impl Drop for ReplayScratch {
     }
 }
 
-/// `temp_base` supplies the root for test scratch trees.
+/// `with_non_utf8_base` gives `run` a private base containing a non-UTF-8 component and removes it on return or unwind.
+#[cfg(test)]
+pub(crate) fn with_non_utf8_base(run: impl FnOnce(&Path)) {
+    use std::ffi::OsStr;
+    use std::os::unix::fs::DirBuilderExt;
+
+    let root = ReplayScratch::create(&temp_base(), "bind-paths");
+    let base = root.path().join(OsStr::from_bytes(b"base-\xff"));
+    fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    run(&base);
+    fs::remove_dir_all(root.path()).unwrap();
+}
+
+/// `temp_base` uses [`disk_base`] because the state-directory checks reject tmpfs and ramfs.
 #[cfg(test)]
 pub(crate) fn temp_base() -> PathBuf {
-    crate::scratch::temp_base(euid())
+    disk_base(crate::scratch::temp_base(euid()))
+}
+
+/// When the filesystem check identifies `base` as tmpfs or ramfs, `disk_base` tries
+/// `$HOME/.tmp/kestrike-disk-scratch` and panics if that path cannot serve as a disk scratch base. Otherwise,
+/// `disk_base` returns `base`.
+///
+/// # Panics
+///
+/// When `base` requires a fallback, `disk_base` panics if `HOME` is unset or relative, `prepare_state_dir` fails,
+/// or the filesystem check identifies the fallback as tmpfs or ramfs.
+#[cfg(test)]
+pub(crate) fn disk_base(base: PathBuf) -> PathBuf {
+    use std::os::fd::AsFd;
+    let volatile = |base: &Path| {
+        let kind = File::open(base).and_then(|held| super::local_fs::type_of(held.as_fd()));
+        kind.is_ok_and(super::authority::tmpfs_or_ramfs)
+    };
+    if !volatile(&base) {
+        return base;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let fallback = home
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".tmp/kestrike-disk-scratch"));
+    let made = (fallback.clone()).filter(|fallback| {
+        super::prepare_state_dir(fallback, euid()).is_ok() && !volatile(fallback)
+    });
+    made.unwrap_or_else(|| {
+        panic!(
+            "the state-directory cases need a scratch base on a file system other than tmpfs and ramfs: {} and \
+             {fallback:?} meet none",
+            base.display()
+        )
+    })
 }
 
 #[cfg(test)]
@@ -2066,6 +2113,20 @@ pub(super) fn listened<T: Send>(
     body: impl FnOnce() -> T + Send,
     mut judge: impl FnMut(&libc::seccomp_data) -> Option<libc::c_int>,
 ) -> T {
+    answered(filter, body, |call| judge(call).map(Err))
+}
+
+/// `answered` runs `body` under `filter` as [`listened`] does.
+/// `Some(Ok(result))` emulates a return value of `result`. `Some(Err(0))`
+/// emulates success with return value 0; `Some(Err(errno))` with positive
+/// `errno` emulates failure with that error. For `None`, the kernel runs
+/// the call.
+#[cfg(test)]
+pub(super) fn answered<T: Send>(
+    filter: &[libc::sock_filter],
+    body: impl FnOnce() -> T + Send,
+    mut judge: impl FnMut(&libc::seccomp_data) -> Option<Result<i64, libc::c_int>>,
+) -> T {
     std::thread::scope(|scope| {
         let (watch, watching) = std::sync::mpsc::channel();
         let run = scope.spawn(move || {
@@ -2097,13 +2158,14 @@ pub(super) fn listened<T: Send>(
             if unsafe { libc::ioctl(listener, receive, &raw mut report) } != 0 {
                 continue;
             }
-            let (error, flags) = match judge(&report.data) {
-                Some(errno) => (-errno, 0),
-                None => (0, proceed),
+            let (val, error, flags) = match judge(&report.data) {
+                Some(Ok(result)) => (result, 0, 0),
+                Some(Err(errno)) => (0, -errno, 0),
+                None => (0, 0, proceed),
             };
             let reply = libc::seccomp_notif_resp {
                 id: report.id,
-                val: 0,
+                val,
                 error,
                 flags,
             };

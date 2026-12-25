@@ -1,7 +1,13 @@
 //! Each event's admitted input comes from its recorded row.
 
-use std::ffi::OsString;
-use std::sync::LazyLock;
+use std::ffi::{CString, OsString};
+use std::fs::OpenOptions;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::sync::{LazyLock, mpsc};
+use std::thread;
+use std::time::Duration;
 
 use super::register::try_strict_json;
 use super::run;
@@ -114,4 +120,30 @@ pub(super) const BUFFER_NO_ROOM: &str = "8192 more bytes do not fit in memory";
 pub(super) fn padded(document: &str) -> String {
     let spaces = (2 * ROOM).saturating_sub(document.len());
     format!("{document}{}", " ".repeat(spaces))
+}
+
+/// `FIFO_WAIT` bounds a case's wait for the outcome of a read whose path holds a FIFO.
+const FIFO_WAIT: Duration = Duration::from_secs(20);
+
+pub(super) fn fifo_at(path: &Path) {
+    let name = CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: `name` is a NUL-terminated path that lives for the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+}
+
+/// `unwaited` runs `read` on a worker thread and panics if the worker fails to send the result
+/// of `read` within [`FIFO_WAIT`].
+pub(super) fn unwaited<T: Send + 'static>(
+    fifo: &Path,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (answer, answered) = mpsc::channel();
+    thread::spawn(move || answer.send(read()).ok());
+    let read = answered.recv_timeout(FIFO_WAIT);
+    if read.is_err() {
+        let mut writing = OpenOptions::new();
+        writing.write(true).custom_flags(libc::O_NONBLOCK);
+        writing.open(fifo).ok();
+    }
+    read.expect("the read waits for no writer")
 }
