@@ -1570,7 +1570,7 @@
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"section": "## A single-reach sequence that refused"}, {"flat": true}],
    "in": ["A refusal of the fresh acquisition's admission, which runs ahead of the bump (`SingleReachCheck::Attach` at the device's admission step), reads `driver` with `next` `stop`",
-          "an address a driver of this process holds and a function whose driver does not read `vfio-pci` are among them",
+          "a mapped identity or namespace ID the driver refuses, a mapped sector size or capacity that no attach accepts, an address a driver of this process holds and a function whose driver does not read `vfio-pci` are among them",
           "Such a refusal spends no attempt and holds no recovery slot, and `hold-device` does not fire for it"]},
   {"case": "the_committed_recovery_guide_records_the_clock_observations_of_a_warm_load_refused_unrestorable",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
