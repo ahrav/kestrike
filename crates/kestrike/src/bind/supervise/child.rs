@@ -22,18 +22,27 @@
 //!   or group ID: the child of a caller that names such a program takes no signal at its starter's end.
 //!   `SIGTERM` is a lab owner's stop request: an owner that outlives its supervisor takes its teardown.
 //! - OUTPUT-NEVER-BLOCKS-THE-SHELL: the read end of the child's standard output is set nonblocking ahead of
-//!   the spawn, so a failure of that call makes no child, and no read of the shell waits for the child.
+//!   the spawn, so a failure of that call makes no child, and no read of the shell waits for the child. The
+//!   status pipe is made with neither end waiting (`frames`).
+//! - STATUS-END-TO-THE-CHILD: a launch makes the child's status pipe, gives the caller the number of its
+//!   write end for the child's command line, and has the hook leave that one number open across the exec.
+//!   Both ends are made close-on-exec, as each descriptor the shell opens is, so a child takes the write
+//!   end and no other descriptor of its supervisor: its table holds its three standard streams and that
+//!   end. The shell's
+//!   own copy of the write end closes behind the spawn, made or failed, so the read end reads closed once
+//!   the child and every process it gave the end to have ended.
 
 use std::ffi::OsString;
 use std::io::{self, PipeReader, Read};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use super::super::tool::nonblocking;
-use crate::failover::report::Ended;
-use crate::host::link::Incarnation;
+use super::frames::{self, Next};
+use crate::failover::report::{Ended, Phase};
+use crate::host::link::{Incarnation, LinkError, Status};
 
 /// The status a forked child that reads another parent than its starter ends with, ahead of its exec.
 const ORPHANED: libc::c_int = 127;
@@ -55,6 +64,15 @@ pub(super) struct Child {
     pub(super) descriptor: OwnedFd,
     /// The read end of the child's standard output, until its end of file or a failed read.
     pub(super) out: Option<PipeReader>,
+    /// The read end of the child's status pipe, until it reads closed.
+    statuses: Option<PipeReader>,
+    /// The words of the child's command line, behind the program's name.
+    pub(super) words: Vec<OsString>,
+    /// The phase of the newest status the shell took from the child.
+    pub(super) phase: Option<Phase>,
+    /// That newest status, where the volume's cell refused it when it came: a status the cell took is in
+    /// the cell, and an earlier one is not kept behind a later one.
+    pub(super) unpublished: Option<Box<Status>>,
     /// The part of a line of standard output read so far.
     line: Lines,
 }
@@ -72,20 +90,21 @@ pub(super) enum Launch {
     },
 }
 
-/// Starts `program` with `words` as the child of `incarnation`, whose start carried `carried`
-/// (DESCRIPTOR-OR-NO-CHILD, ORPHAN-ENDS, OUTPUT-NEVER-BLOCKS-THE-SHELL). The child's standard input is the
-/// null device and its standard error the caller's own.
+/// Starts `program` as the child of `incarnation`, whose start carried `carried`, with the words that
+/// `words` gives for the number of the status pipe's write end (DESCRIPTOR-OR-NO-CHILD, ORPHAN-ENDS,
+/// OUTPUT-NEVER-BLOCKS-THE-SHELL, STATUS-END-TO-THE-CHILD). The child's standard input is the null device
+/// and its standard error the caller's own.
 pub(super) fn launch(
     program: &Path,
-    words: &[OsString],
+    words: &dyn Fn(RawFd) -> Vec<OsString>,
     incarnation: Incarnation,
     carried: Option<Ended>,
 ) -> Launch {
     let piped = io::pipe().and_then(|(out, theirs)| {
         nonblocking(out.as_raw_fd())?;
-        Ok((out, theirs))
+        Ok((out, theirs, frames::pipe()?))
     });
-    let (out, theirs) = match piped {
+    let (out, theirs, (statuses, status)) = match piped {
         Ok(piped) => piped,
         Err(error) => return Launch::None(error),
     };
@@ -94,8 +113,10 @@ pub(super) fn launch(
         Ok(proc) => proc,
         Err(error) => return Launch::None(error),
     };
+    let number = status.as_raw_fd();
+    let words = words(number);
     let mut command = Command::new(program);
-    command.args(words).stdin(Stdio::null()).stdout(theirs);
+    command.args(&words).stdin(Stdio::null()).stdout(theirs);
     let starter = std::process::id();
     let term = crate::net::serving::only(libc::SIGTERM);
     // A control plants a launch whose hook leaves the request out.
@@ -103,12 +124,17 @@ pub(super) fn launch(
     let asks = super::shell::PLANT.get() != Some(super::shell::Plant::AsksNoSignal);
     #[cfg(not(test))]
     let asks = true;
-    // SAFETY: the hook runs in the forked child ahead of its exec and makes five calls, `signal`,
-    // `sigprocmask`, `prctl`, `getppid` and `_exit`, each of which is async-signal-safe and touches no memory
-    // of the parent's image beyond a read of `term`, a signal set the closure owns, and of `asks`, a flag it
-    // owns. It allocates nothing and takes no lock.
-    unsafe { command.pre_exec(move || orphan_ends(starter, &term, asks)) };
-    let pid = match command.spawn() {
+    // SAFETY: the hook runs in the forked child ahead of its exec and makes six calls, `signal`,
+    // `sigprocmask`, `prctl`, `getppid`, `_exit` and `fcntl`, each of which is async-signal-safe and touches
+    // no memory of the parent's image beyond a read of `term`, a signal set the closure owns, and of `asks`
+    // and `number`, a flag and a descriptor's number it owns. It allocates nothing and takes no lock.
+    unsafe {
+        command
+            .pre_exec(move || orphan_ends(starter, &term, asks).and_then(|()| kept_open(number)));
+    }
+    let spawned = command.spawn();
+    drop(status);
+    let pid = match spawned {
         Ok(child) => child.id(),
         Err(error) => return Launch::None(error),
     };
@@ -119,9 +145,28 @@ pub(super) fn launch(
             pid,
             descriptor,
             out: Some(out),
+            statuses: Some(statuses),
+            words,
+            phase: None,
+            unpublished: None,
             line: Lines::default(),
         }),
         Err(error) => Launch::Partial { pid, error },
+    }
+}
+
+/// Leaves the descriptor `number` open across the exec of the forked child that calls it
+/// (STATUS-END-TO-THE-CHILD).
+///
+/// # Errors
+///
+/// The `fcntl` error, which the spawn reports as its own.
+fn kept_open(number: RawFd) -> io::Result<()> {
+    // SAFETY: `fcntl` with `F_SETFD` takes its arguments by value and clears the close-on-exec flag of the
+    // calling process's own descriptor.
+    match unsafe { libc::fcntl(number, libc::F_SETFD, 0) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
     }
 }
 
@@ -189,6 +234,24 @@ impl Child {
             }
         }
         self.out.is_some()
+    }
+
+    /// The read end of the status pipe, while it is open, for the shell's `poll`.
+    pub(super) fn statuses(&self) -> Option<RawFd> {
+        self.statuses.as_ref().map(AsRawFd::as_raw_fd)
+    }
+
+    /// Reads the next frame of the child's status pipe, without a wait: the status it holds or the refusal
+    /// of the frame, and `None` where the pipe holds no frame now. A pipe that reads closed is dropped.
+    pub(super) fn frame(&mut self) -> Option<Result<Box<Status>, LinkError>> {
+        match frames::next(self.statuses.as_mut()?) {
+            Next::Frame(frame) => Some(frame),
+            Next::Empty => None,
+            Next::Closed => {
+                self.statuses = None;
+                None
+            }
+        }
     }
 }
 

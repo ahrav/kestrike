@@ -65,6 +65,7 @@ use kestrike::bind::{Host, Mappings, mappings_path};
 use kestrike::failover::records::VolumeId;
 use kestrike::host::config::Config;
 use kestrike::host::lab::{LabStop, lab_provision};
+use kestrike::host::link::StatusCell;
 use kestrike::native::Handoff;
 
 use crate::run::{Words, exited};
@@ -210,7 +211,7 @@ impl Supervise<'_> {
             said(err, "supervise: the mappings record no volume");
             return FAILED;
         };
-        let words = |incarnation, ended| {
+        let words = |incarnation, ended, _status| {
             let words = Words {
                 config: path.to_owned(),
                 incarnation,
@@ -218,6 +219,7 @@ impl Supervise<'_> {
             };
             words.written()
         };
+        let cell = StatusCell::default();
         let ended = supervise(Supervision {
             state: &config.state,
             volume,
@@ -227,6 +229,7 @@ impl Supervise<'_> {
                 exited: &exited,
             },
             policy: POLICY,
+            cell: &cell,
             stop,
             err: &mut *err,
         });

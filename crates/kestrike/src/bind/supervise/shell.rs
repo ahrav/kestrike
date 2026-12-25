@@ -7,8 +7,8 @@
 //!
 //! - CORE-DECIDES: every start, every backoff and the exit are outputs of `host::supervise::Core`, which this
 //!   loop steps and does not change. The shell decides when to read its clock and its child, and nothing of
-//!   the policy. It gives the core no status event: a child publishes its statuses to the host agent and
-//!   none to its parent, so the core reads no incarnation as having served and counts every end. The
+//!   the policy. It gives the core no status event, so the core reads no incarnation as having served and
+//!   counts every end. The
 //!   backoff is therefore the policy's first value behind a supervision's first end and doubles behind each
 //!   later end up to the cap, where it stays for that supervision's life, however long an incarnation ran.
 //! - ONE-END-A-START: each start the core asks for is answered with one end, built by the keeper's
@@ -37,11 +37,34 @@
 //!   supervisor, the shell gives the core that end as every other and then asks it to stop, once no
 //!   hand-over is pending, so no child starts behind it. A last end wins over a stop: where a stop was
 //!   asked and the child it reached exits with such a code, the supervision ends as by that last end.
+//! - STATUSES-OF-THE-RUNNING-CHILD: a frame of the child's status pipe counts where it reads as a status
+//!   (`frames`) that names the supervision's volume and the incarnation the child was started as. The shell
+//!   publishes that status to the volume's cell, writes the record's `status` line for the child's first
+//!   status and for each change of its phase, and keeps of it what the child's end reads: its phase, and
+//!   the status itself only where the cell refused it. A frame the reader refuses, and a status of another
+//!   volume or incarnation, is dropped with a line on the error stream: the pipe stays open, the next read
+//!   takes the next frame, and the child is not ended for it. A publication the cell refuses is dropped
+//!   while the child runs: the child's next status replaces it.
+//! - HAND-OVER-BY-THE-KEEPER: behind an exit by status that the wait returned, the shell gives the keeper,
+//!   as the final status the core's hand-over publishes, the child's newest status only where the cell
+//!   refused it when it came and its phase is `Held`, `Closing` or `Parked`. So the shell publishes no
+//!   status twice, an earlier status never follows a later one into the cell, and no status of a phase
+//!   behind which a host agent counts an owner's silence (`Starting`, `Recovering`, `Standby`, `Serving`,
+//!   `Withdrawn`: GRACE-SUM of the core) is published behind its incarnation's end, where it would start
+//!   that count again for a process that has ended. A refused status of such a phase is dropped with its
+//!   child, a final status the owner built under one among them, and the next child's first status states
+//!   the end by its label. A death by signal leaves no status, so no hand-over opens and the cell keeps the
+//!   status it held. For each publish the core asks for, the shell publishes the status the keeper hands
+//!   out for that incarnation, unchanged, and answers with what the cell said. It compares no status with
+//!   an exit label: the label of an end is the one the caller's table gives the exit code. Behind an end
+//!   whose label and whose final status differ, an owner whose last status says held and whose exit names
+//!   a fault among them, the cell reads the final status until the next child's first status replaces it,
+//!   and that status carries the end's label.
 
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::ExitStatus;
@@ -53,10 +76,10 @@ use super::super::walk::leader_start_tick;
 use super::child::{Child, LINE_BYTES, Launch, launch};
 use super::record::{Record, Waited};
 use crate::failover::records::VolumeId;
-use crate::failover::report::Ended;
+use crate::failover::report::{Ended, Phase};
 use crate::host::agent::RESTART_GRACE_US;
 use crate::host::incarnation::OPEN;
-use crate::host::link::Incarnation;
+use crate::host::link::{Incarnation, Status, StatusCell};
 use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event, Output, PUBLISH_TRIES, Policy, State, Terms,
     Unpublished,
@@ -96,7 +119,7 @@ pub const POLICY: Policy = {
 const TURN: Duration = Duration::from_millis(50);
 /// The pause behind a descriptor that reads ended while the wait reports no exit, as a traced child's does.
 const PAUSE: Duration = Duration::from_millis(1);
-/// The reads of a child's standard output in one turn of the loop.
+/// The reads of a child's standard output, and of its status pipe, in one turn of the loop.
 const READS: usize = 4;
 /// The reads of a child's standard output behind its end, which take what the child left in the pipe: 256
 /// reads of [`LINE_BYTES`], 1 MiB. The bound is a stated number of bytes and no count the kernel gives.
@@ -104,7 +127,9 @@ const READS: usize = 4;
 /// and a new pipe's capacity where a page is 64 KiB, so no pipe that a child fills without privilege
 /// passes it. A read of a pipe that holds [`LINE_BYTES`] or more is full, so such a pipe is taken whole. A
 /// pipe that held the whole bound is told as cut all the same: the count ends ahead of the read that would
-/// find the stream's end.
+/// find the stream's end. The count also bounds the reads of a child's status pipe once its descriptor
+/// reads ended: a read there takes one frame, and a frame holds a page of its pipe at the least, so the
+/// largest such pipe holds no more frames than the count.
 pub(super) const DRAIN: usize = (1 << 20) / LINE_BYTES;
 /// The text every line of the shell on its error stream begins with.
 const SAID: &str = "kestrike-owner: supervise: ";
@@ -122,8 +147,9 @@ pub struct Exited {
 pub struct Program<'p> {
     pub path: &'p Path,
     /// The words of the command line, behind the program's name, of the child the shell starts as an
-    /// incarnation, with the exit label of the volume's last end.
-    pub words: &'p dyn Fn(Incarnation, Option<Ended>) -> Vec<OsString>,
+    /// incarnation, with the exit label of the volume's last end and the number of the descriptor the
+    /// child writes its statuses to, the write end of its status pipe.
+    pub words: &'p dyn Fn(Incarnation, Option<Ended>, RawFd) -> Vec<OsString>,
     /// What an exit code of a child names, where that child's start carried the given label.
     pub exited: &'p dyn Fn(i32, Option<Ended>) -> Exited,
 }
@@ -136,6 +162,8 @@ pub struct Supervision<'s> {
     pub volume: VolumeId,
     pub program: Program<'s>,
     pub policy: Policy,
+    /// The volume's status cell, which takes each status of the running child and each hand-over.
+    pub cell: &'s StatusCell,
     /// The stop request, which the loop reads once a turn.
     pub stop: &'s AtomicBool,
     /// The stream that takes the shell's own lines, each handed over whole in one call, its line feed with
@@ -236,6 +264,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         volume,
         program,
         policy,
+        cell,
         stop,
         err,
     } = supervision;
@@ -248,7 +277,9 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         core: Core::new(policy, None),
         keeper: Unpublished::new(),
         record,
+        volume,
         program,
+        cell,
         err,
         clock: BootClock::default(),
         read_us: 0,
@@ -277,7 +308,10 @@ struct Shell<'s> {
     core: Core,
     keeper: Unpublished,
     record: Record,
+    /// The supervised volume, which a status of the child names.
+    volume: VolumeId,
     program: Program<'s>,
+    cell: &'s StatusCell,
     err: &'s mut dyn Write,
     clock: BootClock,
     /// The clock's last reading, which a refused read repeats.
@@ -300,12 +334,16 @@ impl Shell<'_> {
             while let Some(carried) = output.take() {
                 output = match carried {
                     Output::Start { incarnation, ended } => self.start(incarnation, ended)?,
-                    // The keeper of this shell is given no status, so a publish names none it holds: a
-                    // refused try.
-                    Output::Publish { incarnation } => self.core.step(Event::Published {
-                        incarnation,
-                        accepted: false,
-                    }),
+                    // HAND-OVER-BY-THE-KEEPER: the keeper says which status the publish carries, and a
+                    // publish it names none for is a refused try.
+                    Output::Publish { incarnation } => {
+                        let kept = self.keeper.status(incarnation);
+                        let accepted = kept.is_some_and(|status| self.cell.publish(*status));
+                        self.core.step(Event::Published {
+                            incarnation,
+                            accepted,
+                        })
+                    }
                     Output::Wake { at_us } => {
                         self.wake = Some(at_us);
                         None
@@ -361,16 +399,18 @@ impl Shell<'_> {
         }
     }
 
-    /// Gives the core the end of the child it started as `incarnation`, read at `now_us` under `label`
-    /// (ONE-END-A-START). The shell hands the keeper no status.
+    /// Gives the core the end of the child it started as `incarnation`, read at `now_us` under `label`, with
+    /// the final status `unpublished` that child left for the hand-over, where it left one (ONE-END-A-START,
+    /// HAND-OVER-BY-THE-KEEPER).
     fn end(
         &mut self,
         incarnation: Incarnation,
         now_us: u64,
         label: Option<Ended>,
+        unpublished: Option<Box<Status>>,
     ) -> Option<Output> {
         self.keeper
-            .end(&mut self.core, incarnation, now_us, label, None)
+            .end(&mut self.core, incarnation, now_us, label, unpublished)
     }
 
     /// Carries out the core's start of `incarnation` behind the label `ended`: launches the child and writes
@@ -385,13 +425,13 @@ impl Shell<'_> {
         incarnation: Incarnation,
         ended: Option<Ended>,
     ) -> Result<Option<Output>, Failed> {
-        let words = (self.program.words)(incarnation, ended);
+        let words = |status: RawFd| (self.program.words)(incarnation, ended, status);
         match launch(self.program.path, &words, incarnation, ended) {
             Launch::Started(child) => {
                 let at_us = self.now_us();
                 let started = leader_start_tick(Path::new("/proc"), child.pid);
                 let mut command = vec![self.program.path.as_os_str().to_owned()];
-                command.extend(words);
+                command.extend(child.words.iter().cloned());
                 let written =
                     (self.record).started(incarnation, at_us, (child.pid, started), &command);
                 self.noted(written, "start");
@@ -404,7 +444,7 @@ impl Shell<'_> {
                     incarnation.get()
                 ));
                 let now_us = self.now_us();
-                Ok(self.end(incarnation, now_us, ended))
+                Ok(self.end(incarnation, now_us, ended, None))
             }
             Launch::Partial { pid, error } => Err(Failed::Partial { pid, error }),
         }
@@ -446,9 +486,11 @@ impl Shell<'_> {
         Ok(None)
     }
 
-    /// One turn with `child` running: a forward that is still owed, a `poll` of its descriptor and its
-    /// standard output for a turn at most, its lines, and its end once the wait through its descriptor
-    /// returns its status (REAPED-BEFORE-NEXT). Behind that wait the shell takes what the child left in its
+    /// One turn with `child` running: a forward that is still owed, a `poll` of its descriptor, its
+    /// standard output and its status pipe for a turn at most, its lines and its frames, and its end once
+    /// the wait through its descriptor returns its status (REAPED-BEFORE-NEXT). A child whose descriptor
+    /// reads ended writes no further frame, so the frames it left are taken ahead of that wait, [`DRAIN`]
+    /// reads at most. Behind the wait the shell takes what the child left in its
     /// standard output, [`DRAIN`] reads at most; where that count ends the take with the stream still open,
     /// the record's `cut` line says so ahead of the `end` line.
     fn attend(&mut self, mut child: Child) -> Result<Option<Output>, Failed> {
@@ -456,16 +498,18 @@ impl Shell<'_> {
             [
                 (Some(child.descriptor.as_raw_fd()), libc::POLLIN),
                 (child.out.as_ref().map(AsRawFd::as_raw_fd), libc::POLLIN),
+                (child.statuses(), libc::POLLIN),
             ],
             TURN,
         );
-        let [ended, _] = polled.map_err(Failed::Poll)?;
+        let [ended, _, _] = polled.map_err(Failed::Poll)?;
         self.heard(&mut child, READS);
+        self.framed(&mut child, if ended { DRAIN } else { READS });
         #[cfg(test)]
         if ended && PLANT.get() == Some(Plant::StartsUnreaped) {
             let now_us = self.now_us();
             LEFT.with_borrow_mut(|kept| kept.push(child.descriptor));
-            return Ok(self.end(child.incarnation, now_us, None));
+            return Ok(self.end(child.incarnation, now_us, None, None));
         }
         let status = match ended {
             true => match descriptor::wait(&child.descriptor, false) {
@@ -494,7 +538,55 @@ impl Shell<'_> {
             let written = self.record.cut(child.incarnation, at_us, bound);
             self.noted(written, "cut");
         }
-        Ok(self.ended(&child, status, ended_us))
+        Ok(self.ended(child, status, ended_us))
+    }
+
+    /// Takes up to `reads` frames of `child`'s status pipe (STATUSES-OF-THE-RUNNING-CHILD).
+    fn framed(&mut self, child: &mut Child, reads: usize) {
+        let (running, volume) = (child.incarnation, self.volume);
+        for _ in 0..reads {
+            let Some(frame) = child.frame() else {
+                return;
+            };
+            let status = match frame {
+                Ok(status) if status.volume != volume => {
+                    self.say(format_args!(
+                        "a status of volume {} is dropped: the supervised volume is {}",
+                        status.volume.as_str(),
+                        volume.as_str()
+                    ));
+                    continue;
+                }
+                Ok(status) if status.incarnation != running => {
+                    self.say(format_args!(
+                        "a status of incarnation {} is dropped: the child runs as incarnation {}",
+                        status.incarnation.get(),
+                        running.get()
+                    ));
+                    continue;
+                }
+                Ok(status) => status,
+                Err(refused) => {
+                    self.say(format_args!(
+                        "a frame of incarnation {}'s status pipe is refused and dropped: {refused:?}",
+                        running.get()
+                    ));
+                    continue;
+                }
+            };
+            // The cell takes the status ahead of the record's line, so a reader that finds the line knows
+            // the publication was tried.
+            let taken = self.cell.publish(*status);
+            if child.phase != Some(status.phase) {
+                let at_us = self.now_us();
+                let withdrawal = status.entry.as_ref().and_then(|entry| entry.withdrawal);
+                let written = (self.record).status(running, at_us, status.phase, withdrawal);
+                self.noted(written, "status");
+            }
+            child.phase = Some(status.phase);
+            // A status the cell took is in the cell, and one it refused replaces what an earlier frame left.
+            child.unpublished = (!taken).then_some(status);
+        }
     }
 
     /// Takes the lines `child` has written to its standard output, in `reads` reads at most: an open line
@@ -521,21 +613,42 @@ impl Shell<'_> {
 
     /// Reads the end `status` of `child`, which the wait through its descriptor returned at `now_us`, writes
     /// the record's `end` line and gives the core the end. An exit code names the label the caller's table
-    /// gives it, and a death by signal names none.
-    fn ended(&mut self, child: &Child, status: ExitStatus, now_us: u64) -> Option<Output> {
-        let (waited, label) = match status.code() {
+    /// gives it and leaves the child's newest status as its final one where the cell refused that status
+    /// and its phase ends an incarnation's publications; a death by signal names no label and leaves no
+    /// status (HAND-OVER-BY-THE-KEEPER).
+    fn ended(&mut self, mut child: Child, status: ExitStatus, now_us: u64) -> Option<Output> {
+        let (waited, label, unpublished) = match status.code() {
             Some(code) => {
                 let exited = (self.program.exited)(code, child.carried);
                 if exited.last {
                     self.last = Some(code);
                 }
-                (Waited::Exit(code), exited.label)
+                let left = child.unpublished.take();
+                let handed = left.filter(|left| ends_publications(left.phase));
+                (Waited::Exit(code), exited.label, handed)
             }
-            None => (Waited::Signal(status.signal().unwrap_or_default()), None),
+            None => {
+                let signal = status.signal().unwrap_or_default();
+                (Waited::Signal(signal), None, None)
+            }
         };
         let written = self.record.ended(child.incarnation, now_us, waited, label);
         self.noted(written, "end");
         self.forward = false;
-        self.end(child.incarnation, now_us, label)
+        self.end(child.incarnation, now_us, label, unpublished)
+    }
+}
+
+/// Whether a status of `phase` is one behind which its incarnation publishes no sample of a running owner:
+/// a held, a closing and a parked one. Behind a status of each other phase a host agent counts the owner's
+/// silence from its receipt (HAND-OVER-BY-THE-KEEPER).
+const fn ends_publications(phase: Phase) -> bool {
+    match phase {
+        Phase::Held | Phase::Closing | Phase::Parked => true,
+        Phase::Starting
+        | Phase::Recovering
+        | Phase::Standby
+        | Phase::Serving
+        | Phase::Withdrawn => false,
     }
 }

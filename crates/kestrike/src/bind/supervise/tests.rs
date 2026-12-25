@@ -1,5 +1,6 @@
 //! The shell's cases, over stub children: each child is `sh` under one script, which marks itself as the
-//! volume's holder, prints what its act says and ends as its act says. A child writes its line of `starts`
+//! volume's holder, prints what its act says, writes the frames its act names to its status pipe and ends
+//! as its act says. A child writes its line of `starts`
 //! last: once its lines stand written and, where it serves, its trap of `SIGTERM` stands, so a script that
 //! waits for that line signals or stops a child that is ready for it. A case that starts a child runs in a
 //! fresh process of the test executable (`exact_child`), on whose one test thread the shell runs, so the
@@ -12,12 +13,19 @@
 //! read once the next child runs. The kill case also judges the reap at the start itself: it holds a
 //! descriptor of the first child and, when the shell asks for the second start's words, requires a wait
 //! that consumes nothing to read that child as reaped.
+//!
+//! A case lays the frames of each start out as files, encoded by the link's codec with the incarnation the
+//! core gave that start, and the stub writes a file to the status pipe in one write. It does so through
+//! `bash`, whose redirection takes a descriptor number of any length. A case that tells a hand-over from a
+//! status's publication when it came holds the cell, as its other side would, while the shell takes the
+//! child's frames, so the cell refuses each of those publications and takes the hand-over alone.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -37,10 +45,13 @@ use super::{
 };
 use crate::exact_child;
 use crate::failover::records::VolumeId;
-use crate::failover::report::Ended;
+use crate::failover::report::tests::bare;
+use crate::failover::report::{Ended, Phase, RecordedRole, VolumeEntry, Withdrawal};
+use crate::failover::serving;
 use crate::host::agent::RESTART_GRACE_US;
-use crate::host::link::Incarnation;
+use crate::host::link::{Incarnation, STATUS_LEN, Status, StatusCell, encode_status};
 use crate::host::supervise::{Policy, Terms};
+use crate::net::ownership::Shard;
 use crate::oracle::guard_tests::tokens;
 use crate::storage::{BootClock, ServingClock};
 
@@ -51,15 +62,22 @@ const REACHED: Duration = Duration::from_secs(30);
 /// The first backoff of the cases' policy, 10 ms.
 const BACKOFF_US: u64 = 10_000;
 
-/// The stub child: `sh -c STUB stub <directory> <incarnation> <label> <act>`.
+/// The stub child: `sh -c STUB stub <directory> <incarnation> <label> <act> <status descriptor>`. An act
+/// that holds a comma is a list of steps, run in their order: `t` traps `SIGTERM` with an exit of 0,
+/// `f=<name>` writes the frame the case laid out under that name to the status pipe in one write, `b`
+/// writes the start line, `w=<name>` waits for the file of that name, `x=<code>` exits, and `i` idles until
+/// a signal ends the child. A list whose child the case stops opens with `t`, so the stop finds the trap.
 const STUB: &str = r#"
-dir=$1 n=$2 label=$3 act=$4
+dir=$1 n=$2 label=$3 act=$4 fd=$5
 held=
 [ -r "$dir/holder" ] && read -r held < "$dir/holder"
 [ -n "$held" ] && grep -qs "^PPid:[[:space:]]*$PPID\$" "/proc/$held/status" && echo "$n beside $held" >> "$dir/beside"
 echo $$ > "$dir/holder"
 began() { echo "$n $label $$" >> "$dir/starts"; }
-serve() { trap "$1" TERM; began; while :; do sleep 0.01; done; }
+idle() { while :; do sleep 0.01; done; }
+serve() { trap "$1" TERM; began; idle; }
+frame() { bash -c 'cat "$1" >&"$2"' frame "$dir/frame-$n-$1" "$fd"; }
+await() { while [ ! -e "$dir/$1" ]; do sleep 0.01; done; }
 case $act in
   serve) echo "open volume=vol-0a incarnation=$n opened-cold tenure=1.1"; serve 'exit 0' ;;
   linger) serve 'sleep 1; exit 0' ;;
@@ -68,7 +86,20 @@ case $act in
     echo "registrant volume=vol-0a key=7"
     echo "open volume=vol-0a incarnation=$n opened-cold tenure=2.1"
     serve 'exit 0' ;;
+  parked) echo "retirement volume=vol-0a request=flip target=3.7.2"; serve 'exit 0' ;;
   exit-*) began; exit "${act#exit-}" ;;
+  *,*)
+    IFS=,
+    for step in $act; do
+      case $step in
+        t) trap 'exit 0' TERM ;;
+        f=*) frame "${step#f=}" ;;
+        b) began ;;
+        w=*) await "${step#w=}" ;;
+        x=*) exit "${step#x=}" ;;
+        i) idle ;;
+      esac
+    done ;;
 esac
 "#;
 
@@ -116,14 +147,49 @@ impl Stage {
         self.text("starts").lines().map(began).collect()
     }
 
-    /// The record's lines.
+    /// The record's lines, and none for a record the shell has not made yet: a script runs on a second
+    /// thread and can read ahead of the shell's first act.
     fn record(&self) -> Vec<String> {
-        let record = fs::read_to_string(self.state.join(RECORD_NAME)).unwrap();
+        let record = match fs::read_to_string(self.state.join(RECORD_NAME)) {
+            Ok(record) => record,
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("read the record: {error}"),
+        };
         assert!(
             record.is_empty() || record.ends_with('\n'),
             "the record ends in a whole line"
         );
         record.lines().map(str::to_owned).collect()
+    }
+
+    /// Makes the file `name`, which a stub child waits for.
+    fn make(&self, name: &str) {
+        fs::write(self.dir.join(name), b"").unwrap();
+    }
+
+    /// Waits for a line of the record that begins with `kind` and ends with `tail`.
+    fn recorded(&self, kind: &str, tail: &str) -> String {
+        let found = |line: &String| line.starts_with(kind) && line.ends_with(tail);
+        until(tail, || self.record().into_iter().find(found))
+    }
+
+    /// The record's lines as a case states them whole: each line's kind, the place among the stage's starts
+    /// of the start it names, and its own fields; a start's own fields are left out.
+    fn told(&self) -> Vec<String> {
+        let starts = self.starts();
+        let told = |line: &String| {
+            let incarnation: u64 = field(line, "incarnation=").parse().unwrap();
+            let named = |began: &Began| began.incarnation == incarnation;
+            let nth = starts.iter().position(named).map_or(0, |at| at + 1);
+            let mut words = line.split(' ');
+            let kind = words.next().unwrap_or_default();
+            let own: Vec<&str> = words.skip(3).collect();
+            match kind {
+                "start" => format!("start {nth}"),
+                _ => format!("{kind} {nth} {}", own.join(" ")),
+            }
+        };
+        self.record().iter().map(told).collect()
     }
 }
 
@@ -173,14 +239,16 @@ fn policy() -> Policy {
     Policy::new(terms, None).unwrap()
 }
 
-/// The cases' table of exit codes: 0 a stop, 4 a hold, 9 the volume's last end, as a fault, 1 the label the
-/// start carried, and no label for any other code.
+/// The cases' table of exit codes: 0 a stop, 3 a rerun, 4 a hold, 5 a deposed end, 6 a fault, 9 the volume's
+/// last end, as a fault, 1 the label the start carried, and no label for any other code.
 fn exited(code: i32, carried: Option<Ended>) -> Exited {
     let label = match code {
         0 => Some(Ended::Stopped),
         1 => carried,
+        3 => Some(Ended::Rerun),
         4 => Some(Ended::Held),
-        9 => Some(Ended::Fault),
+        5 => Some(Ended::Deposed),
+        6 | 9 => Some(Ended::Fault),
         _ => None,
     };
     Exited {
@@ -213,6 +281,30 @@ impl io::Write for Writes {
     }
 }
 
+/// A status of the run of `incarnation` in `phase` that carries the label `ended`, with nothing observed.
+fn status(incarnation: Incarnation, phase: Phase, ended: Option<Ended>) -> Status {
+    let volume = VolumeId::new("vol-0a").unwrap();
+    Status {
+        ended,
+        ..Status::idle(Shard::new(1).unwrap(), volume, (1, incarnation), phase)
+    }
+}
+
+/// The frames a case lays out for one start, each under the name the stub's step writes it by.
+type Laid<'l> = &'l dyn Fn(Incarnation, Option<Ended>) -> Vec<(&'static str, Status)>;
+
+/// What one supervision of a case runs over beside its stage and its acts.
+struct Staging<'s> {
+    /// Called on the shell's thread each time the shell asks for a start's words, which is ahead of that
+    /// start's launch, with the count of the starts before it.
+    ahead: &'s dyn Fn(usize),
+    /// The volume's cell.
+    cell: &'s StatusCell,
+    /// The frames laid out in the stage's directory ahead of each start.
+    laid: Laid<'s>,
+    policy: Policy,
+}
+
 /// Runs one supervision over `stage` on the calling thread, each start's child taking the next act of `acts`
 /// and the last act again behind them, while `script` runs on a second thread and the supervision stops at
 /// the script's end. Returns how the supervision ended and what the shell printed.
@@ -232,17 +324,62 @@ fn supervised_with(
     ahead: &dyn Fn(usize),
     script: impl FnOnce(&Stage) + Send,
 ) -> (Result<Stopped, Failed>, String) {
+    let staging = Staging {
+        ahead,
+        cell: &StatusCell::default(),
+        laid: &|_, _| Vec::new(),
+        policy: policy(),
+    };
+    ran(stage, acts, &staging, script)
+}
+
+/// [`supervised`] with `cell` as the volume's cell and with the frames `laid` gives for each start laid out
+/// in the stage's directory ahead of that start.
+fn staged(
+    stage: &Stage,
+    acts: &[&str],
+    cell: &StatusCell,
+    laid: Laid<'_>,
+    script: impl FnOnce(&Stage) + Send,
+) -> (Result<Stopped, Failed>, String) {
+    let staging = Staging {
+        ahead: &|_| (),
+        cell,
+        laid,
+        policy: policy(),
+    };
+    ran(stage, acts, &staging, script)
+}
+
+/// [`supervised`] over `staging`. Each frame of a start is laid out as the link's encoder writes it, and
+/// beside it, as `short`, a frame cut one byte short, which the shell refuses.
+fn ran(
+    stage: &Stage,
+    acts: &[&str],
+    staging: &Staging<'_>,
+    script: impl FnOnce(&Stage) + Send,
+) -> (Result<Stopped, Failed>, String) {
     let stop = AtomicBool::new(false);
     let mut err = Vec::new();
     let started = Cell::new(0);
-    let words = |incarnation: Incarnation, ended: Option<Ended>| {
-        ahead(started.get());
+    let words = |incarnation: Incarnation, ended: Option<Ended>, status: RawFd| {
+        (staging.ahead)(started.get());
         let act = acts[started.get().min(acts.len() - 1)];
         started.set(started.get() + 1);
-        let incarnation = incarnation.get().to_string();
+        let file = |name: &str| {
+            let name = format!("frame-{}-{name}", incarnation.get());
+            stage.dir.join(name)
+        };
+        for (name, laid) in (staging.laid)(incarnation, ended) {
+            let mut frame = [0; STATUS_LEN];
+            assert_eq!(encode_status(&laid, &mut frame), Ok(STATUS_LEN));
+            fs::write(file(name), frame).unwrap();
+            fs::write(file("short"), &frame[..STATUS_LEN - 1]).unwrap();
+        }
+        let (incarnation, status) = (incarnation.get().to_string(), status.to_string());
         let dir = stage.dir.as_os_str().to_owned();
         let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
-        let own = [&incarnation, word(ended), act].map(OsString::from);
+        let own = [incarnation.as_str(), word(ended), act, status.as_str()].map(OsString::from);
         words.chain([dir]).chain(own).collect()
     };
     let ended = std::thread::scope(|scope| {
@@ -258,7 +395,8 @@ fn supervised_with(
                 words: &words,
                 exited: &exited,
             },
-            policy: policy(),
+            policy: staging.policy,
+            cell: staging.cell,
             stop: &stop,
             err: &mut err,
         })
@@ -454,11 +592,16 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
             assert!(tick.parse::<u64>().is_ok(), "{start}");
             assert!(start.contains(" command=/bin/sh -c "), "{start}");
             let words = format!(
-                " stub {} {} none serve",
+                " stub {} {} none serve ",
                 stage.dir.display(),
                 first.incarnation
             );
-            assert!(start.ends_with(&words), "{start}");
+            // The command line's last word is the number of the status pipe's write end.
+            let number = start.rsplit_once(&words).map(|(_, number)| number);
+            assert!(
+                number.is_some_and(|number| number.parse::<RawFd>().is_ok()),
+                "{start}"
+            );
             assert!(end.starts_with(&head("end", first)), "{end}");
             assert!(end.ends_with(" signal=9 label=none"), "{end}");
             assert!(restart.starts_with(&head("start", second)), "{restart}");
@@ -667,7 +810,7 @@ fn orphaned(stage: &Stage, plant: Option<Plant>, bound: Duration) -> Result<(), 
         let starter = scope.spawn(|| {
             PLANT.set(plant);
             let first = Incarnation::new(1).unwrap();
-            let launched = launch(Path::new("/bin/sh"), &words, first, None);
+            let launched = launch(Path::new("/bin/sh"), &|_| words.clone(), first, None);
             let Launch::Started(child) = launched else {
                 panic!("the stub's launch: {launched:?}");
             };
@@ -775,7 +918,7 @@ fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
             std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
             let stop = AtomicBool::new(false);
             let asked = RefCell::new(Vec::new());
-            let words = |incarnation: Incarnation, ended: Option<Ended>| {
+            let words = |incarnation: Incarnation, ended: Option<Ended>, status: RawFd| {
                 let mut asked = asked.borrow_mut();
                 asked.push((incarnation.get(), ended));
                 match asked.len() {
@@ -786,9 +929,9 @@ fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
                 }
                 let dir = stage.dir.as_os_str().to_owned();
                 let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
-                let incarnation = incarnation.get().to_string();
-                let own = [&incarnation, word(ended), "exit-4"].map(OsString::from);
-                words.chain([dir]).chain(own).collect()
+                let (incarnation, status) = (incarnation.get().to_string(), status.to_string());
+                let own = [incarnation.as_str(), word(ended), "exit-4", status.as_str()];
+                words.chain([dir]).chain(own.map(OsString::from)).collect()
             };
             let mut err = Writes::default();
             let ended = supervise(Supervision {
@@ -800,6 +943,7 @@ fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
                     exited: &exited,
                 },
                 policy: policy(),
+                cell: &StatusCell::default(),
                 stop: &stop,
                 err: &mut err,
             });
@@ -857,7 +1001,7 @@ fn a_proc_that_refuses_the_descriptor_s_checks_makes_no_child() {
                 .collect();
             let first = Incarnation::new(1).unwrap();
             refuse(libc::SYS_openat2, libc::EACCES);
-            let launched = launch(Path::new("/bin/sh"), &words, first, None);
+            let launched = launch(Path::new("/bin/sh"), &|_| words.clone(), first, None);
             let Launch::None(refused) = launched else {
                 panic!("a launch under a `/proc` that refuses the checks: {launched:?}");
             };
@@ -940,20 +1084,23 @@ fn a_second_supervisor_of_one_state_directory_is_refused_ahead_of_its_first_chil
             let second = || {
                 let stop = AtomicBool::new(false);
                 let mut err = Vec::new();
+                let cell = StatusCell::default();
                 let ended = supervise(Supervision {
                     state: &stage.state,
                     volume,
                     program: Program {
                         path: Path::new("/bin/sh"),
-                        words: &|_, _| panic!("a refused supervisor starts no child"),
+                        words: &|_, _, _| panic!("a refused supervisor starts no child"),
                         exited: &exited,
                     },
                     policy: policy(),
+                    cell: &cell,
                     stop: &stop,
                     err: &mut err,
                 });
                 assert!(matches!(ended, Err(Failed::Supervised)), "{ended:?}");
                 assert_eq!(err, b"");
+                assert_eq!(cell.take(), None);
             };
             second();
             assert_eq!(stage.record(), Vec::<String>::new());
@@ -1216,7 +1363,7 @@ fn a_record_closes_a_part_a_write_left_and_adds_no_line_behind_a_write_that_took
 fn fed(stage: &Stage, name: &str, bytes: &[u8]) -> Child {
     let words = ["-c", "exit 0"].map(OsString::from);
     let first = Incarnation::new(1).unwrap();
-    let mut child = match launch(Path::new("/bin/sh"), &words, first, None) {
+    let mut child = match launch(Path::new("/bin/sh"), &|_| words.to_vec(), first, None) {
         Launch::Started(child) => child,
         other => panic!("the stub's launch: {other:?}"),
     };
@@ -1356,6 +1503,605 @@ fn the_table_of_the_labels_words_holds_one_word_for_each_exit_label() {
     assert_eq!(words.len(), 9, "{words:?}");
 }
 
+/// The frames of a start that reaches a tenure: its `Starting` status and its `Serving` status, each with
+/// the label the start carried.
+fn tenure(incarnation: Incarnation, ended: Option<Ended>) -> Vec<(&'static str, Status)> {
+    vec![
+        ("starting", status(incarnation, Phase::Starting, ended)),
+        ("serving", status(incarnation, Phase::Serving, ended)),
+    ]
+}
+
+/// The incarnation a start of the stage was given.
+fn run_of(began: &Began) -> Incarnation {
+    Incarnation::new(began.incarnation).unwrap()
+}
+
+/// A child that exits leaves its newest status with its end where the cell refused it and it ends the
+/// incarnation's publications, and the shell hands that status over to the volume's cell ahead of the next
+/// start: the cell is held while the shell takes the child's frames, so it refuses each of them, and behind
+/// the end it reads the child's closing status, unchanged. The record holds the child's first status and
+/// each change of its phase, the withdrawal label of a status that withdrew on a deposing status among
+/// them, and the next child starts a backoff behind the end with the end's label. A shell that handed
+/// nothing over would leave the cell empty, and one that handed over the withdrawn status it had kept ahead
+/// of the closing one would publish an earlier status.
+#[test]
+fn an_exit_hands_over_the_closing_status_the_cell_refused_and_the_next_child_starts_behind_it() {
+    exact_child::run(
+        "bind::supervise::tests::an_exit_hands_over_the_closing_status_the_cell_refused_and_the_next_child_starts_behind_it",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-normal-end");
+            let cell = StatusCell::default();
+            let withdrawn = |incarnation: Incarnation| {
+                let entry = VolumeEntry {
+                    serving: Some(serving::State::Withdrawn),
+                    withdrawal: Some(Withdrawal::Conflict),
+                    ..bare("vol-0a", RecordedRole::Owner)
+                };
+                Status {
+                    entry: Some(entry),
+                    ..status(incarnation, Phase::Withdrawn, None)
+                }
+            };
+            let closing = |incarnation: Incarnation| status(incarnation, Phase::Closing, None);
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                let mut frames = tenure(incarnation, ended);
+                frames.push(("withdrawn", withdrawn(incarnation)));
+                frames.push(("final", closing(incarnation)));
+                frames
+            };
+            let first = "f=starting,f=serving,f=withdrawn,f=final,b,w=go,x=5";
+            let (ended, said) = staged(&stage, &[first, "serve"], &cell, &laid, |stage| {
+                let held = cell.hold();
+                stage.recorded("status ", " phase=Closing");
+                drop(held);
+                stage.make("go");
+                until("the second start", || stage.starts().get(1).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let starts = stage.starts();
+            let [first, second] = &starts[..] else {
+                panic!("two starts: {starts:?}");
+            };
+            assert_eq!(
+                (first.label.as_str(), second.label.as_str()),
+                ("none", "deposed")
+            );
+            // The second child wrote no frame: the cell holds the hand-over.
+            assert_eq!(cell.take(), Some(closing(run_of(first))));
+            let told = [
+                "start 1",
+                "status 1 phase=Starting",
+                "status 1 phase=Serving",
+                "status 1 phase=Withdrawn withdrawal=Conflict",
+                "status 1 phase=Closing",
+                "end 1 exit=5 label=deposed",
+                "start 2",
+                "end 2 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+            let record = stage.record();
+            let at_us = |line: &str| field(line, "at_us=").parse::<u64>().unwrap();
+            assert!(
+                second.incarnation >= at_us(&record[5]) + BACKOFF_US,
+                "{record:#?}"
+            );
+            let reading = newest(&stage.state).unwrap();
+            assert_eq!(reading.withdrawal, Some(Withdrawal::Conflict));
+            assert_eq!((reading.phase, reading.served), (None, false));
+        },
+    );
+}
+
+/// The history of an end behind a held final status: the first child publishes a held status as its last
+/// and exits with `code`; the cell is held while the shell takes that child's frames, and is read once the
+/// second child has started and again once that child, which waits for the case, has published its first
+/// status. Returns the first child's held status, the two statuses the cell read, the label the second start
+/// carried with the status that start laid out as its first, and the record as a case states it.
+fn held_final(tag: &str, code: u8) -> ([Status; 3], (String, Status), Vec<String>) {
+    let stage = Stage::new(tag);
+    let cell = StatusCell::default();
+    let held = |incarnation: Incarnation| status(incarnation, Phase::Held, Some(Ended::Held));
+    let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+        let mut frames = tenure(incarnation, ended);
+        frames.push(("final", held(incarnation)));
+        frames
+    };
+    let read = std::sync::OnceLock::new();
+    let first = format!("f=starting,f=serving,f=final,b,w=go,x={code}");
+    let acts = [first.as_str(), "t,b,w=announce,f=starting,i"];
+    let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+        let other_side = cell.hold();
+        stage.recorded("status ", " phase=Held");
+        drop(other_side);
+        stage.make("go");
+        let second = until("the second start", || stage.starts().get(1).cloned());
+        // The second child waits for the case, so the cell holds what the end left in it.
+        let handed = until("the hand-over", || cell.take());
+        stage.make("announce");
+        let own = format!("status volume=vol-0a incarnation={} ", second.incarnation);
+        stage.recorded(&own, " phase=Starting");
+        let successor = until("the successor's first status", || cell.take());
+        read.set((handed, successor)).unwrap();
+    });
+    assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    assert_eq!(said, "");
+    let starts = stage.starts();
+    let [first, second] = &starts[..] else {
+        panic!("two starts: {starts:?}");
+    };
+    let (handed, successor) = read.into_inner().unwrap();
+    let label = exited(i32::from(code), None).label;
+    let announced = status(run_of(second), Phase::Starting, label);
+    (
+        [held(run_of(first)), handed, successor],
+        (second.label.clone(), announced),
+        stage.told(),
+    )
+}
+
+/// The lines of the record that [`held_final`] leaves behind an exit with `code` under `label`.
+fn held_final_told(code: u8, label: &str) -> Vec<String> {
+    let end = format!("end 1 exit={code} label={label}");
+    let told = [
+        "start 1",
+        "status 1 phase=Starting",
+        "status 1 phase=Serving",
+        "status 1 phase=Held",
+        &end,
+        "start 2",
+        "status 2 phase=Starting",
+        "end 2 exit=0 label=stopped",
+    ];
+    told.map(str::to_owned).to_vec()
+}
+
+/// A held end hands over the held status the cell refused, and the label of the end is the one the
+/// successor's statuses carry: behind the end the cell reads the held status, and the successor's first
+/// status, which replaces it, carries `held`. A shell that opened no hand-over behind a held end would leave
+/// the cell empty until the successor's first status.
+#[test]
+fn a_held_end_hands_the_held_status_over_and_the_successor_s_statuses_carry_its_label() {
+    exact_child::run(
+        "bind::supervise::tests::a_held_end_hands_the_held_status_over_and_the_successor_s_statuses_carry_its_label",
+        CHILD_DEADLINE,
+        || {
+            let ([held, handed, successor], (label, announced), told) =
+                held_final("supervise-held-end", 4);
+            assert_eq!(handed, held);
+            assert_eq!(label, "held");
+            assert_eq!(successor, announced);
+            assert_eq!(successor.ended, Some(Ended::Held));
+            assert_eq!(told, held_final_told(4, "held"));
+        },
+    );
+}
+
+/// Behind an end whose exit label names a fault while the child's last status states a held owner, the cell
+/// reads the held status, as the child left it, until the successor's first status replaces it, and that
+/// status carries the end's label, `fault`: the shell hands the final status over unchanged and compares it
+/// with no label. A shell that wrote the exit's label into the status it hands over would publish a held
+/// phase under the label `fault`, and one that took the next start's label from the status would start the
+/// successor under `held`.
+#[test]
+fn behind_a_fault_s_end_the_cell_reads_the_held_final_status_until_the_successor_s_first_status() {
+    exact_child::run(
+        "bind::supervise::tests::behind_a_fault_s_end_the_cell_reads_the_held_final_status_until_the_successor_s_first_status",
+        CHILD_DEADLINE,
+        || {
+            let ([held, handed, successor], (label, announced), told) =
+                held_final("supervise-fault-held", 6);
+            assert_eq!(handed, held);
+            assert_eq!(
+                (handed.phase, handed.ended),
+                (Phase::Held, Some(Ended::Held))
+            );
+            assert_eq!(label, "fault");
+            assert_eq!(successor, announced);
+            assert_eq!(successor.ended, Some(Ended::Fault));
+            assert_eq!(told, held_final_told(6, "fault"));
+        },
+    );
+}
+
+/// A status of an incarnation other than the running child's, a status of another volume and a frame the
+/// reader refuses are each dropped: none reaches the cell or the record, the shell says what it dropped, one
+/// line a frame, and the frames around them count as they stand. A shell that published a frame of another
+/// incarnation or volume would leave the parked status in the cell or a line of it in the record.
+#[test]
+fn a_status_of_another_incarnation_or_volume_and_a_refused_frame_are_dropped_and_the_frames_around_them_count()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_status_of_another_incarnation_or_volume_and_a_refused_frame_are_dropped_and_the_frames_around_them_count",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-stale");
+            let cell = StatusCell::default();
+            let other = |incarnation: Incarnation| Incarnation::new(incarnation.get() + 1).unwrap();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                let mut frames = tenure(incarnation, ended);
+                frames.push(("stale", status(other(incarnation), Phase::Parked, None)));
+                let alien = Status {
+                    volume: VolumeId::new("vol-0b").unwrap(),
+                    ..status(incarnation, Phase::Parked, None)
+                };
+                frames.push(("alien", alien));
+                frames
+            };
+            let act = "t,f=starting,f=stale,f=alien,f=short,f=serving,b,i";
+            let (ended, said) = staged(&stage, &[act], &cell, &laid, |stage| {
+                stage.recorded("status ", " phase=Serving");
+                until("the start", || stage.starts().first().cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let running = run_of(&stage.starts()[0]);
+            let dropped = format!(
+                "kestrike-owner: supervise: a status of incarnation {} is dropped: the child runs as \
+                 incarnation {running}\n\
+                 kestrike-owner: supervise: a status of volume vol-0b is dropped: the supervised volume is \
+                 vol-0a\n\
+                 kestrike-owner: supervise: a frame of incarnation {running}'s status pipe is refused and \
+                 dropped: Length\n",
+                other(running).get(),
+                running = running.get()
+            );
+            assert_eq!(said, dropped);
+            assert_eq!(cell.take(), Some(status(running, Phase::Serving, None)));
+            let told = [
+                "start 1",
+                "status 1 phase=Starting",
+                "status 1 phase=Serving",
+                "end 1 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+        },
+    );
+}
+
+/// A child that a signal ends behind its last frame leaves no status with its end: no hand-over opens, and
+/// the cell keeps the status it held. The cell is held while the shell takes the child's frames, the last
+/// of them a closing status, and then takes a status of the case's own, which a hand-over of that closing
+/// status would replace. A shell that handed a refused final status over behind every end would do so.
+#[test]
+fn a_child_a_signal_ends_behind_its_last_frame_opens_no_hand_over_and_the_cell_keeps_its_status() {
+    exact_child::run(
+        "bind::supervise::tests::a_child_a_signal_ends_behind_its_last_frame_opens_no_hand_over_and_the_cell_keeps_its_status",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-signal-frame");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                let mut frames = tenure(incarnation, ended);
+                frames.push(("final", status(incarnation, Phase::Closing, ended)));
+                frames
+            };
+            let kept = status(Incarnation::new(1).unwrap(), Phase::Standby, None);
+            let first = "f=starting,f=serving,f=final,b,w=go,x=0";
+            let (ended, said) = staged(&stage, &[first, "serve"], &cell, &laid, |stage| {
+                let other_side = cell.hold();
+                stage.recorded("status ", " phase=Closing");
+                drop(other_side);
+                until("the cell's own status", || cell.publish(kept).then_some(()));
+                let began = until("the first start", || stage.starts().first().cloned());
+                kill(began.pid);
+                until("the second start", || stage.starts().get(1).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            assert_eq!(cell.take(), Some(kept));
+            let told = [
+                "start 1",
+                "status 1 phase=Starting",
+                "status 1 phase=Serving",
+                "status 1 phase=Closing",
+                "end 1 signal=9 label=none",
+                "start 2",
+                "end 2 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+            assert_eq!(stage.starts()[1].label, "none");
+        },
+    );
+}
+
+/// Ends the process `pid` with `SIGKILL`, through a process descriptor of the case's own.
+fn kill(pid: u32) {
+    let process = kept_threads::descriptor::of_process(pid).unwrap();
+    descriptor::signal(&process, libc::SIGKILL).unwrap();
+}
+
+/// While a supervisor's child serves, a second supervisor of the same state directory is refused ahead of
+/// its first child and of any status: its cell stays empty and it prints nothing, no second child starts,
+/// and the serving child's later status, with its progress, reaches the first supervisor's cell. A second
+/// supervisor that announced a child ahead of its lock would put a `Starting` status of its own into a
+/// cell, and one that was admitted would start a child beside the serving one.
+#[test]
+fn a_second_supervisor_is_refused_while_the_first_one_s_child_serves_and_that_child_s_progress_reaches_the_cell()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_second_supervisor_is_refused_while_the_first_one_s_child_serves_and_that_child_s_progress_reaches_the_cell",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-second-serving");
+            let cell = StatusCell::default();
+            let progressed = |incarnation: Incarnation| Status {
+                io: 5,
+                completions: 9,
+                ..status(incarnation, Phase::Serving, None)
+            };
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                let mut frames = tenure(incarnation, ended);
+                frames.push(("progress", progressed(incarnation)));
+                frames
+            };
+            let act = "t,f=starting,f=serving,b,w=go,f=progress,i";
+            let (ended, said) = staged(&stage, &[act], &cell, &laid, |stage| {
+                stage.recorded("status ", " phase=Serving");
+                let began = until("the start", || stage.starts().first().cloned());
+                let (later, stop, mut err) =
+                    (StatusCell::default(), AtomicBool::new(false), Vec::new());
+                let refused = supervise(Supervision {
+                    state: &stage.state,
+                    volume: VolumeId::new("vol-0a").unwrap(),
+                    program: Program {
+                        path: Path::new("/bin/sh"),
+                        words: &|_, _, _| panic!("a refused supervisor starts no child"),
+                        exited: &exited,
+                    },
+                    policy: policy(),
+                    cell: &later,
+                    stop: &stop,
+                    err: &mut err,
+                });
+                assert!(matches!(refused, Err(Failed::Supervised)), "{refused:?}");
+                assert_eq!((later.take(), err), (None, Vec::new()));
+                stage.make("go");
+                let running = run_of(&began);
+                let reached = || cell.take().filter(|status| *status == progressed(running));
+                until("the serving child's progress", reached);
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            assert_eq!(stage.starts().len(), 1);
+            let told = [
+                "start 1",
+                "status 1 phase=Starting",
+                "status 1 phase=Serving",
+                "end 1 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+        },
+    );
+}
+
+/// A line of another tag that a child printed is read from the record while that child still runs, with no
+/// lock and with the fields of its record line, and it is not returned behind a later start: the reader
+/// returns the kept lines of the newest start alone. A reader that took the supervisor's lock would be
+/// refused beside the running shell, and one that returned every kept line of the record would show a
+/// parked restart's request behind the start that superseded it.
+#[test]
+fn a_kept_line_is_read_while_its_child_still_runs_and_is_not_returned_behind_a_later_start() {
+    exact_child::run(
+        "bind::supervise::tests::a_kept_line_is_read_while_its_child_still_runs_and_is_not_returned_behind_a_later_start",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-kept-line");
+            let (ended, said) = supervised(&stage, &["parked", "serve"], |stage| {
+                let text = " text=retirement volume=vol-0a request=flip target=3.7.2";
+                let line = stage.recorded("line ", text);
+                let first = until("the first start", || stage.starts().first().cloned());
+                assert!(Path::new(&format!("/proc/{}", first.pid)).exists());
+                let start = stage.recorded("start ", "");
+                let printed = format!(
+                    "start volume=vol-0a incarnation={incarnation} at_us={} pid={} phase=none\n\
+                     no end\n\
+                     line volume=vol-0a incarnation={incarnation} at_us={}{text}\n",
+                    field(&start, "at_us="),
+                    first.pid,
+                    field(&line, "at_us="),
+                    incarnation = first.incarnation,
+                );
+                assert_eq!(newest(&stage.state).unwrap().to_string(), printed);
+                kill(first.pid);
+                let second = until("the second start", || stage.starts().get(1).cloned());
+                let later = until("the second start's line", || {
+                    let reading = newest(&stage.state).unwrap();
+                    let restarted = |start: &super::Started| start.pid == second.pid;
+                    reading
+                        .start
+                        .as_ref()
+                        .is_some_and(restarted)
+                        .then_some(reading)
+                });
+                assert!(later.lines.is_empty(), "{later:?}");
+                let ended = later.end.map(|end| (end.incarnation.get(), end.waited));
+                assert_eq!(ended, Some((first.incarnation, Waited::Signal(9))));
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+        },
+    );
+}
+
+/// The history of an exit behind a child's last frames. The first child writes its `Starting` status, which
+/// the case takes from the cell, and then the status of each entry of `last`, one at a time: the entry's
+/// frame name, its phase, and whether the case holds the cell, as its other side would, while that frame
+/// comes, so that the cell refuses it. Behind each frame the case takes what the cell holds. The child then exits with `code`, and the case
+/// takes from the cell once more behind the second start, whose child writes no frame. Returns the first
+/// child's incarnation, what the cell held behind each frame, and what it held behind the exit.
+fn exited_behind(
+    tag: &str,
+    last: &[(&'static str, Phase, bool)],
+    code: u8,
+) -> (Incarnation, Vec<Option<Status>>, Option<Status>) {
+    let stage = Stage::new(tag);
+    let cell = StatusCell::default();
+    let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+        let mut frames = vec![("starting", status(incarnation, Phase::Starting, ended))];
+        for (name, phase, _) in last {
+            frames.push((*name, status(incarnation, *phase, None)));
+        }
+        frames
+    };
+    let steps: Vec<String> = last
+        .iter()
+        .map(|(name, ..)| format!("w=on-{name},f={name}"))
+        .collect();
+    let first = format!("f=starting,{},b,w=go,x={code}", steps.join(","));
+    let read = std::sync::OnceLock::new();
+    let (ended, said) = staged(&stage, &[&first, "serve"], &cell, &laid, |stage| {
+        stage.recorded("status ", " phase=Starting");
+        assert!(cell.take().is_some(), "the cell took the `Starting` status");
+        let mut took = Vec::new();
+        for (name, phase, refused) in last {
+            let other_side = refused.then(|| cell.hold());
+            stage.make(&format!("on-{name}"));
+            stage.recorded("status ", &format!(" phase={phase:?}"));
+            drop(other_side);
+            took.push(cell.take());
+        }
+        stage.make("go");
+        until("the second start", || stage.starts().get(1).cloned());
+        read.set((took, cell.take())).unwrap();
+    });
+    assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    assert_eq!(said, "");
+    let (took, behind) = read.into_inner().unwrap();
+    (run_of(&stage.starts()[0]), took, behind)
+}
+
+/// A serving status that stands as a child's last frame is published once, when it comes, and handed over
+/// behind no exit: where the cell took it, the cell holds that one publication until its take and nothing
+/// behind the exit, and where the cell refused it, it is dropped with its child. A shell that handed on
+/// whatever frame came last would publish the serving status a second time behind the exit, and one that
+/// handed on every refused last frame would publish a serving status for a process that has ended.
+#[test]
+fn a_serving_status_that_stands_last_is_published_once_and_handed_over_behind_no_exit() {
+    exact_child::run(
+        "bind::supervise::tests::a_serving_status_that_stands_last_is_published_once_and_handed_over_behind_no_exit",
+        CHILD_DEADLINE,
+        || {
+            let (first, took, behind) = exited_behind(
+                "supervise-serving-last",
+                &[("serving", Phase::Serving, false)],
+                0,
+            );
+            let serving = status(first, Phase::Serving, None);
+            assert_eq!((took, behind), (vec![Some(serving)], None), "taken");
+            let (_, took, behind) = exited_behind(
+                "supervise-serving-refused",
+                &[("serving", Phase::Serving, true)],
+                0,
+            );
+            assert_eq!((took, behind), (vec![None], None), "refused");
+        },
+    );
+}
+
+/// A final status that the cell took when it came is published no second time behind the exit, and a status
+/// the cell refused is not kept behind a later one that it took: a child whose last frame is a held status
+/// the cell took leaves the cell empty behind that take and behind the exit, and a child whose parked
+/// status the cell refused and whose later closing status it took leaves it empty as well. A shell that
+/// handed a final status over although the cell held it would publish the held status twice, and one that
+/// kept the last refused status until the exit would publish the parked status over the closing one.
+#[test]
+fn a_final_status_the_cell_took_is_handed_over_no_more_and_a_refused_one_is_not_kept_behind_a_later_one()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_final_status_the_cell_took_is_handed_over_no_more_and_a_refused_one_is_not_kept_behind_a_later_one",
+        CHILD_DEADLINE,
+        || {
+            let (first, took, behind) =
+                exited_behind("supervise-final-taken", &[("held", Phase::Held, false)], 4);
+            let held = status(first, Phase::Held, None);
+            assert_eq!((took, behind), (vec![Some(held)], None), "taken");
+            let last = [
+                ("parked", Phase::Parked, true),
+                ("closing", Phase::Closing, false),
+            ];
+            let (first, took, behind) = exited_behind("supervise-final-later", &last, 3);
+            let closing = status(first, Phase::Closing, None);
+            assert_eq!((took, behind), (vec![None, Some(closing)], None), "later");
+        },
+    );
+}
+
+/// The numbers of the entries of a descriptor table, `/proc/<process>/fd`. An entry that is gone by the time
+/// it is read is left out: the listing itself holds a descriptor while it runs.
+fn table(process: &str) -> BTreeSet<RawFd> {
+    let listed = fs::read_dir(format!("/proc/{process}/fd")).expect("a descriptor table");
+    let number = |entry: io::Result<fs::DirEntry>| {
+        let name = entry.ok()?.file_name();
+        name.to_str()?.parse::<RawFd>().ok()
+    };
+    listed.filter_map(number).collect()
+}
+
+/// The file a descriptor of a process names, as the process table links it.
+fn linked(process: &str, number: RawFd) -> Option<String> {
+    let link = fs::read_link(format!("/proc/{process}/fd/{number}")).ok()?;
+    Some(link.to_string_lossy().into_owned())
+}
+
+/// The access mode of a descriptor of a process, from its status flags in the process table.
+fn access(process: &str, number: RawFd) -> libc::c_int {
+    let info = fs::read_to_string(format!("/proc/{process}/fdinfo/{number}")).expect("its flags");
+    let flags = info.lines().find_map(|line| line.strip_prefix("flags:"));
+    let flags = libc::c_int::from_str_radix(flags.expect("a flags line").trim(), 8).unwrap();
+    flags & libc::O_ACCMODE
+}
+
+/// A child takes the write end of its status pipe and no other descriptor of its supervisor
+/// (STATUS-END-TO-THE-CHILD). The case reads the descriptor table of a stub child that serves: it holds the
+/// three standard streams, the number the child's command line names, and beside them only what this
+/// process held open across an exec ahead of the supervision. That number is a pipe's write end in the
+/// child, and this process holds one descriptor on the same pipe, its read end. A launch that made the pipe
+/// without close-on-exec would show the read end in the child's table, and one that kept its own copy of
+/// the write end would hold two descriptors on the pipe.
+#[test]
+fn a_child_takes_the_write_end_of_its_status_pipe_and_no_other_descriptor_of_its_supervisor() {
+    exact_child::run(
+        "bind::supervise::tests::a_child_takes_the_write_end_of_its_status_pipe_and_no_other_descriptor_of_its_supervisor",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-descriptors");
+            // What a child of this process takes whatever the shell does: its descriptors that stand open
+            // across an exec.
+            let inherited: BTreeSet<RawFd> = (table("self").into_iter())
+                .filter(|number| {
+                    // SAFETY: `fcntl` with `F_GETFD` takes its arguments by value and reads one flag.
+                    let flags = unsafe { libc::fcntl(*number, libc::F_GETFD) };
+                    flags >= 0 && flags & libc::FD_CLOEXEC == 0
+                })
+                .collect();
+            let (ended, said) = supervised(&stage, &["serve"], |stage| {
+                let began = until("the start", || stage.starts().first().cloned());
+                let start = stage.recorded("start ", "");
+                let named = start.rsplit(' ').next().expect("a last word");
+                let status: RawFd = named.parse().expect("the status descriptor's number");
+                let child = began.pid.to_string();
+                let mut expected = inherited.clone();
+                expected.extend([0, 1, 2, status]);
+                assert_eq!(table(&child), expected, "the child's descriptor table");
+                let pipe = linked(&child, status).expect("the status descriptor's file");
+                assert!(pipe.starts_with("pipe:["), "{pipe}");
+                assert_eq!(access(&child, status), libc::O_WRONLY);
+                let own: Vec<RawFd> = (table("self").into_iter())
+                    .filter(|number| linked("self", *number).as_deref() == Some(&pipe))
+                    .collect();
+                let [read] = own[..] else {
+                    panic!("one descriptor of this process on the status pipe: {own:?}");
+                };
+                assert_eq!(access("self", read), libc::O_RDONLY);
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+        },
+    );
+}
+
 /// The words of the shell's sources that would signal a process otherwise than through its descriptor, or
 /// with `SIGKILL`, or wait for one by its process ID: a call of `kill`, `tgkill` or `killpg`, the tool
 /// runner's signal by process ID, the descriptor module's wait by process ID, the selector of such a wait,
@@ -1380,7 +2126,7 @@ fn signals_by_id(source: &str) -> Vec<&str> {
 }
 
 /// Outside its cases the shell names no signal by process ID, no wait by process ID and no `SIGKILL`: its
-/// four sources hold none of those words outside comments, and the one signal they name is `SIGTERM`: in
+/// five sources hold none of those words outside comments, and the one signal they name is `SIGTERM`: in
 /// the hook's signal set, in its reset of the action, in its request and in the forward. A planted source
 /// that waits by process ID through the descriptor module and through the C library, and kills by process
 /// ID, is told word for word.
@@ -1388,6 +2134,7 @@ fn signals_by_id(source: &str) -> Vec<&str> {
 fn the_shell_s_sources_signal_by_no_process_id_and_name_no_sigkill() {
     let sources = [
         include_str!("child.rs"),
+        include_str!("frames.rs"),
         include_str!("reader.rs"),
         include_str!("record.rs"),
         include_str!("shell.rs"),

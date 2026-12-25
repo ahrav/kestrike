@@ -243,8 +243,8 @@ fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_sta
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(status(&line, &mut out, &mut err), 0);
     let printed = concat!(
-        "start volume=vol-0a incarnation=1120 at_us=1130 pid=43\n",
-        "end volume=vol-0a incarnation=7 at_us=120 signal=9 label=none\n",
+        "start volume=vol-0a incarnation=1120 at_us=1130 pid=43 phase=none\n",
+        "end volume=vol-0a incarnation=7 at_us=120 signal=9 label=none withdrawal=none\n",
     );
     assert_eq!(
         (String::from_utf8(out).as_deref(), err.as_slice()),
