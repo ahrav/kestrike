@@ -1,4 +1,4 @@
-0# Storage assumptions
+# Storage assumptions
 
 This record holds each storage assumption that a claim about recovery or about a planned handoff can rest on,
 one row a name. After the rows stand the forms of a preempt with the open items on END, the supplies S1 to S4
