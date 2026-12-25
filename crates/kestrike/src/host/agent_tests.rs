@@ -6447,3 +6447,91 @@ fn a_kept_exit_outlives_a_process_that_ends_with_no_exit_of_its_own_and_seals_in
     assert!(entry.held_restart(), "{entry:?}");
     assert_eq!((entry.exit, entry.ended_exit), (None, Some(left)));
 }
+
+/// The entries an agent seals of one volume over three reports. The first report holds `last`, the entry of an
+/// owner process at its end. The next two hold the entry of the process that follows it on the volume, which
+/// serves one attempt on and carries no exit request of its own.
+pub(crate) fn sealed_behind(last: VolumeEntry) -> Vec<VolumeEntry> {
+    let records = [ShardRecord {
+        shard: last.shard,
+        active: last.volume,
+        ..record(1, OWN, Some(11))
+    }];
+    let (generation, epoch) = last.tenure.expect("the ended process names its tenure");
+    let ended = Status {
+        tenure: last.tenure,
+        entry: Some(last),
+        ..Status::idle(last.shard, last.volume, run(1), Phase::Serving)
+    };
+    let tenure = Some((generation, ActivatedEpoch::new(epoch.get() + 2).unwrap()));
+    let next = Status {
+        incarnation: incarnation(2),
+        tenure,
+        entry: Some(VolumeEntry {
+            volume: last.volume,
+            shard: last.shard,
+            tenure,
+            ..bare("vol-0", RecordedRole::Owner)
+        }),
+        ..ended
+    };
+    let mut agent = synced(&records, &[ended]);
+    let mut sealed = sealed_entries(&mut agent, REPORT_US, &[], None);
+    for round in 2..4 {
+        sealed.extend(sealed_entries(&mut agent, round * REPORT_US, &[next], None));
+    }
+    assert_eq!(sealed.len(), 3, "{sealed:?}");
+    sealed
+}
+
+#[test]
+fn a_refused_transfer_tickets_once_behind_its_successor_s_status_and_again_behind_its_next_exit() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    use crate::failover::report::{Exit, ExitOperation, ExitStatus, Restart};
+    let row = "exit-restarting";
+    let records = [record(1, OWN, Some(11))];
+    let refused = ExitStatus::Restarting(Restart::TransferRefused);
+    let (leaving, _) = leaving(1, refused);
+    let mut agent = synced(&records, &[leaving]);
+    let mut history = sealed_entries(&mut agent, REPORT_US, &[], None);
+    assert_eq!(fired_on_entries(row, &history), 0, "the owner's own exit");
+    let next = successor(1, 1);
+    for round in 2..6 {
+        history.extend(sealed_entries(&mut agent, round * REPORT_US, &[next], None));
+        assert_eq!(fired_on_entries(row, &history), 1, "report {round}");
+    }
+    let asking = |status: ExitStatus| Status {
+        entry: next.entry.map(|entry| VolumeEntry {
+            exit: Some(Exit {
+                operation: ExitOperation::new([9; 16]).unwrap(),
+                status,
+            }),
+            ..entry
+        }),
+        ..next
+    };
+    for (round, status) in [(6, ExitStatus::Received), (7, refused)] {
+        history.extend(sealed_entries(
+            &mut agent,
+            round * REPORT_US,
+            &[asking(status)],
+            None,
+        ));
+        let cleared = history.last().unwrap().ended_exit;
+        assert_eq!(
+            (cleared, fired_on_entries(row, &history)),
+            (None, 1),
+            "{status:?}"
+        );
+    }
+    let third = successor(1, 2);
+    for round in 8..10 {
+        history.extend(sealed_entries(
+            &mut agent,
+            round * REPORT_US,
+            &[third],
+            None,
+        ));
+        assert_eq!(fired_on_entries(row, &history), 2, "report {round}");
+    }
+}

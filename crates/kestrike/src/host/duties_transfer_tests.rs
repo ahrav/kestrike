@@ -1073,8 +1073,19 @@ fn the_planned_exit_outcomes_give_the_restarting_labels_and_a_committed_transfer
         let last = *entries.last().expect("a published status");
         let status = last.exit.map(|exit| exit.status);
         assert_eq!(status, Some(ExitStatus::Restarting(restart)), "{label}");
-        assert_eq!(signal_on_entry("exit-restarting", last), *label, "{label}");
-        assert_eq!(fired_on_entries("exit-restarting", &entries), 1, "{label}");
+        let sealed = crate::host::agent::tests::sealed_behind(last);
+        let history = [entries, sealed[1..].to_vec()].concat();
+        assert_eq!(
+            signal_on_entry("exit-restarting", sealed[1]),
+            *label,
+            "{label}"
+        );
+        let tickets = usize::from(restart != Restart::Planned);
+        assert_eq!(
+            fired_on_entries("exit-restarting", &history),
+            tickets,
+            "{label}"
+        );
     }
     let exited = published(transfer_request, Answer::Unknown { commit: true });
     let status = exited
@@ -1086,10 +1097,13 @@ fn the_planned_exit_outcomes_give_the_restarting_labels_and_a_committed_transfer
         Some(controls::exit_restarting().clean),
         "exit-restarting"
     );
+    let last = *exited.last().expect("a published status");
+    let sealed = crate::host::agent::tests::sealed_behind(last);
+    let history = [exited, sealed[1..].to_vec()].concat();
     assert_eq!(
-        fired_on_entries("exit-restarting", &exited),
+        fired_on_entries("exit-restarting", &history),
         0,
-        "{exited:?}"
+        "{history:?}"
     );
 }
 

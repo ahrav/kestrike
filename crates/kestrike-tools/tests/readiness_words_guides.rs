@@ -62,10 +62,9 @@ type Check = fn(&Words);
 
 /// `READ` lists each hand row the cases of this module read, in table order, with the check that
 /// reads it.
-const READ: [(&str, &str, Check); 36] = [
+const READ: [(&str, &str, Check); 35] = [
     (STORE, "withdrawal", linked),
     (HOLD, "closing", closing),
-    (LABELS, "restarting-planned", sentence_links),
     (LABELS, "restarting-transfer-refused", sentence_links),
     (LABELS, "restarting-transfer-unknown", sentence_links),
     (DEVICE, "retired", sentence_links),

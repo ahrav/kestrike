@@ -184,7 +184,7 @@ fn table_name(field: &str) -> &str {
         .or(field.strip_prefix("zones."))
         .unwrap_or(field);
     match local {
-        "exit.status" => "exit",
+        "exit.status" | "ended_exit.status" => "exit",
         "rows.class" => "class",
         "rows.standby" => "standby",
         other => other,
@@ -2008,6 +2008,29 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "resumed-cut",
             "resumed-standby",
             "resumed-store",
+            "restarting-deadline",
+            "restarting-refused-target",
+            "restarting-refused-volume",
+            "restarting-planned",
+            "restarting-transfer-refused",
+            "restarting-transfer-unknown",
+            "overtaken",
+        ],
+    ),
+    (
+        "report",
+        "entries.ended_exit.status",
+        &[
+            "received",
+            "draining",
+            "withdrawn",
+            "waiting",
+            "exited",
+            "resumed-deadline",
+            "resumed-cut",
+            "resumed-standby",
+            "resumed-store",
+            "restarting-planned",
             "overtaken",
         ],
     ),

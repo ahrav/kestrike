@@ -102,7 +102,7 @@ fn a_firing_of_an_in_row_over_one_report_names_its_signal_each_listed_value_and_
             pairs.push((id, value));
         }
     }
-    assert_eq!(pairs.len(), 68, "the values the rows list");
+    assert_eq!(pairs.len(), 67, "the values the rows list");
     let flags = pairs.iter().filter(|(_, value)| value.is_boolean());
     assert_eq!(flags.count(), 3, "the flags among them");
     for label in [json!("log"), json!("regression")] {

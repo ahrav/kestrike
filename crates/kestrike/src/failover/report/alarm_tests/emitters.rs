@@ -590,6 +590,7 @@ fn the_recorded_ancestry_gives_the_chain_row() {
 fn the_exit_tracker_gives_the_restarting_row() {
     use crate::failover::report::{Restart, VolumeEntry};
     use crate::failover::retire::Stale;
+    use crate::host::agent::tests::sealed_behind;
     let record = |generation: u64| ShardRecord {
         generation: crate::net::ownership::ShardGeneration::new(generation).unwrap(),
         ..crate::storage::store_tests::record()
@@ -620,17 +621,16 @@ fn the_exit_tracker_gives_the_restarting_row() {
             ExitStatus::Restarting(Restart::Refused(stale)),
             "{label}"
         );
-        assert_eq!(super::signal_on_entry(row, entry(&refused)), label);
-        assert_eq!(
-            super::fired_on_entries(row, &[entry(&refused)]),
-            1,
-            "{label}"
-        );
+        let sealed = sealed_behind(entry(&refused));
+        assert_eq!(super::signal_on_entry(row, sealed[1]), label);
+        assert_eq!(super::fired_on_entries(row, &sealed), 1, "{label}");
     }
     let mut exited = received();
     exited.observe(&withdrawn, Some(&record(4)));
     assert_eq!(status(&exited), controls::exit_restarting().clean);
-    assert_eq!(super::fired_on_entries(row, &[entry(&exited)]), 0);
+    let sealed = sealed_behind(entry(&exited));
+    assert_eq!(super::signal_on_entry(row, sealed[1]), "exited");
+    assert_eq!(super::fired_on_entries(row, &sealed), 0);
 }
 
 /// `exit-stuck`: an exit request whose authority withdrew, with the shard record still naming the tenure it was

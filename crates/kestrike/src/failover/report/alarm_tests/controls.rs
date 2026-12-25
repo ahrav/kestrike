@@ -15,10 +15,10 @@ use crate::failover::report::status::{
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
-    Captures, ClockClass, Damage, Ended, Enumeration, Envelope, Exit, ExitOperation, ExitStatus,
-    Gauge, HostState, LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery,
-    RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, Registrants, ReportKey, Restart,
-    Retention, StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId,
+    Captures, ClockClass, Damage, Ended, EndedExit, Enumeration, Envelope, Exit, ExitOperation,
+    ExitStatus, Gauge, HostState, LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole,
+    Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, Registrants, ReportKey,
+    Restart, Retention, StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId,
 };
 use crate::failover::rollout::{Reason as GateReason, State as GateState};
 use crate::failover::serving::State;
@@ -886,7 +886,13 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("exit_restarting", |row, f| {
             let operation = ExitOperation::new([7; 16]).unwrap();
             let status = exit_restarting().pick(f);
-            entries(span(row), |_, e| e.exit = Some(Exit { operation, status }))
+            entries(span(row), |_, e| {
+                e.ended_exit = e.tenure.map(|tenure| EndedExit {
+                    exit: Exit { operation, status },
+                    tenure,
+                    withdrawal: Some(Withdrawal::Planned),
+                })
+            })
         }),
         ("exit_stuck", |row, f| {
             let operation = ExitOperation::new([8; 16]).unwrap();
