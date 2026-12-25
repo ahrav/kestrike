@@ -179,6 +179,22 @@ impl Another {
     }
 }
 
+type Run<'a> = Box<dyn FnOnce() -> Result<(), BootMarkRefusal> + 'a>;
+
+/// A removal over `state` with the inode and the bytes of the file it is to remove: a lift of a mark laid
+/// there, or an admission over a stale mark.
+fn removal(state: &State, lift: bool) -> (u64, &'static str, Run<'_>) {
+    if lift {
+        let laid = state.lock.lay_boot_mark(BOOT).unwrap();
+        let run = Box::new(move || state.lock.lift_boot_mark(laid));
+        (inode(&state.mark()), BOOT, run)
+    } else {
+        fs::write(state.mark(), EARLIER).unwrap();
+        let run = Box::new(|| state.lock.admit_boot(Some(BOOT)));
+        (inode(&state.mark()), EARLIER, run)
+    }
+}
+
 /// REFUSED-BY-BOOT: a mark is current where it holds the running boot's id byte for byte, stale only where it
 /// and the running boot's id are two well-formed ids, malformed where its own bytes are no id, and unbooted
 /// where it holds an id and the running boot's does not read as one. A judgment that takes every mark of
@@ -233,9 +249,11 @@ fn a_mark_is_stale_only_as_one_well_formed_id_beside_another() {
 
 /// REFUSED-BY-BOOT: an admission refuses a mark of the running boot, a mark of no boot's id, a mark of
 /// another boot beside a running boot's id of no form, and every mark where the boot's id was not read, and
-/// an entry at the mark's name that is a directory or a link. Each refused entry stands as it stood, by its
+/// an entry at the mark's name that is a directory or a link, a link to nothing among them. Each refused entry
+/// stands as it stood, by its
 /// inode and its bytes. With no mark every start is admitted and nothing is written. An admission that takes
-/// an unread boot for one that admits, or that removes a mark it cannot tell stale, fails it.
+/// an unread boot for one that admits, or that removes a mark it cannot tell stale, fails it, and so does one
+/// that takes a link to nothing for no mark.
 #[test]
 fn an_admission_refuses_every_mark_it_cannot_tell_stale_and_leaves_it_standing() {
     let state = State::new();
@@ -286,7 +304,8 @@ fn an_admission_refuses_every_mark_it_cannot_tell_stale_and_leaves_it_standing()
         fs::remove_file(state.mark()).unwrap();
     }
 
-    // A directory and a link to another boot's mark: neither is read as a mark, and neither is followed.
+    // A directory and a link to another boot's mark: neither is read as a mark, and neither is followed. A
+    // link to nothing is an entry at the name as well, whatever the boot's id: it is no absent mark.
     fs::create_dir(state.mark()).unwrap();
     let before = state.entries();
     let answer = told(state.lock.admit_boot(Some(BOOT)));
@@ -299,6 +318,17 @@ fn an_admission_refuses_every_mark_it_cannot_tell_stale_and_leaves_it_standing()
     let answer = told(state.lock.admit_boot(Some(BOOT)));
     assert!(answer.starts_with("read: "), "a link: {answer}");
     assert_eq!(state.entries(), before, "a link");
+    fs::remove_file(state.mark()).unwrap();
+    symlink("nowhere", state.mark()).unwrap();
+    let before = state.entries();
+    for boot in [Some(BOOT), Some("b1"), None] {
+        let answer = told(state.lock.admit_boot(boot));
+        assert!(
+            answer.starts_with("read: "),
+            "a link to nothing in {boot:?}: {answer}"
+        );
+        assert_eq!(state.entries(), before, "a link to nothing in {boot:?}");
+    }
 }
 
 /// REFUSED-BY-BOOT and CREATE-ONLY across two boots: an admission removes another boot's mark behind a look,
@@ -750,20 +780,6 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 /// failed sync each fail it.
 #[test]
 fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_nothing() {
-    type Run<'a> = Box<dyn FnOnce() -> Result<(), BootMarkRefusal> + 'a>;
-    /// A removal over `state` with the inode and the bytes of the file it is to remove: a lift of a mark laid
-    /// there, or an admission over a stale mark.
-    fn removal(state: &State, lift: bool) -> (u64, &'static str, Run<'_>) {
-        if lift {
-            let laid = state.lock.lay_boot_mark(BOOT).unwrap();
-            let run = Box::new(move || state.lock.lift_boot_mark(laid));
-            (inode(&state.mark()), BOOT, run)
-        } else {
-            fs::write(state.mark(), EARLIER).unwrap();
-            let run = Box::new(|| state.lock.admit_boot(Some(BOOT)));
-            (inode(&state.mark()), EARLIER, run)
-        }
-    }
     let set_aside = format!("{MARK}.{}.aside", std::process::id());
     let pass = (RecordStep::Probe, Scripted::Pass);
     for lift in [true, false] {
@@ -822,5 +838,58 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
         assert_eq!(told(answer), "removal: StorageFull", "lift: {lift}");
         assert_eq!(steps(&reached), REMOVAL, "lift: {lift}");
         assert_eq!(state.entries(), [], "lift: {lift}");
+    }
+}
+
+/// REMOVES-ITS-FILE where a link stands at a name: a removal reads each name as the entry itself and follows
+/// no link. A link at the mark's name to the very file a lift holds, which stands under another name, is
+/// another entry than that file: the lift refuses as `Displaced` at its first look, and the link and the file
+/// stand. The same link put at the name behind a removal's look, for a lift and for a stale admission, is
+/// taken aside, read there as another entry than the removal's file, and renamed back: the link stands at the
+/// mark's name and the file under its other name. A look that follows a link takes the link for the removal's
+/// file and unlinks it.
+#[test]
+fn a_link_to_a_removal_s_own_file_is_another_entry_than_the_file() {
+    let state = State::new();
+    let laid = state.lock.lay_boot_mark(BOOT).unwrap();
+    fs::rename(state.mark(), state.dir.join("kept")).unwrap();
+    symlink("kept", state.mark()).unwrap();
+    assert_eq!(
+        fs::read(state.mark()).unwrap(),
+        BOOT.as_bytes(),
+        "premise: the link resolves to the laid file"
+    );
+    let before = state.entries();
+    let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.lift_boot_mark(laid));
+    assert_eq!(told(answer), "Displaced");
+    assert_eq!(steps(&reached), [RecordStep::Probe]);
+    assert_eq!(state.entries(), before);
+
+    for lift in [true, false] {
+        let state = State::new();
+        let (own, bytes, run) = removal(&state, lift);
+        let (mark, kept) = (state.mark(), state.dir.join("kept"));
+        let linking = at_step(RecordStep::Rename, 1, move || {
+            fs::rename(&mark, &kept).unwrap();
+            symlink("kept", &mark).unwrap();
+        });
+        let (answer, reached) = scripted_run(&[], linking, run);
+        assert_eq!(told(answer), "Displaced", "lift: {lift}");
+        assert_eq!(steps(&reached), RETURN, "lift: {lift}");
+        let entries = state.entries();
+        let named: Vec<_> = (entries.iter())
+            .map(|(name, _, bytes)| (name.as_str(), bytes.as_deref()))
+            .collect();
+        assert_eq!(
+            named,
+            [(MARK, None), ("kept", Some(bytes.as_bytes()))],
+            "lift: {lift}: the link at the mark's name and the file under its other name"
+        );
+        assert_eq!(entries[1].1, own, "lift: {lift}: the removal's own file");
+        assert_eq!(
+            fs::read_link(state.mark()).unwrap(),
+            Path::new("kept"),
+            "lift: {lift}"
+        );
     }
 }
