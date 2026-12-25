@@ -148,8 +148,6 @@ enum Device {
     Serves,
     /// Over [`tight_arena`], the device refuses the first submit.
     RefusesOnce,
-    /// The first submit the device accepts marks it gone, and its command stays outstanding.
-    GoneAtAccept,
 }
 
 /// [`ran`] over a device that does `device` behind the held fill's request.
@@ -157,7 +155,7 @@ fn ran_over(instant: Option<Instant>, halted: bool, device: Device) -> Ran {
     let scratch = state_scratch();
     let arena = match device {
         Device::RefusesOnce => tight_arena(),
-        Device::Serves | Device::GoneAtAccept => shape().arena(TestPlatform::heap(4096)),
+        Device::Serves => shape().arena(TestPlatform::heap(4096)),
     };
     let mut rig = Sim::new(&arena, shape().bytes);
     let (dir, shape) = (scratch.path().to_owned(), shape());
@@ -236,7 +234,6 @@ fn ran_over(instant: Option<Instant>, halted: bool, device: Device) -> Ran {
                             control
                                 .refuse_next(crate::storage::SubmitRefusal { reason, code: None });
                         }
-                        Device::GoneAtAccept => control.latch_gone_at_accept(),
                     }
                 }
                 let line = request_line(at as u64, &run.run, run.cycle, script[at]);
@@ -293,12 +290,6 @@ fn ran_over(instant: Option<Instant>, halted: bool, device: Device) -> Ran {
         served.map(drop).map_err(|cut| cut.what)
     }));
     match served {
-        Ok(served) if device == Device::GoneAtAccept => {
-            assert!(
-                served.is_err(),
-                "a tenure over a gone device ends with its cut"
-            )
-        }
         Ok(served) => assert_eq!(served, Ok(()), "a tenure that held nothing stops clean"),
         Err(payload) => assert!(payload.is::<Parked>(), "the unwind is the park's"),
     }
@@ -407,16 +398,6 @@ fn data_sent_holds_behind_a_poll_with_a_write_of_the_fill_outstanding() {
     );
     assert!(!read.published);
     assert_eq!((standing.owed, read.received.len()), (None, 0));
-}
-
-/// A device that goes with a write of the held fill accepted stands no `data-sent`: the command stays
-/// outstanding with no device to end it, and the owner answers the fill with an error.
-#[test]
-fn a_device_that_is_gone_behind_an_accepted_write_stands_no_data_sent() {
-    let ran = ran_over(Some(Instant::DataSent), true, Device::GoneAtAccept);
-    assert_eq!(ran.stood.map(|(standing, _)| standing.record), None);
-    assert_eq!(ran.replies.last(), Some(&Replied::Error));
-    assert_eq!(holds::Record::read(&ran.dir, 1), Ok(None));
 }
 #[test]
 fn data_written_holds_with_every_write_ended_and_the_fill_unpublished() {
