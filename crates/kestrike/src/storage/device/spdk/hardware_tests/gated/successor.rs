@@ -343,7 +343,7 @@ impl Taking {
             host: host(),
             instance,
         };
-        let (mut client, shard) = crate::soak::reconciler_client(lock)?;
+        let (mut client, shard) = crate::soak::store::reconciler_client(lock)?;
         let record = match client.read::<ShardRecord>(Key::Shard(shard)) {
             Ok(read) => read.into_value(),
             Err(StoreError::Absent) => return Err("the store holds no shard record".to_owned()),
@@ -573,7 +573,8 @@ impl Taking {
         let Some(words) = &self.words else {
             return Ok(());
         };
-        let (steps, _) = crate::soak::reconciler_client(lock).map_err(|why| (CARRIED, why))?;
+        let (steps, _) =
+            crate::soak::store::reconciler_client(lock).map_err(|why| (CARRIED, why))?;
         let mut steps = Reconciler::new(steps);
         let (gate, standby) = (HostGate::qualified(), StandbyGate::qualified());
         let (shard, holder, bounds) = (inputs.shard(), *inputs.holder(), inputs.bounds());
