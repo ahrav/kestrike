@@ -69,7 +69,6 @@ fn listed(phase: Option<&str>, op: Op, outcome: Outcome) -> bool {
         (None, ..) | (Some("load" | "refill"), Op::Get, _) => false,
         (_, Op::Get, Hit | Miss | Refused | Error | Mismatched) => true,
         (_, Op::Fill, Acked | Refused | Error) => true,
-        (Some("steady" | "restart"), Op::Invalidate | Op::Replace, Acked | Refused | Error) => true,
         _ => false,
     }
 }

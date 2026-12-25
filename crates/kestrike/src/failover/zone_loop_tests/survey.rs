@@ -154,18 +154,28 @@ fn reattached(number: u32, standby: u64) -> ShardRecords {
     records
 }
 
+fn serves(record: &ShardRecord) -> VolumeEntry {
+    let (shard, generation) = (record.shard.get(), record.generation.get());
+    VolumeEntry {
+        serving: Some(crate::failover::serving::State::Serving),
+        phase: Some(crate::failover::report::Phase::Serving),
+        ..super::observe::entry(record.active.as_str(), shard, generation, record.attempts)
+    }
+}
+
 fn unattached(number: u32, owner: u64, standby: Option<u64>, active: VolumeRecord) -> ShardRecords {
     let active = VolumeRecord {
         volume: volume(number),
         ..active
     };
+    let record = shard_record(number, owner, standby);
     ShardRecords {
-        record: shard_record(number, owner, standby),
+        record,
         active,
         spare: None,
         receipt: None,
         replacement: None,
-        entries: Vec::new(),
+        entries: vec![(record.owner, serves(&record))],
         held: false,
         unsent: false,
         judgement: VolumeJudgement {
@@ -329,6 +339,7 @@ fn plan_holding(
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     plan(observation, &context)
 }
@@ -375,6 +386,7 @@ fn plan_at(
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     plan(observation, &context)
 }
@@ -413,6 +425,7 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[u32]) -> Plan {
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -445,6 +458,7 @@ fn plan_under_moves(scene: &Scene, bounds: &ZoneBounds, moving: &Moves) -> Plan 
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -735,6 +749,7 @@ fn plan_owing(scene: &Scene, bounds: &ZoneBounds, debts: &Debts) -> Plan {
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     plan(&observation, &context)
 }
@@ -1330,6 +1345,7 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
             lapsed: &BTreeSet::new(),
             kept: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
+            fenced: &BTreeSet::new(),
         };
         let plan = plan(&observation, &context);
         for start in plan.starts {
@@ -1727,6 +1743,14 @@ fn host_side_labels_give_their_shard_its_blocker() {
     assert!(owner_entry(1, held_refused).1.encode().is_ok());
     assert_eq!(
         protected(held_refused),
+        at(Some(Blocker::RecordedHolderHold))
+    );
+    let held_unfenced = |entry: &mut VolumeEntry| {
+        entry.phase = Some(OwnerPhase::Held);
+        entry.recovery = refusal(RecoveryCheck::Unfenced);
+    };
+    assert_eq!(
+        protected(held_unfenced),
         at(Some(Blocker::RecordedHolderHold))
     );
     let device = protected(|entry| entry.phase = Some(OwnerPhase::Held));
@@ -2253,6 +2277,7 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     let plan = plan(&scene.observation(), &context);
     let order: Vec<u32> = reserves(&plan).iter().map(|(shard, _)| *shard).collect();
@@ -2943,6 +2968,7 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
             lapsed: &BTreeSet::new(),
             kept: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
+            fenced: &BTreeSet::new(),
         };
         plan(&scene.observation(), &context)
     };
@@ -3275,6 +3301,7 @@ fn a_current_slot_of_a_lost_host_is_reserved_for_another_candidate() {
     let end = Step::End {
         shard: shard(1),
         host: host(16),
+        fenced: false,
     };
     assert_eq!(plan.steps.len(), 2, "{:?}", plan.steps);
     assert_eq!(plan.steps[0], end);
@@ -4132,6 +4159,7 @@ fn a_slot_or_volume_that_admits_no_reservation_reads_closed() {
     let end = Step::End {
         shard: shard(1),
         host: c_host(),
+        fenced: false,
     };
     assert_eq!(plan.steps, [end]);
     assert_eq!(plan.inflight, 1);
@@ -4335,6 +4363,7 @@ fn a_full_volume_ends_a_third_attach_only_when_its_end_admits_the_candidate() {
     let end = Step::End {
         shard: shard(1),
         host: c_host(),
+        fenced: false,
     };
     let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
     let open = full().plan();
@@ -4372,6 +4401,7 @@ fn a_full_volume_ends_a_third_attach_only_when_its_end_admits_the_candidate() {
     let later = Step::End {
         shard: shard(1),
         host: host(222),
+        fenced: false,
     };
     assert_eq!(unbound(&[222]).steps, [later]);
     let mut slotted = full();
@@ -4415,12 +4445,14 @@ fn a_full_volume_ends_a_third_attach_for_the_slot_host_that_displaces_a_silent_s
             lapsed: &BTreeSet::new(),
             kept: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
+            fenced: &BTreeSet::new(),
         };
         plan(&scene.observation(), &context)
     };
     let end = Step::End {
         shard: shard(1),
         host: c_host(),
+        fenced: false,
     };
     let waiting = plan_of(&scene, &BTreeSet::new());
     let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
@@ -4451,6 +4483,7 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_move() {
     let end = Step::End {
         shard: shard(1),
         host: c_host(),
+        fenced: false,
     };
     let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
     for outside in [&[][..], &[13]] {
@@ -4479,6 +4512,7 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_device_failure_h
     let end = Step::End {
         shard: shard(1),
         host: c_host(),
+        fenced: false,
     };
     let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
     let open = slotted.plan();
@@ -4518,6 +4552,7 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_host_whose_report_shows_a_sta
     let end = Step::End {
         shard: shard(1),
         host: c_host(),
+        fenced: false,
     };
     let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
     let reads = |state: Option<State>| owner_entry(1, |entry| entry.serving = state).1;
@@ -4676,6 +4711,7 @@ fn plan_exposed(scene: &Scene, bounds: &ZoneBounds, exposure: &Exposure) -> Plan
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -4773,6 +4809,7 @@ fn a_full_volume_keeps_the_attach_of_a_live_deposed_owner_that_waits_and_ends_th
     let end = |number: u64| Step::End {
         shard: shard(1),
         host: host(number),
+        fenced: false,
     };
     let stands = owner_entry(1, |entry| entry.serving = Some(State::Serving)).1;
     scene.reports.get_mut(&12).unwrap().entries.push(stands);
@@ -4870,6 +4907,7 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_that_waits_for_an_in_flight_u
     let end = Step::End {
         shard: shard(1),
         host: c_host(),
+        fenced: false,
     };
     let unit = |plan: &Plan| (plan.shards[0].unit, plan.shards[1].unit);
     let two = bounds_with(|config| config.enroll_inflight_max = 2);
@@ -4898,6 +4936,7 @@ fn a_full_volume_ends_a_live_third_host_without_headroom_for_a_candidate_with_ro
     let end = Step::End {
         shard: shard(1),
         host: host(12),
+        fenced: false,
     };
     assert_eq!(
         state_of(&plan, 1),
@@ -5018,6 +5057,7 @@ fn a_slot_host_ended_or_ending_holds_no_in_flight_unit() {
     let end = Step::End {
         shard: shard(1),
         host: host(16),
+        fenced: false,
     };
     assert_eq!(ending.steps[0], end);
     let moved = reserves(&ending);
@@ -6292,6 +6332,7 @@ fn a_slot_host_that_cannot_progress_gives_its_shard_the_blocker_and_keeps_the_na
     let end = Step::End {
         shard: shard(1),
         host: host(14),
+        fenced: false,
     };
     assert_eq!(plan.steps, [end]);
     // With no recovery room on host 12, `choose` refuses the freed volume, so host 14 keeps its attach.
@@ -6915,6 +6956,7 @@ fn plan_on_tick(scene: &Scene, tick: u64) -> Plan {
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     plan(&scene.observation(), &context)
 }
@@ -7141,6 +7183,7 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
             lapsed: &BTreeSet::new(),
             kept: &BTreeSet::new(),
             stalled: &BTreeSet::new(),
+            fenced: &BTreeSet::new(),
         };
         plan(&scene.observation(), &context)
     };
@@ -7199,6 +7242,153 @@ fn an_ended_entry_with_its_pair_recorded_or_no_usable_listing_takes_no_detach_or
         assert_eq!(unwinds(&scene(true, listing)), [], "{listing:?}");
     }
     assert_eq!(unwinds(&scene(false, None)), []);
+}
+
+#[test]
+fn a_paired_attach_of_a_host_in_no_role_ends_only_while_the_records_owner_serves() {
+    use crate::failover::serving::State;
+    type Report = fn(&mut VolumeEntry);
+    let served: [(&str, HostEvidence, Option<Report>, bool); 12] = [
+        ("serving", HostEvidence::Live, Some(|_| {}), true),
+        (
+            "serving with no phase",
+            HostEvidence::Live,
+            Some(|entry| entry.phase = None),
+            true,
+        ),
+        (
+            "withheld with no phase",
+            HostEvidence::Live,
+            Some(|entry| (entry.phase, entry.withheld) = (None, true)),
+            false,
+        ),
+        (
+            "starting",
+            HostEvidence::Live,
+            Some(|entry| (entry.phase, entry.serving) = (Some(OwnerPhase::Starting), None)),
+            false,
+        ),
+        (
+            "recovering",
+            HostEvidence::Live,
+            Some(|entry| (entry.phase, entry.serving) = (Some(OwnerPhase::Recovering), None)),
+            false,
+        ),
+        (
+            "held",
+            HostEvidence::Live,
+            Some(|entry| (entry.phase, entry.serving) = (Some(OwnerPhase::Held), None)),
+            false,
+        ),
+        (
+            "withdrawn",
+            HostEvidence::Live,
+            Some(|entry| (entry.phase, entry.serving) = (None, Some(State::Withdrawn))),
+            false,
+        ),
+        ("no entry", HostEvidence::Live, None, false),
+        ("in conflict", HostEvidence::Conflict, Some(|_| {}), false),
+        ("unknown", HostEvidence::Unknown, Some(|_| {}), false),
+        ("lost", HostEvidence::Lost, Some(|_| {}), false),
+        ("unknown with no entry", HostEvidence::Unknown, None, false),
+    ];
+    type Change = fn(&mut Scene);
+    let leaving: [(&str, Change); 3] = [
+        ("lost", |scene| {
+            scene.verdicts.insert(14, HostEvidence::Lost);
+        }),
+        ("draining", |scene| drain(scene, 14)),
+        ("retired", |scene| {
+            let at = scene.listing.hosts.iter().position(|e| e.host == host(14));
+            scene.listing.hosts[at.unwrap()].state = DirectoryState::Retired;
+        }),
+    ];
+    for (why, leave) in leaving {
+        for (name, verdict, report, ends_paired) in served {
+            for paired in [true, false] {
+                let mut volume = lineage(&[(host(14), c_pair())]);
+                bind(&mut volume, 14);
+                if !paired {
+                    volume.pairs.retain(|recorded| recorded.host != host(14));
+                }
+                let mut scene = Scene::new(vec![records(1, OWNER, Some(13), volume)]);
+                leave(&mut scene);
+                scene.verdicts.insert(OWNER, verdict);
+                let entries = &mut scene.shards[0].entries;
+                match report {
+                    Some(change) => entries.iter_mut().for_each(|(_, entry)| change(entry)),
+                    None => entries.clear(),
+                }
+                let ended = ends(&scene.plan());
+                let wanted: &[u64] = if ends_paired || !paired { &[14] } else { &[] };
+                assert_eq!(ended, wanted, "{why}, paired {paired}, owner {name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_draining_slot_host_whose_paired_attach_waits_for_the_owners_service_yields_its_slot() {
+    let mut scene = Scene::standby_needs(1);
+    let mut active = VolumeRecord {
+        volume: volume(1),
+        ..lineage(&[(host(16), c_pair())])
+    };
+    bind(&mut active, 16);
+    scene.shards[0].active = active;
+    scene.census = census_of(&[(scene.shards[0].record, 16)]);
+    drain(&mut scene, 16);
+    let serving = scene.plan();
+    assert_eq!((ends(&serving), reserves(&serving).len()), (vec![16], 1));
+    scene.shards[0].entries.clear();
+    let plan = scene.plan();
+    assert_eq!(ends(&plan), [] as [u64; 0], "{:?}", plan.steps);
+    let moved = reserves(&plan);
+    assert!(moved.len() == 1 && moved[0].1 != 16, "{:?}", plan.steps);
+    assert_eq!(plan.steps.len(), 1, "{:?}", plan.steps);
+}
+
+#[test]
+fn the_capacity_end_leaves_the_owners_service_out_and_counts_a_pair_place_only_where_it_serves() {
+    let mut full = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
+    bind(&mut full, c_host().get());
+    let at_the_pair_cap = bounds_with(|c| c.owner.registrant_max = 3);
+    let below = bounds_with(|_| {});
+    type Change = fn(&mut Scene);
+    let silent: Change = |scene| scene.shards[0].entries.clear();
+    let lost: Change = |scene| {
+        scene.shards[0].entries.clear();
+        scene.verdicts.insert(OWNER, HostEvidence::Lost);
+    };
+    let rows: [(&str, Change, &ZoneBounds, bool); 6] = [
+        ("a serving owner", |_| {}, &below, true),
+        ("a silent owner", silent, &below, true),
+        ("a lost owner", lost, &below, true),
+        (
+            "a serving owner at the pair cap",
+            |_| {},
+            &at_the_pair_cap,
+            true,
+        ),
+        (
+            "a silent owner at the pair cap",
+            silent,
+            &at_the_pair_cap,
+            false,
+        ),
+        (
+            "a lost owner at the pair cap",
+            lost,
+            &at_the_pair_cap,
+            false,
+        ),
+    ];
+    for (name, change, bounds, ended) in rows {
+        let mut scene = Scene::new(vec![records(1, OWNER, None, full.clone())]);
+        change(&mut scene);
+        let wanted = if ended { vec![c_host().get()] } else { vec![] };
+        assert_eq!(ends(&scene.plan_under(bounds)), wanted, "{name}");
+    }
 }
 
 #[test]
@@ -7356,6 +7546,7 @@ fn the_reclaim_steps_follow_the_in_flight_steps_and_precede_the_reservations() {
     let end = Step::End {
         shard: shard(2),
         host: host(13),
+        fenced: false,
     };
     assert_eq!(plan.steps[..2], [designate, end], "{:?}", plan.steps);
     assert!(
@@ -9294,6 +9485,7 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     let plan = plan(&scene.observation(), &context);
     assert_eq!(reserves(&plan), [(1, 13)], "{:?}", plan.shards);
@@ -9492,6 +9684,7 @@ fn a_slotless_named_standbys_stuck_attach_ends_only_once_the_record_names_anothe
         let end = Step::End {
             shard: shard(1),
             host: host(13),
+            fenced: false,
         };
         assert_eq!(plan.steps, [end], "{verdict:?}");
         assert_eq!(state_of(&plan, 1), (ShardState::Protected, None));
@@ -9715,6 +9908,7 @@ fn a_full_volume_ends_no_attach_for_a_live_unenrolled_attach_at_the_pair_cap() {
     let end = Step::End {
         shard: shard(1),
         host: host(13),
+        fenced: false,
     };
     assert_eq!(plan.steps, [end]);
 }
@@ -9755,6 +9949,7 @@ fn plan_stuck_of(
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
+        fenced: &BTreeSet::new(),
     };
     plan(observation, &context)
 }
@@ -9790,6 +9985,7 @@ fn the_plans_refused_ends_keep_their_order_across_a_shard_whose_records_it_does_
     let end = |number: u32, third: u64| Step::End {
         shard: shard(number),
         host: host(third),
+        fenced: false,
     };
     let failed = Source::Store(StoreError::Unavailable);
     let absent = Source::Store(StoreError::Absent);
@@ -9836,6 +10032,7 @@ fn the_plans_refused_ends_leave_out_a_stuck_entry_whose_end_has_an_instance_to_b
     let refused = Step::End {
         shard: shard(1),
         host: host(14),
+        fenced: false,
     };
     assert_eq!(plan.refused, [refused]);
 }

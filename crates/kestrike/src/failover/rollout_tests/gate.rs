@@ -720,12 +720,19 @@ fn with_row(set: FormatSet, family: Family, versions: Versions) -> FormatSet {
     FormatSet::new(rows).unwrap()
 }
 
+fn product_block(atomic: u32, sealed: u32) -> Versions {
+    Versions {
+        reads: (atomic, sealed),
+        writes: (atomic, atomic),
+    }
+}
+
 #[test]
 fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_of_both() {
-    let current = FormatSet::current();
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     let block = Family::RecoveryBlock;
+    let current = with_row(FormatSet::current(), block, product_block(atomic, sealed));
     let writer = with_row(current, block, Versions::both(atomic, sealed));
     let peer = with_row(current, block, Versions::one(atomic));
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
@@ -761,10 +768,10 @@ fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_o
 
 #[test]
 fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_peer() {
-    let current = FormatSet::current();
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     let unread = Family::RecoveryBlock;
+    let current = with_row(FormatSet::current(), unread, product_block(atomic, sealed));
     let with_recovery = |versions: Versions| with_row(current, unread, versions);
     let writer = with_recovery(Versions::both(atomic, sealed));
     let peer = with_recovery(Versions::one(atomic));
@@ -788,7 +795,35 @@ fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_pe
     ] {
         assert_eq!(compatible(&present, &target), expected, "{what}");
     }
-    assert_eq!(current.versions(unread).reads, (atomic, sealed));
+    let declared = FormatSet::current().versions(unread);
+    assert_eq!(declared.reads, (atomic, sealed));
+}
+
+#[test]
+fn a_measure_build_declares_writes_of_the_sealed_root_and_a_product_build_the_atomic_root_alone() {
+    let current = FormatSet::current();
+    let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
+    let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
+    let block = Family::RecoveryBlock;
+    let seals = cfg!(feature = "measure");
+    let declared = match seals {
+        true => Versions::both(atomic, sealed),
+        false => product_block(atomic, sealed),
+    };
+    assert_eq!(current.versions(block), declared);
+    let peer = with_row(current, block, Versions::one(atomic));
+    let beside = |refusal: fn(Family) -> FormatRefusal| match seals {
+        true => Err(refusal(block)),
+        false => Ok(()),
+    };
+    assert_eq!(
+        compatible(&current, &peer),
+        beside(FormatRefusal::TargetReads)
+    );
+    assert_eq!(
+        compatible(&peer, &current),
+        beside(FormatRefusal::PresentReads)
+    );
 }
 
 fn checkpoint_builds(current: FormatSet) -> (FormatSet, FormatSet) {
@@ -1044,6 +1079,10 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
                 let (low, high) = crate::storage::store::WATERMARK_READS;
                 (low.into(), high.into())
             }
+            _ => range,
+        };
+        let range = match family {
+            Family::RecoveryBlock if cfg!(feature = "measure") => reads,
             _ => range,
         };
         assert_eq!(

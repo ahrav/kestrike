@@ -13,11 +13,13 @@ use std::time::{Duration, Instant};
 use spdk_sys as sys;
 
 use super::super::bringup::{self, ReleaseReport, ReleaseStage};
-use super::super::bringup_tests::{self, hosted_public_start, hosted_start, process_latch};
+use super::super::bringup_tests::{
+    self, hosted_public_start, hosted_start, process_latch, run_in_scratch,
+};
 use super::super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::env::Reservation;
-use super::super::hosted_tests::private_scratch;
+use super::super::hosted_tests::{LIVE, QUIET, private_scratch};
 use super::super::mempool::mbuf_room;
 use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
 use super::config_tests::{self, config};
@@ -40,6 +42,7 @@ use crate::net::{
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
+mod further_counts;
 mod port_counts;
 
 const KEY: [u8; 32] = [9; 32];
@@ -50,8 +53,25 @@ const FAR_US: u64 = 60_000_000;
 /// The time a case's wakes must arrive within.
 const PROMPT: Duration = Duration::from_secs(30);
 
+/// The time inside which a call that returned would have told its return, for a case that holds that none came behind a park.
+const UNRETURNED: Duration = Duration::from_millis(200);
+
 /// The seed of every link.
 const SEED: u64 = 0x5EED_3102;
+
+/// The libtest ID of the case whose linked start parks its polling thread for good, under which a child process runs its body, so the parked thread ends with that process.
+const IN_REACH: &str = "native::hosted::runtime_tests::a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_its_lock";
+
+/// The libtest IDs of the two cases of a start whose claim of its recorded function is refused, under which a child process runs each body: a start that parks where it is to be refused keeps its polling thread to that process's end.
+const UNBOUND: &str = "native::hosted::runtime_tests::a_start_whose_recorded_interface_stands_on_its_kernel_driver_is_refused_with_no_native_step";
+const UNOPENED: &str = "native::hosted::runtime_tests::a_start_whose_function_s_config_refuses_its_open_is_refused_with_no_native_step";
+
+/// The libtest ID of the sweep of the stages, whose starts each return: a wrong form of the rule parks one, and the child that runs the body then ends at its deadline.
+const SWEEP: &str =
+    "native::hosted::runtime_tests::a_failed_stage_returns_its_error_with_every_release_run";
+
+/// The notice a thread writes where it parks for a start whose network function is in reach, as the bind's runbook quotes it.
+const HELD_IN_REACH: &str = "the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back";
 
 /// The release of a start that came up and handed its port back: every stage behind the burst's, in order.
 const RELEASE: [ReleaseStage; 11] = [
@@ -96,6 +116,8 @@ pub(crate) struct Gate {
     requests: AtomicUsize,
     /// The READY frames the driver's transport handed in from the link.
     readies: AtomicUsize,
+    /// The HELLO frames the link took from the driver's sends: the first of each opening and each resend of one.
+    hellos: AtomicUsize,
     /// What a case asks of the owner's side, which the polling thread's hook carries out once, ahead of the owner's turn, with this lock held.
     order: Mutex<Option<Order>>,
     /// The reclaims made on the lent transport.
@@ -108,6 +130,16 @@ pub(crate) struct Gate {
     returns: AtomicU64,
     /// Whether the driver's transport has one header buffer: a send takes one frame with it, and takes the next only behind a cleanup, where the device returns the buffer.
     one_header: AtomicBool,
+    /// Whether the driver's transport fails each call ahead of the link: a receive with the platform's `EIO`, a send with its `ESTALE`, so a poll's last failure tells which of the two came last. It wins over every other switch of the gate: a send it fails reaches neither the set-aside frame, the one header nor the uncertain post, and leaves an armed uncertain post armed.
+    failing: AtomicBool,
+    /// The receives the driver's transport failed while it was failing.
+    failed_receives: AtomicUsize,
+    /// The sends the driver's transport failed while it was failing.
+    failed_sends: AtomicUsize,
+    /// The sends of which the driver's transport took fewer frames than it was offered and one at least, with no error.
+    short_sends: AtomicUsize,
+    /// The sends of which the driver's transport took none while its one header buffer was out, with no error.
+    empty_sends: AtomicUsize,
 }
 
 /// What an armed turn's reclaim runs on the polling thread, ahead of the link's own reclaim, where the port's burst runs its recovery.
@@ -143,7 +175,7 @@ struct Cut {
     withheld: Replies,
 }
 
-/// A transport on loan from a link's end that drops, behind its receive, the datagrams the gate's armed cut withholds, so the driver never sees them, that answers the INVALIDATE the gate marked with an uncertain post, as the port's burst answers a post its device may have taken, and that runs the act the gate armed in the reclaim of the turn that took the armed frame; with none of the three armed it passes every call through.
+/// A transport on loan from a link's end that drops, behind its receive, the datagrams the gate's armed cut withholds, so the driver never sees them, that answers the INVALIDATE the gate marked with an uncertain post, as the port's burst answers a post its device may have taken, that runs the act the gate armed in the reclaim of the turn that took the armed frame, and that fails each receive and each send while the gate says it is failing; with none of these armed and more than one header buffer it passes every call through.
 struct Cutting<'t, D> {
     end: &'t mut D,
     gate: &'t Gate,
@@ -189,6 +221,11 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         into: &mut [Option<PacketLease<'p>>],
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
+        if self.gate.failing.load(Ordering::SeqCst) {
+            self.gate.failed_receives.fetch_add(1, Ordering::SeqCst);
+            let code = Some(libc::EIO);
+            return Err(DatagramError::Failed { code });
+        }
         let received = self.end.receive(pool, into, meta)?;
         let carries = |lease: &Option<PacketLease<'_>>, kind: Kind| {
             let header =
@@ -237,6 +274,11 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        if self.gate.failing.load(Ordering::SeqCst) {
+            self.gate.failed_sends.fetch_add(1, Ordering::SeqCst);
+            let code = Some(libc::ESTALE);
+            return Err(DatagramError::Failed { code });
+        }
         if self.poisoned {
             self.gate.refused.fetch_add(1, Ordering::SeqCst);
             let code = Some(libc::EIO);
@@ -245,8 +287,11 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         // The one header: a send takes one frame while the buffer stands free, and none while the device holds it.
         let one = self.gate.one_header.load(Ordering::SeqCst);
         if one && (self.spent || batch.is_empty()) {
+            let took_none = usize::from(!batch.is_empty());
+            self.gate.empty_sends.fetch_add(took_none, Ordering::SeqCst);
             return Ok(0);
         }
+        let offered = batch.len();
         let batch = if one { &batch[..1] } else { batch };
         let invalidates = |datagram: &Outgoing<'_, '_>| {
             let header = Message::decode(0, 0, 0, datagram.header).header;
@@ -268,6 +313,8 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         }
         let taken = self.end.send(batch)?;
         self.spent = one && taken > 0;
+        let short = usize::from(0 < taken && taken < offered);
+        self.gate.short_sends.fetch_add(short, Ordering::SeqCst);
         let invalidates = batch[..taken].iter().filter(|frame| invalidates(frame));
         (self.gate.invalidates).fetch_add(invalidates.count(), Ordering::SeqCst);
         // A case's witness of a request offered to the owner: each datagram the link took whose first frame asks for a key.
@@ -279,21 +326,28 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         let requests = batch[..taken].iter().filter(asks).count();
         self.gate.requests.fetch_add(requests, Ordering::SeqCst);
         // A case's witness of a payload send: each PUT DATA frame among the datagrams the link took.
-        let data = batch[..taken].iter().filter(|sent| carries_put_data(sent));
+        let data = batch[..taken]
+            .iter()
+            .filter(|sent| carries(sent, Kind::PutData));
         (self.gate.put_data).fetch_add(data.count() as u64, Ordering::SeqCst);
+        // A case's witness of an opening: each HELLO among the datagrams the link took.
+        let hellos = batch[..taken]
+            .iter()
+            .filter(|sent| carries(sent, Kind::Hello));
+        (self.gate.hellos).fetch_add(hellos.count(), Ordering::SeqCst);
         Ok(taken)
     }
 }
 
-/// Whether `datagram` is a PUT DATA frame, by its bytes as the link carries them: the header and each payload piece behind it. The copy it reads them from is the case's own, so it stays out of the polling thread's count of allocations.
-fn carries_put_data(datagram: &Outgoing<'_, '_>) -> bool {
+/// Whether `datagram` is a frame of `kind`, by its bytes as the link carries them: the header and each payload piece behind it. The copy it reads them from is the case's own, so it stays out of the polling thread's count of allocations.
+fn carries(datagram: &Outgoing<'_, '_>, kind: Kind) -> bool {
     crate::instrument::unmeasured(|| {
         let mut bytes = datagram.header.to_vec();
         for piece in &datagram.payload {
             bytes.extend_from_slice(piece.bytes());
         }
         let header = Message::decode(0, 1, 0, &bytes).header;
-        header.is_some_and(|header| header.kind == Kind::PutData)
+        header.is_some_and(|header| header.kind == kind)
     })
 }
 
@@ -457,11 +511,24 @@ fn paused_behind(
     ended_us
 }
 
-/// One scripted process: the latch its starts share, the gate of its polling threads, and the starts whose polling thread reached its stages.
+/// One scripted process: the latch its starts share, the gate of its polling threads, the starts whose polling thread reached its stages, and what the script of the last such start recorded.
 struct Scripted {
     latch: &'static AtomicBool,
     gate: Arc<Gate>,
     reached: Arc<AtomicUsize>,
+    recorded: Arc<Mutex<Option<Arc<bringup_tests::Steps>>>>,
+    /// The command register the scripted network function of each start reads from the environment's stage on, where a case sets one.
+    function: Option<u16>,
+    /// The acquisition stage that refuses in each start on the public start's path, where a case sets one.
+    refuses: Option<bringup::Stage>,
+    /// The driver the scripted host shows the recorded network function bound to in each start, where a case sets one: unset, `vfio-pci`.
+    driver: Option<&'static str>,
+    /// Whether the scripted network function of each start refuses its open.
+    unopenable: bool,
+    /// The fault the scripted stages plant in each start, where a case sets one.
+    staged: Option<bringup_tests::Plant>,
+    /// Whether the access each start claims to its scripted function's command register takes no write.
+    unwritable: bool,
 }
 
 impl Scripted {
@@ -470,7 +537,20 @@ impl Scripted {
             latch: process_latch(),
             gate: Arc::default(),
             reached: Arc::default(),
+            recorded: Arc::default(),
+            function: None,
+            refuses: None,
+            driver: None,
+            unopenable: false,
+            staged: None,
+            unwritable: false,
         }
+    }
+
+    /// What the script of the last start whose polling thread reached its stages recorded: the opens of the scripted network function for a clear of its bus mastering, and that function's command register as the start's stages left it, among it.
+    fn steps(&self) -> Arc<bringup_tests::Steps> {
+        let recorded = self.recorded.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(recorded.as_ref().expect("a start reached its stages"))
     }
 
     /// A start from `config` over the process's scripted stages, whose acquisition stage `fail` refuses, with `plant` on its polling thread.
@@ -480,15 +560,38 @@ impl Scripted {
         fail: Option<bringup::Stage>,
         plant: Option<Plant>,
     ) -> Result<Runtime, StartError> {
+        self.start_with(config, fail, plant, || {})
+    }
+
+    /// [`start`](Self::start) with `on_polling_thread` run on the start's polling thread ahead of its stages, where a case sets what a park of that thread tells.
+    fn start_with(
+        &self,
+        config: Config,
+        fail: Option<bringup::Stage>,
+        plant: Option<Plant>,
+        on_polling_thread: impl FnOnce() + Send + 'static,
+    ) -> Result<Runtime, StartError> {
         let (gate, reached) = (Arc::clone(&self.gate), Arc::clone(&self.reached));
+        let recorded = Arc::clone(&self.recorded);
+        let function = self.function;
+        let (driver, unopenable) = (self.driver, self.unopenable);
+        let (staged, unwritable) = (self.staged, self.unwritable);
         // The scripted stages hold the ring's bound and the reserve they are given to the configuration's own.
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
         hosted_start(config, self.latch, move |script| {
             reached.fetch_add(1, Ordering::SeqCst);
+            let counted = Some(Arc::clone(&script.counted));
+            *recorded.lock().unwrap_or_else(PoisonError::into_inner) = counted;
             script.fail.set(fail);
+            script.function.set(function);
+            script.driver.set(driver);
+            script.unopenable.set(unopenable);
+            script.plant.set(staged);
+            script.unwritable.set(unwritable);
             script.sized.set(Some(sized));
             PLANT.set(plant);
+            on_polling_thread();
             Box::new(move |_| gate.pass())
         })
     }
@@ -879,78 +982,283 @@ fn of_two_overlapping_starts_one_gives_the_runtime_and_the_other_reads_started()
     }
 }
 
-/// Record `b-start-needs-no-owner-and-runs-once`: a stage that refuses returns its typed error with the stage's name behind a release that ran to its end, for each stage of the bring-up and for the runtime's own driver stage, which stands behind the burst's.
+/// Record `b-start-needs-no-owner-and-runs-once`: a stage that refuses returns its typed error with the stage's name behind a release that ran to its end, for each stage of the bring-up and for the runtime's own driver stage, which stands behind the burst's. A linked start that ends so behind its environment's probe with no stop of a port proven has cleared its network function's bus mastering, once, where it returns.
+///
+/// The case rejects a clear that the client program's own steps make, which a linked start does not run.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_failed_stage_returns_its_error_with_every_release_run() {
-    for (at, stage) in bringup_tests::UP.into_iter().enumerate() {
-        // The runtime's own caller stage leases no device and refuses nothing.
-        if matches!(
-            stage,
-            bringup::Stage::CallerAttach | bringup::Stage::CallerCheck
-        ) {
-            continue;
+    // A wrong form of the rule parks one of these starts, which the child's deadline then ends.
+    crate::exact_child::run(SWEEP, Duration::from_secs(120), || {
+        for (at, stage) in bringup_tests::UP.into_iter().enumerate() {
+            // The runtime's own caller stage leases no device and refuses nothing.
+            if matches!(
+                stage,
+                bringup::Stage::CallerAttach | bringup::Stage::CallerCheck
+            ) {
+                continue;
+            }
+            // A start refused in its environment's stage holds no port of its function, so it returns only over a function that reads bus mastering off: this row scripts that register.
+            let scene = Scripted {
+                function: (stage == bringup::Stage::Environment).then_some(QUIET),
+                ..Scripted::new()
+            };
+            let refused = scene.start(config(), Some(stage), None).err();
+            let Some(StartError::Stage(refusal)) = refused else {
+                panic!("{stage:?} refuses the start: {refused:?}");
+            };
+            let StageRefusal {
+                stage: named,
+                cause,
+                release,
+                times,
+            } = *refusal;
+            assert_eq!(named, Stage::Dataplane(stage));
+            let Failure::Dataplane(error) = cause else {
+                panic!("{stage:?} refuses with the bring-up's own error: {cause:?}");
+            };
+            assert_eq!(error.stage(), Some(stage));
+            let completed: Vec<_> = times.iter().map(|(stage, _)| *stage).collect();
+            assert_eq!(completed, bringup_tests::UP[..at], "{stage:?}");
+            let release = release.expect("the release ran to its end").stages;
+            let unmapped = release.last() == Some(&ReleaseStage::ArenaRelease);
+            assert_eq!(
+                unmapped,
+                at > 0,
+                "{stage:?}: a mapped arena is released last"
+            );
+            // The network function where the start has returned. A start refused at its arena's stage probed nothing and asks nothing of its function. One refused at the registration or at the port's attach stopped no port, and its environment holds its port, so the start clears the function's bus mastering itself, once. One refused in the environment's stage holds no port: it writes nothing and returns over a register that reads bus mastering off, which the row scripts. Behind the attach the release's proven stop of the port cleared it, and the start asks for no second stop.
+            let cleared = match stage {
+                bringup::Stage::Arena => (0, Some(LIVE)),
+                bringup::Stage::Environment
+                | bringup::Stage::Registration
+                | bringup::Stage::PortAttach => (1, Some(QUIET)),
+                _ => (0, Some(QUIET)),
+            };
+            let steps = scene.steps();
+            let function = (steps.clears(), steps.function());
+            assert_eq!(function, cleared, "{stage:?}: the function");
+            // The arena's stage refuses ahead of the point where the environment spends the process's one start.
+            let again = scene.start(config(), None, None);
+            match again {
+                Ok(runtime) => {
+                    assert_eq!(at, 0, "{stage:?}: a start behind a spent environment");
+                    drop(runtime);
+                }
+                Err(error) => assert_eq!((at > 0, error), (true, StartError::Started), "{stage:?}"),
+            }
         }
+        // The driver's stage: the engine's client refuses fetch boxes below one fetch window, on the polling thread, and the port goes back to the ordered release with its proof. Boxes above the receive view's data capacity are the driver's own to refuse, ahead of the client's build.
         let scene = Scripted::new();
-        let refused = scene.start(config(), Some(stage), None).err();
+        let mut unheld = config();
+        unheld.clients[0].fetch.boxes = unheld.clients[0].fetch.window - 1;
+        let refused = scene.start(unheld, None, None).err();
         let Some(StartError::Stage(refusal)) = refused else {
-            panic!("{stage:?} refuses the start: {refused:?}");
+            panic!("the driver's stage refuses the start: {refused:?}");
         };
         let StageRefusal {
-            stage: named,
+            stage,
             cause,
             release,
             times,
         } = *refusal;
-        assert_eq!(named, Stage::Dataplane(stage));
-        let Failure::Dataplane(error) = cause else {
-            panic!("{stage:?} refuses with the bring-up's own error: {cause:?}");
-        };
-        assert_eq!(error.stage(), Some(stage));
-        let completed: Vec<_> = times.iter().map(|(stage, _)| *stage).collect();
-        assert_eq!(completed, bringup_tests::UP[..at], "{stage:?}");
-        let release = release.expect("the release ran to its end").stages;
-        let unmapped = release.last() == Some(&ReleaseStage::ArenaRelease);
+        let boxes = DriverError::Client(ClientError::Fetch(FetchCoreError::Boxes));
+        assert_eq!((stage, cause), (Stage::Driver, Failure::Driver(boxes)));
         assert_eq!(
-            unmapped,
-            at > 0,
-            "{stage:?}: a mapped arena is released last"
+            times.len(),
+            bringup_tests::UP.len(),
+            "every stage of the bring-up ran"
         );
-        // The arena's stage refuses ahead of the point where the environment spends the process's one start.
-        let again = scene.start(config(), None, None);
-        match again {
-            Ok(runtime) => {
-                assert_eq!(at, 0, "{stage:?}: a start behind a spent environment");
-                drop(runtime);
-            }
-            Err(error) => assert_eq!((at > 0, error), (true, StartError::Started), "{stage:?}"),
-        }
-    }
-    // The driver's stage: the engine's client refuses fetch boxes below one fetch window, on the polling thread, and the port goes back to the ordered release with its proof. Boxes above the receive view's data capacity are the driver's own to refuse, ahead of the client's build.
-    let scene = Scripted::new();
-    let mut unheld = config();
-    unheld.clients[0].fetch.boxes = unheld.clients[0].fetch.window - 1;
-    let refused = scene.start(unheld, None, None).err();
-    let Some(StartError::Stage(refusal)) = refused else {
-        panic!("the driver's stage refuses the start: {refused:?}");
+        assert_eq!(release.expect("the release ran to its end").stages, RELEASE);
+        let steps = scene.steps();
+        let function = (steps.clears(), steps.function());
+        assert_eq!(function, (0, Some(QUIET)), "the port's own stop");
+    });
+}
+
+/// A start of `refusing`, whose claim of its recorded network function is to be refused, and then a start of the same process with nothing scripted. The first runs on a thread of its own, since a start that goes on to its stages can park. It is refused as its mappings', with no stage called and no attempt at a clear, and it leaves the process's one start unspent, so the second comes up. Returns the scripted function's command register as the first start's stages left it.
+fn refused_at_its_claim(refusing: Scripted, what: &str) -> Option<u16> {
+    let latch = refusing.latch;
+    let scene = Arc::new(refusing);
+    let (told, ended) = mpsc::channel();
+    let (starter, parks) = (Arc::clone(&scene), told.clone());
+    let start = thread::spawn(move || {
+        // This runs on the polling thread, where a park writes its notice.
+        let on_polling_thread = move || {
+            crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                let _ = parks.send(Err(why.to_owned()));
+            })));
+        };
+        // The port's attach refuses where a start gets to it, as it does for a function the environment holds no port of.
+        let attach = Some(bringup::Stage::PortAttach);
+        let started = starter.start_with(config(), attach, None, on_polling_thread);
+        let _ = told.send(Ok(started.map(drop)));
+    });
+    let ended = ended.recv_timeout(PROMPT);
+    let started = match ended.expect("the start returns or its polling thread parks") {
+        Ok(started) => started,
+        Err(notice) => panic!("{what}: the start went on to its stages and parked: {notice}"),
     };
-    let StageRefusal {
-        stage,
-        cause,
-        release,
-        times,
-    } = *refusal;
-    let boxes = DriverError::Client(ClientError::Fetch(FetchCoreError::Boxes));
-    assert_eq!((stage, cause), (Stage::Driver, Failure::Driver(boxes)));
-    assert_eq!(
-        times.len(),
-        bringup_tests::UP.len(),
-        "every stage of the bring-up ran"
-    );
-    assert_eq!(release.expect("the release ran to its end").stages, RELEASE);
+    start.join().expect("a start that returned ends its thread");
+    match started.err() {
+        Some(StartError::Config(error)) => assert_eq!(error.field(), "mappings", "{what}"),
+        other => panic!("{what}: refused as the configuration's: {other:?}"),
+    }
+    let steps = scene.steps();
+    assert_eq!(steps.read(), (0, 0), "{what}: no stage is called");
+    assert_eq!(steps.clears(), 0, "{what}: no attempt at a clear");
+    let unspent = !latch.load(Ordering::Acquire);
+    assert!(unspent, "{what}: the process's one start is unspent");
+    let corrected = Scripted {
+        latch,
+        ..Scripted::new()
+    };
+    let runtime = corrected.start(config(), None, None);
+    drop(runtime.unwrap_or_else(|error| panic!("{what}: the corrected start: {error:?}")));
+    steps.function()
+}
+
+/// A start whose recorded network interface does not stand on `vfio-pci` is refused where it claims the function, ahead of its bring-up: the record is this boot's, and the function at its address stands on the kernel's driver, as a release leaves it that restored the driver and then failed to remove its record. The start is refused as its mappings', no stage is called, the function's command register is as it stood, and the process's one start is unspent, so a start over the function back on `vfio-pci` comes up in the same process.
+///
+/// The case rejects a start that goes by the recorded address alone: it probes, is refused at its port's attach, and then clears the bus mastering of a function that another driver serves.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_recorded_interface_stands_on_its_kernel_driver_is_refused_with_no_native_step() {
+    crate::exact_child::run(UNBOUND, Duration::from_secs(120), || {
+        let unbound = Scripted {
+            driver: Some("ena"),
+            ..Scripted::new()
+        };
+        let left = refused_at_its_claim(unbound, "an interface on its kernel driver");
+        assert_eq!(left, Some(LIVE), "the function's register is as it stood");
+    });
+}
+
+/// A start whose recorded function's `config` refuses its open is refused where it claims the function, ahead of its bring-up, as its mappings': no stage is called, nothing parks, and the process's one start is unspent, so a start over a function that opens comes up in the same process.
+///
+/// The case rejects a start that opens the function only where it ends: it probes first, and then parks for a refusal that stood before its environment's initialization.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_function_s_config_refuses_its_open_is_refused_with_no_native_step() {
+    crate::exact_child::run(UNOPENED, Duration::from_secs(120), || {
+        let unopened = Scripted {
+            unopenable: true,
+            ..Scripted::new()
+        };
+        refused_at_its_claim(unopened, "a function whose `config` refuses its open");
+    });
+}
+
+/// A linked start whose network function's clear is not shown does not return, and keeps the lock of its mappings' directory: on the public start's own path, over a function whose command register reads all zeroes, a start refused at its port's attach makes its one attempt at the clear behind a release that ran to its end, and its polling thread then parks for good with the notice of a function in reach. The caller's `start` waits on that thread and gets no refusal, and no other holder takes the lock. The same start over a function whose clear reads back returns its refusal and gives the lock back. A stop is held the same way: a start that came up and is stopped, whose port's own stop cleared a live register and read the clear back, whose release then holds at the header pool, ahead of the undo, and whose own clear fails at its write, parks its polling thread with the same notice, and the caller's `stop` gets no report while the lock stays held. Each call that is not to return is witnessed so: its result is bound and its return told ahead of the result's drop, and no return is told behind the notice.
+///
+/// The case rejects a linked start that returns a refusal a service can pass on unread while its device may still write memory; one that parks behind a clear that read back; one that gives the lock back behind a release that ran to its end though its function is in reach; and a stop that returns a held report behind a clear that was not shown.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_its_lock() {
+    run_in_scratch(IN_REACH, Duration::from_secs(120), || {
+        let attach = Some(bringup::Stage::PortAttach);
+        // The scripted stages a start refused at its port's attach calls: four acquisitions and, with no port to stop, the undo, the environment's finish and the arena's release.
+        let released = (4, 3);
+        let stopped = Bound::new("in-reach-stopped");
+        let scene = Scripted {
+            refuses: attach,
+            ..Scripted::new()
+        };
+        let refused = scene.public(stopped.config()).0.err();
+        let Some(StartError::Stage(refusal)) = refused else {
+            panic!("the port's attach refuses the start: {refused:?}");
+        };
+        assert_eq!(refusal.stage, Stage::Dataplane(bringup::Stage::PortAttach));
+        let steps = scene.steps();
+        assert_eq!((steps.read(), steps.clears()), (released, 1));
+        assert_eq!(steps.function(), Some(QUIET), "the clear read back");
+        assert!(!stopped.held(), "a stopped function gives the lock back");
+
+        let unshown = Bound::new("in-reach-unshown");
+        let scene = Arc::new(Scripted {
+            refuses: attach,
+            function: Some(0),
+            ..Scripted::new()
+        });
+        let (told, parked) = mpsc::channel();
+        let (starter, config) = (Arc::clone(&scene), unshown.config());
+        let returns = told.clone();
+        let start = thread::spawn(move || {
+            // The maker runs on the polling thread, where the park's notice is written.
+            let on_polling_thread = move || -> Box<dyn FnMut(u64)> {
+                crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                    let _ = told.send(Some(why.to_owned()));
+                })));
+                Box::new(|_| {})
+            };
+            // A RETURN IS WITNESSED AS A RETURN: the start's result is bound, its return told, and only then dropped.
+            let started = starter.public_with(config, on_polling_thread);
+            let _ = returns.send(None);
+            drop(started);
+        });
+        let notice = parked.recv_timeout(PROMPT);
+        let in_reach = Some(HELD_IN_REACH.to_owned());
+        assert_eq!(notice, Ok(in_reach.clone()), "the polling thread parks");
+        let returned = parked.recv_timeout(UNRETURNED);
+        let waiting = Err(mpsc::RecvTimeoutError::Timeout);
+        assert_eq!(returned, waiting, "the start returned a refusal");
+        let steps = scene.steps();
+        assert_eq!(
+            (steps.read(), steps.clears()),
+            (released, 1),
+            "one attempt at the clear, behind the release"
+        );
+        assert!(
+            unshown.held(),
+            "the parked thread keeps the lock behind a release that ran to its end"
+        );
+        // The start's thread waits on the parked polling thread for the life of this process.
+        std::mem::forget(start);
+
+        // A start that came up and is stopped: the port's own stop clears a live register and reads the clear back, the release then holds at the header pool, ahead of the undo, and the start's own clear fails at its write. The stop returns no report.
+        let stopping = Bound::new("in-reach-stopping");
+        let scene = Scripted {
+            staged: Some(bringup_tests::Plant::Refuse(ReleaseStage::HeaderPool)),
+            unwritable: true,
+            ..Scripted::new()
+        };
+        let (told, parked) = mpsc::channel();
+        let returns = told.clone();
+        let on_polling_thread = move || -> Box<dyn FnMut(u64)> {
+            crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                let _ = told.send(Some(why.to_owned()));
+            })));
+            Box::new(|_| {})
+        };
+        let started = scene.public_with(stopping.config(), on_polling_thread).0;
+        let runtime = started.expect("the start comes up");
+        let stop = thread::spawn(move || {
+            let report = runtime.stop();
+            let _ = returns.send(None);
+            drop(report);
+        });
+        let notice = parked.recv_timeout(PROMPT);
+        assert_eq!(notice, Ok(in_reach), "the polling thread parks at the stop");
+        let returned = parked.recv_timeout(UNRETURNED);
+        assert_eq!(returned, waiting, "the stop returned a report");
+        let steps = scene.steps();
+        assert_eq!(steps.clears(), 1, "one attempt at the clear");
+        assert!(stopping.held(), "the parked thread keeps the lock");
+        // The stop's thread waits on the parked polling thread for the life of this process.
+        std::mem::forget(stop);
+    });
 }
 
 /// A refusal the start makes ahead of any native step names its field, spawns no polling thread, so no stage is acquired, and the corrected value starts in the same process: every bound of the configuration's own cases, refused here by the start.
@@ -1794,7 +2102,7 @@ fn the_lent_transport_serves_behind_two_refused_builds_and_a_whole_run() {
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// A runtime from `config` over the simulated link, once its owner's READY came in: the start awaited no session, so the case waits here until the driver's transport handed in a READY frame of the owner, and two passes of the polling thread more, so the turn whose poll took that READY has ended. Returns the runtime and the READY frames handed in by then.
+/// A runtime from `config` over the simulated link, once its client took its owner's READY: the start awaited no session, so the case waits here until the driver's transport handed in a READY frame of the owner, and two passes of the polling thread more, so the turn whose poll read that frame has ended, and then until the client took a READY of the shard the fixtures' owners announce, as [`taken`] reads it. Returns the runtime and the READY frames handed in by then.
 fn link_heard(config: Config, gate: &Arc<Gate>) -> (Runtime, usize) {
     let runtime = link_start(config, None, gate, Custody::Lent).expect("the link starts");
     let began = Instant::now();
@@ -1803,6 +2111,7 @@ fn link_heard(config: Config, gate: &Arc<Gate>) -> (Runtime, usize) {
         thread::sleep(Duration::from_micros(200));
     }
     gate.passed(2);
+    taken(&runtime.handle(), announced());
     (runtime, gate.readies.load(Ordering::SeqCst))
 }
 
@@ -1894,7 +2203,7 @@ fn ordered(gate: &Gate, order: Order) {
     gate.passed(2);
 }
 
-/// Returns once the driver's transport handed in a READY frame beyond the `heard` it had handed in, and two passes of the polling thread more, so the turn whose poll took that READY has ended.
+/// Returns once the driver's transport handed in a READY frame beyond the `heard` it had handed in, and two passes of the polling thread more, so the turn whose poll read that frame has ended. The frame is a READY that came in, which may have activated no session: [`taken`] waits for the session an activating READY left.
 fn ready_beyond(gate: &Gate, heard: usize) {
     let began = Instant::now();
     while gate.readies.load(Ordering::SeqCst) <= heard {
@@ -1904,25 +2213,108 @@ fn ready_beyond(gate: &Gate, heard: usize) {
     gate.passed(2);
 }
 
+/// The activating READYs the client took so far, as the driver's row of the runtime's one endpoint reads them behind the last finished turn.
+fn takings(handle: &Handle) -> u64 {
+    handle.peer().map_or(0, |row| row.session.activations)
+}
+
+/// [`taken_between`] for a case whose polling thread runs: the wait sleeps between two reads of the row.
+fn taken(handle: &Handle, shard: u32) {
+    taken_between(handle, shard, || thread::sleep(Duration::from_micros(200)));
+}
+
+/// Returns once the client took an activating READY that names `shard`: the driver's row of the runtime's one endpoint, as a finished turn of the serving loop left it, reads an active session under that shard. A session that already stands under `shard` ends the wait at once, so a case waits here for a first session or for another shard than the standing session's. A READY frame the transport handed in may have activated no session: the client drops the READY of an opening it abandoned, as the session policy abandons an opening that is still in flight behind the poll of a turn that comes twice the opening time or more behind the turn that opened, and it opens again by itself one backoff later. Between two reads of the row the wait does `between`: a case whose polling thread runs sleeps there, and a case that holds that thread at the shut gate lets it make one turn. The wait fails the case where [`PROMPT`] passes with no such row.
+fn taken_between(handle: &Handle, shard: u32, mut between: impl FnMut()) {
+    let began = Instant::now();
+    loop {
+        let row = handle.peer();
+        let active = row.and_then(|row| row.session.active);
+        if active.is_some_and(|active| active.shard.get() == shard) {
+            return;
+        }
+        assert!(
+            began.elapsed() < PROMPT,
+            "the client takes a READY of shard {shard}: its row reads {row:?}"
+        );
+        between();
+    }
+}
+
+/// Holds the polling thread, which waits at the shut gate, turn by turn until the driver's transport handed in a READY frame beyond `heard`: behind each turn that sent a HELLO the case keeps the gate shut until the runtime's clock, read behind that turn, is at least `late_us` further. The owner answers a HELLO in the hook behind its turn, so the turn that is held back reads the CHALLENGE, and answers it with a CONFIRM where the opening still stands. The lateness is the case's hold at the gate, apart from the idle wait that the polling thread's loop makes behind a turn where no work waits and its time to wake lies ahead: no hook and no call of the transport sleeps for it.
+fn late_behind_each_hello(gate: &Gate, handle: &Handle, heard: usize, late_us: u64) {
+    let began = Instant::now();
+    while gate.readies.load(Ordering::SeqCst) == heard {
+        assert!(
+            began.elapsed() < PROMPT,
+            "a late turn's CONFIRM draws a READY"
+        );
+        let sent = gate.hellos.load(Ordering::SeqCst);
+        gate.step();
+        if gate.hellos.load(Ordering::SeqCst) > sent {
+            let until_us = handle.now_us() + late_us;
+            while handle.now_us() < until_us {
+                thread::sleep(Duration::from_micros(200));
+            }
+        }
+    }
+}
+
 /// The declared shard behind two shards its slot does not declare, at the hosted client, whose route table holds two routes: a place for the declared shard, which the driver's build holds, and one spare place. The slot declares the number above the shard that the link's first owner announces, so that owner's READY names an undeclared shard, and the number two above it is declared by no slot either.
 ///
 /// With `holder`, the first owner takes no turn at first, so no session is bound: the client takes a HOLDER of the second undeclared shard, sealed under the owner's key, and then the first owner's READY. Without it, the first owner's READY comes in, that owner ends, and an owner of the second undeclared shard starts, whose READY answers the session the client opens behind a get that passed the faulted owner over. In both the table has then heard two undeclared shards. The owner ends and an owner of the declared shard starts; a get that passes the faulted owner over ends `OwnerUnavailable` with no endpoint, and the session behind it brings the READY of the declared shard. A put is then published and a get reads its bytes, each by endpoint 0. A build that holds no place for the declared shard leaves the two undeclared shards the table's two places, and the put ends `OwnerUnavailable`.
-fn the_declared_shard_behind_two_others_of_the_hosted_client(holder: bool) {
+///
+/// With `late`, the opening behind that last get meets a late turn. The link's client resends an unanswered bootstrap frame up to 4 times, 5,000 microseconds apart, so its opening time is (4 + 1) × 5,000 = 25,000 microseconds, and the session policy abandons an opening that is still in flight twice that, 50,000 microseconds, or more behind the turn that opened. The case holds the polling thread at the gate so that the turn behind the HELLO's comes at least 50,000 microseconds later: that turn reads the owner's CHALLENGE, answers it with a CONFIRM and abandons the opening, and the READY the owner of the declared shard sends for that CONFIRM comes in and activates no session. The client opens again by itself one backoff later, with no request between, and the case, which still holds the polling thread and lets it turn step by step, waits until the client took the READY of an opening of its own: the next one, where no further turn comes late.
+///
+/// Each wait for an owner's READY ends where the client took it, as [`taken`] reads it, and not where its frame came in.
+fn the_declared_shard_behind_two_others_of_the_hosted_client(holder: bool, late: bool) {
     let gate: Arc<Gate> = Arc::default();
     let (declared, other) = (announced() + 1, announced() + 2);
     let mut config = link_config();
     config.slots[0].shard = declared;
-    // A get that passes the faulted owner over: the client opens a session anew one opening time behind it, and the owner that stands then answers with its READY.
-    let passed_over = |handle: &Handle| {
-        let heard = gate.readies.load(Ordering::SeqCst);
-        let read = fetched(handle, KEY);
+    let open_us = config_tests::open_us(&config.clients[0]);
+    let unavailable = |read: Completion, heard: usize| {
         assert_eq!(
             (read.outcome(), read.status(), read.endpoint()),
             (Outcome::OwnerUnavailable, None, None),
             "a get behind {heard} READY frames of owners of other shards than the slot declares"
         );
-        drop(read);
+    };
+    // A get that passes the faulted owner over: the client opens a session anew one opening time behind it, and the owner that stands then answers with its READY, which names `names`. The wait ends where the client took that READY.
+    let passed_over = |handle: &Handle, names: u32| {
+        let heard = gate.readies.load(Ordering::SeqCst);
+        unavailable(fetched(handle, KEY), heard);
         ready_beyond(&gate, heard);
+        taken(handle, names);
+    };
+    // The same get with the polling thread held at the gate from ahead of its submit until the client took the READY of `names`, and the opening behind the get under a late turn. The premise is read where it happens, with the gate still shut: behind the late turn one READY frame came in and the client took none. The wait runs with the gate shut too, so what it returned on is read ahead of any turn the case did not let through: the client took one READY more than at the stall.
+    let passed_over_late = |handle: &Handle, names: u32| {
+        assert_eq!(open_us, 25_000, "the opening time of the link's client");
+        let shut = gate.stall();
+        let (heard, took) = (gate.readies.load(Ordering::SeqCst), takings(handle));
+        let ticket = get(handle, KEY);
+        let began = Instant::now();
+        let read = loop {
+            gate.step();
+            if let Taken::Done(read) = handle.take(ticket) {
+                break read;
+            }
+            assert!(began.elapsed() < PROMPT, "a turn ends the get");
+        };
+        unavailable(read, heard);
+        late_behind_each_hello(&gate, handle, heard, 2 * open_us);
+        let frames = gate.readies.load(Ordering::SeqCst) - heard;
+        assert_eq!(
+            (frames, takings(handle) - took),
+            (1, 0),
+            "the premise: behind the late turn one READY frame came in and the client took none"
+        );
+        taken_between(handle, names, || gate.step());
+        assert_eq!(
+            takings(handle) - took,
+            1,
+            "the wait for the READY of shard {names} ended where the client took it"
+        );
+        drop(shut);
     };
     let runtime = if holder {
         gate.silent.store(true, Ordering::SeqCst);
@@ -1932,16 +2324,21 @@ fn the_declared_shard_behind_two_others_of_the_hosted_client(holder: bool) {
         assert_eq!(bound, 0, "a READY came in ahead of the HOLDER");
         gate.silent.store(false, Ordering::SeqCst);
         ready_beyond(&gate, 0);
+        taken(&runtime.handle(), announced());
         runtime
     } else {
         let (runtime, _) = link_heard(config, &gate);
         ordered(&gate, Order::Relaunch(other));
-        passed_over(&runtime.handle());
+        passed_over(&runtime.handle(), other);
         runtime
     };
     let handle = runtime.handle();
     ordered(&gate, Order::Relaunch(declared));
-    passed_over(&handle);
+    if late {
+        passed_over_late(&handle, declared);
+    } else {
+        passed_over(&handle, declared);
+    }
     let published = put(&handle, KEY, 1, b"declared", 0);
     assert_eq!(
         (published.outcome(), published.endpoint()),
@@ -1965,7 +2362,7 @@ fn the_declared_shard_behind_two_others_of_the_hosted_client(holder: bool) {
 #[test]
 fn an_owner_that_announces_two_undeclared_shards_and_then_the_declared_one_serves_the_hosted_client()
  {
-    the_declared_shard_behind_two_others_of_the_hosted_client(false);
+    the_declared_shard_behind_two_others_of_the_hosted_client(false, false);
 }
 
 #[cfg_attr(
@@ -1975,7 +2372,20 @@ fn an_owner_that_announces_two_undeclared_shards_and_then_the_declared_one_serve
 #[test]
 fn a_holder_of_one_undeclared_shard_and_a_ready_of_another_leave_the_hosted_client_its_declared_route()
  {
-    the_declared_shard_behind_two_others_of_the_hosted_client(true);
+    the_declared_shard_behind_two_others_of_the_hosted_client(true, false);
+}
+
+/// A late turn inside a handshake, at a hosted client none of whose sessions serves, costs the READY of the opening it abandons and the backoff behind it. Behind a turn that comes at least twice the opening time behind the turn that opened and reads the owner's CHALLENGE, the client answers with a CONFIRM, abandons the opening in that turn and drops the READY that answers the CONFIRM; it opens again by itself one backoff later, with no request between, takes the READY of the declared shard in an opening of its own, the next one where no further turn comes late, and a put is then published by endpoint 0. The case is [`the_declared_shard_behind_two_others_of_the_hosted_client`] with the late turn in the opening that brings the declared shard, and it holds its premise with the polling thread still held at the gate: behind the late turn one READY frame came in and the client took none.
+///
+/// The case rejects a wait that takes a READY frame the driver's transport handed in for a READY the client took: such a wait ends with the client's count of READYs taken where it stood, which the case reads with the gate still shut. It rejects a client that opens no session again behind an opening it abandoned, whose wait for the READY of the declared shard ends at its bound.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_turn_twice_the_opening_time_late_costs_the_hosted_client_one_ready_and_an_opening_of_its_own_then_serves()
+ {
+    the_declared_shard_behind_two_others_of_the_hosted_client(false, true);
 }
 
 /// A put of one byte over a link whose polling thread does `custody`: the put publishes, every `ReadResponse` buffer of the arena the receive view stands over is out of its pool as a source slot of the runtime's one uploading client, and a get reads the byte back.
@@ -3386,20 +3796,8 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
     );
 }
 
-/// A SEND REPORTS WHAT THE DEVICE MAY HOLD, for the send behind a frame set aside: two invalidates of two keys start in one turn, and the transport answers the first INVALIDATE it is offered with an uncertain post and refuses the second while that frame stands set aside. The loan reports the first taken and the second refused: the turn's reclaim settles the frame, a later turn offers the second again, and each ticket reads `Acknowledged` behind one INVALIDATE on the link.
-///
-/// The case rejects a loan that reads a refused send as the one that set its frame aside and reports it taken: the second INVALIDATE then reaches no link, and its ticket ends at its deadline.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn an_invalidate_refused_behind_a_frame_set_aside_is_offered_again_and_reaches_the_owner_once() {
-    let gate: Arc<Gate> = Arc::default();
-    let runtime = link_up(None, &gate, Custody::Lent);
-    let handle = runtime.handle();
-    // A session stands once a get of the link's owner has its answer.
-    assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
+/// Two invalidates of two keys that one turn starts, over a link whose session stands: the transport answers the first INVALIDATE it is offered with an uncertain post and fails the second at its offer, with an error, while that frame stands set aside. Returns once both tickets read `Acknowledged`, behind the premise that the transport refused an INVALIDATE.
+fn two_invalidates_meet_a_frame_set_aside(gate: &Gate, handle: &Handle) {
     // Both invalidates wait in their entries while the gate is shut, so one turn starts both.
     let shut = gate.stall();
     gate.uncertain.store(true, Ordering::SeqCst);
@@ -3417,6 +3815,23 @@ fn an_invalidate_refused_behind_a_frame_set_aside_is_offered_again_and_reaches_t
         0,
         "the premise: an INVALIDATE was refused behind the frame set aside"
     );
+}
+
+/// A SEND REPORTS WHAT THE DEVICE MAY HOLD, for the send behind a frame set aside: two invalidates of two keys start in one turn, and the transport answers the first INVALIDATE it is offered with an uncertain post and refuses the second while that frame stands set aside. The loan reports the first taken and the second refused: the turn's reclaim settles the frame, a later turn offers the second again, and each ticket reads `Acknowledged` behind one INVALIDATE on the link.
+///
+/// The case rejects a loan that reads a refused send as the one that set its frame aside and reports it taken: the second INVALIDATE then reaches no link, and its ticket ends at its deadline.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_invalidate_refused_behind_a_frame_set_aside_is_offered_again_and_reaches_the_owner_once() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    // A session stands once a get of the link's owner has its answer.
+    assert_eq!(fetched(&handle, KEY).outcome(), Outcome::Missing);
+    two_invalidates_meet_a_frame_set_aside(&gate, &handle);
     assert_eq!(
         gate.invalidates.load(Ordering::SeqCst),
         2,
@@ -3586,12 +4001,21 @@ impl Scripted {
         between: impl FnOnce() -> Box<dyn FnMut(u64)> + Send + 'static,
     ) -> (Result<Runtime, StartError>, Option<Wire>) {
         let reached = Arc::clone(&self.reached);
+        let recorded = Arc::clone(&self.recorded);
+        let (function, refuses) = (self.function, self.refuses);
+        let (staged, unwritable) = (self.staged, self.unwritable);
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
         let named = Arc::new(Mutex::new(None));
         let noted = Arc::clone(&named);
         let started = hosted_public_start(config, self.latch, move |script, wire| {
             reached.fetch_add(1, Ordering::SeqCst);
+            let counted = Some(Arc::clone(&script.counted));
+            *recorded.lock().unwrap_or_else(PoisonError::into_inner) = counted;
+            script.fail.set(refuses);
+            script.plant.set(staged);
+            script.unwritable.set(unwritable);
+            script.function.set(function);
             script.sized.set(Some(sized));
             *noted.lock().unwrap() = Some(wire);
             between()
@@ -3712,7 +4136,7 @@ fn a_polling_thread_that_unwinds_closes_admission() {
     resumed(runtime);
 }
 
-/// The limits of the one-entry table under the two cases of a start's wait that spawn a polling thread, which submit no request.
+/// The limits of the one-entry table under the cases that spawn a polling thread whose body turns no driver, which submit no request.
 const WORD_ONLY: Limits = Limits {
     metadata_cap: 1,
     body_cap: 0,

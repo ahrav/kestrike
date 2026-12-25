@@ -648,7 +648,7 @@ fn a_later_start_applies_no_block_a_deposed_owner_wrote_at_the_end_its_successor
                 reservation.rtype = if holds { 2 } else { 0 };
             };
             holds(world, false);
-            c.scripts_conflict = false;
+            (c.scripts_conflict, c.detaches) = (false, false);
             let before = world.unit(block_unit(END));
             let held = hold_to(c, REPLACED, 0);
             assert_eq!(held, Ok(true), "premise: C removes an object D serves");
