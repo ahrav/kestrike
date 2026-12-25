@@ -53,7 +53,7 @@ pub(super) const STEP_US: u64 = VIEW_US / 2;
 
 /// Feeds and publishes one FILL of object `n` with `payload`. `None` while the fill is pending, and `None` with
 /// `filling` left empty when the storage refused the fill's begin or its reservation.
-pub(super) fn fill<'w>(
+pub(crate) fn fill<'w>(
     owner: &mut TestOwner<'w>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
@@ -162,12 +162,12 @@ impl<'w> Churn<'w> {
     }
 }
 
-/// The fixture's suffix bounds: once the head lies within 3 blocks of the reserved end, a step records a reserved
-/// end up to 8 blocks past the head, at most the capacity.
+/// When the head lies within 5 blocks of the reserved end, a step records the lesser of the capacity and the
+/// position 8 blocks past the head as the new reserved end.
 pub(super) fn wide() -> SuffixBounds {
     SuffixBounds {
         step: 8,
-        margin: 3,
+        margin: 5,
         ..bounds()
     }
 }
@@ -1793,21 +1793,7 @@ fn a_step_due_beside_an_outstanding_open_waits_for_the_idle_lane() {
 #[test]
 fn a_due_publication_with_no_capture_policy_sets_roll_due() {
     staged_over(warm_volume_certified(0), |mut stage| {
-        let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
-        let mut duties = Duties::new(
-            (
-                &HostGate::qualified(),
-                crate::failover::reconcile::StandbyGate::qualified(),
-            ),
-            Lane::inline(client, stage.storage),
-            records(),
-            None,
-            SuffixBounds {
-                margin: 1,
-                ..wide()
-            },
-            super::tests::periods().with_step(NonZeroU64::new(ROUND_US).unwrap()),
-        );
+        let mut duties = step_duties_every(&stage, None, ROUND_US);
         let storage = stage.storage;
         let mut churn = Churn::new();
         let ended = Cell::new(false);

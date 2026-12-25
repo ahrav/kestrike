@@ -41,12 +41,13 @@
 //!
 //! Invariant: an attach, detach or create reaches a zone double only while its control plane is up.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::tests::world::Event;
+use crate::net::ownership::Shard;
 use crate::storage::store::sim::{Counts, Sent};
 use crate::storage::store::{Key, Store};
 
@@ -101,6 +102,8 @@ pub(crate) struct Plane {
     pub(crate) complete: Vec<(bool, bool)>,
     pub(crate) at_fire: Reading,
     pub(crate) at_close: Option<Reading>,
+    /// `at_end` stays `None` during the run; the report records the zone's final reading.
+    pub(crate) at_end: Option<Reading>,
     from: usize,
     to: Option<usize>,
 }
@@ -144,10 +147,10 @@ impl Kind {
     /// step's `Reconciler` call: `Reserve` and `Release` read the census, the shard record and the volume record and
     /// write the census; `RecordAttach` reads the census for its slot, reads the volume record, the shard record and
     /// the page to find the owner ready, reads all three again to record the attach, writes the volume record and
-    /// checks the tenure once more; `Attach` reads the shard record, the census and the volume record before its
+    /// the shard record before a final page read; `Attach` reads the shard record, the census and the volume record before its
     /// request; `Designate` reads the census for its slot, then the volume record, the shard record, the census and
-    /// the serving tenure, and writes the shard record; `End` reads the shard record, reads and writes the volume
-    /// record and reads the shard record again; `Detach` reads the volume record for its witness; `ReleaseAttach`
+    /// the serving tenure, and writes the shard record; `End` reads and writes the shard record and the volume
+    /// record; `Detach` reads the volume record for its witness; `ReleaseAttach`
     /// reads it for its witness and reads and writes it to record the entry gone. `None` for `Replace`, whose
     /// effects this table does not hold. A release waits for two listings `detach_settle_us` apart, 21 rounds in a
     /// fleet run (`reconcile::zone_config`): a `ReleaseAttach` step sends none of its row on a tick where it waits
@@ -156,10 +159,10 @@ impl Kind {
         // In order: census, shard record, volume record, receipt, page 0.
         Some(match self {
             Self::Reserve | Self::Release => [(1, 1), (1, 0), (1, 0), (0, 0), (0, 0)],
-            Self::RecordAttach => [(1, 0), (3, 0), (2, 1), (0, 0), (3, 0)],
+            Self::RecordAttach => [(1, 0), (2, 1), (2, 1), (0, 0), (3, 0)],
             Self::Attach => [(1, 0), (1, 0), (1, 0), (0, 0), (0, 0)],
             Self::Designate => [(2, 0), (1, 1), (2, 0), (0, 0), (1, 0)],
-            Self::End => [(0, 0), (2, 0), (1, 1), (0, 0), (0, 0)],
+            Self::End => [(0, 0), (1, 1), (1, 1), (0, 0), (0, 0)],
             Self::Detach => [(0, 0), (0, 0), (1, 0), (0, 0), (0, 0)],
             Self::ReleaseAttach => [(0, 0), (0, 0), (2, 1), (0, 0), (0, 0)],
             Self::Replace => return None,
@@ -168,12 +171,12 @@ impl Kind {
 
     /// [`Tick::allowed`] uses this row, in the order of [`Kind::footprint`], for an `End`, `Detach` or
     /// `ReleaseAttach` whose host is the surveyed shard record's owner. Each step first reads the shard record and
-    /// the volume record for its witness (`Reconciler::deposition`). The `End` then reads the shard record, reads and
-    /// writes the volume record and reads the shard record again (`Reconciler::end_deposed`). The `ReleaseAttach`
+    /// the volume record for its witness (`Reconciler::deposition`). The `End` then runs
+    /// `Reconciler::end_deposed`. The `ReleaseAttach`
     /// then reads the shard record and reads and writes the volume record (`Reconciler::mark_deposed`).
     fn fence_footprint(self) -> Option<[(u64, u64); 5]> {
         Some(match self {
-            Self::End => [(0, 0), (3, 0), (2, 1), (0, 0), (0, 0)],
+            Self::End => [(0, 0), (2, 1), (2, 1), (0, 0), (0, 0)],
             Self::Detach => [(0, 0), (1, 0), (1, 0), (0, 0), (0, 0)],
             Self::ReleaseAttach => [(0, 0), (2, 0), (2, 1), (0, 0), (0, 0)],
             _ => return None,
@@ -213,6 +216,87 @@ impl Logged {
             refused: (plan.unrun()).map(|(step, _)| logged(&step)).collect(),
             fenced: plan.steps.iter().filter(fenced).map(logged).collect(),
         }
+    }
+
+    pub(crate) fn overdue(&mut self, due: &[Step]) {
+        let logged = |step: &Step| (Kind::of(step), step.shard().get());
+        self.refused.extend(due.iter().map(logged));
+    }
+
+    pub(crate) fn planned(&self) -> usize {
+        self.steps.len() + self.refused.len()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Deadlines {
+    first_us: Option<u64>,
+    ends: BTreeMap<(Shard, Host), u64>,
+    entries: BTreeMap<(VolumeId, u32), Option<u64>>,
+}
+
+impl Deadlines {
+    pub(crate) fn overdue(
+        &mut self,
+        survey: &Survey,
+        rows: &[super::reconcile::Stepped],
+        now_us: u64,
+        (tick_us, fence_us): (u64, u64),
+    ) -> Vec<Step> {
+        use crate::failover::zone_loop::actuate::{Reason, Verdict};
+        let floor = *self.first_us.get_or_insert(now_us) + tick_us;
+        let start = now_us.max(floor);
+        let late = |from: u64| now_us.saturating_sub(from.max(floor)) >= fence_us;
+        for returned in self.entries.values_mut() {
+            returned.get_or_insert(now_us);
+        }
+        let Ok(view) = &survey.observation().zone else {
+            return Vec::new();
+        };
+        let plan = survey.plan();
+        let mut due = Vec::new();
+        for held in &view.shards {
+            let Ok(Some(records)) = &held.records else {
+                continue;
+            };
+            let owner = records.record.owner;
+            let Some((seq, _)) = records.active.latest_entry(owner) else {
+                continue;
+            };
+            let entry = (records.record.active, seq);
+            let of_owner = |step: &Step| match *step {
+                Step::Detach { shard, host } | Step::ReleaseAttach { shard, host } => {
+                    (shard, host) == (held.shard, owner)
+                }
+                _ => false,
+            };
+            for row in rows.iter().filter(|row| of_owner(&row.step)) {
+                let detach = matches!(row.step, Step::Detach { .. });
+                let answered = matches!(
+                    row.verdict,
+                    Verdict::Advance | Verdict::Wait(Reason::Unknown)
+                );
+                let from = (!(detach && answered)).then_some(start);
+                self.entries.entry(entry).or_insert(from);
+            }
+            for step in plan.unlisted.iter().filter(|step| of_owner(step)) {
+                let from = *self.entries.entry(entry).or_insert(Some(start));
+                due.extend(from.is_some_and(late).then_some(*step));
+            }
+        }
+        let read = |shard: Shard| {
+            let mut shards = view.shards.iter();
+            shards.any(|held| held.shard == shard && held.records.is_ok())
+        };
+        self.ends
+            .retain(|nominated, _| plan.nominated.contains(nominated) || !read(nominated.0));
+        for &(shard, host) in &plan.nominated {
+            let step = Step::End { shard, host };
+            let from = *self.ends.entry((shard, host)).or_insert(start);
+            let ended = rows.iter().any(|row| row.step == step && row.advanced());
+            due.extend((late(from) && !ended).then_some(step));
+        }
+        due
     }
 }
 
@@ -731,6 +815,7 @@ impl Fleet<'_> {
                 complete: Vec::new(),
                 at_fire: reading,
                 at_close: None,
+                at_end: None,
                 from: logged,
                 to: None,
             };
@@ -865,7 +950,7 @@ impl Fleet<'_> {
     }
 
     /// The control-plane windows for the report: a window that never healed takes the zone double's requests and its
-    /// closing reading at the end of the run.
+    /// closing reading at the end of the run, and every window takes the zone's final reading.
     pub(super) fn planes(&self) -> Vec<Plane> {
         let mut planes = self.degraded.planes.clone();
         for plane in planes.iter_mut().filter(|plane| plane.healed.is_none()) {
@@ -873,6 +958,9 @@ impl Fleet<'_> {
             plane.during = self.events(zone)[plane.from..].to_vec();
             plane.checks = self.enrollment_checks(zone, plane.from, None);
             plane.at_close = Some(self.reading(zone));
+        }
+        for plane in &mut planes {
+            plane.at_end = Some(self.reading(Zone(plane.zone)));
         }
         planes
     }

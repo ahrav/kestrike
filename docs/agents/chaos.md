@@ -191,7 +191,15 @@ and, only when the validator exits 0, replaces the claim entry itself with it
 codeset, such as ISO-8859-1, holds that codeset's bytes: the check ends with `cannot read` and
 exit 2 where those bytes are no UTF-8, and reports `stale-claim` where they decode to other text. A render that finds a problem prints its findings, exits
 nonzero and leaves the committed claim as it was. The second command prints nothing for a current
-claim. The pre-push hook's tool `pre-push-checks` runs it as
+claim. Where `main` itself holds a finding, the second command prints it at a tip above `main`
+that leaves its cause in place, and exits 1. The tip then passes where each line it prints stands
+in the same command's output at the push's base: the ref's commit on the remote or, for a new
+ref, the tip's merge base with `refs/remotes/origin/main`. That rule holds for a base that the
+tip's history holds and for two complete reports; a base the hook skips counts as an empty
+report, as [the pre-push checks](ci.md#pre-push-checks) state. While a finding other than `stale-claim` stands the validator compares no
+claim, so equal outputs say nothing about the claim. A `stale-claim` line names the claim file and
+reads the same at each tree whose claim differs from that tree's own render, so a tip and a base
+that both print it pass the comparison, and the tip's claim still needs a new render. The pre-push hook's tool `pre-push-checks` runs it as
 [the pre-push checks](ci.md#pre-push-checks) describe.
 
 A `row-changed-after-run` or `stale-receipt` finding stays after a new render: a
@@ -212,7 +220,7 @@ The receipt of a run records, under each tool's name, the build's digest of the 
 library and of the judges' library, and the SHA-256 of each ledger row it names. Before you make a run whose receipt is to
 merge, merge the destination branch into the branch that makes the run, so that a
 later merge changes none of them. The check is the second command above at the merged
-tip: it prints nothing.
+tip: it prints no finding that the destination's own tip lacks.
 
 The pre-push hook refuses a receipt or run record that holds 12 digits in a row, or
 three groups of 4 joined by `-`, with no letter or digit beside them, since that is the
@@ -238,9 +246,13 @@ runs those three rows. For each ref that selects the contract check or the
 judges' row, the hook runs the same row at the ref's base (the remote's
 reported commit, or the origin/main merge base for a new ref) and compares
 the two results. A validator finding that the base's output lacks refuses
-the push. A chaos case that fails at the tip refuses the push as new only
+the push. A finding that both outputs hold passes, and `main` can hold
+one: behind the line of the two counts the hook prints it as
+`pre-push: LABEL: on the base as well: FINDING`, where LABEL is the
+command, the ref and the base. A chaos case that fails at the tip refuses the push as new only
 where the base's report names the same case as passed; where the base's
-report names it as failed, the failure passes the comparison. A failing case
+report names it as failed, the failure passes the comparison and the hook
+prints the case's name in the same marked line. A failing case
 that the base ignored or did not run leaves the comparison incomplete, and
 an incomplete comparison refuses the push, as does a missing base or a
 report from either side that is cut short. See

@@ -491,7 +491,7 @@ labels! {
         HostId, FirstReport, NotHolding, Unobserved, Bump, Preempt, SecondReport, NotSole, Coverage, Stale,
         Restart, Predecessor, TakeOver, Unparsed, Holder, Register, SecondUnparsed, Superseded, Origin, Persist,
         EnrollWrite, EnrollRefused, Acquire, Report, Hold, Write, Read, Activation, Confirm, Named, Fencing,
-        Fence, UnresolvedPage, Release, Retention,
+        Fence, UnresolvedPage, Release, Retention, Unfenced,
     ]
 }
 
@@ -537,9 +537,9 @@ labels! {
 pub struct Captures {
     pub refused: Option<u64>,
     pub abandoned: Option<u64>,
-    /// A pass of the entry's tenure ended abandoned at its side-list bound; bit 6 of the flags byte. The decoder
-    /// accepts a set `side_list` flag only when `abandoned` is `Some(n)` with `n > 0`, because `n` includes that
-    /// pass.
+    /// Bit 6 of the flags byte encodes `entries.captures.side_list`. It stays set for the rest of the tenure after a
+    /// capture pass ends abandoned at its side-list bound or ends with its side-list mark unread.
+    /// A set `side_list` flag requires a positive `abandoned` count because the count includes that pass.
     pub side_list: bool,
 }
 

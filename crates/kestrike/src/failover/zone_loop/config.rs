@@ -78,6 +78,11 @@ pub const CREATE_SETTLE_US: u64 = 300_000_000;
 /// Default: the time within which a shard without a live named standby should have one designated, 600 s. It is a
 /// completion deadline and a monitor threshold.
 pub const STANDBY_TARGET_US: u64 = 600_000_000;
+/// The time a waiting standby process has to seal its entry again behind a restart, 63 s: the host agent's restart
+/// grace of 60 s, within which a restarted process publishes its first status, and its status staleness bound of
+/// 3 s, the age up to which the agent seals a status's entry. `host::agent` asserts that this value is the sum of
+/// its two constants. [`ZoneBounds::standby_silent_us`] adds the fresh window to it.
+pub const STANDBY_WAIT_US: u64 = 63_000_000;
 /// Default: volume replacements in flight in the zone, 1.
 pub const REPLACEMENTS_INFLIGHT_MAX: u32 = 1;
 /// Default: create attempts of one replacement, 3.
@@ -203,7 +208,8 @@ pub struct ZoneConfig {
     /// The store-writing steps one actuation makes (ONE-ATTEMPT in `zone_loop::actuate`). A step counts once
     /// whatever number of store writes its `Reconciler` call issues; a replacement's flip with the retirement of the
     /// displaced volume issues several. The retry of a displaced volume's retirement spends one unit each.
-    /// A correlated hold's write spends a unit when one is left and proceeds at zero.
+    /// A correlated hold's write spends a unit when one is left and proceeds at zero. The loss fence's barrier
+    /// write-backs spend none: at most four store writes on one `Replace` step, which change no field.
     pub writes_per_tick: u32,
     /// The attach requests, detach requests and replacement creates one actuation sends (ONE-ATTEMPT in
     /// `zone_loop::actuate`). Validation requires it above `enroll_inflight_max`: the attach and detach steps
@@ -623,6 +629,12 @@ impl ZoneBounds {
     }
 
     #[cfg(test)]
+    pub(crate) fn uncalled(mut self) -> Self {
+        self.config.calls_per_tick = 0;
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn served(mut self) -> Self {
         self.config.controller = Controller::Serves;
         self
@@ -639,6 +651,10 @@ impl ZoneBounds {
 
     pub fn silent_us(&self) -> u64 {
         self.silent_us
+    }
+
+    pub fn standby_silent_us(&self) -> u64 {
+        STANDBY_WAIT_US.saturating_add(self.fresh_us)
     }
 
     /// The fence's working bound, `FENCE_PERIODS × detach_settle_us`, which fits `u64` by
