@@ -4529,7 +4529,7 @@ fn a_full_volume_ends_the_unbound_attach_of_a_successor_that_failed_its_slot() {
 }
 
 #[test]
-fn a_slot_whose_designation_waits_past_the_bound_fails_on_one_survey_and_returns_to_its_waiting_host()
+fn a_slot_whose_host_waits_stands_through_a_withheld_designation_and_fails_a_bound_behind_its_entry()
  {
     let displaced = lineage(&[(host(12), c_pair())]);
     let mut scene = Scene::new(vec![records(1, OWNER, Some(13), displaced)]);
@@ -4539,15 +4539,15 @@ fn a_slot_whose_designation_waits_past_the_bound_fails_on_one_survey_and_returns
     scene.reports.get_mut(&12).unwrap().entries.push(waiting);
     let mut cell = super::actuate::Cell::new(6, 1);
     let bound_us = cell.bounds.config().attach_stuck_us;
-    let mut failed = |at_us: u64| {
+    let mut failed = |scene: &Scene, at_us: u64| {
         let failed = cell.zone.slots(&scene.observation(), START + at_us);
         failed.into_iter().collect::<Vec<_>>()
     };
-    let slot = vec![(shard(1), host(12))];
-    let read = [0, bound_us, bound_us + 1, bound_us + 2].map(&mut failed);
-    assert_eq!(read, [vec![], vec![], slot.clone(), vec![]]);
-    let again = [2 * bound_us + 2, 2 * bound_us + 3].map(&mut failed);
-    assert_eq!(again, [vec![], slot]);
+    let waits = [0, bound_us + 1, 3 * bound_us].map(|at_us| failed(&scene, at_us));
+    assert_eq!(waits, [vec![], vec![], vec![]]);
+    scene.reports.get_mut(&12).unwrap().entries.clear();
+    let left = [4 * bound_us, 4 * bound_us + 1].map(|at_us| failed(&scene, at_us));
+    assert_eq!(left, [vec![], vec![(shard(1), host(12))]]);
 }
 
 /// MOVE-EXCLUDED, for the capacity end. Shard 1's volume is full and its current census entry names host 12, which

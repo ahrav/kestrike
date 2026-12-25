@@ -166,6 +166,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 clock.since_us = clock.since_us.max(requested.last_us);
             }
             let owner = record.owner;
+            if reached == Reached::Waits {
+                clock.since_us = now_us;
+            }
             let owed = clock.reached != Reached::Enrolled && !stood.contains(&held.shard);
             if owed && volume.live(owner).is_some() && unjudged(owner) {
                 stand(&mut clock);
