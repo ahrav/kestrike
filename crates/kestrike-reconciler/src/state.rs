@@ -93,8 +93,8 @@ impl fmt::Display for StateError {
             ),
             Self::Busy => f.write_str("another process holds the directory's lock"),
             Self::Uninitialized => f.write_str(
-                "no watermark is recorded; run `init` for a new state directory, and restore the watermark of one \
-                 that has run before",
+                "no watermark is recorded; run `init` only for the first reconciler the zone has had, and bring \
+                 the recorded watermark into a directory whose zone has run before, on this host or another",
             ),
             Self::Initialized => f.write_str("a watermark is already recorded"),
             Self::Linked => f.write_str("the watermark file has more than one hard link"),
@@ -355,9 +355,17 @@ impl Watermarks {
     }
 }
 
+/// `named` identifies `watermark` within the state directory when reporting raw OS errors.
+fn named(error: io::Error) -> io::Error {
+    match error.raw_os_error() {
+        Some(_) => io::Error::new(error.kind(), format!("the file `{WATERMARK}`: {error}")),
+        None => error,
+    }
+}
+
 impl WatermarkLog for Watermarks {
     fn load(&self) -> io::Result<Watermark> {
-        self.log.load()
+        self.log.load().map_err(named)
     }
 
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
@@ -369,7 +377,7 @@ impl WatermarkLog for Watermarks {
     }
 
     fn reload(&mut self) -> io::Result<Watermark> {
-        self.log.reload()
+        self.log.reload().map_err(named)
     }
 }
 

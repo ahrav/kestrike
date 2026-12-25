@@ -25,7 +25,7 @@ use crate::failover::zone_loop::evidence::{
     HostEvidence, ListedVolumeState, VolumeCondition, VolumeJudgement, VolumeStatus,
 };
 use crate::failover::zone_loop::observe::{
-    Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView,
+    Completeness, HostView, Observation, ObservationId, ShardRecords, ShardView, Source, ZoneView,
 };
 use crate::failover::zone_loop::plan::{
     Context, Debts, FRESH_FIRST, Moves, Plan, Step, Survey, UNVERIFIED_AS_DEVICE, Unit, plan,
@@ -289,6 +289,7 @@ impl Scene {
             })
             .collect();
         Observation {
+            id: ObservationId::issue(),
             complete: Completeness {
                 reports: true,
                 instances: true,

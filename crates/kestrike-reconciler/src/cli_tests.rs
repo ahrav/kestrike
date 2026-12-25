@@ -103,3 +103,27 @@ fn the_unit_restarts_every_exit_but_the_three_that_wait_for_an_operator() {
         .collect();
     assert_eq!(kept, [Ok(EXIT_CONFIG), Ok(EXIT_WITHDRAWN), Ok(EXIT_STATE)]);
 }
+
+#[test]
+fn an_argument_that_holds_a_control_character_is_refused_and_not_printed() {
+    let forged = "/etc/kestrike\ntick=1 zone=1 /config.json";
+    let lines = [
+        vec!["run", "--config", forged],
+        vec!["init", "--config", "/etc/kestrike\u{1b}[2K/config.json"],
+        vec!["check", "--config", "/etc/c.json", "--candidate", forged],
+        vec![
+            "check",
+            "--config",
+            "/etc/c.json",
+            "--candidate",
+            "/etc/d.json",
+            "--prior",
+            forged,
+        ],
+    ];
+    for line in lines {
+        let args: Vec<String> = line.iter().map(|word| (*word).to_owned()).collect();
+        let refused = parse(&args).expect_err("the command line is refused");
+        assert_eq!(refused, "an argument holds a control character", "{line:?}");
+    }
+}

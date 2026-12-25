@@ -7,7 +7,7 @@ use crate::failover::records::Host;
 use crate::failover::zone_loop::actuate::{Outcome, Verdict};
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
-use crate::failover::zone_loop::observe::HostView;
+use crate::failover::zone_loop::observe::{HostView, ObservationId};
 use crate::failover::zone_loop::plan::{Step, Survey};
 
 use super::actuate::Cell;
@@ -34,9 +34,14 @@ fn round<T>(
     let started_us = cell.now_us;
     let seen = run(cell);
     let ended_us = started_us + length_us;
-    cell.zone.ended(surveyed(cell), ended_us);
+    let latest = observed(cell);
+    cell.zone.ended(&latest, ended_us);
     cell.now_us = ended_us + rest_us;
     seen
+}
+
+fn observed(cell: &Cell) -> ObservationId {
+    cell.zone.latest.clone().expect("an observe call")
 }
 
 fn surveyed(cell: &Cell) -> u64 {
@@ -355,10 +360,12 @@ fn only_the_first_end_reported_for_the_tick_of_the_last_call_widens_the_bound_on
     for (name, ends, gap_us) in rows {
         let (mut cell, owner, standby) = planning(TICK);
         let started_us = cell.now_us;
+        let before = observed(&cell);
         nominated_tick(&mut cell, standby, FRESH_US);
+        let calls = [observed(&cell), before];
         for &(back, ended_us) in ends {
-            let tick = surveyed(&cell) - back;
-            cell.zone.ended(tick, started_us + ended_us);
+            let call = &calls[back as usize];
+            cell.zone.ended(call, started_us + ended_us);
         }
         cell.now_us = started_us + FAR;
         let (behind, _) = nominated_tick(&mut cell, standby, FRESH_US);
@@ -374,12 +381,12 @@ fn an_end_reported_behind_the_next_call_widens_nothing() {
     let nominate = |cell: &mut Cell| nominated_tick(cell, standby, FRESH_US).0;
     let started_us = cell.now_us;
     nominate(&mut cell);
-    let tick = surveyed(&cell);
+    let first = observed(&cell);
     cell.now_us = started_us + 65 * S;
     let behind = nominate(&mut cell);
     let unmeasured = (None, false);
     assert_eq!(reading(&behind, owner, standby), unmeasured, "no end");
-    cell.zone.ended(tick, started_us + 85 * S);
+    cell.zone.ended(&first, started_us + 85 * S);
     cell.now_us = started_us + 90 * S;
     let next = nominate(&mut cell);
     assert_eq!(reading(&next, owner, standby), unmeasured, "a late end");
@@ -397,7 +404,8 @@ fn an_end_under_its_survey_s_number_counts_behind_a_survey_repeated_inside_half_
     nominate(&mut cell);
     assert_eq!(cell.zone.ticks, counted, "one numbered tick");
     assert_eq!(surveyed(&cell), counted + 1, "two surveys");
-    cell.zone.ended(surveyed(&cell), started_us + LONG);
+    let repeat = observed(&cell);
+    cell.zone.ended(&repeat, started_us + LONG);
     cell.now_us = started_us + LONG;
     let behind = spaced(&mut cell, LONG, nominate);
     let measured = (Some(LONG - S), true);
@@ -421,12 +429,12 @@ fn an_end_under_the_number_of_a_survey_that_a_repeat_followed_widens_nothing() {
     let nominate = |cell: &mut Cell| nominated_tick(cell, standby, FRESH_US).0;
     let started_us = cell.now_us;
     nominate(&mut cell);
-    let (first, counted) = (surveyed(&cell), cell.zone.ticks);
-    cell.zone.ended(first, started_us + S);
+    let (first, counted) = (observed(&cell), cell.zone.ticks);
+    cell.zone.ended(&first, started_us + S);
     cell.now_us = started_us + 2 * S;
     nominate(&mut cell);
     assert_eq!(cell.zone.ticks, counted, "one numbered tick");
-    cell.zone.ended(first, started_us + 25 * S);
+    cell.zone.ended(&first, started_us + 25 * S);
     cell.now_us = started_us + 25 * S;
     let behind = nominate(&mut cell);
     assert_eq!(reading(&behind, owner, standby), (None, false));

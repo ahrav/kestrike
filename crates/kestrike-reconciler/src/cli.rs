@@ -79,7 +79,12 @@ fn check(args: &[String]) -> Result<Command, String> {
 /// # Errors
 ///
 /// A message naming an unknown command, or stating the expected `--config <file>` for any other refused shape.
+/// If any argument contains a control character, `parse` returns the fixed error
+/// `an argument holds a control character`.
 pub fn parse(args: &[String]) -> Result<Command, String> {
+    if args.iter().any(|arg| arg.chars().any(char::is_control)) {
+        return Err("an argument holds a control character".to_owned());
+    }
     let Some(command) = args.first() else {
         return Err("expected `--config <file>` after the command".to_owned());
     };

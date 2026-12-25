@@ -221,7 +221,7 @@ impl Service {
         }
     }
 
-    fn tick(&mut self, rest_us: u64) -> (Survey, usize) {
+    fn survey(&mut self) -> (Survey, usize) {
         let fixture = &mut self.fixture;
         for number in (1..=fixture.hosts).filter(|number| Some(*number) != self.silent) {
             fixture.publish(number, &[]);
@@ -230,8 +230,14 @@ impl Service {
         let directory = fixture.directory();
         let survey = (fixture.zone).survey(Ok(directory), &mut fixture.world, self.now_us);
         let count = reads(&fixture.world).len();
+        (survey, count)
+    }
+
+    fn tick(&mut self, rest_us: u64) -> (Survey, usize) {
+        let (survey, count) = self.survey();
+        let fixture = &mut self.fixture;
         let ended_us = self.now_us + count as u64 * self.read_us;
-        fixture.zone.ended(survey.status().tick, ended_us);
+        fixture.zone.ended(&survey.observation().id, ended_us);
         let tick_us = fixture.zone.bounds.config().tick_us;
         self.now_us = ended_us.max(self.now_us + tick_us) + rest_us;
         (survey, count)
@@ -316,6 +322,26 @@ fn under_ticks_that_ran_over_a_host_s_absence_count_grows_and_its_answered_windo
 }
 
 #[test]
+fn over_the_same_84_s_in_ticks_inside_their_period_that_host_reads_lost() {
+    let mut service = Service::new(3, 2, S, 0);
+    service.silent = Some(1);
+    (service.fixture.world.instances).retain(|listed| listed.instance != instance(1));
+    let mut last = HostEvidence::Unknown;
+    for tick in 1..=84 {
+        let (survey, _) = service.tick(0);
+        let zone = &service.fixture.zone;
+        let absent = InstanceEvidence::Absent { ticks: tick };
+        assert_eq!(zone.instances.evidence(host(1), zone.ticks), absent);
+        last = verdict(&survey, 1);
+    }
+    assert_eq!(
+        last,
+        HostEvidence::Lost,
+        "each tick starts 1 s after the last"
+    );
+}
+
+#[test]
 fn a_loop_that_stood_still_past_the_bound_between_ticks_restarts_the_error_run() {
     for (tick_us, rest_us) in [(S, S), (TICK, TICK)] {
         let mut service = Service::warmed(3, 2, tick_us, 400 * MS);
@@ -375,6 +401,9 @@ fn a_late_listing_starts_its_own_run_or_dwell_anew_and_leaves_the_other_listing_
         service.fixture.world.faults.late = (false, false);
         let (third, _) = service.tick(0);
         assert_eq!(health(&third, 1), lost, "{late:?}");
+        let dwell_us = if late.0 { 0 } else { 2 * TICK };
+        assert_eq!(stopped_us(&service), dwell_us, "{late:?}");
+        service.tick(0);
         assert_eq!(stopped_us(&service), dwell_us + TICK, "{late:?}");
     }
 }
@@ -383,19 +412,107 @@ fn a_late_listing_starts_its_own_run_or_dwell_anew_and_leaves_the_other_listing_
 fn an_end_for_another_tick_or_a_second_end_that_differs_changes_nothing() {
     let ended = START + 21_007 * MS;
     let reported = |ends: &[(u64, u64)], second_us: u64| {
-        let mut memory = VolumeMemory::new(&bounds());
-        memory.observe(Ok(&erring()), 1, START).unwrap();
+        let mut volumes = VolumeMemory::new(&bounds());
+        let mut instances = InstanceMemory::new(&bounds());
+        let zone = directory(1, 1);
+        volumes.observe(Ok(&erring()), 1, START).unwrap();
+        instances.observe(&zone, Ok(&[]), 1, START).unwrap();
         for &(tick, ended_us) in ends {
-            memory.ended(tick, ended_us);
+            volumes.ended(tick, ended_us);
+            instances.ended(tick, ended_us);
         }
-        memory.observe(Ok(&erring()), 2, second_us).unwrap();
-        memory.health(volume(1), 2)
+        volumes.observe(Ok(&erring()), 2, second_us).unwrap();
+        instances.observe(&zone, Ok(&[]), 2, second_us).unwrap();
+        (volumes.health(volume(1), 2), instances.evidence(host(1), 2))
     };
-    let (lost, impaired) = (Some(Health::Lost), Some(Health::Impaired));
-    assert_eq!(reported(&[(1, ended)], ended), lost, "the listing's tick");
-    assert_eq!(reported(&[(2, ended)], ended), impaired, "a later tick");
-    assert_eq!(reported(&[(0, ended)], ended), impaired, "an earlier tick");
+    let listing = "the listing's tick";
+    assert_eq!(reported(&[(1, ended)], ended), CONTINUED, "{listing}");
+    assert_eq!(reported(&[(2, ended)], ended), RESTARTED, "a later tick");
+    assert_eq!(reported(&[(0, ended)], ended), RESTARTED, "an earlier one");
     let hour = START + 3_600 * S;
-    assert_eq!(reported(&[(1, ended), (1, hour)], ended), lost, "the first");
-    assert_eq!(reported(&[(1, ended), (1, hour)], hour), impaired);
+    let both = [(1, ended), (1, hour)];
+    assert_eq!(reported(&both, ended), CONTINUED, "the first end");
+    assert_eq!(reported(&both, hour), RESTARTED, "the second end");
+}
+
+#[test]
+fn an_end_reported_behind_a_survey_made_early_reaches_its_listing() {
+    let mut service = Service::new(3, 2, S, 0);
+    for _ in 0..30 {
+        service.tick(0);
+    }
+    let numbered = service.fixture.zone.ticks;
+    service.now_us -= S / 2 + 1;
+    let (early, _) = service.tick(0);
+    assert_eq!(service.fixture.zone.ticks, numbered, "inside half a period");
+    assert_eq!(early.status().tick, numbered + 1, "the survey's own count");
+    service.read_us = 400 * MS;
+    service.fixture.world.volume(volume(1), error());
+    (service.fixture.world.instances).retain(|listed| listed.instance != instance(1));
+    let absences = |service: &Service| {
+        let zone = &service.fixture.zone;
+        zone.instances.evidence(host(1), zone.ticks)
+    };
+    let (first, _) = service.tick(0);
+    assert_eq!(health(&first, 1), Some(Health::Impaired));
+    assert_eq!(absences(&service), InstanceEvidence::Absent { ticks: 1 });
+    let (second, count) = service.tick(0);
+    assert_eq!(count, 7, "a tick of 2.8 s under a tick period of 1 s");
+    assert_eq!(absences(&service), InstanceEvidence::Absent { ticks: 2 });
+    assert_eq!(health(&second, 1), Some(Health::Lost));
+    assert_eq!(state_of(second.plan(), 1), REPLACING);
+}
+
+#[test]
+fn an_end_reported_for_a_superseded_observation_reaches_no_listing() {
+    let third = |delayed: bool| {
+        let mut service = Service::warmed(3, 2, TICK, 0);
+        let started = service.now_us;
+        let (first, _) = service.survey();
+        assert_eq!(health(&first, 1), Some(Health::Impaired));
+        service.now_us = started + 6 * S;
+        let (second, _) = service.survey();
+        assert_eq!(health(&second, 1), Some(Health::Lost), "a run of two");
+        let zone = &mut service.fixture.zone;
+        if delayed {
+            zone.ended(&first.observation().id, started + 30 * S);
+        }
+        zone.ended(&second.observation().id, started + 7 * S);
+        service.now_us = started + 38 * S;
+        let (third, _) = service.survey();
+        health(&third, 1)
+    };
+    let restarted = Some(Health::Impaired);
+    assert_eq!(third(false), restarted, "32 s behind the second listing");
+    assert_eq!(third(true), restarted, "the first observation's end");
+}
+
+#[test]
+fn a_second_listing_of_one_numbered_tick_takes_an_end_of_its_own() {
+    let (first_end, second_us, second_end) = (START + 5 * S, START + 6 * S, START + 40 * S);
+    let third = |ends: &[u64], third_us: u64| {
+        let mut volumes = VolumeMemory::new(&bounds());
+        let mut instances = InstanceMemory::new(&bounds());
+        let zone = directory(1, 1);
+        volumes.observe(Ok(&erring()), 1, START).unwrap();
+        instances.observe(&zone, Ok(&[]), 1, START).unwrap();
+        volumes.ended(1, first_end);
+        instances.ended(1, first_end);
+        volumes.observe(Ok(&erring()), 1, second_us).unwrap();
+        instances.observe(&zone, Ok(&[]), 1, second_us).unwrap();
+        for &ended_us in ends {
+            volumes.ended(1, ended_us);
+            instances.ended(1, ended_us);
+        }
+        volumes.observe(Ok(&erring()), 2, third_us).unwrap();
+        instances.observe(&zone, Ok(&[]), 2, third_us).unwrap();
+        (volumes.health(volume(1), 2), instances.evidence(host(1), 2))
+    };
+    let hour = START + 3_600 * S;
+    assert_eq!(third(&[second_end], second_end + TICK), CONTINUED);
+    assert_eq!(third(&[second_end], second_end + TICK + 1), RESTARTED);
+    assert_eq!(third(&[second_end, hour], second_end + TICK), CONTINUED);
+    assert_eq!(third(&[second_end, hour], hour), RESTARTED, "its first end");
+    assert_eq!(third(&[], second_us + 2 * TICK), CONTINUED);
+    assert_eq!(third(&[], second_us + 2 * TICK + 1), RESTARTED);
 }
