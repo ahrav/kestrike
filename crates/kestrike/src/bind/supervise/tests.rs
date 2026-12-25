@@ -734,6 +734,26 @@ fn a_record_appends_behind_the_lines_that_stand_and_writes_into_the_directory_it
     );
 }
 
+/// A record whose file ends in a part of a line, as an earlier supervisor's last write leaves it where the
+/// disk took a part of that line, takes its next line on a line of its own (LINES-WHOLE): the part stands
+/// as the earlier run left it, a line feed closes it, and the new line follows whole. A record that opened
+/// as if its file ended in a whole line would write the new line onto the part.
+#[test]
+fn a_record_opened_behind_a_part_of_a_line_writes_its_next_line_on_a_line_of_its_own() {
+    let stage = Stage::new("supervise-tail");
+    let volume = VolumeId::new("vol-0a").unwrap();
+    let named = stage.state.join(RECORD_NAME);
+    let part = "end volume=vol-0a incarnation=1 at_us=5 exit=0 la";
+    fs::write(&named, part).unwrap();
+    let mut record = Record::open(&stage.state, volume).unwrap();
+    let second = Incarnation::new(2).unwrap();
+    record.line(second, 7, b"the next run's line").unwrap();
+    assert_eq!(
+        fs::read_to_string(&named).unwrap(),
+        format!("{part}\nline volume=vol-0a incarnation=2 at_us=7 text=the next run's line\n")
+    );
+}
+
 /// The words of the shell's sources that would signal a process otherwise than through its descriptor, or
 /// with `SIGKILL`: a call of `kill`, the tool runner's signal by process ID, a wait by process ID.
 fn signals_by_id(source: &str) -> Vec<&str> {

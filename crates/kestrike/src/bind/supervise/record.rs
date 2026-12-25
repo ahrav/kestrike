@@ -19,7 +19,9 @@
 //!   child, and the record has one writer.
 //! - LINES-WHOLE: each line goes to the record in one write to a file opened for appending, with its line
 //!   feed. Behind a write that took a part of a line, the next one opens with a line feed, so the part
-//!   stands on a line of its own.
+//!   stands on a line of its own. [`Record::open`] reads the file's last byte for the same: a part of a line
+//!   that an earlier supervisor's last write left is closed by a line feed ahead of this record's first
+//!   line.
 //! - OPEN-WHOLE: the open file is replaced through the record writer's staged rename
 //!   (`Mappings::write_private_in`), so a reader finds the earlier line or the new one, whole.
 //! - HELD-STATE: [`Record::open`] holds the state directory by a descriptor: the record's file, the open
@@ -39,6 +41,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 use super::super::held_directory::HeldDirectory;
@@ -90,7 +93,8 @@ pub(super) struct Record {
     /// The state directory, held by its descriptor (HELD-STATE).
     state: HeldDirectory,
     volume: VolumeId,
-    /// Whether the last write took a part of its line (LINES-WHOLE).
+    /// Whether the file ends in a part of a line: the last write took a part of its line, or the file
+    /// ended in one at the open (LINES-WHOLE).
     torn: bool,
 }
 
@@ -102,8 +106,8 @@ impl Record {
     ///
     /// The error of the directory's open and of the create, other than for an entry that stands; each
     /// refusal of `HeldDirectory::regular_placed`, as for a link, a directory or a FIFO at the record's
-    /// name; the error of [`appending`]; and `WouldBlock` where another process holds the lock, a
-    /// supervisor of the same directory.
+    /// name; the error of [`appending`]; `WouldBlock` where another process holds the lock, a
+    /// supervisor of the same directory; and the error of [`unterminated`].
     pub(super) fn open(state: &Path, volume: VolumeId) -> io::Result<Self> {
         let state = HeldDirectory::open(state)?;
         let name = OsStr::new(RECORD_NAME);
@@ -119,11 +123,12 @@ impl Record {
             std::fs::TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
             std::fs::TryLockError::Error(error) => error,
         })?;
+        let torn = unterminated(&file)?;
         Ok(Self {
             file,
             state,
             volume,
-            torn: false,
+            torn,
         })
     }
 
@@ -245,6 +250,22 @@ impl Record {
         whole.push(b'\n');
         Mappings::write_private_in(&self.state, name, &whole)
     }
+}
+
+/// Whether `file`, the record under its supervisor's lock, ends in a part of a line: it holds bytes and the
+/// last of them is no line feed. A file that is emptied between the read of its length and the read of that
+/// byte ends in none.
+///
+/// # Errors
+///
+/// The error of the read of the file's length or of its last byte.
+fn unterminated(file: &File) -> io::Result<bool> {
+    let Some(last) = file.metadata()?.len().checked_sub(1) else {
+        return Ok(false);
+    };
+    let mut byte = [0];
+    let read = file.read_at(&mut byte, last)?;
+    Ok(read == 1 && byte[0] != b'\n')
 }
 
 /// Sets `file`, the record's descriptor as [`HeldDirectory::regular_placed`] opened it, to append: each write
