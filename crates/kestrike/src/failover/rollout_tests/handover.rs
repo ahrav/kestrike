@@ -994,3 +994,52 @@ fn a_successor_counts_a_resume_s_backoff_from_its_rebuild() {
     let retries: Vec<u8> = retried.admitted.iter().map(|row| row.retry).collect();
     assert_eq!(retries, [1]);
 }
+
+#[test]
+fn a_successor_answers_a_handoff_under_a_replaced_restart_s_id_from_the_row_it_took() {
+    let mut world = solo();
+    world.put(sixth(2, 4));
+    let mut earlier = gate();
+    let parent = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+    world.later(1);
+    world.entry(1).exit = exit(parent.id, resumed());
+    tick(&mut earlier, &mut world, Vec::new());
+    world.later(100);
+    let retry = tick(&mut earlier, &mut world, Vec::new()).admitted[0];
+    assert_eq!((retry.retry, retry.shard), (1, parent.shard));
+    world.entry(1).exit = None;
+    world.later(20);
+    world.complete(&retry);
+    world.records.get_mut(&shard(1)).unwrap().checkpoint = None;
+    tick(&mut earlier, &mut world, Vec::new());
+    assert_eq!(
+        earlier.unreleased().count(),
+        0,
+        "the retry holds basic evidence"
+    );
+    assert_eq!(earlier.replaced(), [parent]);
+    let mut gate = successor(&earlier, &world);
+    assert_eq!(
+        gate.replaced(),
+        [parent],
+        "the retry's parent travels with it"
+    );
+    let sixth = world.records[&shard(6)];
+    let under_its_id = Command::Handoff {
+        id: parent.id,
+        shard: sixth.shard,
+        generation: sixth.generation,
+        attempts: sixth.attempts,
+    };
+    world.later(20);
+    let renewal = start(A, release(1, NEW));
+    let decided = tick(&mut gate, &mut world, vec![renewal, under_its_id]);
+    assert_eq!(
+        (decided.decisions[1], decided.admitted.len()),
+        (Decision::Refused(Reason::Unknown), 0),
+        "the id names the replaced restart's row"
+    );
+    let mut heir = Gate::new(bounds());
+    let rebuilt = heir.rebuild(gate.logged(), [], gate.handover(), world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+}

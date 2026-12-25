@@ -440,9 +440,6 @@ pub enum Reason {
     /// The authorization names another wave or target or has expired, the release's color order lacks the wave's
     /// color or repeats a color, or the release id is already bound to another target or, for the installed release,
     /// to another descriptor.
-    /// A `Start` or `Rollback` of a restored record's release whose color order omits a restored color reads so too.
-    /// `Authorization` also applies when a `Start` or `Rollback` names a restored record's release id with a
-    /// target digest different from [`Members::target`].
     Authorization,
     /// An earlier color of the release lacks full evidence, or the release is installed and that color awaits
     /// the tick that publishes `Done` for it.
