@@ -2021,6 +2021,11 @@ fn a_row_that_stands_twice_counts_twice_against_a_first_parent_within_the_room_o
 /// `a.sh`. The lines here are handed over by the case, so it holds no room of a row that
 /// enters: the case `the_lists_of_a_row_that_enters_are_charged_to_the_room_of_a_commit_s_lists`
 /// of `no_python::entries` holds those lists to their room with the lines read from a tree.
+///
+/// Where the read of the parent's lines fails, the comparison ends with the read's error,
+/// draws no line and charges none to the room of the fault lines. A comparison that takes a
+/// failed read for a parent that holds no starting line draws a line for each of the three
+/// rows that the parent lacks.
 #[test]
 fn a_comparison_asks_for_the_parent_s_lines_at_the_paths_of_the_rows_it_lacks_alone() {
     let row = |path: &str, line: &str| (path.to_owned(), line.to_owned());
@@ -2051,6 +2056,13 @@ fn a_comparison_asks_for_the_parent_s_lines_at_the_paths_of_the_rows_it_lacks_al
     assert_eq!(beyond(&list[1..2], count), Ok((Vec::new(), 0)));
     assert_eq!(beyond(&list[1..2], count - 1), Err(LISTS_FULL.to_owned()));
     assert_eq!(*asked.borrow(), [] as [Vec<Vec<u8>>; 0]);
+    let unread = |_: &[&[u8]], _: &mut usize| Err("the file is not read".to_owned());
+    let mut room = u64::MAX;
+    let drawn = no_python::beyond(&list, &parent, unread, &mut { usize::MAX }, &mut room);
+    assert_eq!(
+        (drawn, room),
+        (Err("the file is not read".to_owned()), u64::MAX)
+    );
 }
 
 /// The pieces of a source and the lists the reader makes of them are held to one limit in

@@ -1638,6 +1638,41 @@ fn a_row_for_a_line_of_a_literal_s_text_enters_and_a_listed_source_is_read_for_n
     assert_eq!(read(step(&repo, &wide)), passed(&tip));
 }
 
+/// Where the first parent's file at the path of a row that enters passes a bound of the
+/// reader, the range has no verdict: the comparison cannot tell whether the parent holds the
+/// row's line. The first parent holds, at the row's path, the line in a source of more pieces
+/// than the limit on one source holds, and the commit holds the line in a source the reader
+/// holds and lists it, so its own tree passes. The hosted step ends with the refusal of the
+/// parent's source, in one line and with no verdict on the commit. A comparison that takes a
+/// file it cannot read for one that holds no starting line faults the row as new, and one
+/// that takes it for one that holds the line passes the commit. A piece's slot is four words,
+/// so the pieces pass the limit at 32 bytes a slot and fit it where a pointer has 32 bits.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_row_at_a_path_the_first_parent_holds_over_a_limit_leaves_the_range_without_a_verdict() {
+    let repo = passing("no-python-range-refused");
+    let (path, line) = ("src/plant.rs", "    script(\"exec python3\");");
+    let source = format!("fn plant() {{\n{line}\n}}\n");
+    added(&repo, path, &format!("{source}{}\n", ";".repeat(4_000_000)));
+    let parent = repo.commit(NOTHING);
+    let refusal =
+        "src/plant.rs: the pieces of the Rust source and the lists read from them take more";
+    no_verdict(&repo, &["--commit", &parent], "", refusal);
+    added(&repo, path, &source);
+    added(&repo, LEFT_PATH, &with_row(path, line));
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    let run = step(&repo, &parent);
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (Some(2), ""),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains(refusal), "{}", run.stderr);
+    assert_eq!(run.stderr.matches('\n').count(), 1, "{}", run.stderr);
+}
+
 /// A row for one line of a literal's text covers no start on another line of that literal. The
 /// first parent holds a literal whose opening line execs the interpreter, and lists that line.
 /// The commit keeps that line and its row byte for byte and adds a second start on the
