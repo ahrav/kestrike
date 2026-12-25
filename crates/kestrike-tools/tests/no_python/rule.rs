@@ -1,8 +1,8 @@
 //! The rule's functions on lines, paths and findings they are given.
 
 use kestrike_tools::tools::no_python::{
-    self, Finding, Held, LEFT, LEFT_PATH, Spent, faults_within, launches, matched, scanned, spread,
-    starts,
+    self, Finding, Held, LEFT, LEFT_PATH, Spent, bounded, faults_within, invokes, launches,
+    matched, scanned, spread, starts,
 };
 
 /// The findings of the entry at `path`. The rule holds the pieces of each source of these
@@ -604,12 +604,8 @@ fn a_stand_in_on_a_scratch_path_and_a_word_that_starts_nothing_pass_the_class() 
         r#"    plant(&bin.join("python3"), "python3", &starts);"#,
         r#"            program: Path::new("python3"),"#,
         r#"    let started = Command::new(bin.join("python3")).status();"#,
-        // A script's text starts the bare name, which the case's `PATH` resolves.
-        r##"const STUB: &str = "#!/bin/sh\nexec python3 \"chaos/tools/$name\" \"$@\"\n";"##,
-        r##"    script(&path, "#!/bin/sh\nexec /usr/bin/env python3 \"$@\"\n");"##,
+        // A script's text names the path behind another word than `exec` or `env`.
         r##"    script(&path, "#!/bin/sh\necho /usr/bin/python3\n");"##,
-        // No `#!` line opens the text.
-        r#"    let text = "exec /usr/bin/python3 \"$@\"\n";"#,
         // A word of a recorded command line and a value of an environment.
         r#"            ["/usr/bin/python3".to_owned(), "tla/check.py".to_owned()],"#,
         r#"        ("PYTHONEXECUTABLE", "/elsewhere/python3"),"#,
@@ -1881,6 +1877,35 @@ fn a_gained_row_shows_its_path_within_the_bound_and_counts_the_bytes_it_leaves_o
     );
 }
 
+/// Of one path and line the hosted comparison admits as many rows as the first parent lists
+/// or, where that is more, as many as its tree holds: the greater count, and not their sum. A
+/// comparison that took the list's count wherever the parent lists the row would fault the
+/// second row of a line the parent holds twice, and one that added the counts would admit a
+/// third.
+#[test]
+fn a_row_enters_up_to_the_greater_of_the_first_parent_s_rows_and_its_tree_s_lines() {
+    let (path, line) = (
+        ".github/workflows/demo.yml",
+        "      - run: python3 tools/demo",
+    );
+    let rows = |count: usize| vec![(path.to_owned(), line.to_owned()); count];
+    for (listed, held) in [(1, 2), (2, 1)] {
+        let parent = rows(listed);
+        let starting = vec![(path.as_bytes().to_vec(), line.as_bytes().to_vec()); held];
+        let faults = |count: usize| {
+            let (mut spare, mut room) = (usize::MAX, u64::MAX);
+            let lines = |_: &[&[u8]], _: &mut usize| Ok(starting.clone());
+            no_python::beyond(&rows(count), &parent, lines, &mut spare, &mut room)
+                .map(|lines| lines.len())
+        };
+        assert_eq!(
+            (faults(2), faults(3)),
+            (Ok(0), Ok(1)),
+            "{listed} listed, {held} held"
+        );
+    }
+}
+
 /// The fault lines of a run are charged to one room as they are written: a line takes its
 /// bytes, the three words of its `String` and 32 bytes for the allocator's record. The two
 /// lines here are written by hand, and a room of their charges holds both, to the byte; with
@@ -1976,6 +2001,68 @@ fn a_row_that_stands_twice_counts_twice_against_a_first_parent_within_the_room_o
     assert_eq!(gained(&list, &once, count - 1), Err(Spent::Listed));
     assert_eq!(gained(&list[..1], &list, count), Ok((Vec::new(), 0)));
     assert_eq!(gained(&list, &list, count), Ok((Vec::new(), 0)));
+}
+
+/// The comparison with a first parent asks for the parent's starting lines at the paths of the
+/// rows that the parent lacks, and at no other path. The list here holds the row of `b.sh`,
+/// three times the row of `a.sh` and the row of `c.sh`; the parent lists the rows of `a.sh` and
+/// `c.sh` once each, and its tree holds the line of `a.sh` twice and no line of `b.sh`. The
+/// parent lacks three rows, so the comparison asks once, for their two paths, ascending and
+/// each once, and not for the path of the row that the parent lists. Two rows of `a.sh` enter,
+/// the greater of one listed and two held: the row of `b.sh` and the third of `a.sh` draw their
+/// lines, written by hand, in the list's order. Where the parent holds a matching row for every
+/// row of the commit's list, the comparison asks for no starting line and holds one list, the
+/// count of the parent's rows: one request of 32 slots of five words, which a room holds to the
+/// byte and not with one byte less. A comparison that asks for the parent's lines where the
+/// parent lacks no row asks for them at the last list here, and one that asks at each listed
+/// path asks for `c.sh`; one that counts the parent's rows a second time, or makes a list more
+/// ahead of a row that the parent lacks, passes the room of the one count; and one that admits
+/// the sum of the two counts, or the listed count alone, draws another count of lines for
+/// `a.sh`. The lines here are handed over by the case, so it holds no room of a row that
+/// enters: the case `the_lists_of_a_row_that_enters_are_charged_to_the_room_of_a_commit_s_lists`
+/// of `no_python::entries` holds those lists to their room with the lines read from a tree.
+///
+/// Where the read of the parent's lines fails, the comparison ends with the read's error,
+/// draws no line and charges none to the room of the fault lines. A comparison that takes a
+/// failed read for a parent that holds no starting line draws a line for each of the three
+/// rows that the parent lacks.
+#[test]
+fn a_comparison_asks_for_the_parent_s_lines_at_the_paths_of_the_rows_it_lacks_alone() {
+    let row = |path: &str, line: &str| (path.to_owned(), line.to_owned());
+    let (a, b) = (row("a.sh", "python3 x"), row("b.sh", "python y"));
+    let c = row("c.sh", "python z");
+    let list = [b, a.clone(), a.clone(), a.clone(), c.clone()];
+    let parent = [a, c];
+    let held = vec![(b"a.sh".to_vec(), b"python3 x".to_vec()); 2];
+    let asked = std::cell::RefCell::new(Vec::new());
+    let beyond = |list: &[(String, String)], mut spare: usize| {
+        let lines = |paths: &[&[u8]], _: &mut usize| {
+            let paths = paths.iter().map(|path| path.to_vec());
+            asked.borrow_mut().push(paths.collect::<Vec<_>>());
+            Ok(held.clone())
+        };
+        let faults = no_python::beyond(list, &parent, lines, &mut spare, &mut { u64::MAX })?;
+        Ok::<_, String>((faults, spare))
+    };
+    let faults = [
+        "b.sh: the port list holds a row that the first parent's list lacks: python y",
+        "a.sh: the port list holds a row that the first parent's list lacks: python3 x",
+    ];
+    let drawn = beyond(&list, usize::MAX).map(|(faults, _)| faults);
+    assert_eq!(drawn, Ok(faults.map(str::to_owned).to_vec()));
+    assert_eq!(*asked.borrow(), [[b"a.sh".to_vec(), b"b.sh".to_vec()]]);
+    asked.borrow_mut().clear();
+    let count = 32 * 5 * size_of::<usize>();
+    assert_eq!(beyond(&list[1..2], count), Ok((Vec::new(), 0)));
+    assert_eq!(beyond(&list[1..2], count - 1), Err(LISTS_FULL.to_owned()));
+    assert_eq!(*asked.borrow(), [] as [Vec<Vec<u8>>; 0]);
+    let unread = |_: &[&[u8]], _: &mut usize| Err("the file is not read".to_owned());
+    let mut room = u64::MAX;
+    let drawn = no_python::beyond(&list, &parent, unread, &mut { usize::MAX }, &mut room);
+    assert_eq!(
+        (drawn, room),
+        (Err("the file is not read".to_owned()), u64::MAX)
+    );
 }
 
 /// The pieces of a source and the lists the reader makes of them are held to one limit in
@@ -2179,4 +2266,862 @@ fn a_line_of_rust_source_that_names_the_interpreter_is_a_fault_whatever_the_port
          from the list: {line}"
     );
     assert_eq!(faults(&held, &[("crates/a/src/b.rs", line)]), [fault, row]);
+}
+
+/// A Rust source outside the rule's own two directories.
+const SOURCE: &str = "crates/demo/src/run.rs";
+
+/// The text of a Rust source whose second line of three is `line`.
+fn around(line: &str) -> String {
+    format!("fn run() {{\n{line}\n}}\n")
+}
+
+/// The lines of `source` that hold a form of a string literal's text or of the code. The
+/// rule holds the pieces of each source of these cases, as it does for [`findings`].
+fn opened(source: &[u8]) -> Vec<&[u8]> {
+    invokes(source, usize::MAX).expect("the rule holds the pieces of the source")
+}
+
+/// The lines that the reading of a string literal's text and of the code takes in the source
+/// around `line`.
+fn invoked(line: &str) -> Vec<String> {
+    let source = around(line);
+    let lines = opened(source.as_bytes()).into_iter();
+    lines
+        .map(|line| String::from_utf8(line.to_vec()).expect("a line is UTF-8"))
+        .collect()
+}
+
+/// A reading that takes no text of a string literal passes each line of the first table, and
+/// one whose search tells a raw literal by the letter ahead of its quote alone passes the raw
+/// literal with hash marks around its quotes. Each line of the second names the letters and
+/// opens with no script line of an interpreter: a reading that looks for the letters anywhere
+/// in a literal that opens with `#!`, or for a script line anywhere in the text, takes one of
+/// them.
+#[test]
+fn a_literal_whose_text_opens_with_a_script_line_of_an_interpreter_is_taken() {
+    for line in [
+        r##"const CONTROLLER: &str = "#!/usr/bin/env python3\nimport os\n";"##,
+        r##"    let text = r#"#!/opt/PyPy/bin/Python3.11 -u"##,
+        r##"    "#!/usr/bin/python""##,
+        r##"    plant("#!/usr/bin/env python3\n");"##,
+        r##"    plant(b"#! /usr/bin/env PYTHON3\n");"##,
+        // An escape is read as the byte it spells, so the tab stands on the first line.
+        r##"    plant("#!/bin/sh\t-- python");"##,
+        // A quote that a backslash takes closes no literal, and a backslash that a backslash
+        // takes opens no escape of a line feed: the first line goes on behind either.
+        r##"    plant("#!/bin/sh -c \"python3 tool\"");"##,
+        r##"    plant("#!/opt/tools\\nightly/python");"##,
+        // In a raw literal a backslash and an `n` are two bytes of the first line, with or
+        // without hash marks around its quotes.
+        r##"    plant(r"#!/bin/sh\n -- python");"##,
+        r###"    plant(r#"#!/bin/sh\n -- python"#);"###,
+        // A script line of another program hides no script line of an interpreter that opens
+        // a second literal of the same source line.
+        r##"    plant("#!/bin/sh\n", "#!/usr/bin/python");"##,
+    ] {
+        assert_eq!(invoked(line), [line], "{line}");
+    }
+    for line in [
+        // The letters stand behind the first line of the script.
+        r##"const GUARD: &str = "#!/bin/sh\n: > \"$0.python-started\"\nexit 126\n";"##,
+        r##"    plant("#!/bin/sh\n/opt/scratch/python3 \"$@\"\n");"##,
+        r##"    plant("#!\npython3 tool");"##,
+        // The script line stands inside the text and does not open it.
+        r##"    assert_eq!(said, "expected \"#!/usr/bin/python3\"");"##,
+        r##"    plant(" #!/usr/bin/python3");"##,
+        // A backslash at a line's end opens the literal, so the bytes between its quotes open
+        // with no `#!`.
+        "    plant(\"\\\n#!/usr/bin/python3\\n\");",
+        // `#!` with no word behind it, and `#!` as the opening of a Rust attribute.
+        r##"    plant("#!/bin/sh");"##,
+        r##"    plant("#!", python);"##,
+        r##"    assert_eq!(first, b"#![python]");"##,
+        r##"    let text = "#! [allow(python_style)]";"##,
+        r##"    plant("#![tools]/bin/python3");"##,
+        // The text names the word and opens with no script line.
+        r##"    plant("python3 -c 'print(1)'");"##,
+        r##"    plant("python3");"##,
+    ] {
+        assert_eq!(invoked(line), [] as [&str; 0], "{line}");
+    }
+    // A script line of another program hides no script line of an interpreter behind it.
+    let (shell, script) = (
+        r##"    plant("#!/bin/sh\n", "#!/bin/bash");"##,
+        r##"    plant("#!/usr/bin/python");"##,
+    );
+    let held = format!("{shell}\n{shell}\n{script}\n");
+    assert_eq!(opened(held.as_bytes()), [script.as_bytes()]);
+}
+
+/// A reading that takes no text of a string literal passes each line of the table. The name is
+/// the executable's one shell word behind an `exec` or an `env` and its blanks: a reading that
+/// asks a word bound ahead of `exec` or `env`, that ends the word at a blank alone or at every
+/// byte that ends a shell word but one of a pipe, an ampersand, a parenthesis that opens, a
+/// single quote, a backtick and a tab, that reads an escape as the two bytes the source
+/// spells, or that takes a word which holds `=` behind an `exec` for an assignment, passes one
+/// of them.
+#[test]
+fn a_literal_whose_text_execs_an_interpreter_is_taken() {
+    for line in [
+        r##"const STUB: &str = "name=$1\nshift\nexec python3 \"tools/$name\" \"$@\"\n";"##,
+        r##"    let text = "#!/bin/sh\nexec /usr/bin/env python3 \"$0\"\n";"##,
+        r##"    plant("exec python3");"##,
+        r##"    plant("exec python3\n");"##,
+        "    plant(\"exec\tpython3.12 -m venv v\");",
+        r##"    plant("exec\tpython3.12 -m venv v");"##,
+        "    plant(\"exec  \tpython3 x\");",
+        r##"    plant("exec /usr/bin/python3.12");"##,
+        r##"    plant("exec /opt/python-tools/bin/python3 run");"##,
+        r##"    plant("echo python3 ; exec python3");"##,
+        r##"    plant("exec {}/python3 \"$@\"");"##,
+        r##"    plant(r"exec python3");"##,
+        // No word bound stands ahead of `exec` or `env`.
+        r##"    plant("pyenv python3 tool");"##,
+        r##"    plant("$(env python3 -c 'print(1)')");"##,
+        r##"    plant("\nexec python3 x");"##,
+        // A byte that ends a shell word ends the name, and so does a carriage return.
+        r##"    plant("exec python3</dev/null");"##,
+        r##"    plant("env python3\n/bin/true");"##,
+        r##"    command.arg("exec python3").current_dir("/tmp");"##,
+        r##"    plant("exec /usr/bin/python3>/tmp/out");"##,
+        r##"    plant("exec python3\r\n");"##,
+        r##"    plant("exec python3\"");"##,
+        r##"    plant("exec python3|tee log");"##,
+        r##"    plant("exec python3&");"##,
+        r##"    plant("exec python3(run)");"##,
+        r##"    plant("sh -c 'exec python3'");"##,
+        r##"    plant("x=`env python3`");"##,
+        "    plant(\"exec python3\t-u\");",
+        // A script's text that starts the bare name, which the `PATH` resolves, and a text
+        // with no `#!` line.
+        r##"const STUB: &str = "#!/bin/sh\nexec python3 \"chaos/tools/$name\" \"$@\"\n";"##,
+        r##"    script(&path, "#!/bin/sh\nexec /usr/bin/env python3 \"$@\"\n");"##,
+        r##"    let text = "exec /usr/bin/python3 \"$@\"\n";"##,
+        // Behind `exec` the word is the executable whatever `=` it holds, ahead of its first
+        // `/` or behind it.
+        r##"    plant("exec build=debug/bin/python3");"##,
+        r##"    plant("exec group/key=/opt/python3");"##,
+    ] {
+        assert_eq!(invoked(line), [line], "{line}");
+        // Each is a starting line, which a row of the port list passes, and no finding of the
+        // class on a program's name, which no row passes.
+        assert_eq!(found(&around(line)), [starting(SOURCE, line)], "{line}");
+    }
+}
+
+/// Each line names the word and holds no form: a reading that takes the word wherever a text
+/// holds it, that takes a word which only opens with the name, that skips an option or an
+/// assignment to the word behind it, or that looks for the `=` of an assignment of `env` ahead
+/// of the word's first `/` alone, takes one of them.
+#[test]
+fn a_literal_whose_text_names_the_word_in_no_form_passes() {
+    for line in [
+        "",
+        // A module's name, a path that a call joins and a recorded argument word.
+        "mod python;",
+        "use crate::python::lines;",
+        r##"    let stand_in = bin.join("python3");"##,
+        r##"const START: [&str; 4] = ["python3", "-I", "-B", SCRIPT];"##,
+        r##"    command.args(["-c", "python3"]);"##,
+        // A name that an argument or a variable fills, and a name behind a quote mark.
+        r##"    plant("exec {python} \"$@\"");"##,
+        r##"    plant("exec \"$PYTHON\" tool");"##,
+        r##"    plant("exec \"/usr/bin/python3\"");"##,
+        // A redirection's target, an assignment and an option's value are no executable.
+        r##"    plant("exec cat>/tmp/python3");"##,
+        r##"    plant("env TOOL=/opt/python3 true");"##,
+        r##"    plant("env --chdir=/tmp/python3 pwd");"##,
+        r##"    plant("env -C/tmp/python3 pwd");"##,
+        // The name behind an option or an assignment is not the word behind the blanks.
+        r##"    plant("env -i /usr/bin/python3 tool");"##,
+        r##"    plant("env PYTHONDONTWRITEBYTECODE=1 python3");"##,
+        r##"    plant("exec -a py python3");"##,
+        // Behind `env` a word that holds `=` is an assignment, ahead of its first `/` or
+        // behind it: the words that an `exec` takes as its executable.
+        r##"    plant("env build=debug/bin/python3");"##,
+        r##"    plant("env group/key=/opt/python3 true");"##,
+        // The word is longer than the name, or another word.
+        r##"    plant("cannot exec python3: permission denied");"##,
+        r##"    plant("exec python3+custom");"##,
+        r##"    plant("exec python3-config");"##,
+        r##"    plant("exec pythonic");"##,
+        r##"    plant("execute python3");"##,
+        r##"    plant("env python_path=1 tool");"##,
+        // No space or tab stands between: nothing, a line feed, a backslash that the text
+        // spells, and in a raw literal the two bytes of an escape.
+        r##"    plant("execpython3");"##,
+        r##"    plant("exec\npython3");"##,
+        r##"    plant("exec\\/usr/bin/python3");"##,
+        r##"    plant(r"exec\tpython3");"##,
+        // A method, a path literal, and a file called by its name with no `exec` or `env`.
+        "    command.exec();",
+        "    let error = command.exec(); // python",
+        r##"    let venv = PathBuf::from("venv/python3");"##,
+        r##"    plant("python3 -c 'print(1)'");"##,
+        // A comment holds no form.
+        " \t/// exec python3 \"$@\"",
+        r##"    /* "exec python3" */ plant("run");"##,
+    ] {
+        assert_eq!(invoked(line), [] as [&str; 0], "{line}");
+    }
+    // The whole-word reading of a shell file is not the reading of a Rust source.
+    let words = "    let line = \"python3 -c 'print(1)'\";";
+    let held = around(words);
+    assert_eq!(findings(b"src/lib.rs", Some(held.as_bytes())), []);
+    assert_eq!(
+        findings(b"scripts/run", Some(held.as_bytes())),
+        [starting("scripts/run", words)]
+    );
+}
+
+/// The form of `exec` and `env` is read in the code of a source as well as in a literal's
+/// text: a word of the code that ends in `exec` or `env`, blanks, and the executable's word,
+/// by the test of a literal's text. Each line of the first table holds it in the tokens of a
+/// macro's call or as a line of a shell text in a file whose name ends `.rs`, and is a starting
+/// line through the combined rule: a reading that takes a form in a literal's text alone passes
+/// each. Each line of the second table names the word and holds no form: the name stands in a
+/// comment, behind an option, an assignment or a quote mark, in braces, or behind no blank. A
+/// reading of the source's bytes that knows no comment takes the first four of them.
+#[test]
+fn an_exec_or_an_env_of_an_interpreter_in_a_source_s_code_is_a_starting_line() {
+    for line in [
+        "    sh!(exec python3 </dev/null);",
+        "    let _ = stringify!(exec python3);",
+        "    let _ = stringify!(env /usr/bin/python3);",
+        "    run!(env python3.12 -m venv v);",
+        "    run!(exec\tpython3);",
+        "    run!(exec build=debug/bin/python3);",
+        // No word bound stands ahead of `exec` or `env`, as in a literal's text.
+        "    run!(pyenv python3 tool);",
+        "exec python3 \"$0\" \"$@\"",
+    ] {
+        assert_eq!(invoked(line), [line], "{line}");
+        assert_eq!(found(&around(line)), [starting(SOURCE, line)], "{line}");
+    }
+    for line in [
+        // The name stands in a comment.
+        "    sh!(env //python3",
+        "    sh!(exec /usr//bin/python3",
+        "    sh!(exec /opt/*/python3 */ true);",
+        "    run(); // exec python3",
+        "    sh!(env /* python3 */ true);",
+        // A name in braces, behind a quote mark, behind an option and behind an assignment.
+        "    sh!(exec {python});",
+        "    sh!(exec \"python3\");",
+        "    sh!(env -i python3);",
+        "    sh!(exec -a py python3);",
+        "    sh!(env PYTHONPATH=. python3);",
+        "    sh!(env build=debug/bin/python3);",
+        // The word is longer than the name, or the call is another word.
+        "    sh!(exec python3-config);",
+        "    sh!(execute python3);",
+        // No space or tab stands behind the call.
+        "    command.exec(python3);",
+        "    let env = python3;",
+        "    Command::new(PYTHON)",
+    ] {
+        assert_eq!(invoked(line), [] as [&str; 0], "{line}");
+        assert_eq!(found(&around(line)), [], "{line}");
+    }
+    // A shell text in a file whose name ends `.rs`, behind its own script line.
+    let path = "scripts/run.rs";
+    for line in [
+        "exec python3 \"$0\" \"$@\"",
+        "exec /usr/bin/env python3 -u tool",
+    ] {
+        let held = format!("#!/bin/sh\nset -e\n{line}\n");
+        assert_eq!(
+            findings(path.as_bytes(), Some(held.as_bytes())),
+            [
+                starting(path, line),
+                Finding::Shell(path.as_bytes().to_vec())
+            ],
+            "{line}"
+        );
+    }
+}
+
+/// The start through `Command::new` is read by the class on a program's name and by no reading
+/// of a literal's text. The class takes each line of the first table and passes each of the
+/// second: a reading that ends a literal at a quote behind a backslash, or a raw literal at its
+/// first quote, takes the last line of the second table or passes the last of the first.
+///
+/// A literal of the name with a method call directly behind it starts the interpreter as the
+/// bare literal does, so the line is a finding of the class in a source outside the rule's own
+/// two directories. A reader that asks for the call's close directly behind the literal passes
+/// it, and one that takes every literal with a method call behind it takes the line of the
+/// second table that calls the same method on another program's name.
+#[test]
+fn a_start_through_command_new_is_read_by_the_class_on_a_program_s_name() {
+    for line in [
+        r##"    let mut command = Command::new("python3");"##,
+        r##"    let version = std::process::Command::new( "/usr/bin/python3.12")"##,
+        r##"    Command::new("python")"##,
+        r##"    let child = Command::new("python3").arg("-c").spawn();"##,
+        "    Command::new(\t\"venv/bin/python3.13t\")",
+        r##"    Command::new("/opt/my tools/python3")"##,
+        r##"    Command::new("/opt/a\"b/python3")"##,
+        r##"    Command::new(r"python3")"##,
+        r##"    Command::new(r#"/usr/bin/python3"#)"##,
+        r##"    Command::new(r#"/tmp/a"b/python3"#)"##,
+    ] {
+        let source = around(line);
+        let taken = launches(source.as_bytes(), usize::MAX);
+        assert_eq!(taken, Some(vec![line.as_bytes()]), "{line}");
+        assert_eq!(invoked(line), [] as [&str; 0], "{line}");
+    }
+    for line in [
+        r##"    Command::new(bin.join("python3"))"##,
+        "    Command::new(PYTHON)",
+        r##"    plant("let child = Command::new(\"python3\");");"##,
+        r##"    Command::new("/bin/sh").arg("-c").arg("python3")"##,
+        r##"    Command::new("git".to_owned())"##,
+        r##"    Command::new("python3-config")"##,
+        r##"    Command::new("pythonw")"##,
+        r##"    Command::new("python3 x")"##,
+        r##"    // Command::new("python3") starts the host's interpreter"##,
+        r##"    Command::new("dir\\"); // /python3""##,
+    ] {
+        assert_eq!(
+            findings(SOURCE.as_bytes(), Some(around(line).as_bytes())),
+            []
+        );
+    }
+    let owned = r##"    Command::new("python3".to_owned())"##;
+    assert_eq!(found(&around(owned)), [launching(SOURCE, owned)]);
+}
+
+/// The rule's own two directories hold the texts as the rule's words and its cases, so a
+/// literal's text is unread there. The class on a program's name is read there as everywhere.
+#[test]
+fn a_literal_s_text_is_read_outside_the_rule_s_own_two_directories() {
+    let text = r##"    plant("exec python3");"##;
+    let script = r##"    plant("#!/usr/bin/env python3\n");"##;
+    let held = format!("{text}\n{script}\n");
+    for path in [
+        "src/lib.rs",
+        "crates/kestrike-tools/tests/pre_push_checks/push.rs",
+        "crates/kestrike-tools/src/tools/no_python.rs",
+        "crates/kestrike-tools/tests/no_python.rs",
+        "vendor/crates/kestrike-tools/tests/no_python/rule.rs",
+        "build.rs",
+    ] {
+        assert_eq!(
+            findings(path.as_bytes(), Some(held.as_bytes())),
+            [starting(path, text), starting(path, script)],
+            "{path}"
+        );
+    }
+    for path in [
+        "crates/kestrike-tools/src/tools/no_python/left.rs",
+        "crates/kestrike-tools/src/tools/no_python/rule.rs",
+        "crates/kestrike-tools/tests/no_python/rule.rs",
+        "crates/kestrike-tools/tests/no_python/deep/case.rs",
+        "src/lib.RS",
+        "src/lib.rs.txt",
+        "docs/rs",
+    ] {
+        assert_eq!(
+            findings(path.as_bytes(), Some(held.as_bytes())),
+            [],
+            "{path}"
+        );
+    }
+    let own = "crates/kestrike-tools/tests/no_python/rule.rs";
+    let start = r##"    Command::new("python3");"##;
+    let held = format!("{text}\n{start}\n");
+    assert_eq!(
+        findings(own.as_bytes(), Some(held.as_bytes())),
+        [launching(own, start)]
+    );
+}
+
+/// The findings of [`SOURCE`] with the text `held`.
+fn found(held: &str) -> Vec<Finding> {
+    findings(SOURCE.as_bytes(), Some(held.as_bytes()))
+}
+
+/// One line gives one finding. A line of two literals that each hold a form, and a literal of
+/// both forms, is one starting line. A line that also names the interpreter as a program to
+/// start is a finding of that class alone, and a row of the port list passes the first kind
+/// alone: a reading that reports a line once for each form, or once for each class, gives a
+/// second finding.
+#[test]
+fn a_line_of_a_rust_source_is_one_finding_of_one_class() {
+    let twice = r##"    plant("exec python3", "#!/usr/bin/python");"##;
+    let both = r##"    plant("#!/usr/bin/env python3\nexec python3 x");"##;
+    for line in [twice, both] {
+        assert_eq!(found(&around(line)), [starting(SOURCE, line)], "{line}");
+    }
+    let script = r##"    plant("#!/bin/sh\ncd {} && exec /usr/bin/python3 \"$@\"\n");"##;
+    let mixed = r##"    Command::new("python3").arg("exec python3");"##;
+    for line in [script, mixed] {
+        assert_eq!(invoked(line), [line], "{line}");
+        assert_eq!(found(&around(line)), [launching(SOURCE, line)], "{line}");
+    }
+    // The lines of each class stand in the source's order, the class on a program's name first.
+    let (start, text) = (
+        r##"    Command::new("python3");"##,
+        r##"    plant("exec python3");"##,
+    );
+    assert_eq!(
+        found(&format!("{text}\n{start}\n{text}\n")),
+        [
+            launching(SOURCE, start),
+            starting(SOURCE, text),
+            starting(SOURCE, text)
+        ]
+    );
+    let fault = format!("{SOURCE}: the line starts a Python interpreter: {text}");
+    let held = found(&around(text));
+    assert_eq!(faults(&held, &[]), [fault]);
+    assert_eq!(faults(&held, &[(SOURCE, text)]), [] as [&str; 0]);
+}
+
+/// A line that both readings take is one finding of the class on a program's name also where
+/// only the reading of a generic list to the mark that closes it finds the call. The list here
+/// holds an arrow, so a count of `<` and `>` alone ends it ahead of the call and finds no start
+/// on the line, and the literal behind the call holds an `exec` of the bare name, which the
+/// reading of a literal's text takes. The finding and its fault are written by hand. A join of
+/// the two readings that tells the class of a line by the calls that the count alone finds
+/// gives the line to the class of the literal, which a row of the port list passes, and one
+/// that reports a line once for each class gives two findings.
+#[test]
+fn a_call_behind_an_arrow_beside_a_literal_s_form_is_one_finding_of_the_class_on_a_name() {
+    let line = r#"    Command::new::<<fn() -> () as Tool>::Arg>("python3").arg("exec python3");"#;
+    assert_eq!(invoked(line), [line]);
+    let held = found(&around(line));
+    assert_eq!(held, [launching(SOURCE, line)]);
+    let fault = format!(
+        "{SOURCE}: the line of Rust source names a Python interpreter as a program to start: \
+         {line}"
+    );
+    assert_eq!(faults(&held, &[]), [fault]);
+}
+
+/// A form of `exec` or `env` in a literal's text is a finding on the line of the source that
+/// holds it, once for a line, so a row of the port list for one line of a literal covers no
+/// start on another. Two forms on two lines of one literal are two findings, the same bytes
+/// on two lines among them, and two forms on one line are one finding, also where the escape
+/// of a line feed stands between them or one of the two stands in the code. A reading that
+/// reports the line on which the literal opens, once for a literal, gives one finding for each
+/// of the first four sources.
+///
+/// The script line stands on the line on which its literal opens. An `exec` of an absolute
+/// path in a script's text is a line of the class on a program's name, on the line on which
+/// the literal opens, and no starting line beside it, on a later line of the source as on the
+/// first; a bare name in the same text is a starting line on each line of the source that
+/// holds its line of the text, here the line on which the literal opens and the line that the
+/// backslash carries it on to. Two literals open on lines of the same bytes: a reading that
+/// tells a line of that class by its bytes, and not by its place, passes the second. A reading
+/// that reports each form of a literal's text on its own line gives the absolute path a
+/// starting line beside the line of the class. In a text that opens with no script line the
+/// class takes no line, and an `exec` of an absolute path is a starting line on the line of
+/// the source that holds it: a reading that puts every such `exec` on the line on which its
+/// literal opens reports that line in its place. The line on which a literal opens stands
+/// once in the reading's list where its script line and, behind the form of a later line, an
+/// `exec` of an absolute path both stand on it: a reading that lists a line for each form
+/// that reaches it lists that line twice.
+#[test]
+fn a_form_of_a_literal_s_text_is_a_finding_on_the_line_of_the_source_that_holds_it() {
+    let (first, second) = ("exec python3 first", "env python3 second");
+    let two = [starting(SOURCE, first), starting(SOURCE, second)];
+    let raw = r##"    plant(r#"set -e"##;
+    assert_eq!(found(&format!("{raw}\n{first}\n{second}\n\"#);\n")), two);
+    let cooked = r##"    plant("set -e"##;
+    assert_eq!(found(&format!("{cooked}\n{first}\n{second}\n\");\n")), two);
+    assert_eq!(
+        found(&format!("{raw}\n{first}\n{first}\n\"#);\n")),
+        [starting(SOURCE, first), starting(SOURCE, first)]
+    );
+    let opener = r##"    plant(r#"exec python3 first"##;
+    assert_eq!(
+        found(&format!("{opener}\n{second}\n\"#);\n")),
+        [starting(SOURCE, opener), starting(SOURCE, second)]
+    );
+    for line in [
+        r##"    plant("exec python3 a\nenv python3 b\n");"##,
+        r##"    sh!(exec python3); plant("env python3");"##,
+    ] {
+        assert_eq!(found(&around(line)), [starting(SOURCE, line)], "{line}");
+    }
+    let script = r##"    plant("#!/usr/bin/python3"##;
+    assert_eq!(
+        found(&format!("{script}\n{first}\n\");\n")),
+        [starting(SOURCE, script), starting(SOURCE, first)]
+    );
+    let twice = format!("{script}\n{first}\nexec /usr/bin/python3\n\");\n");
+    assert_eq!(
+        opened(twice.as_bytes()),
+        [script.as_bytes(), first.as_bytes()]
+    );
+    let opened = r##"    plant("#!/bin/sh\n\"##;
+    let absolute = r##"        exec /usr/bin/python3\n");"##;
+    let bare = r##"        exec python3\n");"##;
+    assert_eq!(
+        found(&format!("{opened}\n{absolute}\n{opened}\n{bare}\n")),
+        [
+            launching(SOURCE, opened),
+            starting(SOURCE, opened),
+            starting(SOURCE, bare)
+        ]
+    );
+    let shell = r##"    plant("#!/bin/sh"##;
+    assert_eq!(
+        found(&format!("{shell}\nexec /usr/bin/python3\n{first}\n\");\n")),
+        [launching(SOURCE, shell), starting(SOURCE, first)]
+    );
+    let absolute = "exec /usr/bin/python3 tool";
+    assert_eq!(
+        found(&format!("{cooked}\n{absolute}\n\");\n")),
+        [starting(SOURCE, absolute)]
+    );
+}
+
+/// A line of a literal's text that a backslash at a line's end carries on is one line of the
+/// text, and a form of it is a finding on each line of the source that holds a byte of that
+/// line which the literal spells, whichever of them holds the form's own bytes. So each such
+/// line needs its own row of the port list, and a start added or rewritten on any of them is a
+/// line with no row. The expected findings are written by hand from that rule.
+///
+/// The form stands on the second of two lines of the source, or the backslash splits it
+/// between the two: a finding on both. A reading that reports such a form on the line on which
+/// its line of the text opens gives the first alone, and one that reports it on the line of the
+/// name gives the second alone. The backslash takes the white space behind it, lines of white
+/// space alone among it, and a line of the source that holds nothing but the backslash that
+/// carries the text on spells no byte either, with a line feed or with a carriage return and
+/// a line feed at its end: a reading that reports every line of the source that the line of
+/// the text spans gives a finding for one of them. A literal that opens with such a backslash
+/// spells no byte on the line on which it opens. A carried line that opens on a later line of
+/// its literal stands on its own lines, and not on the line on which the literal opens. White
+/// space ahead of the backslash on the first line of the source of a carried line is the
+/// text's own, which no backslash takes, so that line is a starting line: a reading that
+/// sets the white space at the head of every line of the source aside passes it. In a raw
+/// literal a backslash at a line's end is a byte of the text and carries nothing on, so the
+/// form stands on its own line alone: a reading that carries a raw literal's line on gives
+/// the line below it as well.
+///
+/// What stays: a script line that a backslash carries on is the first form on the line on
+/// which its literal opens, where its `#!` stands, and on no line behind it, and a line of the
+/// text on one line of the source is one finding on that line.
+#[test]
+fn a_form_of_a_line_that_a_backslash_carries_on_is_a_finding_on_each_line_that_holds_its_text() {
+    let (first, second) = (
+        r##"    plant("set -e; \"##,
+        r##"        exec python3 first");"##,
+    );
+    assert_eq!(
+        found(&format!("{first}\n{second}\n")),
+        [starting(SOURCE, first), starting(SOURCE, second)]
+    );
+    for (opened, behind) in [
+        (r##"    plant("exec \"##, r##"        python3 run");"##),
+        (
+            r##"    plant("#!/usr/bin/env \"##,
+            r##"        python3\n");"##,
+        ),
+    ] {
+        for gap in ["\n", "\n\n \t\n", "\n    \\\n", "\n\\\n\n"] {
+            let held = format!("{opened}{gap}{behind}\n");
+            let both = [starting(SOURCE, opened), starting(SOURCE, behind)];
+            assert_eq!(found(&held), both, "{held}");
+        }
+    }
+    let returned = "    plant(\"exec \\\r\n  \\\r\n \t\r\n    python3 run\");\r\n";
+    assert_eq!(
+        found(returned),
+        [
+            starting(SOURCE, "    plant(\"exec \\\r"),
+            starting(SOURCE, "    python3 run\");\r")
+        ]
+    );
+    let behind = r##"        exec python3 run");"##;
+    assert_eq!(
+        found(&format!("    plant(\"\\\n{behind}\n")),
+        [starting(SOURCE, behind)]
+    );
+    let held = "    plant(\"set -e\nexec \\\n    python3 run\n\");\n";
+    assert_eq!(
+        found(held),
+        [
+            starting(SOURCE, "exec \\"),
+            starting(SOURCE, "    python3 run")
+        ]
+    );
+    let script = r##"    plant("#!/usr/bin/\"##;
+    assert_eq!(
+        found(&format!("{script}\n        python3 -u\\n\");\n")),
+        [starting(SOURCE, script)]
+    );
+    let one = "    plant(\"set -e\nexec python3 run\n\");\n";
+    assert_eq!(found(one), [starting(SOURCE, "exec python3 run")]);
+    let indented = "    plant(\"set -e\n  \\\n    exec python3 run\n\");\n";
+    assert_eq!(
+        found(indented),
+        [
+            starting(SOURCE, "  \\"),
+            starting(SOURCE, "    exec python3 run")
+        ]
+    );
+    let raw = "    plant(r#\"exec python3 run \\\n    echo done\n\"#);\n";
+    assert_eq!(
+        found(raw),
+        [starting(SOURCE, "    plant(r#\"exec python3 run \\")]
+    );
+}
+
+/// The bytes that a literal of the pieces below spells: the escape of a tab and of a line feed
+/// as those bytes, and a backslash at a line's end as nothing, with the white space behind it,
+/// the carriage return of the line's end among it.
+fn decoded(text: &str) -> String {
+    let mut held = String::new();
+    let mut rest = text.chars().peekable();
+    while let Some(character) = rest.next() {
+        match (character, rest.peek()) {
+            ('\\', Some('t')) => held.push('\t'),
+            ('\\', Some('n')) => held.push('\n'),
+            ('\\', Some('\n' | '\r')) => {
+                while rest.next_if(char::is_ascii_whitespace).is_some() {}
+                continue;
+            }
+            _ => {
+                held.push(character);
+                continue;
+            }
+        }
+        rest.next();
+    }
+    held
+}
+
+/// Whether a literal that the source spells as `text` holds a form, by the words of the two
+/// forms and with no search ahead of them: `python3` is the one name the pieces below spell.
+/// A literal with escapes spells the bytes of [`decoded`], and a raw one its text as it stands.
+fn holds(text: &str, raw: bool) -> bool {
+    let spelled = if raw { text.to_owned() } else { decoded(text) };
+    let first = spelled.split('\n').next().unwrap_or_default();
+    let word = first
+        .strip_prefix("#!")
+        .map(|rest| rest.trim_start_matches([' ', '\t']));
+    let script = word.is_some_and(|word| !word.is_empty() && !word.starts_with('['));
+    let scripted = text.starts_with("#!") && script && first.to_lowercase().contains("python");
+    let executed = spelled.char_indices().any(|(at, _)| {
+        let rest = &spelled[at..];
+        let behind = rest
+            .strip_prefix("exec")
+            .or_else(|| rest.strip_prefix("env"));
+        behind.is_some_and(|behind| {
+            let word = behind.trim_start_matches([' ', '\t']);
+            let executable = word
+                .split([' ', '\t', '\n', ';'])
+                .next()
+                .unwrap_or_default();
+            word.len() < behind.len() && executable.rsplit('/').next() == Some("python3")
+        })
+    });
+    scripted || executed
+}
+
+/// The rule cuts a source into its pieces, and reads a literal's bytes, only where a search
+/// finds the letters in a place a form holds them. Over every text of up to four of these
+/// pieces, spelled as a literal with escapes and as a raw one, the literal is taken exactly
+/// where the bytes it spells hold a form by the forms' own words, read with no search: a
+/// search that misses the name behind the escape of a tab, behind a line that a backslash
+/// carries on, with or without white space, an empty line or a carriage return behind the
+/// backslash, or ahead of an escape passes a text that holds a form, and so does a search that
+/// reads a raw literal's first line as one with escapes. No piece cuts the letters in two,
+/// which the search does not follow.
+#[test]
+fn the_search_ahead_of_the_cutting_changes_no_literal_s_verdict() {
+    const PIECES: [&str; 13] = [
+        "exec ", "env\\t", "python3", "/", "#!", "PYTHON", "\\n", "\\\n  ", "\\\n\n ", "\\\n",
+        "\\\r\n  ", ";", " ",
+    ];
+    let mut texts = vec![String::new()];
+    let mut from = 0;
+    for _ in 0..4 {
+        let depth = texts.len();
+        for at in from..depth {
+            for piece in PIECES {
+                texts.push(format!("{}{piece}", texts[at]));
+            }
+        }
+        from = depth;
+    }
+    for raw in [false, true] {
+        let (mut taken, mut passed) = (0, 0);
+        for text in &texts {
+            let source = match raw {
+                true => format!("    plant(r#\"{text}\"#);"),
+                false => format!("    plant(\"{text}\");"),
+            };
+            let found = !opened(source.as_bytes()).is_empty();
+            assert_eq!(found, holds(text, raw), "{source:?}");
+            taken += usize::from(found);
+            passed += usize::from(!found);
+        }
+        assert!(taken > 0 && passed > 0, "{taken} taken, {passed} passed");
+    }
+}
+
+/// The reading of a literal's text holds the pieces of a source and its two lists to the limit
+/// in bytes that the class holds them to. The source here has 11 pieces and one finding, so
+/// each list asks once, for 32 slots: the pieces of four words each, the places of the
+/// findings of one word and the lines of two. It gives its line where the limit holds the
+/// three requests, to the byte, and no list where it does not. A reading that cuts the source
+/// under no limit gives the line under any, one that charges the pieces alone gives it under
+/// the pieces' request, and one that takes a spent limit for a source with no form gives an
+/// empty list. A source that the search ahead of the cutting does not select needs no piece.
+#[test]
+fn a_source_whose_pieces_pass_the_limit_has_no_list_of_starting_lines() {
+    let source = b"fn run() {\n    plant(\"exec python3\");\n}\n";
+    let line: &[u8] = b"    plant(\"exec python3\");";
+    let pieces = 32 * 4 * size_of::<usize>();
+    let whole = pieces + 32 * size_of::<usize>() + 32 * 2 * size_of::<usize>();
+    assert_eq!(invokes(source, whole), Some(vec![line]));
+    assert_eq!(invokes(source, whole - 1), None);
+    assert_eq!(invokes(source, pieces), None);
+    assert_eq!(invokes(source, pieces - 1), None);
+    assert_eq!(invokes(b"fn run() {}\n", 8), Some(Vec::new()));
+}
+
+/// The search ahead of the cutting reads, of a text that opens with `#!`, the bytes that spell
+/// its first line and no byte behind them. Each source of the table holds the letters behind
+/// that line alone: behind an escape of a line feed, or behind the quote that closes the
+/// literal. No form can hold there, so the source is not cut into its pieces and has an empty
+/// list under a limit that holds no piece. A source whose first line holds the letters is cut,
+/// and has no list under that limit. A search that reads such a text to the end of its source
+/// line cuts each source of the table and gives no list for it.
+#[test]
+fn a_source_that_holds_the_letters_behind_a_script_s_first_line_alone_is_not_cut() {
+    for source in [
+        "const GUARD: &str = \"#!/bin/sh\\n: > \\\"$0.python-started\\\"\\nexit 126\\n\";\n",
+        "    plant(\"#!/bin/sh\\n/opt/scratch/python3 \\\"$@\\\"\\n\");\n",
+        "    plant(\"#!\\npython3 tool\");\n",
+        "    plant(\"#!/bin/sh\", python);\n",
+        "    plant(\"#!/bin/sh\"); // python\n",
+        "    plant(\"#!/bin/sh\\n\", \"#!/bin/bash\", python);\n",
+    ] {
+        assert_eq!(invokes(source.as_bytes(), 8), Some(Vec::new()), "{source}");
+    }
+    for source in [
+        "    plant(\"#!/usr/bin/python3\");\n",
+        "    plant(\"#!/bin/sh\\n\", \"#!/usr/bin/python\");\n",
+    ] {
+        assert_eq!(invokes(source.as_bytes(), 8), None, "{source}");
+    }
+}
+
+/// A finding of a line is charged to the room it is given, with each byte it copies: seven more
+/// bytes of the line, or five of the path, are seven or five more of the charge. A room of
+/// exactly the charge is left empty, and a room one byte short gives no findings and keeps what
+/// it held. The copies stand behind reservations that can fail, so under a limit on the
+/// process's memory a reading that charged nothing, or the same for every line, ends with the
+/// refusal of a tree over its bound all the same: this case holds the charge under no limit.
+#[test]
+fn a_finding_of_a_line_is_charged_to_the_room_with_the_bytes_it_copies() {
+    let read = |path: &str, line: &str, room: &mut u64| {
+        bounded(path.as_bytes(), Some(line.as_bytes()), room)
+    };
+    let charge = |path: &str, line: &str| {
+        let mut room = u64::MAX;
+        let found = read(path, line, &mut room).expect("the room holds the finding");
+        assert_eq!(found, [starting(path, line)]);
+        u64::MAX - room
+    };
+    let (path, line) = ("scripts/run", "python3 tools/demo");
+    let whole = charge(path, line);
+    // The charge by its terms: the size of a finding, 32 bytes for the allocator's record of
+    // each of its two buffers, and the bytes of the path and of the line.
+    let terms = size_of::<Finding>() + 2 * 32 + path.len() + line.len();
+    assert_eq!(whole, terms as u64);
+    assert_eq!(charge(path, "python3 tools/demo --fast"), whole + 7);
+    assert_eq!(charge("scripts/more/run", line), whole + 5);
+    let mut exact = whole;
+    assert!(read(path, line, &mut exact).is_ok());
+    assert_eq!(exact, 0);
+    let mut short = whole - 1;
+    assert_eq!(read(path, line, &mut short), Err(Spent::Room));
+    assert_eq!(short, whole - 1);
+}
+
+/// A Rust source is read by the class on a program's name and by the reading of a literal's
+/// text alone, an entry of `scripts/` and a source that opens with a script's line among them.
+/// The whole-word reading of such a file takes a module's name, a joined path and a comment,
+/// which start nothing in a Rust source, and a line that a literal's text makes a starting line
+/// a second time.
+#[test]
+fn a_rust_source_is_read_by_no_whole_word_scan() {
+    let passing = "mod python;\nlet stand_in = bin.join(\"python3\");\n// python3 starts nothing\n";
+    let script = format!("#!/usr/bin/env cargo-script\n{passing}");
+    assert_eq!(findings(b"scripts/run.rs", Some(passing.as_bytes())), []);
+    assert_eq!(findings(b"tools/run.rs", Some(script.as_bytes())), []);
+    assert_eq!(findings(b"scripts/run", Some(passing.as_bytes())).len(), 3);
+    assert_eq!(findings(b"tools/run", Some(script.as_bytes())).len(), 3);
+    let path = "scripts/run.rs";
+    let start = r##"    Command::new("python3");"##;
+    let text = r##"    plant("exec python3");"##;
+    let held = format!("{passing}{start}\n{text}\n");
+    assert_eq!(
+        findings(path.as_bytes(), Some(held.as_bytes())),
+        [launching(path, start), starting(path, text)]
+    );
+}
+
+/// The compiler reads no token of an interpreter line that opens a Rust source, and neither
+/// reading of the rule cuts that line. Each header of the first table opens a block comment or
+/// a string literal for a reader that cuts it as Rust code, which then takes the lines below
+/// for the bytes of that comment or literal and finds neither start; the last header holds a
+/// doc comment ahead of its `[`, which is a token and no white space, so the line is an
+/// interpreter line. A header that names a Python interpreter is the fault of a file's first
+/// line, as before, beside the starts below it. `#!` opens an inner attribute where the first
+/// byte behind it that is neither white space nor part of a comment that is no doc comment is
+/// `[`: such a line is cut with its source, so the form in an attribute's literal is found,
+/// and so is a constant whose name stands on that line and whose value stands on the next,
+/// also where the comment ahead of the `[` holds a comment nested in it. A test of the line's
+/// first word alone takes the second attribute for an interpreter line and passes the
+/// constant, and a test that ends a block comment at its first close takes the third for one.
+#[test]
+fn a_source_s_interpreter_line_is_cut_by_neither_reading_and_hides_no_start_below_it() {
+    let path = "tools/run.rs";
+    let start = r##"    Command::new("python3");"##;
+    let text = r##"    plant("exec python3");"##;
+    let read = |held: &str| findings(path.as_bytes(), Some(held.as_bytes()));
+    let body = format!("fn run() {{\n{start}\n{text}\n}}\n");
+    for header in [
+        "#!/usr/bin/env -S cargo /* script",
+        "#!/usr/bin/env run \"",
+        "\u{feff}#!/usr/bin/env run /* \"",
+        "#!/** tool */ [run] \"",
+    ] {
+        assert_eq!(
+            read(&format!("{header}\n{body}")),
+            [launching(path, start), starting(path, text)],
+            "{header}"
+        );
+    }
+    assert_eq!(
+        read(&format!("#!/usr/bin/env python3 /*\n{body}")),
+        [
+            Finding::Interpreter(path.as_bytes().to_vec()),
+            launching(path, start),
+            starting(path, text)
+        ]
+    );
+    let attribute = r##"#![doc = "exec python3"]"##;
+    assert_eq!(
+        read(&format!("{attribute}\nfn run() {{}}\n")),
+        [starting(path, attribute)]
+    );
+    let value = r##"    "/usr/bin/python3";"##;
+    for opens in ["#! /* c */", "#! /* a /* b */ c */"] {
+        assert_eq!(
+            read(&format!(
+                "{opens} [doc = \"x\"] const START: &str =\n{value}\n"
+            )),
+            [launching(path, value)],
+            "{opens}"
+        );
+    }
 }

@@ -1,19 +1,26 @@
 //! [`ranged`] judges each commit that a change adds to a branch's first-parent chain.
 //!
-//! It checks each commit's tree against the rule and reports each port-list row that the
-//! list of the commit's first parent lacks. When the first parent has a port list, a passing
-//! commit preserves or reduces each row's count. `ranged` also reports each shell path the
+//! It checks each commit's tree against the rule and reports each port-list row beyond those
+//! the commit's first parent allows: of one path and line, as many rows as the parent's list
+//! holds, or as many as the parent's tree holds starting lines where that is more. When the
+//! first parent has a port list, a passing commit therefore preserves or reduces each row's
+//! count, or lists a line that the parent's tree already holds. `ranged` also reports each shell path the
 //! commit adds relative to its first parent. A commit that has no parent gets the tree check
 //! alone. A first parent that the chain does not hold is read for the comparison alone: its
 //! port list, and of each path that is a shell file in the commit whether the parent holds a
-//! shell file there. Its tree gets no verdict, so no Rust source of it is scanned and no file
-//! of it that the comparison does not read binds the range.
+//! shell file there. Its tree gets no verdict: [`compared`] reads of it the port list and
+//! those shell paths alone, and no file of it that the comparison does not read binds the
+//! range. For a commit whose list holds a row that its first parent's list lacks, [`started`]
+//! reads of that parent the file at the row's path as well, by the rule, a Rust source where
+//! the path names one, and no other file: a commit whose list gains no row asks nothing more
+//! of its parent.
 
 use std::collections::BTreeSet;
 
-use super::rule::{Finding, LINE, SHOWN, Spent, counted, preview, spared, taken};
+use super::rule::{self, Finding, LINE, SHOWN, Spent, counted, preview, spared, taken};
 use super::tree::{
-    Held, LEFT_PATH, Start, Tree, compared, full, is_object_id, output, read, rows, verdict,
+    Held, LEFT_PATH, Line, Start, Tree, compared, full, is_object_id, output, read, rows, started,
+    verdict,
 };
 
 /// The rows of one port list: a path and a line each.
@@ -164,11 +171,46 @@ pub fn chain(
     Ok(commits)
 }
 
+/// The key of a row or of a starting line: the bytes of its path and of its line.
+type Key<'a> = (&'a [u8], &'a [u8]);
+
+/// `keys` gives the key of each row of `rows`, in the rows' order.
+fn keys(rows: &[(String, String)]) -> impl Iterator<Item = Key<'_>> {
+    rows.iter()
+        .map(|(path, line)| (path.as_bytes(), line.as_bytes()))
+}
+
+/// `written` returns one fault line per row of `rows`, in their order. A line shows the row's
+/// path and its line within [`SHOWN`] bytes each, as a fault of the tree does, and is charged
+/// to `room`, the room of the fault lines that the run holds. The place of each line in the
+/// list is reserved ahead of its charge and its push, by a reservation that can fail.
+///
+/// # Errors
+///
+/// `written` returns [`Spent::Room`] where `room` does not hold the lines, and where the
+/// allocator refuses the place of a line in the list.
+fn written<'a>(rows: impl Iterator<Item = Key<'a>>, room: &mut u64) -> Result<Vec<String>, Spent> {
+    let mut faults = Vec::new();
+    for (path, line) in rows {
+        let fault = format!(
+            "{}: the port list holds a row that the first parent's list lacks: {}",
+            preview(path, SHOWN),
+            preview(line, SHOWN)
+        );
+        faults.try_reserve(1).map_err(|_| Spent::Room)?;
+        taken(fault.len() + LINE, room)?;
+        faults.push(fault);
+    }
+    Ok(faults)
+}
+
 /// `gained` returns one fault line per row of `list` that `parent` lacks. Each occurrence in
 /// `parent` matches one occurrence in `list`. A line shows the row's path and its line within
 /// [`SHOWN`] bytes each, as a fault of the tree does, and is charged to `room`, the room of the
 /// fault lines that the run holds. The count of the rows of `parent` is a list of [`counted`],
-/// charged to `spare`, the room of the lists read from port lists.
+/// charged to `spare`, the room of the lists read from port lists. `gained` compares the two
+/// lists alone, as for a first parent whose tree holds no starting line: [`beyond`] is the
+/// comparison that reads the parent's tree as well.
 ///
 /// # Errors
 ///
@@ -180,26 +222,68 @@ pub fn gained(
     spare: &mut usize,
     room: &mut u64,
 ) -> Result<Vec<String>, Spent> {
-    let keys = parent
-        .iter()
-        .map(|(path, line)| (path.as_str(), line.as_str()));
-    let mut free = counted(keys, spare).ok_or(Spent::Listed)?;
-    let mut faults = Vec::new();
-    for (path, line) in list {
-        match spared(&mut free, &(path.as_str(), line.as_str())) {
-            true => {}
-            false => {
-                let fault = format!(
-                    "{}: the port list holds a row that the first parent's list lacks: {}",
-                    preview(path.as_bytes(), SHOWN),
-                    preview(line.as_bytes(), SHOWN)
-                );
-                taken(fault.len() + LINE, room)?;
-                faults.push(fault);
-            }
-        }
+    let mut free = counted(keys(parent), spare).ok_or(Spent::Listed)?;
+    written(keys(list).filter(|row| !spared(&mut free, row)), room)
+}
+
+/// `beyond` returns one fault line per row of `list` beyond those the first parent allows, in
+/// the list's order: a row enters only for a line that the parent's tree already holds as a
+/// starting line at that path. `parent` is the first parent's list. `held` reads the starting
+/// lines that the parent's tree holds in the files at the paths it is asked for, each line with
+/// its path, and charges the list it returns to the room it is given, as [`started`] does. Of
+/// one path and line, `list` may hold as many rows as `parent` holds, or as many as the
+/// parent's tree holds starting lines where that is more: the greater of the two counts and not
+/// their sum, since a row of the parent's list stands for one line of its tree.
+///
+/// `beyond` counts the rows of `parent` once, as [`gained`] does. Where `parent` holds a row
+/// for each row of `list`, it asks `held` nothing, holds no other list and returns no line.
+/// Where `parent` lacks a row, `beyond` asks `held` once, for the paths of the rows that
+/// `parent` lacks, ascending and each once. It then holds five lists, each charged to `spare`,
+/// the room of the lists read from port lists: the count of the rows of `parent`, a list of
+/// [`counted`]; the rows that `parent` lacks and their paths, which grow through
+/// [`rule::kept`]; the starting lines that `held` returns, which `held` charges as it keeps
+/// each; and the count of those lines, a list of [`counted`]. The fault lines are charged to
+/// `room`, as [`written`] charges them.
+///
+/// # Errors
+///
+/// `beyond` returns the error of `held`, and [`full`] where `room` does not hold the lines,
+/// where the allocator refuses the place of a line in their list, or where
+/// `spare` does not hold the lists.
+pub fn beyond(
+    list: &[(String, String)],
+    parent: &[(String, String)],
+    held: impl FnOnce(&[&[u8]], &mut usize) -> Result<Vec<Line>, String>,
+    spare: &mut usize,
+    room: &mut u64,
+) -> Result<Vec<String>, String> {
+    let listed = || full(Spent::Listed);
+    let mut free = counted(keys(parent), spare).ok_or_else(listed)?;
+    let mut lacked = Vec::new();
+    for row in keys(list).filter(|row| !spared(&mut free, row)) {
+        rule::kept(&mut lacked, row, spare).ok_or_else(listed)?;
     }
-    Ok(faults)
+    if lacked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut paths = Vec::new();
+    for (path, _) in &lacked {
+        rule::kept(&mut paths, *path, spare).ok_or_else(listed)?;
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    let starting = held(&paths, spare)?;
+    let lines = starting
+        .iter()
+        .map(|(path, line)| (path.as_slice(), line.as_slice()));
+    let mut more = counted(lines, spare).ok_or_else(listed)?;
+    // A row of the parent's list stands for one line of its tree, so a line of the tree lets
+    // a row enter only beyond the parent's own rows of that path and line.
+    for row in keys(parent) {
+        spared(&mut more, &row);
+    }
+    let faulted = lacked.into_iter().filter(|row| !spared(&mut more, row));
+    written(faulted, room).map_err(full)
 }
 
 /// `ranged` retains `Kept` for first-parent comparisons.
@@ -224,22 +308,28 @@ fn kept(held: &Held, spare: &mut usize) -> Result<Kept, String> {
 }
 
 /// `ranged` returns each commit of [`chain`], oldest first, with its faults: the tree's rule
-/// faults, then the lines of [`gained`] against the first parent's list, then one line per
+/// faults, then the lines of [`beyond`] against the first parent's list and the starting lines
+/// that its tree holds at the paths of the rows its list lacks, then one line per
 /// shell path the commit adds relative to its first parent. For an empty chain it returns
 /// `head` with its tree's faults. Each line is charged to `room`, the room of the fault lines
 /// that the run holds. `most` is the room of the lists read from port lists for each commit,
 /// which a run sets to the rule's `LISTED`: it holds the rows of the commit's list, the view and
 /// the count of its verdict, the rows of its first parent's list, though an earlier turn read
-/// them, and the count that [`gained`] makes of them. The rows of a first parent that an
-/// earlier turn read are charged first, ahead of the commit's own lists, so the lists held at
-/// one time stay within the room.
+/// them, and the lists that [`beyond`] makes: the count of them and, for a commit whose list
+/// holds a row that they lack, the lists of that row's comparison, the parent's starting lines
+/// at the row's path among them. The rows of a first parent
+/// that an earlier turn read are charged first, ahead of the commit's own lists, so the lists
+/// held at one time stay within the room.
 ///
 /// # Errors
 ///
-/// `ranged` returns the errors of [`chain`], [`read`], [`compared`], [`rows`] and [`verdict`],
+/// `ranged` returns the errors of [`chain`], [`read`], [`compared`], [`started`], [`rows`] and
+/// [`verdict`],
 /// and [`full`] where `room` does not hold a line of its own or a commit's room does not hold
 /// its lists. `ranged` requires a port list in
 /// each commit it judges, including `head` when the chain is empty.
+/// It returns [`full`] as well where the allocator refuses the places of the lines of
+/// [`beyond`] among a commit's faults.
 pub fn ranged(
     start: Start<'_>,
     head: &str,
@@ -277,17 +367,28 @@ pub fn ranged(
         let now = kept(&held, &mut spare)?;
         let list = now.list.as_ref().ok_or_else(missing)?;
         let mut faults = verdict(&held, list, &mut spare, room)?;
-        let before = match (parent, earlier) {
+        let before = match (parent.as_deref(), earlier) {
             (_, Some(tree)) => Some(tree),
             (Some(parent), None) => {
-                let parent = Tree::Commit(&parent);
+                let parent = Tree::Commit(parent);
                 Some(kept(&compared(start, parent, &now.shells)?, &mut spare)?)
             }
             (None, None) => None,
         };
-        if let Some(before) = before {
+        if let (Some(before), Some(parent)) = (before, &parent) {
             if let Some(earlier) = &before.list {
-                faults.extend(gained(list, earlier, &mut spare, room).map_err(full)?);
+                // A row that the parent's list lacks enters only for a line that the parent's
+                // tree holds at the row's path, so the comparison reads that file of the
+                // parent, and no file of it for a commit whose list gains no row.
+                let lines = |paths: &[&[u8]], spare: &mut usize| {
+                    started(start, Tree::Commit(parent), paths, spare)
+                };
+                // The lines of the comparison take their places among the commit's faults
+                // behind a reservation that can fail.
+                let over = beyond(list, earlier, lines, &mut spare, room)?;
+                let reserved = faults.try_reserve(over.len());
+                reserved.map_err(|_| full(Spent::Room))?;
+                faults.extend(over);
             }
             for path in now.shells.difference(&before.shells) {
                 let fault = format!("{}: the commit adds a shell file", preview(path, SHOWN));
@@ -304,6 +405,33 @@ pub fn ranged(
 #[cfg(test)]
 mod tests {
     use super::rooted;
+    use super::{Spent, gained};
+
+    /// The place of a fault line in the list of a comparison stands behind a reservation that
+    /// can fail. A list of 129 rows that its first parent lacks gives 129 lines, and the list
+    /// of the lines grows from 128 places to 256. The limit refuses a request above the bytes
+    /// of 128 places, so it refuses that growth alone: each line and each of its two previews
+    /// is shorter, both rooms hold every byte, and 128 rows under the same limit give their 128
+    /// lines. The comparison ends with the cause of a spent room. A writer that pushes a line
+    /// with no reservation ends the test executable at the refused growth.
+    #[test]
+    fn a_refused_growth_of_a_comparison_s_fault_list_is_a_spent_room() {
+        let rows: Vec<(String, String)> = (0..129)
+            .map(|at| {
+                (
+                    format!("src/{at}.rs"),
+                    "    plant(\"exec python3\");".to_owned(),
+                )
+            })
+            .collect();
+        let limit = 128 * size_of::<String>();
+        let compared = |rows: &[(String, String)]| {
+            let (mut spare, mut room) = (usize::MAX, u64::MAX);
+            crate::heap::limited(limit, || gained(rows, &[], &mut spare, &mut room))
+        };
+        assert_eq!(compared(&rows[..128]).map(|lines| lines.len()), Ok(128));
+        assert_eq!(compared(&rows), Err(Spent::Room));
+    }
 
     /// A stored commit counts as a root only behind a whole header: the `tree` line with a
     /// whole id, no `parent` line and the empty line that ends the header. A header that names
