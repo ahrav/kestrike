@@ -168,21 +168,45 @@ so a run started in that time is refused at the lock.
 
 A receipt that is a regular file at its own name keeps its bytes until the
 run concludes. The run's lines go to a partial receipt beside it,
-`<path>.partial`: the run's first line creates that file, or empties one
-that an earlier run left there, and locks it. Behind the `concluded` line
+`<path>.partial`, a new file that the run's first line creates and locks.
+The run replaces no entry at that name: where one stands, the open refuses
+the run with `<path>.partial exists`, and where one appears behind the open
+the run's first line fails with `File exists`. The entry keeps its bytes
+either way; move it to another name, which keeps what it holds, before the
+next run at the path. Ahead of its first byte the partial receipt takes the
+owner, the group, the access ACL and the permission bits of the receipt
+that stood, and no other attribute of that file. A run that is neither root
+nor the receipt's owner cannot give a file that owner and is refused at the
+open; where the file system refuses the group or the ACL, the run's first
+line fails. Behind the `concluded` line
 the run syncs the partial receipt, renames it over the receipt's name and
 syncs the directory. The receipt's name therefore holds a whole receipt,
 one that ends in its `concluded` line, or the empty file that the open made
-where none stood. A run that is killed, that parks, that loses power or
-whose receipt line fails leaves the lines it wrote in `<path>.partial` and
-the receipt's name as it stood. The partial receipt takes the permission
-bits of the receipt that stood, and the published receipt is a new file:
+where none stood. A run that is killed, that parks or
+whose receipt line fails ahead of the rename leaves the lines it wrote in
+`<path>.partial` and
+the receipt's name as it stood. Across a power cut only what a sync covered
+is kept: the run syncs the partial receipt once, ahead of the rename, so a
+partial receipt can come back short or absent, and a receipt renamed ahead
+of the directory's sync can come back as the earlier one with the partial
+receipt beside it. The published receipt is a new file:
 another name of the earlier receipt, a hard link, keeps the earlier receipt.
-The run renames only while the receipt's directory, the receipt's name and
-the partial receipt's name each lead to what the run opened. Where one leads
-elsewhere the `concluded` line fails with `Stale file handle`; where the
-partial receipt's name holds a symbolic link, a directory or a file with a
-second name the run's first line fails; and each entry stays as it stands.
+The run renames only where the receipt's directory, the receipt's name and
+the partial receipt's name each led to what the run opened at its last look,
+just ahead of the rename. Where one leads elsewhere at that look, the
+`concluded` line fails with `Stale file handle`; where the directory's path
+leads elsewhere at the first line, that line fails so; and each entry stays
+as it stands. The look and the rename are two calls, so the run does not see
+an entry that changes between them: let no other program move, create or
+remove the receipt's name, the partial receipt's name or the directory's
+path while a run is at work. The rename starts only while the run still
+waits for its `concluded` line. A wait that ends first leaves the earlier
+receipt at its name and the run's lines, the `concluded` line among them, in
+the partial receipt. A failure behind the rename, of the directory's sync or
+of a wait that ended while the rename ran, fails the run as a receipt
+failure with this run's whole receipt at the receipt's name and no partial
+receipt. A run that gave a line up writes its `concluded` line to the
+partial receipt and publishes nothing.
 A regular receipt's name holds at most 247 bytes, so that the partial
 receipt's name fits the 255 bytes of a file name. A receipt reached through
 a symbolic link takes its lines in place, as does a pipe, a terminal or
@@ -214,9 +238,11 @@ together: no file means no run opened a receipt at that path; an empty file
 means that a run opened it and that no run has concluded there; a whole
 receipt ends in its `concluded` line, and `passed` goes with status 0,
 `failed` with status 1 and `error` with status 2. A partial receipt,
-`<path>.partial`, holds the lines of a run that has not concluded: a run
-that is still at work, or a park, a kill, a power cut or a receipt line
-that failed, and no pass. A receipt that takes its lines in place reads the
+`<path>.partial`, holds the lines of a run whose receipt was not published:
+a run that is still at work, or a park, a kill or a receipt line
+that failed, and no pass. Behind a power cut the readings of no file and of
+an empty file do not hold, since a run's files can come back short or
+absent. A receipt that takes its lines in place reads the
 same way in its one file: a run line with no `concluded` line is a run that
 has not concluded, and a file with no run line comes from an earlier build,
 or from a first write that failed. A last line whose write outlasts its bound can
@@ -230,9 +256,10 @@ seconds wrote 21.8 to 21.9 kB a second (764 to 767 lines a run, of 280 to
 308 bytes with the line feed): 79 MB an hour and 1.9 GB a day at that rate.
 A line grows with the digits of its window number and of the identities it
 lists. No run on a device has measured the rate there. Give the receipt's
-file system room for the run's windows times a line's length. A run that
-concludes replaces the receipt at its path, and a run's first line empties
-a partial receipt that stood there. Keep a receipt
+file system room for the run's windows times a line's length, beside the
+receipt that stands. A run that
+concludes replaces the receipt at its path, and a run is refused while a
+partial receipt stands beside it. Keep a receipt
 by giving the next run a path that names another file: a symbolic link to
 the earlier receipt names the same file, which the run empties at its first
 line.
@@ -280,17 +307,26 @@ kind, the first failure stands.
 The soak run opens the receipt after it acquires the state directory's owner
 lock and before it accesses a device. The open refuses a block device, a
 FIFO with no reader, a regular file that another run holds as its receipt,
+a regular receipt beside which a partial receipt stands or whose name holds
+another entry than the opened one, a regular receipt of another user for a
+run that is not root,
 and a path of 4,096 bytes or more; a refusal names its cause. Behind its
 checks the open asks for room for one block of 4,096 bytes. For a regular
-receipt that stood it reserves that block behind the file's end and reads
+receipt at its own name, whose run writes a partial receipt, it writes the
+block to a file with no name in the receipt's directory and drops that
+file: the receipt that stood takes no byte and no block. For a regular file
+that takes its lines in place it reserves that block behind the file's end
+and reads
 the file size limit: it writes no byte of the file and leaves its length.
 For a new
 receipt it writes the block to the file while that file has no name yet,
-and cuts it back. Where the file system, a quota or the file size limit
+and cuts it back. The block shows room at the open alone, and the run holds
+none of it for its first line. Where the file system, a quota or the file size limit
 refuses the block, the run ends with `<path> has no room for a first line:
 <error>` at exit status 2, ahead of the soak store's bump: a receipt that
 stood keeps its bytes, and a new receipt gets no name. On a file system
-with no call that reserves a block, a receipt that stood opens with its
+with no call that reserves a block, or that makes no file with no name, a
+receipt that stood opens with its
 room unread, and so does a pipe, a terminal or another character device;
 a first write that then fails is a failed receipt write.
 The bound of a receipt line does not cover the open or this check. The open
@@ -356,8 +392,9 @@ Exit status, each with what stands behind it:
      run's last line turns a run with no failure into this status. A
      receipt that takes its lines in place holds the lines the run wrote,
      and a failed receipt write leaves it short of them. A regular receipt
-     at its own name keeps what stood there, and its partial receipt holds
-     the lines the run wrote. A further line
+     at its own name keeps what stood there while its partial receipt
+     stands, which then holds the lines the run wrote; where the rename had
+     begun, the receipt's name holds them. A further line
      on standard error names that receipt. In the device
      acceptance mode the attach or a supply is refused, and the refusal or
      the record stands on standard output. For --version or -V, the build

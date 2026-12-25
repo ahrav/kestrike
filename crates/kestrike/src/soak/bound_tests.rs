@@ -3370,8 +3370,8 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
             Some(
                 "kestrike-soak: Receipt { error: No space left on device (os error 28), withdrawn: None }\n\
                  kestrike-soak: cause: a line of the receipt did not reach its file: No space left on device (os error 28)\n\
-                 kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Clear the cause the line above names: give the receipt's file system room, make the receipt writable, or give its pipe a reader that stays. Then run again\n\
-                 kestrike-soak: the receipt receipts/soak lacks lines of this run. Where it is a regular file it holds what stood there, and the file of its name with .partial behind it holds the lines this run wrote"
+                 kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Clear the cause the line above names: give the receipt's file system room, make the receipt writable, or give its pipe a reader that stays. Then run again once this process has exited. Where the receipt is a file, give that run a receipt path of its own: a run at this path replaces what this run wrote, and it is refused while the file of this receipt's name with .partial behind it stands\n\
+                 kestrike-soak: the receipt receipts/soak is not confirmed as this run's whole receipt. The lines this run wrote stand in the file of its name with .partial behind it where that file stands. A receipt that took its lines in place, or whose rename had begun, holds them itself"
                     .to_owned()
             )
         )
@@ -3510,6 +3510,8 @@ impl std::io::Write for Refusing {
     }
 }
 
+impl super::bound::Concluding for Refusing {}
+
 fn no_space() -> SoakFailure {
     let error = std::io::Error::from_raw_os_error(libc::ENOSPC);
     SoakFailure::Receipt {
@@ -3616,6 +3618,8 @@ impl std::io::Write for Signalled<'_> {
         Err(std::io::ErrorKind::WouldBlock.into())
     }
 }
+
+impl super::bound::Concluding for Signalled<'_> {}
 
 /// Returns the process's action for `signal` and whether the calling thread blocks `signal`.
 fn signal_state(signal: libc::c_int) -> (libc::sighandler_t, bool) {
@@ -3807,6 +3811,12 @@ impl std::io::Write for Stopping {
             }
         }
         Ok(())
+    }
+}
+
+impl super::bound::Concluding for Stopping {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
+        self.receipt.conclude(line, patience)
     }
 }
 

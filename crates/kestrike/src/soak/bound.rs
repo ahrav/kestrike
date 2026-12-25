@@ -683,7 +683,7 @@ pub fn soak_bound(
 }
 
 /// `guarded` keeps any SIGTERM guard installed by `run` active until `concluded` returns.
-pub(super) fn guarded<W: Write>(
+pub(super) fn guarded<W: Concluding>(
     mut receipt: Begun<W>,
     patience: Duration,
     run: impl FnOnce(&mut Option<Serving>, &mut Begun<W>) -> Outcome,
@@ -800,7 +800,7 @@ impl<W: Write> Write for Begun<W> {
     }
 }
 
-pub(super) fn concluded<W: Write>(
+pub(super) fn concluded<W: Concluding>(
     mut receipt: Begun<W>,
     outcome: Outcome,
     patience: Duration,
@@ -809,7 +809,7 @@ pub(super) fn concluded<W: Write>(
         return outcome;
     }
     let line = concluded_line(&outcome);
-    match (written(&mut receipt.receipt, &line, patience), outcome) {
+    match (receipt.receipt.conclude(&line, patience), outcome) {
         (Err(error), Ok(None)) => {
             let error = ReceiptError::of(&error);
             Ok(Some(SoakFailure::Receipt {
@@ -821,7 +821,26 @@ pub(super) fn concluded<W: Write>(
     }
 }
 
-fn written<W: Write>(receipt: &mut W, line: &str, patience: Duration) -> std::io::Result<()> {
+pub(super) trait Concluding: Write {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
+        written(self, line, patience)
+    }
+}
+
+impl<W: Concluding + ?Sized> Concluding for &mut W {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
+        (**self).conclude(line, patience)
+    }
+}
+
+#[cfg(test)]
+impl Concluding for Vec<u8> {}
+
+fn written<W: Write + ?Sized>(
+    receipt: &mut W,
+    line: &str,
+    patience: Duration,
+) -> std::io::Result<()> {
     writeln!(receipt, "{line}")?;
     let begun = Instant::now();
     loop {
@@ -1099,7 +1118,7 @@ pub fn soak_status(
             let lines = failure_lines(&failure, failure.remedy(reach));
             let diagnostic = match failure {
                 SoakFailure::Receipt { .. } => format!(
-                    "{lines}\nkestrike-soak: the receipt {} lacks lines of this run. Where it is a regular file it holds what stood there, and the file of its name with .partial behind it holds the lines this run wrote",
+                    "{lines}\nkestrike-soak: the receipt {} is not confirmed as this run's whole receipt. The lines this run wrote stand in the file of its name with .partial behind it where that file stands. A receipt that took its lines in place, or whose rename had begun, holds them itself",
                     receipt.display()
                 ),
                 _ => lines,

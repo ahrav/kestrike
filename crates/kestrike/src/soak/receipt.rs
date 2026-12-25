@@ -19,8 +19,8 @@
 //! - HELD-STORE: `open_receipt` requires the alias scan to list the store directory that the run opened first.
 //! - PARTIAL-AT-ITS-OWN-NAME: `open_receipt` selects [`Partial`] when the receipt path's final entry is a
 //!   regular file and identifies the same file as the open handle. The partial file takes the run's lines, and
-//!   the line that opens with [`CONCLUDED`] publishes them at the receipt's name. Every other receipt takes
-//!   its lines in the opened file.
+//!   [`Receipt::conclude`] publishes them at the receipt's name. A receipt whose final entry is a symbolic
+//!   link and a nonregular receipt take their lines in the opened file.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
@@ -32,8 +32,7 @@ use std::time::{Duration, Instant};
 
 use super::inputs::InForce;
 use super::output::{Descriptor, Threaded};
-use super::partial::{PARTIAL_SUFFIX, Partial, partial_name};
-use super::run_lines::CONCLUDED;
+use super::partial::{Access, PARTIAL_SUFFIX, Partial, partial_name, replaceable};
 use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OPEN_RETRIES,
@@ -65,6 +64,14 @@ impl Locked<'_> {
     ///   bytes, and a file name holds at most 255` for a receipt under PARTIAL-AT-ITS-OWN-NAME whose name holds
     ///   more than 247 bytes. For a new receipt, `open_receipt` checks the 247-byte limit before creating the
     ///   file.
+    /// - `receipt: <path>.partial exists, and the run writes its lines to a new file of that name: move the
+    ///   entry to another name, which keeps what it holds, and run again` for a receipt under
+    ///   PARTIAL-AT-ITS-OWN-NAME whose partial name holds an entry. For a new receipt, `open_receipt` checks
+    ///   the partial name before creating the file.
+    /// - `receipt: <path> belongs to user <owner>, and a run of user <user> cannot give that owner to the file
+    ///   it publishes there: run as that user or as root, or name a receipt of this run's user` for a standing
+    ///   receipt under PARTIAL-AT-ITS-OWN-NAME that [`replaceable`] refuses.
+    /// - `receipt: <path>: the receipt's access ACL: <error>` when [`Access::of`] fails.
     /// - `<path> cannot be created: <cause>` when [`Entry::of`] fails, when creating the unnamed file fails with
     ///   an error other than `EOPNOTSUPP` or `EISDIR`, or when the link at the receipt name fails with `EEXIST`.
     /// - `KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: <path> is <kind>` when the first open of an
@@ -104,6 +111,7 @@ pub struct Receipt {
     stage: Stage,
     line: Vec<u8>,
     patience: Duration,
+    concluded: bool,
 }
 
 enum Stage {
@@ -150,14 +158,14 @@ impl Receipt {
             stage: Stage::Untouched { output, first },
             line: Vec::new(),
             patience,
+            concluded: false,
         }
     }
 
-    fn hand(&mut self, line: Vec<u8>) -> io::Result<()> {
+    fn hand(&mut self, line: Vec<u8>, last: bool) -> io::Result<()> {
         self.taken(true)?;
         let line = String::from_utf8(line)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let last = line.starts_with(CONCLUDED);
         let (mut writer, text) = match std::mem::replace(&mut self.stage, Stage::Ended) {
             Stage::Untouched { output, first } => {
                 (Threaded::new(output, self.patience)?, first + &line)
@@ -194,8 +202,54 @@ impl Receipt {
     }
 }
 
+impl super::bound::Concluding for Receipt {
+    /// `conclude` queues `line` and waits for its result until the earlier of `patience` and the writer's
+    /// bound. `conclude` requests publication after `line` only if the caller has collected every earlier
+    /// line's result.
+    ///
+    /// # Errors
+    ///
+    /// `conclude` rejects `line` before queueing if the receipt is sealed or contains an unfinished line. It
+    /// returns an error after `line`'s result if an earlier line's result was not collected.
+    fn conclude(&mut self, line: &str, patience: Duration) -> io::Result<()> {
+        if self.concluded {
+            return Err(sealed());
+        }
+        if !self.line.is_empty() {
+            let open = "a line of the receipt has no line feed";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, open));
+        }
+        let unheard = matches!(&self.stage, Stage::Writing { until: Some(_), .. });
+        self.concluded = true;
+        self.hand(format!("{line}\n").into_bytes(), !unheard)?;
+        let Stage::Writing { writer, until } = &mut self.stage else {
+            return Err(ended());
+        };
+        let bound = Instant::now().checked_add(patience);
+        let heard = match until.take() {
+            Some(deadline) => writer.heard(bound.map_or(deadline, |bound| bound.min(deadline))),
+            None => Ok(()),
+        };
+        if heard.is_err() {
+            self.stage = Stage::Ended;
+        }
+        heard?;
+        match unheard {
+            true => Err(ended()),
+            false => Ok(()),
+        }
+    }
+}
+
+fn sealed() -> io::Error {
+    io::Error::other("the receipt is concluded")
+}
+
 impl Write for Receipt {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.concluded && !bytes.is_empty() {
+            return Err(sealed());
+        }
         let end = bytes.iter().position(|&byte| byte == b'\n');
         let taken = end.map_or(bytes.len(), |at| at + 1);
         if taken > LINE_LIMIT.saturating_sub(self.line.len()) {
@@ -206,7 +260,7 @@ impl Write for Receipt {
         self.line.extend_from_slice(&bytes[..taken]);
         if end.is_some() {
             let line = std::mem::take(&mut self.line);
-            self.hand(line)?;
+            self.hand(line, false)?;
         }
         Ok(taken)
     }
@@ -251,6 +305,8 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<(File, Option<
             }
             still_named(state)?;
             entry.still_parent()?;
+            let partial = entry.partial()?;
+            entry.vacant(&partial)?;
             let mask = umask().map_err(|error| format!("receipt: {UMASK_SOURCE}: {error}"))?;
             #[cfg(test)]
             if let Some(change) = BEHIND_UMASK.take() {
@@ -262,7 +318,6 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<(File, Option<
                     path.display()
                 )
             })?;
-            let partial = entry.partial()?;
             let file = entry.stage(mode).map_err(|error| unstaged(path, &error))?;
             (file, true, Some(partial))
         }
@@ -304,6 +359,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<(File, Option<
     if let Some(record) = entry.record(state, store, scanned.as_ref())? {
         return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
     }
+    let mut partial = partial;
     if own.is_file() {
         file.try_lock().map_err(|error| {
             let why = match error {
@@ -315,7 +371,21 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<(File, Option<
         if !staged && let Some(record) = resolved(path, &own, state, store, scanned.as_ref())? {
             return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
         }
-        room(&file, staged).map_err(|error| {
+        #[cfg(test)]
+        if let Some(pause) = BEHIND_RESOLVED.take() {
+            pause();
+        }
+        if !staged && entry.names(&own)? {
+            let beside = entry.partial()?;
+            entry.vacant(&beside)?;
+            entry.replaceable(&own)?;
+            partial = Some(beside);
+        }
+        let probed = match partial.is_some() && !staged {
+            true => entry.probe(),
+            false => room(&file, staged),
+        };
+        probed.map_err(|error| {
             format!(
                 "{} has no room for a first line: {error}",
                 path.to_string_lossy()
@@ -349,14 +419,19 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<(File, Option<
             }
         }
     }
-    // The writer uses the open file in place when the receipt name is a symbolic link (including a descriptor
-    // path) or the receipt has a nonregular file type.
     let partial = match partial {
-        None if own.is_file() && entry.names(&own)? => Some(entry.partial()?),
-        partial => partial,
+        Some(partial) => {
+            let access = Access::of(&file).map_err(|error| {
+                format!(
+                    "receipt: {}: the receipt's access ACL: {error}",
+                    path.display()
+                )
+            })?;
+            let directory = entry.directory;
+            Some(Partial::new(directory, path, entry.name, partial, access))
+        }
+        None => None,
     };
-    let partial =
-        partial.map(|partial| Partial::new(entry.directory, path, entry.name, partial, own.mode()));
     Ok((file, partial))
 }
 
@@ -392,10 +467,65 @@ impl<'p> Entry<'p> {
         })
     }
 
+    /// `names` returns `true` when the receipt's name is the opened regular file `own`, and `false` when the
+    /// name is a symbolic link that leads to `own`.
+    ///
+    /// # Errors
+    ///
+    /// `names` returns [`MOVED`] for every other entry at the name.
     fn names(&self, own: &Metadata) -> Result<bool, String> {
         let named = (self.directory.link_metadata(self.name))
             .map_err(|error| format!("receipt: {error}"))?;
-        Ok(named.is_file() && (named.dev(), named.ino()) == (own.dev(), own.ino()))
+        if named.file_type().is_symlink() {
+            still_target(self.path, own)?;
+            return Ok(false);
+        }
+        if named.is_file() && (named.dev(), named.ino()) == (own.dev(), own.ino()) {
+            return Ok(true);
+        }
+        Err(MOVED.to_owned())
+    }
+
+    fn vacant(&self, partial: &OsStr) -> Result<(), String> {
+        let shown = self.path.display();
+        match self.directory.link_metadata(partial) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("receipt: {shown}{PARTIAL_SUFFIX}: {error}")),
+            Ok(_) => Err(format!(
+                "receipt: {shown}{PARTIAL_SUFFIX} exists, and the run writes its lines to a new file of that name: \
+                 move the entry to another name, which keeps what it holds, and run again"
+            )),
+        }
+    }
+
+    fn replaceable(&self, own: &Metadata) -> Result<(), String> {
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        let user = unsafe { libc::geteuid() };
+        if replaceable(own.uid(), user) {
+            return Ok(());
+        }
+        Err(format!(
+            "receipt: {} belongs to user {}, and a run of user {user} cannot give that owner to the file it \
+             publishes there: run as that user or as root, or name a receipt of this run's user",
+            self.path.display(),
+            own.uid()
+        ))
+    }
+
+    /// `probe` applies [`room`] to an unnamed file in the receipt's directory and drops that file.
+    ///
+    /// # Errors
+    ///
+    /// `probe` returns `Ok` when the directory's file system makes no unnamed file (`EOPNOTSUPP` or `EISDIR`)
+    /// and propagates every other error.
+    fn probe(&self) -> io::Result<()> {
+        match self.directory.unnamed_with(0o600) {
+            Ok(unnamed) => room(&unnamed, true),
+            Err(error) if matches!(error.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EISDIR)) => {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn record(
@@ -1158,6 +1288,7 @@ thread_local! {
     static BEHIND_STORE_LISTING: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_ALIAS: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_STILL_STORE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static BEHIND_RESOLVED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_END: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     /// After the calling thread's next `fallocate`, `room` uses the stored callback's error as the reservation
     /// failure and treats `EOPNOTSUPP` as success.
@@ -1172,4 +1303,4 @@ type Linked = Box<dyn FnOnce(io::Result<()>) -> io::Result<()>>;
 
 #[cfg(test)]
 #[path = "receipt_tests.rs"]
-mod tests;
+pub(super) mod tests;

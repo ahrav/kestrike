@@ -4,15 +4,16 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::super::bound::{Begun, concluded};
+use super::super::bound::{Begun, Concluding, concluded};
 use super::super::inputs::{Given, InForce};
 use super::super::output::{AHEAD as AT_ATTEMPT, Attempt, WRITERS};
 use super::super::receipt::Receipt;
+use super::super::receipt::tests::Gated;
 use super::super::run_lines::concluded_line;
 use super::super::store::Locked;
 use super::super::store::tests::{Held, remove, state};
 use super::super::{ReceiptError, SoakFailure};
-use super::PARTIAL_SUFFIX;
+use super::{PARTIAL_SUFFIX, Step, replaceable};
 
 const EARLIER: &str = "an earlier receipt, whole\n";
 const RUN: &str = "the run line\n";
@@ -51,6 +52,10 @@ fn passed() -> String {
     format!("{}\n", concluded_line(&Ok(None)))
 }
 
+fn conclude(receipt: &mut Receipt) -> io::Result<()> {
+    receipt.conclude(&concluded_line(&Ok(None)), Duration::from_secs(20))
+}
+
 fn read(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
 }
@@ -81,7 +86,7 @@ fn an_earlier_receipt_stands_whole_until_the_concluded_line_and_the_run_s_lines_
     put(&mut receipt, RUN).unwrap();
     put(&mut receipt, CUT).unwrap();
     let running = both(&path);
-    put(&mut receipt, &passed()).unwrap();
+    conclude(&mut receipt).unwrap();
     let concluded = both(&path);
     ended(receipt);
     drop(lock);
@@ -228,7 +233,7 @@ fn a_new_receipt_stays_empty_at_its_name_until_its_concluded_line() {
     let at_open = both(&path);
     put(&mut receipt, RUN).unwrap();
     let running = both(&path);
-    put(&mut receipt, &passed()).unwrap();
+    conclude(&mut receipt).unwrap();
     let concluded = both(&path);
     ended(receipt);
     drop(lock);
@@ -238,23 +243,45 @@ fn a_new_receipt_stays_empty_at_its_name_until_its_concluded_line() {
     assert_eq!(concluded, (Some(lines(&[RUN, &passed()])), None));
 }
 
+const EXISTS: &str = "exists, and the run writes its lines to a new file of that name: move the entry to another \
+                      name, which keeps what it holds, and run again";
+
 #[test]
-fn a_partial_file_an_earlier_run_left_keeps_its_bytes_until_the_next_run_s_first_line_empties_it() {
-    const LEFT: &str = "the lines of a run that was killed\n";
+fn an_entry_at_the_partial_s_name_refuses_the_open_and_the_entry_and_the_receipt_keep_their_bytes()
+{
+    const LEFT: &str = "the lines of a run that was killed, longer than a next run's first line\n";
     let state = state("partial-left");
-    let path = state.join("receipt");
-    fs::write(&path, EARLIER).unwrap();
-    fs::write(partial(&path), LEFT).unwrap();
     let lock = Held::acquire(&state).unwrap();
-    let mut receipt = opened(&path, &lock);
-    let at_open = both(&path);
-    put(&mut receipt, RUN).unwrap();
-    let running = both(&path);
-    ended(receipt);
+    let rows = [("standing", true), ("absent", false)].map(|(name, stands)| {
+        let path = state.join(name);
+        if stands {
+            fs::write(&path, EARLIER).unwrap();
+        }
+        fs::write(partial(&path), LEFT).unwrap();
+        fs::set_permissions(partial(&path), fs::Permissions::from_mode(0o640)).unwrap();
+        let refused = Locked::under(&lock)
+            .open_receipt(&path, &inputs())
+            .map(drop);
+        let mode = fs::metadata(partial(&path)).unwrap().mode() & 0o777;
+        (path.clone(), stands, refused, both(&path), mode)
+    });
     drop(lock);
     remove(&state);
-    assert_eq!(at_open, (Some(EARLIER.to_owned()), Some(LEFT.to_owned())));
-    assert_eq!(running, (Some(EARLIER.to_owned()), Some(lines(&[RUN]))));
+    for (path, stands, refused, left, mode) in rows {
+        assert_eq!(
+            refused,
+            Err(format!("receipt: {}.partial {EXISTS}", path.display())),
+            "stands={stands}: the open"
+        );
+        assert_eq!(
+            (left, mode),
+            (
+                (stands.then(|| EARLIER.to_owned()), Some(LEFT.to_owned())),
+                0o640
+            ),
+            "stands={stands}: ((the receipt's bytes, the entry's bytes), the entry's mode)"
+        );
+    }
 }
 
 #[test]
@@ -271,7 +298,7 @@ fn a_second_run_at_the_receipt_s_path_is_refused_ahead_of_the_first_run_s_rename
     let mut first = opened(&path, &locks[0]);
     put(&mut first, RUN).unwrap();
     let running = second();
-    put(&mut first, &passed()).unwrap();
+    conclude(&mut first).unwrap();
     let published = (read(&path), second());
     ended(first);
     let behind = second();
@@ -309,7 +336,7 @@ fn a_receipt_reached_through_a_symbolic_link_or_a_descriptor_s_path_takes_its_li
         let mut receipt = opened(named, &lock);
         let at_open = read(&target);
         put(&mut receipt, RUN).unwrap();
-        put(&mut receipt, &passed()).unwrap();
+        conclude(&mut receipt).unwrap();
         ended(receipt);
         let mut entries: Vec<_> = fs::read_dir(&state)
             .unwrap()
@@ -335,61 +362,100 @@ fn a_receipt_reached_through_a_symbolic_link_or_a_descriptor_s_path_takes_its_li
     }
 }
 
+fn hung_up(reader: &fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut polled = libc::pollfd {
+        fd: reader.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `polled` is one initialized `pollfd` that names `reader`'s open descriptor, and `poll` reads and
+    // writes that one entry.
+    assert!(unsafe { libc::poll(&raw mut polled, 1, 0) } >= 0);
+    polled.revents & libc::POLLHUP != 0
+}
+
 #[test]
-fn an_entry_at_the_partial_s_name_that_is_no_regular_file_of_one_name_fails_the_first_line_and_stays()
+fn an_entry_made_at_the_partial_s_name_behind_the_open_fails_the_first_line_and_keeps_what_it_holds()
  {
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    const OTHER: &str = "another file's bytes\n";
     let state = state("partial-taken");
     let path = state.join("receipt");
     let taken = partial(&path);
     let elsewhere = state.join("elsewhere");
     let lock = Held::acquire(&state).unwrap();
+    let end = |how: &mut fs::OpenOptions| how.custom_flags(libc::O_NONBLOCK).open(&taken);
     type Made = fn(&Path, &Path);
-    let rows: [(&str, Made, i32); 3] = [
-        (
-            "a symbolic link",
-            |taken, elsewhere| std::os::unix::fs::symlink(elsewhere, taken).unwrap(),
-            libc::ELOOP,
-        ),
-        (
-            "a regular file with a second name",
-            |taken, elsewhere| fs::hard_link(elsewhere, taken).unwrap(),
-            libc::EEXIST,
-        ),
-        (
-            "a directory",
-            |taken, _| fs::create_dir(taken).unwrap(),
-            libc::EISDIR,
-        ),
+    let rows: [(&str, Made); 5] = [
+        ("a whole receipt of one name", |taken, _| {
+            fs::write(taken, OTHER).unwrap();
+        }),
+        ("a symbolic link", |taken, elsewhere| {
+            std::os::unix::fs::symlink(elsewhere, taken).unwrap();
+        }),
+        ("a regular file with a second name", |taken, elsewhere| {
+            fs::hard_link(elsewhere, taken).unwrap();
+        }),
+        ("a directory", |taken, _| fs::create_dir(taken).unwrap()),
+        ("a FIFO with a reader", |taken, _| {
+            crate::bind::fixture::make_fifo(taken);
+        }),
     ];
     let mut seen = Vec::new();
-    for (what, make, errno) in rows {
+    for (what, make) in rows {
         fs::write(&path, EARLIER).unwrap();
-        fs::write(&elsewhere, "another file's bytes\n").unwrap();
-        make(&taken, &elsewhere);
+        fs::write(&elsewhere, OTHER).unwrap();
         let mut receipt = opened(&path, &lock);
+        make(&taken, &elsewhere);
+        let made = fs::symlink_metadata(&taken).unwrap();
+        let reader = (made.file_type().is_fifo()).then(|| end(fs::OpenOptions::new().read(true)));
+        let reader = reader.map(Result::unwrap);
         let first = put(&mut receipt, RUN).map_err(|error| error.raw_os_error());
         let next = put(&mut receipt, CUT).is_err();
         ended(receipt);
-        let stands = fs::symlink_metadata(&taken).is_ok();
-        seen.push((what, first, next, stands, read(&path), read(&elsewhere)));
-        match fs::symlink_metadata(&taken).unwrap().is_dir() {
+        let opened = reader.as_ref().map(hung_up);
+        let control = reader.as_ref().map(|reader| {
+            drop(end(fs::OpenOptions::new().write(true)).unwrap());
+            hung_up(reader)
+        });
+        let left = fs::symlink_metadata(&taken).unwrap();
+        let stands = (left.ino(), left.mode(), left.len()) == (made.ino(), made.mode(), made.len());
+        let held = made.is_file().then(|| read(&taken));
+        seen.push((
+            what,
+            first,
+            next,
+            stands,
+            held,
+            read(&path),
+            read(&elsewhere),
+        ));
+        match made.is_dir() {
             true => fs::remove_dir(&taken).unwrap(),
             false => fs::remove_file(&taken).unwrap(),
         }
         assert_eq!(
-            seen.last().unwrap().1,
-            Err(Some(errno)),
-            "{what}: the first line's error"
+            (opened, control),
+            (
+                reader.as_ref().map(|_| false),
+                reader.as_ref().map(|_| true)
+            ),
+            "{what}: (a writer opened the FIFO in the run, the control: one that opens it hangs it up)"
         );
     }
     drop(lock);
     remove(&state);
-    for (what, _, next, stands, receipt, elsewhere) in seen {
+    for (what, first, next, stands, held, receipt, elsewhere) in seen {
+        assert_eq!(first, Err(Some(libc::EEXIST)), "{what}: the first line");
         assert_eq!(
             (next, stands, receipt.as_deref(), elsewhere.as_deref()),
-            (true, true, Some(EARLIER), Some("another file's bytes\n")),
+            (true, true, Some(EARLIER), Some(OTHER)),
             "{what}: (a later line is refused, the entry stands, the receipt's bytes, the other file's bytes)"
         );
+        if let Some(held) = held {
+            assert_eq!(held.as_deref(), Some(OTHER), "{what}: the entry's bytes");
+        }
     }
 }
 
@@ -406,7 +472,7 @@ fn a_receipt_s_name_or_partial_name_that_leads_elsewhere_at_the_concluded_line_i
     let mut receipt = opened(&path, &lock);
     put(&mut receipt, RUN).unwrap();
     fs::rename(&other, &path).unwrap();
-    let replaced = put(&mut receipt, &passed()).map_err(|error| error.raw_os_error());
+    let replaced = conclude(&mut receipt).map_err(|error| error.raw_os_error());
     ended(receipt);
     let behind_replaced = both(&path);
     fs::remove_file(partial(&path)).unwrap();
@@ -414,7 +480,7 @@ fn a_receipt_s_name_or_partial_name_that_leads_elsewhere_at_the_concluded_line_i
     let mut receipt = opened(&path, &lock);
     put(&mut receipt, RUN).unwrap();
     fs::remove_file(partial(&path)).unwrap();
-    let removed = put(&mut receipt, &passed()).map_err(|error| error.raw_os_error());
+    let removed = conclude(&mut receipt).map_err(|error| error.raw_os_error());
     ended(receipt);
     let behind_removed = both(&path);
     drop(lock);
@@ -486,7 +552,7 @@ fn a_published_receipt_has_the_mode_of_the_receipt_that_stood_and_leaves_that_fi
     let mut receipt = opened(&path, &lock);
     put(&mut receipt, RUN).unwrap();
     let partial_mode = fs::metadata(partial(&path)).unwrap().mode() & 0o777;
-    put(&mut receipt, &passed()).unwrap();
+    conclude(&mut receipt).unwrap();
     ended(receipt);
     let published = fs::metadata(&path).unwrap();
     let left = (read(&path), read(&other_name));
@@ -507,4 +573,200 @@ fn a_published_receipt_has_the_mode_of_the_receipt_that_stood_and_leaves_that_fi
         (Some(lines(&[RUN, &passed()])), Some(EARLIER.to_owned())),
         "(the receipt's name, the earlier receipt's other name)"
     );
+}
+
+fn names(directory: &Path) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_receipt_directory_that_another_replaces_behind_the_open_fails_the_first_line_and_gains_no_entry()
+ {
+    let state = state("partial-directory-moved");
+    let (held, aside) = (state.join("receipts"), state.join("receipts-aside"));
+    fs::create_dir(&held).unwrap();
+    let path = held.join("receipt");
+    fs::write(&path, EARLIER).unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    let mut receipt = opened(&path, &lock);
+    fs::rename(&held, &aside).unwrap();
+    fs::create_dir(&held).unwrap();
+    let first = put(&mut receipt, RUN).map_err(|error| error.raw_os_error());
+    ended(receipt);
+    let left = (names(&aside), names(&held), read(&aside.join("receipt")));
+    drop(lock);
+    fs::remove_dir_all(&aside).unwrap();
+    fs::remove_dir(&held).unwrap();
+    remove(&state);
+    assert_eq!(first, Err(Some(libc::ESTALE)), "the first line");
+    assert_eq!(
+        left,
+        (vec!["receipt".into()], Vec::new(), Some(EARLIER.to_owned())),
+        "(the entries of the directory the run opened, the entries of the one at its path, the receipt)"
+    );
+}
+
+#[test]
+fn a_run_gives_its_owner_to_a_new_file_as_root_or_as_the_receipt_s_owner_alone() {
+    let rows = [
+        ((1000, 0), true),
+        ((1000, 1000), true),
+        ((0, 0), true),
+        ((1000, 1001), false),
+        ((0, 1000), false),
+    ];
+    for ((owner, user), expected) in rows {
+        assert_eq!(
+            replaceable(owner, user),
+            expected,
+            "a receipt of user {owner} and a run of user {user}"
+        );
+    }
+}
+
+#[test]
+fn a_line_with_the_concluded_line_s_text_that_an_ordinary_write_takes_publishes_nothing() {
+    let state = state("partial-written-conclusion");
+    let path = state.join("receipt");
+    fs::write(&path, EARLIER).unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    let mut receipt = opened(&path, &lock);
+    put(&mut receipt, RUN).unwrap();
+    put(&mut receipt, &passed()).unwrap();
+    let behind = both(&path);
+    ended(receipt);
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        behind,
+        (Some(EARLIER.to_owned()), Some(lines(&[RUN, &passed()])))
+    );
+}
+
+#[test]
+fn a_concluded_receipt_refuses_a_later_line_and_keeps_its_bytes() {
+    let state = state("partial-sealed");
+    let path = state.join("receipt");
+    fs::write(&path, EARLIER).unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    let mut receipt = opened(&path, &lock);
+    put(&mut receipt, RUN).unwrap();
+    conclude(&mut receipt).unwrap();
+    let late = put(&mut receipt, "a late line\n").map_err(|error| error.to_string());
+    let again = conclude(&mut receipt).map_err(|error| error.to_string());
+    ended(receipt);
+    let left = both(&path);
+    drop(lock);
+    remove(&state);
+    let sealed = Err("the receipt is concluded".to_owned());
+    assert_eq!((late, again), (sealed.clone(), sealed));
+    assert_eq!(left, (Some(lines(&[RUN, &passed()])), None));
+}
+
+#[test]
+fn a_run_that_gave_a_line_up_concludes_into_its_partial_file_and_leaves_the_earlier_receipt() {
+    let state = state("partial-given-up");
+    let path = state.join("receipt");
+    fs::write(&path, EARLIER).unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    let gate = Gated::at(Attempt::Part);
+    let mut receipt = opened(&path, &lock);
+    gate.release.send(()).unwrap();
+    put(&mut receipt, RUN).unwrap();
+    receipt.write_all(CUT.as_bytes()).unwrap();
+    let reached = [0, 1].map(|_| gate.reached.recv_timeout(Duration::from_secs(20)).is_ok());
+    let pending = receipt.flush().map_err(|error| error.kind());
+    for _ in 0..2 {
+        gate.release.send(()).unwrap();
+    }
+    let concluded = conclude(&mut receipt).is_err();
+    ended(receipt);
+    let left = both(&path);
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        (reached, pending),
+        ([true, true], Err(io::ErrorKind::WouldBlock)),
+        "premise: the cut line's write waited at the gate, and its result was never collected"
+    );
+    assert!(concluded, "the conclusion of a receipt that lacks a result");
+    assert_eq!(
+        left,
+        (
+            Some(EARLIER.to_owned()),
+            Some(lines(&[RUN, CUT, &passed()]))
+        )
+    );
+}
+
+#[test]
+fn a_conclusion_whose_wait_ends_ahead_of_the_rename_leaves_the_earlier_receipt_at_its_name() {
+    let state = state("partial-late-rename");
+    let path = state.join("receipt");
+    fs::write(&path, EARLIER).unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    let gate = Gated::at(Attempt::Publish(Step::Sync));
+    let mut receipt = opened(&path, &lock);
+    put(&mut receipt, RUN).unwrap();
+    let line = concluded_line(&Ok(None));
+    let waited =
+        (receipt.conclude(&line, Duration::from_millis(100))).map_err(|error| error.kind());
+    let reached = gate.reached.recv_timeout(Duration::from_secs(20)).is_ok();
+    let held = both(&path);
+    drop(gate.release);
+    ended(receipt);
+    let left = both(&path);
+    drop(lock);
+    remove(&state);
+    assert!(
+        reached,
+        "premise: the output thread waited ahead of the partial file's sync"
+    );
+    assert_eq!(waited, Err(io::ErrorKind::TimedOut));
+    let stays = (Some(EARLIER.to_owned()), Some(lines(&[RUN, &passed()])));
+    assert_eq!(
+        (held, left),
+        (stays.clone(), stays),
+        "(while the output thread waits, once it has ended)"
+    );
+}
+
+#[test]
+fn a_directory_sync_that_fails_behind_the_rename_fails_the_run_with_its_receipt_at_the_receipt_s_name()
+ {
+    let state = state("partial-unsynced-directory");
+    let path = state.join("receipt");
+    fs::write(&path, EARLIER).unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    AT_ATTEMPT.set(Some(Box::new(|attempt| match attempt {
+        Attempt::Publish(Step::Settle) => Err(io::Error::from_raw_os_error(libc::EIO)),
+        _ => Ok(()),
+    })));
+    let mut receipt = opened(&path, &lock);
+    put(&mut receipt, RUN).unwrap();
+    let outcome = concluded(
+        Begun {
+            receipt,
+            begun: true,
+        },
+        Ok(None),
+        Duration::from_secs(20),
+    );
+    let left = both(&path);
+    drop(lock);
+    remove(&state);
+    let error = ReceiptError::of(&io::Error::from_raw_os_error(libc::EIO));
+    assert_eq!(
+        outcome,
+        Ok(Some(SoakFailure::Receipt {
+            error,
+            withdrawn: None,
+        }))
+    );
+    assert_eq!(left, (Some(lines(&[RUN, &passed()])), None));
 }
