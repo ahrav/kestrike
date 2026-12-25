@@ -406,7 +406,7 @@ enum Stall {
     PortRefuses,
 }
 
-/// What a driver's openings under a stall left: the times at which the engine's state became `Opening`, the times at which it left it, and the times at which a HELLO left.
+/// What a driver's openings under a stall left: the times at which the engine's state became `Opening`, the times at which it left it, and the times at which the scene listed a HELLO.
 struct Stalled {
     opened: Vec<u64>,
     ended: Vec<u64>,
@@ -1994,7 +1994,7 @@ fn stray_deliveries(scene: &Scene<'_, '_>, logged: usize) -> Vec<u64> {
     scene.strays.iter().map(count).collect()
 }
 
-/// What the driver holds of its session: the policy's standing, the session generation, the engine's state and the HELLOs sent so far.
+/// What the driver holds of its session: the policy's standing, the session generation, the engine's state and the count of the HELLOs the scene listed so far, which is no count of sends: the doc of the scene's field `hellos` states what the list leaves out.
 fn reads(scene: &Scene<'_, '_>) -> (Standing, u64, SessionState, usize) {
     (
         scene.driver.record().standing,
@@ -2379,7 +2379,7 @@ fn late(scene: &Scene<'_, '_>, first_epoch: Option<u64>) -> Late {
 struct Opened {
     /// Whether a round ahead of the second generation read the engine's state `Failed` or the record down.
     failed_first: bool,
-    /// HELLOs that left behind the lost session.
+    /// HELLOs the scene listed behind the lost session.
     hellos: usize,
 }
 
@@ -2442,7 +2442,7 @@ fn handshake_replies_inside_one_resend_interval_open_the_session() {
         };
         assert_eq!(
             opened, first_try,
-            "over a link that holds each datagram {rounds} rounds the one opening behind the loss activates, with no failed opening and no second HELLO ahead of it"
+            "over a link that holds each datagram {rounds} rounds the one opening behind the loss activates, with no failed opening and no second HELLO of a new bootstrap sequence ahead of it"
         );
     }
 }
@@ -2581,7 +2581,7 @@ struct Held {
     late: Late,
     /// READYs the client's session table refused since the first session.
     refused: u64,
-    /// HELLOs that left since the first session.
+    /// HELLOs the scene listed since the first session.
     hellos: usize,
     /// The next-open time of the backoff the record read behind the train's failure, in generation one with the engine's state `Failed`; `None` where no round read both.
     backoff_us: Option<u64>,
@@ -3094,7 +3094,7 @@ fn a_parked_get_its_owner_never_answers_ends_by_its_ladder_and_opens_a_session()
     });
 }
 
-/// A get that its ladder ends shows the policy silence and no lost session: under a silence floor above the fetch ladder the driver opens one floor past the get's admission, behind the get's ending. The scene's policy holds a floor of 718 ms, 25 ms above the fixtures' ladder of 693 ms, which is worked from the fetch settings: a wait of 3 ms ahead of the first resend, which doubles behind each of the first three resends and stands at 24 ms from there, over the 30 resends and the wait behind the last, 3 ms × (1 + 2 + 4 + 28 × 8). The link drops every frame from the owner while the driver's frames leave, and one get waits two ladders. The engine's wait ends it by its ladder, `Failed` with the status of an owner that does not answer and no endpoint, one ladder behind its admission, with its first GET frame taken, no PARKED answer counted and no datagram delivered toward the driver since its admission. In the turn of that ending and behind each round up to the deadline's turn the record stays up with its deadline one floor past the admission, the generation stays 1, the engine's state stays `Active` and no HELLO leaves beside the first session's. The turn at the deadline opens, and the opening's HELLO leaves in the next round. The owner is then heard again, the second generation opens and the driver drains. A driver that showed the policy a lost session for a get its ladder ended would open in the turn of the ending, 25 ms early. Under the fixtures' floor of 3 ms, which a ladder's end has long passed, both forms open in that turn.
+/// A get that its ladder ends shows the policy silence and no lost session: under a silence floor above the fetch ladder the driver opens one floor past the get's admission, behind the get's ending. The scene's policy holds a floor of 718 ms, 25 ms above the fixtures' ladder of 693 ms, which is worked from the fetch settings: a wait of 3 ms ahead of the first resend, which doubles behind each of the first three resends and stands at 24 ms from there, over the 30 resends and the wait behind the last, 3 ms × (1 + 2 + 4 + 28 × 8). The link drops every frame from the owner while the driver's frames leave, and one get waits two ladders. The engine's wait ends it by its ladder, `Failed` with the status of an owner that does not answer and no endpoint, one ladder behind its admission, with its first GET frame taken, no PARKED answer counted and no datagram delivered toward the driver since its admission. In the turn of that ending and behind each round up to the deadline's turn the record stays up with its deadline one floor past the admission, the generation stays 1, the engine's state stays `Active` and no HELLO of a new bootstrap sequence leaves beside the first session's. The turn at the deadline opens, and the opening's HELLO leaves in the next round. The owner is then heard again, the second generation opens and the driver drains. A driver that showed the policy a lost session for a get its ladder ended would open in the turn of the ending, 25 ms early. Under the fixtures' floor of 3 ms, which a ladder's end has long passed, both forms open in that turn.
 #[test]
 fn a_get_its_ladder_ends_under_a_floor_above_the_ladder_opens_one_floor_past_its_admission() {
     const FLOOR_US: u64 = 718_000;
@@ -3195,7 +3195,7 @@ fn a_get_its_ladder_ends_under_a_floor_above_the_ladder_opens_one_floor_past_its
         assert_eq!(
             scene.hellos[1..],
             [deadline_us + ROUND_US],
-            "the opening's one HELLO leaves in the round behind the deadline's turn"
+            "one HELLO of a new bootstrap sequence, the opening's, leaves in the round behind the deadline's turn"
         );
         join_owner(&scene);
         scene.open(2);

@@ -213,7 +213,7 @@ struct Scene<'s, 'm> {
     begins: BTreeSet<u64>,
     /// Each PUT BEGIN and each PUT CANCEL frame that stood in the link's queue toward the owner behind a turn of the driver, and none that a link rule or a link fault dropped at its send: its kind, its request field, and its session epoch and send sequence. A session gives each frame it stages a sequence of its own, a resend included, so a resend counts beside the frame it repeats, and a frame that waits on the link at a silent owner's address counts once.
     put_frames: BTreeSet<(u8, u64, u64, u64)>,
-    /// The time of each round whose driver turn left a HELLO in the link's queue toward the owner, and the bootstrap sequence of the last one, by which a HELLO that waits at a silent owner's address counts once. A HELLO that a link rule or a link fault dropped at its send was taken by the link and never queued, and is not listed.
+    /// The time of each round whose driver turn left in the link's queue toward the owner a HELLO whose bootstrap sequence stands above that of the last one listed, and that last sequence, by which a HELLO that waits at a silent owner's address counts once. Two HELLOs are not listed: one that a link rule or a link fault dropped at its send, which the link took and never queued, and one sent again under a sequence already listed. The list is no count of sends, which a tap on the link's chain alone sees.
     hellos: Vec<u64>,
     last_hello: u64,
     /// Heap allocations on this thread inside the driver's calls; the link keeps its own out of the count.
@@ -849,7 +849,7 @@ impl<'m> Scene<'_, 'm> {
         self.counted(|driver| driver.take(id))
     }
 
-    /// How many frames of `kind`, PUT BEGIN or PUT CANCEL, the driver's client sent toward the owner under the request field `request`.
+    /// How many frames of `kind`, PUT BEGIN or PUT CANCEL, the scene listed under the request field `request`: those of its field `put_frames`, which holds none that was dropped at its send.
     fn put_frames_of(&self, kind: Kind, request: u64) -> usize {
         let named = |frame: &&(u8, u64, u64, u64)| (frame.0, frame.1) == (kind as u8, request);
         self.put_frames.iter().filter(named).count()
