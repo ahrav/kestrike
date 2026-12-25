@@ -618,7 +618,7 @@ fn rows(list: &ListFile<'_>) -> Result<Rows, Error> {
     let mut rows = Rows::new();
     let whole = bytes.split_inclusive(|byte| *byte == b'\n');
     let whole = whole.filter_map(|line| line.strip_suffix(b"\n"));
-    for row in whole.filter_map(|line| serde_json::from_slice::<Value>(line).ok()) {
+    for row in whole.filter_map(object) {
         let id = row["id"].as_str().filter(|id| formed(id, &row));
         if let Some(id) = id.map(str::to_owned) {
             rows.entry(id).or_default().push(row);
@@ -633,7 +633,41 @@ fn formed(name: &str, row: &Value) -> bool {
     let rerun = row["rerun"].as_str();
     let rerun = rerun.is_some_and(|rerun| RERUNS.contains(&rerun));
     let placed = row["directory"] == format!("failures/{name}");
-    key && build && rerun && placed && row["run"].is_u64()
+    let revision = row.get("revision").is_some_and(revised);
+    key && build && rerun && placed && revision && row["run"].is_u64()
+}
+
+fn revised(revision: &Value) -> bool {
+    let bounded = |text: &str| text.len() <= REVISION;
+    revision.is_null() || revision.as_str().is_some_and(bounded)
+}
+
+fn object(bytes: &[u8]) -> Option<Value> {
+    struct Members;
+    impl<'de> serde::de::Visitor<'de> for Members {
+        type Value = serde_json::Map<String, Value>;
+
+        fn expecting(&self, text: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            text.write_str("an object that holds each member once")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut members = serde_json::Map::new();
+            while let Some((name, value)) = map.next_entry::<String, Value>()? {
+                if members.insert(name, value).is_some() {
+                    return Err(serde::de::Error::custom("a member stands twice"));
+                }
+            }
+            Ok(members)
+        }
+    }
+    let mut source = serde_json::Deserializer::from_slice(bytes);
+    let members = serde::Deserializer::deserialize_map(&mut source, Members).ok()?;
+    source.end().ok()?;
+    Some(Value::Object(members))
 }
 
 fn stands(
@@ -694,7 +728,7 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
     let within = |union: usize| match union > KEYS {
         false => Ok(()),
         true => Err(Error::Held(format!(
-            "fuzz.json and failures/ hold {union} keys, past the {KEYS} of a root; keep the \
+            "fuzz.json and failures/ hold more than the {KEYS} keys of a root; keep the \
              root as the record and start a new root with its corpus"
         ))),
     };
@@ -707,30 +741,27 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
         if name.ends_with(".tmp") {
             continue;
         }
-        let read = Stored::read(&failures, &name)?.ok_or_else(|| unrecorded(&name))?;
+        let mut read = Stored::read(&failures, &name)?.ok_or_else(|| unrecorded(&name))?;
+        read.record = row(&name, &read.record);
         stored.push((name.into_owned(), read));
+        let read = stored.iter().map(|(_, read)| &read.key);
+        within(bounded(keys.keys().chain(read)))?;
+    }
+    let standing = |name: &str, read: &Stored| stands(base, &failures, name, read, "the repair");
+    for (name, read) in &stored {
+        standing(name, read)?;
     }
     if stored.is_empty() {
         still(base, OsStr::new("failures"), &failures, || {
             "failures gives another entry than the directory the repair listed".into()
         })?;
+    } else {
+        failures.sync().map_err(held)?;
     }
-    within(bounded(
-        keys.keys().chain(stored.iter().map(|(_, read)| &read.key)),
-    ))?;
     for (name, read) in stored {
-        let standing = || stands(base, &failures, &name, &read, "the repair");
-        standing()?;
+        standing(&name, &read)?;
         let line = line(&name, &read.record);
-        let covered = |listed: &Rows| {
-            let relisted = listed.contains_key(&name) && keys.contains_key(&read.key);
-            relisted || holds(listed, &name, &read.record)
-        };
         if !holds(&listed, &name, &read.record) {
-            failures.sync().map_err(held)?;
-            standing()?;
-        }
-        if !covered(&listed) {
             let list = match &mut list {
                 Some(list) => list,
                 vacant => {
@@ -740,7 +771,8 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
                     vacant.insert(opened)
                 }
             };
-            if !covered(&listed) {
+            let relisted = listed.contains_key(&name) && keys.contains_key(&read.key);
+            if !relisted && !holds(&listed, &name, &read.record) {
                 list.append_within(line.as_bytes(), LIST_BOUND)
                     .map_err(held)?;
                 printed(&line);
@@ -798,16 +830,13 @@ impl Stored {
                 "failures/{name}/record.json changed during its read"
             )));
         }
-        let record: Value = serde_json::from_slice(&bytes).map_err(|_| unrecorded(name))?;
+        let record = object(&bytes).ok_or_else(|| unrecorded(name))?;
         let stored = record["key"].as_str();
         let stored = stored.filter(|stored| id(stored) == *name && key(stored) == *stored);
         let build = record["build"].as_str().and_then(Digest::parse);
         let rerun = record["rerun"].as_str();
         let rerun = rerun.filter(|rerun| RERUNS.contains(rerun));
-        let revision = record.get("revision");
-        let bounded = |text: &str| text.len() <= REVISION;
-        let revision =
-            revision.is_none_or(|text| text.is_null() || text.as_str().is_some_and(bounded));
+        let revision = record.get("revision").is_none_or(revised);
         let texts = |member: &str| {
             let words = record[member].as_array();
             words.is_some_and(|words| words.iter().all(Value::is_string))
@@ -856,12 +885,16 @@ impl Stored {
     /// file. `replays` propagates other open errors and maps read errors
     /// through [`held`].
     fn replays(&self) -> Result<bool, Error> {
-        let input = match self.dir.opened(OsStr::new("input")) {
-            Err(Unreadable::NotRegular) => None,
-            input => input?,
+        let name = OsStr::new("input");
+        if self.input.is_none() && self.record["rerun"] == "not run" {
+            return Ok(true);
+        }
+        let regular = match self.dir.regular(name) {
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => false,
+            regular => regular.map_err(held)?,
         };
         let Some(staged) = self.input else {
-            if self.record["rerun"] == "not run" || input.is_some() {
+            if regular && self.dir.opened(name)?.is_some() {
                 return Ok(true);
             }
             return Err(Error::Held(format!(
@@ -870,12 +903,14 @@ impl Stored {
                 id(&self.key)
             )));
         };
-        let Some(mut input) = input.filter(|input| input.len() <= ARTIFACT_BOUND) else {
+        if !regular {
+            return Ok(false);
+        }
+        let Copied::Same(input) = copied(&self.dir, name, None, staged)? else {
             return Ok(false);
         };
-        let bound = input.len().saturating_add(1);
-        let stands = Digest::read(io::Read::take(&mut input, bound)).map_err(held)?;
-        Ok(stands == staged)
+        input.sync().and_then(|()| self.dir.sync()).map_err(held)?;
+        Ok(true)
     }
 }
 
@@ -923,6 +958,11 @@ pub(super) fn caught(base: &HeldDir, filed: &Filed) -> Result<bool, Error> {
             "failures/{name}/input holds other bytes than the control's filing staged"
         )));
     }
+    if stored.input.is_none() {
+        return Err(Error::Held(format!(
+            "failures/{name}/record.json names no {STAGED} for the input the control's rerun ran on"
+        )));
+    }
     stands(base, &failures, &name, &stored, "the control's judgment").map(|()| true)
 }
 
@@ -943,9 +983,9 @@ struct Aside {
 impl Aside {
     fn settled(&self, fresh: impl FnMut() -> OsString) -> Result<(), Error> {
         let left = match copied(&self.slot, &self.name, Some(self.length), self.digest)? {
-            None => Ok(()),
-            Some(true) => self.slot.unlink(&self.name),
-            Some(false) => {
+            Copied::Vacant => Ok(()),
+            Copied::Same(_) => self.slot.unlink(&self.name),
+            Copied::Other => {
                 let own = self.entry.to_string_lossy();
                 let own = OsStr::new(own.split('.').next().unwrap_or_default());
                 given(&self.slot, &self.name, &self.corpus, own, fresh)
@@ -956,27 +996,33 @@ impl Aside {
     }
 }
 
-/// Whether the file at `name` in `slot` is a copy of the filed input:
-/// its length is `length` where one is given and within
-/// [`ARTIFACT_BOUND`], its bytes have `digest`, and a second open of
-/// `name` gives the file that was hashed. `None` where `name` is vacant
-/// at either open.
+enum Copied {
+    Vacant,
+    Same(Opened),
+    Other,
+}
+
 fn copied(
     slot: &HeldDir,
     name: &OsStr,
     length: Option<u64>,
     digest: Digest,
-) -> Result<Option<bool>, Error> {
+) -> Result<Copied, Error> {
     let Some(mut opened) = slot.opened(name)? else {
-        return Ok(None);
+        return Ok(Copied::Vacant);
     };
     if opened.len() != length.unwrap_or(opened.len()) || opened.len() > ARTIFACT_BOUND {
-        return Ok(Some(false));
+        return Ok(Copied::Other);
     }
     let bound = opened.len().saturating_add(1);
     let same = Digest::read(io::Read::take(&mut opened, bound)).map_err(held)? == digest;
-    let standing = slot.opened(name)?.map(|standing| standing.identity());
-    Ok(standing.map(|standing| same && standing == opened.identity()))
+    Ok(
+        match slot.opened(name)?.map(|standing| standing.identity()) {
+            None => Copied::Vacant,
+            Some(standing) if same && standing == opened.identity() => Copied::Same(opened),
+            Some(_) => Copied::Other,
+        },
+    )
 }
 
 enum Mark {
@@ -1111,17 +1157,19 @@ impl<'a> Hold<'a> {
                     let names = slot.names_within(budget).map_err(held)?;
                     budget = budget.saturating_sub(names.len());
                     for name in names {
-                        let removed = match &mark {
-                            Mark::Filed(digest) => copied(&slot, &name, None, *digest)?,
-                            unfiled => {
-                                let entry = slot.opened(&name)?;
-                                entry.map(|_| matches!(unfiled, Mark::Merged))
-                            }
+                        let unlinked = match &mark {
+                            Mark::Filed(digest) => match copied(&slot, &name, None, *digest)? {
+                                Copied::Vacant => continue,
+                                copy => matches!(copy, Copied::Same(_)),
+                            },
+                            Mark::Plain | Mark::Merged => match slot.opened(&name)? {
+                                None => continue,
+                                Some(_) => matches!(mark, Mark::Merged),
+                            },
                         };
-                        match removed {
-                            None => {}
-                            Some(true) => slot.unlink(&name).map_err(held)?,
-                            Some(false) => returned(&slot, &name, corpus)?,
+                        match unlinked {
+                            true => slot.unlink(&name).map_err(held)?,
+                            false => returned(&slot, &name, corpus)?,
                         }
                     }
                     vacated(&dir, entry, &slot)?;
@@ -1755,16 +1803,19 @@ impl Session<'_> {
             Some(rerun)
         };
         if rooted && !stale {
+            let charged = filing.charged.contains(&key);
             let keys = &mut filing.record.keys;
             // For a repeat missing from `keys`, syncing `failures/` makes
             // the directory entry durable.
-            if let Some(stored) = stored.filter(|_| !keys.contains_key(&key)) {
+            if let Some(stored) = &stored {
                 let failures = entered(base.dir, OsStr::new("failures"))?;
                 let name = id(&key);
-                let standing = || stands(base.dir, &failures, &name, &stored, "the repeat");
+                let standing = || stands(base.dir, &failures, &name, stored, "the repeat");
                 standing()?;
-                failures.sync().map_err(held)?;
-                standing()?;
+                if charged || !keys.contains_key(&key) {
+                    failures.sync().map_err(held)?;
+                    standing()?;
+                }
             }
             let count = keys.entry(key.clone()).or_insert(u64::from(repeat));
             *count = count.saturating_add(1);
@@ -1776,6 +1827,9 @@ impl Session<'_> {
             let _ = self.stop.set("key table full");
         }
         let overflow = repeat && key == OTHER;
+        if stale {
+            failure.artifacts.sync_filesystem().map_err(held)?;
+        }
         if stale && rooted {
             printed(&withheld(&key, failure));
         }
@@ -1900,7 +1954,7 @@ impl Session<'_> {
             record["dirty"] = json!(build.dirty);
             record["untracked"] = json!(build.untracked);
         }
-        if let Some((_, Some(input))) = written.first() {
+        if let Some((_, Some(input))) = written.iter().find(|(name, _)| *name == "input") {
             record[STAGED] = json!(input.to_string());
         }
         let bytes = serde_json::to_vec(&record).expect("the record encodes");
@@ -2007,7 +2061,7 @@ impl Session<'_> {
                 continue;
             };
             match run.found(&known).map_err(held)? {
-                Found::Directory(_) => directories.push(name),
+                Found::Directory(listed) => directories.push((name, listed.identity())),
                 Found::Other => {}
                 Found::Vacant => {
                     return Err(Error::Held(format!(
@@ -2017,8 +2071,14 @@ impl Session<'_> {
             }
         }
         directories.sort();
-        for name in directories {
+        for (name, listed) in directories {
             let failure = Failure::new("campaign", &[], &run, &name)?;
+            if failure.artifacts.identity().map_err(held)? != listed {
+                let name = name.to_string_lossy();
+                return Err(Error::Held(format!(
+                    "runs/{number}/{name} gives another directory than the one the start listed"
+                )));
+            }
             let failure = failure.under(self.root, &["runs", &number]);
             self.drained(&origin, &failure, pen.filter(|_| same))?;
         }
@@ -2064,7 +2124,7 @@ impl Session<'_> {
     /// # Errors
     ///
     /// As [`directory`].
-    fn run_dir(&self, number: u64) -> Result<Option<HeldDir>, Error> {
+    pub(super) fn run_dir(&self, number: u64) -> Result<Option<HeldDir>, Error> {
         let Some(runs) = directory(self.root, OsStr::new("runs"))? else {
             return Ok(None);
         };

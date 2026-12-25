@@ -1441,6 +1441,8 @@ impl Session<'_> {
         self.leftover(pen)?;
         let corpus = regular_files(&self.plan.root.join("corpus")).map_err(held)?;
         self.before.store(corpus, Ordering::Relaxed);
+        let standing = !matches!(self.run_dir(self.number), Ok(None));
+        let refused = Vec::from_iter(standing.then(|| self.number.to_string()));
         let mut filing = self.filing.lock().expect("no thread panics holding it");
         let record = &mut filing.record;
         record.next = self
@@ -1450,10 +1452,16 @@ impl Session<'_> {
         record.last = Some(Last {
             run: self.number,
             build: self.worker.build.clone(),
-            refused: Vec::new(),
+            refused,
         });
         store(self.root, record).map_err(held)?;
         drop(filing);
+        if standing {
+            return Err(Error::Held(format!(
+                "an entry stands at runs/{}, which this start stored as refused",
+                self.number
+            )));
+        }
         let runs = self.plan.root.join("runs");
         let seeds = self.directory.join("seeds");
         let run = crate::store::create_dirs(&runs)
