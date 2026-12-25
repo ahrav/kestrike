@@ -2272,6 +2272,94 @@ fn a_shard_s_detach_under_another_shard_s_name_writes_its_own_record_back_behind
     assert_eq!(cell.zone.confirmed.get(&entry), Some(&shard(1)));
 }
 
+/// The plan's own pair test asks every entry of the host. The scene is the exit's with the candidate's entries
+/// changed before the name lands: its live entry holds no pair, and an earlier entry of it, ended with no
+/// instance, holds the pair the candidate enrolled. The fixture's owner drops the pair of an ended entry behind
+/// each tick, and the case holds that drop back, so the pair stands through its ten ticks. No step of the shard
+/// runs on the candidate's entry, the entry stays live and the provider takes no detach request for its
+/// instance. A plan that asks the pair of the latest entry alone plans the end, which the step refuses.
+#[test]
+fn the_exit_leaves_a_candidate_for_which_an_earlier_entry_of_the_volume_holds_a_pair() {
+    let pair_earlier = |cell: &Cell, candidate: Host| {
+        let bounds = *cell.bounds.bounds();
+        plant_volume(cell, 1, |held| {
+            let pair = Pair {
+                key: held.attach_key(candidate).unwrap(),
+                ..crate::failover::evidence_tests::pair(9, 9, 9)
+            };
+            *held = held.enroll(candidate, pair, &bounds).unwrap().unwrap();
+            let latest = held.latest(candidate).map(|(seq, event)| (seq, event.era));
+            let (earlier, era) = latest.unwrap();
+            let later = held.push(EventKind::Attach, candidate, era).unwrap();
+            for event in held
+                .events
+                .iter_mut()
+                .filter(|event| event.host == candidate)
+            {
+                event.instance = (event.seq == later).then(|| instance(candidate.get()));
+                if event.seq == earlier {
+                    event.kind = EventKind::Ended;
+                }
+            }
+        });
+    };
+    let (mut cell, candidate, _) = candidate_under_another_shard_s_name(pair_earlier);
+    cell.drops = false;
+    let entry = cell.volume(1).live(candidate);
+    let earlier_paired = |cell: &Cell| {
+        let held = cell.volume(1);
+        let unpinned = |seq| held.pinned(candidate, seq).is_none();
+        (held.pairs.iter()).any(|recorded| recorded.host == candidate)
+            && held.live(candidate).is_some_and(unpinned)
+    };
+    assert!(earlier_paired(&cell));
+    let mut seen = Vec::new();
+    for _ in 0..10 {
+        let at = cell.now_us;
+        let (_, outcomes) = cell.tick();
+        assert!(earlier_paired(&cell), "the earlier entry's pair left");
+        seen.extend(outcomes.into_iter().map(|step| (at, step)));
+    }
+    assert_eq!(entry_steps(&seen, candidate), []);
+    assert_eq!(cell.volume(1).live(candidate), entry);
+    assert!(entry.is_some());
+    assert_eq!(detach_requests(&cell, 1, candidate), 0);
+}
+
+/// The exit stays shut under the name of a shard that the directory lists and that has no record. The scene is
+/// the exit's, and the directory then lists a third shard, for which the store holds no record, and the volume's
+/// record takes that shard's name. Each of ten surveys lists the third shard with no record: none shows the
+/// exit, since no record says that the named shard names the candidate in no role. No step of the shard runs on
+/// the candidate's entry, the entry stays live and the provider takes no detach request for its instance. A plan
+/// that takes a named shard with no record for one that names the host in no role plans the end, which the
+/// step refuses.
+#[test]
+fn the_exit_stays_shut_under_the_name_of_a_listed_shard_that_has_no_record() {
+    let (mut cell, candidate, _) = candidate_under_another_shard_s_name(|_, _| ());
+    super::actuate::relist(&mut cell, |shards| {
+        shards.push(super::directory::shard_entry(3));
+    });
+    plant_volume(&cell, 1, |held| held.shard = Some(shard(3)));
+    let entry = cell.volume(1).live(candidate);
+    let mut seen = Vec::new();
+    for _ in 0..10 {
+        let at = cell.now_us;
+        let (survey, outcomes) = cell.tick();
+        let zone = survey.observation().zone.as_ref().unwrap();
+        let third = zone.shards.iter().find(|view| view.shard == shard(3));
+        assert!(
+            matches!(third.map(|view| &view.records), Some(Ok(None))),
+            "the survey lists the named shard with no record"
+        );
+        seen.extend(outcomes.into_iter().map(|step| (at, step)));
+    }
+    assert_eq!(entry_steps(&seen, candidate), []);
+    assert_eq!(cell.volume(1).live(candidate), entry);
+    assert!(entry.is_some());
+    assert_eq!(detach_requests(&cell, 1, candidate), 0);
+    assert_eq!(cell.volume(1).shard, Some(shard(3)));
+}
+
 /// What keeps an entry from the exit under HOLD-UNDER-NAMED-SHARD, each in a row of the scene above with one
 /// thing changed before the name lands: the other shard's record names the candidate standby, or owner; the
 /// other shard's census slot stands on the candidate too; the candidate's entry holds an enrolled pair, as an
