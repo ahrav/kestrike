@@ -12,6 +12,7 @@
 //! - `deadline`: the phase's deadline from the fake clock's start: `none` (as when it is absent),
 //!   `live` 60 s after it, `spent` 1 s before it, `expiring` 50 ms after it.
 //! - `least`: the least latency the check starts from; absent, the checked-in file's default.
+//! - `mapped`: beside `want`, the volume a row refused as `unexpected targets` maps from its text.
 //!
 //! An `unbound` row's `want.targets` holds the recorded `unbound_targets`, or [`ABSENT`] where the
 //! section holds none; an empty list there is a record of its own.

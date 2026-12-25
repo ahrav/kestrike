@@ -828,7 +828,7 @@ pub(super) fn displaced(
     (other && tenure && named()).then_some(slot.host)
 }
 
-fn owner_serves(view: &ZoneView, records: &ShardRecords) -> bool {
+pub(super) fn owner_serves(view: &ZoneView, records: &ShardRecords) -> bool {
     let owner = records.record.owner;
     let live = |view: &HostView| view.entry.host == owner && view.verdict == HostEvidence::Live;
     Zone::owner_entry(records).is_some_and(serving) && view.hosts.iter().any(live)
@@ -3797,6 +3797,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let kept = self.losses_kept(observation.zone.as_ref().ok());
         if let Ok(view) = &observation.zone {
             self.keep_stages(view, (started_us, now_us));
+            self.forget_relisted(view);
         }
         let stalled = self.stalled(observation.zone.as_ref().ok(), started_us, now_us);
         let fenced = self.fences_held(observation.zone.as_ref().ok());
