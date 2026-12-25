@@ -15,7 +15,7 @@ fn rows(key: &str) -> Vec<Value> {
 fn each_trace_starts_at_its_root_and_steps_its_recipe() {
     let rows = rows("rows");
     let declared = replay_declaration().unwrap();
-    assert_eq!((rows.len(), declared.traces().len()), (22, 22));
+    assert_eq!((rows.len(), declared.traces().len()), (23, 23));
     let frames = project(|recipe| Ok(recipe.frame())).unwrap();
     assert_eq!(frames.len(), rows.len());
     for ((row, trace), frame) in rows.iter().zip(declared.traces()).zip(frames) {
@@ -34,7 +34,7 @@ fn tenure_replay_binds_the_committed_traces() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source = top.join("quint");
     let declared = replay_declaration().unwrap();
-    assert_eq!(declared.traces().len(), 22);
+    assert_eq!(declared.traces().len(), 23);
     verify_fixtures(
         &top.join(declared.directory()),
         &source,

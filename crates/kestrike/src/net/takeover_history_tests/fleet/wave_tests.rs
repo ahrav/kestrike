@@ -530,10 +530,29 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
         "{:?} {log:?}",
         report.hosts.held
     );
-    let moved: Vec<(u32, u64)> = (report.hosts.takeovers.iter())
-        .map(|attempt| (attempt.shard, attempt.host))
+    let attempts: Vec<(u32, u64, Option<&str>, u64)> = (report.hosts.takeovers.iter())
+        .map(|attempt| {
+            (
+                attempt.shard,
+                attempt.host,
+                attempt.refused.as_deref(),
+                attempt.round,
+            )
+        })
         .collect();
-    assert_eq!(moved, [(1, H3), (2, H3), (3, H5)]);
+    type Seen<'a> = (u32, u64, Option<&'a str>, u64);
+    let (waited, taken): (Vec<&Seen>, Vec<&Seen>) =
+        (attempts.iter()).partition(|attempt| attempt.2 == Some("Stopped"));
+    let moved: Vec<(u32, u64)> = taken.iter().map(|attempt| (attempt.0, attempt.1)).collect();
+    assert_eq!(moved, [(1, H3), (2, H3), (3, H5)], "{attempts:?}");
+    let first_taken = taken.iter().map(|attempt| attempt.3).min();
+    assert!(
+        waited
+            .iter()
+            .all(|attempt| moved.contains(&(attempt.0, attempt.1))
+                && first_taken.is_some_and(|round| attempt.3 <= round)),
+        "each period that ended Stopped is a standby's wait, its takeover's step 1 refused Unfenced until the fence's mark of H0's entry stands, ahead of its takeover: {attempts:?}"
+    );
     // The takeovers of s1 and s2 load the seeded checkpoint, whose cut captured no FILL, so each sweep counts the
     // seven seeded objects outside the INVALIDATE. The filled object returns from the suffix the boot tenure's
     // duties certified, which the World's history does not record: the sweep serves it and does not count it.
@@ -1013,7 +1032,8 @@ fn differs(planted: &Report, unplanted: &Report) -> bool {
 /// the planned handoff read unplanted and the five other runs read planted; under `HealthyAtBump` each of the seven
 /// runs reads planted. In the apart case under `HealthyAtBump` the gate reads the first color done inside a bring-up
 /// of the cell that the case restarts outside the gate, and the controller sends that restart once that bring-up
-/// has ended (`Fleet::control_wave`). The refused wave under `UnrestartedHealthy` stalls and returns no report.
+/// and its recovery's sweep have ended (`Fleet::control_wave`). Under `UnrestartedHealthy`, the refused wave stalls
+/// before reporting.
 /// Under `UnrestartedHealthy` the sink withholds requests as well. In the wave, the wide wave and the apart and
 /// unenrolled cases under it the sink comes to withhold none, so they read planted from the changed grade alone. In
 /// the planned handoff the sink withholds a request, so that row reads planted with or without the grade branch's

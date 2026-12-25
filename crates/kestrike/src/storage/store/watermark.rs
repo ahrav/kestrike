@@ -37,14 +37,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 
 use super::{Key, Version};
+use crate::bind::record_step::{RecordStep, step};
 use crate::failover::flip::cleared;
 use crate::failover::records::{
-    CHECKPOINT, CodecError, NamedCheckpoint, Reader, ShardRecord, head, put_checkpoint,
+    ATTEMPTS_MAX, CHECKPOINT, CodecError, NamedCheckpoint, Reader, ShardRecord, head,
+    put_checkpoint,
 };
 use crate::net::ownership::{Shard, ShardGeneration};
 
@@ -141,6 +143,13 @@ impl Entry {
             Key::Shard(shard) => Some(Self::Shard(shard)),
             Key::Page(shard, page) => Some(Self::Page(shard, page)),
             Key::Volume(_) | Key::Standbys(_) | Key::Replacement(_) => None,
+        }
+    }
+
+    fn holds(self, (first, second): Value) -> bool {
+        match self {
+            Self::Shard(_) => ShardGeneration::new(first).is_some() && second <= ATTEMPTS_MAX,
+            Self::Page(..) => second == 0,
         }
     }
 }
@@ -259,7 +268,7 @@ impl Watermark {
         let Some(entry) = Entry::of(key) else {
             return Ok(false);
         };
-        if matches!(entry, Entry::Page(..)) && at.1.1 != 0 {
+        if !entry.holds(at.1) {
             return Err(Regression::Value(key));
         }
         self.check(key, at)?;
@@ -402,7 +411,8 @@ impl Watermark {
         }
     }
 
-    /// Records the checkpoint `record` names as adopted at its generation.
+    /// Records the checkpoint `record` names as adopted at its generation, where the shard's mark holds that
+    /// generation or a later one.
     pub(super) fn adopt_checkpoint(&mut self, record: &ShardRecord) {
         let Some(mark) = self.marks.get_mut(&Entry::Shard(record.shard)) else {
             return;
@@ -413,7 +423,9 @@ impl Watermark {
         {
             mark.adopted = None;
         }
-        if let Some(named) = record.checkpoint {
+        if let Some(named) = record.checkpoint
+            && record.generation.get() <= mark.value.0
+        {
             mark.adopted = Some((record.generation, named));
         }
     }
@@ -466,19 +478,40 @@ impl Watermark {
     /// lesser of [`Watermark::doubled`] and `MAX_SLOTS` for no more marks than that, a record
     /// [`Watermark::doubled`], and a converting reload the slot count of the file it decoded the marks from.
     fn encoded(&self, slots: usize) -> Vec<u8> {
-        let marks = self.marks.len();
-        assert!(slots >= marks, "{slots} slots for {marks} marks");
-        let mut out = head(b"WMRK", FORMAT, SLOT * (1 + slots));
-        out.extend((slots as u32).to_be_bytes());
-        out.resize(HEAD_BODY, 0);
-        out.extend_from_slice(&Sha256::digest(&out));
-        for (index, (entry, mark)) in self.marks.iter().enumerate() {
-            out.extend(slot(index, *entry, mark));
-        }
-        for index in self.marks.len()..slots {
-            out.extend(sealed(index, [FREE]));
+        let mut out = Vec::with_capacity(SLOT * (1 + slots));
+        for part in self.laid(slots) {
+            out.extend_from_slice(&part);
         }
         out
+    }
+
+    /// The iterator yields the header followed by the `slots` table slots in file order.
+    ///
+    /// # Panics
+    ///
+    /// `laid` panics when `slots` is below the number of marks, since each mark takes a slot of its own.
+    fn laid(&self, slots: usize) -> impl Iterator<Item = [u8; SLOT]> + '_ {
+        let marks = self.marks.len();
+        assert!(slots >= marks, "{slots} slots for {marks} marks");
+        let mut body = head(b"WMRK", FORMAT, HEAD_BODY);
+        body.extend((slots as u32).to_be_bytes());
+        body.resize(HEAD_BODY, 0);
+        let mut header = [0; SLOT];
+        header[..HEAD_BODY].copy_from_slice(&body);
+        header[HEAD_BODY..].copy_from_slice(&Sha256::digest(&body));
+        let marked =
+            (self.marks.iter().enumerate()).map(|(index, (entry, mark))| slot(index, *entry, mark));
+        let free = (marks..slots).map(|index| sealed(index, [FREE]));
+        std::iter::once(header).chain(marked).chain(free)
+    }
+
+    /// `encodes` returns whether `bytes` equal [`Watermark::encoded`] over `slots` slots. It compares `bytes`
+    /// with that encoding by generating one slot at a time.
+    fn encodes(&self, slots: usize, bytes: &[u8]) -> bool {
+        slots >= self.marks.len()
+            && bytes.len() == SLOT * (1 + slots)
+            && (bytes.as_chunks::<SLOT>().0.iter().zip(self.laid(slots)))
+                .all(|(held, laid)| *held == laid)
     }
 
     /// Decodes a watermark file of either format this build reads, with its marks in any slot order: format 2 as
@@ -501,8 +534,10 @@ impl Watermark {
     ///   byte outside its values, a shard entry with a nonzero page, or nonzero bytes of an absent part; in format
     ///   3 also for a tag outside its values, a nonzero byte between the presence and the digest, a nonzero field
     ///   its tag does not use, and an observation in a page's slot.
-    /// - `Field` for a zero shard or version, a page's value whose second word is nonzero, an adopted checkpoint or
-    ///   an observed presence at generation zero, or two slots of one key.
+    /// - `Field` for a zero shard or version, a shard's value whose first word falls outside the valid
+    ///   [`ShardGeneration`] values or whose second word exceeds `ATTEMPTS_MAX`, a page's value whose second word
+    ///   is nonzero, an adopted checkpoint at generation zero, in a page's slot or at a generation above its
+    ///   mark's, an observed presence at generation zero, or two slots of one key.
     pub fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
         Self::decode_slots(bytes).map(|(mark, ..)| mark)
     }
@@ -515,6 +550,47 @@ impl Watermark {
     fn decode_slots(
         bytes: &[u8],
     ) -> Result<(Self, BTreeMap<Entry, usize>, usize, u16), CodecError> {
+        Self::decode_indexed(bytes, false)
+    }
+
+    /// Decodes as [`Watermark::decode_slots`] does and returns each mark's slot index for a file of every format
+    /// this build reads. [`FileLog`]'s sweep reads a staged file's slot order from the indices, whichever build
+    /// staged the file.
+    fn decode_staged(
+        bytes: &[u8],
+    ) -> Result<(Self, BTreeMap<Entry, usize>, usize, u16), CodecError> {
+        Self::decode_indexed(bytes, true)
+    }
+
+    /// The map holds each mark's slot index when the file's version is [`FORMAT`] or `every` is true, and is
+    /// empty otherwise.
+    fn decode_indexed(
+        bytes: &[u8],
+        every: bool,
+    ) -> Result<(Self, BTreeMap<Entry, usize>, usize, u16), CodecError> {
+        let (version, r, rest) = Self::stated(bytes)?;
+        // Each format's table is read at its own slot length, fixed at compile time, so the slot loop's splits,
+        // digest input and zero checks run over constant lengths. Each length arm is a format this build reads,
+        // and the decoder rejects a header version outside `READS`. A reload reads the slot indices of a
+        // `FORMAT` file, which it rewrites in place, and the sweep reads the indices of a stage of each format.
+        let indexed = every || version == FORMAT;
+        let (mark, indices, count) = match width(version) {
+            Some(SLOT) => Self::table::<SLOT>(r, rest, indexed)?,
+            Some(WIDE) => Self::table::<WIDE>(r, rest, indexed)?,
+            _ => return Err(CodecError::Version),
+        };
+        Ok((mark, indices, count, version))
+    }
+
+    /// `stated` returns the header version, a `Reader` positioned just past the version, and `&bytes[SLOT..]`.
+    /// `stated` verifies the header body's SHA-256 digest before checking `WMRK`.
+    ///
+    /// # Errors
+    ///
+    /// `stated` returns `Length` when `bytes.len() < SLOT`, `Checksum` when the stored digest differs from
+    /// SHA-256 of the body, and `Magic` when the digest matches but the body's first four bytes differ from
+    /// `WMRK`.
+    fn stated(bytes: &[u8]) -> Result<(u16, Reader<'_>, &[u8]), CodecError> {
         let (header, rest) = bytes.split_at_checked(SLOT).ok_or(CodecError::Length)?;
         let (body, digest) = header.split_at(HEAD_BODY);
         if Sha256::digest(body).as_slice() != digest {
@@ -525,17 +601,7 @@ impl Watermark {
             return Err(CodecError::Magic);
         }
         let version = r.u16()?;
-        // Each format's table is read at its own slot length, fixed at compile time, so the slot loop's splits,
-        // digest input and zero checks run over constant lengths. A length with no arm here is a version this
-        // build does not read. The slot indices are kept for a file of the written format alone: no caller
-        // reads the indices of a file a reload replaces whole.
-        let indexed = version == FORMAT;
-        let (mark, indices, count) = match width(version) {
-            Some(SLOT) => Self::table::<SLOT>(r, rest, indexed)?,
-            Some(WIDE) => Self::table::<WIDE>(r, rest, indexed)?,
-            _ => return Err(CodecError::Version),
-        };
-        Ok((mark, indices, count, version))
+        Ok((version, r, rest))
     }
 
     /// The marks, the slot count and, with `indexed`, each mark's slot index of a file whose header and slots hold
@@ -566,12 +632,13 @@ impl Watermark {
             match read_slot(index, bytes)? {
                 None => free = true,
                 Some(_) if free => return Err(CodecError::Flag),
-                Some((entry, held)) => {
+                Some((entry, mut held)) => {
+                    match indexed {
+                        true => drop(indices.insert(entry, index)),
+                        false => held.seen = Presence::default(),
+                    }
                     if mark.marks.insert(entry, held).is_some() {
                         return Err(CodecError::Field);
-                    }
-                    if indexed {
-                        indices.insert(entry, index);
                     }
                 }
             }
@@ -652,24 +719,28 @@ fn read_slot<const N: usize>(
     };
     let version = Version::new(r.u64()?).ok_or(CodecError::Field)?;
     let value = (r.u64()?, r.u32()?);
-    if matches!(entry, Entry::Page(..)) && value.1 != 0 {
+    if !entry.holds(value) {
         return Err(CodecError::Field);
     }
     let (named, generation) = (r.checkpoint()?, r.u32()?);
     let adopted = match (named, ShardGeneration::new(generation.into())) {
-        (Some(ck), Some(generation)) => Some((generation, ck)),
+        (Some(ck), Some(generation))
+            if matches!(entry, Entry::Shard(_)) && generation.get() <= value.0 =>
+        {
+            Some((generation, ck))
+        }
+        (Some(_), _) => return Err(CodecError::Field),
         (None, None) => None,
-        (Some(_), None) => return Err(CodecError::Field),
         (None, Some(_)) => return Err(CodecError::Flag),
     };
-    // This build writes format 2, which holds no presence: it checks a format 3 slot's presence whole and loads
-    // the mark without it.
-    let _unkept = observation(entry, observed)?;
+    // `observation` validates format 3 presence data for both sweeps and loads. The sweep uses `Mark::seen` to
+    // check the staged layout.
+    let seen = Presence(observation(entry, observed)?);
     let mark = Mark {
         version,
         value,
         adopted,
-        seen: Presence::default(),
+        seen,
     };
     Ok(Some((entry, mark)))
 }
@@ -735,7 +806,7 @@ fn observation(entry: Entry, bytes: &[u8]) -> Result<Option<Seen>, CodecError> {
 /// file the path names, so every other name of the replaced file keeps its bytes. An in-place raise of a file with
 /// more than one hard link returns `InvalidData`.
 pub struct FileLog {
-    path: PathBuf,
+    dir: crate::bind::HeldDirectory,
     name: std::ffi::OsString,
     table: Option<Table>,
 }
@@ -749,6 +820,67 @@ struct Table {
     slots: BTreeMap<Entry, usize>,
     /// The file's slot count.
     capacity: usize,
+}
+
+/// `Staged` classifies the bytes of a staged watermark for [`FileLog`]'s sweep before the sweep reads the log
+/// beside the stage. A writer stages a file in the format its build writes, and a state directory keeps its
+/// entries across a change of build, so the sweep classifies a stage of each format this build reads
+/// ([`READS`]).
+///
+/// For [`FORMAT`], the sweep checks that the staged bytes equal [`Watermark::encoded`] for the decoded marks and
+/// slot count. For each other format in [`READS`], the sweep requires successful decoding and marks in key
+/// order starting at slot 0. If the table's slot count differs from the count returned by [`Watermark::doubled`],
+/// the sweep also requires `None` for every observation because a conversion writes `None` for each one.
+enum Staged {
+    /// The bytes fail to decode, or they hold marks outside the layouts that a writer stages: marks out of key
+    /// order, or, in format `FORMAT`, bytes that differ from [`Watermark::encoded`] over the table's slot count.
+    /// For the other format, the decoder verifies each slot's digest against its index and bytes and requires
+    /// zero bytes in unused fields.
+    Unproved,
+    Unmarked,
+    /// The bytes hold marks in the table that a record writes for them, with [`Watermark::doubled`] slots.
+    Recorded,
+    /// The bytes hold marks in a table of another slot count, which a converting reload stages. The sweep
+    /// requires the log beside the stage to hold these marks in this slot count. The comparison reads each
+    /// key's version, value and adopted checkpoint, the fields every format this build reads holds; the decode
+    /// drops a format 3 slot's checkpoint presence on both sides.
+    Converted(Watermark, usize),
+}
+
+type Live = (File, Vec<u8>);
+
+impl Staged {
+    fn of(bytes: &[u8]) -> Self {
+        let Ok((staged, indices, slots, version)) = Watermark::decode_staged(bytes) else {
+            return Self::Unproved;
+        };
+        if staged == Watermark::default() {
+            return Self::Unmarked;
+        }
+        let ordered = indices.values().copied().eq(0..indices.len());
+        if !ordered {
+            return Self::Unproved;
+        }
+        let recorded = slots == staged.doubled();
+        let observed = |mark: &Mark| mark.seen.0.is_some();
+        let excess = |mark: &Mark| matches!(mark.seen.0, Some(Seen::Unnamed(_, attempts)) if attempts > ATTEMPTS_MAX);
+        // A conversion writes `None` for every observation. Each `Seen::Unnamed` observation in a record carries
+        // a shard record's attempt count, at most `ATTEMPTS_MAX`.
+        let laid = match version == FORMAT {
+            true => staged.encodes(slots, bytes),
+            false => {
+                (recorded || !staged.marks.values().any(observed))
+                    && !staged.marks.values().any(excess)
+            }
+        };
+        if !laid {
+            return Self::Unproved;
+        }
+        match recorded {
+            true => Self::Recorded,
+            false => Self::Converted(staged, slots),
+        }
+    }
 }
 
 impl FileLog {
@@ -768,27 +900,22 @@ impl FileLog {
     }
 
     /// `directory` must be the directory that holds the log's file. The caller must exclude all log writers during
-    /// the call. The sweep removes a staged watermark containing a mark only if the log in `directory` passes the
-    /// same checks as [`load`](WatermarkLog::load) and a sync of the log's file through the descriptor that read it
-    /// succeeds before the sweep unlinks the stage. Otherwise, the sweep retains the staged watermark. The sync
-    /// flushes the log's dirty pages.
+    /// the call. For a staged watermark containing a mark, the sweep requires a format this build reads, slot
+    /// indices in key order and, in format `FORMAT`, bytes equal to [`Watermark::encoded`] over the stage's slot
+    /// count. Where that count differs from [`Watermark::doubled`], the log in `directory` must hold the same
+    /// marks, by each key's version, value and adopted checkpoint, in the same slot count. Removal
+    /// requires `beside` to open and decode the log in `directory` before the unlink, and the sweep writes the
+    /// log's bytes back and syncs them ahead of the unlink. Otherwise, the sweep retains
+    /// the staged watermark. The sweep drops the staged-file buffer before reading the log.
     #[must_use]
     pub fn swept(&self, directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
         use std::os::unix::ffi::OsStrExt;
         let names = |stem: &[u8]| stem == self.name.as_bytes();
         let whole = |_: &[u8], file: &File| -> io::Result<bool> {
-            // The staged file's bytes and the watermark they decode to end with this block, so neither stands
-            // beside the log's bytes while the log loads.
-            let marked = {
-                let bytes = Self::staged_bytes(file, |_| true)?;
-                match Watermark::decode(&bytes) {
-                    Ok(staged) => staged != Watermark::default(),
-                    Err(_) => return Ok(false),
-                }
-            };
-            match marked {
-                true => self.loads_in(directory).map(|()| true),
-                false => Ok(true),
+            match self.judged(directory, Self::staged_bytes(file, |_| true)?)? {
+                None => Ok(false),
+                Some(None) => Ok(true),
+                Some(Some((live, held))) => self.written_back(&live, &held).map(|()| true),
             }
         };
         let family = crate::bind::Family {
@@ -799,38 +926,89 @@ impl FileLog {
         crate::bind::sweep_at(directory, &[family])
     }
 
-    fn loads_in(&self, directory: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
-        let refused = |error: io::Error| {
-            io::Error::new(
+    /// `judged` returns `None` when the sweep keeps the stage that holds `staged`, `Some(None)` for an empty
+    /// watermark, and `Some(Some((file, bytes)))` when the log in `directory` accounts for the stage's marks,
+    /// with the log's file open for reading and writing and the bytes read from it.
+    pub(crate) fn judged(
+        &self,
+        directory: std::os::fd::BorrowedFd<'_>,
+        staged: Vec<u8>,
+    ) -> io::Result<Option<Option<Live>>> {
+        let converted = match Staged::of(&staged) {
+            Staged::Unproved => return Ok(None),
+            Staged::Unmarked => return Ok(Some(None)),
+            Staged::Recorded => None,
+            Staged::Converted(marks, slots) => Some((marks, slots)),
+        };
+        drop(staged);
+        let (live, held, beside, capacity) = self.beside(directory)?;
+        match converted.is_some_and(|(marks, slots)| beside != marks || capacity != slots) {
+            true => Ok(None),
+            false => Ok(Some(Some((live, held)))),
+        }
+    }
+
+    fn beside(
+        &self,
+        directory: std::os::fd::BorrowedFd<'_>,
+    ) -> io::Result<(File, Vec<u8>, Watermark, usize)> {
+        let refused = |error: io::Error| match crate::bind::Misplaced::of(&error) {
+            Some(_) => error,
+            None => io::Error::new(
                 error.kind(),
                 format!(
                     "it holds marks and the log {:?} beside it does not load: {error}",
                     self.name
                 ),
-            )
+            ),
         };
-        let owner = owner()?;
-        let held = crate::bind::HeldDirectory::duplicate(directory)?;
-        let file = held.regular(&self.name, false).map_err(refused)?;
-        let bytes =
-            crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| private(meta, owner))
-                .map_err(refused)?;
-        Watermark::decode(&bytes)
-            .map(drop)
-            .map_err(|_| refused(io::ErrorKind::InvalidData.into()))?;
-        let unsynced = |error: io::Error| {
+        let owner = owner().map_err(|error| {
             io::Error::new(
                 error.kind(),
                 format!(
-                    "it holds marks and the sync of the log {:?} beside it failed: {error}",
-                    self.name
+                    "it holds marks and the lookup of the log's user at /proc/self failed: {error}"
                 ),
             )
+        })?;
+        let held = crate::bind::HeldDirectory::duplicate(directory)?;
+        let file = held.regular_placed(&self.name, true).map_err(refused)?;
+        let bytes = own_bytes(&file, owner, || ()).map_err(refused)?;
+        let (mark, _, slots, _) =
+            Watermark::decode_slots(&bytes).map_err(|_| refused(undecoded(&bytes)))?;
+        if !held.links(&self.name, &file).map_err(refused)? {
+            return Err(refused(replaced(&held, &self.name)));
+        }
+        if file.metadata().map_err(refused)?.nlink() > 1 {
+            return Err(refused(io::Error::new(io::ErrorKind::InvalidData, Linked)));
+        }
+        Ok((file, bytes, mark, slots))
+    }
+
+    fn written_back(&self, file: &File, bytes: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(change) = DECODED.take() {
+            change();
+        }
+        let failed = |step: &'static str| {
+            move |error: io::Error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "it holds marks and the {step} of the log {:?} beside it failed: {error}",
+                        self.name
+                    ),
+                )
+            }
         };
-        crate::bind::record_step::step(crate::bind::record_step::RecordStep::FileSync, || {
+        step(RecordStep::Write, || file.write_all_at(bytes, 0)).map_err(failed("write-back"))?;
+        let synced = step(RecordStep::FileSync, || {
+            #[cfg(test)]
+            if let Ok(meta) = file.metadata() {
+                SYNCED.with_borrow_mut(|synced| synced.push((meta.dev(), meta.ino())));
+            }
             file.sync_all()
-        })
-        .map_err(unsynced)
+        });
+        synced.map_err(failed("sync"))
     }
 
     /// A log at `path`.
@@ -844,10 +1022,10 @@ impl FileLog {
     /// Reserving that suffix keeps record paths distinct from staging paths.
     /// `new` returns `InvalidInput` for a `path` of `PATH_MAX` bytes or more, because the kernel rejects a path of
     /// that length with `ENAMETOOLONG`.
+    /// `new` propagates errors from opening the parent directory of `path`.
     pub fn new(path: PathBuf) -> io::Result<Self> {
         let (_, name) = crate::bind::HeldDirectory::split(&path)?;
         crate::bind::check_record_name(name)?;
-        let name = name.to_owned();
         let bytes = path.as_os_str().len();
         if bytes >= libc::PATH_MAX as usize {
             return Err(io::Error::new(
@@ -858,11 +1036,41 @@ impl FileLog {
                 ),
             ));
         }
+        let (dir, name) = crate::bind::HeldDirectory::containing(&path)?;
         Ok(Self {
-            path,
-            name,
+            dir,
+            name: name.to_owned(),
             table: None,
         })
+    }
+
+    pub fn in_dir(directory: std::os::fd::BorrowedFd<'_>, name: &str) -> io::Result<Self> {
+        let name = std::ffi::OsStr::new(name);
+        crate::bind::HeldDirectory::admits(name)?;
+        crate::bind::check_record_name(name)?;
+        Ok(Self {
+            dir: crate::bind::HeldDirectory::duplicate(directory)?,
+            name: name.to_owned(),
+            table: None,
+        })
+    }
+
+    pub(crate) fn pinned(&self) -> io::Result<File> {
+        self.dir.placed(&self.name)
+    }
+
+    #[cfg(any(test, kestrike_lab))]
+    pub(crate) fn loaded(&self, pinned: &File) -> io::Result<Watermark> {
+        let owner = owner()?;
+        decoded(
+            &crate::bind::reopened_regular(&self.name, pinned, false)?,
+            owner,
+        )
+    }
+
+    pub fn entry(&self) -> io::Result<std::fs::Metadata> {
+        let read = crate::bind::past_pin("metadata read of the pinned log");
+        self.pinned()?.metadata().map_err(read)
     }
 
     /// Writes `mark`'s mark of each of `entries` into the entry's slot, and a new entry's mark into the next free
@@ -895,7 +1103,7 @@ impl FileLog {
             let index = table.slots.get(&entry).copied().unwrap_or(next);
             slots.push((entry, index, held));
         }
-        unshared(&self.path, &table.file)?;
+        unshared(&self.dir, &self.name, &table.file)?;
         for &(entry, index, held) in &slots {
             let offset = SLOT * (1 + index);
             table
@@ -903,8 +1111,8 @@ impl FileLog {
                 .write_all_at(&slot(index, entry, held), offset as u64)?;
         }
         table.file.sync_data()?;
-        if !names(&self.path, &table.file)? {
-            return Err(io::ErrorKind::NotFound.into());
+        if !self.dir.links(&self.name, &table.file)? {
+            return Err(replaced(&self.dir, &self.name));
         }
         table
             .slots
@@ -917,14 +1125,19 @@ impl WatermarkLog for FileLog {
     /// Loads a log file of this process's user with mode 0600, of either format this build reads, at most
     /// `MAX_SLOTS` slots and so at most `LOAD_LIMIT` bytes. An opened file of another kind, owner, mode or size,
     /// one whose read returns fewer bytes than the length looked at ahead of it,
-    /// or one that does not decode, refuses with `InvalidData`. The open's and the read's errors pass as they are:
+    /// or one that does not decode, refuses with `InvalidData`, and the error names which of them the load met
+    /// (`Shared` for the owner and mode, [`Unloaded`] for the others). The open's and the read's errors pass as
+    /// they are:
     /// `NotFound` for an absent file, and the open's own error, of no stable kind, for a link at the path. A load
     /// writes nothing.
+    ///
+    /// LOG-MOUNT: `load` returns `InvalidData` carrying `Misplaced` when the file's mount ID differs from its
+    /// parent directory's.
     fn load(&self) -> io::Result<Watermark> {
         let owner = owner()?;
-        let bytes =
-            crate::bind::Mappings::read_bytes(&self.path, LOAD_LIMIT, |meta| private(meta, owner))?;
-        Watermark::decode(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
+        let file = (self.dir.regular_placed(&self.name, false))
+            .map_err(|error| Unloaded::read(error, false))?;
+        decoded(&file, owner)
     }
 
     /// Refuses with `InvalidInput` an encoding of more than `MAX_SLOTS` slots, which [`load`](Self::load) would
@@ -932,7 +1145,7 @@ impl WatermarkLog for FileLog {
     /// behind each the log holds no open file.
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
         self.table = None;
-        self.table = Some(written(&self.path, mark, mark.doubled(), None)?);
+        self.table = Some(written(&self.dir, &self.name, mark, mark.doubled(), None)?);
         Ok(())
     }
 
@@ -985,6 +1198,8 @@ impl WatermarkLog for FileLog {
     /// through the written descriptor: a mode other than 0600, or a second name, returns `PermissionDenied` with
     /// the new file in place at the path. Each is read at its look and held against no change behind it.
     ///
+    /// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
+    ///
     /// `InvalidData` and `NotFound` from a reload state the log's own contents: a file that does not load, a
     /// lost log, a path that names another file. The record's errors keep to that. An `InvalidData` or a
     /// `NotFound` that the writer gives for its own staging entry or its directory, with the format 3 file in
@@ -993,30 +1208,33 @@ impl WatermarkLog for FileLog {
     /// other error of the record returns as the writer gave it. A failed lookup of the user the log runs as, ahead
     /// of the open, states nothing of the log: with either kind it returns as kind `Other`, the lookup's error its
     /// cause.
+    ///
+    /// LOG-MOUNT: `reload` returns `InvalidData` carrying `Misplaced` when the opened file's mount ID differs
+    /// from its parent directory's. That check precedes the read and every write.
     fn reload(&mut self) -> io::Result<Watermark> {
         self.table = None;
         let owner = owner()?;
-        let file = crate::bind::HeldDirectory::regular_at(&self.path, true)?;
+        let file = (self.dir.regular_placed(&self.name, true))
+            .map_err(|error| Unloaded::read(error, false))?;
         // The read is the load's, made on the descriptor the reload writes through.
-        let bytes = crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| {
+        let bytes = own_bytes(&file, owner, || {
             #[cfg(test)]
             if let Some(change) = SIZED.take() {
                 change();
             }
-            private(meta, owner)
         })?;
         let (mark, slots, capacity, version) =
-            Watermark::decode_slots(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+            Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
         #[cfg(test)]
         if let Some(change) = DECODED.take() {
             change();
         }
-        unshared(&self.path, &file)?;
+        unshared(&self.dir, &self.name, &file)?;
         let table = match version == FORMAT {
             true => {
                 file.write_all_at(&bytes, 0)?;
                 file.sync_data()?;
-                crate::bind::Mappings::sync_directory_of(&self.path)?;
+                crate::bind::Mappings::sync_in(&self.dir)?;
                 Table {
                     file,
                     slots,
@@ -1028,11 +1246,11 @@ impl WatermarkLog for FileLog {
                 // decoder's slot map, which holds no index of a file of this format, so they do not stand beside
                 // the encoding the record lays out.
                 drop((bytes, slots));
-                written(&self.path, &mark, capacity, Some(&file)).map_err(unconverted)?
+                written(&self.dir, &self.name, &mark, capacity, Some(&file)).map_err(unconverted)?
             }
         };
-        if !names(&self.path, &table.file)? {
-            return Err(io::ErrorKind::NotFound.into());
+        if !self.dir.links(&self.name, &table.file)? {
+            return Err(replaced(&self.dir, &self.name));
         }
         self.table = Some(table);
         Ok(mark)
@@ -1063,14 +1281,20 @@ impl WatermarkLog for FileLog {
 /// read back as 0600 ahead of its link; `PermissionDenied`, with the new file in place at the path, where its
 /// mode is not 0600 or it has a second name at `written`'s look; that look's own error; the writer's error
 /// otherwise.
-fn written(path: &Path, mark: &Watermark, slots: usize, read: Option<&File>) -> io::Result<Table> {
+fn written(
+    dir: &crate::bind::HeldDirectory,
+    name: &std::ffi::OsStr,
+    mark: &Watermark,
+    slots: usize,
+    read: Option<&File>,
+) -> io::Result<Table> {
     if slots > MAX_SLOTS {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let bytes = mark.encoded(slots);
     let file = match read {
-        Some(read) => crate::bind::Mappings::write_kept_over(path, &bytes, read)?,
-        None => crate::bind::Mappings::write_private(path, &bytes)?,
+        Some(read) => crate::bind::Mappings::write_kept_over(dir, name, &bytes, read)?,
+        None => crate::bind::Mappings::kept_in(dir, name, &bytes, true, None)?,
     };
     let meta = file.metadata()?;
     if meta.mode() & 0o7777 != 0o600 || meta.nlink() > 1 {
@@ -1096,6 +1320,7 @@ fn written(path: &Path, mark: &Watermark, slots: usize, read: Option<&File>) -> 
 /// file than the one read, ahead of the record's rename, or than the one written, behind it, is such a state and
 /// returns as `NotFound`. Any other `InvalidData` or `NotFound` of the record is the writer's refusal over its
 /// own staging entry or its directory, with the read file in place, and returns as kind `Other`.
+/// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
 fn unconverted(error: io::Error) -> io::Error {
     use crate::bind::Unconfirmed;
     let kind = match (Unconfirmed::of(&error), error.kind()) {
@@ -1114,23 +1339,65 @@ fn unconverted(error: io::Error) -> io::Error {
     }
 }
 
-/// Whether `path` names `file` now, by device and inode: a file renamed over the path, or the path's removal or
-/// rename aside, leaves the open file under no name a later load of the path reads.
-///
-/// # Errors
-///
-/// A metadata read's error, `NotFound` among them for a path that names nothing.
-fn names(path: &Path, file: &File) -> io::Result<bool> {
-    let (held, named) = (file.metadata()?, std::fs::symlink_metadata(path)?);
-    Ok((held.dev(), held.ino()) == (named.dev(), named.ino()))
+fn own_bytes(file: &File, owner: u32, looked: impl FnOnce()) -> io::Result<Vec<u8>> {
+    let (mut seen, mut shared, mut long) = (false, false, false);
+    let read = read_log(file, |meta| {
+        looked();
+        seen = true;
+        shared = !private(meta, owner);
+        long = meta.len() > LOAD_LIMIT;
+        !shared
+    });
+    let read = read.map_err(|error| Unloaded::read(error, seen));
+    match (shared, long) {
+        (true, _) => Err(io::Error::new(io::ErrorKind::InvalidData, Shared)),
+        // An unread format version in the header takes precedence over the size refusal.
+        (false, true) => {
+            let mut header = [0; SLOT];
+            #[cfg(test)]
+            let failed = HEADER_ERRNO.take().map(io::Error::from_raw_os_error);
+            #[cfg(not(test))]
+            let failed = None;
+            let headed = failed.map_or_else(|| file.read_exact_at(&mut header, 0), Err);
+            match headed.map(|()| undecoded(&header)) {
+                Ok(unread) if UnreadFormat::of(&unread).is_some() => Err(unread),
+                Ok(_) => read,
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => read,
+                Err(error) => Err(crate::bind::past_pin("header read of the opened log")(
+                    error,
+                )),
+            }
+        }
+        (false, false) => read,
+    }
 }
 
 fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
     meta.mode() & 0o777 == 0o600 && meta.uid() == owner
 }
 
+fn decoded(file: &File, owner: u32) -> io::Result<Watermark> {
+    let bytes = own_bytes(file, owner, || ())?;
+    Watermark::decode(&bytes).map_err(|_| undecoded(&bytes))
+}
+
+fn read_log(file: &File, accept: impl FnOnce(&std::fs::Metadata) -> bool) -> io::Result<Vec<u8>> {
+    #[cfg(test)]
+    let failed = READ_ERRNO.take().map(io::Error::from_raw_os_error);
+    #[cfg(not(test))]
+    let failed = None;
+    let read = || crate::bind::Mappings::read_opened(file, LOAD_LIMIT, accept);
+    failed
+        .map_or_else(read, Err)
+        .map_err(crate::bind::past_pin("read of the opened log"))
+}
+
 #[cfg(test)]
 thread_local! {
+    /// Setting `READ_ERRNO` to `Some(errno)` makes the next `read_log` call on this thread fail with that errno.
+    pub(crate) static READ_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// Setting `HEADER_ERRNO` to `Some(errno)` makes the next header read of a log past `LOAD_LIMIT` on this thread fail with that errno.
+    pub(super) static HEADER_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// The errno a case scripts for the next lookup of the user the log runs as, which fails with it.
     pub(crate) static OWNER_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
@@ -1141,6 +1408,7 @@ thread_local! {
 ///
 /// The lookup's error. A load's and a reload's `NotFound` and `InvalidData` state the log's own contents, so a
 /// lookup that fails with either kind returns as kind `Other` with the lookup's error as its cause.
+/// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
 fn owner() -> io::Result<u32> {
     let unread = |error: io::Error| match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::InvalidData => io::Error::other(error),
@@ -1157,21 +1425,33 @@ fn owner() -> io::Result<u32> {
 
 /// An in-place write changes the bytes under every hard link of the file, so a reload and an in-place raise check
 /// the link count through the open `file` before they write.
-fn unshared(path: &Path, file: &File) -> io::Result<()> {
+fn unshared(
+    dir: &crate::bind::HeldDirectory,
+    name: &std::ffi::OsStr,
+    file: &File,
+) -> io::Result<()> {
+    if !dir.links(name, file)? {
+        return Err(replaced(dir, name));
+    }
     if file.metadata()?.nlink() > 1 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, Linked));
-    }
-    if !names(path, file)? {
-        return Err(io::ErrorKind::NotFound.into());
     }
     Ok(())
 }
 
+fn replaced(dir: &crate::bind::HeldDirectory, name: &std::ffi::OsStr) -> io::Error {
+    match dir.placed(name) {
+        Ok(_) => io::ErrorKind::NotFound.into(),
+        Err(error) => error,
+    }
+}
+
 #[cfg(test)]
 thread_local! {
-    pub(super) static DECODED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    pub(crate) static DECODED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     /// A change a case makes behind the reload's look at its file's metadata and ahead of its read.
     pub(super) static SIZED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    pub(super) static SYNCED: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// `Linked::of` distinguishes a watermark file's hard-link refusal from other `InvalidData` errors.
@@ -1191,6 +1471,110 @@ impl std::fmt::Display for Linked {
 }
 
 impl std::error::Error for Linked {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Shared;
+
+impl FileLog {
+    pub(crate) fn unowned(error: &io::Error) -> bool {
+        (error.get_ref()).is_some_and(|cause| cause.is::<Shared>())
+    }
+}
+
+impl std::fmt::Display for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the watermark file is not a regular file of this user with mode 0600")
+    }
+}
+
+impl std::error::Error for Shared {}
+
+/// `UnreadFormat` is the cause of the `InvalidData` that a load or a reload returns for a log whose header
+/// reports a version through [`Watermark::stated`] that this build cannot read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreadFormat {
+    found: u16,
+}
+
+impl UnreadFormat {
+    pub fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+}
+
+// `UnreadFormat::fmt` lists both endpoints of `READS`; consecutive endpoints make that list exhaustive.
+const _: () = assert!(READS.0 + 1 == READS.1);
+
+impl std::fmt::Display for UnreadFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (found, (low, high)) = (self.found, READS);
+        write!(
+            f,
+            "format version {found}, this build reads versions {low} and {high}"
+        )
+    }
+}
+
+impl std::error::Error for UnreadFormat {}
+
+/// Load and reload use [`UnreadFormat`] to distinguish an unreadable version from other `InvalidData` failures.
+fn undecoded(bytes: &[u8]) -> io::Error {
+    match Watermark::stated(bytes) {
+        Ok((found, ..)) if width(found).is_none() => {
+            io::Error::new(io::ErrorKind::InvalidData, UnreadFormat { found })
+        }
+        _ => Unloaded::Decode.into(),
+    }
+}
+
+/// The condition on which a load or a reload refused the log's file with `InvalidData`, beside the owner and
+/// mode, which `Shared` names, as the error's cause. It displays as that kind does, so the error's text is the
+/// kind's own with or without the cause, and a caller that names the condition reads it through
+/// [`Unloaded::of`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unloaded {
+    /// The path names no regular file.
+    Kind,
+    /// The file is longer than `LOAD_LIMIT`, or its read returned other bytes than the length looked at.
+    Length,
+    /// The bytes do not decode as a watermark.
+    Decode,
+}
+
+impl Unloaded {
+    /// The condition behind `error`, where `error` is a load's or a reload's refusal of the log's file.
+    pub fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+
+    /// The error of a log file's open or read: an `InvalidData` that carries no cause names its condition by
+    /// `seen`, whether the read looked at the opened file's owner and mode: the open and the read refuse a
+    /// file that is not regular ahead of that look, and one of another length behind it. Every other error
+    /// returns as it is, an `InvalidData` that carries a cause of its own among them.
+    fn read(error: io::Error, seen: bool) -> io::Error {
+        if error.kind() != io::ErrorKind::InvalidData || error.get_ref().is_some() {
+            return error;
+        }
+        match seen {
+            false => Self::Kind.into(),
+            true => Self::Length.into(),
+        }
+    }
+}
+
+impl From<Unloaded> for io::Error {
+    fn from(cause: Unloaded) -> Self {
+        Self::new(io::ErrorKind::InvalidData, cause)
+    }
+}
+
+impl std::fmt::Display for Unloaded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", io::ErrorKind::InvalidData)
+    }
+}
+
+impl std::error::Error for Unloaded {}
 
 #[cfg(test)]
 #[path = "watermark_decode_tests.rs"]

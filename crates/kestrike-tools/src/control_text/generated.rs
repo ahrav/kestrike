@@ -61,7 +61,7 @@ fn refused(path: &Path, reason: String) -> PathError {
     PathError::new(path, io::Error::new(io::ErrorKind::InvalidData, reason))
 }
 
-fn too_large(path: &Path, reason: String) -> PathError {
+pub(super) fn too_large(path: &Path, reason: String) -> PathError {
     PathError::new(path, io::Error::new(io::ErrorKind::FileTooLarge, reason))
 }
 

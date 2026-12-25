@@ -137,7 +137,7 @@
 //!   the window when it is full; a claim without a key takes the first free
 //!   slot at or after the claim cursor, which then moves past it; a return
 //!   gives the slot back and a reservation refused after its claim gives
-//!   its slot back unchanged. A lookup hints its window's lines beside its
+//!   its slot back unchanged. A lookup that derives its own route hints its window's lines beside its
 //!   bucket hint, and hints each candidate's record line for writing ahead
 //!   of the lifetime-word load to request the line's ownership for the
 //!   retain's exchange; a fill's grant hints the window's lines
@@ -536,6 +536,8 @@ mod escrow_model;
 mod extent_census_churn_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod facade_drop_tests;
+#[cfg(all(test, loom, target_os = "linux", target_pointer_width = "64"))]
+mod failed_write_model;
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod fill;
 #[cfg(all(test, loom))]
@@ -705,6 +707,8 @@ mod extent_payload_tests;
 mod extent_return_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod failed_tries_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod failed_writes;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod held_extents_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -842,6 +846,8 @@ mod maintain_closed_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod maintain_minimum_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod maintain_repeat_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod maintain_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod maintain_unconfigured_tests;
@@ -909,6 +915,8 @@ mod prefix_tests;
 mod prepare;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod prepare_ahead_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod prepare_answer_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod prepare_take_route_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1103,6 +1111,8 @@ mod writable_revoked_receive_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod writable_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod write_hold_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod write_quota_held_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod write_quota_refused_tests;
@@ -1279,6 +1289,11 @@ pub(crate) use recovery::checkpoint::{
     SEAL_REFUSED as RECOVERY_SEAL_REFUSED, SKIP_UNCLASSIFIED as RECOVERY_SKIP_UNCLASSIFIED,
     WINDOW_PANIC as RECOVERY_WINDOW_PANIC,
 };
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::checkpoint::{
+    LEAST_READ_FORM as CHECKPOINT_LEAST_READ_FORM, READ_FORM as CHECKPOINT_READ_FORM,
+    WRITTEN_FORM as CHECKPOINT_WRITTEN_FORM,
+};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta_replay::{PLANT as DELTA_REPLAY_PLANT, Plant as DeltaReplayPlant};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1291,6 +1306,8 @@ pub(crate) use recovery::io_share::NO_RESERVE as NO_RESERVE_SHARE;
 pub(crate) use recovery::suffix::SuffixBacklog;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::SuffixRefusal;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::unwritten_tests::armed as unwritten_armed;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use recovery::{
     AreaRefusal, CaptureConfig, CaptureEntry, CaptureError, CapturePolicy, CaptureStarted,
@@ -1298,7 +1315,7 @@ pub use recovery::{
     MetadataOutcome, Session, SessionRefusal, Slot, TileRefusal, guarded_load, load_guard,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::{LSN_LIMIT, Labeled};
+pub(crate) use recovery::{LSN_LIMIT, LSN_READ_LIMIT, Labeled};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::{
     next_session, restart_sessions, session_at, session_on, upcoming_session,
@@ -1380,8 +1397,8 @@ pub(crate) use volume::wide_root;
 pub(crate) use volume::write_guard;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use volume::{
-    AuthorityRefusal, AuthorityReport, BootClock, HoldState, PolledReport, RegistrantJudgment,
-    ServingAuthority, ServingClock,
+    AuthorityRefusal, AuthorityReport, BootClock, HoldState, PolledRefusal, PolledReport,
+    RegistrantJudgment, ServingAuthority, ServingClock,
 };
 #[cfg(all(
     any(test, feature = "measure"),

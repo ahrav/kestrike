@@ -19,15 +19,15 @@ use super::super::session::{Side, held, write_until};
 use super::super::stamp::Form;
 use super::super::tap::Taps;
 use super::super::writer::Writer;
-use super::{DEPTH, POLICY, STOP, finish, open, say_refused, start_alone, writing};
+use super::{DEPTH, POLICY, STOP, finish, open, recorded_pair, say_refused, start_alone, writing};
 use crate::bind::{Host, OwnerLock};
-use crate::failover::restart::LocalSource;
 use crate::host::fencer::Release;
 use crate::native::{ArenaRegistration, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CommandTable, QuiesceProgress, Quiesced, ReservationLimits};
 
-/// The earlier incarnation of one trial of the restart's form. It attaches under the recorded pair, opens its
+/// The earlier incarnation of one trial of the restart's form. It attaches under the recorded pair, which the
+/// case's start took through `recorded_pair` and the side holds, opens its
 /// medium behind a Report that shows that pair holding, and writes as the holder does. The trial's seeded time
 /// behind its first completed write it ends as [`ended`] states. An incarnation whose first step failed, or
 /// whose trials' regions do not lie whole on the volume, writes nothing and ends the same way.
@@ -61,7 +61,8 @@ fn earlier<'a>(
         held(side, &mut table, trial)?;
         writer.start(&mut table, arena, pace);
         let waited = |writer: &Writer| writer.ready.is_some_and(|at| pace.now() >= at + wait);
-        write_until(side, &mut writer, (&mut table, arena), waited, STEP)?;
+        let bound = pace.now() + STEP;
+        write_until(side, &mut writer, (&mut table, arena), waited, bound)?;
         writer.close();
         writer.round(&mut table, arena, pace).map(drop)
     });
@@ -231,10 +232,7 @@ pub(in super::super) fn restart() {
         "the case blocks the file size signal on its thread"
     );
     let host = Host::system();
-    let local = lock.local();
-    let own = local
-        .expect("the local record a production attach wrote")
-        .pair();
+    let own = recorded_pair(&lock, &host).unwrap_or_else(|refusal| panic!("{refusal}"));
     let limits = ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
     let pace = Wall(Instant::now());
     let names = (Form::Restart, "restart");
@@ -281,7 +279,7 @@ pub(in super::super) fn restart() {
             tapped(&side, &pace, &mut trial, &taps);
             match (restarted, released) {
                 (Ok(restarted), Release::Driver(mut disk)) => {
-                    let fenced = restarted.into_parts().1;
+                    let fenced = restarted.into_parts().fenced;
                     // SAFETY: `guard` aborts the process on an unwind; the fencer released the driver from its idle table; a failed scan reads `failure`, which ends the trials, and the driver then ends through its proven stop.
                     unsafe { watch(&side, &mut disk, &arena, &mut trial, &fenced) };
                     successor = Some((disk, registration));

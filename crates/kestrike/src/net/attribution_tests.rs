@@ -10,11 +10,11 @@ use super::fetch::Outcome;
 use super::frame::{Header, Kind, Status};
 use super::link::{Faults, network};
 use super::owner::{Bundle, Keys, MAINTAIN_REST_US, Owner, OwnerConfig};
-use super::owner_tests::{Mux, OWNER, PRINCIPALS, entries, key, payload, pool};
+use super::owner_tests::{Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, entries, key, payload, pool};
 use super::put::{PutConfig, PutReport};
 use super::put_tests::{Scene, error, refusal_parts, request, scene_over, scene_with};
 use super::requests::GENERATION_LIMIT;
-use super::serve::{ServeConfig, ServeReport};
+use super::serve::ServeReport;
 
 const SECOND: u64 = 1_000_000_000;
 
@@ -60,14 +60,7 @@ fn attributed(report: &ServeReport) {
 
 #[test]
 fn each_get_refusal_counts_once_under_its_status_and_pressure_cause() {
-    let config = OwnerConfig {
-        serve: ServeConfig {
-            replies: 1,
-            ..OWNER.serve
-        },
-        ..OWNER
-    };
-    scene_with(config, &PRINCIPALS, |mut scene| {
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
         saturate(&mut scene);
         let quiet = scene.owner.serve_report();
         assert_eq!(pressure(&quiet), (0, 0, 0));

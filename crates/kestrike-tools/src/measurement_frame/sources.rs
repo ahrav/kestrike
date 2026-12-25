@@ -1,7 +1,14 @@
 //! The module checks whether a producer or a campaign anchor resolves to a declaration of a Rust
 //! file inside the checkout, and whether a ticket or a hand-off source matches the format
-//! required for its source kind. It refuses an anchor whose path names a Python file with one fixed
-//! sentence: the tree holds no Python source, and the check starts no interpreter to read one.
+//! required for its source kind. [`classed`] judges an anchor in one order and returns at the first
+//! test that fails: the path and the symbol are filled texts, the symbol has a declaration's or a
+//! variant's form, the cited path's text does not end in `.py`, the path resolves inside the
+//! repository where the caller gives no target, the resolved path's last name does not end in `.py`
+//! and is longer than `.rs` and ends in it, the file stands below the root, a producer's path names
+//! no test code, the file reads, the lister lists it, a producer's file is placed and is no test
+//! code by the lines that declare its module, and the file declares the symbol. A path that ends in
+//! `.py`, as cited or as resolved, gets one fixed sentence at its turn: the tree holds no Python
+//! source, and the check starts no interpreter to read one.
 
 use std::path::PathBuf;
 
@@ -19,16 +26,18 @@ use crate::paths;
 use crate::text::{Text, text};
 
 /// This item names `crate::ownership::execute_access`, so the function counts as used in every
-/// build of the crate and the lints pass over the file that defines it. Nothing calls it through
-/// the item, which leaves with the function.
+/// Linux build of the crate, the builds that define it, and the lints pass over the file that
+/// defines it. Nothing calls it through the item, which leaves with the function.
 #[cfg(target_os = "linux")]
 const _: fn(&std::path::Path) -> std::io::Result<()> = crate::ownership::execute_access;
 
 /// The answer [`classed`] gives for an anchor. Each member but `Production` holds the problem
 /// [`resolve`] returns for that anchor.
 ///
-/// The check judges a link by its target: by the target's path and by the target's place in its
-/// own tree. A Rust producer link is `Unplaced` when the walk finds no placement for its target, and
+/// The check judges a link's cited path by its text first: a link whose cited text ends in `.py`
+/// is refused whatever it leads to. Past that test it judges a link by its target: by the
+/// target's last name, by the target's path and by the target's place in its own tree. A Rust
+/// producer link is `Unplaced` when the walk finds no placement for its target, and
 /// `Excluded` when the target's tree places it under a test gate or holds it below a `tests`
 /// directory, though the crate that holds the link compiles each.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,11 +79,15 @@ impl Anchor {
 /// `sources` that declares the symbol. For every `sources`, an anchor whose symbol is a declaration
 /// or an enum variant and whose cited path's bytes end in `.py`, a path that is `.py` alone among
 /// them, is invalid, with the problem `source <path> is a Python file, and this check reads Rust
-/// sources alone`, whatever the file holds and whether or not it exists, and so is one whose
-/// resolved path's last name is longer than `.py` and ends in it: `resolve` judges the cited path
-/// by its text, ahead of a target and of any look at the file system, and the resolved one ahead of
-/// the root check and of any read of the file, and starts no interpreter. With `producer` set,
-/// `resolve` rejects test files and
+/// sources alone`, whatever the file holds and whether or not it exists: `resolve` judges the cited
+/// path by its text, ahead of a target and of any look at the file system. An anchor of such a
+/// symbol whose resolved path's last name ends in `.py`, a name that is `.py` alone among them, has
+/// the same problem. `resolve` judges a given `target` by that name first, ahead of the check of
+/// its components against the root and of any read of the file. Where the caller gives no target,
+/// `spelled_path` resolves the path first, and its problem stands for a path that does not resolve
+/// or that leads outside the repository, whatever the name it leads to; a path it resolves is
+/// judged by its last name next, ahead of any read of the file. `resolve` starts no interpreter.
+/// With `producer` set, `resolve` rejects test files and
 /// requires the Rust declaration to belong to the production build; a Rust producer is also test code
 /// where `spelled_gates` finds every line that declares its module gated out of a build without
 /// `test`. `resolve` prefixes a refusal of the lister or `spelled_gates` with
@@ -147,12 +160,6 @@ pub fn classed(
             " is no declaration or enum variant"
         )));
     }
-    let suffixed = |text: &Text, suffix: &str| {
-        components(text).last().is_some_and(|name| {
-            let name = name.as_bytes();
-            name.len() > suffix.len() && name.ends_with(suffix.as_bytes())
-        })
-    };
     let python = || {
         Anchor::Refused(text!(
             "source ",
@@ -162,7 +169,7 @@ pub fn classed(
     };
     // A cited path whose bytes end in `.py` is refused by its own text, a path that is `.py` alone
     // among them, ahead of a target and of any look at the file system. The resolved path is
-    // judged below, by its last name.
+    // judged below, by the same test of its last name.
     if path.as_bytes().ends_with(b".py") {
         return Ok(python());
     }
@@ -173,17 +180,18 @@ pub fn classed(
             Err(problem) => return Ok(Anchor::Refused(problem)),
         },
     };
-    if suffixed(&spelled, ".py") {
+    let names: Vec<Text> = components(&spelled).collect();
+    let last = names.last().map_or(&[][..], |name| name.as_bytes());
+    if last.ends_with(b".py") {
         return Ok(python());
     }
-    if !suffixed(&spelled, ".rs") {
+    if !(last.len() > ".rs".len() && last.ends_with(b".rs")) {
         return Ok(Anchor::Refused(text!(
             "source ",
             path,
-            " is neither Rust nor Python, the sources this check reads"
+            " is no Rust file, and this check reads Rust sources alone"
         )));
     }
-    let names: Vec<Text> = components(&spelled).collect();
     let root = Text::from_os(sources.root().as_os_str());
     let above: Vec<Text> = components(&root).collect();
     let rooted = |text: &Text| paths::root(text.as_bytes());
@@ -264,7 +272,7 @@ pub fn classed(
             path,
             " declares no ",
             symbol.repr(),
-            " outside docstrings and test items"
+            " outside test items"
         )))
     }
 }

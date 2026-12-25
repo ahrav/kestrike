@@ -1,4 +1,5 @@
 /target
+target/
 **/*.rs.bk
 /crates/kestrike/fuzz/Cargo.lock
 
@@ -36,3 +37,6 @@ __pycache__/
 
 # The reach tool builds in its own workspace and tracks its own lockfile.
 /verification/reach/tool/target/
+
+# The formal binary writes each run's journal, briefs, checks and findings here.
+/formal/runs/
