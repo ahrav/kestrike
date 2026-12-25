@@ -41,7 +41,10 @@
 //!   owner, or ATTACH-EVIDENCE or DRAIN-YIELDS moves the slot (see ONE-HOST-PER-SLOT in `failover::standbys`).
 //!   `plan` emits `Release` for a slot at a stale target when the record names no standby and the slot's host is
 //!   the record's owner, reads `Lost`, or meets `standbys::own_entry_closed` on the active volume. A live non-owner
-//!   host with no retained `Ended`, `Detach` or `Force` entry keeps the slot.
+//!   host with no retained `Ended`, `Detach` or `Force` entry keeps the slot. One host keeps it though it reads
+//!   `Lost` or its entry reads ended: the host whose entry of an active volume under another shard's name is on
+//!   the exit of the shard's own candidate, from the plan that ends the entry until it reads gone
+//!   (HOLD-UNDER-NAMED-SHARD, `Zone::releasing`).
 //! - DRAIN-YIELDS: the plan gives a draining host no new standby role. `Zone::choose` passes an active host, or the
 //!   draining named standby as the fixed host, which keeps its role and its census entry while it holds a live
 //!   attach. A census slot's host that the directory drains or retires and the record names neither owner nor
@@ -126,7 +129,8 @@
 //!   reservation of up to `n + e - r` shards, by shard, whose `Need::Standby` start the tick reserves on an entry
 //!   that `Zone::releasing` identifies for release. `Census::releases` matches a parsed entry for `record.shard` when
 //!   `record.standby` is `None`, `entry.target` differs from `Target::of(record)`, and the entry's host is the
-//!   record's owner, reads `Lost`, or meets `standbys::own_entry_closed` on the active volume.
+//!   record's owner, reads `Lost`, or meets `standbys::own_entry_closed` on the active volume, and is not held
+//!   on the exit of the shard's own candidate under another shard's name (`Zone::releasing`).
 //!   Each withheld shard keeps its state, takes `Blocker::CensusFull`, and
 //!   takes its release in place of its reservation; ordinary admission admits the fresh need on a later tick. A
 //!   `Need::Standby` start whose entry the tick releases reads `CensusFull` the same way when the start window
