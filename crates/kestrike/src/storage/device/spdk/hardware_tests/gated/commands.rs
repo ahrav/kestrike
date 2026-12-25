@@ -588,6 +588,14 @@ fn owner_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn owner_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
+    recorded_by(|records| {
+        let caller = (0, (own_euid(), &Host::system()));
+        owner_under(var, caller, kind, records)
+    })
+}
+
+/// If `Imds::connect` fails, `recorded_by` still calls `run` with `Unanswered` as the metadata provider.
+pub(super) fn recorded_by(run: impl FnOnce(&Records<'_>) -> i32) -> i32 {
     let host = crate::bind::Host::system();
     let imds = crate::bind::Imds::connect(60);
     let metadata: &dyn crate::bind::Metadata = match &imds {
@@ -601,8 +609,7 @@ pub(crate) fn owner_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
         host: &host,
         metadata,
     };
-    let caller = (0, (own_euid(), &Host::system()));
-    owner_under(var, caller, kind, &records)
+    run(&records)
 }
 
 pub(crate) fn owner_under(
@@ -825,11 +832,53 @@ pub(crate) fn served(
             (shape, pattern),
             binder,
             records,
-            armed,
+            (armed, &mut Owned),
         )
     });
     drop(watching);
     exit
+}
+
+pub(super) trait Road {
+    /// `tenured` returns the tenure's outcome and whether a record latched.
+    fn tenured(
+        &mut self,
+        rig: &mut Spdk<'_, '_>,
+        direct: Direct,
+        arming: Arming,
+        gated: Gated<'_>,
+    ) -> (Tenured, bool);
+
+    /// `ended` states whether the environment's teardown was clean and whether the device was handed back.
+    fn served(
+        &mut self,
+        tenured: &Tenured,
+        ended: (bool, bool),
+        readied: Option<&Result<Vec<String>, Vec<String>>>,
+    ) -> bool;
+}
+
+pub(super) struct Owned;
+
+impl Road for Owned {
+    fn tenured(
+        &mut self,
+        rig: &mut Spdk<'_, '_>,
+        direct: Direct,
+        arming: Arming,
+        gated: Gated<'_>,
+    ) -> (Tenured, bool) {
+        super::hold::tenured(rig, direct, arming, gated)
+    }
+
+    fn served(
+        &mut self,
+        tenured: &Tenured,
+        (clean, _): (bool, bool),
+        readied: Option<&Result<Vec<String>, Vec<String>>>,
+    ) -> bool {
+        tenure_served(tenured, clean, readied)
+    }
 }
 
 /// `recorded` is what the tenure of the start `ordinal` runs under. The cycle's first tenure under an instant
@@ -922,14 +971,14 @@ pub(super) fn holding(
     arming
 }
 
-fn tenure(
+pub(super) fn tenure(
     exercise: &Exercise,
     (ordinal, lock): (u64, OwnerLock),
     (serial, workload_sha256): (&str, &str),
     (shape, (pattern, width)): (&Shape, (Pattern, u32)),
     binder: &dyn Owner,
     records: &Records<'_>,
-    armed: hold::Armed,
+    (armed, road): (hold::Armed, &mut dyn Road),
 ) -> bool {
     let shape = &Wide { shape, width };
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
@@ -1069,7 +1118,7 @@ fn tenure(
         publish: &commands::put,
         launch: base.launch.as_ref().map(|launch| launch.id.clone()),
     };
-    let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);
+    let (tenured, latched) = road.tenured(&mut rig, direct, arming, gated);
     if let Some(readying) = readying.borrow().as_ref() {
         readying.withdraw();
     }
@@ -1085,7 +1134,7 @@ fn tenure(
     let until = hand.until(&parting);
     let parted = hand.parted(boot, &binding, stopped, (lock, until));
     let readied = (readying.into_inner()).map(Readying::reported);
-    let served = tenure_served(&tenured, clean, readied.as_ref());
+    let served = road.served(&tenured, (clean, parted), readied.as_ref());
     for why in tenured.reason.iter().chain(&tenured.ended) {
         told(format_args!("{why}"));
     }
@@ -1302,6 +1351,18 @@ pub(crate) fn tenure_served(
 /// command observes the count of the device's bytes once, here, so that the cell's launch, which reads the
 /// owner unit's settings from the command's words, hands that unit the count [`start_under`] admitted.
 fn start_command(var: Var<'_>) -> i32 {
+    hosted(var, |var, caller, launch| {
+        start_under(var, caller, |base| Systemd::new(base.limit_s), launch)
+    })
+}
+
+pub(super) type Launch<'l> =
+    &'l dyn Fn(&Exercise, &std::fs::File, &Manifest, &mut Systemd, &dyn Owner, &str) -> i32;
+
+pub(super) fn hosted(
+    var: Var<'_>,
+    start: impl FnOnce(Var<'_>, (u32, (u32, &Host)), Launch<'_>) -> i32,
+) -> i32 {
     let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
@@ -1311,11 +1372,10 @@ fn start_command(var: Var<'_>) -> i32 {
     );
     let host_time = in_host_time(Path::new("/proc")).unwrap_or(false);
     let host = Host::system();
-    start_under(
+    start(
         var,
         (0, (own_euid(), &host)),
-        |base| Systemd::new(base.limit_s),
-        |exercise, held, manifest, units, binder, workload_sha256| {
+        &|exercise, held, manifest, units, binder, workload_sha256| {
             commands::launched(
                 var,
                 held,
@@ -1455,4 +1515,22 @@ fn prepare() {
 #[ignore = "needs a cell: root, a disposable EBS volume that gated start bound, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text with the two words of the gated guide; the exercise's step check runs it behind the cycle's second gated start"]
 fn check() {
     commands::run(super::check::check_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, the volume another host took over and returned_start bound, the state directory of this host's own cycle and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_RETURNED_AT of the gated guide; returned_start runs it as a unit"]
+fn returned_owner() {
+    commands::run(super::returned::owner_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, the volume another host took over, attached to this host again, the state directory of this host's own cycle and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_RETURNED_AT of the gated guide"]
+fn returned_start() {
+    commands::run(super::returned::start_command);
+}
+
+#[test]
+#[ignore = "needs the variables KESTRIKE_CELL_RETURNED, KESTRIKE_CELL_PEER_OPEN and KESTRIKE_CELL_PEER_SUCCESSOR of the gated guide: a record of returned_owner and the peer's two records"]
+fn returned_read() {
+    commands::run(super::returned::read_command);
 }
