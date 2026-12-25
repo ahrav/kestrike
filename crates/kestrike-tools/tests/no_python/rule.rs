@@ -1815,12 +1815,18 @@ fn a_static_that_a_raw_name_names_mut_is_a_declaration() {
 /// literal is the first piece of a repetition that `P` stands ahead of, in an import that
 /// the keyword opens and in one that a parameter `$use` opens: the `as` behind the literal
 /// casts it and renames nothing, where a reader that gives that `as` the words its
-/// repetition was entered with, ahead of its look for the literal, refuses both.
+/// repetition was entered with, ahead of its look for the literal, refuses both. In the
+/// three behind those a comment or white space outside ASCII stands beside the literal,
+/// between a `)` and it and between a `(` and it: a reader that looks for the literal's
+/// quote behind ASCII white space alone misses it and refuses them. And the comment in the
+/// last import of the first list holds a quoted letter and no literal: the start draws its
+/// line, which a reader that takes a quote of a comment for a literal passes.
 #[test]
 fn an_as_that_opens_a_repetition_renames_the_last_words_of_the_turn_before_it() {
     for import in [
         "use crate::{G $($(as TOOL, $x)?, P)+};",
         "use crate::{G $(as TOOL, P)*};",
+        "use crate::{G $(as TOOL, P) /* 'a' */ *};",
     ] {
         let (source, start) = started("P", ["python3", "git"], import, "TOOL");
         assert_eq!(launched(&source), [start], "{import}");
@@ -1835,6 +1841,9 @@ fn an_as_that_opens_a_repetition_renames_the_last_words_of_the_turn_before_it() 
         "use crate::{G $($('a' as TOOL, $x)?, P)+};",
         "use crate::{P $('a' as TOOL, $x)?};",
         "let _ = stringify!($use crate::P $('x' as TOOL)?;);",
+        "use crate::{G $(as TOOL, $x, P) /* gap */ 'a'+};",
+        "use crate::{G $(as TOOL, $x, P)\u{2028}'a'+};",
+        "use crate::{G $(/* gap */ 'a' as TOOL, $x, P)+};",
     ] {
         let (source, _) = started("P", ["python3", "git"], import, "TOOL");
         assert_eq!(launched(&source), [] as [&str; 0], "{import}");

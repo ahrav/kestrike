@@ -191,10 +191,14 @@ pub fn quoted(length: usize, marks: usize, mut byte: impl FnMut(usize) -> u8) ->
 /// aside. A comment or a string literal that never closes runs to the end of the source, and a
 /// quote that opens no char literal stays a mark. A byte order mark ahead of the first piece is
 /// no piece, and neither is white space, Rust's white space outside ASCII and a vertical tab
-/// among it. A raw identifier is the word behind its `r#`. The pieces take `most` bytes at the
-/// most: the room for them is charged and reserved ahead of each turn, and a spent limit or a
+/// among it. A raw identifier is the word behind its `r#`. Beside the pieces `pieces` gives,
+/// for each piece that a char literal stands behind with no piece between, the count of the
+/// pieces up to that literal, each once and in the source's order: a comment and white space
+/// between the two are no piece. The pieces take `most` bytes at the
+/// most, and so do those counts, of which there is one a piece at the most: the room for
+/// each list is charged and reserved ahead of what it takes, and a spent limit or a
 /// refused reserve gives `None`.
-fn pieces(held: &[u8], most: usize) -> Option<Vec<(usize, Piece<'_>)>> {
+fn pieces(held: &[u8], most: usize) -> Option<(Vec<(usize, Piece<'_>)>, Vec<usize>)> {
     let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80;
     // The length of the word that opens `text`, which ends at white space outside ASCII as well.
     let run = |text: &[u8]| {
@@ -212,6 +216,7 @@ fn pieces(held: &[u8], most: usize) -> Option<Vec<(usize, Piece<'_>)>> {
         }
     };
     let mut found: Vec<(usize, Piece<'_>)> = Vec::new();
+    let (mut literals, mut left) = (Vec::new(), most);
     let mut at = 3 * usize::from(held.starts_with(b"\xef\xbb\xbf"));
     while let Some(&byte) = held.get(at) {
         // A turn adds two pieces at the most.
@@ -243,7 +248,11 @@ fn pieces(held: &[u8], most: usize) -> Option<Vec<(usize, Piece<'_>)>> {
             found.push((at, Piece::Text(&rest[1..end], true)));
             at += end + 1;
         } else if byte == b'\'' {
-            at += character(rest).unwrap_or_else(|| {
+            let literal = character(rest);
+            if literal.is_some() && literals.last() != Some(&found.len()) {
+                kept(&mut literals, found.len(), &mut left)?;
+            }
+            at += literal.unwrap_or_else(|| {
                 // A lifetime or a label: its name is a word, and no prefix of a literal behind it.
                 found.push((at, Piece::Mark(byte)));
                 let name = run(&rest[1..]);
@@ -283,7 +292,7 @@ fn pieces(held: &[u8], most: usize) -> Option<Vec<(usize, Piece<'_>)>> {
             at += 1;
         }
     }
-    Some(found)
+    Some((found, literals))
 }
 
 /// `kept` puts `item` behind the items of `list`, one of the lists that [`launches`] makes of
@@ -833,12 +842,14 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     if !(path || alone && starts()) {
         return Some(Vec::new());
     }
-    let pieces = pieces(held, most)?;
-    // What the pieces leave of the limit is the room of the lists below.
+    let (pieces, literals) = pieces(held, most)?;
+    // What the pieces and the counts beside them leave of the limit is the room of the lists
+    // below.
     let slots = pieces
         .capacity()
         .checked_mul(size_of::<(usize, Piece<'_>)>())?;
-    let mut room = most.checked_sub(slots)?;
+    let counts = literals.capacity().checked_mul(size_of::<usize>())?;
+    let mut room = most.checked_sub(slots)?.checked_sub(counts)?;
     let at = |index: usize| pieces.get(index).map(|(_, piece)| *piece);
     let mark = |index: usize, byte: u8| at(index) == Some(Piece::Mark(byte));
     let text = |index: usize| match at(index) {
@@ -866,12 +877,10 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         let word = at(index) == Some(Piece::Word(b"use"));
         index > 0 && mark(index - 1, b'$') && word && !cast && !named
     };
-    // Whether a char literal stands directly behind the bracket at `index`: the reader makes
-    // no piece of one, so the pieces on its two sides look as if one stood behind the other.
-    let lettered = |index: usize| {
-        let mut behind = held[pieces[index].0 + 1..].iter();
-        behind.find(|byte| !byte.is_ascii_whitespace()) == Some(&b'\'')
-    };
+    // Whether a char literal stands behind the piece at `index` with no piece between: the
+    // reader makes no piece of one, so the pieces on its two sides look as if one stood behind
+    // the other.
+    let lettered = |index: usize| literals.binary_search(&(index + 1)).is_ok();
     // The matching of the source's brackets, which `matched` makes at the first reader that
     // asks where a group ends: a source with no generic list behind a word of a start, no `<`
     // at the head of a part of an argument's path and no `$(` in a `use` asks for none.
