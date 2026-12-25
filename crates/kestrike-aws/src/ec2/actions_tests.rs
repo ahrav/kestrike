@@ -404,6 +404,22 @@ fn an_unsendable_create_is_unknown_before_any_request() {
                 ..LAYOUT
             },
         ),
+        (
+            "one delta block",
+            TOKEN,
+            Layout {
+                units: 30,
+                ..LAYOUT
+            },
+        ),
+        (
+            "five delta blocks",
+            TOKEN,
+            Layout {
+                units: 34,
+                ..LAYOUT
+            },
+        ),
     ] {
         let replay = Replay::default();
         let outcome = actions(&replay).create(token, layout);
@@ -411,7 +427,7 @@ fn an_unsendable_create_is_unknown_before_any_request() {
         assert_eq!(replay.count(), 0, "{name}");
     }
     let longest = "a".repeat(64);
-    for (fits, tag) in [(units - 2, "131071998"), (30, "30")] {
+    for (fits, tag) in [(units - 2, "131071998"), (35, "35")] {
         let replay = Replay::new([ok(&fixture("create-volume.xml"))]);
         let layout = Layout {
             units: fits,
@@ -445,9 +461,14 @@ fn admits_reports_the_refusal_of_a_layout_the_volume_spec_does_not_hold() {
     };
     assert_eq!(adapter.admits(&layout_of(units - 1)), Err(narrow));
     assert_eq!(adapter.admits(&layout_of(units - 2)), Ok(()));
-    let floor = LayoutRefusal::NoDeltaBlock { units: 29 };
-    assert_eq!(adapter.admits(&layout_of(29)), Err(floor));
-    assert_eq!(adapter.admits(&layout_of(30)), Ok(()));
+    for below in [29, 30, 34] {
+        let floor = LayoutRefusal::TooFewDeltaBlocks {
+            units: below,
+            least: 35,
+        };
+        assert_eq!(adapter.admits(&layout_of(below)), Err(floor));
+    }
+    assert_eq!(adapter.admits(&layout_of(35)), Ok(()));
     assert_eq!(replay.count(), 0);
 }
 

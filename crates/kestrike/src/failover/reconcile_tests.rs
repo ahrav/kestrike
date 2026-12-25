@@ -6875,8 +6875,14 @@ fn a_replacement_starts_and_issues_only_a_layout_the_created_rule_admits() {
     use crate::storage::PREFIX_UNIT_MAX;
     let gate = StandbyGate::qualified();
     let floor = prefix_floor(u64::from(layout().slots), u64::from(layout().entries)).unwrap();
+    let few = |units| LayoutRefusal::TooFewDeltaBlocks {
+        units,
+        least: floor + 6,
+    };
     let cases = [
-        (floor, LayoutRefusal::NoDeltaBlock { units: floor }),
+        (floor, few(floor)),
+        (floor + 1, few(floor + 1)),
+        (floor + 5, few(floor + 5)),
         (
             PREFIX_UNIT_MAX + 1,
             LayoutRefusal::TooWide {
@@ -6916,6 +6922,57 @@ fn a_replacement_starts_and_issues_only_a_layout_the_created_rule_admits() {
         assert_eq!(stored_receipt(&store), open, "{clause:?}");
         assert_eq!(commits(&store, Key::Replacement(sid())), 1, "{clause:?}");
     }
+    let least = Layout {
+        units: floor + 6,
+        ..layout()
+    };
+    let store = world();
+    bump(&store);
+    let started = receipt_of(&store, 0, least);
+    assert_eq!(started.value().layout, least);
+    let mut provider = Provisioner::default();
+    let created = create(&store, &mut provider).unwrap();
+    assert_eq!((provider.calls, created.value().layout), (1, least));
+}
+
+#[test]
+fn a_stored_volume_of_five_delta_blocks_is_read_and_its_loss_starts_and_creates_a_replacement() {
+    use crate::failover::records::{LayoutRefusal, delta_blocks, prefix_floor};
+    let floor = prefix_floor(u64::from(layout().slots), u64::from(layout().entries)).unwrap();
+    let (five, six) = (floor + 5, floor + 6);
+    let narrow = Layout {
+        units: five,
+        ..layout()
+    };
+    let store = Shared::new();
+    provisioner(&store).create_shard(empty()).unwrap();
+    let mut step = reconciler(&store);
+    step.provision(record().active, narrow).unwrap();
+    step.record_attach(record().active, host(OWNER), ERA)
+        .unwrap();
+    let active = Key::Volume(record().active);
+    let read = client(&store).read::<VolumeRecord>(active).unwrap();
+    let stored = read.value().clone();
+    assert_eq!(stored.layout, narrow);
+    assert_eq!(delta_blocks(&read.value().layout), 5);
+    assert_eq!(read.value().layout.check_floor(), Ok(()));
+    let refused = LayoutRefusal::TooFewDeltaBlocks {
+        units: five,
+        least: six,
+    };
+    assert_eq!(read.value().layout.check_created(), Err(refused));
+    bump(&store);
+    let replacement = Layout {
+        units: six,
+        ..layout()
+    };
+    let started = receipt_of(&store, 0, replacement);
+    assert_eq!(started.value().layout, replacement);
+    let mut provider = Provisioner::default();
+    let created = create(&store, &mut provider).unwrap();
+    assert_eq!((provider.calls, created.value().layout), (1, replacement));
+    let kept = client(&store).read::<VolumeRecord>(active).unwrap();
+    assert_eq!(kept.value(), &stored);
 }
 
 /// `Provider::admits` runs ahead of the issue write. At `volume_units = units + 1` it reports

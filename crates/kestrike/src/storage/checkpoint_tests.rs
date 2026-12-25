@@ -3923,7 +3923,7 @@ fn a_tenure_over_a_full_chain_publishes_past_it_and_then_opens_its_suffix() {
     let mut possible = PossiblyNamed::new((shard(), session), layout, Some(prior()));
     let current = read(&mut host);
     assert_eq!(
-        open_suffix(
+        open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (current, own),
@@ -3954,7 +3954,7 @@ fn a_tenure_over_a_full_chain_publishes_past_it_and_then_opens_its_suffix() {
         (40, &[][..]),
         "the Publish at the chain's end drops every predecessor suffix"
     );
-    let (reserved, opened) = open_suffix(
+    let (reserved, opened) = open_suffix_under_refused_bounds(
         &mut host,
         &mut possible,
         (published, own),
@@ -3990,7 +3990,7 @@ fn open_suffix_reserves_up_to_the_last_lsn() {
     let layout = *suffix_set(1).layout();
     let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
     let current = read(&mut host);
-    let (reserved, opened) = open_suffix(
+    let (reserved, opened) = open_suffix_under_refused_bounds(
         &mut host,
         &mut possible,
         (current, own()),
@@ -4022,7 +4022,14 @@ fn a_successor_behind_a_chain_that_ends_at_the_last_lsn_opens_no_suffix() {
         let mut possible = PossiblyNamed::new((shard(), session), layout, Some(prior()));
         let current = read(&mut host);
         let requests = store.0.borrow().requests(&Key::Shard(shard()));
-        let opened = open_suffix(&mut host, &mut possible, (current, own), (&s, &[]), bounds).0;
+        let opened = open_suffix_under_refused_bounds(
+            &mut host,
+            &mut possible,
+            (current, own),
+            (&s, &[]),
+            bounds,
+        )
+        .0;
         let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
         let sent = store.0.borrow().requests(&Key::Shard(shard())) - requests;
         let head = s.with_suffix(|log| log.head());
@@ -4078,7 +4085,14 @@ fn spent_open(
     let version = current.version();
     let requests = store.0.borrow().requests(&Key::Shard(shard()));
     let bounds = open_bounds();
-    let opened = open_suffix(&mut host, &mut possible, (current, own), (&s, ends), bounds).0;
+    let opened = open_suffix_under_refused_bounds(
+        &mut host,
+        &mut possible,
+        (current, own),
+        (&s, ends),
+        bounds,
+    )
+    .0;
     let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
     let sent = store.0.borrow().requests(&Key::Shard(shard())) - requests;
     let stored = read(&mut client(&store));
@@ -4194,7 +4208,7 @@ fn spent_decision(
     if let Some(arm) = arm {
         store.schedule(arm);
     }
-    let (opened, spent) = open_suffix(
+    let (opened, spent) = open_suffix_under_refused_bounds(
         &mut host,
         &mut possible,
         (current, own),
@@ -4292,7 +4306,7 @@ fn an_own_suffix_that_ends_at_the_last_lsn_opens_past_the_spent_check() {
     let mut possible = PossiblyNamed::new((shard(), session), layout, Some(prior()));
     let current = read(&mut host);
     let requests = store.0.borrow().requests(&Key::Shard(shard()));
-    let opened = open_suffix(
+    let opened = open_suffix_under_refused_bounds(
         &mut host,
         &mut possible,
         (current, own),
@@ -4327,7 +4341,7 @@ fn open_suffix_over_a_storage_with_no_verdict_sends_no_request_and_leaves_the_re
             *current.value(),
             store.0.borrow().requests(&Key::Shard(shard())),
         );
-        let (returned, opened) = open_suffix(
+        let (returned, opened) = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (current, own),
@@ -6191,7 +6205,7 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
         let earlier = attached_as(write, Some((shard(), SESSION)));
         let current = (read(&mut host), own());
-        let opened = open_suffix(
+        let opened = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             current,
@@ -6205,7 +6219,7 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
         assert_eq!(retained.value().ancestry.as_slice(), &[mine], "premise");
         let later = attached_as(write, Some((shard(), LATER)));
         let before = record_state(&store, shard());
-        let refused = open_suffix(
+        let refused = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (retained.clone(), own()),
@@ -6216,7 +6230,7 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
         assert_eq!(refused.map(|_| ()), Err(WriteRefused::Tenure), "{write:?}");
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
         assert_eq!(log_state(&later), (false, suffix(0, 0, 0, 0)), "{write:?}");
-        let refused = open_suffix(
+        let refused = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (retained.clone(), own()),
@@ -6229,7 +6243,7 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
         assert_eq!(log_state(&later), (false, suffix(0, 0, 0, 0)), "{write:?}");
         let generation = (4 << 32) | (SESSION & u64::from(u32::MAX));
         let elsewhere = attached_as(write, Some((shard(), generation)));
-        let refused = open_suffix(
+        let refused = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (retained.clone(), own()),
@@ -6245,7 +6259,7 @@ fn an_opening_over_an_earlier_tenures_read_and_set_is_refused_on_a_later_tenures
             "{write:?}"
         );
         later.set_attached_pair((shard(), SESSION)).unwrap();
-        let control = open_suffix(
+        let control = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (retained, own()),
@@ -6267,7 +6281,7 @@ fn a_later_storage_that_publishes_the_earlier_pair_opens_the_earlier_tenures_rea
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
         let earlier = attached_as(write, Some((shard(), SESSION)));
         let current = (read(&mut host), own());
-        let opened = open_suffix(
+        let opened = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             current,
@@ -6278,7 +6292,7 @@ fn a_later_storage_that_publishes_the_earlier_pair_opens_the_earlier_tenures_rea
         let (retained, _) = opened.expect("premise: the earlier tenure opens its suffix");
         let later = attached_as(write, Some((shard(), SESSION)));
         let before = record_state(&store, shard());
-        let reopened = open_suffix(
+        let reopened = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (retained, own()),
@@ -6309,7 +6323,7 @@ fn an_opening_with_a_set_and_a_record_of_another_shard_is_refused() {
         let current = host.read::<ShardRecord>(Key::Shard(other)).unwrap();
         let attached = attached_as(write, Some((shard(), SESSION)));
         let before = record_state(&store, other);
-        let refused = open_suffix(
+        let refused = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (current.clone(), own()),
@@ -6325,7 +6339,7 @@ fn an_opening_with_a_set_and_a_record_of_another_shard_is_refused() {
             "{write:?}"
         );
         let matching = attached_as(write, Some((other, SESSION)));
-        let control = open_suffix(
+        let control = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (current, own()),
@@ -6354,7 +6368,7 @@ fn an_opening_under_the_attached_pair_over_a_read_its_set_does_not_hold_is_refus
         let attached = attached_as(write, Some((shard(), SESSION)));
         let before = record_state(&store, other);
         let set = format!("{possible:?}");
-        let refused = open_suffix(
+        let refused = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (foreign, own()),
@@ -6387,7 +6401,7 @@ fn an_opening_under_the_attached_pair_over_its_own_suffix_under_another_owners_t
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
         let earlier = attached_as(write, Some((shard(), SESSION)));
         let current = (read(&mut host), own());
-        let opened = open_suffix(
+        let opened = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             current,
@@ -6402,7 +6416,7 @@ fn an_opening_under_the_attached_pair_over_its_own_suffix_under_another_owners_t
         let unused = attached_as(write, Some((shard(), SESSION)));
         let before = record_state(&store, shard());
         let set = format!("{possible:?}");
-        let refused = open_suffix(
+        let refused = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (retained.clone(), other_owner),
@@ -6418,7 +6432,7 @@ fn an_opening_under_the_attached_pair_over_its_own_suffix_under_another_owners_t
             (false, suffix(0, 0, 0, 0)),
             "{write:?}: the log stays unplaced"
         );
-        let control = open_suffix(
+        let control = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (retained, own()),
@@ -6443,7 +6457,7 @@ fn an_opening_on_a_storage_with_a_verdict_and_no_attached_pair_is_refused() {
         let bare = attached_as(write, None);
         assert_eq!(bare.attached_pair(), None, "premise: no pair is published");
         let before = record_state(&store, shard());
-        let refused = open_suffix(
+        let refused = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (current.clone(), own()),
@@ -6455,7 +6469,7 @@ fn an_opening_on_a_storage_with_a_verdict_and_no_attached_pair_is_refused() {
         assert_eq!(record_state(&store, shard()), before, "{write:?}");
         assert_eq!(log_state(&bare), (false, suffix(0, 0, 0, 0)), "{write:?}");
         bare.set_attached_pair((shard(), SESSION)).unwrap();
-        let control = open_suffix(
+        let control = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (current, own()),
@@ -6489,7 +6503,7 @@ fn an_opening_over_a_later_tenures_read_and_set_is_refused_on_an_earlier_tenures
         for earlier in [SESSION, generation] {
             assert!(earlier < LATER, "premise: the storage's session precedes");
             let attached = attached_as(write, Some((shard(), earlier)));
-            let refused = open_suffix(
+            let refused = open_suffix_under_refused_bounds(
                 &mut host,
                 &mut possible,
                 (current.clone(), second),
@@ -6505,7 +6519,7 @@ fn an_opening_over_a_later_tenures_read_and_set_is_refused_on_an_earlier_tenures
             assert_eq!(log, (false, suffix(0, 0, 0, 0)), "{write:?} {earlier:#x}");
         }
         let matching = attached_as(write, Some((shard(), LATER)));
-        let control = open_suffix(
+        let control = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (current, second),
@@ -6531,7 +6545,7 @@ fn an_opening_over_the_log_its_tenure_opened_returns_unopened_with_no_request() 
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
         let attached = attached_as(write, Some((shard(), SESSION)));
         let current = (read(&mut host), own());
-        let first = open_suffix(
+        let first = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             current,
@@ -6543,7 +6557,7 @@ fn an_opening_over_the_log_its_tenure_opened_returns_unopened_with_no_request() 
         assert!(opened, "premise: the log opens");
         let before = (record_state(&store, shard()), log_state(&attached));
         assert_eq!(before.1, (true, suffix(SESSION, 40, 40, 44)), "premise");
-        let again = open_suffix(
+        let again = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (retained, own()),
@@ -6592,7 +6606,7 @@ fn an_opening_over_an_own_suffix_that_starts_below_the_cut_is_refused_with_the_l
                 "premise: a settled set names the record's floor, its cut, and a busy set names none"
             );
             let before = record_state(&store, shard());
-            let opened = open_suffix(
+            let opened = open_suffix_under_refused_bounds(
                 &mut host,
                 &mut possible,
                 (current, own()),
@@ -6725,7 +6739,7 @@ fn an_opening_refused_for_its_layout_or_its_checkpoints_coordinates_certifies_no
             );
             let current = read(&mut host);
             let before = record_state(&store, shard());
-            let opened = open_suffix(
+            let opened = open_suffix_under_refused_bounds(
                 &mut host,
                 &mut possible,
                 (current, second),
@@ -6794,7 +6808,7 @@ fn an_opening_over_a_checkpoint_whose_coordinates_do_not_fit_the_layout_reserves
             let attached = attached_as(write, Some((shard(), SESSION)));
             let current = read(&mut host);
             let before = record_state(&store, shard());
-            let opened = open_suffix(
+            let opened = open_suffix_under_refused_bounds(
                 &mut host,
                 &mut possible,
                 (current, own()),
@@ -6875,7 +6889,7 @@ fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_befor
             let current = read(&mut host);
             let before = record_state(&store, shard());
             let mut possible = PossiblyNamed::new((shard(), SESSION), refused, Some(prior()));
-            let opened = open_suffix(
+            let opened = open_suffix_under_refused_bounds(
                 &mut host,
                 &mut possible,
                 (current.clone(), own()),
@@ -6897,7 +6911,7 @@ fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_befor
             admitting.set_attached_pair((shard(), SESSION)).unwrap();
             admitting.set_block_write(write).unwrap();
             let mut possible = PossiblyNamed::new((shard(), SESSION), loaded, Some(prior()));
-            let control = open_suffix(
+            let control = open_suffix_under_refused_bounds(
                 &mut host,
                 &mut possible,
                 (current, own()),
@@ -6907,6 +6921,104 @@ fn an_opening_under_a_layout_the_attached_volume_does_not_admit_is_refused_befor
             .0;
             let control = control.map(|(_, opened)| opened);
             assert_eq!(control, Ok(true), "{write:?} {row}: the control opens");
+        }
+    }
+}
+
+#[test]
+fn an_opening_and_a_step_under_bounds_the_rule_refuses_return_the_refusal_before_any_request() {
+    let loaded = *suffix_set(1).layout();
+    let region = delta_blocks(&loaded);
+    let admitted = SuffixBounds {
+        step: 6,
+        margin: 5,
+        ..open_bounds()
+    };
+    assert_eq!((region, admitted.admitted_over(region)), (16, Ok(())));
+    let unqueued = SuffixLimits {
+        queue_blocks: 0,
+        ..admitted.limits
+    };
+    let rows = [
+        (
+            SuffixBounds {
+                limits: unqueued,
+                ..admitted
+            },
+            BoundsRefusal::Limits,
+        ),
+        (
+            SuffixBounds {
+                margin: 4,
+                ..admitted
+            },
+            BoundsRefusal::Margin { margin: 4, span: 5 },
+        ),
+        (
+            SuffixBounds {
+                step: 5,
+                ..admitted
+            },
+            BoundsRefusal::Step { step: 5, span: 5 },
+        ),
+        (
+            SuffixBounds {
+                step: 17,
+                ..admitted
+            },
+            BoundsRefusal::Region {
+                step: 17,
+                margin: 5,
+                region: 16,
+            },
+        ),
+        (
+            SuffixBounds {
+                step: 16,
+                margin: 16,
+                ..admitted
+            },
+            BoundsRefusal::Region {
+                step: 16,
+                margin: 16,
+                region: 16,
+            },
+        ),
+    ];
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for (bounds, refusal) in rows {
+            let row = format!("{write:?}, {refusal:?}");
+            let refused = WriteRefused::Bounds(refusal);
+            let attached = attached_as(write, Some((shard(), SESSION)));
+            let store = opened_record(shard(), 1);
+            let mut host = client(&store);
+            let current = read(&mut host);
+            let before = record_state(&store, shard());
+            let mut possible = PossiblyNamed::new((shard(), SESSION), loaded, Some(prior()));
+            let tenure = (current.clone(), own());
+            let (opened, spent) =
+                open_suffix(&mut host, &mut possible, tenure, (&attached, &[]), bounds);
+            let opened = opened.map(|(_, opened)| opened);
+            assert_eq!((opened, spent), (Err(refused), false), "{row}: the opening");
+            let tenure = (current.clone(), own());
+            let (stepped, due) = suffix_step(&mut host, &mut possible, tenure, &attached, bounds);
+            let stepped = stepped.err();
+            assert_eq!((stepped, due), (Some(refused), None), "{row}: the step");
+            let after = (record_state(&store, shard()), log_state(&attached));
+            let unopened = (false, suffix(0, 0, 0, 0));
+            assert_eq!(after, (before, unopened), "{row}: no request, no log");
+            let tenure = (current, own());
+            let control =
+                open_suffix(&mut host, &mut possible, tenure, (&attached, &[]), admitted).0;
+            let Ok((committed, true)) = control else {
+                panic!("{row}: the control opens: {control:?}")
+            };
+            let reserved = suffix(SESSION, 40, 40, 46);
+            assert_eq!(log_state(&attached), (true, reserved), "{row}: the control");
+            let tenure = (committed, own());
+            let (stepped, due) = suffix_step(&mut host, &mut possible, tenure, &attached, admitted);
+            assert!(stepped.is_ok(), "{row}: the control's step: {stepped:?}");
+            assert_eq!(due, Some(SuffixDue::default()), "{row}: the control's step");
         }
     }
 }
@@ -7022,7 +7134,7 @@ fn an_opening_over_the_tenures_open_log_is_unrefused_once_the_cut_passed_its_suf
         let mut host = client(&store);
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
         let current = (read(&mut host), own());
-        let first = open_suffix(
+        let first = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             current,
@@ -7105,7 +7217,7 @@ fn an_opening_over_the_tenures_open_log_is_unrefused_once_the_cut_passed_its_suf
             let cursors = || attached.with_suffix(|log| (log.head(), log.durable(), log.queued()));
             assert_eq!(cursors(), Ok((head, durable, queued)), "premise: {case}");
             let before = record_state(&store, shard());
-            let again = open_suffix(
+            let again = open_suffix_under_refused_bounds(
                 &mut host,
                 &mut possible,
                 (published.clone(), own()),
@@ -7151,7 +7263,14 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
         let mut host = client(&store);
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
         let current = (read(&mut host), own());
-        let first = open_suffix(&mut host, &mut possible, current, (&attached, &[]), bounds).0;
+        let first = open_suffix_under_refused_bounds(
+            &mut host,
+            &mut possible,
+            current,
+            (&attached, &[]),
+            bounds,
+        )
+        .0;
         let (retained, opened) = first.expect("premise: the tenure opens its suffix");
         let end = 40 + step;
         assert!(opened, "premise: {case}: the log opens");
@@ -7199,7 +7318,7 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
         let cursors = || attached.with_suffix(|log| (log.head(), log.durable(), log.queued()));
         let durable = end - u64::from(unwritten);
         assert_eq!(cursors(), Ok((end, durable, queued)), "premise: {case}");
-        let again = open_suffix(
+        let again = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (published.clone(), own()),
@@ -7214,7 +7333,7 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
         );
         let second = again.map(|(read, opened)| (*read.value(), opened));
         let after = (record_state(&store, shard()), log_state(&attached));
-        let (stepped, due) = suffix_step(
+        let (stepped, due) = suffix_step_under_refused_bounds(
             &mut host,
             &mut possible,
             (published.clone(), own()),
@@ -7236,7 +7355,7 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
             attempts: 2,
             ..own()
         };
-        let opening = open_suffix(
+        let opening = open_suffix_under_refused_bounds(
             &mut successor,
             &mut set,
             (started, target),
@@ -7297,8 +7416,13 @@ fn a_second_opening_after_a_publish_at_the_last_cut_refuses_spent_and_keeps_the_
         let mut host = client(&store);
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
         let current = (read(&mut host), own());
-        let (first, decided) =
-            open_suffix(&mut host, &mut possible, current, (&attached, &[]), bounds);
+        let (first, decided) = open_suffix_under_refused_bounds(
+            &mut host,
+            &mut possible,
+            current,
+            (&attached, &[]),
+            bounds,
+        );
         let (retained, opened) = first.expect("premise: the tenure opens its suffix");
         assert!(opened && !decided, "premise: {write:?}: the log opens");
         let reserved = (true, suffix(SESSION, start, start, end));
@@ -7338,7 +7462,7 @@ fn a_second_opening_after_a_publish_at_the_last_cut_refuses_spent_and_keeps_the_
             (record_state(&store, shard()), log_state(&attached), head)
         };
         let before = state();
-        let (again, decided) = open_suffix(
+        let (again, decided) = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             (published, own()),
@@ -7440,7 +7564,7 @@ fn a_replay_reads_disjoint_ranges_over_each_chain_the_record_admits_and_a_takeov
         let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
         let earlier = attached_as(write, Some((shard(), SESSION)));
         let current = (read(&mut host), own());
-        let opened = open_suffix(
+        let opened = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
             current,
@@ -7471,7 +7595,7 @@ fn a_replay_reads_disjoint_ranges_over_each_chain_the_record_admits_and_a_takeov
             ..own()
         };
         let bumped = started.clone();
-        let opening = open_suffix(
+        let opening = open_suffix_under_refused_bounds(
             &mut successor,
             &mut set,
             (started, target),
@@ -7481,7 +7605,7 @@ fn a_replay_reads_disjoint_ranges_over_each_chain_the_record_admits_and_a_takeov
         let (committed, opened) = opening.0.expect("the successor opens its suffix");
         assert!(opened, "{write:?}");
         let before = record_state(&store, shard());
-        let (stale, _) = suffix_step(
+        let (stale, _) = suffix_step_under_refused_bounds(
             &mut successor,
             &mut set,
             (bumped, target),
@@ -7576,7 +7700,7 @@ fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_
                 "premise: a settled set names the record's floor, its cut, and a busy set names none"
             );
             let before = record_state(&store, shard());
-            let (opened, spent) = open_suffix(
+            let (opened, spent) = open_suffix_under_refused_bounds(
                 &mut host,
                 &mut possible,
                 (current, own()),
@@ -7643,7 +7767,7 @@ fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_
                     );
                     let current = read(&mut host);
                     let before = record_state(&store, shard());
-                    let (retry, spent) = open_suffix(
+                    let (retry, spent) = open_suffix_under_refused_bounds(
                         &mut host,
                         &mut possible,
                         (current, own()),
@@ -7686,7 +7810,7 @@ fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_
             let attached = attached_as(write, Some((shard(), LATER)));
             let current = read(&mut host);
             let before = record_state(&store, shard());
-            let (opened, spent) = open_suffix(
+            let (opened, spent) = open_suffix_under_refused_bounds(
                 &mut host,
                 &mut possible,
                 (current, second),

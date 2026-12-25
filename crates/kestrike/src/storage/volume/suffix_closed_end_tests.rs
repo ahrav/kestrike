@@ -41,8 +41,8 @@ use crate::failover::takeover::tests::{
 };
 use crate::host::renewal::Renewal;
 use crate::storage::checkpoint::{
-    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, certify, open_suffix,
-    reserve_unbound,
+    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, certify,
+    open_suffix_under_refused_bounds, reserve_unbound,
 };
 use crate::storage::device::sim::{Captured, Fault, Media, SimControl};
 use crate::storage::device::{BlockWrite, DeviceStatus, Disk, Operation};
@@ -563,7 +563,7 @@ impl Stage {
             margin: 1,
         };
         let mut client = client(&self.records);
-        let opened = open_suffix(
+        let opened = open_suffix_under_refused_bounds(
             &mut client,
             &mut possible,
             (read, own),

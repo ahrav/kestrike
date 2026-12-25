@@ -345,7 +345,7 @@ pending receipt step 2 admits, does not wait for it.
   `failover/zone_loop/plan.rs`), while the host its attach event names reads unknown or in conflict, or drains and
   does not own the shard (`admits` in `failover/zone_loop/replace.rs`), or while the zone listing shows the volume
   with a capacity that leaves the receipt's layout fewer than two payload units or with a `kestrike:layout` tag that states another layout or
-  none (`listed_layout` in `failover/zone_loop/plan.rs`): the loop then attaches, names and flips nothing, each
+  none, or the receipt's layout holds fewer than six delta blocks, as one issued by a build older than that floor can (`listed_layout` in `failover/zone_loop/plan.rs`): the loop then attaches, names and flips nothing, each
   replace step that reaches its layout check ends in the `Layout` step error, and the receipt holds no in-flight
   unit. Or the volume's record reads retired under the receipt, which step 2 of
   [RB-orphan-cleanup](RB-orphan-cleanup.md) reads: a rejection, which waits for the operator, or an abandon
