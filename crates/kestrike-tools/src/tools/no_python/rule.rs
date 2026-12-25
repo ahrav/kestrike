@@ -636,9 +636,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// into another source. So is a call behind the `>` at which the count of `<` and `>` alone
 /// ends a generic list behind `new`, as `Command::new::<{ a > ("python3") }>(x)` holds one
 /// inside the list's braces. A start inside a macro's call is read as the pieces the source
-/// holds, and the reader expands no macro. An `exec` of the bare name, which the `PATH`
-/// resolves, and a script's text with no `#!` line hold no form of this function either, and
-/// [`invokes`] reads both.
+/// holds, and the reader expands no macro. An `exec` of the bare name in a script's text, which
+/// the `PATH` resolves, and an `exec` in a text with no `#!` line are no form of this function
+/// either, and the second form of [`invokes`] takes both.
 ///
 /// The pieces of the source and the lists the reader makes of them, its constants, its renamed
 /// names, the names that hold the interpreter's, the words that may end the path of a `use`
