@@ -526,13 +526,21 @@ fn refused(gets: u32, replies: u32, max_wait_us: u64) -> Result<(), OwnerError> 
 }
 
 fn started(config: OwnerConfig) -> Result<(), OwnerError> {
-    let slots = config.request_slots;
-    let storage = crate::storage::owner_fixture::storage_windowed(4, slots);
-    let buffers = crate::storage::owner_fixture::arena(2 * slots);
+    let reads = config.request_slots;
+    let storage = crate::storage::owner_fixture::storage_windowed(4, reads);
+    started_over(config, &storage, (reads, 4))
+}
+
+fn started_over(
+    config: OwnerConfig,
+    storage: &crate::storage::Storage<crate::storage::test_platform::TestPlatform>,
+    (reads, receive): (u32, u32),
+) -> Result<(), OwnerError> {
+    let buffers = crate::storage::volume_fixture::arena_with(2 * reads, receive);
     let receive = crate::net::owner_tests::pool();
     let net = |seed| crate::net::link::network(4, 8384, seed, Default::default()).1;
     crate::net::put_tests::start_owner(
-        &storage,
+        storage,
         &buffers,
         &receive,
         vec![net(1), net(2)],
@@ -647,6 +655,62 @@ fn start_refuses_a_ring_narrower_than_one_peers_waiting_reads_need() {
             })
         ),
         "an owner whose longest wait is one spacing queues no read answer and starts over a ring of one"
+    );
+}
+
+#[test]
+fn start_counts_a_peers_reads_as_the_least_of_its_share_the_slot_cap_and_the_read_backed_count() {
+    let owner = |share: u32, slots: u32, puts: u32, replies: u32| OwnerConfig {
+        caps: Caps {
+            slots,
+            ..OWNER.caps
+        },
+        serve: ServeConfig {
+            slots,
+            replies,
+            ..OWNER.serve
+        },
+        request_slots: 10,
+        peer_requests: share,
+        put: crate::net::put::PutConfig {
+            puts,
+            window: 1,
+            ..OWNER.put
+        },
+        follow: crate::net::parked::FollowConfig::OFF,
+        ..OWNER
+    };
+    let wide = || crate::storage::owner_fixture::storage_windowed(4, 10);
+    let rows = [
+        ("its request share", owner(4, 5, 2, 1), wide(), (10, 4)),
+        ("the slot cap", owner(5, 4, 2, 1), wide(), (10, 4)),
+        (
+            "the read-backed count",
+            owner(5, 5, 6, 1),
+            crate::storage::owner_fixture::storage_for_puts(4, 6),
+            (4, 8),
+        ),
+    ];
+    for (least, config, storage, buffers) in rows {
+        assert_eq!(
+            started_over(config, &storage, buffers),
+            Ok(()),
+            "four GETs of one peer, by {least} alone, wait on reads at once and start over a ring of one entry"
+        );
+    }
+    assert_eq!(
+        (
+            started_over(owner(5, 5, 2, 1), &wide(), (10, 4)),
+            started_over(owner(5, 5, 2, 2), &wide(), (10, 4))
+        ),
+        (
+            Err(OwnerError::ReplyRing {
+                replies: 1,
+                floor: 2
+            }),
+            Ok(())
+        ),
+        "five GETs of one peer by each count need a ring of two entries"
     );
 }
 
