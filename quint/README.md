@@ -6701,7 +6701,7 @@ Abstractions:
 | `NameFollowsUnnamed` | Within one process, an admitted record that names a checkpoint above an observed record that named none names a capture of that record's value or a later one. |
 | `DropClearsActivated` | The record a drop's write appended is a clear of the checkpoint the client held before the call, and the record of another tenure's drop names no checkpoint and is a clear of the checkpoint the version before it named: a tenure activated the capturing session, and the record is of that session's generation with a value above it. It writes the activation and the value comparison out and calls `sameGeneration`, the one helper it shares with the guard. |
 
-[The watermark family](../crates/kestrike-tools/src/quint_check/watermark.rs) declares 150 cases. It checks
+[The watermark family](../crates/kestrike-tools/src/quint_check/watermark.rs) declares 151 cases. It checks
 `safety`, the conjunction of the ten, and each invariant alone, with the
 free scheduler at `BOUND = 9` steps. Thirty-nine reachability witnesses, each
 checked as the inverted invariant `not(witness)`, reach every step choice and

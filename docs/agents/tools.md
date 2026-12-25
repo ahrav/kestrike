@@ -4265,10 +4265,10 @@ state reading ahead of the `TERM` fails, no `TERM` goes out and the wait is skip
 `deadline: the state of <command> (<ID>) was not read ahead of its TERM: <error>; the group got its KILL and no TERM`,
 makes the wait behind the `KILL`, reaps the command and exits 125, at the limit, at a signal and
 behind a drain. A reading ahead of the `KILL` that fails leaves the `KILL` unsent. A reading inside
-the wait between the `TERM` and the `KILL` that fails ends that wait: the `KILL` goes out behind
+the wait between the `TERM` and the `KILL` that fails ends that wait. Where the `KILL` then goes out behind
 its own reading, the tool prints
-`deadline: the state of <command> (<ID>) was not read inside the grace behind its TERM: <error>; the group got its KILL`,
-makes the wait behind the `KILL` with its passes, reaps the command and exits 125.
+`deadline: the state of <command> (<ID>) was not read inside the grace behind its TERM: <error>; the group got its KILL`
+and makes the wait behind the `KILL` with its passes. It exits 125 on each of these paths.
 
 Each wait reads the clock ahead of each reading of its state. A wait that ends because its bound
 expired ends behind a reading that began with the bound spent, so a line that names a bound follows
@@ -4300,8 +4300,8 @@ limit, 30 seconds of grace and 10
 seconds of reap, or 30 seconds of drain and 10 seconds behind the drain's `KILL`, and up to one second
 for each line the tool writes outside those waits; the tool's wait for the writer of a line that it
 writes between a `KILL` and the wait
-behind it runs inside that wait's 10 seconds. Each wait ends behind one reading that began with its
-bound spent, and that reading's own length stands outside the sum. A stop that arrives inside the launch ends the tool inside two waits
+behind it runs inside that wait's 10 seconds. A wait that runs to its bound ends behind one reading that began with the
+bound spent. The length of that reading, and of a reading that began ahead of the bound and ends behind it, stands outside the sum. A stop that arrives inside the launch ends the tool inside two waits
 of 10 seconds, or inside the 30 seconds of grace and the 10 seconds of reap where the command's
 program had started, and with `--end FILE` inside a further wait, for the write and the close of the
 file or for its close alone. The

@@ -1403,6 +1403,8 @@ const CUT: Cutting = Cutting {
 struct Seen {
     mark_reads: usize,
     pauses_between_the_term_and_the_kill: usize,
+    state_readings_between_the_term_and_the_kill: usize,
+    passes_between_the_term_and_the_kill: usize,
     member_ran_at_the_kill: Option<bool>,
     member_runs: Option<bool>,
 }
@@ -1451,11 +1453,21 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
     let (at, sent) = (Cell::new(None), Cell::new(None));
     let (membership, member) = (OnceCell::new(), OnceCell::<Pinned>::new());
     let (reads, between, ran_at_the_kill) = (Cell::new(0), Cell::new(0), Cell::new(None));
+    let (readings, passes) = (Cell::new(0), Cell::new(0));
     let held = |pid: u32| {
         if stop == Some(Stop::AheadOfTheStart) {
             interrupt.record(libc::SIGTERM);
         }
+        if *sends.borrow() == [libc::SIGTERM] {
+            readings.set(readings.get() + 1);
+        }
         (Kernel::REAL.held)(pid)
+    };
+    let live = |leader: u32| {
+        if *sends.borrow() == [libc::SIGTERM] {
+            passes.set(passes.get() + 1);
+        }
+        (Kernel::REAL.live)(leader)
     };
     let signal = |to: libc::pid_t, signal: libc::c_int| {
         group.set(to);
@@ -1527,6 +1539,7 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
     let kernel = Kernel {
         held: &held,
         signal: &signal,
+        live: &live,
         pause: &pause,
         prepare: &prepare,
         start,
@@ -1582,6 +1595,8 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
     let seen = Seen {
         mark_reads: reads.get(),
         pauses_between_the_term_and_the_kill: between.get(),
+        state_readings_between_the_term_and_the_kill: readings.get(),
+        passes_between_the_term_and_the_kill: passes.get(),
         member_ran_at_the_kill: ran_at_the_kill.get(),
         member_runs: member.get().map(runs),
     };
@@ -2239,6 +2254,41 @@ fn a_launch_cut_by_a_signal_gives_the_signal_s_code_where_the_start_then_fails()
 }
 
 #[test]
+fn a_signal_recorded_behind_the_spent_launch_bound_leaves_the_cut_a_cut_at_the_bound() {
+    if !alone("a_signal_recorded_behind_the_spent_launch_bound_leaves_the_cut_a_cut_at_the_bound") {
+        return;
+    }
+    let interrupt = Interrupt::new();
+    let lines = RefCell::new(Vec::new());
+    let launch = Duration::from_millis(300);
+    let pause = |time: Duration| {
+        if interrupt.recorded().is_some() {
+            RELEASED.store(true, Ordering::SeqCst);
+        } else if RETURNED.load(Ordering::SeqCst) {
+            thread::sleep(launch);
+            interrupt.record(libc::SIGTERM);
+            return Ok(());
+        }
+        (Kernel::REAL.pause)(time)
+    };
+    let kernel = Kernel {
+        pause: &pause,
+        start: held_start,
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let command = words(&["sh", "-c", "exit 0"]);
+    let request = Request {
+        launch,
+        ..requested(Duration::from_secs(600), "600", &command)
+    };
+    let code = supervised(&request, &kernel, &interrupt);
+    let said = "deadline: the start of sh passed its 300ms; stopping it";
+    assert_eq!((code, lines.into_inner()), (UNREAD, vec![said.to_owned()]));
+    assert_eq!(interrupt.recorded(), Some(libc::SIGTERM));
+}
+
+#[test]
 fn a_starter_thread_that_ends_with_no_answer_gives_the_code_of_an_unread_exit() {
     if !alone("a_starter_thread_that_ends_with_no_answer_gives_the_code_of_an_unread_exit") {
         return;
@@ -2458,6 +2508,10 @@ fn a_member_that_outlives_a_child_killed_ahead_of_its_exec_gets_the_group_s_kill
     );
     let pauses = seen.pauses_between_the_term_and_the_kill;
     assert_eq!(pauses, 0, "pauses between the group's TERM and its KILL");
+    let readings = seen.state_readings_between_the_term_and_the_kill;
+    assert_eq!(readings, 1, "state readings between the TERM and the KILL");
+    let passes = seen.passes_between_the_term_and_the_kill;
+    assert_eq!(passes, 0, "passes between the TERM and the KILL");
     assert_eq!(seen.member_runs, Some(false), "the member runs on");
     assert_eq!(reaped, Some(true), "the child stays unreaped");
     assert!(!ran, "the command's program ran");
@@ -3424,7 +3478,7 @@ fn a_pidfd_open_result_past_the_range_of_a_descriptor_gives_no_pin() {
     let mut child = leader("sleep", &["600"]);
     let report = report_of(child.id());
     let wide = i64::from(libc::c_int::MAX) + 1;
-    let _answers = crate::process_support::answering(libc::SYS_pidfd_open, move |_| {
+    let answers = crate::process_support::answering(libc::SYS_pidfd_open, move |_| {
         libc::seccomp_notif_resp {
             id: 0,
             val: wide,
@@ -3435,6 +3489,12 @@ fn a_pidfd_open_result_past_the_range_of_a_descriptor_gives_no_pin() {
     let mut kept = None;
     for call in 0..2 {
         let descriptor = pinned(&report, &mut kept);
+        let answered = answers.recv_timeout(HANG);
+        assert_eq!(
+            answered,
+            Ok(()),
+            "call {call}: premise: the listener answered"
+        );
         assert!(
             descriptor.is_none(),
             "call {call}: the result {wide} is pinned"

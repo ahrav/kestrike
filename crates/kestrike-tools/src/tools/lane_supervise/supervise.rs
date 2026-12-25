@@ -304,31 +304,34 @@ pub(super) fn cleared(
         Grace::Until(deadline) => deadline,
     };
     let mut unread = None;
-    let stopped = Cell::new(false);
+    let stopped = Cell::new(early());
     let ended = || {
         stopped.set(early());
         stopped.get()
     };
-    let waited = polled_until(cutoff, PAUSE, &ended, &unbroken(kernel), || {
-        if (kernel.held)(pid)? == Held::Running {
-            unread = None;
-            return Ok(None);
-        }
-        let pass = (kernel.live)(pid);
-        unread = pass.as_ref().err().map(ToString::to_string);
-        Ok(matches!(pass, Ok(false)).then_some(()))
-    });
+    let waited = if stopped.get() {
+        Ok(None)
+    } else {
+        polled_until(cutoff, PAUSE, &ended, &unbroken(kernel), || {
+            if (kernel.held)(pid)? == Held::Running {
+                unread = None;
+                return Ok(None);
+            }
+            let pass = (kernel.live)(pid);
+            unread = pass.as_ref().err().map(ToString::to_string);
+            Ok(matches!(pass, Ok(false)).then_some(()))
+        })
+    };
     match sent(kernel, pid, libc::SIGKILL) {
         Sent::Taken => {}
         Sent::Gone => return Ok(Cleared::Gone),
         Sent::Unread(error) | Sent::Unsent(error) => return Err(error),
     }
-    let bound = match waited {
-        Ok(found) => found.is_none() && !stopped.get(),
-        Err(error) => return Ok(Cleared::GraceUnread(error)),
-    };
+    if let Err(error) = waited {
+        return Ok(Cleared::GraceUnread(error));
+    }
     Ok(unread
-        .filter(|_| bound)
+        .filter(|_| !stopped.get())
         .map_or(Cleared::Signalled, |error| {
             Cleared::Unread(error, termed.elapsed())
         }))
@@ -1007,12 +1010,16 @@ fn launched(
         return Launch::Failed(error);
     }
     let (mut id, mut pin) = (None, None);
-    let interrupted = || interrupt.recorded().is_some();
+    let cut_by = Cell::new(None);
+    let interrupted = || {
+        cut_by.set(interrupt.recorded());
+        cut_by.get().is_some()
+    };
     let waited = polled(request.launch, POLL, &interrupted, kernel.pause, || {
         pin = pin.take().or_else(|| pinned(&report, &mut id));
         Ok(returned(&taken))
     });
-    let signal = interrupt.recorded();
+    let signal = cut_by.get();
     let line = match waited {
         Ok(Some(Handed::Answer(Ok(child)))) => return Launch::Started(child, alive),
         Ok(Some(Handed::Answer(Err(error)))) => return Launch::Failed(error),
