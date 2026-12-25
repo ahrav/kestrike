@@ -27,9 +27,9 @@ use crate::failover::restart::tests::{
 };
 use crate::failover::retire::Target;
 use crate::failover::takeover::tests::{
-    b_host, bound_record, c_host, c_pair, committed_c, d_host, designate, end_of, fence_among, fence_owner,
-    fence_page_zero, holder_of, holder_on, instance_of, mark_of, marked, rewrite, shard_record,
-    stored_b, stored_c, successor_record, taken, volume_now, with_c, with_c_and_b,
+    b_host, bound_record, c_host, c_pair, committed_c, d_host, designate, end_of, fence_among,
+    fence_owner, fence_page_zero, holder_of, holder_on, instance_of, mark_of, marked, rewrite,
+    shard_record, stored_b, stored_c, successor_record, taken, volume_now, with_c, with_c_and_b,
 };
 use crate::host::link::tests::run;
 use crate::storage::gate_fixture::Ticking;
