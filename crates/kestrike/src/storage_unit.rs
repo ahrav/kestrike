@@ -1,9 +1,11 @@
 //! Outside `cfg(clippy)`, `storage_unit` compiles the `storage_unit_test!`
-//! tests from `mod.rs`.
+//! tests from `mod.rs`. Under `cfg(clippy)` it compiles nothing: the
+//! library's target keeps every test there and lints the same tree.
 //!
 //! Fixtures shared with other test targets can leave dead code, unused
 //! imports, and unused macros in `storage_unit`.
 
+#![cfg(not(clippy))]
 #![allow(
     dead_code,
     unused_imports,
