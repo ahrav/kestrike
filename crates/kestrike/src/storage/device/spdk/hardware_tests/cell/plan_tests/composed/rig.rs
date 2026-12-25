@@ -213,7 +213,8 @@ impl<'a, R: Budgeted<'a>> CellRig<'a> for Composed<'_, R> {
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         if !std::mem::replace(&mut self.drawn, true) {
-            let warm = self.warm;
+            let guarded = self.shape.guard().ok().flatten().is_some();
+            let warm = self.warm && guarded;
             self.made = Some((warm, self.make(warm)?));
         }
         self.rig.authority()

@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use super::cell::ops::{Drained, Local, STAGED_LIMIT, Written, overstaged};
+use super::cell::ops::{Drained, Local, Op, STAGED_LIMIT, Written, overstaged};
 use super::cell::owner::{
     Attach, CellRig, Cut, OpenRecord, Storages, Tenure, Turn, clean_stop, open, stop,
     warm_reads_peak, zero, zero_held,
@@ -458,7 +458,11 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         if let Some((name, _)) = spans.iter().find(past) {
             return Err(Cut::new(format!("{name}: a span past the clock")));
         }
-        if !fits(plan, tape) {
+        let admitted = |row: &Row| match self.member {
+            Some(member) => member.admits(row.request.op),
+            None => row.request.op == Op::Get,
+        };
+        if !fits(plan, tape) || !tape.open().iter().all(admitted) {
             return Err(Cut::new("tape"));
         }
         let shaped = |refused: String| Cut::new(format!("shape {refused}"));
@@ -631,6 +635,6 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
             busy: runner.busy,
             cut,
         },
-        composed: runner.lines.map(|lines| lines.text().to_owned()),
+        composed: runner.lines.map(Lines::into_text),
     }
 }

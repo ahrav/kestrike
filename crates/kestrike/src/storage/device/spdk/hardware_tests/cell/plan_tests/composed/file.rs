@@ -1,5 +1,3 @@
-use std::fmt::Write as _;
-
 use serde_json::{Map, Value, json};
 
 use super::cell::owner::Cut;
@@ -32,14 +30,15 @@ pub(super) struct Phased {
 pub(super) struct Lines {
     text: String,
     rows: u64,
-}
-
-fn over() -> Cut {
-    Cut::new(format!("composed: the file would pass {FILE_LIMIT} bytes"))
+    limit: usize,
 }
 
 impl Lines {
     pub(super) fn begun(header: &Header, run: &str, figures: &Figures) -> Self {
+        Self::within(header, run, figures, FILE_LIMIT)
+    }
+
+    pub(super) fn within(header: &Header, run: &str, figures: &Figures, limit: usize) -> Self {
         let line = json!({
             "form": FORM,
             "run": run,
@@ -54,16 +53,26 @@ impl Lines {
         Self {
             text: format!("{line}\n"),
             rows: 0,
+            limit,
         }
     }
 
-    pub(super) fn row(&mut self, word: Word, sample: &Sample) -> Result<(), Cut> {
-        if self.text.len() > FILE_LIMIT {
-            return Err(over());
+    fn appended(&mut self, line: &str) -> Result<(), Cut> {
+        let limit = self.limit;
+        if line.len() > limit.saturating_sub(self.text.len()) {
+            return Err(Cut::new(format!(
+                "composed: the file would pass {limit} bytes"
+            )));
         }
-        let _ = writeln!(
-            self.text,
-            "[{},{},{},\"{}\",{},{},\"{}\"]",
+        let short = |_| Cut::new("composed: no memory for a line of the file");
+        self.text.try_reserve(line.len()).map_err(short)?;
+        self.text.push_str(line);
+        Ok(())
+    }
+
+    pub(super) fn row(&mut self, word: Word, sample: &Sample) -> Result<(), Cut> {
+        let line = format!(
+            "[{},{},{},\"{}\",{},{},\"{}\"]\n",
             sample.intended_us,
             sample.start_us,
             sample.end_us,
@@ -72,14 +81,12 @@ impl Lines {
             sample.bytes,
             sample.outcome.word()
         );
+        self.appended(&line)?;
         self.rows = self.rows.saturating_add(1);
         Ok(())
     }
 
     pub(super) fn phase(&mut self, phased: &Phased) -> Result<(), Cut> {
-        if self.text.len() > FILE_LIMIT {
-            return Err(over());
-        }
         let tally = &phased.tally;
         let by_word = |counts: &dyn Fn(usize) -> Value| -> Map<String, Value> {
             (Word::ALL.iter().enumerate())
@@ -98,7 +105,7 @@ impl Lines {
         let line = json!({
             "phase": phased.phase,
             "open": phased.open,
-            "rows": std::mem::take(&mut self.rows),
+            "rows": self.rows,
             "issued": by_word(&|word| tally.issued[word].into()),
             "ended": by_word(&ended),
             "refused": tally.refused,
@@ -109,11 +116,12 @@ impl Lines {
             "maintained": maintained,
             "elapsed_us": phased.elapsed_us,
         });
-        let _ = writeln!(self.text, "{line}");
+        self.appended(&format!("{line}\n"))?;
+        self.rows = 0;
         Ok(())
     }
 
-    pub(super) fn text(&self) -> &str {
-        &self.text
+    pub(super) fn into_text(self) -> String {
+        self.text
     }
 }
