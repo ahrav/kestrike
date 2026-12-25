@@ -6,10 +6,12 @@
 //! from the fixture's tree. Each tool call runs a new [`Binder`] over a new fake kernel, as each run of
 //! `kestrike-bind` is a process of its own.
 
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use super::binder::{BindError, BindRequest, Binder, mappings_path};
@@ -18,9 +20,10 @@ use super::fixture::{
     BDF, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME, answered, group_of,
     listened,
 };
-use super::identity::ControllerIdentity;
+use super::identity::{ControllerIdentity, IdentityError};
 use super::kind::DeviceRequest;
 use super::mappings::Mappings;
+use super::unused_again_tests::{NEXT_TRY, ROUNDS, SECOND_READING, Step, WALK_ROUND, under};
 use crate::exact_child;
 use crate::seccomp_tests::reporting;
 
@@ -355,11 +358,11 @@ fn a_release_keeps_the_record_where_a_mount_covers_the_listing_of_pci_functions(
 
 /// The planted release treats `pci_id` returning `None` for the recorded address as sufficient evidence to
 /// discard the record.
-fn release_with_no_listing(world: &World) -> Outcome {
-    let record = mappings_path(&world.dir(Owner::A));
+fn release_with_no_listing(world: &World, owner: Owner) -> Outcome {
+    let record = mappings_path(&world.dir(owner));
     let nvme = Mappings::read(&record).unwrap().nvme.unwrap();
     if world.fixture.host.pci_id(&nvme.bdf).is_some() {
-        return world.release(Owner::A, true);
+        return world.release(owner, true);
     }
     Mappings::discard(&record).unwrap();
     released(&[])
@@ -369,7 +372,7 @@ fn release_with_no_listing(world: &World) -> Outcome {
 #[test]
 #[should_panic(expected = "a covered listing: Outcome { answer: \"ok\"")]
 fn negative_control_a_release_that_reads_no_listing_fails_the_covered_listing_check() {
-    covered_listing_keeps_the_record(release_with_no_listing);
+    covered_listing_keeps_the_record(|world| release_with_no_listing(world, Owner::A));
 }
 
 /// A failed read of the listing of PCI functions leaves the function's status uncertain, so the release
@@ -516,6 +519,96 @@ fn a_failed_eni_restore_behind_a_left_controller_keeps_the_record_for_the_next_r
     assert!(retried.writes.iter().all(on_eni), "{:?}", retried.writes);
     assert_eq!(world.driver(ENI_BDF).as_deref(), Some("ena"));
     assert!(world.gone(Owner::A), "the record is removed");
+}
+
+fn a_bind_s_tries_keep_each_record_of_its_address(release: fn(&World, Owner) -> Outcome) {
+    let mut world = World::new();
+    world.leave(X);
+    world.attach(V2, X);
+    world.bound(Owner::B, false);
+    world.leave(X);
+    world.attach(V1, X);
+    let namespace = format!("{}n1", world.at[X]);
+    let node = world.fixture.host.dev.join(&namespace);
+    let world = Rc::new(world);
+    let (started, tried) = (Rc::new(Cell::new(5000)), Rc::new(Cell::new(0)));
+    let releases = |at: &'static str| {
+        let (world, tried) = (Rc::clone(&world), Rc::clone(&tried));
+        move || {
+            assert_eq!(world.fixture.host.pci_id(X), None, "premise: {at}");
+            for owner in [Owner::A, Owner::B] {
+                let before = world.bytes(owner);
+                let outcome = release(&world, owner);
+                assert!(outcome.refused("Lock"), "{at}, {owner:?}: {outcome:?}");
+                assert!(world.bytes(owner) == before, "{at}, {owner:?}: the bytes");
+                tried.set(tried.get() + 1);
+            }
+        }
+    };
+    let (between, inside) = (releases("between two tries"), releases("inside a try"));
+    let starts = || {
+        let (world, started) = (Rc::clone(&world), Rc::clone(&started));
+        let act = move || {
+            started.set(started.get() + 1);
+            let held = world.fixture.root.join("var/held");
+            world.fixture.open(started.get(), &held);
+        };
+        (WALK_ROUND, Box::new(act) as Box<dyn FnOnce()>)
+    };
+    let detached = Rc::clone(&world);
+    let mut steps: VecDeque<Step> = VecDeque::new();
+    steps.push_back(("secondCapture", Box::new(|| ())));
+    steps.extend((0..ROUNDS).map(|_| starts()));
+    steps.push_back((
+        NEXT_TRY,
+        Box::new(move || {
+            fs::remove_dir_all(detached.fixture.host.pci(X)).unwrap();
+            between();
+            detached.fixture.open(4242, &node);
+        }),
+    ));
+    steps.extend((0..ROUNDS).map(|_| starts()));
+    steps.push_back((SECOND_READING, Box::new(inside)));
+    let binder = world.tool(Owner::A);
+    let manifest = Fixture::manifest_of(&binder.host);
+    let request = BindRequest {
+        device: Some(DeviceRequest::ebs(V1)),
+        eni: None,
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: &[],
+    };
+    let (answer, _, _, asked) = under(steps, || binder.bind_listed(&request));
+    let in_use = BindError::Identity(IdentityError::InUse(namespace));
+    assert_eq!(
+        (format!("{:?}", answer.map(drop)), asked, tried.get()),
+        (
+            format!("{:?}", Err::<(), _>(in_use)),
+            vec!["processes-listing"],
+            4
+        ),
+        "(the bind, its retries, the releases its tries refused)"
+    );
+    assert_eq!(binder.kernel.writes.take(), [], "the bind's driver writes");
+    assert!(world.gone(Owner::A), "the refused bind removes its record");
+    assert_eq!(world.release(Owner::B, false), released(&[]));
+    assert!(world.gone(Owner::B), "the release behind the bind");
+}
+
+/// The bind's second check holds the owner lock of its directory and the device lock of [`X`] through every
+/// try. Until the bind returns, a release of either record that names [`X`] answers `Lock` and keeps the
+/// record even when `pci_id(X)` returns `None`.
+#[test]
+fn a_release_keeps_the_record_of_a_left_controller_until_a_bind_s_last_try_has_ended() {
+    a_bind_s_tries_keep_each_record_of_its_address(|world, owner| world.release(owner, false));
+}
+
+/// Between bind tries, the planted release discards the record when `pci_id(X)` returns `None`, even while the
+/// bind holds the owner lock and the device lock.
+#[test]
+#[should_panic(expected = "between two tries, A: Outcome { answer: \"ok\"")]
+fn negative_control_a_release_that_takes_no_lock_fails_the_check_beside_a_bind_s_tries() {
+    a_bind_s_tries_keep_each_record_of_its_address(release_with_no_listing);
 }
 
 fn two_records_of_one_address() -> World {
