@@ -16,7 +16,7 @@
 //! refuses a multi-extent fill that the same volume with an arena reserves.
 
 use super::attempt::CacheVersion;
-use super::attempt_tests::{begin, departed, live, records, service, shard_control};
+use super::attempt_tests::{begin, departed, gate, live, records, service, shard_control};
 use super::claim_exit_tests::{
     FILLING, FREE, PARKED, conserved_after_service, conserved_at, judged,
 };
@@ -1459,9 +1459,10 @@ fn a_complete_placement_refused_for_budget_at_each_revalidation_step_returns_its
 }
 
 /// What a shard hold claims for its fill.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct HoldClaims {
-    /// `Shared` lease credits in use.
+    /// Every lease credit in use, a registered lookup's among them. A storage
+    /// with one fill and no lookup counts the fill's alone.
     credits: usize,
     /// The place that each fill record's place word names.
     places: Vec<Option<Claimed>>,
@@ -1469,39 +1470,62 @@ struct HoldClaims {
     reserved: usize,
 }
 
-fn hold_claims(storage: &Storage<TestPlatform>) -> HoldClaims {
+/// Runs `with` on the fill table's place words under the shard gate.
+fn with_place_words<R>(storage: &Storage<TestPlatform>, with: impl FnOnce(&mut [u64]) -> R) -> R {
     let table = storage.fill_table(SHARD).unwrap();
-    // SAFETY: the storage is live and this single-threaded test is the only
-    // path into the place words while the borrow lasts.
-    let words = unsafe { storage.fill_hold(table) }.places;
+    let _held = gate(storage).try_lock().expect("the shard gate is free");
+    // SAFETY: `fill_table` returned `table`, so the storage is live and
+    // `table` is one of its root image's fill tables; `_held` holds that
+    // table's shard gate until `with` returns, so the `&mut`s formed here are
+    // the only references into the keys, fingerprints and place words.
+    with(unsafe { storage.fill_hold(table) }.places)
+}
+
+fn hold_claims(storage: &Storage<TestPlatform>) -> HoldClaims {
     HoldClaims {
-        places: words.iter().map(|&word| Claimed::of(word)).collect(),
         credits: storage.lease_report().unwrap().reserved,
+        places: with_place_words(storage, |words| {
+            words.iter().map(|&word| Claimed::of(word)).collect()
+        }),
         reserved: storage.shard_report(SHARD).unwrap().reserved,
     }
 }
 
-/// Completes a placement on the open `storage`, reads the claims, closes the
-/// storage and has the placement's shard hold refused `Closed`. Returns the
-/// claims read ahead of the close.
+/// Completes a placement on the fresh, open `storage`, reads the claims,
+/// closes the storage and has the placement's shard hold refused `Closed` by
+/// the check under the shard gate. Returns the claims read ahead of the
+/// close, which are none.
 fn refuse_hold_closed(storage: &Storage<TestPlatform>) -> HoldClaims {
     assert!(!storage.is_closed(), "premise: the admission is open");
     let (_, placing) = placed_whole(storage);
     let ahead = hold_claims(storage);
+    assert_eq!(
+        ahead,
+        HoldClaims {
+            credits: 0,
+            places: vec![None; 2],
+            reserved: 0
+        },
+        "premise: nothing is claimed ahead of the hold"
+    );
     storage.close();
     assert!(storage.is_closed(), "premise: the admission is closed");
+    let mut spent = budget();
     assert_eq!(
-        placing.reserve_storage(TRIES, &mut budget()).err(),
+        placing.reserve_storage(TRIES, &mut spent).err(),
         Some(super::FillReserveError::Closed),
         "premise: the closed storage refuses the hold"
+    );
+    assert!(
+        spent.counters().coordination_attempts >= 1,
+        "premise: the hold tried the shard gate ahead of its refusal"
     );
     ahead
 }
 
-/// Fails with the name of every reading that differs between `ahead` of a
-/// refused hold and `behind` it, or where a place word names a place in both.
-fn judge_refused_hold(ahead: &HoldClaims, behind: &HoldClaims) {
-    let moved: Vec<&str> = [
+/// Names every reading that differs between `ahead` and `behind`.
+fn moved_claims(ahead: &HoldClaims, behind: &HoldClaims) -> Vec<&'static str> {
+    [
         ("the credit count", ahead.credits != behind.credits),
         ("a place word", ahead.places != behind.places),
         (
@@ -1511,15 +1535,16 @@ fn judge_refused_hold(ahead: &HoldClaims, behind: &HoldClaims) {
     ]
     .into_iter()
     .filter_map(|(reading, moved)| moved.then_some(reading))
-    .collect();
+    .collect()
+}
+
+/// Fails with the name of every reading that a refused hold moved.
+fn judge_refused_hold(ahead: &HoldClaims, behind: &HoldClaims) {
+    let moved = moved_claims(ahead, behind);
     assert!(
         moved.is_empty(),
         "the refused hold moved {}: {ahead:?} ahead of it, {behind:?} behind it",
         moved.join(", ")
-    );
-    assert!(
-        behind.places.iter().all(Option::is_none),
-        "a place word names a place around the refused hold: {behind:?}"
     );
 }
 
@@ -1538,8 +1563,8 @@ fn a_complete_placement_refused_closed_takes_no_credit_and_names_no_place() {
 
 /// Two credits, a place word that names a pair and one additional-key claim,
 /// each written by hand behind the refusal, are what a hold that claims ahead
-/// of its check leaves beside its pending pair. The judgment names all three
-/// readings.
+/// of its check leaves beside its pending pair. Each write adds the name of
+/// its own reading and no other, and the judgment names all three.
 #[test]
 #[should_panic(
     expected = "the refused hold moved the credit count, a place word, the shard's reserved count:"
@@ -1549,10 +1574,16 @@ fn negative_control_claims_left_behind_a_refused_hold_fail_by_the_name_of_each_r
     let storage = storage();
     let ahead = refuse_hold_closed(&storage);
     storage.leases().reserved.fetch_add(2, Relaxed);
-    let table = storage.fill_table(SHARD).unwrap();
+    assert_eq!(
+        moved_claims(&ahead, &hold_claims(&storage)),
+        ["the credit count"]
+    );
     let named = Claimed { bucket: 0, pair: 0 };
-    // SAFETY: as in `hold_claims`.
-    unsafe { storage.fill_hold(table) }.places[0] = named.word();
+    with_place_words(&storage, |words| words[0] = named.word());
+    assert_eq!(
+        moved_claims(&ahead, &hold_claims(&storage)),
+        ["the credit count", "a place word"]
+    );
     shard_control(&storage).reserved.fetch_add(1, Relaxed);
     judge_refused_hold(&ahead, &hold_claims(&storage));
 }
