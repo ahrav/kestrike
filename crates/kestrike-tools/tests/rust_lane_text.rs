@@ -1906,14 +1906,13 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// step's flags and the marker's name from the step's marker, and with those names its two texts are the words
 /// of the owner binary's lab line and the message the gate's file holds for `env!` and for the assertion,
 /// inside the guard's item.
-/// The owner binary's file holds one `main` and one lab line, and its `main`, the file's last item, is the
-/// one write, under the lab cfg, of the lab line whole, its words, the pair the lab module renders from the
-/// kernel crate's item and the line feed in one buffer, and the default build's two statements behind it, by
-/// its text: a `main` that hands the line to standard error in pieces, as a formatting write does on that
-/// unbuffered stream, fails here.
-/// Between that write and those two statements `main` holds, under the lab cfg, the call of its `answered`,
-/// which answers the three lab words `init`, `reset` and `run`, and the literal below holds those four lines
-/// as well.
+/// The owner binary's file holds one `main`, its last item, and one lab line. Under the lab cfg `main` calls its
+/// `answered` with the process's words, ahead of the default build's two statements, and the literal below
+/// holds `main` whole. `answered`, which answers the three lab words `init`, `reset` and `run`, opens with the
+/// setting of the write signals and, behind it, the one write of the lab line whole, its words, the pair the
+/// lab module renders from the kernel crate's item and the line feed in one buffer, by its text: an `answered`
+/// that hands the line to standard error in pieces, as a formatting write does on that unbuffered stream,
+/// fails here, and so does one that writes the line ahead of the signals' setting.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);
@@ -1961,12 +1960,16 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         )),
         "{line}"
     );
-    let whole = concat!(
-        "fn main() -> ExitCode {\n",
-        "    #[cfg(kestrike_lab)]\n",
+    let first = concat!(
+        "fn answered(words: &[std::ffi::OsString]) -> Option<u8> {\n",
+        "    let signals = kestrike::native::ignore_write_signals();\n",
         "    let _ = std::io::stderr()\n",
         "        .lock()\n",
         "        .write_all(format!(\"{LAB}{}\\n\", lab::pair(kestrike::native::PATCHES)).as_bytes());\n",
+    );
+    assert!(main.contains(first), "{main}");
+    let whole = concat!(
+        "fn main() -> ExitCode {\n",
         "    #[cfg(kestrike_lab)]\n",
         "    if let Some(status) = answered(&std::env::args_os().skip(1).collect::<Vec<_>>()) {\n",
         "        return ExitCode::from(status);\n",
@@ -1979,9 +1982,10 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
     assert_eq!(
         (
             main.matches("fn main(").count(),
-            main.matches("const LAB").count()
+            main.matches("const LAB").count(),
+            main.matches("{LAB}").count()
         ),
-        (1, 1),
+        (1, 1, 1),
         "{main}"
     );
     let message = named(&matched(r#"\n  lab_guard="([^"\n]+)"\n"#, case)[1]);

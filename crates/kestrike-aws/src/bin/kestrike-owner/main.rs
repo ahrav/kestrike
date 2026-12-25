@@ -4,7 +4,9 @@
 //! refusal, reads no argument and no file, and opens no device, table or store. A build under the lab cfg prints
 //! the lab line first, which says that the program is a lab build, names the cfg and ends with two digests of the
 //! native patch set, the linked install's and the build's. The digests are constants of the build, which the
-//! kernel crate's `native` module states, so the line is printed with no file read. The line is a notice to the
+//! kernel crate's `native` module states, so the line is printed with no file read. Ahead of the line a lab
+//! build sets the three signals a write can be answered with ignored, so the line is its first output and no
+//! write of it ends or stops the process. The line is a notice to the
 //! reader of standard error: where its write fails, the result is dropped and the build goes on as it would
 //! behind a line that was written. A lab build then reads its arguments: it answers three words, `init` and
 //! `reset` of its lab module and `run` of its module `run`, and refuses every other invocation
@@ -41,26 +43,33 @@ mod run;
 /// A lab build that answers `init`, `reset` or `run` prints no refusal.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store";
 
-/// The first line a build under the lab cfg prints, ahead of every other act of the process, up to the pair that
-/// ends it: the words that say the program is a lab build and name the cfg, one space and `patches=`. Behind
-/// them the line holds two digests of the native patch set, the one the linked install's build record states
-/// ahead of the one of the checkout the build read, as `lab::pair` writes them. `main` hands the line over in
-/// one buffer, its line feed with it, and one `write_all`, so a stream that takes that write whole shows no
-/// other writer's bytes inside the line.
+/// The first line a build under the lab cfg prints, up to the pair that ends it: the words that say the program
+/// is a lab build and name the cfg, one space and `patches=`. Behind them the line holds two digests of the
+/// native patch set, the one the linked install's build record states ahead of the one of the checkout the
+/// build read, as `lab::pair` writes them. One act of the process stands ahead of the line, the setting of the
+/// write signals, which reads and writes no file. `answered` hands the line over in one buffer, its line feed
+/// with it, and one `write_all`, so a stream that takes that write whole shows no other writer's bytes inside
+/// the line.
 #[cfg(kestrike_lab)]
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
-/// The status of the lab word that `words`, the process's words behind its name, open with: `init`, `reset` or
-/// `run`. `None` where the first word is none of the three, which the binary refuses.
+/// A lab build's answer to `words`, the process's words behind its name: the lab line, and behind it the status
+/// of the lab word the words open with, `init`, `reset` or `run`. `None` where the first word is none of the
+/// three, which the binary refuses behind the lab line.
 ///
-/// The three signals a write to a descriptor can be answered with are set ignored ahead of all three words
-/// (`ignore_write_signals`): `init` writes its provisioning files and `reset` its status line, each to a file
-/// that can stand at its size limit, and `run` its lines, so such a write fails as a write and no signal ends
-/// a process that holds the owner lock. Where a signal's action cannot be set, no word is tried: the line
-/// that says so goes to standard error and the status is the lab module's for a command that ended short.
+/// The three signals a write to a descriptor can be answered with are set ignored first, ahead of the lab line
+/// and of all three words (`ignore_write_signals`): `init` writes its provisioning files and `reset` its status
+/// line, each to a file that can stand at its size limit, and `run` its lines, so such a write, the lab line's
+/// among them, fails as a write and no signal ends a process that holds the owner lock. Where a signal's action
+/// cannot be set, the lab line is still written first and no word is tried: the line that says so goes to
+/// standard error behind the lab line and the status is the lab module's for a command that ended short.
 #[cfg(kestrike_lab)]
 fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
-    if let Err(error) = kestrike::native::ignore_write_signals() {
+    let signals = kestrike::native::ignore_write_signals();
+    let _ = std::io::stderr()
+        .lock()
+        .write_all(format!("{LAB}{}\n", lab::pair(kestrike::native::PATCHES)).as_bytes());
+    if let Err(error) = signals {
         let line = format!("kestrike-owner: the write signals: {error}");
         let _ = writeln!(std::io::stderr().lock(), "{line}");
         return Some(lab::FAILED);
@@ -69,10 +78,6 @@ fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
 }
 
 fn main() -> ExitCode {
-    #[cfg(kestrike_lab)]
-    let _ = std::io::stderr()
-        .lock()
-        .write_all(format!("{LAB}{}\n", lab::pair(kestrike::native::PATCHES)).as_bytes());
     #[cfg(kestrike_lab)]
     if let Some(status) = answered(&std::env::args_os().skip(1).collect::<Vec<_>>()) {
         return ExitCode::from(status);
