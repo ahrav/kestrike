@@ -143,6 +143,12 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   before step 5's Action clears the hold or completes the return: wherever the run stops short of that point, on
   a repeat of this step or at any other point, leave the hold set and any claim
   standing; record a stop, not a rollback.
+  Where a run that has started a host in step 3 stops on a failed read-back of its claim, the stop by itself
+  keeps no other run from clearing the hold: the read ahead of a clear does not find a claim that the store did
+  not keep.
+  Escalate that stop to `{escalation_owner}`, and at each review of the return stopped so take the Action's
+  repeat under the lock on a fresh admitted sample, even where the versions match, until a pass reads this run's
+  claim back or finds the hold its own; the retry by itself starts no host.
   At rollback, clear the hold where this run is the run that set it, as step 1 of RB-zone-hold
   finds that run under the lock. An inherited hold stays set at this rollback,
   unless its original reason is accounted for and the two persons of this step agree to clear it, as step 1 of
