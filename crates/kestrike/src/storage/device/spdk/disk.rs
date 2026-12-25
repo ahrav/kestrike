@@ -2886,7 +2886,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     /// admin queue.
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         self.drained = false;
-        if sink.remaining() == 0 || self.state == State::Detached {
+        if sink.remaining() == 0 {
             return;
         }
         if self.staging().certified() > 0 {

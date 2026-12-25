@@ -563,15 +563,18 @@ fn negative_control_a_failed_read_held_to_the_own_sample_with_no_expiry_keeps_a_
 fn a_clock_fault_s_second_reading_past_the_last_sample_records_the_close_there_and_becomes_the_own_sample()
  {
     use crate::failover::serving::{Event, OwnReport};
-    struct UnreadableOnceThenSixty(std::cell::Cell<bool>);
-    impl super::ServingClock for UnreadableOnceThenSixty {
+    struct UnreadableUntilAcknowledged(bool);
+    impl super::ServingClock for UnreadableUntilAcknowledged {
         fn now_us(&self) -> Option<u64> {
-            self.0.replace(true).then_some(60)
+            self.0.then_some(60)
+        }
+        fn clear_suspend(&mut self) {
+            self.0 = true;
         }
     }
     on_a_record_window_opened_at_ten(|volume| {
         let token = volume.serving_token().expect("a serving token");
-        volume.authority.clock = Box::new(UnreadableOnceThenSixty(std::cell::Cell::new(false)));
+        volume.authority.clock = Box::new(UnreadableUntilAcknowledged(false));
         volume.authority_event(Event::OwnHolder(OwnReport {
             pair: super::gate_fixture::own(),
             lineage: token.lineage,
@@ -581,8 +584,9 @@ fn a_clock_fault_s_second_reading_past_the_last_sample_records_the_close_there_a
         assert_eq!(
             (volume.serving_window(), volume.serving_sample()),
             ((Some(10), Some(10), Some(60)), 60),
-            "the fault's pass cuts the window's end to the last sample 10 and records the close at the second \
-             reading 60, which becomes the own sample"
+            "the fault's pass cuts the window's end to the last sample 10, acknowledges the fault to its clock, \
+             which reads 60 only behind that acknowledgement, and records the close at that second reading, \
+             which becomes the own sample"
         );
     });
 }
