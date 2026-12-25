@@ -3245,7 +3245,8 @@ impl<'w> Serving<'w> {
         bounds: crate::storage::checkpoint::SuffixBounds,
         ends: &[(u64, u64)],
     ) -> Result<bool, crate::storage::checkpoint::WriteRefused> {
-        use crate::storage::checkpoint::{PossiblyNamed, WriteRefused, open_suffix};
+        use crate::storage::checkpoint::tests::open_suffix;
+        use crate::storage::checkpoint::{PossiblyNamed, WriteRefused};
         let mut host = store_client(records);
         let key = crate::storage::store::Key::Shard(self.shard);
         let read = (host.read::<crate::failover::records::ShardRecord>(key)).unwrap();
