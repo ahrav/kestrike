@@ -55,7 +55,8 @@ use crate::net::MAX_PEERS;
 
 pub(crate) const VFIO: &str = "vfio-pci";
 const KERNEL_DRIVER: &str = "nvme";
-/// The link listing ahead of a restore's first command: every device of the
+/// A link listing of a restore, run ahead of its first command and again
+/// behind the route listings of its route read: every device of the
 /// host, each a JSON object with its interface index, its name and its
 /// alternative names. `ip link show` reads no `if<N>` word as an index, so
 /// the listing names no device.
@@ -1717,7 +1718,7 @@ impl<K: Kernel> Binder<K> {
     /// device holding the word as its name or among its alternative names
     /// ([`listing::device_at`]). The replay lists the links twice
     /// ([`Self::listed_eni`]): ahead of its first command, and behind the
-    /// route listings of its route read, under the route-step lock. A
+    /// route listings of its route read. A
     /// device that takes the word behind the first
     /// listing takes the commands ahead of the route read, and one that
     /// takes it behind the second takes the route commands. A
@@ -1833,7 +1834,7 @@ impl<K: Kernel> Binder<K> {
         let shown = (self.kernel.list("ip", &IP_SHOW, &shows)).map_err(failed)?;
         // The link listing behind the route listings shows the device at the index again, behind the
         // addresses: it is held to the first listing's rule and to the recorded MAC ahead of every
-        // route command, and gives the name the complete listing printed the device's routes under.
+        // route command, and gives the device's name as it then stands.
         let name = self.listed_eni(binding, index)?;
         let host = HostRoutes::read(&shown, index, name.as_deref()).map_err(failed)?;
         // A record with no route runs no route command, so the judgment of the tables is not asked of

@@ -3095,7 +3095,7 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// appended where it does not, and every other recorded route is replaced
 /// ([`EveryTable::verb`]).
 ///
-/// The read records nothing. It refuses two states, and the release then
+/// The read records nothing. It refuses three states, and the release then
 /// fails at its `network` step with the record kept, on every run while
 /// the state stands:
 ///
@@ -3122,6 +3122,9 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   hold that one table, with no `table` word on any route. The same
 ///   listings stand in a network namespace that holds no route outside
 ///   the main table.
+/// - A line of either route listing that an index leads. No route command
+///   prints one, and the reader would take its words for a route: the read
+///   takes no route and no witness of the tables from it.
 ///
 /// A listing beside which `ip` wrote to its standard error ahead of an
 /// exit with success fails the read's run, as it writes there for a

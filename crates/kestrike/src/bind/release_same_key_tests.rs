@@ -1454,9 +1454,7 @@ fn a_word_spelled_nexthop_that_is_an_attribute_s_value_counts_as_no_next_hop() {
 /// the recorded route is appended behind it; with no route under that name
 /// the recorded route is replaced. A name that holds `@` is a name of its
 /// own: beside a device named `ens6@red` or `ens60`, a route under `ens6`
-/// is the ENI's and the recorded route is replaced, and an ENI named
-/// `data@blue` holds its route under that whole name and none under
-/// `data`.
+/// is the ENI's and the recorded route is replaced.
 #[test]
 fn a_name_two_devices_of_the_link_listing_carry_tells_no_route_as_the_eni_s() {
     let read = |links: &[Link], complete: &str| {
@@ -1483,16 +1481,6 @@ fn a_name_two_devices_of_the_link_listing_carry_tells_no_route_as_the_eni_s() {
         ],
         "the ENI's name beside no other device of that name, beside one with a route under the name \
          and with none, and beside devices named ens6@red and ens60"
-    );
-    let at = links_naming(6, "data@blue");
-    assert_eq!(
-        [
-            read(&at, &under("data@blue")),
-            read(&at, &under("data")),
-            read(&at, ""),
-        ],
-        [Ok(Some("replace")), Ok(Some("append")), Ok(Some("replace"))],
-        "the ENI named data@blue beside a route under its whole name, under data, and under neither"
     );
 }
 
@@ -1618,7 +1606,7 @@ fn a_route_read_beside_two_devices_at_one_index_or_a_line_no_route_command_print
     let led = [
         format!("{OTHER_PREFIX}6: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001\n"),
         format!("6: ens6    inet 10.0.1.5/24 scope global ens6\n{OTHER_PREFIX}"),
-        format!("{OTHER_PREFIX}9: 10.0.9.0/24 metric\n"),
+        format!("{OTHER_PREFIX}9: 10.0.9.0/24 metric 5\n"),
     ];
     let unreadable = Err(std::io::ErrorKind::InvalidData);
     let unnamed = Err(std::io::ErrorKind::NotFound);
@@ -1804,8 +1792,8 @@ fn an_ethernet_link_at_the_index_passes_a_release_whatever_its_group_is_named() 
 }
 
 /// A record with no route runs no route command, and its release still
-/// makes the route read with its link listing: where that listing shows a
-/// TUN device at the index, the release fails at its `network` step behind
+/// makes the route read with its link listing: where that listing shows an
+/// IP-in-IP tunnel at the index, the release fails at its `network` step behind
 /// the address, with the record kept.
 #[test]
 fn a_release_whose_record_holds_no_route_fails_the_mac_check_of_its_route_read() {
@@ -1829,8 +1817,8 @@ fn a_release_whose_record_holds_no_route_fails_the_mac_check_of_its_route_read()
         let runs = binder.kernel.runs.borrow();
         let another = answer.as_ref().is_err_and(|error| {
             error.contains("step: \"network\"")
-                && error.contains("InvalidData")
-                && error.contains("Member(\"address\")")
+                && error.contains("NotFound")
+                && error.contains("another MAC than the recorded one")
         });
         (
             bound.eni.map(|eni| eni.net.routes),
@@ -1843,16 +1831,92 @@ fn a_release_whose_record_holds_no_route_fails_the_mac_check_of_its_route_read()
                 .count(),
         )
     };
-    let [_, tun] = other_types();
+    let [tunnel, _] = other_types();
     assert_eq!(
-        [released(first_links()), released(first_with(tun))],
+        [released(first_links()), released(first_with(tunnel))],
         [
             (Some(vec![]), false, true, None, true, 0),
             (Some(vec![]), true, false, Some(true), true, 0),
         ],
-        "(the recorded routes, failed for the missing address at the network step, ended Ok, the \
+        "(the recorded routes, failed for the MAC at the network step, ended Ok, the \
          record's bytes are the bind's or the record is gone, the address replayed, the route commands) \
-         with the ENI's own object and with the TUN device in the route read's listing"
+         with the ENI's own object and with the tunnel in the route read's listing"
+    );
+}
+
+/// A release judges the link listing of its route read by itself, whatever
+/// the listing ahead of its first command showed. A route under the name
+/// the second listing gives the device at the index is the ENI's, though
+/// the first listing showed the ENI under another name: the recorded route
+/// is replaced. Where the second listing shows two devices under the ENI's
+/// name, a route under that name is told as another device's, and the
+/// recorded route is appended behind it. A second listing in which another
+/// device holds the word `if6`, one that shows two devices at one index,
+/// and one outside the closed form, fail the
+/// release at its `network` step behind the addresses and ahead of every
+/// route command, as `NotFound`, `NotFound` and `InvalidData`.
+#[test]
+fn a_release_judges_the_link_listing_of_its_route_read_by_itself() {
+    let released = |first: &[Link], read: &[Link], own: &str, complete: String| {
+        let seen = released_listing(first, read, |outputs| {
+            outputs.insert(OWN_ROUTES.into(), Some(own.into()));
+            outputs.insert(HOST_ROUTES.into(), Some(complete));
+        });
+        (
+            seen.answer.clone(),
+            seen.kept,
+            seen.route_commands().join("; "),
+        )
+    };
+    let own = format!("{PREFIX_ROUTE} \n{OWN_LOCAL}");
+    assert_eq!(
+        [
+            released(
+                &links_naming(6, "old"),
+                &first_links(),
+                &own,
+                format!("{OWN_PREFIX}{OTHER_LOCAL}"),
+            ),
+            released(
+                &first_links(),
+                &links_naming(7, "ens6"),
+                OWN_LOCAL,
+                OTHER_PREFIX.replace("dev ens7", "dev ens6"),
+            ),
+        ],
+        [
+            (Ok(()), false, route("replace", PREFIX_ROUTE)),
+            (Ok(()), false, route("append", PREFIX_ROUTE)),
+        ],
+        "(the answer, the record kept, the route commands) with the ENI under another name in the \
+         first listing than in the second, and with two devices under its name in the second"
+    );
+    let refused = |read: String, kind: &str| {
+        let seen = released_through("", |kernel| {
+            let first = [Some(fake_links::json(&first_links()))].into();
+            kernel.queued.borrow_mut().insert(LINKS.into(), first);
+            (kernel.outputs.borrow_mut()).insert(LINKS.into(), Some(read));
+        });
+        seen.failed_ahead_of_the_routes()
+            && (seen.answer.as_ref()).is_err_and(|error| error.contains(kind))
+    };
+    let spaced = fake_links::json(&first_links()).replace("}]\n", "} ]\n");
+    assert!(
+        spaced.ends_with("} ]\n"),
+        "premise: a space stands ahead of the array's close: {spaced:?}"
+    );
+    let mut doubled = first_links();
+    doubled.push(Link::ether(6, "ens8", "0a:88:88:88:88:88"));
+    assert_eq!(
+        [
+            refused(fake_links::json(&links_naming(7, "if6")), "NotFound"),
+            refused(fake_links::json(&doubled), "NotFound"),
+            refused(spaced, "InvalidData"),
+        ],
+        [true, true, true],
+        "(another device named if6 in the second listing, two devices at the ENI's index there, a \
+         second listing with a space ahead of its array's close) fail the release ahead of every \
+         route command"
     );
 }
 

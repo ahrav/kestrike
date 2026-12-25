@@ -304,7 +304,8 @@ pub(super) fn lists(line: &str) -> bool {
 /// or `None` for a listing a restore reads ([`lists`]), which is no step of
 /// the binder model: the read of the tool's version, the link listing
 /// before a replay's first command and the
-/// three commands of the route read between its addresses and its routes.
+/// three listings of the route read between its addresses and its routes,
+/// its two route listings and the link listing behind them.
 /// `None` as well
 /// for a command of a bind and for a command of an unconnected thread.
 pub(super) fn network_phase(mode: &str, line: &str) -> Option<&'static str> {

@@ -639,7 +639,7 @@ failure names one. The read is two `ip` runs, the route listings and
 the link listing, each of at most 30 seconds
 and 1 MiB of output, the bound of every tool the bind
 starts: a
-host whose IPv4 routes, or whose links, print more fails the read
+host whose IPv4 routes, or whose links, print more fails the release
 on every run. A failed bind
 restores the ENI's network state the same way.
 The kernel derives the returned ENI's other entries from those
