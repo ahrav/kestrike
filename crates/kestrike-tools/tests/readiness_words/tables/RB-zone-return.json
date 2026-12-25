@@ -340,7 +340,7 @@
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/RB-zone-return.md",
    "region": [{"row": "Revision"}],
-   "equals": "35"},
+   "equals": "36"},
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/RB-zone-hold.md",
    "region": [{"row": "Required access"}],

@@ -861,6 +861,7 @@
   {"case": "a_committed_handoff_says_where_flipped_stands_with_no_later_tenure_in_the_shard_record",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "3", "field": "Expected invariant"}],
-   "in": ["That says nothing of where the shard record stands: `newer-fence` and `later-tenure` mean the withdrawal observed a later tenure of the shard, and so does `flipped` (`Cause::shows_successor`), except where the owner's view read its own volume's record retired, or naming another shard than the session's beside a shard read that returned no value (`OwnerView::observe` in `net/owner_view.rs`): the shard record then holds no later tenure, and a retirement cause (`report`, `force-detach`, `attachment`, `modification`, `restart-check`, `exhausted`) requests the flip (`Cause::requests_flip`)."],
+   "in": ["That says nothing of where the shard record stands: `newer-fence` and `later-tenure` mean the withdrawal observed a later tenure of the shard, and so does `flipped` (`Cause::shows_successor`), with one exception: where the owner's view read its own volume's record naming another shard than the session's beside a shard read that returned no value (`OwnerView::observe` in `net/owner_view.rs`), the shard record holds no later tenure.",
+          "A retirement cause (`report`, `force-detach`, `attachment`, `modification`, `restart-check`, `exhausted`) requests the flip (`Cause::requests_flip`)."],
    "out": ["`flipped`, `newer-fence` and `later-tenure` mean the withdrawal observed a later tenure of the shard"]}
 ]}

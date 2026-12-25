@@ -46,8 +46,8 @@
   and `release` refuse `SingleReach`, so the host's live attach of that shard's active volume stays live and its
   census entry stays listed. On a volume whose record names another shard than the shard record's
   (HOLD-UNDER-NAMED-SHARD in `failover/flip.rs`) the loop ends no attach, detaches nothing and releases no
-  entry, and an end that meets the name behind the survey raises `Step(ForeignVolume)`; the shard's row reads
-  `NamedElsewhere` ([RB-route-ownership](RB-route-ownership.md), row `volume-named-elsewhere`). On this tree
+  attach entry, and an end that meets the name behind the survey raises `Step(ForeignVolume)`; the shard's row
+  reads `NamedElsewhere` ([RB-route-ownership](RB-route-ownership.md), row `volume-named-elsewhere`). On this tree
   each of those steps takes `StandbyGate`, whose constructors compile in test builds and, under the lab cfg
   `kestrike_lab`, in a lab build, which no shipped binary is, so the reconciler service runs none of them:
   every expectation of the loop below reads `TBD - BLOCKS EXECUTION` here.

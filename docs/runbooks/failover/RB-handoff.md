@@ -326,9 +326,9 @@
   a later tenure of this shard can yield `exited` (`host/duties_roll.rs`). For any
   other withdrawal cause this owner submitted no transfer write. That says nothing of where the shard record
   stands: `newer-fence` and `later-tenure` mean the withdrawal observed a later tenure of the shard, and so does
-  `flipped` (`Cause::shows_successor`), except where the owner's view read its own volume's record retired, or
+  `flipped` (`Cause::shows_successor`), with one exception: where the owner's view read its own volume's record
   naming another shard than the session's beside a shard read that returned no value (`OwnerView::observe` in
-  `net/owner_view.rs`): the shard record then holds no later tenure, and a retirement cause (`report`,
+  `net/owner_view.rs`), the shard record holds no later tenure. A retirement cause (`report`,
   `force-detach`, `attachment`, `modification`, `restart-check`, `exhausted`) requests the flip
   (`Cause::requests_flip`). Read the shard record and follow that cause's runbook.
 - **Timeout:** `{handoff_deadline}` while the status reads `received` or `draining`: a deadline that passes there

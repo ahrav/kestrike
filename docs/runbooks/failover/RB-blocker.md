@@ -767,11 +767,14 @@ successor observation or a planned exit closed the flip first. It ends at its ne
   `failover/serving.rs`). An entry that reads it is unexplained: escalate to `{escalation_owner}` with the
   entry.
 - `flipped`, `newer-fence` or `later-tenure`: the withdrawal itself observed a successor, with the same two ends.
-  `flipped` does not always show one: it also stands where the owner's view read its own volume's record retired,
-  and where it read that record naming another shard than the session's beside a shard read that returned no
-  value (`OwnerView::observe` in `net/owner_view.rs`, HOLD-UNDER-NAMED-SHARD in `failover/flip.rs`); the shard
-  record then names no later tenure. The incarnation ends `deposed` there too: the cause `flipped` counts as
-  naming a later tenure whatever the record holds (`Cause::names_successor` in `failover/serving.rs`).
+  `flipped` stands in two more cases, in which the view read no later tenure itself (`OwnerView::observe` in
+  `net/owner_view.rs`). Where the owner's view read its own volume's record retired, the shard record holds a
+  later tenure that the view has yet to read: the reconciler writes a volume's retired state only while the
+  shard record names another volume active. Where it read that record naming another shard than the session's
+  beside a shard read that returned no value (HOLD-UNDER-NAMED-SHARD in `failover/flip.rs`), the shard record
+  names no later tenure. The incarnation ends
+  `deposed` in both: the cause `flipped` counts as naming a later tenure whatever the record holds
+  (`Cause::names_successor` in `failover/serving.rs`).
 - `holder-volume`: a record-basis tenure read a holder that names another volume than the one its bump committed
   (`Cause::HolderVolume` in `failover/serving.rs`). The cause requests no flip and names no successor, and the
   incarnation ends `fault` with the text `duties: the holder names another volume than the bump committed`
@@ -2632,10 +2635,10 @@ boot. That count is for nominations across the host's shards, not for stopped ta
 tenure below the shard record's `(g, 2E)` for longer than the fresh window (STALE-SERVING in
 `failover/report/status/build.rs`), so a predecessor's last report from before a takeover or a restart ages out
 first. A serving tenure withdraws when its own shard read shows another `(g, owner, E)` (`Cause::Flipped` in
-`failover/serving.rs`; `entries.withdrawal` reads `flipped`), and with no other `(g, owner, E)` in the record
-when its view reads its own volume's record retired or, beside a shard read that returned no value, naming
-another shard than the session's (`OwnerView::observe` in `net/owner_view.rs`); a host that keeps reporting
-serving has not read the record since.
+`failover/serving.rs`; `entries.withdrawal` reads `flipped`), when its view reads its own volume's record
+retired, and, with no other `(g, owner, E)` in the record, when its view reads that record naming another shard
+than the session's beside a shard read that returned no value (`OwnerView::observe` in `net/owner_view.rs`); a
+host that keeps reporting serving has not read the record since.
 
 ### Step V1: Compare the host with the record
 

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 47 |
+| Revision | 48 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -106,7 +106,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   `preempt-aborted` withdrawals match only without a check and with `entries.flip` false, and check routes use
   `entries.recovery.next`, `.store` or `.kind` where named. An entry that reads
   `entries.flip` true requests the volume's retirement, which the planner reads ahead of every hold
-  (`requests_retirement`, the first return of `assess` in `failover/zone_loop/plan.rs`): a row the planner assesses
+  (`requests_retirement`, the first return of `assess` in `failover/zone_loop/plan.rs` behind its test of another
+  shard's name on the active volume's record): a row the planner assesses
   with that entry reads state `RetirementRequested` and not this blocker, and the Deviation of
   [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard) routes that state. Step D2 does not run for that
   entry. For the owner's

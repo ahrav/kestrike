@@ -93,7 +93,9 @@ that no live attach holds and no retained detach or force-detach event carries (
 shard whose candidates all read closed reads `Closed` with the blocker `AttachClosed` and the bound in `closed`:
 `LiveCap`, `EntryCap`, `PairCap`, `OwnEntry` or `KeyTaken` (`Closed` in `failover/standbys.rs`). A shard whose
 active volume's record admits no census reservation reads `Closed` with that blocker and no bound (`reservable`
-in `failover/reconcile.rs`).
+in `failover/reconcile.rs`). `Reconciler::reserve` refuses one record more than `reservable` does, a record that
+names another shard than the shard record's, as a `Conflict`; the plan reads such a shard `NamedElsewhere` ahead
+of every state of an enrollment, so its row is none of this runbook's.
 
 The figures this runbook states for `detach_settle_us` (300 s) and `attach_stuck_us` (900 s) are the defaults.
 `owner.registrant_max` has no default: the configuration file must set it, and the pair cap is
@@ -295,7 +297,7 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       (`TBD - BLOCKS EXECUTION`) and no process runs them: do not wait for the end, and escalate to
       `{escalation_owner}` with the record. On a volume whose record names another shard than the shard
       record's (HOLD-UNDER-NAMED-SHARD in `failover/flip.rs`) the loop ends no attach, detaches nothing and
-      releases no entry: `Zone::ends`, `Zone::crowded` and `Zone::unwinds` plan nothing over a survey that
+      releases no attach entry: `Zone::ends`, `Zone::crowded` and `Zone::unwinds` plan nothing over a survey that
       shows the name, and an end that meets the name behind the survey raises `Step(ForeignVolume)`. Such a
       shard's row reads `NamedElsewhere` and not `Closed`: the row `volume-named-elsewhere` of
       [RB-route-ownership](RB-route-ownership.md) says what to read.

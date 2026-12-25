@@ -821,8 +821,13 @@ fn a_view_that_contradicts_the_tenure_stops_the_open_with_no_write() {
     }
 }
 
-/// The test clears `duties.viewing` so `Duties::begin` checks `volume_state` before a View's poll can retire the
-/// tenure.
+/// HOLD-UNDER-NAMED-SHARD at the open of the owner's duties. `Duties::begin` stops the open over a volume record
+/// that names another shard than the shard record's, before any write of the open: no Confirm, no suffix
+/// reservation and no log. With no shard named and with the shard's own, the open confirms, reserves the tenure's
+/// suffix and opens the log. In a tenure's turns the first View's poll judges the same two records ahead of the
+/// open and retires the volume, so the case takes that View's poll snapshot away (`duties.viewing`), which leaves
+/// `begin` the first judge of the pair; the second View's poll then ends the tenure retired, as it does in every
+/// tenure over such a record.
 #[test]
 fn an_open_over_a_volume_record_that_names_another_shard_stops_before_any_write_of_the_open() {
     let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 35 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, `holds.operator` is recorded as the run last read it, and what stopped it is recorded with the runbook, the escalation or the pending read it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); an owner entry that serves with a withhold or a refusal label, pending by step 4's Deviation; and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. A return that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops; no further batch starts. On a completed return, every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -30,23 +30,26 @@ owner sends it to its standby wait when the record names it standby, and leaves 
 (`Role::Unnamed` in `host/recover.rs`). The loop's zone host hold withholds new attaches while more hosts read lost or
 unknown than the largest partition holds and more than `host_hold` (one quarter by default) of active hosts.
 
-The planner gives a shard one of fifteen states, and eight of them can stand beside a shard record that reads as it
+The planner gives a shard one of sixteen states, and nine of them can stand beside a shard record that reads as it
 did before the outage (`assess`, `plan` and `survey` in `failover/zone_loop/plan.rs`). `assess` returns these, in
-this order and each before any other state: `RetirementRequested` for an owner entry that requests a flip;
+this order and each before any other state: `NamedElsewhere` for an active volume whose record names another shard
+than the shard record's; `RetirementRequested` for an owner entry that requests a flip;
 `ReplacementHeld` or `Replacing` for a receipt of a later generation than the record; `LossUnconfirmed` for an
 active volume that reads lost while the loss is unconfirmed; `Replacing`, `ReplacementHeld` or
 `ReplacementExhausted` for a confirmed loss; `VolumeImpaired`; and `Initial` for a record at `E = 0`. `plan` returns
 `Initial` for a shard with no record and no census slot, and `Unobserved` for a shard whose records, or the zone's
 census, the tick did not read; `survey` returns `Unobserved` for every shard of the directory it last admitted on a
-tick that read no directory. The planner reads each of the eight from the receipt, the volume's health, the owner's
+tick that read no directory. The planner reads each of the nine from the volume record's shard, the receipt, the
+volume's health, the owner's
 entry, the record's attempt counter or a failed read, and none needs the record's owner, active volume or generation
 to have changed. A lost or impaired active volume is one a shard record names, so it stays out of `unnamed_volumes`
 (`Lookup::named` in `failover/zone_loop/observe.rs`). `ShardState::class` in `failover/zone_loop/status.rs` fixes a
-serving class for exactly these eight states, whatever the owner's entry reads: silent for `Unobserved`, fresh for
+serving class for eight of these nine states, whatever the owner's entry reads: silent for `Unobserved`, fresh for
 `Initial`, cold for `Replacing`, `ReplacementHeld` and `ReplacementExhausted`, and blocked for
-`RetirementRequested`, `VolumeImpaired` and `LossUnconfirmed`. It fixes none for the other seven: `Protected`,
+`RetirementRequested`, `VolumeImpaired` and `LossUnconfirmed`. It fixes none for `NamedElsewhere` and none for the
+other seven: `Protected`,
 `Enrolling`, `NoCandidate`, `Closed`, `StandbyUnknown`, `StandbySilent` and `OwnerUnknown`. So the shard row is the
-one read of step 2 that shows the eight: the record comparison and the count can pass beside each of them.
+one read of step 2 that shows the nine: the record comparison and the count can pass beside each of them.
 
 `StandbySilent` is the row of a shard that serves while the host of its named standby, which the loop reads live,
 has sealed no wait entry for the shard inside the loop's bound (SILENT-STANDBY in `failover/zone_loop/plan.rs`).
@@ -144,7 +147,7 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   `{zone_baseline}` states for the provider listing that gave them.
 - **Action:** read the rows ([reading the reconciler status](README.md#reading-the-reconciler-status)): every
   shard row of the zone reads `Protected`, `Enrolling`, `NoCandidate`, `Closed`, `StandbyUnknown`, `StandbySilent` or
-  `OwnerUnknown`, the seven states that fix no serving class, no row's `blocker` reads `RestartHeld`, and
+  `OwnerUnknown`, seven of the eight states that fix no serving class, no row's `blocker` reads `RestartHeld`, and
   `unnamed_volumes` reads 0. Read also `holds.operator` in that document, in every repetition and whoever set
   the hold (step 1), ahead of the reads below. If `directory_version` is null, take this step's directory
   refusal route first, with either displayed value. On a fresh admitted tick apply any stop the reads already
@@ -286,6 +289,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   - `ReplacementExhausted`: [an exhausted generation](RB-correlated-hold.md#an-exhausted-generation).
   - `VolumeImpaired`: [an impaired volume](RB-hold-device.md#an-impaired-volume).
   - `RetirementRequested`: [RB-retirement](RB-retirement.md).
+  - `NamedElsewhere`: the record of the shard's active volume names another shard, and no step of this return
+    repairs it. Open the ownership guide at its row `volume-named-elsewhere`
+    ([RB-route-ownership](RB-route-ownership.md)).
   - `Unobserved`: the tick did not read the shard's records, so the row shows neither a loss nor a receipt of
     the shard, and step 2 has not passed for it. With `source` `Store`, open the store guide at its row
     `store-unread` ([RB-route-store](RB-route-store.md)).
