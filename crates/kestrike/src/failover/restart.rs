@@ -95,13 +95,15 @@
 //!   A record replaced at the bumped tenure behind the bump that names a checkpoint the volume record's layout
 //!   cannot hold refuses as the arm's confirmation ([`Lineage::Confirm`] of [`Check::Named`]), since `Named` alone
 //!   carries no recovery hint, and one whose page cap lies below the encoded empty page refuses [`Check::Coverage`]
-//!   as step 9's fencing would. Both hold with the bumped target (DEVICE-FAILURE-HOLD), no page fenced and no warm
-//!   source. A rerun that passes step 1 and the local record's step over the record as that read returned it
-//!   refuses at step 2, ahead of its device and its bump, `Named` with no hint or `Coverage` with the record's
-//!   tenure, so the own pair keeps the reservation until an operator rewrites the record or its volume is
-//!   replaced. The arm's shard read ahead of its preempt keeps no value of the record and judges the tenure and the
-//!   active volume alone. The self preempt completes on the record its own bump committed, which differs in `E`
-//!   alone from the step-1 record that step 2 judged.
+//!   as step 9's fencing would; a record with both defects refuses by the checkpoint's check, which stands first.
+//!   Both hold with the bumped target (DEVICE-FAILURE-HOLD), no page fenced and no warm source. A rerun that passes
+//!   step 1 and the local record's step over the record as that read returned it refuses at step 2, ahead of its
+//!   device and its bump, `Named` with no hint or `Coverage` with the record's tenure. Neither the refusal nor
+//!   that rerun issues a further device command, so neither releases the reservation Report #2 showed the own pair
+//!   holding, and the refusal recurs on each such rerun as [`Check::Named`] and [`Check::Coverage`] state for
+//!   step 2. The sequence drops the record that the arm's shard read ahead of its preempt returns and checks that
+//!   read's tenure and active volume alone. The self preempt completes on the record its own bump committed, which
+//!   differs in `E` alone from the step-1 record that step 2 judged.
 //! - Every refusal issues no later device command. A refusal requests the flip only on observed evidence or
 //!   exhausted counters: a volume-record trigger ([`Check::Volume`]), exhausted session counters
 //!   ([`Check::Exhausted`]), a retained refusal ([`Local::Retained`]), and a Report refusal that rests on an observed
@@ -150,8 +152,10 @@
 //!   (`VolumeRecord::admitted`), so such a registrant listed beside that holder leaves the takeover its preempt.
 //!   A Report #2
 //!   refusal of the self preempt ends at the rerun, whose Report #1 takes the lineage arm while the record names this
-//!   host owner. A [`Check::Lineage`] refusal after the arm's bump consumed one `E`, and its rerun
-//!   takes the arm again at the next `E`. A [`Lineage::Full`] refusal consumed none and recurs on every rerun while
+//!   host owner. A [`Check::Lineage`] refusal after the arm's bump consumed one `E`, and its rerun takes the arm
+//!   again at the next `E` while the recorded holder still holds; the arm's confirmation of `Named`
+//!   (LAST-READ-JUDGED) recurs at the rerun's step 2 instead, ahead of its bump, and takes no further `E`. A
+//!   [`Lineage::Full`] refusal consumed none and recurs on every rerun while
 //!   the table stays full: the ended-attach pair drop and reclaim need a serving owner past its fencing boundary, so
 //!   no automatic step of this tree ends it; it ends when an operator removes a registration or another host takes
 //!   over. At `N_reg + 1` another host's takeover refuses at its Report #1 as well, so that hold ends when a
@@ -570,7 +574,10 @@ impl Restarted {
     }
 
     /// The restart's or takeover's step 9: fences `record`'s pages under `session`, builds the warm source
-    /// `record` names under `volume`'s layout, and carries that layout for an attach with no warm source.
+    /// `record` names under `volume`'s layout, and carries that layout for an attach with no warm source. It judges
+    /// the page cap through its fencing and the checkpoint against the layout nowhere: its caller judges the
+    /// checkpoint `record` names against a layout ahead of the call (`layout_holds`), the takeover and the lineage
+    /// arm against `volume`'s own on the read that returned `record` (LAST-READ-JUDGED).
     pub(super) fn complete<S: Store, L: WatermarkLog>(
         client: &mut Client<S, L>,
         (read, volume): (&Read<ShardRecord>, &VolumeRecord),
@@ -1168,8 +1175,8 @@ fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
 /// a retained refusal ([`Local::Retained`]) refuses ahead of them and keeps its flip, and ahead of the first device
 /// command and the bump. Both judge the step-1 shard record, and a volume record keeps its layout, so no later
 /// volume read repeats them. The lineage arm repeats them on the record its shard read behind Report #2 returns,
-/// which its completion fences and reads the warm source from (LAST-READ-JUDGED); its shard read ahead of the
-/// preempt keeps no value of the record and judges the tenure and the active volume alone.
+/// which its completion fences and reads the warm source from (LAST-READ-JUDGED); the sequence drops the record
+/// that its shard read ahead of the preempt returns and checks that read's tenure and active volume alone.
 fn completable(shard: &ShardRecord, layout: &Layout) -> Result<(), Check> {
     #[cfg(test)]
     if tests::planted(tests::Plant::NoPreflight) {

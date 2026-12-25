@@ -203,14 +203,25 @@ pub(crate) fn named_later_at(record: ShardRecord, slot: u32) -> ShardRecord {
     }
 }
 
-/// The fence of each coverage page `store` holds for the fixture shard, in page order: a run that leaves the fences
-/// of a freshly seeded store fenced no page.
+/// [`named_later_at`] with the checkpoint's unit count set to `units`.
+pub(crate) fn named_later_of(record: ShardRecord, slot: u32, units: u32) -> ShardRecord {
+    let later = named_later_at(record, slot);
+    ShardRecord {
+        checkpoint: later
+            .checkpoint
+            .map(|named| NamedCheckpoint { units, ..named }),
+        ..later
+    }
+}
+
+/// The fence of each coverage page `store` holds for the fixture shard, in page order, read from the store's
+/// committed state with no request of a client, so a scheduled arm stays unspent: a run that leaves the fences of a
+/// freshly seeded store fenced no page.
 pub(crate) fn fences(store: &Shared) -> Vec<u64> {
-    let page = |page| {
-        client(store).read::<crate::failover::records::CoveragePage>(Key::Page(shard(), page))
-    };
-    (0..shard_now(store).pages.get())
-        .map(|at| page(at).unwrap().value().fence)
+    use crate::storage::store_tests::{page, stored};
+    let (_, record) = stored(store);
+    (0..record.pages.get())
+        .map(|at| page(store, at).fence)
         .collect()
 }
 

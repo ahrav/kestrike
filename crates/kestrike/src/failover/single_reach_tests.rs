@@ -3234,11 +3234,6 @@ fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() 
         };
         other.replace(&read, suffixed).unwrap();
     });
-    let fences = |store: &Shared| {
-        (0..shard_now(store).pages.get())
-            .map(|page| page_fence(store, page))
-            .collect::<Vec<_>>()
-    };
     let before = fences(&store);
     let raced = std::rc::Rc::new(Cell::new(0));
     let seen = std::rc::Rc::clone(&raced);

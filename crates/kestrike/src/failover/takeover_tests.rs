@@ -4038,15 +4038,21 @@ fn taken_over_with(
 }
 
 /// The takeover judges the shard record of its last tenure read, the one its completion fences and reads the warm
-/// source from, by step 1's two last checks. A record put in place at the takeover's own tenure behind its
-/// compare-and-swap that names a checkpoint of a later identity at the volume layout's slot count refuses `Named`,
-/// and one whose page cap lies one byte below the encoded empty page refuses `Coverage`. Each refusal names the own
-/// tenure as the recovery hint, so the next step is C's same-host restart, follows Report #2 with no further
-/// command and leaves every coverage page at the fence it was seeded with.
+/// source from, by the two checks step 1 makes of the named checkpoint and of the page cap (`completable`). A
+/// record put in place at the takeover's own tenure behind its compare-and-swap that names a checkpoint of a later
+/// identity at the volume layout's slot count refuses `Named`, and so does one that names it in the layout's last
+/// slot with one unit past a slot's units, which a judgment by the slot alone would pass. One whose page cap lies
+/// one byte below the encoded empty page refuses `Coverage`. Each refusal names the own tenure as the recovery
+/// hint, so the next step is C's same-host restart, follows Report #2 with no further command and leaves every
+/// coverage page at the fence it was seeded with.
 #[test]
 fn a_takeover_refuses_a_record_replaced_behind_its_compare_and_swap_ahead_of_its_completion() {
     let outside: fn(ShardRecord) -> ShardRecord =
         |record| restart_tests::named_later_at(record, with_c().layout.slots);
+    let wide: fn(ShardRecord) -> ShardRecord = |record| {
+        let layout = with_c().layout;
+        restart_tests::named_later_of(record, layout.slots - 1, layout.slot_units + 1)
+    };
     let narrow: fn(ShardRecord) -> ShardRecord = |record| ShardRecord {
         page_cap: restart_tests::below_the_empty_page(),
         ..record
@@ -4055,40 +4061,57 @@ fn a_takeover_refuses_a_record_replaced_behind_its_compare_and_swap_ahead_of_its
         crate::storage::page_coverage::FencingRefusal::PageCap,
     ));
     let unfenced = restart_tests::fences(&restart_tests::store(shard_record(), with_c()));
-    for (replace, check) in [(outside, Check::Named), (narrow, page_cap)] {
+    let path = takeover(Target::of(&shard_record()), c_host());
+    let rows = [
+        (outside, Check::Named),
+        (wide, Check::Named),
+        (narrow, page_cap),
+    ];
+    for (at, (replace, check)) in rows.into_iter().enumerate() {
         let (result, card, store) = taken_over_with(Some(replace));
         let refused =
             result.expect_err("the last read's record is refused ahead of the completion");
         assert_eq!(
             (refused.check.clone(), refused.recovery),
-            (check.clone(), Some(own_target()))
+            (check, Some(own_target())),
+            "row {at}"
         );
         assert!(
-            refused.restarts(),
-            "{check:?}: the next step is the restart"
+            matches!(path.next(&refused), Next::Restart(next) if next.holder == holder_of(c_host())),
+            "row {at}: the next step is C's same-host restart"
         );
-        assert_eq!(card.log, FULL, "{check:?}: no command after Report #2");
+        assert_eq!(card.log, FULL, "row {at}: no command after Report #2");
         assert_eq!(
             restart_tests::fences(&store),
             unfenced,
-            "{check:?}: no coverage page is fenced"
+            "row {at}: no coverage page is fenced"
         );
     }
 }
 
-/// Control of the last read's judgment: the same takeover over the record no writer replaced completes at the own
-/// tenure behind the same commands, with every coverage page fenced under its session and the checkpoint the
-/// record names as its warm source.
+/// Control of the last read's judgment: the same takeover over a record the layout holds completes at the own
+/// tenure behind the same commands, with every coverage page fenced under its session and the checkpoint its last
+/// read named as the returned read's and the warm source's. Row 0 leaves the record as the compare-and-swap wrote
+/// it. Row 1 replaces it at the same hook with one that names a later checkpoint in the layout's last slot, which
+/// a judgment that refused every changed checkpoint would refuse and a completion on an earlier read would not
+/// return.
 #[test]
-fn control_the_same_takeover_over_the_record_unreplaced_completes() {
-    let (result, card, store) = taken_over_with(None);
-    let taken = result.expect("the takeover completes over the record its compare-and-swap wrote");
-    assert_eq!(taken.session().target(), own_target());
-    assert_eq!(card.log, FULL);
-    let fenced = vec![taken.session().get(); usize::from(shard_record().pages.get())];
-    assert_eq!(restart_tests::fences(&store), fenced);
-    let warm = taken.warm().map(|source| source.named());
-    assert_eq!(warm, shard_record().checkpoint);
+fn control_the_same_takeover_over_a_record_the_layout_holds_completes() {
+    let inside: fn(ShardRecord) -> ShardRecord =
+        |record| restart_tests::named_later_at(record, with_c().layout.slots - 1);
+    let later = inside(shard_record()).checkpoint;
+    let rows = [(None, shard_record().checkpoint), (Some(inside), later)];
+    for (at, (replace, named)) in rows.into_iter().enumerate() {
+        let (result, card, store) = taken_over_with(replace);
+        let taken = result.expect("the takeover completes over a record the layout holds");
+        assert_eq!(taken.session().target(), own_target(), "row {at}");
+        assert_eq!(card.log, FULL, "row {at}");
+        let fenced = vec![taken.session().get(); usize::from(shard_record().pages.get())];
+        assert_eq!(restart_tests::fences(&store), fenced, "row {at}");
+        assert_eq!(taken.read().value().checkpoint, named, "row {at}");
+        let warm = taken.warm().map(|source| source.named());
+        assert_eq!(warm, named, "row {at}: the warm source");
+    }
 }
 
 /// C's live entry in `volume` set to `kind`.

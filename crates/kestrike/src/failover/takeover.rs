@@ -9,6 +9,9 @@
 //!    own entry (an ended or gone one refuses `Local(Ended)`), a pair recorded for the predecessor, and the zone
 //!    loop's fence mark behind that pair's entry (`VolumeRecord::deposed`): the predecessor host's latest event is a
 //!    detach with no instance, behind its ended entry, which binds an instance and keeps the pair (TAKEOVER-FENCE).
+//!    Ahead of the mark the step makes the two checks of a record the sequence could not complete on
+//!    (`completable`): the volume's layout holds the checkpoint the shard record names (`restart::layout_holds`),
+//!    and the record's page cap holds an empty coverage page (`Fencing::page_bytes`).
 //! 2. Read the host-local record, and require it present, readable, valid, bound to this instance and this volume,
 //!    and carrying the pair the volume record enrolls for this host's live attach, whose entry binds this instance or
 //!    none (INSTANCE-BOUND in `failover::restart`); the volume rereads after Reports #1 and #2 repeat the check.
@@ -133,11 +136,13 @@
 //!   returned, so the two checks step 1 makes of the named checkpoint and of the page cap (`completable`) judge that
 //!   record again ahead of step 9. A record replaced at this tenure behind the CAS that names a checkpoint the
 //!   volume record's layout cannot hold refuses `Named`, and one whose page cap lies below the encoded empty page
-//!   refuses `Coverage`, each with the own tenure as the recovery hint, no page fenced and no warm source. The
-//!   same-host restart that follows, where it passes its step 1 and the local record's step, refuses such a record
-//!   at its step 2, ahead of its device and its bump, so this host's pair keeps the reservation until an operator
-//!   rewrites the record or its volume is replaced. The shard read ahead of the preempt keeps no value of the
-//!   record and judges the tenure and the active volume alone.
+//!   refuses `Coverage`, each with the own tenure as the recovery hint, no page fenced and no warm source; a record
+//!   with both defects refuses by the checkpoint's check, which stands first. The same-host restart that follows,
+//!   where it passes its step 1 and the local record's step, refuses such a record at its step 2, ahead of its
+//!   device and its bump. Neither the refusal nor that restart issues a further device command, so neither
+//!   releases the reservation Report #2 showed this host's pair holding, and the refusal recurs on each such
+//!   restart as `restart::Check::Named` and `restart::Check::Coverage` state for its step 2. The sequence drops the
+//!   record that the shard read ahead of the preempt returns and checks that read's tenure and active volume alone.
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the
