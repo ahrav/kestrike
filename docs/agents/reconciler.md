@@ -29,8 +29,9 @@ that stands where the command takes another or none, as
 ``"--candidate" stands where check takes `--config` ``, an option that
 stands as the last word, or the required option the line ends ahead of.
 Where a file is left out ahead of an option, that option is read as the
-file and the refusal falls on a later word; the sentence then ends with the
-reading, as ``"--candidate" was read as the file of `--config` ``.
+file, and the refusal falls on a later word. A sentence ends with the
+reading, as ``"--candidate" was read as the file of `--config` ``, wherever
+the file read last opens as an option does.
 
 - `init` validates the configuration and every file it names, creates the
   state directory with mode 0700 when it is absent (its parent must exist),

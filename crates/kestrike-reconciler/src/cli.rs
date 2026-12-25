@@ -78,7 +78,9 @@ impl Words<'_> {
             )));
         }
         let Some(file) = self.rest.next() else {
-            return Err(format!("`{option}` takes a file, and no word follows it"));
+            return Err(self.refused(format_args!(
+                "`{option}` takes a file, and no word follows it"
+            )));
         };
         self.last = Some((option, file));
         Ok(Some(PathBuf::from(file)))
