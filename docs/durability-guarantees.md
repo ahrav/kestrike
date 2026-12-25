@@ -6,10 +6,12 @@ and a published checkpoint keep across a crash, a host loss and a planned handof
 recorded removal, the losses with their recorded causes, the eligible membership, five recovery events and
 the limit of a tenure's captures. A row restates what its cited places say and decides nothing: it adds no
 promise that the places do not make.
-The cited places were read at commit `ea342c78d44abae181951be8b07d860c2f990bc4`, for the device kind `ebs`.
+The cited places were read at commit `5750d35ba9d156ae23346943d66796b238e972e6`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
-citation of one of the three resolves in the tree that holds the citing text, and every other place resolves
-at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
+citation of one of the three resolves in the tree that holds the citing text. Four names of
+`crates/kestrike/src/failover/reconcile.rs` are later than the commit above and resolve in that tree as well:
+`Reconciler::barred_stands`, HOLD-BARRIER, `ReconcileError::HoldLost` and `reconcile::flip_pends`. Every other place
+resolves at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
 `docs/storage-assumptions.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
 quotation that stands on no line of its path in the working tree.
 
@@ -90,8 +92,9 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   compiled for the crate's tests alone. The zone loop's call, `Reconciler::fenced_flip`, runs the reads,
   checks and writes that it shares with `Reconciler::flip` through `flip_over` behind
   FLIP-FENCE (`crates/kestrike/src/failover/reconcile.rs`, `Reconciler::flip_to`:
-  "FLIP-FENCE: `flip_to` applies `Reconciler::flip` to `fence.witness.shard` when the shard and listings"
-  "satisfy the witness checks. The shard read must equal the witness's target, active volume and spare.").
+  "FLIP-FENCE: `flip_to` flips `fence.witness.shard` when the shard and listings satisfy the witness checks."
+  "The shard read must equal the witness's target, active volume and spare and stand at the witness's shard"
+  "version, which the flip's exact-version shard commit then expects.").
   The fence is the flip's precondition (`crates/kestrike/src/failover/zone_loop/replace.rs`, FLIP-ENTRY:
   "`Reason::Spare`. A receipt at any other later generation raises a step conflict. The flip's precondition is its"
   "fence (FLIP-FENCE in `failover::reconcile`): two clean listings of the displaced volume that `ZoneLoop::fence`"
@@ -115,8 +118,10 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   active volume: no cell of the grid and no row of the losses speaks of what a displaced volume held.
   The loss route's fence holds the flip behind the displaced volume's detach and commits it only at the shard
   record's version its fence kept. It carries one limit where the displaced owner lists again: a flip commit
-  parked across that relisting commits where it lands before any reconciler lists the relisting and no shard
-  write moved the version it expects. No bound of one tick holds for that window; the next clean listing and
+  parked across that relisting commits where it lands before the first barrier a reconciler writes behind a
+  listing of the relisting and no shard write moved the version it expects. That barrier is the shard
+  write-back of the step that took the listing, or the tick's post-pass where that step returned with no barrier.
+  No bound of one tick holds for that window; the next clean listing and
   the reconciliation behind the flip retire the relisted instance, the reconciliation by a detach of the
   instance from the retired volume that the loop which retired it, or any loop whose survey lists the
   attachment, sends. Ahead of that detach the loop reads the volume's record, which reads retired and binds the
@@ -126,6 +131,30 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   commit that lands behind a
   reconciler's fence step that sees the relisted instance meets the write-back that step commits and reads not
   committed; a step whose write-back does not commit leaves the window open until a write-back lands.
+  A commit in that window leaves the relisted owner attached to the displaced volume until the retirement's
+  detach of the instances listed on the retired volume takes effect
+  (`crates/kestrike/src/failover/zone_loop/reclaim.rs`, the documentation of `ZoneLoop::leftovers`:
+  "LEFTOVER-DETACH: `leftovers` detaches an instance listed on a retired displaced volume after a loss flip. It"),
+  and ENDED-GRANTS-NOTHING denies it the shard once the retirement ends its entry
+  (`crates/kestrike/src/failover/poll.rs`, the documentation of `Contradiction::Ended`:
+  "ENDED-GRANTS-NOTHING: when [`VolumeRecord::ended`] returns `true` for the holder's host, the owner withdraws and"
+  "both restart and takeover refuse admission."). Until a poll of it reads the flip's shard record or the
+  retired volume record, its serving machine admits I/O on the displaced volume within its serving window, and no
+  rule orders the spare's first acknowledged INVALIDATE behind the end of that window: the spare's volume holds no
+  reservation of the displaced owner's. The window ends at most one Report window, delta, behind the relisted
+  owner's last Report ahead of the flip
+  (`crates/kestrike/src/failover/serving.rs`, the module's invariants:
+  "WINDOW-IS-AVAILABILITY: a Report's belief holds on `[t_submit, t_submit + delta)`"), a bound of the window
+  and none of bytes, and the provider premise DETACH-RELEASE places that Report ahead of the flip
+  (`docs/storage-assumptions.md`, the row DETACH-RELEASE:
+  "Behind a graceful detach of an instance, the control plane's listing of the volume keeps that instance's").
+  Under DETACH-RELEASE the relisted owner's process released the device before a listing omitted it, so each
+  device read of its tenure precedes the flip and the spare's first acknowledged INVALIDATE: a GET that it
+  answers behind the flip reads no device and hands out no byte. Where that premise fails, its Reports keep
+  passing and it serves until its first poll that reads either record while its store reads answer
+  (POLL-WITHIN-WINDOW, `crates/kestrike/src/host/duties.rs`, the module's invariants:
+  "[`Periods::new`] admits only periods under which that poll completes inside the window."), or else until
+  the leftover detach takes effect, plus delta.
   A second limit stands on the settle a reconciler counts from another's detach: it reads that detach by the
   shard record's version its barrier and its write-back after the detach's return moved, never by the other's
   clock, so a reconciler that stops between its two write-backs leaves its return unread, and the settle counts
@@ -155,9 +184,10 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   objects the new owner wrote to the displaced volume since its takeover go with that volume, as the cache
   contents every loss flip drops, which the origin serves again; the new owner's next rerun reads the later tenure
   and ends. Where the loss no longer reads, the fence waits under `Alarm(Fence)` behind its own detach, the new
-  owner holds, and the shard stays unavailable until the loss reads again or an operator, by the decision step of
-  `docs/runbooks/failover/RB-hold-device.md`, attaches the volume to the new owner's host again, whose rerun then
-  restarts warm from the volume. The gate that actuates the loss route stays closed outside tests and the lab until
+  owner holds, and the shard stays unavailable until the loss reads again or an operator
+  attaches the volume to the new owner's host again, whose rerun then
+  restarts warm from the volume. No runbook holds a procedure for that attach, and no production command sends
+  it. The gate that actuates the loss route stays closed outside tests and the lab until
   a takeover refuses while a loss attempt's barrier stands on its shard.
   An operator's hold on a created replacement counts from the commit of the shard record's write-back that the
   reconciler makes behind the receipt's hold (HOLD-BARRIER, `Reconciler::latch` in the same file). A flip that
@@ -165,11 +195,12 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   the replacement, the receipt still reads held at the shard record's own generation, and the reconciler reports
   the loss by name (`ReconcileError::HoldLost`).
   At most one of the takeover's fence and the loss flip's fence runs on a shard. While the shard record names
-  the spare that the replacement receipt of the next generation records as created, held or not, the takeover's
-  fence neither ends the owner's attach nor marks it, and its two writers read both records again ahead of their
-  write (`reconcile::flip_pends`). One window stays open: a naming of the spare that commits between that read and
-  the write of the mark stands beside the mark, and the loss path then stays closed under `Alarm(Fence)` until the
-  takeover commits.
+  the spare that the replacement receipt of the next generation records as created, held or not, and the displaced
+  volume's record holds no mark of the owner, the takeover's fence neither ends nor marks the attach of any
+  displaced host, and its two writers read both records again ahead of their write (`reconcile::flip_pends`). The
+  owner's mark closes the loss path until the takeover commits, and behind it the fence ends and marks every other
+  displaced host. One window stays open: a naming of the spare that commits between that read and the write of the
+  mark stands beside the mark, and the loss path then stays closed under `Alarm(Fence)` until the takeover commits.
 - **A planned handoff.** The planned transfer of a serving tenure to its named standby: the owner drains,
   withdraws and writes the transfer (`crates/kestrike/src/failover/planned/machine.rs`, the module's
   documentation: "THE CUT RULE: the machine withdraws only on the acknowledgment of the certify it requested last, when the"

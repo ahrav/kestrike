@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume-sixth",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume adds to its LIMITS the bound of the relisted owner's serving window behind a commit in the relisting windows and the exposure of an acknowledged invalidation there. The window ends at most one Report window, delta, behind the owner's last Report ahead of the flip, a bound of the window and none of bytes that rests on the provider premise DETACH-RELEASE, and no rule orders the spare's first acknowledged INVALIDATE behind its end. Under DETACH-RELEASE the relisted owner's process released the device before a listing omitted it, so each device read of its tenure precedes the flip and the spare's first acknowledged INVALIDATE, and a GET that it answers behind the flip reads no device and hands out no byte. Where that premise fails, its Reports keep passing and it serves until its first poll that reads either record while its store reads answer (POLL-WITHIN-WINDOW), or else until the leftover detach takes effect, plus delta. tla/README.md states the same beside the listing-to-barrier window and in the relisting limit, with the code's lines, and docs/durability-guarantees.md states it in the loss route's limit.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume",
+    "reason": "The model, its cases and its pins are unchanged, and FlipUnreachable claims what it claimed: the added clause states the cost of the windows the record's LIMITS already name, read from the code at this change (the spare's fresh start in failover/fresh.rs, ACK-ON-COMMIT of the coverage pages, Cause::NewerFence and the withhold of the serving gate, Machine::renew and WINDOW-IS-AVAILABILITY of the Report window, POLL-WITHIN-WINDOW of the owner's view, and loss::decide, which keeps the zone loop's loss flip to shared-reach shards) and from the provider premise DETACH-RELEASE of docs/storage-assumptions.md. No case measures the premise's forced half, where the exposure stands."
+  }
+}

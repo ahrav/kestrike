@@ -630,6 +630,7 @@
             "failover::reach_readers_tests::the_source_scan_reads_a_file_at_its_limit_and_refuses_one_byte_more",
             "failover::reconcile::supersession_tests::a_receipt_recording_an_unnamed_volume_is_superseded_only_after_the_volume_is_retired",
             "failover::reconcile_deposition_tests::two_settled_listings_that_omit_the_owners_instance_write_the_mark",
+            "failover::reconcile_deposition_tests::a_standby_s_two_agreeing_rows_name_its_instance_and_two_that_differ_name_none",
             "failover::reconcile_deposition_tests::a_standby_row_that_names_another_host_s_instance_holds_the_end_until_the_listing_omits_the_owner",
             "failover::reconcile_deposition_tests::the_owner_s_end_and_mark_stand_down_while_the_receipt_s_created_spare_is_named",
             "failover::reconcile_deposition_tests::a_first_listing_that_shows_the_owners_instance_writes_no_mark",
@@ -669,6 +670,7 @@
             "failover::zone_loop::tests::confirmed_ends::a_detach_whose_write_back_gets_no_reply_waits_unknown_and_the_next_tick_writes_it_again",
             "failover::zone_loop::tests::confirmed_ends::an_owners_end_whose_write_back_gets_no_reply_is_written_back_ahead_of_its_detach",
             "failover::reconcile_tests::a_flip_parked_at_the_version_an_end_read_is_refused_behind_the_returned_end",
+            "failover::reconcile_tests::a_create_whose_hold_barrier_fails_at_its_read_reports_no_store_write",
             "failover::reconcile_tests::a_latch_whose_every_write_back_loses_its_condition_ends_at_its_bound_with_retry",
             "failover::reconcile_tests::a_latch_whose_shard_write_back_loses_its_condition_writes_it_back_again",
             "failover::reconcile_tests::every_hold_whose_write_back_loses_to_the_parked_flip_returns_hold_lost",
@@ -1819,6 +1821,7 @@
             "failover::zone_loop::tests::config::the_settle_floor_seam_refuses_a_settle_time_at_or_under_its_floor",
             "failover::zone_loop::tests::config::the_settle_floor_seam_under_the_production_floor_judges_as_validate",
             "failover::zone_loop::tests::deploy::a_census_slot_of_a_listed_shard_with_no_record_refuses_a_handoff",
+            "failover::zone_loop::tests::deploy::the_gate_halts_on_the_tick_that_latches_a_hold_due_on_kept_loss_evidence_alone",
             "failover::zone_loop::tests::deploy::a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standby_again",
             "failover::zone_loop::tests::deploy::a_correlated_hold_that_the_survey_names_stands_ahead_of_the_owner_s_hold_under_one_row_and_under_two",
             "failover::zone_loop::tests::deploy::a_delivery_that_times_out_keeps_its_action_and_slot_and_resends_the_same_operation_until_a_report_names_it",
@@ -2281,6 +2284,21 @@
             "failover::zone_loop::tests::replace::attach_host::a_lost_attach_host_ends_no_attempt_on_a_tick_that_reads_the_active_volume_healthy",
             "failover::zone_loop::tests::replace::barrier::a_hold_or_a_same_volume_takeover_behind_the_witness_s_reads_takes_no_detach",
             "failover::zone_loop::tests::replace::barrier::order::a_flip_whose_witness_read_the_takeover_s_mark_refuses_ahead_of_every_write",
+            "failover::zone_loop::tests::replace::barrier::order::one_deferred_end_past_both_bounds_is_told_once_a_tick",
+            "failover::zone_loop::tests::replace::barrier::order::a_second_displaced_host_waits_under_a_hold_for_the_owner_s_mark_and_is_marked_behind_it",
+            "failover::zone_loop::tests::replace::barrier::order::an_entry_that_takes_no_mark_alarms_fence_beside_the_loss_fence_of_a_planned_replacement",
+            "failover::zone_loop::tests::replace::barrier::order::a_deferred_release_alarms_fence_past_the_bound_wherever_no_replace_step_stands",
+            "failover::zone_loop::tests::replace::barrier::order::a_loop_that_stands_still_while_a_second_loop_settles_and_flips_sends_no_detach",
+            "failover::zone_loop::tests::replace::barrier::order::a_store_error_inside_an_overdue_batch_is_counted_under_the_fence_s_alarm",
+            "failover::zone_loop::tests::replace::barrier::order::a_store_error_of_the_unconfirmed_wait_s_witness_is_counted",
+            "failover::zone_loop::tests::replace::barrier::order::the_loss_stage_counts_from_the_first_survey_that_shows_it_and_not_from_its_actuation",
+            "failover::zone_loop::tests::replace::barrier::order::a_wait_ahead_of_the_fence_behind_its_own_detach_alarms_and_a_settling_fence_stays_quiet",
+            "failover::zone_loop::tests::replace::barrier::order::a_due_hold_latches_behind_a_step_of_its_shard_that_stops_on_every_tick",
+            "failover::zone_loop::tests::replace::barrier::order::a_due_hold_latches_behind_a_displaced_host_s_detach_that_alarms_fence_on_every_tick",
+            "failover::zone_loop::tests::replace::barrier::order::a_peer_s_mark_beside_this_loop_s_unsent_fence_alarms_fence_at_once",
+            "failover::zone_loop::tests::replace::barrier::order::a_spare_a_peer_rejected_behind_the_survey_keeps_its_attempt_under_a_lost_host",
+            "failover::zone_loop::tests::replace::barrier::order::a_spare_whose_first_event_is_no_attach_of_its_host_is_no_lost_host_s_spare",
+            "failover::zone_loop::tests::replace::barrier::order::a_held_mark_writer_admits_a_mark_only_over_the_same_attempt_s_same_mark",
             "failover::zone_loop::tests::replace::barrier::order::a_hold_over_a_loss_fence_past_its_bound_with_no_detach_gives_the_owner_s_end_back",
             "failover::zone_loop::tests::replace::barrier::order::a_hold_over_the_named_spare_keeps_the_owner_s_end_deferred_under_the_fence_alarm_until_its_release",
             "failover::zone_loop::tests::replace::barrier::order::a_hold_whose_write_back_loses_to_a_parked_flip_is_lost_by_name_and_leaves_the_shard_unbarred",
@@ -2345,6 +2363,8 @@
             "failover::zone_loop::tests::replace::barrier::a_version_moved_alone_in_each_settle_period_keeps_the_fence_s_start_and_raises_fence_at_its_first_bound",
             "failover::zone_loop::tests::replace::barrier::a_full_record_flip_past_its_bound_on_a_tick_with_no_write_left_raises_fence_and_writes_nothing",
             "failover::zone_loop::tests::replace::fence::a_bound_instance_listed_again_drops_the_first_listing_and_is_detached_again",
+            "failover::zone_loop::tests::replace::fence::a_hold_whose_receipt_write_alone_landed_inside_the_batch_stops_the_rest_of_it",
+            "failover::zone_loop::tests::replace::fence::a_flip_on_kept_loss_evidence_designates_on_its_own_tick",
             "failover::zone_loop::tests::replace::fence::a_hold_latched_behind_the_fence_writes_no_flip_until_its_release",
             "failover::zone_loop::tests::replace::fence::a_loss_that_stops_reading_confirmed_behind_the_fence_s_detach_flips_on_its_kept_loss_evidence",
             "failover::zone_loop::tests::replace::fence::a_wait_ahead_of_the_fence_alarms_fence_at_once_behind_its_detach_and_at_the_bound_behind_none",
@@ -5455,6 +5475,7 @@
             "storage::conservation::tests::sequences_whole_and_partly_held_pass",
             "storage::conservation::tests::the_free_run_reader_matches_the_allocators_free_set_on_a_fragmented_volume",
             "storage::conservation::tests::the_free_slot_copy_covers_level_0_of_a_64_and_a_65_slot_set",
+            "storage::conservation::tests::the_free_slot_copy_covers_the_third_level_0_word_of_a_129_slot_set",
             "storage::conservation::tests::the_free_slot_set_and_the_raw_free_term_of_a_live_storage_fail_by_their_own_fault",
             "storage::coverage_hull_tests::a_hull_only_the_page_makes_blocks_fills_before_its_write_is_issued",
             "storage::device::acceptance_tests::a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_bytes",
@@ -7418,11 +7439,35 @@
     },
     "kestrike-c": {
       "targets": [
+        "abi",
         "c_client",
         "header",
         "load"
       ],
       "required": {
+        "abi": {
+          "modules": [
+            "pins",
+            "table"
+          ],
+          "tests": [
+            "pins::every_struct_of_the_header_has_one_layout_in_rust_c_cpp_and_the_committed_rows",
+            "pins::the_committed_rows_hold_every_struct_and_member_of_the_header_s_text",
+            "pins::control_a_member_retyped_at_an_equal_width_reads_red",
+            "pins::the_shipped_library_defines_the_committed_names_and_no_other",
+            "pins::the_shipped_library_holds_the_flag_and_stays_mapped_behind_a_close",
+            "pins::each_stored_plant_applies_to_the_checkout_and_has_its_row",
+            "pins::control_the_layout_comparison_fails_on_a_changed_width_and_on_exchanged_offsets",
+            "pins::control_the_probe_under_a_packing_of_one_byte_does_not_compile",
+            "pins::control_the_set_comparison_fails_on_an_added_name_a_stray_name_and_a_lost_export",
+            "pins::control_the_flag_s_read_is_red_on_an_object_linked_without_it",
+            "pins::control_each_closed_form_refuses_what_stands_outside_it",
+            "table::rust_reads_each_value_and_each_call_of_the_table_as_the_library_s_own",
+            "table::c_and_cpp_read_each_value_and_each_call_of_the_table_from_the_header",
+            "table::the_table_holds_every_number_the_header_defines_and_every_exported_name_s_call",
+            "table::control_a_planted_row_reads_red_in_each_reader"
+          ]
+        },
         "c_client": {
           "modules": [
             "program"
@@ -7519,7 +7564,8 @@
         "tools": {
           "modules": [
             "probe_fence",
-            "runbook_commands"
+            "runbook_commands",
+            "verify_receipts_replay"
           ],
           "tests": [
             "probe_fence::a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence",
@@ -7532,7 +7578,13 @@
             "probe_fence::a_fence_id_that_stands_twice_ends_the_tool_ahead_of_both_commands",
             "probe_fence::a_receipt_for_another_command_than_its_row_s_reads_stale",
             "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
-            "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step"
+            "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
+            "verify_receipts_replay::declaration::the_admission_refuses_a_declaration_that_repeats_a_member_as_unreadable",
+            "verify_receipts_replay::declaration::a_fifo_where_the_declaration_stands_is_an_unreadable_declaration_and_holds_no_run",
+            "verify_receipts_replay::declaration::a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob_spelling",
+            "verify_receipts_replay::admit_prints_the_saved_join_only_notice_over_one_unwithheld_quint_record_while_the_upload_lists_no_shards_directory",
+            "verify_receipts_replay::declaration::an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_crash",
+            "verify_receipts_replay::declaration::the_admission_passes_the_declaration_it_read_where_a_refused_one_replaces_it_behind_its_lookup"
           ]
         }
       }
