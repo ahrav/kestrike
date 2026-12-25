@@ -7017,8 +7017,54 @@ fn an_opening_and_a_step_under_bounds_the_rule_refuses_return_the_refusal_before
             assert_eq!(log_state(&attached), (true, reserved), "{row}: the control");
             let tenure = (committed, own());
             let (stepped, due) = suffix_step(&mut host, &mut possible, tenure, &attached, admitted);
-            assert!(stepped.is_ok(), "{row}: the control's step: {stepped:?}");
             assert_eq!(due, Some(SuffixDue::default()), "{row}: the control's step");
+            let held =
+                stepped.unwrap_or_else(|refused| panic!("{row}: the control's step: {refused:?}"));
+            let cursors = attached.with_suffix(|log| {
+                let mut unit = Box::new([0; crate::storage::recovery::delta::UNIT_LEN]);
+                for at in 0..2 {
+                    let insert = Record::Insert(entry(at, 1, 8 * at as u64));
+                    log.append(0, &insert).expect("premise: a reserved block");
+                    log.seal_cut();
+                    let lsn = log.take(&mut unit).expect("premise: the sealed block");
+                    log.written(lsn);
+                }
+                let uncertified = log.durable() > log.recorded().certified;
+                let extends = log.needs_extension(bounds.margin);
+                (log.head(), log.durable(), uncertified && extends)
+            });
+            let due = Ok((42, 42, true));
+            assert_eq!(
+                cursors, due,
+                "premise: {row}: a certification and an extension are due"
+            );
+            let before = (record_state(&store, shard()), log_state(&attached));
+            let tenure = (held.clone(), own());
+            let (stepped, due) = suffix_step(&mut host, &mut possible, tenure, &attached, bounds);
+            let stepped = stepped.err();
+            assert_eq!(
+                (stepped, due),
+                (Some(refused), None),
+                "{row}: the opened log's step"
+            );
+            let after = (record_state(&store, shard()), log_state(&attached));
+            assert_eq!(after, before, "{row}: no certification, no reservation");
+            let tenure = (held, own());
+            let (stepped, _) = suffix_step(&mut host, &mut possible, tenure, &attached, admitted);
+            let chain = stepped.map(|read| read.value().ancestry.as_slice().to_vec());
+            let raised = suffix(SESSION, 40, 42, 48);
+            assert_eq!(
+                chain,
+                Ok(vec![raised]),
+                "{row}: the control certifies and extends"
+            );
+            let requests = record_state(&store, shard()).1 - before.0.1;
+            let control = (requests, log_state(&attached));
+            assert_eq!(
+                control,
+                (2, (true, raised)),
+                "{row}: the control's two writes"
+            );
         }
     }
 }
