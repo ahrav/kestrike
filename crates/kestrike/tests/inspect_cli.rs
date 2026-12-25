@@ -921,11 +921,6 @@ fn clock_writer_prints_no_record_for_a_refused_command_line_or_a_process_that_en
         )),
         "{said}"
     );
-    let absent = dir.join("absent");
-    let own = std::process::id().to_string();
-    let (status, said) = run(&["--pid", &own, "--segment", absent.to_str().unwrap()]);
-    assert_eq!(status, Some(1), "{said}");
-    assert!(said.contains("is not read"), "{said}");
     let _ = fs::remove_dir_all(&dir);
 }
 

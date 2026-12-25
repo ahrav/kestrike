@@ -15,6 +15,13 @@ const DAEMON: u32 = 4242;
 const OTHER: u32 = 5000;
 const PAUSE: Duration = Duration::from_millis(100);
 
+fn mapping_line(dev: u64, ino: u64, perms: &str) -> String {
+    let (major, minor) = (libc::major(dev), libc::minor(dev));
+    format!(
+        "ffff80000000-ffff80001000 {perms} 00000000 {major:02x}:{minor:02x} {ino}                    /dev/shm/shm0\n"
+    )
+}
+
 struct Tree {
     root: PathBuf,
     proc: PathBuf,
@@ -48,11 +55,7 @@ impl Tree {
     }
 
     fn mapping(&self, perms: &str) -> String {
-        let (major, minor) = (libc::major(self.dev), libc::minor(self.dev));
-        format!(
-            "ffff80000000-ffff80001000 {perms} 00000000 {major:02x}:{minor:02x} {}                    /dev/shm/shm0\n",
-            self.ino
-        )
+        mapping_line(self.dev, self.ino, perms)
     }
 
     fn process(&self, pid: u32, maps: &str) -> PathBuf {
@@ -179,6 +182,86 @@ fn the_mapping_is_awaited_to_its_bound() {
 }
 
 #[test]
+fn a_segment_that_is_absent_at_the_first_look_is_awaited_with_its_mapping() {
+    let tree = Tree::new();
+    let dir = tree.process(DAEMON, "");
+    std::fs::remove_file(&tree.segment).unwrap();
+    let pauses = RefCell::new(Vec::new());
+    let made = Cell::new(None);
+    let appears = |time| {
+        pauses.borrow_mut().push(time);
+        if pauses.borrow().len() < 2 {
+            return;
+        }
+        std::fs::write(&tree.segment, [0; 80]).unwrap();
+        let meta = std::fs::metadata(&tree.segment).unwrap();
+        let maps = mapping_line(meta.dev(), meta.ino(), "rw-s");
+        std::fs::write(dir.join("maps"), maps).unwrap();
+        made.set(Some((meta.dev(), meta.ino())));
+    };
+    let given = inspect_writer(
+        &tree.proc,
+        DAEMON,
+        &tree.segment,
+        || Duration::ZERO,
+        appears,
+    );
+    assert_eq!(pauses.take(), vec![PAUSE; 2]);
+    let (dev, ino) = made.get().expect("the second pause made the segment");
+    let expected = WriterRecord {
+        dev,
+        ino,
+        ..tree.expected()
+    };
+    assert_eq!(given, Ok(expected));
+
+    std::fs::remove_file(&tree.segment).unwrap();
+    let clock = Cell::new(Duration::ZERO);
+    let waits = |_| clock.set(clock.get() + MAPPING_WAIT / 2);
+    let sentence = inspect_writer(&tree.proc, DAEMON, &tree.segment, || clock.get(), waits)
+        .expect_err("no segment inside the wait");
+    assert_eq!(clock.get(), MAPPING_WAIT);
+    assert!(sentence.contains("is not read"), "{sentence}");
+}
+
+#[test]
+fn a_segment_replaced_by_another_file_during_the_wait_is_recorded_by_the_file_the_process_maps() {
+    let tree = Tree::new();
+    let dir = tree.process(DAEMON, "");
+    let pauses = Cell::new(0_u32);
+    let made = Cell::new(None);
+    let replaced = |_| {
+        pauses.set(pauses.get() + 1);
+        if pauses.get() > 1 {
+            return;
+        }
+        let next = tree.root.join("shm0.next");
+        std::fs::write(&next, [1; 80]).unwrap();
+        let meta = std::fs::metadata(&next).unwrap();
+        assert_ne!(meta.ino(), tree.ino, "premise: another file");
+        std::fs::rename(&next, &tree.segment).unwrap();
+        let maps = mapping_line(meta.dev(), meta.ino(), "rw-s");
+        std::fs::write(dir.join("maps"), maps).unwrap();
+        made.set(Some((meta.dev(), meta.ino())));
+    };
+    let given = inspect_writer(
+        &tree.proc,
+        DAEMON,
+        &tree.segment,
+        || PAUSE * pauses.get(),
+        replaced,
+    );
+    assert_eq!(pauses.get(), 1);
+    let (dev, ino) = made.get().expect("the pause replaced the segment");
+    let expected = WriterRecord {
+        dev,
+        ino,
+        ..tree.expected()
+    };
+    assert_eq!(given, Ok(expected));
+}
+
+#[test]
 fn another_writer_of_the_segment_refuses_the_record() {
     type Lay = fn(&Tree);
     let writers: [(&str, Lay); 4] = [
@@ -252,7 +335,7 @@ fn a_process_that_ended_during_the_scan_is_skipped_and_an_unread_one_refuses_the
 #[test]
 fn a_process_that_ended_or_states_no_user_gets_no_record() {
     type Break = fn(&Tree, &Path);
-    let rows: [(&str, &str, Break); 6] = [
+    let rows: [(&str, &str, Break); 5] = [
         ("state Z", "has ended", |_, dir| {
             let stat = std::fs::read_to_string(dir.join("stat")).unwrap();
             std::fs::write(dir.join("stat"), stat.replace("(y) S ", "(y) Z ")).unwrap();
@@ -268,9 +351,6 @@ fn a_process_that_ended_or_states_no_user_gets_no_record() {
         }),
         ("a boot id in another form", "boot id", |tree, _| {
             std::fs::write(tree.proc.join("sys/kernel/random/boot_id"), BOOT).unwrap();
-        }),
-        ("no segment", "is not read", |tree, _| {
-            std::fs::remove_file(&tree.segment).unwrap();
         }),
     ];
     for (name, said, broken) in rows {

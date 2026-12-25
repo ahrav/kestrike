@@ -161,32 +161,36 @@ pub fn inspect_writer(
     mut elapsed: impl FnMut() -> Duration,
     mut pause: impl FnMut(Duration),
 ) -> Result<WriterRecord, String> {
-    let meta = File::open(segment)
-        .and_then(|segment| segment.metadata())
-        .map_err(|error| format!("the segment {segment:?} is not read: {error}"))?;
-    let (dev, ino) = (meta.dev(), meta.ino());
     let process = File::open(proc.join(pid.to_string()))
         .map_err(|error| format!("process {pid} is not opened: {error}"))?;
-    let maps = |process: &File| {
-        std::fs::read_to_string(within(process, "maps"))
-            .map_err(|error| format!("the process's mappings are not read: {error}"))
-    };
-    while !maps_writable(&maps(&process)?, dev, ino) {
-        if elapsed() >= MAPPING_WAIT {
-            return Err(format!(
+    let look = |process: &File| -> Result<Result<(u64, u64), String>, String> {
+        let maps = std::fs::read_to_string(within(process, "maps"))
+            .map_err(|error| format!("the process's mappings are not read: {error}"))?;
+        Ok(match File::open(segment).and_then(|file| file.metadata()) {
+            Ok(meta) if maps_writable(&maps, meta.dev(), meta.ino()) => {
+                Ok((meta.dev(), meta.ino()))
+            }
+            Ok(_) => Err(format!(
                 "process {pid} maps no shared writable mapping of the segment {segment:?}"
-            ));
+            )),
+            Err(error) => Err(format!("the segment {segment:?} is not read: {error}")),
+        })
+    };
+    let (dev, ino) = loop {
+        match look(&process)? {
+            Ok(mapped) => break mapped,
+            Err(missing) if elapsed() >= MAPPING_WAIT => return Err(missing),
+            Err(_) => pause(PAUSE),
         }
-        pause(PAUSE);
-    }
+    };
     let start = start_of(&process)?;
     let status = std::fs::read_to_string(within(&process, "status"))
         .map_err(|error| format!("the process's status is not read: {error}"))?;
     let euid = effective_user(&status).ok_or("the process's status states no effective user")?;
     let sha256 = digest_of(&within(&process, "exe"))
         .map_err(|error| format!("the process's executable is not read: {error}"))?;
-    if start_of(&process)? != start || !maps_writable(&maps(&process)?, dev, ino) {
-        return Err("the process changed while its executable was read".to_owned());
+    if start_of(&process)? != start || look(&process)? != Ok((dev, ino)) {
+        return Err("the process or the segment changed while the executable was read".to_owned());
     }
     if let Some(other) = other_writer(proc, pid, dev, ino)? {
         return Err(format!(
