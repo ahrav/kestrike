@@ -610,10 +610,12 @@ same way, and the shard stays unavailable until an operator rewrites the record 
 
 ## A recorded-holder hold
 
-A plain restart refused on a recorded holder reads kind `restart`, check `recorded-holder`, or `unfenced` for a
-holder whose latest entry is ended with no mark, next `hold` and fires no row; the reconciler
-shows it as the blocker `RecordedHolderHold` on the shard's row (`zone_loop/plan.rs`). The row that tickets a shard
-that stays blocked this way is `shard-blocked`.
+A plain restart refused on a recorded holder reads kind `restart`, check `recorded-holder`, next `hold` and fires no
+row; the reconciler shows it as the blocker `RecordedHolderHold` on the shard's row (`zone_loop/plan.rs`). The row that
+tickets a shard that stays blocked this way is `shard-blocked`. A restart refuses `unfenced` in its place for a holder
+whose latest entry is ended with no mark. That restart ends `Exit::Held` ahead of its bump, and the host publishes no
+entry for it (`held_status` in `host/recover.rs` publishes the hold of an unknown or an unsent bump alone): the shard's
+row names no blocker for it, and the active volume's record shows it, by the second item below.
 
 The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
 
@@ -640,7 +642,9 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   state comes from a takeover fence's end that committed while a planned handoff was under way, or from the end the
   plan gives a full volume (`Zone::crowded`, same file) ahead of the new owner's restart. It ends with no operator
   step where the loop names a standby for the shard: that standby's nomination starts the fence of this host, and its
-  takeover preempts the former owner's pair. With no further host that can take the role, the shard stays down under
+  takeover preempts the former owner's pair. The fence marks the former owner's entry as well, and a rerun of this
+  host's restart that starts behind that mark, ahead of the end of its own entry, takes the lineage arm and serves.
+  With no further host that can take the role, the shard stays down under
   the tickets `no-standby-past-target`, `attach-closed` and `shard-blocked`, or `shard-silent` in place of
   `shard-blocked` where this host's report holds no entry for the shard. None of these rows pages, so watch the shard
   row itself.
@@ -653,8 +657,10 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
 ### Step R1: Observe the hold's recovery
 
 - **Effect:** READ-ONLY
-- **Precondition:** blocker `RecordedHolderHold`, or `entries.recovery.check` `recorded-holder` or `unfenced` with kind
-  `restart`, or the owner entry reads `entries.withdrawal` `recorded-holder` with `entries.flip` false and no
+- **Precondition:** blocker `RecordedHolderHold`, or `entries.recovery.check` `recorded-holder` with kind
+  `restart`, or an owner with no report entry for the shard while the active volume's record holds another host's pair
+  under a latest entry that reads ended with no mark (a restart refused `unfenced`), or the owner entry reads
+  `entries.withdrawal` `recorded-holder` with `entries.flip` false and no
   recovery check (a tenure that withdrew while serving). The plan reads that label as the same hold
   (`recorded_holder` in `zone_loop/plan.rs`), so the shard row can carry the blocker for it, and
   `registrant-foreign` pages on the entry itself.
@@ -666,7 +672,7 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   `entries.hold` and `entries.ended` of its entry on each report.
 - **Expected invariant:** either `E` rises with each rerun of the lineage arm, or the shard record moves to its
   standby (a takeover) or to a fresh host. Over a holder whose entry on the active volume's record reads ended with no
-  mark, `E` stays and only the second can come. The withdrawn tenure comes to the first of these by a rerun: the
+  mark, `E` stays while the mark is missing; behind a fence's mark either can come. The withdrawn tenure comes to the first of these by a rerun: the
   owner poll that reads a shard record still naming the tenure ends the incarnation (`Rerun::RecordedHolder` in
   `host/exit.rs`, returned by `act` in `host/duties.rs`), the entry reads `entries.ended` `rerun`, and the next
   incarnation's same-host restart takes the lineage arm where the arm takes the holder's pair. Until a poll reads such a record the tenure stays
