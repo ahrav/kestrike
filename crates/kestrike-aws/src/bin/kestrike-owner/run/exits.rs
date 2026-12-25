@@ -2,8 +2,8 @@
 //!
 //! Each end of a `run` has one status, and the usage text lists them from the same table, so the status a
 //! starter reads and the text an operator reads cannot differ. The table holds the ends this build's word
-//! reaches and no other. An open, in the table's words, is an open of a start: of the owner lock, a device,
-//! a store or a port. The reads of the configuration and of the key file, which judge the start, are none.
+//! reaches and no other. A run that keeps its process has no end and no status, and the usage text says so
+//! in one line behind the table's.
 //!
 //! One end of an invocation of `run` stands outside the table, since it is no end of the word: where the
 //! binary's entry cannot set a write signal's action it tries no word and ends with status 1 (`answered` in
@@ -15,24 +15,41 @@ use kestrike::failover::report::Ended as Label;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum End {
-    /// The start ended short behind an accepted command line, configuration and key file, ahead of every open
-    /// of a start: both files were read, and no lock, device, store or port was opened.
+    /// The start ended short behind an accepted command line, configuration and key file, with no device left
+    /// in reach of memory: ahead of its plan where the thread's permitted CPUs or its own CPU do not read or
+    /// it is permitted no second CPU; at its thread's bind, its stop guard or the owner lock; at the mark's
+    /// lay, a listed host whose boot id does not read among them; at the mappings; at a bring-up that was
+    /// refused with nothing in reach; or behind a dataplane that came up and was released.
     Failed = 1,
-    /// The command line, the configuration or the key file is refused.
+    /// The command line, the configuration, the key file or a value the start is planned from is refused.
     Refused = 2,
+    /// The admission of the boot's mark refused the start, with no memory taken and no device touched: a mark
+    /// of the running boot stands; a mark stands and the host's boot id was not read; a mark of another boot
+    /// stands and the host's boot id is malformed; the mark does not read or holds no boot's id; or a mark
+    /// of another boot was not removed. The run's line is the admission's refusal: it says which refusal it
+    /// is, and names the reboot where one is asked.
+    Marked = 10,
 }
 
 /// Each end with its status and the words the usage text gives it, in status order.
-pub(crate) const ENDS: [(End, u8, &str); 2] = [
+pub(crate) const ENDS: [(End, u8, &str); 3] = [
     (
         End::Failed,
         End::Failed.status(),
-        "the start ended short behind an accepted configuration, ahead of every open",
+        "the start ended short behind an accepted configuration and key file, with no device left in reach \
+         of memory: the run's line says where",
     ),
     (
         End::Refused,
         End::Refused.status(),
-        "the command line, the configuration or the key file is refused",
+        "the command line, the configuration, the key file or a value the start is planned from is refused",
+    ),
+    (
+        End::Marked,
+        End::Marked.status(),
+        "the mark of the boot in the state directory refused the start, with no memory taken and no device \
+         touched: a mark of this boot stands that no proven stop lifted, or the mark cannot be read, told \
+         stale or removed; the run's line says which refusal it is, and names the reboot where one is asked",
     ),
 ];
 
@@ -75,5 +92,9 @@ pub(crate) fn usage() -> String {
     for (_, status, words) in ENDS {
         usage.push_str(&format!("\n  {status}  {words}"));
     }
+    usage.push_str(
+        "\n  behind a start or a stop that leaves a device unproven the process does not end: it keeps its \
+         custody and waits to be contained",
+    );
     usage
 }
