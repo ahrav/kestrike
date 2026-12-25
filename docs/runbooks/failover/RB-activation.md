@@ -792,8 +792,8 @@ the deployment runs on AArch64.
     drained tick that takes that reading compares every older stamp with it, while a check in any other tick
     compares none. A terminal delivered in that tick is applied ahead of the deadline's check, so the deadline does not act in that tick,
     while a loss the same pick observed still ends the bootstrap lost. A completion that the pick behind an overdue sample returns defers
-    the hold, and a later tick applies it ahead of its check; a loss that pick observes ends the bootstrap lost, while an owner whose
-    authority lapsed across its stall still ends the open held. No finite time to a held exit holds without drained ticks and progress of
+    the hold, and a later tick applies it ahead of its check; a loss that pick observes ends the bootstrap
+    lost. No finite time to a held exit holds without drained ticks and progress of
     the clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver does not state
     the queue empty. A driver that states nothing reads no expiry. The measurement cell's capped driver forwards its inner driver's
     statement, latched loss and loss word, and no run of the measurement cell measures the deadline. With a standing authority, a stamp
@@ -1317,10 +1317,10 @@ the deployment runs on AArch64.
   read the check reads and what the Evidence names for that check. Each check's failure is a case of the
   Deviation, and a check that reads blocked holds the gate closed as a failure does. A warm restart loads saved
   state only under a trusted reading of the bounded-clock daemon's segment. The warm stage takes one reading and,
-  where no earlier refusal stands, refuses the load where the reading is untrusted, no monotonic sample precedes
-  it, or it is wider than the configured clock contract's maximum uncertainty (`Recovery::verdict`). A load that
-  an earlier check refuses ends with that refusal, so where the slot's verdict refuses nothing, a load with an
-  unread unit and a clock error reads `unreadable`. A tenure whose record names no checkpoint and no suffix starts
+  where no earlier refusal stands and a saved pair may be present, refuses the load where the reading is
+  untrusted, no monotonic sample precedes it, or it is wider than the configured clock contract's maximum
+  uncertainty (`Recovery::verdict`). An earlier refusal stands: where the slot's verdict refuses nothing, a load with
+  an unread unit and a clock error reads `unreadable`. A tenure whose record names no checkpoint and no suffix starts
   cold, and no warm stage runs for it; a record that names suffixes and no checkpoint is refused at the restart's
   first step ([RB-blocker](RB-blocker.md#a-suffix-only-record)). What a refused load leaves, and the clock step of
   its route: [the recovery route's section](RB-route-recovery.md#a-warm-load-refused-unrestorable). While an
@@ -1561,9 +1561,9 @@ the deployment runs on AArch64.
     The text of the reader's AArch64 case in `storage/portable/segment_v2_tests.rs` says that on AArch64 the
     daemon's release store of its odd generation orders only the accesses before it, so its body stores can
     reach the reader first, and the module doc of `storage/portable/segment_v2.rs` says that the reader
-    therefore marks every reading that passes its other checks untrusted there. A restart of a tenure whose
-    record names a checkpoint can end unloadable, with admission closed and the host held short of live, with
-    the media and the record kept; this is no unattended cold fallback.
+    therefore marks every reading that passes its other checks untrusted there. A restart there opens with an
+    empty cache and no operator, since no entry written under this reader survives it; one present pair, from
+    another host or provider, still ends it unloadable and held.
     - Pass: no host that runs an owner process of a deployment enabled for warm recovery runs on AArch64.
     - Blocked: a warm deployment on AArch64, whatever executable of the daemon runs: `TBD - BLOCKS EXECUTION`.
   - 12.13 x86-64, the daemon's writer: the trusted reading rests on a premise that the repository does not

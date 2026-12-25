@@ -279,6 +279,9 @@ mod count_cut_tests;
 mod cut_tests;
 #[cfg(test)]
 mod derived_flags_tests;
+mod descriptor;
+#[cfg(test)]
+mod descriptor_tests;
 mod eni;
 #[cfg(test)]
 mod eni_classes_tests;

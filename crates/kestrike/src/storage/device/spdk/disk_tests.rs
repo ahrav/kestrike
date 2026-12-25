@@ -1209,15 +1209,27 @@ unsafe impl Native for Scripted {
         answered(rc, Answer::Rc(rc))
     }
 
+    /// The script completes a log page command by writing a whole page of 4,096 bytes into its payload, and it
+    /// scripts two log pages: the Changed Namespace List, 04h, and the statistics page, D0h.
+    ///
+    /// # Panics
+    ///
+    /// Ahead of every record of the call: when `len` is not a whole page's, and when `log_page` is a third
+    /// identifier.
     unsafe fn get_log_page(
         ctrlr: *mut sys::spdk_nvme_ctrlr,
         log_page: u8,
         nsid: u32,
         payload: *mut c_void,
-        _: u32,
+        len: u32,
         callback: sys::spdk_nvme_cmd_cb,
         arg: *mut c_void,
     ) -> i32 {
+        assert_eq!(len, 4096, "a log page is asked whole, as 4,096 bytes");
+        assert!(
+            matches!(log_page, 0x04 | 0xD0),
+            "the double scripts the log pages 04h and D0h, and is asked {log_page:#04x}"
+        );
         if log_page == 0x04 {
             assert_eq!(
                 nsid,
@@ -1285,6 +1297,26 @@ pub(super) fn script_accepted() {
         (script.active, script.namespace_count) = (vec![1], 1);
         script.facts = Some(facts());
     });
+}
+
+/// The two Identify pages of `raw` as the bindings the script's cache holds them in: the controller's and
+/// the namespace's, each read from the page's bytes.
+pub(super) fn identify_pages(
+    raw: &crate::storage::IdentifyRaw,
+) -> (Box<sys::spdk_nvme_ctrlr_data>, Box<sys::spdk_nvme_ns_data>) {
+    let (controller, namespace) = (raw.controller().as_ptr(), raw.namespace().as_ptr());
+    // SAFETY: both bindings are plain integer, array, bitfield and union fields of exactly a page's bytes, so
+    // every byte pattern is a valid value, and the reads are unaligned.
+    unsafe {
+        (
+            Box::new(
+                controller
+                    .cast::<sys::spdk_nvme_ctrlr_data>()
+                    .read_unaligned(),
+            ),
+            Box::new(namespace.cast::<sys::spdk_nvme_ns_data>().read_unaligned()),
+        )
+    }
 }
 
 /// The namespace check behind a statistics admin poll holds the accepted facts of SPDK's cached Identify pages to
@@ -2650,6 +2682,67 @@ fn the_double_refuses_a_facts_read_on_another_controller_than_the_lookup_named()
         let ns = Scripted::namespace(ctrlr, 1);
         Scripted::namespace_facts(other, ns, &mut defaults);
     }
+}
+
+/// Asks the double for the log page `log_page` in `len` bytes, through a payload of a whole page. The double
+/// refuses the request by its panic; where it takes the request, the helper takes the request's entry out of
+/// the script again and ends the case with the double's answer.
+fn refused_log_page(log_page: u8, len: u32) -> ! {
+    let ctrlr = NonNull::<sys::spdk_nvme_ctrlr>::dangling().as_ptr();
+    let mut page = [0u8; 4096];
+    let payload: *mut c_void = page.as_mut_ptr().cast();
+    // SAFETY: `Scripted` treats the controller handle as opaque and writes nothing through the payload inside
+    // the call. A request it takes keeps the payload's address in the queue of its log page, and the lines
+    // behind the call take that entry out while `page` lives: no address of the page stays in the script
+    // behind the helper, so a caller that catches the helper's panic polls this thread's script safely.
+    let taken = unsafe {
+        Scripted::get_log_page(
+            ctrlr,
+            log_page,
+            u32::MAX,
+            payload,
+            len,
+            None,
+            std::ptr::null_mut(),
+        )
+    };
+    SCRIPT.with_borrow_mut(|script| {
+        script.admin.retain(|request| request.2 != payload);
+        script.lists.retain(|request| request.2 != payload);
+    });
+    panic!("the double took the request and answered {taken}");
+}
+
+/// A request the double takes leaves no address of the helper's page in the script. A whole page under each
+/// identifier the double scripts is taken, the statistics page's into one queue and the list's into the other,
+/// and behind the helper's caught panic neither queue holds an entry: a helper that panicked with the entry
+/// queued would leave the address of its ended frame to this thread's next admin poll.
+#[test]
+fn a_log_page_request_the_double_takes_leaves_no_entry_behind_the_helper() {
+    for log_page in [0xD0, 0x04] {
+        let ended = std::panic::catch_unwind(|| -> () { refused_log_page(log_page, 4096) });
+        let sentence = ended.unwrap_err().downcast::<String>().unwrap();
+        assert_eq!(*sentence, "the double took the request and answered 0");
+        let queued = SCRIPT.with_borrow(|script| (script.admin.len(), script.lists.len()));
+        assert_eq!(queued, (0, 0), "behind a taken request of {log_page:#04x}");
+    }
+}
+
+/// The double writes a whole page into the payload of each log page command it completes, so it takes a
+/// request of a whole page alone: one of a byte less ends the case.
+#[test]
+#[should_panic(expected = "a log page is asked whole, as 4,096 bytes")]
+fn the_double_refuses_a_log_page_request_shorter_than_a_whole_page() {
+    refused_log_page(0xD0, 4095);
+}
+
+/// The double answers the Changed Namespace List and the statistics page, each from a queue of its own, and
+/// holds no answer for another log page. A request of a third, here the SMART page 02h in a whole page's
+/// bytes, ends the case.
+#[test]
+#[should_panic(expected = "the double scripts the log pages 04h and D0h, and is asked 0x02")]
+fn the_double_refuses_a_third_log_page() {
+    refused_log_page(0x02, 4096);
 }
 
 #[test]
