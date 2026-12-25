@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 30 |
+| Revision | 31 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -630,9 +630,9 @@
   was made, and no start follows it. A hold that stands shows that this unit starts nothing. It can be a
   takeover's: the `<run>` word of its `hold` line then opens with `to:<host>:` and names the host the zone
   was going to. It does not show that the zone's reconciler runs there, since the takeover writes the line
-  ahead of that host's first start, and a takeover that was cut or given up leaves it standing. No step of
-  this runbook ends that hold, which [the reconciler guide](../../agents/reconciler.md#deployment) gives to
-  the takeover that brings the zone back and to the one that is given up. For each hold that stands in a
+  ahead of that host's first start, and a takeover that was cut leaves it standing as a completed one
+  does. No step of this runbook ends that hold, and
+  [the reconciler guide](../../agents/reconciler.md#deployment) gives it no `end` line. For each hold that stands in a
   file that was read, record its lines and the unit's `systemctl is-enabled kestrike-reconciler` and
   `systemctl is-active kestrike-reconciler` words, and escalate to `{escalation_owner}`, who reads whether
   the host of a takeover's line runs the zone's reconciler, and for any other line reaches the restore's
