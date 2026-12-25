@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 4 |
+| Revision | 5 |
 | Status | DRAFT |
 | Outcome | The operator knows which hosts suspect themselves and has opened the procedure its row names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `network`. |
@@ -46,8 +46,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   the read role is `TBD - BLOCKS EXECUTION`, as above: until it exists, list the zone's other self-suspecting
   hosts from the pages that fired and record that the partitions were not read.
 - **Expected invariant:** a self-suspecting host nominates nothing; the owners it stands by for keep their shards,
-  but for one whose attach the takeover fence has already ended: the host takes that shard over at the fence's mark
-  ([RB-blocker](RB-blocker.md#a-host-that-suspects-itself)).
+  but for one whose attach the takeover fence has already ended: the host takes that shard over once
+  the fence has marked every displaced host ([RB-blocker](RB-blocker.md#a-host-that-suspects-itself)).
 - **Timeout:** the arbiter's dwell.
 - **Deviation:** several partitions' hosts suspect themselves together: a zone network event; escalate to
   `{escalation_network}`. While the partitions are unread, several hosts of the zone that suspect themselves

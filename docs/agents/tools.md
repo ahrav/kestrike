@@ -530,12 +530,17 @@ evidence they build.
 The cases of the red-green tool (`children.rs`, `defects.rs`, `directories.rs`, `git_steps.rs`,
 `lock.rs`, `proven.rs`, `reds.rs`, `rejected.rs`, `signals.rs` and `trees.rs` under
 `crates/kestrike-tools/tests/red_green/`) run the tool, whose legs start the built binary as the tool
-`reproduce-test`, with a test executable and a `cargo` that are POSIX `sh` stand-ins, each of which
-starts the test executable in a role (`crates/kestrike-tools/tests/red_green/standins.rs`); they start no
-interpreter. `crates/kestrike-tools/tests/red_green/children.rs` gives the run of one case a `PATH` of
+`reproduce-test`, with a test executable and a `cargo` that are POSIX `sh` stand-ins: each starts the
+test executable in a role of `crates/kestrike-tools/tests/red_green/standins.rs`, and a held attempt or
+build starts `/usr/bin/sleep` by its whole path. They start no interpreter, and no case of the module
+lays or links one. One case of `standins.rs` starts a stand-in through `/usr/bin/env`, by its whole
+path, with SIGSEGV blocked. `crates/kestrike-tools/tests/red_green/children.rs` gives the run of one case a `PATH` of
 one directory that holds a Git wrapper alone, so that both legs run their stand-ins with no other
 program on it, and in two more cases names as the legs' program a shell wrapper
-that records its signal mask or writes a marker and then runs the built binary. The cases that stub the
+that records which signals it ignores or writes a marker and then runs the built binary. One case of
+`crates/kestrike-tools/tests/red_green/signals.rs` starts the test executable in the role of a parent
+recorder from two shell texts, one that starts it as the shell's child and one that becomes it through
+`exec`, as one case of `standins.rs` does from the `exec` text. The cases that stub the
 runner name as the legs' program a POSIX `sh` stub that starts the test executable in a role, which runs
 the built binary and changes what it printed or left. The cases of `crates/kestrike-tools/tests/plant_runner/`
 run the plant runner, whose proof reruns start the built binary again as the tool `reproduce-test`, with a
@@ -712,18 +717,15 @@ registry leaves that blob as it is.
 A recording whose header holds `again` took the rows it names over a later tree: each path of
 `again.paths` taken from the commit `again.commit`, at the blob that `again.blobs` names, or the
 head's `blobs` where `again` holds none, and each path of `again.changed` written from the
-document that holds its text. The fenced tenure model and its
-23 replay traces were laid this way under the 493 tenure rows of `sweep_listing_recorded.json` and
-of `sweep_recorded.json`, the tenure rows of `traces_recorded.json`, `run_recorded.json` and
-`judge_quint/view_recorded.json` and every row of `tests/quint_tenure_replay_recorded.json`. The rows
-`the-workers-option` and `the-tenure-family-runs-a-case` of `tests/quint_check_command_recorded.json` took
-the model alone. Each of these recordings states in `again.command` how the tool
-or the frozen script gave the rows. The frozen tree's `tenure_fixtures.py` is the
-frozen writer with the recipes of the 23 traces, whose lines
-`tests/tenure_fixtures_program_recorded.json` holds;
-`the_tenure_writer_s_document_holds_the_text_of_the_blob_the_traces_recording_names` of
-`crates/kestrike-tools/src/quint_check/sweep_tests.rs` holds those lines to the blob that
-`traces_recorded.json` names.
+document that holds its text. The tenure model whose takeover fences every host other than the
+successor and its 21 replay traces were laid this way under the 500 tenure rows of
+`sweep_listing_recorded.json` and of `sweep_recorded.json`, the tenure rows of
+`traces_recorded.json`, `run_recorded.json` and `judge_quint/view_recorded.json` and every row of
+`tests/quint_tenure_replay_recorded.json`. The rows `the-workers-option` and
+`the-tenure-family-runs-a-case` of `tests/quint_check_command_recorded.json` took the model alone.
+Each of these recordings states in `again.command` how the tool gave the rows. The tool
+`tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
+recording is `quint_check/tenure/writer_recorded.json`.
 
 A header that holds a `note` on the loss family beside `over` was taken with that family's files
 laid over the same tree, as the note states them: `quint/loss.qnt` and the traces of
