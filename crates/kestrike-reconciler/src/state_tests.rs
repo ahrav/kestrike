@@ -898,3 +898,38 @@ fn a_marked_stage_beside_a_watermark_under_a_mount_is_kept_for_the_placement_wit
     );
     println!("body ran {ID}");
 }
+
+#[test]
+fn a_stage_under_a_mount_is_kept_for_its_placement_with_no_step_and_keeps_its_bytes() {
+    const ID: &str = "state::tests::a_stage_under_a_mount_is_kept_for_its_placement_with_no_step_and_keeps_its_bytes";
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let scratch = Counted::new("mounted-stage");
+    let [state, other] = ["state", "other"].map(|name| scratch.path().join(name));
+    for path in [&state, &other] {
+        State::create(path).unwrap().init().unwrap();
+    }
+    let (source, staged) = (other.join(WATERMARK), state.join("watermark.tmp"));
+    fs::write(&staged, b"").unwrap();
+    let files = || [&source, &state.join(WATERMARK)].map(|path| fs::read(path).unwrap());
+    let before = files();
+    if !bound(&source, &staged) {
+        return;
+    }
+    let refused = State::open(&state)
+        .map(drop)
+        .map_err(|error| error.to_string());
+    let kept = format!(
+        "kept the staging entry \"watermark.tmp\" in {}: its open failed: the file watermark.tmp stands on \
+         another mount than its directory",
+        state.display()
+    );
+    assert_eq!(
+        (refused, files()),
+        (Err(kept), before),
+        "(the open of a state directory whose staging name a bind mount of another watermark covers, the \
+         mounted watermark's bytes and the directory's own watermark's)"
+    );
+    println!("body ran {ID}");
+}

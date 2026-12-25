@@ -58,7 +58,8 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   moves that entry aside by hand and puts no staging entry in the place of
   `watermark`; a missing or damaged `watermark` is restored as
   [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. A
-  line whose cause is the `watermark`'s mount gives no such step
+  line whose cause is the mount of the `watermark` or of the kept entry
+  itself gives no such step
   ([State directory](#state-directory)), and a line whose kept entry stands
   beside a `watermark` that the load finds on another mount ends with that
   placement text and gives none either. A line that names a format version
@@ -1065,7 +1066,12 @@ sweep keeps for its layout alone is kept with no look at `watermark`; the
 open then loads `watermark` once to pick the line's step, and where the
 cover stands at that load the line names the entry's bytes, ends with the
 same placement text and gives no step, so the unit stays stopped with both
-files in place.
+files in place. The sweep holds each staging entry it pins to the mount of
+the directory as well, ahead of every read of the entry's bytes: a
+`watermark.tmp` that a mount covers is kept, the open exits 4 with the line
+that names it, whose cause reads
+`its open failed: the file watermark.tmp stands on another mount than its directory`,
+and the line gives no step.
 A cover placed behind the load fails the store client's reload or the next
 raise, whichever comes first. At the reload, once the table is open, the run
 exits 4 with the same line. At a raise the name holds another file than the

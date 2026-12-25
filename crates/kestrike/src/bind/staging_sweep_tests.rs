@@ -930,3 +930,70 @@ fn the_sweep_leaves_a_whole_file_at_a_record_s_displaced_name_and_reports_nothin
         assert_eq!(reached, removal, "{sweep}: one unlink, the staging file's");
     }
 }
+
+thread_local! {
+    static PROVED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+const COUNTED: super::mappings::Family<'static> = super::mappings::Family {
+    names: &|name| name == b"record",
+    bound: 64,
+    whole: &|_, _| {
+        PROVED.set(PROVED.get() + 1);
+        Ok(true)
+    },
+};
+
+/// If the mount comparison fails, the sweep preserves the staging entry's bytes whether the entry is empty or
+/// whole. The sweep marks the entry as misplaced, reports the mount-read error, and stops processing the entry
+/// before the family's proof, unlink, or directory sync.
+#[test]
+fn the_sweep_keeps_a_staging_file_whose_mount_comparison_fails_ahead_of_its_proof_and_its_unlink() {
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let unread = "kept the staging entry \"record.tmp\": its open failed: the mount of the file record.tmp or of \
+                  its directory could not be read: Too many open files (os error 24)";
+    for (case, bytes, proofs) in [("empty", &b""[..], 0), ("whole", &b"a whole record"[..], 1)] {
+        let dir = scratch("unplaced");
+        private(&dir.join("record.tmp"), bytes);
+        let held = HeldDirectory::open(&dir).unwrap();
+        let sweep = || {
+            SCRIPT.set(Some(Script {
+                outcomes: Vec::new(),
+                reached: Vec::new(),
+                observe: Box::new(|_| {}),
+            }));
+            PROVED.set(0);
+            let kept = swept(&held, owner, &[COUNTED]);
+            let reached = SCRIPT.take().unwrap().reached;
+            let misplaced: Vec<bool> = kept.iter().map(KeptStaging::misplaced).collect();
+            let left = fs::read(dir.join("record.tmp")).ok();
+            (reports(&kept), misplaced, PROVED.get(), reached.len(), left)
+        };
+        super::UNREAD.set(Some(libc::EMFILE));
+        let refused = sweep();
+        let compared = super::UNREAD.take().is_none();
+        let control = sweep();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            (refused, compared),
+            (
+                (
+                    vec![unread.to_owned()],
+                    vec![true],
+                    0,
+                    0,
+                    Some(bytes.to_vec())
+                ),
+                true
+            ),
+            "{case}: ((the report, the entry reads as misplaced, the proof's calls, the steps reached, the \
+             entry's bytes), the sweep's pin of the entry took the fault)"
+        );
+        assert_eq!(
+            control,
+            (Vec::new(), Vec::new(), proofs, 3, None),
+            "{case}: with the mount read, the sweep removes the entry: an unlink, the directory's open and \
+             its sync"
+        );
+    }
+}

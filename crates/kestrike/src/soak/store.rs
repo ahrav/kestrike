@@ -2277,6 +2277,9 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         let entry = (entry.dev(), entry.ino());
         (kept.iter()).find_map(|(file, what)| (*file == entry).then_some(*what))
     };
+    let held = crate::bind::HeldDirectory::duplicate(dir.0.as_fd()).map_err(|error| {
+        format!("soak store: the store directory cannot be held for the reset's read of its entries, and nothing is removed: {error}")
+    })?;
     let (dir, owner) = store_dir(lock)?;
     let mut names = dir.names().map_err(|error| {
         format!("soak store: the store directory cannot be listed, and nothing is removed: {error}")
@@ -2298,6 +2301,11 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
             return Err(format!(
                 "soak store: the entry {name:?} of the store directory is {what} under another name, which a reset keeps; nothing is removed"
             ));
+        held.placed(std::ffi::OsStr::new(name)).map_err(|error| {
+            format!(
+                "soak store: the entry {name:?} cannot be held to the store directory's mount, and nothing is removed: {error}"
+            )
+        })?;
         }
         listed.push((entry.dev(), entry.ino()));
     }
@@ -2328,6 +2336,11 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
             return Err(format!(
                 "local records: the entry {name:?} of the state directory is {what} under another name, which a reset keeps; nothing is removed"
             ));
+        state.placed(name).map_err(|error| {
+            format!(
+                "local records: the entry {name:?} cannot be held to the state directory's mount, and nothing is removed: {error}"
+            )
+        })?;
         }
         recorded.push((name.clone(), (entry.dev(), entry.ino())));
     }

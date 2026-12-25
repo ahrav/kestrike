@@ -448,47 +448,90 @@ fn a_stage_kept_for_its_own_bytes_takes_its_step_at_the_open_from_one_load_of_th
     type Fault = &'static std::thread::LocalKey<std::cell::Cell<Option<i32>>>;
     let read: Fault = &crate::storage::store::READ_ERRNO;
     let mount: Fault = &crate::bind::UNREAD;
-    let placement = "the mount of the file watermark or of its directory could not be read: Too many open files \
-                     (os error 24); keep each file at that name and beneath a mount on it as it stands, restore \
-                     nothing and start no further run: escalate with this line, the kernel release (`uname \
-                     -r`) and what `findmnt` prints for that name";
-    type Row<'a> = (&'a str, Option<u16>, u32, Option<(Fault, i32)>, &'a str);
+    let unread_mount = |name: &str| {
+        format!(
+            "the mount of the file {name} or of its directory could not be read: Too many open files (os error \
+             24)"
+        )
+    };
+    let escalate = "keep each file at that name and beneath a mount on it as it stands, restore nothing and \
+                    start no further run: escalate with this line, the kernel release (`uname -r`) and what \
+                    `findmnt` prints for that name";
+    let placement = format!("{}; {escalate}", unread_mount("watermark"));
+    let unplaced = format!("its open failed: {}", unread_mount("watermark.tmp"));
+    let (exact, proof) = ("watermark.tmp", "bytes its record's proof refuses");
+    type Row<'a> = (
+        &'a str,
+        Option<u16>,
+        u32,
+        Option<(Fault, i32)>,
+        (&'a str, &'a str),
+        &'a str,
+    );
     let unread_step = "the watermark beside it states format version 4, this build reads versions 2 and 3: keep \
                        both files in place and run the binary that wrote the watermark; where that binary keeps \
                        the entry as well, see RB-bind-volume step 3";
-    let rows: [Row<'_>; 5] = [
+    let rows: [Row<'_>; 6] = [
         (
             "own-stage-read",
             None,
             0o600,
             None,
+            (exact, proof),
             "see RB-bind-volume step 3",
         ),
-        ("own-stage-unread", Some(4), 0o600, None, unread_step),
-        ("own-stage-unread-shared", Some(4), 0o644, None, unread_step),
+        (
+            "own-stage-unread",
+            Some(4),
+            0o600,
+            None,
+            (exact, proof),
+            unread_step,
+        ),
+        (
+            "own-stage-unread-shared",
+            Some(4),
+            0o644,
+            None,
+            (exact, proof),
+            unread_step,
+        ),
         (
             "own-stage-failed",
             Some(4),
             0o600,
             Some((read, libc::EIO)),
+            (exact, proof),
             "keep both files in place: the read of the watermark beside it failed and told no format version: \
              Input/output error (os error 5)",
         ),
         (
-            "own-stage-misplaced",
+            "own-stage-unplaced",
             Some(4),
             0o600,
             Some((mount, libc::EMFILE)),
-            placement,
+            (exact, &unplaced),
+            escalate,
+        ),
+        (
+            "respelled-stage-misplaced",
+            Some(4),
+            0o600,
+            Some((mount, libc::EMFILE)),
+            (
+                "WATERMARK.tmp",
+                "another spelling of a record's staging name",
+            ),
+            &placement,
         ),
     ];
     let past = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-    for (case, version, mode, fault, step) in rows {
+    for (case, version, mode, fault, (name, cause), step) in rows {
         let state = state(case);
         let mut lock = lock(&state);
         volume_session(&mut lock, "vol-0a").unwrap();
         let store = state.join(STORE_DIR);
-        let (watermark, stage) = (store.join("watermark"), store.join("watermark.tmp"));
+        let (watermark, stage) = (store.join("watermark"), store.join(name));
         let own = fs::read(&watermark).unwrap();
         let unread = under_version(&own, 4);
         if let Some(version) = version {
@@ -520,15 +563,14 @@ fn a_stage_kept_for_its_own_bytes_takes_its_step_at_the_open_from_one_load_of_th
         drop(lock);
         remove(&state);
         let line = format!(
-            "soak watermark: kept the staging entry \"watermark.tmp\" in {}: bytes its record's proof refuses; \
-             {step}",
+            "soak watermark: kept the staging entry {name:?} in {}: {cause}; {step}",
             shown.display()
         );
         assert_eq!(
             (refused, took, stand),
             (("other", line), true, (true, true, true)),
-            "{case}: ((the class, the refusal), the open's load of the log took the fault, (the log holds its \
-             bytes, the log keeps the modification time set ahead of the open, the stage holds its bytes))"
+            "{case}: ((the class, the refusal), the open took the fault, (the log holds its bytes, the log keeps \
+             the modification time set ahead of the open, the stage holds its bytes))"
         );
     }
 }
@@ -4279,6 +4321,73 @@ fn a_reset_empties_the_volume_s_records_keeps_the_host_s_identity_and_seeds_noth
         fs::remove_file(state.join(name)).unwrap();
     }
     remove(&state);
+}
+
+/// If a mount comparison fails, reset reports the entry name and the mount read error before any unlink.
+#[test]
+fn a_reset_refuses_an_entry_whose_mount_comparison_fails_and_removes_nothing() {
+    let unread = |name: &str| {
+        format!(
+            "the mount of the file {name} or of its directory could not be read: Too many open files (os error \
+             24)"
+        )
+    };
+    for (case, stored) in [
+        ("reset-store-entry-unplaced", true),
+        ("reset-local-record-unplaced", false),
+    ] {
+        let state = state(case);
+        let mut lock = lock(&state);
+        match stored {
+            true => drop(volume_session(&mut lock, "vol-0a").unwrap()),
+            false => drop(store_dir(&lock).unwrap()),
+        }
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        let store = state.join(STORE_DIR);
+        let stood = [contents(&store), contents(&state)];
+        let lines: Vec<String> = match stored {
+            true => (names(&store).iter())
+                .map(|name| {
+                    format!(
+                        "soak store: the entry {name:?} cannot be held to the store directory's mount, and \
+                         nothing is removed: {}",
+                        unread(name)
+                    )
+                })
+                .collect(),
+            false => vec![format!(
+                "local records: the entry \"authority\" cannot be held to the state directory's mount, and \
+                 nothing is removed: {}",
+                unread("authority")
+            )],
+        };
+        crate::bind::UNREAD.set(Some(libc::EMFILE));
+        let (refused, reached) = scripted_run(&[], |_| {}, || emptied(&mut lock, &[]));
+        let compared = crate::bind::UNREAD.take().is_none();
+        let removals = (reached.iter())
+            .filter(|(step, _)| *step == RecordStep::Unlink)
+            .count();
+        let stands = [contents(&store), contents(&state)] == stood;
+        let control = emptied(&mut lock, &[]);
+        drop(lock);
+        remove(&state);
+        assert_eq!(
+            (
+                refused.is_err_and(|line| lines.contains(&line)),
+                compared,
+                removals,
+                stands
+            ),
+            (true, true, 0, true),
+            "{case}: (the reset ends with the entry named and its mount's read error, the reset's pin of the \
+             entry took the fault, the unlinks reached, every entry holds its bytes)"
+        );
+        assert_eq!(
+            control,
+            Ok(if stored { 4 } else { 1 }),
+            "{case}: the control reset removes the store's entries and the local record"
+        );
+    }
 }
 
 /// A reset removes records alone: a directory among the store directory's entries refuses it, and every

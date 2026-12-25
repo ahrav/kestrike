@@ -898,3 +898,110 @@ fn a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write() {
         },
     );
 }
+
+fn staged_at() -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000)
+}
+
+fn file_at_the_watermark_s_staging_name(root: &Path) -> Result<Vec<String>, i32> {
+    use crate::bind::record_step::{RecordStep, scripted_run};
+    let mut lock = super::locked_under(root)?;
+    let store = Path::new("/state").join(STORE_DIR);
+    let log = store.join("watermark");
+    mount_code(
+        Path::new("/beside/watermark"),
+        &store.join("watermark.tmp"),
+        c"",
+        libc::MS_BIND,
+    )?;
+    let written = |log: &Path| fs::metadata(log).and_then(|log| log.modified()).ok();
+    let (opened, reached) = scripted_run(
+        &[],
+        |_| {},
+        || volume_session(&mut lock, "vol-0a").map(|_| "opened"),
+    );
+    let changes = |(step, _): &&(RecordStep, _)| {
+        matches!(
+            step,
+            RecordStep::Write | RecordStep::FileSync | RecordStep::Unlink
+        )
+    };
+    let changes = reached.iter().filter(changes).count();
+    let unwritten = written(&log) == Some(staged_at());
+    let stood = super::names(&store);
+    let reset = emptied(&mut lock, &[]);
+    let stands = super::names(&store) == stood;
+    Ok(vec![
+        format!(
+            "an open: {opened:?}; write, sync and unlink steps reached: {changes}; the log keeps its \
+             modification time: {unwritten}"
+        ),
+        format!("a reset: {reset:?}; every entry of the store directory stands: {stands}"),
+    ])
+}
+
+/// The bind mount exposes a copy of the store's own `watermark` at `watermark.tmp`. The open's sweep rejects
+/// `watermark.tmp` on mount identity before any write, file sync, or unlink. The reset rejects the same entry
+/// and preserves every name in the store directory.
+#[test]
+fn a_file_mounted_at_the_watermark_s_staging_name_is_refused_ahead_of_every_write_and_removal() {
+    run_body(
+        "soak::store::tests::record_mount::a_file_mounted_at_the_watermark_s_staging_name_is_refused_ahead_of_every_write_and_removal",
+        DEADLINE,
+        || {
+            let root = super::mount_root("stage-mount");
+            let state = root.join("state");
+            let mut lock = super::lock(&state);
+            volume_session(&mut lock, "vol-0a").unwrap();
+            drop(lock);
+            let store = state.join(STORE_DIR);
+            let mounted = root.join("beside/watermark");
+            fs::copy(store.join("watermark"), &mounted).unwrap();
+            super::staged(&store.join("watermark.tmp"), b"");
+            let log = OpenOptions::new()
+                .write(true)
+                .open(store.join("watermark"))
+                .unwrap();
+            log.set_modified(staged_at()).unwrap();
+            drop(log);
+            let kept = [
+                mounted,
+                store.join("watermark.tmp"),
+                store.join("watermark"),
+            ];
+            let before = kept.each_ref().map(|path| fs::read(path).ok());
+            let seen = rows_of(&root, file_at_the_watermark_s_staging_name);
+            let after = kept.each_ref().map(|path| fs::read(path).ok());
+            fs::remove_dir_all(&root).unwrap();
+            let Some(seen) = seen else {
+                return not_run(REFUSED_MOUNT);
+            };
+            let cause = format!("the file watermark.tmp {OTHER_MOUNT}");
+            let open = format!(
+                "soak watermark: kept the staging entry \"watermark.tmp\" in /state/soak-store: its open failed: \
+                 {cause}; {UNPLACED}"
+            );
+            let reset = format!(
+                "soak store: the entry \"watermark.tmp\" cannot be held to the store directory's mount, and \
+                 nothing is removed: {cause}"
+            );
+            assert_eq!(
+                seen,
+                [
+                    format!(
+                        "an open: Err({open:?}); write, sync and unlink steps reached: 0; the log keeps its \
+                         modification time: true"
+                    ),
+                    format!(
+                        "a reset: Err({reset:?}); every entry of the store directory stands: true"
+                    ),
+                ],
+                "the open and the reset each refuse the mounted file with its placement and change nothing"
+            );
+            assert!(
+                before == after && before.iter().all(Option::is_some),
+                "the mounted file, the entry beneath the mount and the log keep their bytes"
+            );
+        },
+    );
+}
