@@ -4,8 +4,8 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use super::super::OwnerLock;
 use super::super::fixture::temp_base;
@@ -17,6 +17,8 @@ use crate::exact_child;
 
 /// Bounds the fresh process of a case that changes its process's limits from its spawn.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+/// How long the writer of the concurrent case replaces the file for its reader's reads.
+const REPLACED: Duration = Duration::from_secs(30);
 
 /// A private directory of the case's own, which stands for a state directory, and its descriptor.
 fn state(tag: &str) -> (PathBuf, HeldDirectory) {
@@ -45,10 +47,11 @@ fn report(dir: &Path) -> (Vec<u8>, u32) {
 
 /// Each install leaves the report file holding that seal's bytes alone, at mode `0o600`, and no other entry:
 /// a longer seal over a shorter one and a shorter over a longer, over a staging entry an earlier install
-/// left, over bytes of another writer at the report's name, and over a link there, whose target keeps its
-/// bytes. An acquisition of the owner lock leaves the report file and an entry at its staging name as they
-/// stood. A writer that wrote into the standing file would keep the longer seal's tail and write through
-/// the link.
+/// left, over bytes of another writer at the report's name, over a link there and over a link at the staging
+/// name, each of whose targets keeps its bytes. An acquisition of the owner lock leaves the report file and
+/// an entry at its staging name as they stood. A writer that wrote into the standing file would keep the
+/// longer seal's tail and write through the link, and one that opened its staging name without an exclusive
+/// create would write through the link there and publish it.
 #[test]
 fn each_install_leaves_the_report_file_holding_one_seal_alone_at_mode_0600() {
     let (dir, held) = state("report-install");
@@ -81,6 +84,12 @@ fn each_install_leaves_the_report_file_holding_one_seal_alone_at_mode_0600() {
     install(&held, &long).unwrap();
     assert_eq!(report(&dir), (long.clone(), 0o600));
     assert_eq!(fs::read(&target).unwrap(), b"the link's target");
+    symlink(&target, &staging).unwrap();
+    install(&held, &short).unwrap();
+    assert_eq!(report(&dir), (short, 0o600));
+    assert_eq!(fs::read(&target).unwrap(), b"the link's target");
+    assert_eq!(names(&dir), ["elsewhere", REPORT_NAME]);
+    install(&held, &long).unwrap();
     fs::remove_file(&target).unwrap();
     fs::write(&staging, b"an install that was cut short").unwrap();
     drop(OwnerLock::acquire(&dir).expect("the owner lock of the directory"));
@@ -94,43 +103,50 @@ fn each_install_leaves_the_report_file_holding_one_seal_alone_at_mode_0600() {
 
 /// A reader that opens the report file's name while it is replaced reads one seal whole at each read: its
 /// bytes are those of one of the two seals the writer alternates, a long one and a short one, and of no
-/// part or mix of them. A writer that truncated the standing file and wrote into it would hand a reader an
-/// empty file, a part of a seal, or the head of one seal before the tail of the other.
+/// part or mix of them, and the name links a file at each open. The writer replaces the file until the
+/// reader has read each seal 500 times, so the reads fall among the replacements. A writer that removed
+/// the standing file ahead of its rename would leave a reader no file, and one that truncated the standing
+/// file and wrote into it would hand a reader an empty file, a part of a seal, or the head of one seal
+/// before the tail of the other.
 #[test]
 fn a_reader_finds_one_seal_whole_at_each_read_while_the_report_file_is_replaced() {
-    const INSTALLS: usize = 400;
+    const EACH: usize = 500;
     let (dir, held) = state("report-read");
     let seals = [vec![0xA5; 61_000], vec![0x5A; 300]];
     install(&held, &seals[0]).unwrap();
+    let read = [AtomicUsize::new(0), AtomicUsize::new(0)];
     let done = AtomicBool::new(false);
-    let path = dir.join(REPORT_NAME);
-    let reads = std::thread::scope(|scope| {
+    let path = dir.join("report");
+    let installs = std::thread::scope(|scope| {
         let reader = scope.spawn(|| {
-            let mut reads = 0_usize;
-            loop {
-                // The flag is read ahead of the read, so one read follows the last install.
-                let last = done.load(Ordering::Acquire);
+            while !done.load(Ordering::Acquire) {
                 let bytes = fs::read(&path).expect("the report file's read");
-                assert!(
-                    seals.contains(&bytes),
-                    "a read of {} bytes that begin {:?} is no seal whole",
-                    bytes.len(),
-                    &bytes[..bytes.len().min(4)]
-                );
-                reads += 1;
-                if last {
-                    return reads;
-                }
+                let Some(seal) = seals.iter().position(|seal| *seal == bytes) else {
+                    panic!(
+                        "a read of {} bytes that begin {:?} is no seal whole",
+                        bytes.len(),
+                        &bytes[..bytes.len().min(4)]
+                    );
+                };
+                read[seal].fetch_add(1, Ordering::AcqRel);
             }
         });
-        for turn in 1..=INSTALLS {
-            install(&held, &seals[turn % 2]).unwrap();
+        let bound = Instant::now() + REPLACED;
+        let mut installs = 0_usize;
+        let short = || (read.iter()).any(|count| count.load(Ordering::Acquire) < EACH);
+        while short() && !reader.is_finished() {
+            assert!(
+                Instant::now() < bound,
+                "the reader read each seal {EACH} times: not reached in {REPLACED:?}"
+            );
+            installs += 1;
+            install(&held, &seals[installs % 2]).unwrap();
         }
         done.store(true, Ordering::Release);
-        reader.join().expect("the reader's thread")
+        reader.join().expect("the reader's thread");
+        installs
     });
-    assert!(reads >= 1, "the reader read the file");
-    assert_eq!(report(&dir), (seals[INSTALLS % 2].clone(), 0o600));
+    assert_eq!(report(&dir), (seals[installs % 2].clone(), 0o600));
     assert_eq!(names(&dir), [REPORT_NAME]);
     fs::remove_dir_all(&dir).unwrap();
 }
