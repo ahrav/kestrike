@@ -158,6 +158,157 @@ fn a_signal_recorded_as_the_wait_reads_the_leader_s_end_stops_the_group() {
     assert_eq!(*lines.borrow(), [] as [String; 0]);
 }
 
+/// `stopped_in_the_grace` runs a drain whose grace meets the stop `stop` and asserts what the
+/// supervisor does with it. The leader ignores TERM ahead of its fork, so its member ignores the
+/// drain's TERM and the grace holds a running member. The pass over the group numbered `pass`
+/// behind the TERM records `stop`, and each pass and pause ahead of it is a real one. The grace's
+/// wait makes its first pass ahead of its first reading of the stop, whatever its clock reads, so
+/// a stop at pass 1 stands at that reading and a stop at pass 2 arrives behind it, inside the
+/// grace: a drain that holds no grace makes one pass and records no stop there, and a grace that
+/// reads the stop once and keeps the answer goes on behind it. The second pass comes only where
+/// the grace's bound has not passed at the wait's first reading of its clock, so a run at pass 2
+/// requires the recorded stop where the KILL came less than `GRACE` behind the TERM. Each later
+/// pass and each pause ahead of the KILL counts as a further step of the grace and returns at
+/// once, the pass with the answer that no member runs: a supervisor that goes on with the grace
+/// behind the stop, in one pause or in many or in passes with no pause, reaches its KILL and
+/// fails the count with no wait for the grace's end. The count holds the supervisor's calls of
+/// the kernel's `live` and `pause` and no wait made past them, and the probe, the launch and the
+/// command's wait ahead of the drain keep their own clocks. The first pass behind the KILL
+/// answers that a member runs, whatever the group holds, where less than `REAP` has passed since
+/// the KILL, and the case requires a real pass that finds the group empty with the leader
+/// unreaped: a supervisor that reaps its leader behind a stopped drain with no pass behind the
+/// KILL, or with one whose answer it drops, fails there. Once `REAP` has passed, the wait behind
+/// the KILL makes one last pass, and that pass stays a real one. The shell's job control is off,
+/// so that a shell which would give a background start a group of its own keeps the member in
+/// the leader's group. The member is a read of a pipe whose write end the case holds to its end,
+/// with its output and error stream on the null device: nothing is written to the pipe, and a
+/// member that a failed run leaves ends as the case ends. Under an exported `TMOUT` the `read` of
+/// a Bash ends by itself after that many seconds, so the member runs until the KILL only where
+/// the run is not held that long. The shell copies the pipe to descriptor 3 ahead of the
+/// background start, which with job control off takes its input from the null device.
+fn stopped_in_the_grace(stop: libc::c_int, pass: u32) {
+    let interrupt = Interrupt::new();
+    let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let (group, further, at_kill) = (Cell::new(0), Cell::new(0), Cell::new(None));
+    let (passes, behind, emptied) = (Cell::new(0), Cell::new(0), Cell::new(None));
+    let (termed, killed) = (Cell::new(None::<Instant>), Cell::new(None::<Instant>));
+    let in_grace = || *sends.borrow() == [libc::SIGTERM];
+    let pause = |time: Duration| {
+        if in_grace() && interrupt.recorded().is_some() {
+            further.set(further.get() + 1);
+            return Ok(());
+        }
+        (Kernel::REAL.pause)(time)
+    };
+    let live = |leader: u32| {
+        if in_grace() {
+            if interrupt.recorded().is_some() {
+                further.set(further.get() + 1);
+                return Ok(false);
+            }
+            passes.set(passes.get() + 1);
+            if passes.get() == pass {
+                interrupt.record(stop);
+            }
+        }
+        let scripted = killed.get().is_some_and(|at| at.elapsed() < REAP);
+        if scripted && behind.replace(behind.get() + 1) == 0 {
+            return Ok(true);
+        }
+        let runs = (Kernel::REAL.live)(leader)?;
+        if killed.get().is_some() && !runs {
+            emptied.set(process::held(leader).ok());
+        }
+        Ok(runs)
+    };
+    let signal = |to: libc::pid_t, signal: libc::c_int| {
+        if signal == libc::SIGTERM {
+            termed.set(Some(Instant::now()));
+        }
+        if signal == libc::SIGKILL {
+            let leader = to.unsigned_abs();
+            let member = (Kernel::REAL.live)(leader).ok();
+            at_kill.set(Some((process::held(leader).ok(), member)));
+            killed.set(Some(Instant::now()));
+        }
+        group.set(to);
+        sends.borrow_mut().push(signal);
+        (Kernel::REAL.signal)(to, signal)
+    };
+    let (input, _held) = io::pipe().expect("the member's pipe is made");
+    let prepare = |command: &mut Command| {
+        command.stdin(input.try_clone().expect("the pipe's read end is copied"));
+    };
+    let kernel = Kernel {
+        signal: &signal,
+        live: &live,
+        pause: &pause,
+        prepare: &prepare,
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let command = words(&[
+        "sh",
+        "-c",
+        "set +m; trap '' TERM; exec 3<&0; read -r end <&3 > /dev/null 2>&1 & exit 6",
+    ]);
+    let request = Request {
+        drain: true,
+        ..requested(Duration::from_secs(30), "30", &command)
+    };
+    let code = supervised(&request, &kernel, &interrupt);
+    let leader = group.get().unsigned_abs();
+    let run = format!("the stop {stop} recorded at pass {pass} of the grace");
+    assert_eq!(
+        (code, lines.into_inner()),
+        (6, Vec::<String>::new()),
+        "{run}"
+    );
+    assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL], "{run}");
+    let inside = termed
+        .get()
+        .zip(killed.get())
+        .is_some_and(|(termed, killed)| killed.duration_since(termed) < super::GRACE);
+    if pass == 1 || inside {
+        assert_eq!(
+            interrupt.recorded(),
+            Some(stop),
+            "{run}: no pass of the grace recorded it"
+        );
+    }
+    assert_eq!(
+        further.get(),
+        0,
+        "{run}: passes and pauses of the grace between the recorded stop and the KILL"
+    );
+    assert_eq!(
+        at_kill.get(),
+        Some((Some(Held::Ended(6)), Some(true))),
+        "{run}: the leader is unreaped and the member runs at the KILL"
+    );
+    assert_eq!(
+        emptied.get(),
+        Some(Held::Ended(6)),
+        "{run}: no pass behind the KILL found the group empty with the leader unreaped"
+    );
+    assert_eq!(
+        (left(leader), (Kernel::REAL.live)(leader).ok()),
+        (Some(Held::Gone), Some(false)),
+        "{run}: the leader is reaped and no member of its group runs behind the return"
+    );
+}
+
+/// A drain's grace ends at each signal that the tool records, where the stop stands at the
+/// grace's first reading of it and where it arrives behind that reading. The case records the
+/// signal itself, so it holds nothing of the handlers that record one.
+#[test]
+fn a_stop_recorded_inside_a_drain_s_grace_kills_the_group_with_no_further_pause() {
+    for stop in process::SIGNALS {
+        stopped_in_the_grace(stop, 1);
+    }
+    stopped_in_the_grace(libc::SIGTERM, 2);
+}
+
 /// The drain and deadline cases inject `EPERM` when `supervised` sends `SIGKILL`. The SIGTERM case
 /// injects `EPERM` into each state reading after `SIGKILL`. Each case returns `UNREAD`.
 #[test]

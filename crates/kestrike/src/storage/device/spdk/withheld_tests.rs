@@ -48,6 +48,9 @@ struct Rig {
     arena: BufferArena<TestPlatform>,
 }
 
+/// The rig of one case at `bdf`. The rig puts nothing into the process's set of attached addresses; the case's
+/// attach does, and the cases of a test process share that set, so `bdf` is an address that no other case of the
+/// process uses. `recorded_attach` of `attach_tests.rs` states the rule, which nothing checks.
 fn rig(bdf: &str) -> Rig {
     let setup = bound(bdf);
     stamp_mark(setup.host(), bdf, MARK);
@@ -627,7 +630,7 @@ fn a_fresh_install_whose_metadata_provider_unwinds_hands_the_driver_back_for_its
             panic!("the metadata provider unwinds at {path}")
         }
     }
-    handed_back_behind_an_unwind("0000:b7:1f.0", &Unwinding);
+    handed_back_behind_an_unwind("0000:b8:17.0", &Unwinding);
 }
 
 /// A metadata provider that unwinds with a payload whose own drop unwinds: the install contains the disposal of
