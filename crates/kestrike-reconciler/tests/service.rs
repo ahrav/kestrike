@@ -2133,8 +2133,8 @@ mod verdicts {
     }
 
     impl VolumeSource for Injected {
-        /// A failed listing leaves one sighting, as the service's listing leaves the rows it read ahead of its
-        /// refusal. The command prints no line of it.
+        /// A failed listing leaves one sighting, as the service's listing leaves the sightings of the rows it
+        /// read ahead of its refusal. The command prints no line of it.
         fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
             assert!(self.calls.is_empty(), "a second call of the volume source");
             self.calls.push(zone);
@@ -2171,11 +2171,13 @@ mod verdicts {
     /// The first failure a failed listing names.
     const REFUSED: &str = "DescribeVolumes answered HTTP 403 with the code UnauthorizedOperation";
 
-    /// A failed listing names [`REFUSED`], as the service's listing names the first failure of a read that
-    /// returned `Unlisted`; a listing that returned its rows names none.
+    /// A failed listing names [`REFUSED`] behind its call, as the service's listing names the first failure of a
+    /// read that returned `Unlisted`; a source that was not called names none, and a listing that returned its
+    /// rows names none.
     impl Refused for Injected {
         fn refused(&self) -> Option<String> {
-            (self.answer.as_ref().err()).map(|Unlisted| REFUSED.to_owned())
+            let failed = !self.calls.is_empty() && self.answer.is_err();
+            failed.then(|| REFUSED.to_owned())
         }
     }
 

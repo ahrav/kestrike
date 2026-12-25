@@ -41,8 +41,8 @@ impl FakeVolumes {
 }
 
 impl VolumeSource for FakeVolumes {
-    /// A failed listing leaves one sighting, as the service's listing leaves the rows it read ahead of its
-    /// refusal. A run prints no line of it.
+    /// A failed listing leaves one sighting, as the service's listing leaves the sightings of the rows it read
+    /// ahead of its refusal. A run prints no line of it.
     fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
         self.calls.push(zone);
         self.sighted = match self.answer {
