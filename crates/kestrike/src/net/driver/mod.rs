@@ -466,8 +466,6 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             deferred
                 || (self.operations.slot_mut(at)).is_some_and(|(_, operation)| {
                     let (router, clients) = (&mut self.router, &mut self.clients);
-                    // Whether this pass offered the operation to an engine.
-                    let mut offered = false;
                     // OFFERED ONCE A PEER: the operation walks its slot's endpoints in order, to the next one only past a refusal with nothing sent or a fault, and ends past the last.
                     let waits = operation.waiting() && {
                         let (slot, saved) = operation.stands();
@@ -489,7 +487,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                                 if operation.rooms().iter().any(held) {
                                     break true;
                                 }
-                                // NO FURTHER INVALIDATE BEHIND A REFUSED SEND: this endpoint's transport refused or failed an INVALIDATE of this pass while its session stood, so the invalidate keeps its place unoffered, spends no send sequence and no request field, and waits for the turn that this one asks for at once.
+                                // NO FURTHER INVALIDATE BEHIND A REFUSED SEND: this endpoint's transport refused or failed an INVALIDATE of this pass while its session stood, so the invalidate keeps its place unoffered, spends no send sequence and no request field, and waits for the turn that this one asks for at once. No call runs for it, so it lifts no stop.
                                 let stopped =
                                     router.peer(endpoint).send_refused && operation.unsent();
                                 #[cfg(test)]
@@ -497,13 +495,16 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                                 if stopped {
                                     break true;
                                 }
-                                offered = true;
                                 let turn = router.turn(endpoint, now_us);
                                 let (client, counted) =
                                     (&mut clients[endpoint], &mut self.refusals);
                                 match operation.offer(client, self.limits, turn, counted) {
                                     Offered::Admitted => {
                                         joined(&mut self.invalidates, at, operation);
+                                        // AN OFFERED INVALIDATE LIFTS EVERY STOP, here one the transport took: its send ran the caller's transport inside this pass, which may have dropped a lease that an earlier client of its release board handed out, and so returned receive boxes.
+                                        if operation.invalidation().is_some() {
+                                            self.stops.lift();
+                                        }
                                         break false;
                                     }
                                     Offered::Waits(room) => {
@@ -511,6 +512,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                                             Some(room) => self.stops.set(endpoint, room),
                                             // An invalidate's wait names no room: its frame was not taken, where it failed to encode or tag or the transport refused or failed it, or the engine left it unsent for a spent send sequence and ended the session. The engine's state reads `Active` behind either, so the observer tells them apart: its active session is gone where the sequence was spent. Only a frame not taken under a session that stands holds the endpoint's later INVALIDATEs of this pass back; behind the engine's own refusal each is offered and meets the refusal for no session.
                                             None => {
+                                                // AN OFFERED INVALIDATE LIFTS EVERY STOP, here one that stayed unsent: where its frame reached the transport, the send ran the caller's transport, which may have returned receive boxes as a taken one's does, and where the engine left it unsent, its session ended, and the requests the session held with it.
+                                                self.stops.lift();
                                                 let stands = clients[endpoint].observe().active;
                                                 router.peer_mut(endpoint).send_refused =
                                                     stands.is_some();
@@ -531,13 +534,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                             place = earlier.unwrap_or(place.max(saved) + 1);
                         }
                     };
-                    // AN OFFERED INVALIDATE LIFTS EVERY STOP. One the transport took or refused ran the caller's transport inside this pass, which may have dropped a lease that an earlier client of its release board handed out, and so returned receive boxes; one the engine left unsent may have ended its session, and the requests the session held with it. One held back behind a refused send was not offered: no call ran for it, and it lifts nothing.
+                    // An invalidate that still waits behind its walk stayed unsent, offered or held back, and one the transport took is sent and pending.
                     let (left, taken) = (operation.unsent(), operation.invalidation().is_some());
                     unsent |= left;
                     sent |= taken;
-                    if offered && (left || taken) {
-                        self.stops.lift();
-                    }
                     waits
                 })
         });
