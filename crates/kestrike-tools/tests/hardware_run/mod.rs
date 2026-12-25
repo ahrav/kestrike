@@ -3,6 +3,7 @@
 #![cfg(target_os = "linux")]
 
 mod fixture;
+mod run_files;
 mod ways_out;
 
 use std::fs;
@@ -83,16 +84,19 @@ fn evidenced(state: &mut State) {
 /// with every declared witness printed: a missing fault witness or one member short of the
 /// retained set leaves that witness missing, and the process-kill package is unrun without the
 /// abrupt-death evidence. The judge refuses a credited receipt once the profile is pending again
-/// or the row is unsupported.
+/// or the row is unsupported. Every run takes the observer directory of the default place, where
+/// the judge reads each credited case's exit event.
 #[test]
 fn the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_supported_row() {
     let mut state = State::new();
     evidenced(&mut state);
+    let observer = state.observer();
+    let observed = ["--observer", observer.as_str()];
     let [residual, persisted] = package_lines();
     let whole = |fault: &'static str| [fault, RETAINED, residual.as_str(), persisted.as_str()];
     for package in packages() {
         state.plan(&package.case, &whole(package.fault));
-        let ran = state.lane(package.profile, &[]);
+        let ran = state.lane(package.profile, &observed);
         assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
         let failure = format!("Inconclusive: {PENDING}");
         assert_eq!(member(&ran.section(), "first_failure"), text(&failure));
@@ -103,7 +107,7 @@ fn the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_suppor
     }
     for package in packages() {
         state.plan(&package.case, &whole(package.fault));
-        let ran = state.lane(package.profile, &[]);
+        let ran = state.lane(package.profile, &observed);
         assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
         let receipt = ran.receipt_path();
         let (code, line) = state.judge(package.profile, &[&receipt]);
@@ -125,7 +129,7 @@ fn the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_suppor
             (&one_short[..], "observe: retained S 23/23 "),
         ] {
             state.plan(&package.case, observe);
-            let ran = state.lane(package.profile, &[]);
+            let ran = state.lane(package.profile, &observed);
             assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
             let case = first_case(&ran.section());
             assert_eq!(
@@ -137,7 +141,7 @@ fn the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_suppor
     state.environment.retain(|(name, _)| name != EVIDENCE);
     let [_, killed] = packages();
     state.plan(&killed.case, &whole(killed.fault));
-    let ran = state.lane(killed.profile, &[]);
+    let ran = state.lane(killed.profile, &observed);
     assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
     let Value::String(failure) = member(&ran.section(), "first_failure") else {
         panic!("the run records its first failure: {}", ran.out);
