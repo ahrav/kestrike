@@ -7569,9 +7569,14 @@
       "required": {
         "kestrike_tools": {
           "modules": [
+            "hardware_host::launch::tests",
             "kani"
           ],
           "tests": [
+            "hardware_host::launch::tests::a_mappings_file_at_the_byte_limit_gives_its_facts",
+            "hardware_host::launch::tests::a_mappings_file_one_byte_past_the_limit_is_refused",
+            "hardware_host::launch::tests::a_reader_that_returns_more_bytes_than_its_descriptor_reported_is_refused",
+            "hardware_host::launch::tests::the_type_check_reads_the_opened_descriptor_and_not_the_name",
             "kani::judge::tests::the_committed_list_names_each_local_package_that_a_path_dependency_reaches",
             "kani::judge::tests::a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_of_the_judge",
             "kani::surface::tests::a_kani_path_in_a_package_that_a_path_dependency_reaches_refuses",
@@ -7581,11 +7586,14 @@
         },
         "tools": {
           "modules": [
+            "hardware_run",
             "probe_fence",
             "runbook_commands",
             "verify_receipts_replay"
           ],
           "tests": [
+            "hardware_run::an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_stand_in_not_run",
+            "hardware_run::a_mappings_file_that_grows_past_the_limit_while_its_case_runs_fails_the_case",
             "probe_fence::a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence",
             "probe_fence::a_probe_that_is_not_refused_leaves_no_earlier_receipt",
             "probe_fence::an_unknown_fence_and_a_probe_that_exits_0_each_end_with_one_line_and_no_receipt",
