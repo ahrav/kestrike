@@ -1054,8 +1054,8 @@ pub const SCRATCH: usize = 1 << 27;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spent {
     /// The findings or the fault lines take more than the room given, or the allocator refuses
-    /// the place of a finding of a line or a copy of its bytes, or the place of a fault line
-    /// of a range's comparison in its list.
+    /// the place of a finding among an entry's findings, the copy of its path or of its line,
+    /// or the place of a fault line of a range's comparison in its list.
     Room,
     /// The pieces of a Rust source and the lists read from them take more than [`SCRATCH`]
     /// bytes, or their memory is refused.
@@ -1483,9 +1483,10 @@ fn interpreted(held: &[u8]) -> bool {
 /// The copied bytes are the path and, for `Finding::Starts` and `Finding::Launches`, the
 /// matching line.
 /// `bounded` returns [`Spent::Room`] at the first finding whose charge exceeds `room`, and at
-/// the first finding of a line for whose two copies or whose place among the findings the
-/// allocator refuses the reservation: such a finding takes its place and its copies ahead of
-/// its charge. It returns
+/// the first finding for whose place among the findings, or for whose copy of the path or of
+/// the line, the allocator refuses the reservation: a finding of a path or of a line takes its
+/// place and its copies ahead of its charge, and the shell finding its place ahead of the
+/// charge and the copy that [`shells`] makes. It returns
 /// [`Spent::Scratch`] for a Rust source whose pieces or lists [`launches`] or [`invokes`] does
 /// not hold. Of a Rust source that opens with an interpreter line, by [`interpreted`], both
 /// read the bytes behind that line, and the check of a file's first line reads the line.
@@ -1500,26 +1501,42 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
         Ok(())
     };
     let mut found = Vec::new();
+    // The shell finding takes its place among the findings behind a reservation that can
+    // fail, ahead of its charge.
+    let shelled =
+        |mut found: Vec<Finding>, first: &[u8], room: &mut u64| -> Result<Vec<Finding>, Spent> {
+            let places = usize::from(shell(path, first));
+            found.try_reserve(places).map_err(|_| Spent::Room)?;
+            found.extend(shells(path, first, room)?);
+            Ok(found)
+        };
+    // A finding of a path takes its place among the findings and its copy of the path behind
+    // reservations that can fail, and its charge comes last.
+    let mut pathed =
+        |found: &mut Vec<Finding>, class: fn(Vec<u8>) -> Finding| -> Result<(), Spent> {
+            found.try_reserve(1).map_err(|_| Spent::Room)?;
+            let place = copied(path)?;
+            charged(path.len())?;
+            found.push(class(place));
+            Ok(())
+        };
     let named = |ending: &&str| {
         let from = path.len().saturating_sub(ending.len());
         path[from..].eq_ignore_ascii_case(ending.as_bytes())
     };
     if ENDINGS.iter().any(named) {
-        charged(path.len())?;
-        found.push(Finding::Named(path.to_vec()));
+        pathed(&mut found, Finding::Named)?;
     }
     let Some(held) = held else {
-        found.extend(shells(path, b"", room)?);
-        return Ok(found);
+        return shelled(found, b"", room);
     };
     let mut lines = held.split(|&byte| byte == b'\n');
     let first = lines.next().unwrap_or_default();
     if names(first) {
-        charged(path.len())?;
-        found.push(Finding::Interpreter(path.to_vec()));
+        pathed(&mut found, Finding::Interpreter)?;
     }
     // A line of a file read whole can be as long as the file, so the finding's place and its
-    // two copies stand behind reservations that can fail, and its charge comes last.
+    // two copies stand behind reservations that can fail as well, and its charge comes last.
     let mut lined = |found: &mut Vec<Finding>,
                      line: &[u8],
                      class: fn(Vec<u8>, Vec<u8>) -> Finding|
@@ -1567,8 +1584,7 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
             }
         }
     }
-    found.extend(shells(path, first, room)?);
-    Ok(found)
+    shelled(found, first, room)
 }
 
 /// `shells` returns the `Finding::Shell` of the entry at `path` where [`shell`] takes it, by
@@ -1821,5 +1837,54 @@ pub fn listed(source: &str, spare: &mut usize) -> Option<Result<Vec<(String, Str
         if stored(&mut rows, path, line, spare).is_none() {
             return Some(Err(Spent::Listed));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Finding, Spent, bounded};
+    use crate::heap::limited;
+
+    /// The place of an entry's shell finding among its findings, and the copy of the path of a
+    /// finding of a path, stand behind reservations that can fail. A shell file of 128 lines
+    /// that each start an interpreter gives 128 findings of a line, which fill the 128 places
+    /// of the list, so the shell finding asks for the list's growth to 256 places. The limit
+    /// refuses a request above the bytes of 128 places, so it refuses that growth alone: each
+    /// copy of the path and of a line is shorter, and the file of 127 such lines gives its 128
+    /// findings under the same limit. The entry ends with the cause of a spent room, and the
+    /// room holds the charges of the 128 findings of a line and none for the shell finding: a
+    /// charge is the size of a finding, 32 bytes for the allocator's record of each of its two
+    /// buffers, and the bytes it copies. A path longer than the limit ends an entry whose name
+    /// is a Python file's, and one whose first line names an interpreter, the same way, with
+    /// no charge. A reading that extends the list by the shell finding, or copies such a path,
+    /// with no reservation ends the test executable at the refused request.
+    #[test]
+    fn a_refused_place_of_a_shell_finding_and_a_refused_copy_of_a_path_are_a_spent_room() {
+        let limit = 128 * size_of::<Finding>();
+        let read = |path: &[u8], held: Option<&[u8]>| {
+            let mut room = u64::MAX;
+            let found = limited(limit, || bounded(path, held, &mut room));
+            (found.map(|found| found.len()), u64::MAX - room)
+        };
+        let (path, line) = (b"tools/run.sh", b"python3 tool");
+        let lines = |count: usize| [line.as_slice(), b"\n"].concat().repeat(count);
+        let record = size_of::<Finding>() + 2 * 32;
+        let charge = (record + path.len() + line.len()) as u64;
+        let shell = (record + path.len()) as u64;
+        assert_eq!(
+            read(path, Some(&lines(127))),
+            (Ok(128), 127 * charge + shell)
+        );
+        assert_eq!(
+            read(path, Some(&lines(128))),
+            (Err(Spent::Room), 128 * charge)
+        );
+        let long = [vec![b'a'; limit], b".py".to_vec()].concat();
+        assert_eq!(read(&long, None), (Err(Spent::Room), 0));
+        let script = b"#!/usr/bin/python3\n";
+        assert_eq!(
+            read(&long[..limit + 1], Some(script)),
+            (Err(Spent::Room), 0)
+        );
     }
 }
