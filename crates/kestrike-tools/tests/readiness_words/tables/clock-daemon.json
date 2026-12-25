@@ -71,7 +71,7 @@
     "-C target-feature=+crt-static -C relocation-model=static\"",
     "cargo +1.99.0 build --locked --release --target $target -p clock-bound-d --bin clockbound",
     "SHA-256 `1bfd26ab3d8e509336e78ceca26ac4d777a1183c36f4a05573a983e81795af4b`",
-    "It holds no entry at this revision"
+    "It holds one entry, the executable above: its SHA-256, the release `2.0.3` and the commit"
    ]
   },
   {

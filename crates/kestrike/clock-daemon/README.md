@@ -80,8 +80,10 @@ with Rust 1.99.0 from rustup; the third host's `cc` is GCC 11.5.0. Another diges
 executable.
 
 The table `AUDITED_WRITERS` in `crates/kestrike/src/storage/portable/clock_writer.rs` names the executables a
-reader admits. It holds no entry at this revision, so no executable is admitted and every AArch64 reading is
-untrusted. An entry is added in a change of its own, behind the audit of the executable it names.
+reader admits. It holds one entry, the executable above: its SHA-256, the release `2.0.3` and the commit
+`75b754b234c7001021300a3ee10876e98cdfbc71` of the daemon's source. A reader on AArch64 trusts a reading
+behind a record that names a living process of that executable, and behind no other. An entry is added in a
+change of its own, behind the audit of the executable it names.
 
 ## What an audit reads
 
