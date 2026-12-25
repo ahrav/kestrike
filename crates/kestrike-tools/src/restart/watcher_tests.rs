@@ -796,6 +796,10 @@ fn hands_over_at_the_pending_signal_limit(near: &OwnedFd) -> libc::c_int {
     libc::c_int::from(!handed(near.as_raw_fd(), ANSWER_MS))
 }
 
+/// At a pending-signal limit of 0 the kernel strips the record of a queued acknowledgment, and the
+/// handoff ends on the stripped record. The case waits [`ANSWER_MS`] for each of the role's two
+/// answers and for the handed record, and [`BOUND`] for the role's end; the role waits ten seconds
+/// for its first acknowledgment, and `handed` waits [`ANSWER_MS`] for its own.
 #[test]
 fn a_handoff_ends_on_the_record_the_kernel_strips_at_the_pending_signal_limit() {
     let [far, near] = pair().expect("the record socket is made");
@@ -1298,9 +1302,19 @@ fn the_watcher_starts_in_a_descriptor_table_with_two_free_slots() {
         let own = libc::pid_t::try_from(std::process::id()).expect("an id fits");
         let mut copies = filled(io::stdin());
         copies.truncate(copies.len() - 2);
-        let started = super::watched(own);
+        let begun = Instant::now();
+        // At startup `watched` runs ahead of the fork handlers' registration. The call runs exempt
+        // from them, so its intermediate closes no spare descriptor and hands nothing to this
+        // process's own watcher.
+        let started = exempt(|| super::watched(own));
+        let took = begun.elapsed();
         drop(copies);
-        let ([report, spare], answer) = started.expect("a watcher answers");
+        let ([report, spare], answer) = started.unwrap_or_else(|| {
+            panic!(
+                "`watched` gave no watcher after {took:?}; the limit of its wait for the \
+                 watcher's answer is {ANSWER_MS} ms"
+            )
+        });
         assert!([WATCHED, GROUPED].contains(&answer), "{answer}");
         assert!(report >= FLOOR && spare >= FLOOR, "{report} {spare}");
         return;
