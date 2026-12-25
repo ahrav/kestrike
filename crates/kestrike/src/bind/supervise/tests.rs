@@ -698,31 +698,51 @@ fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_
     );
 }
 
-/// A second supervisor of one state directory is refused at the lock of the supervisor's record, ahead of
-/// its first child: it asks for no command line.
+/// A second supervisor of one state directory is refused at the lock of that directory, ahead of its first
+/// child: it asks for no command line and makes no record. The record's name is no part of the lock: with
+/// the record renamed away under the first supervisor, and then removed, a second one is refused alike and
+/// no record appears at the name. A lock on the record's file would leave the name free behind the rename,
+/// and the second supervisor would make a record there, lock it and start a child.
 #[test]
 fn a_second_supervisor_of_one_state_directory_is_refused_ahead_of_its_first_child() {
-    let stage = Stage::new("supervise-second");
-    let volume = VolumeId::new("vol-0a").unwrap();
-    let first = record_of(&stage, volume);
-    let stop = AtomicBool::new(false);
-    let mut err = Vec::new();
-    let ended = supervise(Supervision {
-        state: &stage.state,
-        volume,
-        program: Program {
-            path: Path::new("/bin/sh"),
-            words: &|_, _| panic!("a refused supervisor starts no child"),
-            exited: &exited,
+    exact_child::run(
+        "bind::supervise::tests::a_second_supervisor_of_one_state_directory_is_refused_ahead_of_its_first_child",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-second");
+            let volume = VolumeId::new("vol-0a").unwrap();
+            let named = stage.state.join(RECORD_NAME);
+            let first = record_of(&stage, volume);
+            let second = || {
+                let stop = AtomicBool::new(false);
+                let mut err = Vec::new();
+                let ended = supervise(Supervision {
+                    state: &stage.state,
+                    volume,
+                    program: Program {
+                        path: Path::new("/bin/sh"),
+                        words: &|_, _| panic!("a refused supervisor starts no child"),
+                        exited: &exited,
+                    },
+                    policy: policy(),
+                    stop: &stop,
+                    err: &mut err,
+                });
+                assert!(matches!(ended, Err(Failed::Supervised)), "{ended:?}");
+                assert_eq!(err, b"");
+            };
+            second();
+            assert_eq!(stage.record(), Vec::<String>::new());
+            let rotated = stage.state.join("supervisor.1");
+            fs::rename(&named, &rotated).unwrap();
+            second();
+            assert!(!named.exists(), "a record made by a refused supervisor");
+            fs::remove_file(&rotated).unwrap();
+            second();
+            assert!(!named.exists(), "a record made by a refused supervisor");
+            drop(first);
         },
-        policy: policy(),
-        stop: &stop,
-        err: &mut err,
-    });
-    assert!(matches!(ended, Err(Failed::Supervised)), "{ended:?}");
-    assert_eq!(err, b"");
-    drop(first);
-    assert_eq!(stage.record(), Vec::<String>::new());
+    );
 }
 
 /// At the record's name the open takes a regular file of the state directory alone (HELD-STATE): a link to

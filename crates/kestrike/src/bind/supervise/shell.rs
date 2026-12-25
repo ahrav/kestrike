@@ -142,7 +142,7 @@ pub enum Stopped {
 /// Why a supervision ended short (FAILURE-ENDS-THE-SHELL).
 #[derive(Debug)]
 pub enum Failed {
-    /// Another process holds the lock of the supervisor's record: a supervisor of the same state directory.
+    /// Another process holds the lock of the state directory: a supervisor of the same state directory.
     Supervised,
     /// The supervisor's record did not open.
     Record(io::Error),
@@ -158,7 +158,7 @@ impl fmt::Display for Failed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Supervised => {
-                f.write_str("refused: another supervisor holds this state directory's record")
+                f.write_str("refused: another supervisor holds this state directory")
             }
             Self::Record(error) => write!(f, "the supervisor's record: {error}"),
             Self::Partial { pid, error } => write!(

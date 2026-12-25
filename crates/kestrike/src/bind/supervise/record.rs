@@ -17,9 +17,11 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE-SUPERVISOR: [`Record::open`] takes an exclusive lock on the record's file and holds it for the
-//!   record's life, so a second supervisor of the same state directory is refused there, ahead of its first
-//!   child, and the record has one writer.
+//! - ONE-SUPERVISOR: [`Record::open`] takes an exclusive lock on a descriptor of the state directory it
+//!   holds, ahead of the record's create, and keeps it for the record's life, so a second supervisor of the
+//!   same state directory is refused there, ahead of its first child and of any record of its own, and the
+//!   record has one writer. The lock is the directory's and no entry's: a record that is renamed away or
+//!   removed under a running supervisor leaves the lock where it stood.
 //! - LINES-WHOLE: each line goes to the record in one write to a file opened for appending, with its line
 //!   feed. Behind a write that took a part of a line, the next one opens with a carriage return and a line
 //!   feed, so the part stands on a line of its own that ends in a carriage return. No whole line holds a
@@ -95,10 +97,12 @@ pub enum Waited {
 /// The supervisor's record and the open file of one state directory (ONE-SUPERVISOR).
 #[derive(Debug)]
 pub(super) struct Record {
-    /// The record's file, open for appending, with the supervisor's lock on it.
+    /// The record's file, open for appending.
     file: File,
     /// The state directory, held by its descriptor (HELD-STATE).
     state: HeldDirectory,
+    /// A readable descriptor of the state directory, with the supervisor's lock on it (ONE-SUPERVISOR).
+    _locked: File,
     volume: VolumeId,
     /// Whether the file ends in a part of a line: the last write took a part of its line, or the file
     /// ended in one at the open (LINES-WHOLE).
@@ -106,18 +110,26 @@ pub(super) struct Record {
 }
 
 impl Record {
-    /// The record of `state` for the supervisor of `volume`: the record's file, created where it is absent,
-    /// under an exclusive lock that this value holds for its life (HELD-STATE), or `None` where another
-    /// process holds that lock, a supervisor of the same directory.
+    /// The record of `state` for the supervisor of `volume`, under an exclusive lock on the state directory
+    /// that this value holds for its life (ONE-SUPERVISOR), with the record's file created where it is
+    /// absent (HELD-STATE); or `None` where another process holds that lock, a supervisor of the same
+    /// directory, in which case nothing is made.
     ///
     /// # Errors
     ///
-    /// The error of the directory's open and of the create, other than for an entry that stands; each
+    /// The error of the directory's two opens and of the lock, other than that another process holds it;
+    /// the error of the create, other than for an entry that stands; each
     /// refusal of `HeldDirectory::regular_placed`, as for a link, a directory or a FIFO at the record's
-    /// name; `InvalidData` for a record whose file has more than one link; the error of [`appending`]; the
-    /// error of the lock, other than that another process holds it; and the error of [`unterminated`].
+    /// name; `InvalidData` for a record whose file has more than one link; the error of [`appending`]; and
+    /// the error of [`unterminated`].
     pub(super) fn open(state: &Path, volume: VolumeId) -> io::Result<Option<Self>> {
         let state = HeldDirectory::open(state)?;
+        let locked = state.readable()?;
+        match locked.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        }
         let name = OsStr::new(RECORD_NAME);
         // The record is made only where none stands, by a create that fails where an entry stands by then.
         let create = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
@@ -132,15 +144,11 @@ impl Record {
             return Err(io::Error::new(io::ErrorKind::InvalidData, linked));
         }
         appending(&file)?;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
-            Err(std::fs::TryLockError::Error(error)) => return Err(error),
-        }
         let torn = unterminated(&file)?;
         Ok(Some(Self {
             file,
             state,
+            _locked: locked,
             volume,
             torn,
         }))
