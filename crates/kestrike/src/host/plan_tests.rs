@@ -1134,13 +1134,19 @@ fn a_power_cut_behind_an_acknowledged_put_on_a_fresh_volume_restarts_warm_on_the
 }
 
 /// A tenure of the lab configuration takes the changes its delta region holds and no more, and a restart behind
-/// its bound opens warm on its objects. The region holds 1,027 blocks: the ceiling's 1,024 and the three by
-/// which the root's unit rounds the prefix up. Behind the tenure's first checkpoint one client PUTs eight keys
-/// over and over, each at its next version, so each publication is one change in a block of its own. The
-/// 1,027th is the last: the next PUT ends as failed for object pressure, and so does the one sent 600 rounds
-/// later, more than a step period of the suffix. With the suffix log idle and its head durable the power is
-/// cut. The restart from the same plan carries a warm source into its bring-up, with the whole region to
-/// replay, and serves each of the eight keys with its bytes.
+/// its bound opens warm on its objects and takes a PUT again. The region holds 1,027 blocks: the ceiling's 1,024
+/// and the three by which the root's unit rounds the prefix up. Behind the tenure's first checkpoint one client
+/// PUTs eight keys over and over, each at its next version and with bytes that name the key and the version, so
+/// each publication is one change in a block of its own. The 1,027th is the last: the next PUT ends as failed
+/// for object pressure, and so does the one sent 600 rounds later, more than a step period of the suffix; a PUT
+/// published behind a refusal fails the case. With the suffix log idle and its head durable the power is cut,
+/// and the stored record names the whole region for replay.
+///
+/// The restart from the same plan carries a warm source into its bring-up and serves each of the eight keys
+/// with the bytes of its last version. Its own log stays closed behind the full region until it publishes a
+/// checkpoint, which the plan's capture policy starts for the publication the suffix asks: a pass over eight
+/// members under the plan's headroom. Behind that checkpoint the tenure takes a PUT, inside a thousand rounds
+/// of its GETs.
 #[test]
 fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects() {
     const KEYS: u64 = 8;
@@ -1152,7 +1158,13 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
     let plan = planned(&config).expect("the lab configuration plans");
     assert_eq!(delta_blocks(&plan.layout()), 1027);
     let volume = Volume::fresh(&plan, config.volume_bytes);
-    let object = vec![0x5A_u8; 1024];
+    // Each PUT's bytes name its key and its version, so a served object says which version it is.
+    let object = |key: u64, version: u64| {
+        let mut bytes = vec![0x5A_u8; 1024];
+        bytes[0] = key as u8;
+        bytes[1..9].copy_from_slice(&version.to_le_bytes());
+        bytes
+    };
     let (mut upload, mut published, mut refused) = (None, 0_u64, 0_u32);
     let (mut open, mut rest, mut cut) = (false, 0_u32, None::<Volume>);
     let script = &mut |round: &mut Round<'_, '_>| {
@@ -1175,12 +1187,17 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
             rest -= 1;
             return;
         }
-        let key = object_key((published % KEYS) as u8 + 1);
+        let (key, version) = (published % KEYS, published / KEYS);
+        let bytes = object(key, version);
         let client = &mut round.clients[0];
-        let version = published / KEYS;
-        match put(client, &mut upload, (key, version), &object, round.now).0 {
+        let named = (object_key(key as u8 + 1), version);
+        match put(client, &mut upload, named, &bytes, round.now).0 {
             None => {}
-            Some(UploadOutcome::Published) => (published, refused) = (published + 1, 0),
+            Some(UploadOutcome::Published) => {
+                // A refusal ahead of the bound is not forgotten: no PUT is published behind one.
+                assert_eq!(refused, 0, "a PUT was published behind a refusal");
+                published += 1;
+            }
             Some(UploadOutcome::Failed(Status::ObjectPressure)) => {
                 (refused, rest) = (refused + 1, 600)
             }
@@ -1191,20 +1208,63 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
     tenure(&plan, config.volume_bytes, fresh, (1, true), script);
     assert_eq!(published, 1027);
     let cut = cut.expect("the power was cut at the bound");
+    // The record the restart loads names the whole region for replay: its cut stands at the region's first block,
+    // and its one suffix starts there and certifies and ends at the 1,027th.
+    let stored = cut.shard();
+    let spans: Vec<_> = (stored.ancestry.as_slice().iter())
+        .map(|suffix| (suffix.start, suffix.certified, suffix.end))
+        .collect();
+    assert_eq!((stored.cut, spans), (0, vec![(0, 1027, 1027)]));
 
     let (mut fetch, mut served) = (None, Vec::new());
+    let (mut upload, mut taken, mut rounds) = (None, false, 0_u64);
     let script = &mut |round: &mut Round<'_, '_>| {
-        if served.len() as u64 == KEYS {
+        if (served.len() as u64) < KEYS {
+            let key = object_key(served.len() as u8 + 1);
+            served.extend(get(&mut round.clients[0], &mut fetch, key, round.now));
+            return;
+        }
+        // Behind the GETs the first key is PUT at its next version, again behind each refusal for object
+        // pressure, for a thousand rounds.
+        rounds += 1;
+        if taken || rounds == 1_000 {
             round.stop.store(true, Ordering::Relaxed);
             return;
         }
-        let key = object_key(served.len() as u8 + 1);
-        served.extend(get(&mut round.clients[0], &mut fetch, key, round.now));
+        let client = &mut round.clients[0];
+        let bytes = object(0, 129);
+        match put(client, &mut upload, (object_key(1), 129), &bytes, round.now).0 {
+            Some(UploadOutcome::Published) => taken = true,
+            Some(UploadOutcome::Failed(Status::ObjectPressure)) | None => {}
+            Some(other) => panic!("the restart's PUT ended {other:?}"),
+        }
     };
     let restart = (Role::Restart, &cut);
     let (exit, warm) = tenure(&plan, config.volume_bytes, restart, (1, true), script);
     assert_eq!((exit, warm), (Exit::Stopped, true));
-    assert_eq!(served, vec![(Fetched::Complete, object); KEYS as usize]);
+    // Of 1,027 PUTs over eight keys the first three keys end at version 128 and the other five at 127.
+    let last = |key: u64| {
+        (
+            Fetched::Complete,
+            object(key, if key < 3 { 128 } else { 127 }),
+        )
+    };
+    assert_eq!(served, (0..KEYS).map(last).collect::<Vec<_>>());
+    assert!(taken, "the restarted tenure takes no PUT");
+    // The restarted tenure's log opened behind a checkpoint of its own: the second slot, the first capture of
+    // another session, of two units, the slot's first and one of the eight keys' entries, with the record's cut
+    // at the region's end, where its suffix starts.
+    let record = cut.shard();
+    let named = record.checkpoint.expect("the restart names a checkpoint");
+    assert_ne!(
+        Some(named.session),
+        stored.checkpoint.map(|named| named.session)
+    );
+    assert_eq!((named.slot, named.capture, named.units), (1, 1, 2));
+    let starts: Vec<_> = (record.ancestry.as_slice().iter())
+        .map(|suffix| suffix.start)
+        .collect();
+    assert_eq!((record.cut, starts), (1027, vec![1027]));
 }
 
 /// The delta region's ceiling holds a full journal's replay inside the start's budget beside the warm attach's
