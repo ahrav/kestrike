@@ -1938,20 +1938,23 @@ fn a_parameter_ahead_of_as_brings_its_word_behind_a_word_use_that_is_no_keyword(
 /// separator is two pieces or at a group with no mark, and the rename behind it counts: each
 /// start draws its line, written by hand. In the last of them the rename stands behind a
 /// repetition of its own, which the walk taken up at the name reads: a reader that opens a
-/// walk at the keyword alone passes that start. In the last three texts a call can make an
+/// walk at the keyword alone passes that start. In the next four texts a call can make an
 /// import that the keyword does not spell or that a `;` of the text does not end: the
-/// parameter `$use` ahead of a path, a `;` in a group that may stand no time, and a `;`
-/// that separates the turns of a repetition inside the import's braces. Each start draws
-/// its line: a reader that opens no walk at a parameter passes the first, and one that ends
-/// an import at every `;` passes the other two. In the three texts behind those a parameter
-/// `$use` opens the import directly behind a `(`: the `(` of a repetition that may stand no
-/// time, and the `(` of a transcriber in round brackets, ahead of a path and of one that
-/// opens with `::`. Each start draws its line, where a reader that opens no import at a
-/// parameter behind a `(` passes all three. None of the ten draws a line with the
-/// values of the two constants changed about: a reader that refuses each start behind such
-/// a word draws one. Each source's macro has a matcher that names
-/// the parameters of its text, and none where the text names no parameter. The sources of
-/// the last two are written here, since the helper gives a transcriber in braces.
+/// parameter `$use` ahead of a path, a `;` in a group that may stand no time, a `;`
+/// that separates the turns of a repetition inside the import's braces, and one that
+/// separates the turns of a repetition which holds the keyword itself, whose last turn
+/// leaves its import open for the name behind the repetition. Each start draws
+/// its line: a reader that opens no walk at a parameter passes the first, one that ends
+/// an import at every `;` passes the other three, and one that takes a `;` for a separator
+/// only behind a repetition opened since the import's keyword passes the last. In the three
+/// texts behind those a parameter `$use` opens the import directly behind a `(`: the `(` of
+/// a repetition that may stand no time, and the `(` of a transcriber in round brackets,
+/// ahead of a path and of one that opens with `::`. Each start draws its line, where a
+/// reader that opens no import at a parameter behind a `(` passes all three. None of the
+/// eleven draws a line with the values of the two constants changed about: a reader that
+/// refuses each start behind such a word draws one. Each source's macro has a matcher that
+/// names the parameters of its text, and none where the text names no parameter. The
+/// sources of the last two are written here, since the helper gives a transcriber in braces.
 #[test]
 fn a_word_use_that_is_no_keyword_opens_a_walk_inside_an_import_alone() {
     let values = ["python3", "git"];
@@ -1994,6 +1997,7 @@ fn a_word_use_that_is_no_keyword_opens_a_walk_inside_an_import_alone() {
             "r#use",
             "use crate::{$($m,);* $($n)=>+, r#use as T};",
         ),
+        ("$($m:ident),*", "r#use", "$(use $m::);* r#use as T;"),
         ("$($use:tt)?", "P", "$($use crate::P as T;)?"),
     ] {
         let (source, start) = started_under(matcher, constant, values, text, "T");
@@ -2166,6 +2170,13 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
         launched(&format!("fn run() {{\n{borrowed}\n}}\n")),
         [borrowed]
     );
+    // A group may stand at a source's first byte, directly ahead of a receiver. The source
+    // of one line holds the reference of the list above behind such a group and draws no
+    // line. The walk back from the receiver's `<` meets the `)` of the group, whose `(` is
+    // the source's first piece: a reader that asks the piece ahead of that `(` for the `$`
+    // of a repetition, where no piece stands, panics in a build with overflow checks.
+    let first = format!("(a)<&Command>{list}\n");
+    assert_eq!(launched(&first), [] as [&str; 0]);
 }
 
 /// A path to a constant may open with `::` or with a type in angle brackets, and a generic list
