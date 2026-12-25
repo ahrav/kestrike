@@ -33,6 +33,9 @@ pub(crate) struct Lines {
     pub(crate) out: Handoff,
     /// In front of standard error: the recovery line, the clock line and the run's own lines.
     pub(crate) err: Handoff,
+    /// How long the run's end waits for each of the two drain threads to write what it holds: [`DRAIN`] of
+    /// every run of the process's own.
+    pub(crate) drain: Duration,
 }
 
 impl Lines {
@@ -48,6 +51,7 @@ impl Lines {
         Ok(Self {
             out: Handoff::over(out, "owner-open-lines", LINES, LINE_BYTES)?,
             err: Handoff::over(err, "owner-lines", LINES, LINE_BYTES)?,
+            drain: DRAIN,
         })
     }
 
@@ -69,14 +73,14 @@ impl Lines {
         said(&self.err, line);
     }
 
-    /// Ends both handoffs, standard output's first, each behind a wait of at most [`DRAIN`] for its drain
+    /// Ends both handoffs, standard output's first, each behind a wait of at most `drain` for its drain
     /// thread, and returns the tallies of standard output and of standard error. Standard output's tally is
     /// its last, read behind its drain's end or its bound. Where it is not whole, or standard error's handoff
     /// has refused or failed a line so far, one line that says so is offered to standard error's handoff ahead
     /// of that handoff's end: it names standard output's last tally, then standard error's as it stood.
     pub(crate) fn finish(self) -> (Tally, Tally) {
-        let Self { out, err } = self;
-        let out = out.finish(DRAIN);
+        let Self { out, err, drain } = self;
+        let out = out.finish(drain);
         let so_far = err.tally();
         if !out.whole() || so_far.refused + so_far.failed > 0 {
             let unwritten = format!(
@@ -84,7 +88,7 @@ impl Lines {
             );
             said(&err, unwritten);
         }
-        (out, err.finish(DRAIN))
+        (out, err.finish(drain))
     }
 }
 

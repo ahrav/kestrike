@@ -312,7 +312,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
         let (host, mut direct) = (Host::system(), Vec::new());
         let (out, err) = (Kept::default(), Kept::default());
         let identity = || boot.map(|boot| ("i-0123456789abcdef0".to_owned(), boot.to_owned()));
-        let handoffs = || Lines::over(out.clone(), err.clone());
+        let handoffs = || patient(out.clone(), err.clone());
         let start = Start {
             host: &host,
             identity: &identity,
@@ -524,7 +524,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
         one.apply_current().expect("the bind to the lowest CPU");
         let (host, mut direct) = (Host::system(), Vec::new());
         let (out, err) = (Kept::default(), Kept::default());
-        let handoffs = || Lines::over(out.clone(), err.clone());
+        let handoffs = || patient(out.clone(), err.clone());
         let start = Start {
             host: &host,
             identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
@@ -631,7 +631,7 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
     let run = || {
         let mut direct = Vec::new();
         let (out, err) = (Kept::default(), Kept::default());
-        let handoffs = || Lines::over(out.clone(), err.clone());
+        let handoffs = || patient(out.clone(), err.clone());
         let line = words(&line(&config, "1", "none"));
         let status = on(&host, &line, &mut direct, &handoffs);
         let direct = String::from_utf8(direct).expect("the lines are text");
@@ -1372,13 +1372,43 @@ fn no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle() {
     assert!(failed.is_some(), "the client stays in its place");
 }
 
-/// A sink that takes each write behind a pause, as a slow reader of the process's stream does.
-struct Slow(Kept, Duration);
+/// How long a case's end waits for each drain thread, and a waiting sink for its event: far beyond what a
+/// loaded runner holds a thread, so that no case reads a bound of the run's as a result.
+const WAIT: Duration = Duration::from_secs(60);
 
-impl Write for Slow {
+/// The handoffs over `out` and `err` whose end waits [`WAIT`] for each drain thread, where a run's waits
+/// two seconds: a case reads its sinks behind the drain's end and never behind the bound.
+fn patient(
+    out: impl Write + Send + 'static,
+    err: impl Write + Send + 'static,
+) -> io::Result<Lines> {
+    let mut lines = Lines::over(out, err)?;
+    lines.drain = WAIT;
+    Ok(lines)
+}
+
+/// A sink of standard output whose write goes on only once standard error's sink holds a line, so it stands
+/// behind the write of the run's last line by that event and by no pause. It then keeps what it is given,
+/// or, where it `fails`, answers with the error of a file at its size limit.
+struct Behind {
+    out: Kept,
+    watched: Kept,
+    fails: bool,
+}
+
+impl Write for Behind {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        std::thread::sleep(self.1);
-        self.0.write(bytes)
+        let waiting = Instant::now();
+        while self.watched.text().is_empty() {
+            if waiting.elapsed() > WAIT {
+                return Err(io::Error::other("standard error's sink took no line"));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        match self.fails {
+            true => Err(io::Error::from_raw_os_error(libc::EFBIG)),
+            false => self.out.write(bytes),
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -1388,15 +1418,20 @@ impl Write for Slow {
 
 /// DRAINED: the end of a run whose handoff took the open's line returns only behind the drain thread's write
 /// of it. The line is the one the library offers for a standby's refused open, in one write, and the stream
-/// takes each write behind a pause of 300 ms, so an end that returns without the drain leaves the stream
-/// empty. Behind the end the stream holds that line and no second line of the open's tag, standard error
-/// holds the run's own line, which names the standby, and the status is the waiting role's. An end that
-/// forgets its handoffs, or that reads their tallies and returns, fails it.
+/// takes that write only once the run's last line stands written on standard error, so an end that returns
+/// without the drain leaves the stream empty and the line's tally unwritten. Behind the end the stream
+/// holds that line and no second line of the open's tag, standard error holds the run's own line, which
+/// names the standby, and the status is the waiting role's. An end that forgets its handoffs, or that reads
+/// their tallies and returns, fails it.
 #[test]
 fn a_run_s_end_returns_behind_the_write_of_each_line_its_handoffs_took() {
     let (out, err) = (Kept::default(), Kept::default());
-    let slow = Slow(out.clone(), Duration::from_millis(300));
-    let lines = Lines::over(slow, err.clone()).expect("the handoffs");
+    let behind = Behind {
+        out: out.clone(),
+        watched: err.clone(),
+        fails: false,
+    };
+    let lines = patient(behind, err.clone()).expect("the handoffs");
     let open = "open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Stopped\n";
     let took = (&lines.out).write(open.as_bytes());
     assert_eq!(took.ok(), Some(open.len()), "the handoff takes the line");
@@ -1411,32 +1446,22 @@ fn a_run_s_end_returns_behind_the_write_of_each_line_its_handoffs_took() {
     assert_eq!(err.text(), own);
 }
 
-/// A sink that answers each write with the error of a file at its size limit, behind a pause: the drain
-/// thread meets the error after the run's end has begun.
-struct Late(Duration);
-
-impl Write for Late {
-    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-        std::thread::sleep(self.0);
-        Err(io::Error::from_raw_os_error(libc::EFBIG))
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 /// DRAINED, the line that names an unwritten line. Standard output's handoff took the open's line, and its
-/// write fails in the drain thread 300 ms later, behind the run's last line. The end still says so on
-/// standard error: behind the run's own line stands one line that names standard output's last tally, one
+/// write fails in the drain thread once the run's last line stands written on standard error. The end still
+/// says so on standard error: behind the run's own line stands one line that names standard output's last
+/// tally, one
 /// line taken and that line failed, and the status is the one for a line that was not written whole. An
 /// end that reads the tallies ahead of the drain's end names nothing, since no failure stood yet, and
 /// fails the case.
 #[test]
 fn a_line_that_fails_in_its_drain_behind_the_run_s_last_line_is_named_on_standard_error() {
     let err = Kept::default();
-    let late = Late(Duration::from_millis(300));
-    let lines = Lines::over(late, err.clone()).expect("the handoffs");
+    let late = Behind {
+        out: Kept::default(),
+        watched: err.clone(),
+        fails: true,
+    };
+    let lines = patient(late, err.clone()).expect("the handoffs");
     let open = "open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Stopped\n";
     let took = (&lines.out).write(open.as_bytes());
     assert_eq!(took.ok(), Some(open.len()), "the handoff takes the line");
@@ -1708,7 +1733,7 @@ fn termed() {
     let (files, state, config) = keyed_host("run-term");
     let (host, mut direct) = (Host::system(), Vec::new());
     let err = Kept::default();
-    let handoffs = || Lines::over(io::sink(), Raising(err.clone(), false));
+    let handoffs = || patient(io::sink(), Raising(err.clone(), false));
     let start = Start {
         host: &host,
         identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
