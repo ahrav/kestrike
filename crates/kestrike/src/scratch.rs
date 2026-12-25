@@ -199,11 +199,30 @@ fn admitted(level: &File, owner: u32, read_type: ReadType<'_>, sticky_root: bool
 ///
 /// # Panics
 ///
-/// `temp_base` panics with the error message from [`select`] if selection fails.
+/// `temp_base` panics with the error message from [`select`] if selection fails, with
+/// [`HOME_CURE`] behind the refusal of a base.
 pub(crate) fn temp_base(owner: u32) -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     select(&std::env::temp_dir(), home.as_deref(), owner)
-        .unwrap_or_else(|refusal| panic!("{refusal}"))
+        .unwrap_or_else(|refusal| panic!("{}", cured(refusal)))
+}
+
+/// What the caller of a test does where [`select`] refuses both bases: the fallback stands below
+/// `HOME`, each of whose levels [`made_on`] holds to the private rule, and Cargo and rustup find
+/// their own homes by their variables once `HOME` names another directory.
+pub(crate) const HOME_CURE: &str = "run the tests with a HOME whose every directory from / down is \
+    root's or this user's, closed to writes by group and others, on a local file system, and name \
+    Cargo's and rustup's present homes in CARGO_HOME and RUSTUP_HOME";
+
+/// `cured` is `refusal` with [`HOME_CURE`] behind it where `refusal` is a base's, which
+/// [`select_on`] opens with `scratch base`. A refused owner has no base to name, so its
+/// refusal stands as it is.
+pub(crate) fn cured(refusal: String) -> String {
+    if refusal.starts_with("scratch base ") {
+        format!("{refusal}; {HOME_CURE}")
+    } else {
+        refusal
+    }
 }
 
 /// After [`distinct_owner`] accepts `owner`, `select` returns the base from
