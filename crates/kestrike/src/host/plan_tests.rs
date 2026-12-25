@@ -588,7 +588,9 @@ const ROUNDS: u64 = 1_400_000;
 ///
 /// `script` runs each round ahead of the owner's poll until it sets the stop. The owner runs in the serve loop
 /// from its bring-up to its stop, so every poll is the loop's own, and the case calls no maintenance, services
-/// no fill record and neither closes nor reopens the storage. The storage's clock reads the round's time.
+/// no fill record and neither closes nor reopens the storage. The storage's clock reads the round's time. The
+/// duties take each builder where the plan gives its inputs, as the incarnation's builder does, so a plan with no
+/// capture policy serves with none.
 ///
 /// Returns the tenure's exit and whether its authority carried a warm source into the bring-up.
 fn tenure(
@@ -767,11 +769,14 @@ fn tenure(
         } = plan.serving(Plane(Box::new(fresh_tests::plane())), configured().periods);
         let gates = (&gate, StandbyGate::qualified());
         let mut duties = Duties::new(gates, lane, records, plane, bounds, periods);
-        let (config, headroom) = capture.expect("the plan gives a capture policy");
-        let policy = CapturePolicy::new(config, live * ROUND_US * 1_000, &mut budget);
-        let policy = policy.expect("the start's budget holds the policy's side list");
-        (duties.set_capturing(policy, headroom)).expect("the duties take the plan's policy");
-        duties.set_rolling(roll.expect("the plan gives a roll cap"));
+        if let Some((config, headroom)) = capture {
+            let policy = CapturePolicy::new(config, live * ROUND_US * 1_000, &mut budget);
+            let policy = policy.expect("the start's budget holds the policy's side list");
+            (duties.set_capturing(policy, headroom)).expect("the duties take the plan's policy");
+        }
+        if let Some(roll) = roll {
+            duties.set_rolling(roll);
+        }
         duties
     });
     let stop = AtomicBool::new(false);
@@ -969,6 +974,15 @@ fn get<'m>(
 /// The rounds of the plan's capture ceiling: 60 seconds of the serve loop's rounds of 100 microseconds.
 const CEILING_ROUNDS: u64 = 600_000;
 
+/// Whether the tenure's suffix log stands idle with its head durable, behind one block or more: a power cut then
+/// finds on the media each change the tenure acknowledged.
+fn journal_at_rest(round: &Round<'_, '_>) -> bool {
+    let log = round
+        .storage
+        .with_suffix(|log| (log.idle(), log.head(), log.durable()));
+    matches!(log, Ok((true, head, durable)) if head == durable && head > 0)
+}
+
 /// An owner started from the plan's serving values names a checkpoint one time ceiling behind its start, on
 /// the lab configuration and on a sizing of 4,098 object slots. A capture pass starts only on a pool of at most
 /// the policy's slot bound, under a side list that holds a pass's whole snapshot, so a policy sized for fewer
@@ -976,7 +990,8 @@ const CEILING_ROUNDS: u64 = 600_000;
 /// policy's bounds are written out for that sizing: a pass of at most the 2,049 keys the index admits, over
 /// the storage's 4,098 slots, with a side list of an entry and a word for each key. An idle tenure's pass
 /// starts at the ceiling and writes the slot's units at 100 microseconds a unit, so the record names the
-/// checkpoint inside the thousand rounds behind the ceiling's 600,000, and no earlier.
+/// checkpoint inside the thousand rounds behind the ceiling's 600,000, and no earlier. A tenure that has named
+/// none by then is stopped, and the case fails for the checkpoint it does not name.
 #[test]
 fn an_owner_from_the_plan_names_a_checkpoint_one_time_ceiling_behind_its_start() {
     let wide = Config {
@@ -993,6 +1008,8 @@ fn an_owner_from_the_plan_names_a_checkpoint_one_time_ceiling_behind_its_start()
             // The store's record is read each hundredth round: a round holds no more than a part of a pass.
             if rounds % 100 == 0 && volume.shard().checkpoint.is_some() {
                 named = Some(rounds);
+            }
+            if named.is_some() || rounds == CEILING_ROUNDS + 1_000 {
                 round.stop.store(true, Ordering::Relaxed);
             }
         };
@@ -1022,8 +1039,12 @@ fn an_owner_from_the_plan_names_a_checkpoint_one_time_ceiling_behind_its_start()
 /// journal opens behind its first checkpoint, which the plan's capture policy publishes one time ceiling behind
 /// the start: the record then names a checkpoint and holds the tenure's suffix. A PUT behind that is published,
 /// and once the suffix log stands idle with its head durable the power is cut. The restart from the same plan
-/// carries a warm source into its bring-up and serves the object with its bytes. A start with no capture policy
-/// names no checkpoint, so the same cut restarts cold and the GET misses.
+/// carries a warm source into its bring-up and serves the object with its bytes.
+///
+/// The PUT waits for the suffix no longer than the thousand rounds behind the ceiling in which a tenure of the
+/// plan names its checkpoint, and the cut for the log's rest no longer than a thousand rounds behind the PUT's
+/// end. So a start with no capture policy, which names no checkpoint and opens no suffix, still takes the PUT and
+/// the cut, and its restart is cold: the case then fails at the restart's warm source.
 #[test]
 fn a_power_cut_behind_an_acknowledged_put_on_a_fresh_volume_restarts_warm_on_the_object() {
     let config = six_keys();
@@ -1031,12 +1052,16 @@ fn a_power_cut_behind_an_acknowledged_put_on_a_fresh_volume_restarts_warm_on_the
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let (key, object) = (object_key(1), vec![0x5A_u8; 8192]);
     let (mut upload, mut outcome, mut cut) = (None, None, None::<Volume>);
+    let (mut rounds, mut begun, mut waited) = (0_u64, false, 0_u32);
     let script = &mut |round: &mut Round<'_, '_>| {
         if cut.is_some() {
             return;
         }
-        let record = volume.shard();
-        if record.checkpoint.is_none() || record.ancestry.as_slice().is_empty() {
+        rounds += 1;
+        if !begun {
+            let record = volume.shard();
+            let open = record.checkpoint.is_some() && !record.ancestry.as_slice().is_empty();
+            begun = open || rounds == CEILING_ROUNDS + 1_000;
             return;
         }
         if outcome.is_none() {
@@ -1044,10 +1069,8 @@ fn a_power_cut_behind_an_acknowledged_put_on_a_fresh_volume_restarts_warm_on_the
             (outcome, _) = put(client, &mut upload, (key, 0), &object, round.now);
             return;
         }
-        let log = round
-            .storage
-            .with_suffix(|log| (log.idle(), log.head(), log.durable()));
-        if matches!(log, Ok((true, head, durable)) if head == durable && head > 0) {
+        waited += 1;
+        if journal_at_rest(round) || waited == 1_000 {
             round.control.cut(7);
             cut = Some(volume.copied());
             round.stop.store(true, Ordering::Relaxed);
@@ -1106,10 +1129,7 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
             return;
         }
         if refused == 2 {
-            let log = round
-                .storage
-                .with_suffix(|log| (log.idle(), log.head(), log.durable()));
-            if matches!(log, Ok((true, head, durable)) if head == durable) {
+            if journal_at_rest(round) {
                 round.control.cut(7);
                 cut = Some(volume.copied());
                 round.stop.store(true, Ordering::Relaxed);
