@@ -256,6 +256,11 @@ pub enum OwnerError {
     GetReserve,
     /// Joins are on and a follower cap or the wake allowance is zero.
     Followers,
+    /// Joins are on and `serve.replies` lies below `follow.peer_followers`: a peer's reply ring has fewer entries than the GETs that cap lets one peer hold parked, so the PARKED answers of that many GETs alone can fill it, and an answer that finds it full drops. The check compares the two values alone. It reads the cap as configured, also where `follow.followers` or the peer's request share holds a peer's parked GETs below it, and it leaves unchecked the room for the other replies the ring holds, the entries that emptied answers keep until the ring's head passes them, and the ring's drain.
+    ParkedAnswers {
+        replies: u32,
+        peer_followers: u32,
+    },
     Keys(KeyError),
     /// The PUT grant names a principal outside the peers, or one principal twice.
     Permits(KeyError),
@@ -1355,7 +1360,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// `start` refuses at the first failing check, in this order: `Foreign`, `Caps`, `Requests`, `Puts`, `RunWaiters`,
-    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `Geometry`, `Capacity`, `Borrowed`, `Maintenance`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
+    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `ParkedAnswers`, `Geometry`, `Capacity`, `Borrowed`, `Maintenance`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
     /// Each refusal returns `bundle` and `transport` with `budget` unchanged.
     /// `Keys` and `Permits` can also wrap budget failures during their own loads.
     pub fn start(
@@ -1462,6 +1467,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         if !config.follow.fits() {
             return refuse(OwnerError::Followers, bundle, transport);
+        }
+        let (replies, peer_followers) = (config.serve.replies, config.follow.peer_followers);
+        if config.follow.followers > 0 && replies < peer_followers {
+            return refuse(
+                OwnerError::ParkedAnswers {
+                    replies,
+                    peer_followers,
+                },
+                bundle,
+                transport,
+            );
         }
         if let Err(error) = FragmentGeometry::new(inputs(&shape)) {
             return refuse(OwnerError::Geometry(error), bundle, transport);

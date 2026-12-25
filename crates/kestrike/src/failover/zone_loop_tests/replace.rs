@@ -195,6 +195,29 @@ fn an_isolated_loss_flips_once_to_one_verified_replacement() {
     assert_eq!(events.creates[at(CREATES, Create::Created)], 1);
 }
 
+#[test]
+fn a_flip_s_fence_detaches_an_unbound_entry_by_the_row_of_a_host_in_another_zone() {
+    let (mut cell, lost) = lost_zone();
+    let elsewhere = lost.standby.unwrap();
+    let own = super::directory::instance(elsewhere.get());
+    plant_volume(&cell, 1, |held| {
+        let seq = held.live(elsewhere).unwrap();
+        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+        entry.unwrap().instance = None;
+    });
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    let mut rows = listing.hosts.iter_mut();
+    let row = rows.find(|row| row.host == elsewhere).unwrap();
+    row.placement.zone = crate::failover::standbys::Zone(2);
+    cell.restart();
+    let outcomes = cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    let foreign = |outcome: &&Outcome| outcome.verdict == Verdict::Alarm(Reason::Foreign);
+    assert_eq!(outcomes.iter().find(foreign), None);
+    let event = Event::Detach(lost.active, own);
+    assert!(cell.fixture.world.events().contains(&event));
+    replaced_once(&cell, &lost, false).unwrap();
+}
+
 /// IDEMPOTENT-PROVISIONING under a crash: the loop's store client or provider fails at each of the replacement's effects in turn,
 /// as a lost reply that committed, one that did not and a plain pass. In one run the process restarts and a second
 /// loop runs beside it; in the other the same loop survives the fault. Each run ends in one generation advance and

@@ -299,6 +299,7 @@ fn a_step_another_step_of_its_shard_stops_alarms_fence_from_the_stage_s_bound() 
     let ended = Step::End {
         shard: shard(1),
         host: crate::failover::sim::host(900),
+        fenced: false,
     };
     survey.edit().plan.steps.insert(0, ended);
     let outcomes = cell.actuate(&survey);
