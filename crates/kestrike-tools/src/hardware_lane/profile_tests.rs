@@ -606,14 +606,18 @@ fn a_role_whose_case_records_an_unproven_device_stop_is_not_credited() {
     assert_eq!(judged("[]"), Vec::<String>::new());
     assert_eq!(
         judged(r#"[[["receipts", 0, "hardware", "cases", 0, "device_stop"], "unproven"]]"#),
-        ["role a uncredited by its evidence: t::a records an unproven stop of its device functions"]
+        [
+            "role a uncredited by its evidence: t::a records an unproven stop of its device functions"
+        ]
     );
     assert_eq!(
         judged(
             r#"[[["receipts", 0, "hardware", "cases", 0, "stop"], "lane signal 15"],
                 [["receipts", 0, "hardware", "cases", 0, "device_stop"], "unproven"]]"#
         ),
-        ["role a uncredited by its evidence: t::a stopped by lane signal 15; its output is cut off"]
+        [
+            "role a uncredited by its evidence: t::a stopped by lane signal 15; its output is cut off"
+        ]
     );
 }
 
