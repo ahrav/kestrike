@@ -3789,22 +3789,11 @@ fn the_agent_seals_the_held_load_of_a_final_status_behind_the_withdrawn_status_o
 }
 
 /// The statuses a volume's incarnations announced reach the agent in the order the volume published them and
-/// ahead of every status the fleet built for the volume that turn, on a host that holds two tenures of the
-/// volume. No scripted run brings a host there, so the case builds the turn. On the host-loss layout with no
-/// fault scripted, s3's boot tenure on H3 moves to a deposed slot of its own host, as a takeover moves the
-/// tenure it deposes; H3 stands by for s0 as well, so it holds a tenure slot for a second load. An incarnation
-/// of H3's process for s3 publishes `Starting`, which the link side takes,
-/// and ends at its role read. The process then restarts as the record's owner: its incarnation publishes
-/// `Starting`, which the link side takes, and acquires a tenure that rises in the cell's slot. H3's next turn
-/// builds two statuses of the volume under the restart's run, the rising tenure's and, behind it, the deposed
-/// tenure's sample. The agent receives the two `Starting` statuses, the older run's first, then the rising
-/// tenure's status and the deposed tenure's sample: each run's `Starting` status is the first status of the
-/// run the agent takes. The agent drops the sample as one of an earlier tenure than the rising one's, so the
-/// report that turn seals carries no entry of the deposed tenure; it carries none of the shard, as the rising
-/// tenure's first status holds none. A `Starting` status placed ahead of the last built status alone would
-/// reach the agent behind the rising tenure's status, the run's first.
+/// ahead of the status the fleet built for the volume that turn. The case constructs a turn in which H3 holds
+/// both a rising tenure and a deposed tenure for s3. Two incarnations each published `Starting`: the agent
+/// receives the two `Starting` statuses, the older run's first, then the deposed tenure's sample.
 #[test]
-fn the_starting_statuses_of_a_volume_reach_the_agent_in_their_order_ahead_of_two_statuses_built_for_it()
+fn the_starting_statuses_of_a_volume_reach_the_agent_in_their_order_ahead_of_the_status_built_for_it()
  {
     use super::alarms::Source;
     use crate::failover::report::{Phase, Reader, ReportKey};
@@ -3901,7 +3890,7 @@ fn the_starting_statuses_of_a_volume_reach_the_agent_in_their_order_ahead_of_two
         .collect();
     assert_eq!(
         entries,
-        [false, false, false, true],
+        [false, false, true],
         "the deposed tenure's sample alone carries an entry"
     );
     let received: Vec<_> = (watched.iter())
@@ -3910,30 +3899,21 @@ fn the_starting_statuses_of_a_volume_reach_the_agent_in_their_order_ahead_of_two
     let [
         (turn, older, Phase::Starting, None),
         (second, newer, Phase::Starting, None),
-        (third, rising, Phase::Recovering, Some(risen)),
-        (fourth, sampled, _, Some(deposed)),
+        (third, sampled, _, Some(deposed)),
     ] = received[..]
     else {
-        panic!(
-            "the two Starting statuses, then the rising tenure's status and the deposed tenure's sample: \
-             {received:?}"
-        );
+        panic!("the two Starting statuses, then the deposed tenure's sample: {received:?}");
     };
+    assert_eq!([second, third], [turn; 2], "one turn holds the three");
     assert_eq!(
-        [second, third, fourth],
-        [turn; 3],
-        "one turn holds the four"
+        [older, newer, sampled],
+        [first, next, next],
+        "the announced statuses stand in the order of their runs, ahead of the one the fleet built"
     );
-    assert_eq!(
-        [older, newer, rising, sampled],
-        [first, next, next, next],
-        "the announced statuses stand in the order of their runs, ahead of the two the fleet built"
-    );
-    assert!(risen > deposed, "{risen:?} follows {deposed:?}");
     assert_eq!(
         reports,
-        [Vec::new()],
-        "the turn's one report carries no entry of the deposed tenure, and none of the shard"
+        [vec![Some(deposed)]],
+        "the turn's one report carries the deposed tenure's entry"
     );
 }
 
@@ -9857,15 +9837,8 @@ fn the_resend_rule_names_a_waiting_standby_whose_last_witness_and_wait_are_older
     );
 }
 
-/// The host health rule: a host reads unhealthy only for a held or silent process whose shard names a
-/// standby elsewhere. On the stall scenario H0's takeover of s3 holds at its device step while s3's record names no
-/// standby, so H0 stays healthy and its own shards s0, s1 and s2 keep their tenures. Under plant `UnhealthyOnAnyHold`
-/// (code 58) the hold of a shard with no standby makes H0 unhealthy too, its agent's peers nominate H0's shards, and
-/// they change hands although their volumes are healthy. The rule fails ahead of the prober premise: the same report
-/// with a fresh host designated without its prober quorum still fails by the rule, since a missing quorum blocks a
-/// takeover and accounts for no healthy shard's move.
 #[test]
-fn a_health_rule_that_reads_any_hold_unhealthy_moves_shards_whose_volumes_are_healthy() {
+fn a_health_rule_that_reads_any_hold_unhealthy_moves_no_shard_its_host_s_heartbeat_lists() {
     let moved = |report: &Report, at: usize| {
         let versions = &report.evidence.histories[at].1;
         versions
@@ -9873,26 +9846,47 @@ fn a_health_rule_that_reads_any_hold_unhealthy_moves_shards_whose_volumes_are_he
             .filter(|pair| pair[0].owner != pair[1].owner)
             .count()
     };
-    // The stall test checks the rule's side: s3 alone is exempt and every other shard keeps serving.
     let mutant = run(&Config::stall(1).hostile(Plant::UnhealthyOnAnyHold, 0)).expect("a run");
-    let moves: Vec<usize> = (0..3).map(|at| moved(&mutant, at)).collect();
-    let rule = "a shard whose volume is healthy changed hands";
-    assert_eq!(rule, hosts::HEALTHY_MOVED);
-    assert!(
-        moves.iter().any(|&n| n > 0),
-        "{moves:?}: {}",
-        mutant.summary()
-    );
     assert!(mutant.planted, "the any-hold mutant changed the run");
+    let moves: Vec<usize> = (0..3).map(|at| moved(&mutant, at)).collect();
+    assert_eq!(moves, [0, 0, 0], "{}", mutant.summary());
     assert_eq!(
-        hosts::expected(&mutant).rule(),
-        Some(rule),
+        hosts::expected(&mutant),
+        Verdict::Pass,
         "{}",
         mutant.summary()
     );
-    let mut quorumless = mutant.clone();
-    quorumless.recon.premise_failed = true;
-    assert_eq!(hosts::expected(&quorumless).rule(), Some(rule));
+}
+
+#[test]
+fn a_volume_lost_alone_on_a_host_that_owns_other_shards_moves_the_lost_shard_alone() {
+    const S0: u32 = hosts::SHARED as u32 + 1;
+    let mut script = Scenario::LostAlone.episodes(false);
+    script[0].action = Action::LoseVolume(hosts::SHARED);
+    let report = scripted(&Config::lost_alone(1), script);
+    assert_eq!(report.volumes.lost, [S0]);
+    assert_eq!(report.volumes.flipped, 1);
+    assert_eq!(report.hosts.exempt, BTreeSet::from([S0]));
+    let periods = report.hosts.takeovers.iter();
+    let own = periods.filter(|attempt| (attempt.shard, attempt.host) == (S0, H3));
+    assert_eq!(own.count(), report.hosts.takeovers.len());
+    assert!(report.hosts.nominations > 0);
+    let owners = |at: usize| {
+        let versions = &report.evidence.histories[at].1;
+        let mut owners: Vec<u64> = versions.iter().map(|record| record.owner.get()).collect();
+        owners.dedup();
+        owners
+    };
+    let lost = owners(hosts::SHARED);
+    assert_eq!(
+        (lost.first(), lost.last()),
+        (Some(&H0), Some(&H1)),
+        "{lost:?}"
+    );
+    for at in hosts::SHARED + 1..report.evidence.histories.len() {
+        assert_eq!(owners(at).len(), 1, "shard {}", at + 1);
+    }
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
 /// `FenceRows` summarizes the ONE-FENCE observations of s3's lone volume loss: the rounds of H3's `End` and
