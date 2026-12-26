@@ -315,8 +315,18 @@ fn names_failure(line: &str, failure: Option<SoakFailure>) -> bool {
 
 #[test]
 fn a_soak_over_a_single_reach_disk_drains_opened_fresh_and_its_next_run_opens_cold() {
+    for (at, fill) in crate::storage::device::sim::Fill::ALL
+        .into_iter()
+        .enumerate()
+    {
+        let _fill = fill.hold();
+        a_single_reach_soak_drains_fresh_and_then_cold(&format!("reach-drains-{at}"));
+    }
+}
+
+fn a_single_reach_soak_drains_fresh_and_then_cold(name: &str) {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
-    let (state, mut lock) = scratch("reach-drains");
+    let (state, mut lock) = scratch(name);
     let device = media(MEDIA);
     let first = run_over(&mut lock, &device, WIDE, soak_for(600)).unwrap();
     assert_eq!(first.failure, None, "{first:?}");

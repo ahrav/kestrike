@@ -380,6 +380,13 @@ fn watched(
 #[test]
 fn a_pending_write_cut_at_each_of_its_steps_ends_label_with_no_device_write_and_the_next_run_formats()
  {
+    for fill in crate::storage::device::sim::Fill::ALL {
+        let _fill = fill.hold();
+        pending_write_cuts();
+    }
+}
+
+fn pending_write_cuts() {
     let first_run = |name: &str, outcomes: &[(RecordStep, Scripted)]| {
         let (device, table) = (media(MEDIA), registry());
         let (state, mut lock) = scratch(name);
@@ -402,7 +409,7 @@ fn a_pending_write_cut_at_each_of_its_steps_ends_label_with_no_device_write_and_
             first_run(&name, &cut_at(&reached, back, step));
         assert_eq!(cut.failure, Some(SoakFailure::Label), "{step:?}: {cut:?}");
         assert_eq!(cut.writes, 0, "{step:?}: {cut:?}");
-        assert!(device.borrow().iter().all(|&byte| byte == 0), "{step:?}");
+        assert!(*device.borrow() == *media(MEDIA).borrow(), "{step:?}");
         let renamed = matches!(step, RecordStep::DirectorySync);
         let word = if renamed { "pending " } else { "none " };
         let held = cut.label.strip_prefix("kestrike-soak-label 1\n");
