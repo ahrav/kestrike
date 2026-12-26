@@ -4281,40 +4281,63 @@ fn a_signal_of_the_shell_that_runs_the_build_ends_the_job_and_installs_nothing()
     }
 }
 
+/// The startup file starts a background child in the shell that runs `build`. The child holds a lock on
+/// `child` in the case's directory until its loop finds `hold` missing there or completes 1,200 sleeps of
+/// 0.1 seconds each.
+const STARTUP_CHILD: &str = "case ${BASH_EXECUTION_STRING-} in source*)\n\
+    exec 9> \"$TMPDIR/words/child\" && flock -n 9\n\
+    (for _ in $(seq 1200); do [ -e \"$TMPDIR/words/hold\" ] || break; sleep 0.1 9>&-; done) > /dev/null 2>&1 &\n\
+    exec 9>&- ;; esac\n";
+
+/// `locked` reports whether a process holds the `flock` lock on `file`, and `None` where `file` does not exist.
+fn locked(file: &Path) -> Option<bool> {
+    let opened = match std::fs::File::open(file) {
+        Ok(opened) => opened,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => std::panic!("{}: {error}", file.display()),
+    };
+    match opened.try_lock() {
+        Ok(()) => Some(false),
+        Err(std::fs::TryLockError::WouldBlock) => Some(true),
+        Err(std::fs::TryLockError::Error(error)) => std::panic!("{}: {error}", file.display()),
+    }
+}
+
+/// The failing `make install` leaves a `sleep` running in the job's process group. The build's stop ends that
+/// process.
 #[test]
 fn a_step_of_the_build_s_job_that_fails_behind_a_staged_entry_ends_the_build_at_its_status() {
     let tree = Tree::new("install-failed-step");
     let root = &tree.0;
     let (stub, startup) = (root.join("stub"), root.join("startup"));
     std::fs::create_dir(&stub).unwrap();
-    let child = "case ${BASH_EXECUTION_STRING-} in source*) sleep 120 > /dev/null 2>&1 &\n\
-                 echo $! > \"$TMPDIR/words/child\" ;; esac\n";
-    std::fs::write(&startup, std::format!("declare -i group\n{child}")).unwrap();
-    let staging = "find \"$stage\" -type f -printf '%f\\n' > \"$TMPDIR/words/staged\"\nexit 7\n";
+    let staging = "find \"$stage\" -type f -printf '%f\\n' > \"$TMPDIR/words/staged\"\n\
+                   exec 9> \"$TMPDIR/words/left\" && flock -n 9\n\
+                   sleep 60 > /dev/null 2>&1 &\nexit 7\n";
     build_stubs(
         &stub,
         HONORING_CONFIGURE,
         &std::format!("{HONORING_MAKE}{staging}"),
     );
-    let under: [&[(&str, &OsStr)]; 2] = [&[], &[("BASH_ENV", startup.as_os_str())]];
-    for (case, variables) in ["plain", "integer"].into_iter().zip(under) {
+    let under = [("BASH_ENV", startup.as_os_str())];
+    for (case, declared) in [
+        ("plain", None),
+        ("integer", Some("declare -i group")),
+        ("reference", Some("declare -n group=tree")),
+    ] {
         let dir = root.join(case);
         let prefix = dir.join("prefix");
         std::fs::create_dir_all(&prefix).unwrap();
+        std::fs::write(dir.join("hold"), "").unwrap();
+        let text = std::format!("{}\n{STARTUP_CHILD}", declared.unwrap_or_default());
+        std::fs::write(&startup, text).unwrap();
         let start = Start {
-            variables,
+            variables: &under[..usize::from(declared.is_some())],
             ..Start::plain()
         };
         let built = built_under(root, &dir, &prefix, None, &start, "TERM");
-        let child = read_if_present(&dir.join("child")).unwrap_or_default();
-        let child = child.trim();
-        let stat = Path::new("/proc").join(child).join("stat");
-        let stat = read_if_present(&stat).filter(|_| !child.is_empty());
-        let state = stat.as_deref().and_then(|stat| stat.rsplit_once(") "));
-        let runs = state.is_some_and(|(_, state)| !state.starts_with('Z'));
-        if !child.is_empty() {
-            let _ = Command::new("kill").arg(child).status();
-        }
+        let (runs, left) = (locked(&dir.join("child")), locked(&dir.join("left")));
+        std::fs::remove_file(dir.join("hold")).unwrap();
         if unlisted(root, &built.stderr) {
             return;
         }
@@ -4326,13 +4349,60 @@ fn a_step_of_the_build_s_job_that_fails_behind_a_staged_entry_ends_the_build_at_
         );
         assert_eq!(built.code, Some(7), "{case}: {}", built.stderr);
         assert_eq!(
+            left,
+            Some(false),
+            "{case}: the process the failing step left in the job's group runs behind the build's exit"
+        );
+        assert_eq!(
             runs,
-            case == "integer",
-            "{case}: the build's end waits for the child of the startup file, `{child}`"
+            declared.map(|_| true),
+            "{case}: the build's end waits for the child of the startup file, or ends it"
         );
         assert!(
             entries(&prefix).is_empty(),
             "{case}: PREFIX holds an entry of a build whose job failed"
+        );
+        let left = scratch_left(root);
+        assert!(left.is_empty(), "{case}: the scratch root holds {left:?}");
+    }
+}
+
+/// Until `build` starts its job, `$!` names the startup file's child. The stand-in `git` fails at the clone,
+/// before `build` starts the job.
+#[test]
+fn a_step_that_fails_ahead_of_the_build_s_job_leaves_the_child_of_the_startup_file_running() {
+    let tree = Tree::new("install-failed-clone");
+    let root = &tree.0;
+    let (stub, startup) = (root.join("stub"), root.join("startup"));
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    executable(&stub, "git", "touch \"$(dirname \"$0\")/cloned\"\nexit 3\n");
+    for (case, declared) in [("plain", ""), ("integer", "declare -i starting\n")] {
+        let dir = root.join(case);
+        let prefix = dir.join("prefix");
+        std::fs::create_dir_all(&prefix).unwrap();
+        std::fs::write(dir.join("hold"), "").unwrap();
+        std::fs::write(&startup, std::format!("{declared}{STARTUP_CHILD}")).unwrap();
+        let start = Start {
+            variables: &[("BASH_ENV", startup.as_os_str())],
+            ..Start::plain()
+        };
+        let built = built_under(root, &dir, &prefix, None, &start, "TERM");
+        let runs = locked(&dir.join("child"));
+        std::fs::remove_file(dir.join("hold")).unwrap();
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        assert!(built.cloned, "{case}: no clone started: {}", built.stderr);
+        assert_eq!(built.code, Some(3), "{case}: {}", built.stderr);
+        assert_eq!(
+            runs,
+            Some(true),
+            "{case}: the build's end waits for the child of the startup file, or ends it"
+        );
+        assert!(
+            entries(&prefix).is_empty(),
+            "{case}: PREFIX holds an entry of a build whose clone failed"
         );
         let left = scratch_left(root);
         assert!(left.is_empty(), "{case}: the scratch root holds {left:?}");

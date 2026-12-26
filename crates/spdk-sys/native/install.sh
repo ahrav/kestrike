@@ -133,6 +133,10 @@ unset CDPATH || { echo "install.sh: CDPATH does not unset, so a relative cd can 
 unset GLOBIGNORE || { echo "install.sh: GLOBIGNORE does not unset, so a glob can drop an entry" >&2; exit 1; }
 # In Bash 5.3 and later, `GLOBSORT` controls glob ordering. The caller's `BASH_ENV` can set `GLOBSORT`.
 unset GLOBSORT || { echo "install.sh: GLOBSORT does not unset, so a glob can leave the order of the names" >&2; exit 1; }
+# The stop assigns and reads these names as plain text. A caller's startup file can give one an attribute or make it
+# a reference to another name: `unset -n` clears a reference itself, and `unset -v` a variable with its attributes.
+{ unset -n group stopped starting earlier tree work && unset -v group stopped starting earlier tree work; } \
+  || { echo "install.sh: a name of the stop does not unset, so the stop cannot hold its job's process group" >&2; exit 1; }
 # A relative TMPDIR, RUSTUP_HOME or CARGO_HOME resolves against the caller's working directory. The script
 # changes directory before it starts the launcher and `mktemp`.
 for variable in TMPDIR RUSTUP_HOME CARGO_HOME; do
@@ -379,7 +383,7 @@ record() (
 stop_traps() {
   work=$1
   trap 'trap "" HUP INT TERM PIPE
-    [ -z "$starting" ] || group=${!-}
+    [ "$starting" != 1 ] || [ "${!-}" = "$earlier" ] || group=${!-}
     if [[ $group =~ ^[123456789][0123456789]*$ ]]; then
       kill -s TERM -- "-$group" 2>/dev/null || :
       kill -s CONT -- "-$group" 2>/dev/null || :
@@ -402,7 +406,7 @@ record_job() {
   local status=0
   group= stopped= starting= tree=
   stop_traps record
-  starting=1
+  earlier=${!-} starting=1
   set -m
   record "$1" &
   group=$! starting=
@@ -477,7 +481,7 @@ build() {
   stage=$tree/stage$prefix
   mkdir -p "$stage"
   # With `set -m`, the background subshell leads its process group, so `$!` is the process group ID.
-  starting=1
+  earlier=${!-} starting=1
   set -m
   (cd "$tree/spdk" && "${TOOL[@]}" cleared -- ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" \
     && "${TOOL[@]}" cleared -- make -j"$(nproc)" "${variables[@]}" \
