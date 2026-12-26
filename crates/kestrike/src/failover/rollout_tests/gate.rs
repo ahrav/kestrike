@@ -702,7 +702,7 @@ fn the_format_table_s_source_names_no_status_schema() {
     assert_eq!(status_schema_lines(comment), [""; 0]);
 }
 
-type Make = fn(Release) -> Command;
+pub(super) type Make = fn(Release) -> Command;
 
 /// The decision on a `Start` or a `Rollback` of color A for a release that lists `sets[0]` for the build the hosts
 /// report and `sets[1]` for the build sent. Where `third` is given, host 4, of color B and last in zone order,
