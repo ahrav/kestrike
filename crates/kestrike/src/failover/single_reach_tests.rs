@@ -2365,21 +2365,15 @@ fn single_reach_check_persist_on_a_failed_local_write() {
 /// `EnrollRefused(Altered)` behind the local record and its hold, with no device call and no write to the store.
 /// [`Script`] logs no admission, so the case reads one through the double's hook: the refusal precedes the attach's
 /// admission as it precedes every device command.
-/// The pinned pair carries another host ID under another key, the own key's incarnation at the next epoch. So the
-/// enrollment key the sequence hands `persist` is the pinned pair's, and the key the attach's number derives, the
-/// own key, is another. [`Locals`] checks no key, keeps the one it was handed and returns its fixture's record, so
-/// the case reads the key there.
+/// The pinned pair is another host's: another host ID under a key the attach's number does not derive. The double
+/// holds a local record under that key and the own host ID, the record a writer that checks the key returns, so
+/// the two pairs differ by host ID alone and the enrollment key the sequence hands `persist` is the pinned pair's.
+/// [`Locals`] checks no key and keeps the one it was handed, so the case reads it there.
 #[test]
 fn single_reach_check_enroll_refused_for_an_altered_pair() {
-    use crate::failover::identity::{Epoch, Key as Reservation};
     let record = single(fresh_fixture::shard_record(0), instance());
     let host = fresh_fixture::holder().host;
-    let own = fresh_fixture::own();
-    let epoch = Epoch::new(own.key.epoch().get() + 1).unwrap();
-    let pinned = Pair {
-        exhid: crate::storage::gate_fixture::foreign().exhid,
-        key: Reservation::new(epoch, own.key.incarnation()),
-    };
+    let pinned = crate::storage::gate_fixture::foreign();
     let volume = VolumeRecord {
         pairs: vec![crate::failover::records::RecordedPair {
             host,
@@ -2389,10 +2383,18 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
         ..fresh_fixture::volume_record()
     };
     assert_eq!(
-        (volume.enrollment_key(host), volume.attach_key(host)),
-        (Some(pinned.key), Some(own.key)),
-        "premise: the enrollment key is the pinned pair's, another than the key the attach's number derives"
+        volume.enrollment_key(host),
+        Some(pinned.key),
+        "premise: the enrollment key is the pinned pair's"
     );
+    assert_ne!(
+        volume.attach_key(host),
+        Some(pinned.key),
+        "premise: the attach's number derives another key"
+    );
+    let fixture = fresh_fixture::local_record();
+    let exhid = fixture.pair().exhid.bytes();
+    let kept = LocalRecord::fresh(fixture.binding().clone(), pinned.key, || Some(exhid)).unwrap();
     let store = created(record, |shared| {
         fresh_fixture::store(shared, volume.clone())
     });
@@ -2400,7 +2402,7 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
     let admitted = std::rc::Rc::new(Cell::new(false));
     let seen = std::rc::Rc::clone(&admitted);
     let mut script = fresh_script().on("admit", move || seen.set(true));
-    let mut local = Locals::default();
+    let mut local = Locals::holding(kept, false);
     let run = activated(&store, &mut local, &mut script);
     assert_eq!(
         run.map(drop),
