@@ -324,6 +324,8 @@ struct Scope {
     /// `types` maps bound names to type names.
     types: BTreeMap<String, String>,
     words: BTreeMap<String, BTreeSet<String>>,
+    /// `handed` holds words from the block's active statement macro inputs.
+    handed: BTreeSet<String>,
 }
 
 enum OpaqueSource {
@@ -401,9 +403,44 @@ struct Index {
     /// Each set holds the constant names of one enclosing block's macros and each name in the
     /// tokens of that block's macro definitions.
     macro_defined: Vec<BTreeSet<String>>,
+    /// `definitions` maps each macro name to the words of its
+    /// `macro_rules!` definitions in the scanned sources.
+    definitions: Arc<Definitions>,
 }
 
-pub(super) fn parse(path: &str, text: &str) -> File {
+pub(super) type Definitions = BTreeMap<String, BTreeSet<String>>;
+
+/// When `text` lexes as a `TokenStream` that nests at most `MAX_NESTING`
+/// deep, `definitions` adds each `macro_rules!` body's words to `out`
+/// under the macro's name.
+pub(super) fn definitions(text: &str, out: &mut Definitions) {
+    if !text.contains("macro_rules") {
+        return;
+    }
+    let Ok(tokens) = text.parse::<TokenStream>() else {
+        return;
+    };
+    if nesting(&tokens) > MAX_NESTING {
+        return;
+    }
+    for level in token_levels(&tokens) {
+        for window in level.windows(4) {
+            if let [
+                TokenTree::Ident(keyword),
+                TokenTree::Punct(bang),
+                TokenTree::Ident(ident),
+                TokenTree::Group(body),
+            ] = window
+                && keyword == "macro_rules"
+                && bang.as_char() == '!'
+            {
+                candidate_words(&body.stream(), out.entry(name(ident)).or_default());
+            }
+        }
+    }
+}
+
+pub(super) fn parse(path: &str, text: &str, definitions: &Arc<Definitions>) -> File {
     let mut index = Index {
         file: File {
             path: path.to_owned(),
@@ -443,6 +480,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         macro_owner: 0,
         macro_inline: String::new(),
         macro_defined: Vec::new(),
+        definitions: Arc::clone(definitions),
     };
     if let Ok(tokens) = text.parse::<TokenStream>()
         && nesting(&tokens) > MAX_NESTING
@@ -636,6 +674,39 @@ fn collect_words(tokens: &TokenStream, words: &mut BTreeSet<String>) {
             TokenTree::Group(group) => collect_words(&group.stream(), words),
             _ => {}
         }
+    }
+}
+
+fn candidate_words(tokens: &TokenStream, words: &mut BTreeSet<String>) {
+    for token in tokens.clone() {
+        match token {
+            TokenTree::Ident(ident) => {
+                let spelled = ident.to_string();
+                if spelled.starts_with("r#") {
+                    words.insert(spelled);
+                }
+                words.insert(name(&ident));
+            }
+            TokenTree::Group(group) => candidate_words(&group.stream(), words),
+            _ => {}
+        }
+    }
+}
+
+fn applied(meta: &syn::Meta, each: &mut impl FnMut(&syn::Meta)) {
+    if config::key(meta.path(), "cfg_attr") {
+        if let Ok((condition, attrs)) = config::cfg_attr(meta)
+            && condition != Some(false)
+        {
+            for meta in &attrs {
+                applied(meta, each);
+            }
+        }
+    } else if !["cfg", "path", "test"]
+        .iter()
+        .any(|name| config::key(meta.path(), name))
+    {
+        each(meta);
     }
 }
 
@@ -1176,6 +1247,7 @@ impl Index {
                 items: scope.items.clone(),
                 modules: scope.modules.clone(),
                 qualifiers: scope.qualifiers.clone(),
+                handed: scope.handed.clone(),
                 ..Scope::default()
             })
             .collect();
@@ -1654,7 +1726,7 @@ impl<'ast> Visit<'ast> for Index {
     fn visit_item_foreign_mod(&mut self, item: &'ast syn::ItemForeignMod) {
         let quoted = !self.macro_names.is_empty();
         if quoted || self.scopes.is_empty() {
-            for ident in self.foreign_statics(item) {
+            for (ident, _) in self.foreign_statics(item) {
                 if quoted {
                     self.quoted(&ident);
                 } else {
@@ -1776,10 +1848,12 @@ impl<'ast> Visit<'ast> for Index {
                 for span in declared.sinks {
                     self.error(span, format!("opaque {path_name} can hide a rule sink"));
                 }
+                let (events, functions) = (self.file.found.len(), self.file.functions.len());
                 for member in &members {
                     self.visit_impl_item(member);
                 }
                 self.macro_names.pop();
+                self.uncalled(&item.mac, &path_name, events, functions);
             }
             _ => self.macro_tokens(&item.mac, !self.macro_names.is_empty(), None, false),
         }
@@ -2088,7 +2162,8 @@ impl<'ast> Visit<'ast> for Index {
                 self.mark_place_written(&init.expr);
             }
             self.retype(&names, typed);
-            self.bind_expr(&local.pat, &init.expr, attrs.conditional);
+            let refutable = init.diverge.is_some();
+            self.bind_expr(&local.pat, &init.expr, attrs.conditional, refutable);
             self.reword(words);
             return;
         }
@@ -2436,11 +2511,13 @@ impl Index {
                     })
                 });
             }
+            let (events, functions) = (self.file.found.len(), self.file.functions.len());
             self.macro_names.push(path);
             for item in &items {
                 self.visit_item(item);
             }
-            self.macro_names.pop();
+            let origin = self.macro_names.pop().unwrap_or_default();
+            self.uncalled(mac, &origin, events, functions);
         } else {
             self.opaque_at(
                 mac.path.span(),
@@ -2452,6 +2529,63 @@ impl Index {
                 },
             );
         }
+    }
+
+    fn uncalled(&mut self, mac: &syn::Macro, origin: &str, events: usize, functions: usize) {
+        let mut uses = BTreeMap::<String, usize>::new();
+        for word in token_names(&mac.tokens) {
+            let count = uses.entry(word).or_default();
+            *count = count.saturating_add(1);
+        }
+        let (owner, inline, nested) = (self.owner, self.inline_name(), !self.scopes.is_empty());
+        let here = |site: &Site| site.owner == owner && site.inline == inline;
+        for (site, event) in &self.file.found[events..] {
+            let read = match event {
+                Event::Call(call) if here(site) && call.path.len() == 1 && !call.method => {
+                    call.path.last()
+                }
+                Event::Reference(path, ..) if here(site) && path.len() == 1 => path.last(),
+                Event::Opaque {
+                    words, constants, ..
+                } => {
+                    for word in words.iter().chain(constants) {
+                        uses.remove(word);
+                    }
+                    None
+                }
+                _ => None,
+            };
+            if let Some(count) = read.and_then(|name| uses.get_mut(name)) {
+                *count = count.saturating_sub(1);
+            }
+        }
+        for function in &self.file.functions[functions..] {
+            let free = !function.associated && !function.method && function.local == nested;
+            if free
+                && here(&function.site)
+                && let Some(count) = uses.get_mut(&function.name)
+            {
+                *count = count.saturating_sub(1);
+            }
+        }
+        uses.retain(|_, count| *count > 0);
+        if uses.is_empty() {
+            return;
+        }
+        let words: BTreeSet<String> = uses.into_keys().collect();
+        self.push_quoted(mac.path.span(), |block| {
+            Some(Event::Opaque {
+                name: origin.to_owned(),
+                words: words.clone(),
+                constants: BTreeSet::new(),
+                sink: false,
+                module: false,
+                item: false,
+                block,
+                wide: false,
+                definition: false,
+            })
+        });
     }
 
     fn failure_path(&self, path: &syn::Path, qself: Option<&syn::QSelf>) -> bool {
@@ -2498,36 +2632,29 @@ impl Index {
 
     fn inspect_meta(&mut self, meta: &syn::Meta, span: Span) {
         use syn::Meta;
-        if config::key(meta.path(), "cfg_attr") {
-            if let Ok((condition, attrs)) = config::cfg_attr(meta)
-                && condition != Some(false)
-            {
-                for meta in attrs {
-                    self.inspect_meta(&meta, meta.span());
+        let wrapped = config::key(meta.path(), "cfg_attr");
+        let mut metas = Vec::new();
+        applied(meta, &mut |meta| metas.push(meta.clone()));
+        for meta in metas {
+            let span = if wrapped { meta.span() } else { span };
+            match &meta {
+                Meta::List(list) => {
+                    self.mark_named(&list.tokens);
+                    self.opaque_at(
+                        span,
+                        &format!("attribute {}", path_names(&list.path).join("::")),
+                        &list.tokens,
+                        OpaqueSource::Attribute,
+                    );
                 }
+                Meta::NameValue(value) if let Expr::Macro(expr) = &value.value => self.opaque_at(
+                    expr.span(),
+                    &path_names(&expr.mac.path).join("::"),
+                    &expr.mac.tokens,
+                    OpaqueSource::Attribute,
+                ),
+                _ => {}
             }
-            return;
-        }
-        if ["cfg", "path", "test"]
-            .iter()
-            .any(|name| config::key(meta.path(), name))
-        {
-            return;
-        }
-        match meta {
-            Meta::List(list) => self.opaque_at(
-                span,
-                &format!("attribute {}", path_names(&list.path).join("::")),
-                &list.tokens,
-                OpaqueSource::Attribute,
-            ),
-            Meta::NameValue(value) if let Expr::Macro(expr) = &value.value => self.opaque_at(
-                expr.span(),
-                &path_names(&expr.mac.path).join("::"),
-                &expr.mac.tokens,
-                OpaqueSource::Attribute,
-            ),
-            _ => {}
         }
     }
 
@@ -2654,10 +2781,11 @@ impl Index {
         self.push(ident.span(), event);
     }
 
-    /// The active statics of an extern block, the `safe static` and
-    /// `unsafe static` forms that the parser keeps as verbatim tokens
-    /// included.
-    fn foreign_statics(&mut self, item: &syn::ItemForeignMod) -> Vec<Ident> {
+    /// `foreign_statics` pairs each active extern static's identifier with
+    /// `true` if its attributes hold an undecided `cfg`. It includes the
+    /// `safe static` and `unsafe static` items that the parser keeps as
+    /// verbatim tokens.
+    fn foreign_statics(&mut self, item: &syn::ItemForeignMod) -> Vec<(Ident, bool)> {
         let mut statics = Vec::new();
         for foreign in &item.items {
             let (attrs, ident) = match foreign {
@@ -2669,10 +2797,36 @@ impl Index {
                 _ => continue,
             };
             if self.active(&attrs) {
-                statics.push(ident);
+                statics.push((ident, conditional(&attrs)));
             }
         }
         statics
+    }
+
+    /// `gated_binding` returns the binding of a block constant or static
+    /// under an undecided `cfg`. When `cfg` excludes the item, the name can
+    /// resolve to another block item or an enclosing binding, or remain
+    /// unbound.
+    fn gated_binding(&self, key: &str) -> Binding {
+        let fallback = match self.lookup(key) {
+            Some(&Binding::Callable(id, _)) => Some(Some(id)),
+            Some(&Binding::Undetermined(id, _)) => Some(id),
+            Some(Binding::Rule(..)) => None,
+            None => Some(None),
+        };
+        fallback.map_or(Binding::item(Value::Unknown(CONDITIONAL)), |id| {
+            Binding::Undetermined(id, Hiding::Gated)
+        })
+    }
+
+    fn block_static(&mut self, ident: &Ident, undecided: bool, gated: &mut BTreeSet<String>) {
+        if undecided {
+            let binding = self.gated_binding(&name(ident));
+            gated.insert(name(ident));
+            self.bind(ident, binding);
+        } else {
+            self.unavailable(ident);
+        }
     }
 
     /// Masks each name a block import brings in over the binding in scope
@@ -2821,8 +2975,12 @@ impl Index {
                     .iter()
                     .rev()
                     .find_map(|scope| scope.items.get(&original));
+                let same = original == name(&alias.rename);
                 let local = match item {
                     Some(Binding::Callable(id, Callee::Item)) if prefix.is_empty() => Some(*id),
+                    Some(Binding::Undetermined(Some(id), _)) if prefix.is_empty() && !same => {
+                        Some(*id)
+                    }
                     _ => None,
                 };
                 let mut path = prefix.clone();
@@ -2832,7 +2990,6 @@ impl Index {
                 // An alias of its own spelling in a block records its uses
                 // where no binding holds the name, and names the block's
                 // own callable itself where that block declares one.
-                let same = original == name(&alias.rename);
                 let own = local.is_some()
                     && matches!(
                         self.scopes.last().and_then(|scope| scope.items.get(&original)),
@@ -2968,18 +3125,8 @@ impl Index {
                         let binding = if !self.macro_names.is_empty() {
                             Binding::item(Value::Unknown(MACRO_CONSTANT))
                         } else if attrs.conditional {
-                            // Opposing `cfg` predicates can select another item of the block or an
-                            // enclosing binding for this name.
-                            let fallback = match self.lookup(&key) {
-                                Some(&Binding::Callable(id, _)) => Some(Some(id)),
-                                Some(&Binding::Undetermined(id, _)) => Some(id),
-                                Some(Binding::Rule(..)) => None,
-                                None => Some(None),
-                            };
-                            gated.insert(key);
-                            fallback.map_or(Binding::item(Value::Unknown(CONDITIONAL)), |id| {
-                                Binding::Undetermined(id, Hiding::Gated)
-                            })
+                            gated.insert(key.clone());
+                            self.gated_binding(&key)
                         } else if self.macro_defines(&item.ident) {
                             Binding::item(macro_constant(&key))
                         } else {
@@ -2991,12 +3138,29 @@ impl Index {
                         self.bind(&item.ident, binding);
                     }
                 }
-                Stmt::Item(Item::Static(item)) if self.active(&item.attrs) => {
-                    self.unavailable(&item.ident)
+                Stmt::Item(Item::Static(item)) => {
+                    if let Some(attrs) = self.checked_attrs(&item.attrs) {
+                        self.block_static(&item.ident, attrs.conditional, &mut gated);
+                    }
+                }
+                Stmt::Item(Item::Struct(item)) if !matches!(item.fields, syn::Fields::Named(_)) => {
+                    if let Some(attrs) = self.checked_attrs(&item.attrs) {
+                        self.block_static(&item.ident, attrs.conditional, &mut gated);
+                    }
                 }
                 Stmt::Item(Item::ForeignMod(item)) if self.active(&item.attrs) => {
-                    for ident in self.foreign_statics(item) {
-                        self.unavailable(&ident);
+                    let undecided = conditional(&item.attrs);
+                    for (ident, member) in self.foreign_statics(item) {
+                        self.block_static(&ident, undecided || member, &mut gated);
+                    }
+                    for foreign in &item.items {
+                        if let syn::ForeignItem::Fn(function) = foreign
+                            && self.active(&function.attrs)
+                        {
+                            let member = conditional(&function.attrs);
+                            let ident = &function.sig.ident;
+                            self.block_static(ident, undecided || member, &mut gated);
+                        }
                     }
                     // A member macro can expand to a static of each
                     // rule-named word of its input.
@@ -3029,18 +3193,19 @@ impl Index {
                     // its input writes after `mod`, after a type keyword or
                     // inside a `use` as a module or type name of the block.
                     let mut words = BTreeSet::new();
-                    collect_words(&node.mac.tokens, &mut words);
-                    for word in words {
-                        if rule_name(&word)
-                            && !block_values.contains(&word)
-                            && self.lookup(&word).is_some()
+                    candidate_words(&node.mac.tokens, &mut words);
+                    for word in &words {
+                        if rule_name(word)
+                            && !block_values.contains(word)
+                            && self.lookup(word).is_some()
                         {
-                            self.unavailable(&Ident::new(&word, node.mac.path.span()));
+                            self.unavailable(&Ident::new(word, node.mac.path.span()));
                         }
                     }
                     let mut modules = callables;
                     macro_modules(&node.mac.tokens, &mut modules);
                     if let Some(scope) = self.scopes.last_mut() {
+                        scope.handed.extend(words);
                         for module in modules {
                             let identity = undetermined_module(&module);
                             scope.modules.entry(module).or_insert(identity);
@@ -3100,6 +3265,26 @@ impl Index {
         let mut words = BTreeSet::new();
         let mut invokes = false;
         for stmt in &block.stmts {
+            let Stmt::Item(item) = stmt else { continue };
+            if disabled(item_attrs(item)) {
+                continue;
+            }
+            let mut payloads = Vec::new();
+            for attr in item_attrs(item) {
+                applied(&attr.meta, &mut |meta| {
+                    if let syn::Meta::List(list) = meta {
+                        payloads.push(list.tokens.clone());
+                    }
+                });
+            }
+            for tokens in payloads {
+                declared.extend(self.macro_constants(&tokens));
+                if let Some(scope) = self.scopes.last_mut() {
+                    candidate_words(&tokens, &mut scope.handed);
+                }
+            }
+        }
+        for stmt in &block.stmts {
             match stmt {
                 Stmt::Item(Item::Macro(node)) if self.active(&node.attrs) => {
                     defined.extend(self.macro_constants(&node.mac.tokens));
@@ -3114,6 +3299,25 @@ impl Index {
                         words.extend(names);
                     } else {
                         declared.extend(constants);
+                    }
+                    if let Some(last) = node.mac.path.segments.last() {
+                        let invoked = name(&last.ident);
+                        let handed = self.scopes.iter().map(|scope| &scope.handed);
+                        let bodies = handed
+                            .filter(|words| words.contains(&invoked))
+                            .chain(self.definitions.get(&invoked));
+                        // A raw spelling is an identifier, and parsing each
+                        // other word as `Ident` excludes keywords.
+                        let items =
+                            bodies
+                                .flatten()
+                                .filter_map(|word| match word.strip_prefix("r#") {
+                                    Some(raw) => Some(raw.to_owned()),
+                                    None => {
+                                        syn::parse_str::<Ident>(word).is_ok().then(|| word.clone())
+                                    }
+                                });
+                        declared.extend(items);
                     }
                 }
                 _ => {}
@@ -3218,7 +3422,7 @@ impl Index {
                 self.visit_attribute(attr);
             }
             self.visit_pat(&arm.pat);
-            self.mask(&arm.pat);
+            self.mask_refutable(&arm.pat);
             if let Some((_, guard)) = &arm.guard {
                 self.condition(guard);
             }
@@ -3734,6 +3938,11 @@ impl Index {
                 sink |= keyword == "type" && violation_alias(&tokens[index + 1..]);
             }
             headers(&tokens, &mut constants);
+        }
+        // An attribute macro can emit a constant under a rule name in its
+        // tokens.
+        if matches!(source, OpaqueSource::Attribute) {
+            constants.extend(words.iter().filter(|word| rule_name(word)).cloned());
         }
         // A forwarded attribute can carry a `path` to any `mod` the tokens
         // write.

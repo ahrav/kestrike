@@ -85,7 +85,7 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         format!("test {TEST} ... \u{1b}[31mFAILED\u{1b}(B\u{1b}[m"),
         format!("test {TEST} ... \u{1b}[32mok\u{1b}(B\u{1b}[m\u{1b}[33m <0.001s>\u{1b}[m"),
         format!("test {TEST} ... bench:          10.00 ns/iter (+/- 1.00)"),
-        format!("test {TEST} ... bench:       1,234.50 ns/iter (+/- 12.25) = 512 MB/s <2.000s>"),
+        format!("test {TEST} ... bench:       1,234.50 ns/iter (+/- 12.25) = 512 MB/s"),
         format!("test {TEST} - should panic ... FAILED"),
         format!("test {TEST} ... failures:"),
         format!("test {TEST} ... test result: ok. 1 passed; 0 failed"),
@@ -524,8 +524,7 @@ fn an_outcome_reads_the_same_with_a_reset_that_ends_in_si() {
 #[test]
 fn a_colored_benchmark_record_is_an_outcome() {
     let xterm = "\u{1b}[36mbench\u{1b}(B\u{1b}[m:          10.00 ns/iter (+/- 1.00)";
-    let screen =
-        "\u{1b}[36mbench\u{1b}[m\u{f}:       1,234.50 ns/iter (+/- 12.25) = 512 MB/s <2.000s>";
+    let screen = "\u{1b}[36mbench\u{1b}[m\u{f}:       1,234.50 ns/iter (+/- 12.25) = 512 MB/s";
     let near = "\u{1b}[36mbench\u{1b}(B\u{1b}[m trace hash differs";
     let rows = [
         framed(&format!("test {TEST} ... {xterm}")),
@@ -1118,6 +1117,18 @@ fn a_sequence_ahead_of_an_outcome_with_none_behind_the_word_stays_text() {
     rows.extend([
         (
             format!("test {TEST} ... {EXPECT}\u{1b}[39mFAILED\u{1b}[m\n"),
+            format!("\0{EXPECT}\u{1b}[39m\0\n"),
+        ),
+        (
+            format!("test {TEST} ... {EXPECT}\u{1b}[39;49mFAILED\u{1b}[m\u{f}$<2>\n"),
+            format!("\0{EXPECT}\u{1b}[39;49m\0\n"),
+        ),
+        (
+            format!("test {TEST} ... {EXPECT}\u{1b}[0;49mok\u{1b}[m\n"),
+            format!("\0{EXPECT}\u{1b}[0;49m\0\n"),
+        ),
+        (
+            format!("test {TEST} ... {EXPECT}\u{1b}[1;39mFAILED\u{1b}[m\n"),
             format!("\0{EXPECT}\0\n"),
         ),
         (
@@ -1158,7 +1169,7 @@ fn the_reset_alone_stands_between_a_colored_bench_and_its_colon() {
     ] {
         rows.extend([
             framed(&format!("test {TEST} ... \u{1b}[36mbench{reset}{samples}")),
-            framed(&format!("test {TEST} ... bench{reset}{samples} <2.000s>")),
+            framed(&format!("test {TEST} ... bench{reset}{samples}")),
             (
                 format!("test {TEST} ... {EXPECT}\u{1b}[36mbench{reset}{samples}\n"),
                 format!("\0{EXPECT}\0\n"),
@@ -1433,5 +1444,140 @@ fn a_failing_outcome_on_its_own_line_is_framing_where_libtest_writes_it() {
             expected,
             "{stdout:?} {stderr:?}"
         );
+    }
+}
+
+#[test]
+fn a_quoted_prefix_and_an_outcome_behind_an_opening_keep_the_print_and_open_the_block() {
+    let test = Text::from(TEST);
+    for (suffix, wanted) in [
+        ("quoted stdout of FAILED", "\0quoted stdout of \0"),
+        ("quoted stderr of ok", "\0quoted stderr of \0"),
+        ("quoted stdout of FAILED <0.250s>", "\0quoted stdout of \0"),
+        ("quoted stdout of a::look", "\0"),
+        ("quoted stdout of ignored", "\0"),
+        ("quoted stdout of  FAILED", "\0"),
+    ] {
+        let output = format!("test {TEST} ... {suffix}");
+        assert_eq!(
+            unframed(output.as_bytes(), &test, STREAMS[0]),
+            Text::from(wanted),
+            "{suffix:?}"
+        );
+    }
+    let child =
+        format!("test {TEST} ... quoted stdout of ok\n| test ok ... FAILED\n| kept\n\n| outside\n");
+    assert_eq!(
+        unframed(child.as_bytes(), &test, STREAMS[0]),
+        Text::from("\0\n\0\nkept\n\0\n\n| outside\n"),
+        "the lines of a child whose ID is an outcome's word are read for that ID"
+    );
+    for (behind, wanted) in [
+        ("| quoted stdout of ", "\0\nquoted stdout of "),
+        (
+            "quoted stdout of ",
+            "\0quoted stdout of \0\n\0\nquoted stdout of ",
+        ),
+        ("| | twice", "\0\n| twice"),
+    ] {
+        let output = format!("test {TEST} ... quoted stdout of FAILED\n{behind}");
+        assert_eq!(
+            unframed(output.as_bytes(), &test, STREAMS[0]),
+            Text::from(wanted),
+            "{behind:?}"
+        );
+    }
+}
+
+#[test]
+fn a_line_behind_an_opening_is_copied_into_one_buffer_of_its_final_size() {
+    const LONG: usize = 8 << 20;
+    let test = Text::from(TEST);
+    let warm = format!("test {TEST} ... xFAILED");
+    assert_eq!(
+        unframed(warm.as_bytes(), &test, STREAMS[0]),
+        Text::from("\0x\0")
+    );
+    let output = format!("test {TEST} ... {}FAILED", "x".repeat(LONG));
+    let (kept, asked) = crate::heap::asked(|| unframed(output.as_bytes(), &test, STREAMS[0]));
+    assert_eq!(kept.len(), LONG + 2);
+    assert!(
+        asked < 9 * LONG / 2,
+        "{asked} bytes asked for a kept line of {LONG} bytes"
+    );
+}
+
+#[test]
+fn an_outcome_reads_the_same_under_a_padded_reset_and_under_the_8_bit_csi() {
+    let test = Text::from(TEST);
+    let opening = format!("test {TEST} ... ");
+    let samples = b":           0.36 ns/iter (+/- 0.00)";
+    let text = |bytes: &[u8]| Text::from_os(OsStr::from_bytes(bytes));
+    let rows: [(&[u8], &[u8], &[u8]); 11] = [
+        (opening.as_bytes(), b"FAILED\x1b[m\x0f$<2>", b"\0"),
+        (opening.as_bytes(), b"ok\x1b[m\x0f$<2>", b"\0"),
+        (b"", b"FAILED\x1b[m\x0f$<2>", b"\0"),
+        (
+            opening.as_bytes(),
+            b"trace\x1b[m\x0f$<2>",
+            b"\0trace\x1b[m\x0f$<2>",
+        ),
+        (opening.as_bytes(), b"\x9b31mFAILED\x9b0m\x1b(B", b"\0"),
+        (opening.as_bytes(), b"\x9b32mok\x9b0m\x1b(B", b"\0"),
+        (b"", b"\x9b31mFAILED\x9b0m\x1b(B", b"\0"),
+        (opening.as_bytes(), b"bench\x1b[m\x0f$<2>", b"\0"),
+        (opening.as_bytes(), b"\x9b36mbench\x9b0m\x1b(B", b"\0"),
+        (opening.as_bytes(), b"\x9b36mbench\x9b0m", b"\0"),
+        (opening.as_bytes(), b"\x1b[36mbench\x1b[0m\x1b(B", b"\0"),
+    ];
+    for (at, (opening, outcome, wanted)) in rows.into_iter().enumerate() {
+        let sampled: &[u8] = if at < 7 { b"" } else { samples };
+        let output = [opening, outcome, sampled].concat();
+        assert_eq!(
+            unframed(&output, &test, STREAMS[0]),
+            text(wanted),
+            "{output:?}"
+        );
+    }
+    let appended = [opening.as_bytes(), b"trace\x9b31mFAILED\x9b0m\x1b(B"].concat();
+    assert_eq!(unframed(&appended, &test, STREAMS[0]), text(b"\0trace\0"));
+    let selected = [opening.as_bytes(), b"trace\x9b39mFAILED"].concat();
+    assert_eq!(
+        unframed(&selected, &test, STREAMS[0]),
+        text(b"\0trace\x9b39m\0")
+    );
+    for reset in [&b"\x1b[0;10m"[..], b"\x1b[10m", b"\x9b0;10m"] {
+        let printed = [opening.as_bytes(), b"trace", reset, b"FAILED\x1b[0;10m"].concat();
+        let kept = [b"\0trace", reset, b"\0"].concat();
+        assert_eq!(
+            unframed(&printed, &test, STREAMS[0]),
+            text(&kept),
+            "{printed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_time_behind_an_ignored_test_or_a_benchmark_record_is_the_test_s_text() {
+    let record = "bench:          10.00 ns/iter (+/- 1.00)";
+    let rows = [
+        framed(&format!("test {TEST} ... ok <0.001s>")),
+        framed(&format!("test {TEST} ... ignored, a reason <0.001s>")),
+        (
+            format!("test {TEST} ... ignored <0.250s>\n"),
+            "\0ignored <0.250s>\n".to_owned(),
+        ),
+        (
+            format!("test {TEST} ... {record} <2.000s>\n"),
+            format!("\0{record} <2.000s>\n"),
+        ),
+        (
+            format!("test {TEST} ... {EXPECT}{record} <2.000s>\n"),
+            format!("\0{EXPECT}{record} <2.000s>\n"),
+        ),
+    ];
+    for (output, expected) in rows {
+        let found = unframed(output.as_bytes(), &Text::from(TEST), STREAMS[0]);
+        assert_eq!(found, Text::from(expected), "{output:?}");
     }
 }

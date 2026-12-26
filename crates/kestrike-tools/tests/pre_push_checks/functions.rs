@@ -1035,7 +1035,7 @@ fn by_hand(row: &str) -> std::collections::BTreeSet<String> {
 
 /// Each file of another case module that a links case or a host stop case names by a `crate::` path
 /// selects that row, or stands in the row's list here: the files whose change runs the row by hand,
-/// which are the checked scratch helper's place for both rows and three more files for the host stop
+/// which are the checked scratch helper's place for both rows and five more files for the host stop
 /// row. The helper's place stands in the lists as `tests/paths/mod.rs`, the file the scan resolves
 /// `crate::paths::tests` to; the helper's text is `tests/paths/scratch.rs` beside it, which selects
 /// neither row either.
@@ -1083,7 +1083,9 @@ fn the_files_the_cargo_rows_cases_take_helpers_from_select_their_rows() {
     assert_eq!(
         unselected,
         [
+            "crates/kestrike-tools/tests/bounded_start/support.rs",
             "crates/kestrike-tools/tests/chaos_receipt_replay/mod.rs",
+            "crates/kestrike-tools/tests/measure/mod.rs",
             "crates/kestrike-tools/tests/paths/mod.rs",
             "crates/kestrike-tools/tests/pre_push_checks/push.rs",
             "crates/kestrike-tools/tests/scratch_support.rs",

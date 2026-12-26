@@ -6,7 +6,7 @@ const WRITTEN: &str = "Test unit written to ";
 
 const TIMED_OUT: &str = "libFuzzer: timeout";
 
-const RUNTIMES: [&str; 14] = [
+const RUNTIMES: [&str; 15] = [
     "__sanitizer",
     "__asan",
     "__lsan",
@@ -19,6 +19,7 @@ const RUNTIMES: [&str; 14] = [
     "core::",
     "alloc::",
     "std::",
+    "hashbrown::",
     "rust_panic",
     "__rust",
 ];
@@ -52,7 +53,7 @@ const PASSED: [&str; 24] = [
 
 const ALLOCATOR: &str = " as core::alloc::global::GlobalAlloc>::";
 
-const STANDARD: [&str; 3] = ["core", "alloc", "std"];
+const STANDARD: [&str; 4] = ["core", "alloc", "std", "hashbrown"];
 
 fn stated(line: &str) -> Option<&str> {
     let marked = line.strip_prefix("==").and_then(|process| {
@@ -163,7 +164,47 @@ fn crates(function: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// The standard library alone defines the inherent methods of a raw pointer, a slice, an array and a
+/// primitive type, which print by their receiver type, as `<*const u8>::read`, `<[u8]>::to_vec` and
+/// `<usize>::pow`. `bare` is the function behind its opening `<`.
+fn primitive(bare: &str) -> bool {
+    let behind = bare.trim_start_matches(named);
+    let word = behind.len() < bare.len() && behind.starts_with(">::");
+    let composed = ["*const ", "*mut ", "["]
+        .iter()
+        .any(|start| bare.starts_with(start));
+    (word || composed) && !qualified(bare)
+}
+
+fn qualified(bare: &str) -> bool {
+    let (mut depth, mut arrow) = (0_usize, false);
+    for (at, character) in bare.char_indices() {
+        match character {
+            '<' | '(' | '[' => depth += 1,
+            '>' if arrow => {}
+            '>' if depth == 0 => return false,
+            '>' | ')' | ']' => depth = depth.saturating_sub(1),
+            ' ' if depth == 0 && bare[at..].starts_with(" as ") => return true,
+            _ => {}
+        }
+        arrow = character == '-';
+    }
+    false
+}
+
+fn returned(function: &str) -> &str {
+    let mut name = function;
+    while let Some((word, rest)) = name.split_once(' ') {
+        if word.is_empty() || !word.chars().all(named) {
+            break;
+        }
+        name = rest;
+    }
+    name
+}
+
 fn passed(function: &str) -> bool {
+    let function = returned(function);
     let bare = function.strip_prefix('<');
     let standard = || {
         let mut crates = crates(function).peekable();
@@ -174,7 +215,7 @@ fn passed(function: &str) -> bool {
             .iter()
             .any(|prefix| bare.unwrap_or(function).starts_with(prefix))
         || PASSED.contains(&function)
-        || bare.is_some() && (function.contains(ALLOCATOR) || standard())
+        || bare.is_some_and(|bare| function.contains(ALLOCATOR) || standard() || primitive(bare))
 }
 
 fn place(output: &str) -> Option<String> {

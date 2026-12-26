@@ -53,7 +53,7 @@ pub(super) fn install_beside_with(
 ) -> io::Result<()> {
     own_proc();
     install_with(path, bytes, mode, script, limit, |child| {
-        stopped_at_its_open(child, limit)?;
+        stopped_at_its_open(child, limit, Instant::now)?;
         beside();
         kill_process(Pid::from_child(child), Signal::CONT).map_err(io::Error::from)
     })
@@ -61,17 +61,23 @@ pub(super) fn install_beside_with(
 
 /// `WNOWAIT` leaves each report for the writer's next waiter. The caller must leave `writer`
 /// unreaped so its process id identifies the writer throughout polling and the procfs reads.
+/// `stopped_at_its_open` reads `clock` once before the first call to [`report`] and once after
+/// each call that returns `None`.
 ///
 /// # Errors
 ///
 /// `stopped_at_its_open` propagates errors from [`report`] and the procfs reads. A writer exit
-/// report produces an error. If `report` returns `None` and elapsed time exceeds `limit`, the
-/// function returns `TimedOut`. The function requires descriptor 1 of the stopped writer to
-/// target a path with basename `executable` and have access mode `O_WRONLY`. Either mismatch
-/// produces an error.
-pub(super) fn stopped_at_its_open(writer: &Child, limit: Duration) -> io::Result<()> {
+/// report produces an error. The function returns `TimedOut` when a reading of `clock` taken
+/// after [`report`] returns `None` exceeds the first reading by more than `limit`. The function
+/// requires descriptor 1 of the stopped writer to target a path with basename `executable` and
+/// have access mode `O_WRONLY`. Either mismatch produces an error.
+pub(super) fn stopped_at_its_open(
+    writer: &Child,
+    limit: Duration,
+    mut clock: impl FnMut() -> Instant,
+) -> io::Result<()> {
     let (id, asked) = (writer.id(), libc::WEXITED | libc::WSTOPPED | libc::WNOWAIT);
-    let begun = Instant::now();
+    let begun = clock();
     loop {
         match report(id, asked)? {
             Some((libc::CLD_STOPPED, _)) => break,
@@ -83,7 +89,7 @@ pub(super) fn stopped_at_its_open(writer: &Child, limit: Duration) -> io::Result
                     "the writer ended ahead of its stop: code {code}{status}"
                 )));
             }
-            None if begun.elapsed() > limit => {
+            None if clock().saturating_duration_since(begun) > limit => {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     format!("the writer ran {limit:?} without its stop"),

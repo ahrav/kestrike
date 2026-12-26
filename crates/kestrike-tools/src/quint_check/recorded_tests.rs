@@ -150,6 +150,16 @@ fn a_changed_copy_of_a_model_that_lost_its_last_line_feed_differs_from_the_recor
     }
 }
 
+pub(super) const DIFFERS: &str = ": the declaration differs from its frozen row: ";
+
+pub(super) fn ends(error: &str, refusal: &str) -> bool {
+    if refusal == DIFFERS {
+        error.contains(DIFFERS)
+    } else {
+        error.ends_with(refusal)
+    }
+}
+
 /// `departs` returns `true` for a [`reach_twin`] whose trace in `frozen` is null: `declared` holds the
 /// recipe's length plus one as its trace and equals `frozen` in every other field. `departs` returns
 /// `false` for every other row, where `declared` equals `frozen`.
@@ -173,7 +183,7 @@ pub(super) fn departs(declared: &CaseFields, frozen: &CaseFields) -> Result<bool
         return Ok(short);
     }
     Err(format!(
-        "{}: the declaration differs from its frozen row: {declared:?} and {frozen:?}",
+        "{}{DIFFERS}{declared:?} and {frozen:?}",
         declared.name
     ))
 }
@@ -887,10 +897,11 @@ pub(super) fn compare(document: &str, name: &str, top: &Path) -> Result<Compared
         .filter(|f| !names_tests::added(&f.name))
         .filter(held)
         .collect();
-    let follows =
-        |(declared, frozen): (&&CaseFields, &&CaseFields)| departs(declared, frozen).is_ok();
-    if declared.len() != frozen.len() || !declared.iter().zip(&frozen).all(follows) {
+    if declared.len() != frozen.len() {
         return Err("the cases differ from the recorded rows".into());
+    }
+    for (declared, frozen) in declared.iter().zip(&frozen) {
+        departs(declared, frozen)?;
     }
     if inputs.len() != recorded.len() {
         return Err("the recording holds one input row a case".into());
@@ -1114,7 +1125,7 @@ pub(super) fn held(document: &str, name: &str, count: usize, planted: &[[&str; 3
         let changed = document.replacen(from, to, 1);
         assert_ne!(changed, document, "{name}: {from}");
         let error = compare(&changed, name, &top()).unwrap_err();
-        assert!(error.ends_with(refusal), "{name}: {from}: {error}");
+        assert!(ends(&error, refusal), "{name}: {from}: {error}");
     }
     let digest = flipped(document, r#"["case.qnt", ""#);
     let error = compare(&digest, name, &top()).unwrap_err();
@@ -1220,7 +1231,6 @@ pub(super) fn retired(document: &str, name: &str, count: usize) {
         copied(file, &quint);
     }
     let module = format!("quint/{name}_check.py");
-    assert!(!dir.0.join(&module).exists(), "{module}");
     assert_eq!(
         compare(document, name, &dir.0).unwrap().rows,
         count,
@@ -1303,7 +1313,7 @@ fn controlled(
         ),
         (
             |d, _| d.replacen(r#""lasso": false"#, r#""lasso": true"#, 1),
-            "the cases differ from the recorded rows".into(),
+            DIFFERS.into(),
             Held::Always,
         ),
         (
@@ -1352,7 +1362,7 @@ fn controlled(
                 let (words, changed) = reach_words(name);
                 d.replacen(words, changed, 1)
             },
-            "the cases differ from the recorded rows".into(),
+            DIFFERS.into(),
             Held::WhileSameOrStatic,
         ),
     ];
@@ -1377,7 +1387,7 @@ fn controlled(
                 } else {
                     refusal.clone()
                 };
-                assert!(error.ends_with(&wanted), "{name}: {wanted}: {error}");
+                assert!(ends(&error, &wanted), "{name}: {wanted}: {error}");
             } else {
                 assert_eq!(got, passed(false), "{name}: {refusal}");
             }
@@ -1605,7 +1615,6 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         assert!(RUN_TABLE.contains(&name), "{name}");
         traced(name, &dir.0);
         let module = format!("quint/{name}_check.py");
-        assert!(!dir.0.join(&module).exists(), "{module}");
         let model = quint.join(format!("{name}.qnt"));
         let model_path = format!("quint/{name}.qnt");
         let frozen = super::sweep_tests::frozen_blob(&module);

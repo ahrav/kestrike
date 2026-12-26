@@ -2939,17 +2939,19 @@ fn split_compact(
     let estimate = slot.bytes();
     let lanes = storage.recovery.helpers.max(1) as usize;
     let payload_units = storage.pool().descriptor().geometry.payload_units();
-    let shared = index.geometry.inventory().geometry_bytes + source.coverage.heap_bytes();
+    let windows = 13;
+    let chunks = (windows + 1) * destinations + (windows - 1);
     let groups = super::groups_of(&index.geometry).1;
+    let shared = index.geometry.inventory().geometry_bytes + source.coverage.heap_bytes();
     let warm = super::warm_estimate(
-        (layout.entries as usize, 68, destinations),
+        (246, chunks, destinations),
         payload_units,
         (lanes, groups, shared),
     );
     assert_eq!(
-        planned.envelope,
-        estimate + warm.unwrap(),
-        "the plan holds 68 chunks: the slot's 7 units touch 8 windows and 5 of their reads split, and 13 windows hold (13 + 1) * 4 + 12 chunks"
+        Some(planned.envelope),
+        warm.map(|warm| estimate + warm),
+        "the plan counts 13 windows over 4 destinations: the 8 its reads touch and the 5 that split"
     );
     let wide = slot_layout(1000);
     let at = |units: u32| {

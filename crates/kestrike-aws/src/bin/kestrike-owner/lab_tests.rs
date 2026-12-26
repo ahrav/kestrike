@@ -62,7 +62,7 @@ fn signed() -> Vec<u8> {
         .collect()
 }
 
-fn verified() -> AuthenticatedAssignment {
+pub(crate) fn verified() -> AuthenticatedAssignment {
     assignment::verify(&signed(), &KEY).expect("the stored assignment verifies under its key")
 }
 
@@ -945,7 +945,7 @@ pub(crate) fn lab_host(
          registrant_max=8\nretry_max=3\nwindow_us=10000000\nreport_deadline_us=100000\n\
          report_period_us=90000\nclock_error_us=1000\npreempt_deadline_us=200000\nview_us=50000\n\
          listing_us=1000000\nstore_deadline_us=5000\nlisting_deadline_us=6000\n\
-         volume_bytes=1073741824\nkeys_max=1024\nobject_bytes=1048576\nattachment={INSTANCE}\n",
+         volume_bytes=1073741824\nkeys_max=1024\nobject_bytes=253888\nattachment={INSTANCE}\n",
         state.display(),
         keys.display()
     );
@@ -1016,7 +1016,7 @@ fn invoked_in(words: &[&str], identity: Option<(&str, &str)>) -> (Option<u8>, St
 /// directories of the mount they stand on and no `sysfs` or `proc` mount: the plain reader
 /// (`Host::instance_and_boot`) reads the two files, and the reader the binder stamps by takes neither for
 /// the kernel's text, so an invocation on this host is given its read of the identity ([`invoked_with`]).
-fn identity_host(identity: Option<(&str, &str)>) -> (Host, PathBuf) {
+pub(crate) fn identity_host(identity: Option<(&str, &str)>) -> (Host, PathBuf) {
     let trees = std::fs::canonicalize(state_dir("host")).expect("the trees' directory");
     let (sys, proc) = (trees.join("sys"), trees.join("proc"));
     let texts = [

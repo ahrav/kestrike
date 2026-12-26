@@ -1937,6 +1937,24 @@ fn a_window_cleared_past_its_charge_queues_no_more_heap_than_the_same_window_kep
     );
 }
 
+#[test]
+fn a_window_whose_rows_take_a_slot_of_three_named_units_past_its_charge_is_cleared_alone() {
+    let write = BlockWrite::Atomic;
+    let full = capacity(write, ALL);
+    let entries = one_tenure(2 * full, |_| 2048);
+    assert_eq!((full, rows_bound(3, units_of_rows(&entries))), (81, 82));
+    let slot = Slot::whole(write, &entries, &[(ALL, full); 2]);
+    assert_eq!(slot.units.len(), 3);
+    let load = slot.load();
+    assert_eq!(
+        canonical(in_order(&load).concat()),
+        canonical(entries[..full].to_vec()),
+        "the load keeps the first data unit's rows and none of the second's"
+    );
+    let (_, load) = damaged(load);
+    assert!(cold(&load), "{load:?}");
+}
+
 /// The result gives each entry's extent count in row order over `total` rows. `pairs` must name nonoverlapping two-row
 /// spans within `0..total`; each listed row starts a two-extent entry, and every other entry holds one or two extents.
 fn crossing(total: usize, pairs: &[usize]) -> Vec<usize> {
