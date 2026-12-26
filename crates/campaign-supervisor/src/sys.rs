@@ -4473,7 +4473,9 @@ pub(crate) mod tests {
     }
 
     /// The listener closes the spawner's descriptors above standard
-    /// error, except its own, before it refuses the selected child call.
+    /// error, except its own, before it refuses the selected child call,
+    /// as the spawner's exit closes them ahead of the child's change of
+    /// parent.
     /// The parent fork callback reaps the child and keeps the spawning
     /// thread alive, so the child's parent stays the spawner and its
     /// parent-death signal stays unsent.
@@ -4506,7 +4508,12 @@ pub(crate) mod tests {
         }
         let spawner = std::thread::spawn(move || {
             // The child can report while `fork` still holds C library
-            // locks. The parent callback runs with those locks released.
+            // locks. The parent callback runs with the allocator's and the
+            // streams' locks released. glibc 2.36 and later, and Amazon
+            // Linux 2023's 2.34, release the lock on the fork handlers
+            // around the callback as well. A glibc that holds it there
+            // keeps this process from its exit, and the case fails at the
+            // deadline of the process that started it.
             // SAFETY: the callback lives for this isolated process, which
             // forks only the child this case tests and has no other waiter.
             let registered = unsafe { libc::pthread_atfork(None, Some(keep_spawner), None) };
