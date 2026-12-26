@@ -180,6 +180,43 @@ fn a_refused_read_behind_a_lane_s_heading_ends_the_summary_with_no_line_printed(
 }
 
 #[test]
+fn a_read_buffer_that_finds_no_room_behind_a_lane_s_heading_ends_the_summary_with_no_line_printed()
+{
+    let rows = [
+        ("rc11: credited with pins", "evidence/pins.txt"),
+        (
+            "asan: credited with its envelope",
+            "evidence/qualified.json",
+        ),
+        (
+            "genmc: credited for the pr profile",
+            "verification/genmc/expected.json",
+        ),
+    ];
+    for (name, file) in rows {
+        let (path, ended) = with_row(include_str!("report_recorded.json"), name, |row| {
+            let path = row.dir.join(file);
+            let credited = ended(row).expect("the recorded row prints its lines");
+            assert!(credited.starts_with("### "), "{name}: {credited}");
+            fs::write(&path, "x".repeat(1 << 20)).expect("the long file is written");
+            (path, crate::heap::limited(1 << 18, || ended(row)))
+        });
+        let stop = ended.expect_err("the read's buffer finds no room");
+        assert_eq!(
+            (stop.code, stop.stdout.as_str()),
+            (1, ""),
+            "{name}: {stop:?}"
+        );
+        let lead = format!("{}: ", path.display());
+        assert!(stop.stderr.starts_with(&lead), "{name}: {stop:?}");
+        assert!(
+            stop.stderr.ends_with(" more bytes do not fit in memory"),
+            "{name}: {stop:?}"
+        );
+    }
+}
+
+#[test]
 fn a_link_loop_at_the_genmc_registry_ends_the_summary_behind_the_lines_it_printed() {
     let name = "genmc: credited for the pr profile";
     let (credited, stop) = with_row(include_str!("report_recorded.json"), name, |row| {
