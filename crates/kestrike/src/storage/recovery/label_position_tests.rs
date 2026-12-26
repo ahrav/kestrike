@@ -10,9 +10,9 @@ use super::super::root::{Elsewhere, ROOT_AREA, Root, beside, candidates, elsewhe
 use super::super::{FormatId, Slot};
 use super::{OTHER, OWN};
 
-const UNITS: [u32; 4] = [4096, 8192, 12_288, 16_384];
+pub(super) const UNITS: [u32; 4] = [4096, 8192, 12_288, 16_384];
 
-const PREFIX: u64 = 48;
+pub(super) const PREFIX: u64 = 48;
 
 const READ: u64 = u64::MAX;
 
@@ -35,11 +35,11 @@ fn profile(unit: u32) -> PersistenceProfile {
     PersistenceProfile::derive(&facts_sized(fields, (1 << 22) / 512)).expect("derives")
 }
 
-fn atomic_area(unit: u32) -> Area {
+pub(super) fn atomic_area(unit: u32) -> Area {
     Area::new(profile(unit), PREFIX, BlockWrite::Atomic).expect("the area admits the prefix")
 }
 
-fn sealed_area() -> Area {
+pub(super) fn sealed_area() -> Area {
     Area::new(profile(512), PREFIX, BlockWrite::Sealed).expect("the sealed area")
 }
 

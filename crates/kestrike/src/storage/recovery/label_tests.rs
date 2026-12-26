@@ -68,6 +68,10 @@ fn invalid() -> Probed {
     Some(Err(Undecodable::Invalid))
 }
 
+fn blank() -> Probed {
+    Some(Err(Undecodable::Blank))
+}
+
 const UNREADABLE: Probed = None;
 
 fn layout() -> Probed {
@@ -101,12 +105,14 @@ fn every_row_of_the_cold_label_table_holds() {
     let unreadable = |slot| refused(SlotUnreadable { slot });
     let rows: Vec<(Labeled, Probed, Probed, Decision)> = vec![
         (Unlabeled, invalid(), invalid(), Decision::Unformatted),
+        (Unlabeled, blank(), invalid(), Decision::Unformatted),
         (Unlabeled, below(OWN), invalid(), refused(OtherDevice)),
         (Unlabeled, invalid(), below(OTHER), refused(OtherDevice)),
         (Unlabeled, above(OWN), above(OWN), refused(OtherDevice)),
         (Unlabeled, UNREADABLE, invalid(), unreadable(Slot::A)),
         (Unlabeled, below(OWN), UNREADABLE, unreadable(Slot::B)),
         (Pending(OWN), invalid(), invalid(), Decision::Unformatted),
+        (Pending(OWN), invalid(), blank(), Decision::Unformatted),
         (Pending(OWN), below(OWN), invalid(), reset(OWN, Slot::B)),
         (Pending(OWN), below(OWN), below(OWN), reset(OWN, Slot::A)),
         (Pending(OWN), invalid(), below(OWN), reset(OWN, Slot::A)),
@@ -136,13 +142,13 @@ fn every_row_of_the_cold_label_table_holds() {
             below(OTHER),
             refused(OtherDevice),
         ),
-        (
-            Committed(OWN),
-            invalid(),
-            above(OTHER),
-            refused(OtherDevice),
-        ),
-        (Committed(OWN), invalid(), invalid(), refused(BlankDevice)),
+        (Committed(OWN), blank(), above(OTHER), refused(OtherDevice)),
+        (Committed(OWN), invalid(), above(OTHER), unreadable(Slot::A)),
+        (Committed(OWN), below(OTHER), invalid(), unreadable(Slot::B)),
+        (Committed(OWN), blank(), blank(), refused(BlankDevice)),
+        (Committed(OWN), blank(), invalid(), unreadable(Slot::B)),
+        (Committed(OWN), invalid(), blank(), unreadable(Slot::A)),
+        (Committed(OWN), invalid(), invalid(), unreadable(Slot::A)),
         (Committed(OWN), UNREADABLE, invalid(), unreadable(Slot::A)),
         (Committed(OWN), UNREADABLE, UNREADABLE, unreadable(Slot::A)),
         (
@@ -182,16 +188,59 @@ fn every_row_of_the_warm_label_table_holds() {
         (Committed(OWN), below(OWN), UNREADABLE, None),
         (Committed(OWN), below(OWN), layout(), None),
         (Committed(OWN), foreign(), below(OWN), None),
-        (Committed(OTHER), foreign(), below(OWN), Some(OtherDevice)),
+        (
+            Committed(OTHER),
+            foreign(),
+            below(OWN),
+            Some(Unsupported {
+                slot: Slot::A,
+                version: 0x8003,
+            }),
+        ),
         (
             Committed(OWN),
             below(OTHER),
             below(OTHER),
             Some(OtherDevice),
         ),
-        (Committed(OWN), below(OWN), below(OTHER), Some(OtherDevice)),
-        (Committed(OWN), below(OTHER), below(OWN), Some(OtherDevice)),
-        (Committed(OWN), UNREADABLE, below(OTHER), Some(OtherDevice)),
+        (
+            Committed(OWN),
+            below(OWN),
+            below(OTHER),
+            Some(FormatMismatch),
+        ),
+        (
+            Committed(OWN),
+            below(OTHER),
+            below(OWN),
+            Some(FormatMismatch),
+        ),
+        (
+            Committed(OWN),
+            below(OTHER),
+            below(FormatId([0x33; 16])),
+            Some(FormatMismatch),
+        ),
+        (
+            Committed(OTHER),
+            tie_root(Slot::A, false),
+            tie_root(Slot::B, true),
+            Some(OtherDevice),
+        ),
+        (
+            Committed(OWN),
+            UNREADABLE,
+            below(OTHER),
+            unreadable(Slot::A),
+        ),
+        (
+            Committed(OWN),
+            below(OTHER),
+            UNREADABLE,
+            unreadable(Slot::B),
+        ),
+        (Committed(OWN), blank(), below(OTHER), Some(OtherDevice)),
+        (Committed(OWN), below(OTHER), invalid(), unreadable(Slot::B)),
         (Committed(OWN), layout(), invalid(), Some(FormatMismatch)),
         (Committed(OWN), invalid(), layout(), Some(FormatMismatch)),
         (Committed(OWN), layout(), layout(), Some(FormatMismatch)),
@@ -213,7 +262,10 @@ fn every_row_of_the_warm_label_table_holds() {
                 version: 0x8003,
             }),
         ),
-        (Committed(OWN), invalid(), invalid(), Some(BlankDevice)),
+        (Committed(OWN), blank(), blank(), Some(BlankDevice)),
+        (Committed(OWN), blank(), invalid(), unreadable(Slot::B)),
+        (Committed(OWN), invalid(), blank(), unreadable(Slot::A)),
+        (Committed(OWN), invalid(), invalid(), unreadable(Slot::A)),
         (Committed(OWN), UNREADABLE, invalid(), unreadable(Slot::A)),
         (Committed(OWN), invalid(), UNREADABLE, unreadable(Slot::B)),
         (Committed(OWN), UNREADABLE, UNREADABLE, unreadable(Slot::A)),
@@ -277,8 +329,12 @@ fn every_row_of_the_warm_label_table_holds() {
             Committed(OWN),
             unsupported(),
             below(OTHER),
-            Some(OtherDevice),
+            Some(Unsupported {
+                slot: Slot::A,
+                version: 9,
+            }),
         ),
+        (Committed(OWN), below(OTHER), layout(), Some(FormatMismatch)),
         (
             Committed(OWN),
             unsupported(),
@@ -341,6 +397,7 @@ fn pairs() -> Vec<(Probed, Probed)> {
             below(OTHER),
             tie_root(slot, true),
             invalid(),
+            blank(),
             unsupported(),
             foreign(),
             layout(),
@@ -416,17 +473,17 @@ fn the_warm_gate_s_refusals_stand_and_no_recognizable_root_reads_blank_under_a_l
             if let Some(refusal) = warm_gate(&a, &b) {
                 assert_eq!(gated, Some(refusal), "{label:?} {a:?} {b:?}");
             }
-            let blank = (a.clone(), b.clone()) == (invalid(), invalid());
+            let zeroed = (a.clone(), b.clone()) == (blank(), blank());
             assert!(
-                gated != Some(MetadataOutcome::BlankDevice) || blank,
-                "{label:?} {a:?} {b:?}: only two invalid slots read blank"
+                gated != Some(MetadataOutcome::BlankDevice) || zeroed,
+                "{label:?} {a:?} {b:?}: only two zeroed slots read blank"
             );
         }
     }
 }
 
 fn blank_device_refuses_the_format() {
-    let decided = decide_under(&invalid(), &invalid(), &session(), Labeled::Committed(OWN));
+    let decided = decide_under(&blank(), &blank(), &session(), Labeled::Committed(OWN));
     assert_eq!(
         decided,
         refused(MetadataOutcome::BlankDevice),
@@ -447,7 +504,7 @@ fn negative_control_a_gate_that_ignores_the_label_formats_a_blank_device() {
 }
 
 fn blank_device_refuses_the_warm_load() {
-    let gated = warm_gate_under(&invalid(), &invalid(), Labeled::Committed(OWN));
+    let gated = warm_gate_under(&blank(), &blank(), Labeled::Committed(OWN));
     assert_eq!(
         gated,
         Some(MetadataOutcome::BlankDevice),
@@ -499,13 +556,14 @@ fn gated(a: &[u8], b: &[u8]) -> (Option<MetadataOutcome>, Decision) {
     )
 }
 
-fn arbitrary_slots_read_blank() {
-    let blank = (
-        Some(MetadataOutcome::BlankDevice),
-        refused(MetadataOutcome::BlankDevice),
-    );
+fn arbitrary_slots_read_damaged() {
+    let both = |outcome| (Some(outcome), refused(outcome));
     let zeroed = vec![0; SLOTS.unit as usize];
-    assert_eq!(gated(&zeroed, &zeroed), blank, "two zeroed slots");
+    assert_eq!(
+        gated(&zeroed, &zeroed),
+        both(MetadataOutcome::BlankDevice),
+        "two zeroed slots"
+    );
     let mut words = SplitMix64::new(ARBITRARY);
     let mut seeded = [zeroed.clone(), zeroed];
     seeded.iter_mut().for_each(|slot| seed(&mut words, slot));
@@ -517,22 +575,24 @@ fn arbitrary_slots_read_blank() {
         );
         assert_eq!(
             gated(a, b),
-            blank,
-            "seed {ARBITRARY:#x}: two slots of arbitrary bytes, {bytes}, read blank under a committed label (Plant::MagicAlone fails here)"
+            both(MetadataOutcome::SlotUnreadable { slot: Slot::A }),
+            "seed {ARBITRARY:#x}: two slots of arbitrary bytes, {bytes}, read damaged under a committed label (Plant::MagicAlone fails here)"
         );
     }
 }
 
-/// With `armed`, the seeded slots carrying the root magic fail the `BlankDevice` assertion.
 #[test]
-fn two_slots_of_arbitrary_bytes_read_blank_under_a_committed_label_as_zeroed_slots_do() {
-    arbitrary_slots_read_blank();
-    let failed = armed(arbitrary_slots_read_blank);
+fn two_slots_of_arbitrary_bytes_read_damaged_under_a_committed_label_and_two_zeroed_slots_blank() {
+    arbitrary_slots_read_damaged();
+    let failed = armed(arbitrary_slots_read_damaged);
     assert!(
-        failed.contains("behind the root magic, read blank under a committed label (Plant::MagicAlone fails here)"),
+        failed.contains("behind the root magic, read damaged under a committed label (Plant::MagicAlone fails here)"),
         "{failed}"
     );
 }
 
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[path = "label_pair_tests.rs"]
+pub(crate) mod grids;
 #[path = "label_position_tests.rs"]
 mod positions;

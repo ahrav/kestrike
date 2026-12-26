@@ -3843,10 +3843,11 @@ fn a_root_slot_with_more_than_one_forwarded_verdict_yields_no_single_one() {
     use super::super::super::recovery::{Probed, Undecodable};
     use super::super::Forwarded;
     let invalid: Probed = Some(Err(Undecodable::Invalid));
+    let blank: Probed = Some(Err(Undecodable::Blank));
     let widened = widened(None);
     assert_eq!(
         widened.gate,
-        [Forwarded::Once(invalid.clone()), Forwarded::Once(invalid)],
+        [Forwarded::Once(invalid), Forwarded::Once(blank)],
         "behind each slot's first verdict"
     );
     assert_eq!(
@@ -4993,7 +4994,7 @@ fn a_device_loss_seen_behind_a_stored_cold_answer_clears_the_answer() {
 }
 
 /// Under `Labeled::Committed`, `Labeled::Pending` or `Labeled::Unlabeled`, a sealed warm attach whose two nominal slots
-/// are invalid reads slot A at its recorded unit. When all slot B
+/// are invalid reads slot A at its recorded unit. When both nominal slots and all slot B
 /// candidates are blank, the attach returns `MetadataOutcome::BlankDevice` for `Labeled::Committed` and
 /// `MetadataOutcome::OtherDevice` for the other two. A whole 8192-byte root at either slot ends the attach with the
 /// cold attach's validation refusal, and a failed candidate read yields `MetadataOutcome::SlotUnreadable { slot:
@@ -5175,7 +5176,7 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
             .into();
         for label in labels {
             let ended = match label {
-                Labeled::Committed(_) => MetadataOutcome::BlankDevice,
+                Labeled::Committed(_) => MetadataOutcome::SlotUnreadable { slot: Slot::A },
                 _ => MetadataOutcome::OtherDevice,
             };
             assert_eq!(
@@ -5378,7 +5379,7 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
     for (case, medium, ended, reads) in rows {
         for label in labels {
             let ended = ended.unwrap_or(match label {
-                Labeled::Committed(_) => MetadataOutcome::BlankDevice,
+                Labeled::Committed(_) => MetadataOutcome::SlotUnreadable { slot: Slot::A },
                 _ => MetadataOutcome::OtherDevice,
             });
             assert_eq!(
@@ -5438,14 +5439,15 @@ fn a_sealed_warm_attach_under_a_label_reads_a_damaged_version_slot_as_invalid_an
             (MetadataOutcome::Open, nominal.clone()),
             "a damaged {name} beside a valid root carrying the committed label"
         );
-        for label in [
-            Labeled::Unlabeled,
-            Labeled::Pending(own),
-            Labeled::Committed(other),
+        let damaged = MetadataOutcome::SlotUnreadable { slot: peer.other() };
+        for (label, ended) in [
+            (Labeled::Unlabeled, MetadataOutcome::OtherDevice),
+            (Labeled::Pending(own), MetadataOutcome::OtherDevice),
+            (Labeled::Committed(other), damaged),
         ] {
             assert_eq!(
                 attach(medium, label, None),
-                (MetadataOutcome::OtherDevice, nominal.clone()),
+                (ended, nominal.clone()),
                 "{label:?}: a damaged {name} beside a valid root"
             );
         }
@@ -5487,7 +5489,7 @@ fn a_sealed_warm_attach_under_a_label_reads_a_damaged_version_slot_as_invalid_an
         Labeled::Unlabeled,
     ] {
         let ended = match label {
-            Labeled::Committed(_) => MetadataOutcome::BlankDevice,
+            Labeled::Committed(_) => MetadataOutcome::SlotUnreadable { slot: Slot::A },
             _ => MetadataOutcome::OtherDevice,
         };
         assert_eq!(
@@ -5578,7 +5580,7 @@ fn a_sealed_warm_attach_under_a_label_reads_an_older_root_above_the_cap_where_th
                     "{case}: slot A's pieces, then slot B where the root's layout puts it"
                 );
                 let ended = match label {
-                    Labeled::Committed(_) => MetadataOutcome::BlankDevice,
+                    Labeled::Committed(_) => MetadataOutcome::SlotUnreadable { slot: Slot::A },
                     _ => MetadataOutcome::OtherDevice,
                 };
                 assert_eq!(
@@ -6024,7 +6026,7 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         (
             "a matching root beside another enrollment's root at another position",
             &mixed,
-            MetadataOutcome::OtherDevice,
+            MetadataOutcome::FormatMismatch,
             blocks(8),
         ),
         (
@@ -6122,11 +6124,8 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         ..reset.clone()
     };
     let other = super::super::super::recovery::FormatId([0x5a; 16]);
-    for (slot, format, ended) in [
-        (Slot::B, other, MetadataOutcome::OtherDevice),
-        (Slot::A, other, MetadataOutcome::OtherDevice),
-        (Slot::B, own, MetadataOutcome::FormatMismatch),
-    ] {
+    let ended = MetadataOutcome::FormatMismatch;
+    for (slot, format) in [(Slot::B, other), (Slot::A, other), (Slot::B, own)] {
         for damage in ["none", "torn", "a journal of 5..3"] {
             let mut block = match damage {
                 "a journal of 5..3" => prefixed_root(format, &refused_payload, slot),
@@ -6152,10 +6151,7 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             assert!(*store.borrow() == before, "the medium is unchanged");
         }
     }
-    for (format, ended) in [
-        (other, MetadataOutcome::OtherDevice),
-        (own, MetadataOutcome::FormatMismatch),
-    ] {
+    for format in [other, own] {
         *store.borrow_mut() = clean.clone();
         super::super::sealed_sim_tests::place_sectored(&store, format, &reset, Slot::B);
         let before = store.borrow().clone();
@@ -6181,10 +6177,7 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
         "a sealed slot B whose payload the decoder refuses reads as a whole block of another version"
     );
     assert!(*store.borrow() == before, "the medium is unchanged");
-    for (format, ended) in [
-        (other, MetadataOutcome::OtherDevice),
-        (own, MetadataOutcome::FormatMismatch),
-    ] {
+    for format in [other, own] {
         *store.borrow_mut() = clean.clone();
         super::super::sealed_sim_tests::place_sectored(&store, format, &reset, Slot::A);
         let before = store.borrow().clone();
@@ -6213,6 +6206,75 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             *store.borrow() == before,
             "slot {slot:?}: the medium is unchanged"
         );
+    }
+}
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod grids {
+    use super::super::super::super::recovery::label_tests::grids::{
+        Grid, Held, WARM_COMMITTED, WARM_REFUSED, cell, outcome, pairs, slot,
+    };
+    use super::super::super::super::recovery::{FormatId, Labeled, Slot};
+    use super::*;
+
+    fn hold<const N: usize>(cases: impl FnOnce(FormatId) -> [(Labeled, &'static Grid); N]) {
+        let (store, _, named, layout, _, _) = checkpointed(3);
+        let own = relaunch_sourced(
+            &store,
+            1,
+            naming(named, layout, Vec::new()),
+            |_, volume, control| {
+                load(volume, control);
+                volume.format_id().expect("the medium's format")
+            },
+        );
+        let formats = (own, FormatId([0x5a; 16]));
+        let clean = store.borrow().clone();
+        for (label, grid) in cases(own) {
+            for (held_a, held_b) in pairs().filter(|&pair| pair != (Held::Unread, Held::Unread)) {
+                let mut bytes = clean.clone();
+                let mut unread = None;
+                for (at, held) in [(Slot::A, held_a), (Slot::B, held_b)] {
+                    let start = at.block() as usize * IO_UNIT;
+                    match slot(held, formats, 3, layout.units, at, IO_UNIT) {
+                        Some(root) => bytes[start..start + IO_UNIT].copy_from_slice(&root),
+                        None => unread = Some((at, start as u64)),
+                    }
+                }
+                *store.borrow_mut() = bytes;
+                let before = store.borrow().clone();
+                let ended = match (cell(grid, held_a, held_b), unread) {
+                    ("load", Some((slot, _))) => MetadataOutcome::SlotUnreadable { slot },
+                    (word, _) => outcome(word),
+                };
+                let fault = unread.map(|(_, start)| (start, 0));
+                assert_eq!(
+                    labeled_attach(&store, label, (named, layout), fault).0,
+                    ended,
+                    "{label:?}: {held_a:?} in slot A, {held_b:?} in slot B"
+                );
+                assert!(
+                    *store.borrow() == before,
+                    "{label:?}: {held_a:?} in slot A, {held_b:?} in slot B: the medium is unchanged"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_warm_attach_under_a_committed_label_ends_every_pair_of_slots_as_its_grid_states() {
+        hold(|own| [(Labeled::Committed(own), &WARM_COMMITTED)]);
+    }
+
+    #[test]
+    fn a_warm_attach_under_a_pending_label_and_under_none_ends_every_pair_of_slots_as_its_grid_states()
+     {
+        hold(|own| {
+            [
+                (Labeled::Pending(own), &WARM_REFUSED),
+                (Labeled::Unlabeled, &WARM_REFUSED),
+            ]
+        });
     }
 }
 
@@ -6423,7 +6485,7 @@ fn a_widest_unit_s_plausible_root_at_byte_12288_holds_the_open_until_its_tail_is
     for tail in [0xA5, 0] {
         assert_eq!(
             widest(plant(tail), None),
-            held(MetadataOutcome::OtherDevice),
+            held(MetadataOutcome::FormatMismatch),
             "tail byte {tail:#x}: read whole"
         );
         for fault in UNREAD {
@@ -6550,13 +6612,13 @@ fn a_whole_block_of_another_version_in_a_nominal_slot_beside_a_matching_root_end
                     "a root of this version under another recorded prefix and another format ID",
                     false,
                     |_| {},
-                    refused(MetadataOutcome::OtherDevice),
+                    refused(MetadataOutcome::FormatMismatch),
                 ),
                 (
                     "a valid root of this version under the area's prefix and another format ID",
                     true,
                     |_| {},
-                    refused(MetadataOutcome::OtherDevice),
+                    refused(MetadataOutcome::FormatMismatch),
                 ),
             ];
             for (case, prefixed, edit, ended) in cases {
@@ -6599,10 +6661,7 @@ fn a_root_at_another_layout_s_position_ends_a_labeled_warm_attach_at_an_8192_byt
         past: false,
     };
     let own = imaged(8192).3;
-    for (format, ended) in [
-        (FormatId([0x5a; 16]), MetadataOutcome::OtherDevice),
-        (own, MetadataOutcome::FormatMismatch),
-    ] {
+    for format in [FormatId([0x5a; 16]), own] {
         for old in [4096u32, 16_384] {
             let plant = |bytes: &mut [u8]| {
                 let at = old as usize;
@@ -6610,7 +6669,7 @@ fn a_root_at_another_layout_s_position_ends_a_labeled_warm_attach_at_an_8192_byt
             };
             assert_eq!(
                 warmed(8192, plant, None),
-                refused(ended),
+                refused(MetadataOutcome::FormatMismatch),
                 "a root in slot B of the {old}-byte layout"
             );
         }
@@ -6764,7 +6823,7 @@ fn a_warm_bootstrap_at_a_12288_byte_unit_reads_the_activation_unit_in_block_2_al
             committed,
             &far,
             None,
-            MetadataOutcome::OtherDevice,
+            MetadataOutcome::FormatMismatch,
             3,
         ),
         (
@@ -6780,7 +6839,7 @@ fn a_warm_bootstrap_at_a_12288_byte_unit_reads_the_activation_unit_in_block_2_al
             committed,
             &near,
             None,
-            MetadataOutcome::OtherDevice,
+            MetadataOutcome::SlotUnreadable { slot: Slot::A },
             2,
         ),
         (

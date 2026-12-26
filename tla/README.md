@@ -814,7 +814,7 @@ carrying the label's ID, and resets over the roots.
 root, every valid root carrying the label's ID.
 `RefuseOther` ends the open held with `OtherDevice` for a valid root under no
 label or a valid root of another ID, and `RefuseBlank` ends it held with
-`BlankDevice` for two invalid roots under a committed label. `Stop` ends the
+`BlankDevice` for two blank slots under a committed label. `Stop` ends the
 process at any step, so every cut of the enrollment is a state the next open
 decides from. `Substitute` puts the other device, enrolled or blank, under
 the name, and `Return` puts the first one back.
@@ -881,7 +881,10 @@ writes no record: the returning owner's bump, which races a decider on one
 read version, has no step, and a decider whose read precedes an attach may
 still commit. A root slot changes only by an enrollment's RESET root: a slot
 that turns invalid or unreadable beside a valid one and an operator who clears
-the root slots have no step, so a device enrolls at most once. A process that
+the root slots have no step, so a device enrolls at most once. A damaged slot has
+no state: under a committed label a blank slot of the model stands for a slot of
+zeros, and the code ends an open `SlotUnreadable` at a slot of other bytes that
+holds no root, beside no valid root of the label's ID. A process that
 resumes with no open is left out: every tenure starts at `Attach`. The
 step's write-back behind a successor write whose reply is unknown
 (`settle_successor` in `failover/reconcile.rs`) has no step: it writes the
@@ -909,7 +912,8 @@ that performs it, or to a declared abstraction, in one row of
 of what a pass shows. Nine actions are anchored: `Draw`, `Resume`, `Admit`,
 `RefuseOther` and `RefuseBlank` to the label compare of the cold decision
 (`decide_under`), the last three also to the compare ahead of a warm load
-(`warm_gate_under`); `Draw` and `Commit` to the two label writers; and
+(`warm_gate_under`), and the two refusals to the rule both take under a
+committed label (`unowned`); `Draw` and `Commit` to the two label writers; and
 `Decide`, `Succeed` and `Lose` to the successor step, its rule and its
 writer. The other eleven are abstractions, each with its reason in its row.
 The

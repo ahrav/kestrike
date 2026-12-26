@@ -365,7 +365,7 @@ pub(crate) fn elsewhere(
 ///
 /// On a sealed area, `probe` returns `Read` for slot A when `wide` is true, the root magic matches, and [`Fold::begin`] admits the recorded longer unit. The bootstrap computes crc32c over the recorded length, one area block at a time. A match yields the refusal [`Fold::begin`] selected by version and role and directs the slot B read to [`Wide::candidate`]. A mismatch yields `Invalid`; the bootstrap then decodes slot B from its single sealed block. Before writing a RESET or returning `Unformatted`, the bootstrap checks each of [`candidates`] with the same whole-root read: the slot B of each longer layout the root area holds and, after a slot A mismatch under a unit above [`MAX_ROOT_UNIT`], the slot B at the byte that unit names. A verified root yields the refusal from [`beside`].
 ///
-/// Every other slot is decoded on the bytes held: on a sealed area `Unsupported` and `ForeignLayout` read `Invalid` when the crc over the block fails, since a torn sealed root can keep the magic beside damaged version or layout bytes.
+/// Every other slot is decoded on the bytes held: on a sealed area `Unsupported` and `ForeignLayout` read `Invalid` when the crc over the block fails, since a torn sealed root can keep the magic beside damaged version or layout bytes. A block whose every byte is zero reads `Blank`.
 pub(crate) fn probe(crc: Crc32c, area: &Area, block: &[u8], slot: Slot, wide: bool) -> Probe {
     let sealed = area.block_write() == BlockWrite::Sealed;
     if wide
@@ -388,6 +388,7 @@ pub(crate) fn probe(crc: Crc32c, area: &Area, block: &[u8], slot: Slot, wide: bo
         {
             Err(Undecodable::Invalid)
         }
+        Err(Undecodable::Invalid) if block::zero(block) => Err(Undecodable::Blank),
         decoded => decoded,
     })
 }
@@ -503,9 +504,6 @@ pub(crate) enum Labeled {
 }
 
 /// Cold label checks can override a `StaleSession` refusal from [`decide`]; all other refusals take precedence.
-/// Under `Unlabeled`, any valid root yields `OtherDevice`. Under `Pending` or `Committed`, the first valid root in
-/// A-B order yields `OtherDevice` if its format ID differs from the label's. Two invalid roots under `Committed`
-/// yield `BlankDevice`. Every other case returns [`decide`]'s result.
 pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision {
     let decided = decide(a, b, session);
     #[cfg(test)]
@@ -525,17 +523,16 @@ pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Lab
     match (label, format) {
         (Labeled::Shared, _) => decided,
         (Labeled::Unlabeled, Some(_)) => Decision::Refused(MetadataOutcome::OtherDevice),
-        (Labeled::Pending(id) | Labeled::Committed(id), Some(format)) if format != id => {
+        (Labeled::Pending(id), Some(format)) if format != id => {
             Decision::Refused(MetadataOutcome::OtherDevice)
         }
-        (Labeled::Committed(_), None) => Decision::Refused(MetadataOutcome::BlankDevice),
-        (Labeled::Unlabeled | Labeled::Pending(_), None)
-        | (Labeled::Pending(_) | Labeled::Committed(_), Some(_)) => decided,
+        (Labeled::Committed(id), format) if format != Some(id) => {
+            Decision::Refused(unowned(a, b, id))
+        }
+        (Labeled::Unlabeled, None) | (Labeled::Pending(_) | Labeled::Committed(_), _) => decided,
     }
 }
 
-/// A refusal from [`warm_gate`] takes precedence. Under `Committed`, a valid root whose format ID differs from the
-/// label's yields `OtherDevice`. `Labeled::Shared` returns [`warm_gate`]'s result.
 pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome> {
     let gated = warm_gate(a, b);
     #[cfg(test)]
@@ -552,20 +549,33 @@ pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<
         }
         Labeled::Committed(id) => id,
     };
-    let formats = [a, b]
+    let mut formats = [a, b]
         .into_iter()
-        .filter_map(|probed| valid(probed).map(|(format, _)| *format));
-    let mut carried = false;
-    for format in formats {
-        if format != id {
-            return Some(MetadataOutcome::OtherDevice);
-        }
-        carried = true;
-    }
-    if carried {
+        .filter_map(|probed| valid(probed).map(|(format, _)| *format))
+        .peekable();
+    if formats.peek().is_some() && formats.all(|format| format == id) {
         return None;
     }
-    Some(validate(a, b).err().unwrap_or(MetadataOutcome::BlankDevice))
+    Some(match validate(a, b) {
+        Err(outcome) if outcome != MetadataOutcome::TiedRoots => outcome,
+        _ => unowned(a, b, id),
+    })
+}
+
+pub(crate) fn unowned(a: &Probed, b: &Probed, id: FormatId) -> MetadataOutcome {
+    let slots = [(Slot::A, a), (Slot::B, b)];
+    let formats = slots.map(|(_, probed)| valid(probed).map(|(format, _)| *format));
+    if formats.contains(&Some(id)) {
+        return MetadataOutcome::FormatMismatch;
+    }
+    let excluded = |probed: &Probed| matches!(probed, Some(Ok(_) | Err(Undecodable::Blank)));
+    if let Some((slot, _)) = slots.into_iter().find(|(_, probed)| !excluded(probed)) {
+        return MetadataOutcome::SlotUnreadable { slot };
+    }
+    match formats {
+        [None, None] => MetadataOutcome::BlankDevice,
+        _ => MetadataOutcome::OtherDevice,
+    }
 }
 
 #[cfg(test)]

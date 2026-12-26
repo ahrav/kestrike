@@ -150,6 +150,64 @@ fn a_blank_device_under_a_committed_label_ends_blank_device_with_no_write() {
     }
 }
 
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod grids {
+    use super::super::super::recovery::label_tests::grids::{
+        COLD_COMMITTED, COLD_PENDING, COLD_UNLABELED, Grid, Held, cell, outcome, pairs, slot,
+    };
+    use super::*;
+
+    const UNIT: usize = LAYOUT.unit as usize;
+
+    fn holds(label: Labeled, grid: &Grid) {
+        for (held_a, held_b) in pairs() {
+            let store = media(MEDIA);
+            let mut fault = None;
+            for (at, held) in [(Slot::B, held_b), (Slot::A, held_a)] {
+                let start = at.block() as usize * UNIT;
+                let formats = (FORMAT, OTHER);
+                match slot(held, formats, below(), LAYOUT.metadata_units, at, UNIT) {
+                    Some(bytes) => store.borrow_mut()[start..start + UNIT].copy_from_slice(&bytes),
+                    None => fault = Some(start as u64),
+                }
+            }
+            assert_eq!(
+                fault.is_some(),
+                [held_a, held_b].contains(&Held::Unread),
+                "premise: an unread slot is a read that fails"
+            );
+            let before = store.borrow().clone();
+            let ended = outcome(cell(grid, held_a, held_b));
+            let writes = match ended {
+                MetadataOutcome::Open => 2,
+                _ => 0,
+            };
+            assert_eq!(
+                opened_at(&store, label, fault),
+                (ended, writes),
+                "{label:?}: {held_a:?} in slot A, {held_b:?} in slot B"
+            );
+            assert_eq!(
+                *store.borrow() == before,
+                writes == 0,
+                "{label:?}: {held_a:?} in slot A, {held_b:?} in slot B: the medium"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cold_attach_under_a_committed_label_ends_every_pair_of_slots_as_its_grid_states() {
+        holds(Labeled::Committed(FORMAT), &COLD_COMMITTED);
+    }
+
+    #[test]
+    fn a_cold_attach_under_a_pending_label_and_under_none_ends_every_pair_of_slots_as_its_grid_states()
+     {
+        holds(Labeled::Pending(FORMAT), &COLD_PENDING);
+        holds(Labeled::Unlabeled, &COLD_UNLABELED);
+    }
+}
+
 #[test]
 fn the_own_device_under_a_pending_or_committed_label_resets_over_its_roots() {
     for label in [

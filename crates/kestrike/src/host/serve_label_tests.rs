@@ -1616,10 +1616,8 @@ fn a_warm_open_beside_a_root_at_another_layout_s_position_is_refused_with_nothin
         clean.label, stored,
         "premise: the shard record stores the committed label"
     );
-    for (format, ended) in [
-        (FormatId([0x5c; 16]), MetadataOutcome::OtherDevice),
-        (own, MetadataOutcome::FormatMismatch),
-    ] {
+    let ended = MetadataOutcome::FormatMismatch;
+    for format in [FormatId([0x5c; 16]), own] {
         let (run, restored, kept) = warm_run_over(Labeled::Committed(own), |bytes| {
             let root = root_of_unit(16_384, format, 3, crate::storage::Slot::B);
             bytes[16_384..32_768].copy_from_slice(&root);

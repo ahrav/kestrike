@@ -28,7 +28,7 @@ use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
     Area, Decision, Elsewhere, FormatId, IoClass, Labeled, LoadRefusal, MetadataOutcome, Persisted,
     Probe, Probed, ROOT_AREA, Recorded, Root, Slot, UNIT_BYTES, Undecodable, Wide, beside,
-    candidates, decide, decide_under, elsewhere, encode_in, probe, warm_gate_under,
+    candidates, decide, decide_under, elsewhere, encode_in, probe, unowned, warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateStep};
@@ -298,7 +298,7 @@ pub(super) fn root_area_len(area: &Area, label: Labeled) -> usize {
 }
 
 fn invalid(probe: &Probed) -> bool {
-    matches!(probe, Some(Err(Undecodable::Invalid)))
+    matches!(probe, Some(Err(Undecodable::Invalid | Undecodable::Blank)))
 }
 
 pub(super) fn scan_step(
@@ -306,7 +306,7 @@ pub(super) fn scan_step(
     candidate: Result<(FormatId, Root), Undecodable>,
 ) -> Option<MetadataOutcome> {
     match candidate {
-        Err(Undecodable::Invalid) => None,
+        Err(Undecodable::Invalid | Undecodable::Blank) => None,
         Err(whole) => Some(beside(&pair.0, &pair.1, (Slot::B, whole))),
         Ok(_) => Some(MetadataOutcome::FormatMismatch),
     }
@@ -1290,7 +1290,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             true => 0,
             false => last.saturating_mul(unit).min(to),
         };
-        let own = match self.authority.label {
+        let label = self.authority.label;
+        let own = match label {
             Labeled::Pending(id) | Labeled::Committed(id) => Some(id),
             Labeled::Shared | Labeled::Unlabeled => None,
         };
@@ -1308,7 +1309,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Elsewhere::Found(_, Ok(format)) if Some(format) == own => {
                 Some(MetadataOutcome::FormatMismatch)
             }
-            Elsewhere::Found(_, Ok(_)) => Some(MetadataOutcome::OtherDevice),
+            Elsewhere::Found(_, Ok(_)) => Some(match label {
+                Labeled::Committed(id) => match unowned(&pair.0, &pair.1, id) {
+                    MetadataOutcome::BlankDevice => MetadataOutcome::OtherDevice,
+                    refusal => refusal,
+                },
+                _ => MetadataOutcome::OtherDevice,
+            }),
             Elsewhere::Found(slot, Err(whole)) => Some(beside(&pair.0, &pair.1, (slot, whole))),
             Elsewhere::Unread => Some(MetadataOutcome::SlotUnreadable {
                 slot: if pair.0.is_none() { Slot::A } else { Slot::B },

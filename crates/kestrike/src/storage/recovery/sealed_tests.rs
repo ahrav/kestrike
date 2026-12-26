@@ -155,6 +155,7 @@ fn root_matrix(old: &[u8]) -> Result<[u32; 3], String> {
             }
             Ok(decoded) if Some(&decoded) == before.as_ref() && bytes == old => seen[0] += 1,
             Err(Undecodable::Invalid) => seen[2] += 1,
+            Err(Undecodable::Blank) if bytes.iter().all(|&byte| byte == 0) => seen[2] += 1,
             other => {
                 return Err(format!(
                     "a torn root landing decoded as a root: landing {mix}: {other:?}"
@@ -325,6 +326,7 @@ fn first_sector_splits() -> Result<u32, String> {
                     match probe(crc, &sealed, &bytes, Slot::A) {
                         Ok(_) if images.contains(&&bytes) => {}
                         Err(Undecodable::Invalid) => {}
+                        Err(Undecodable::Blank) if bytes.iter().all(|&byte| byte == 0) => {}
                         other => return Err(format!("first sector split at {point}: {other:?}")),
                     }
                     if matches!(

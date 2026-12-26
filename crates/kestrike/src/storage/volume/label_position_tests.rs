@@ -238,12 +238,33 @@ fn under_a_committed_label_another_position_s_root_ends_other_device_and_a_blank
             "unit {unit}: a blank root area"
         );
     }
+    for unit in [4096, 8192] {
+        let store = planted(16_384, &atomic_root(16_384, OTHER, Slot::B));
+        assert_eq!(
+            unchanged(&store, || open(&store, unit, label, None)),
+            refused(MetadataOutcome::OtherDevice, &every_block(unit)),
+            "unit {unit}: two blank slots"
+        );
+        for slot in [Slot::A, Slot::B] {
+            let last = (slot.block() as usize + 1) * unit as usize - 1;
+            store.borrow_mut()[last] = 1;
+            assert_eq!(
+                unchanged(&store, || open(&store, unit, label, None)),
+                refused(MetadataOutcome::SlotUnreadable { slot }, &every_block(unit)),
+                "unit {unit}: slot {slot:?} damaged in its last byte"
+            );
+            store.borrow_mut()[last] = 0;
+        }
+    }
     for sealed in [true, false] {
         let store = ruling(sealed, OTHER);
         assert_eq!(
             unchanged(&store, || open(&store, 8192, label, None)),
-            refused(MetadataOutcome::OtherDevice, &[0, 8192]),
-            "sealed {sealed}"
+            refused(
+                MetadataOutcome::SlotUnreadable { slot: Slot::A },
+                &[0, 8192]
+            ),
+            "sealed {sealed}: both nominal slots damaged"
         );
     }
 }
@@ -335,9 +356,13 @@ fn a_failed_or_short_read_of_another_position_ends_slot_unreadable_and_is_no_pas
         Labeled::Pending(FORMAT),
         Labeled::Committed(FORMAT),
     ] {
+        let whole = match label {
+            Labeled::Committed(_) => MetadataOutcome::SlotUnreadable { slot: Slot::B },
+            _ => MetadataOutcome::OtherDevice,
+        };
         assert_eq!(
             unchanged(&store, || open(&store, 12_288, label, None)),
-            refused(MetadataOutcome::OtherDevice, &reads),
+            refused(whole, &reads),
             "{label:?}: premise: the root verifies once its last piece is read"
         );
         let cut = Some((24_576, Fault::Short { units: 1 }));
@@ -600,11 +625,12 @@ fn under_the_shared_label_the_open_issues_the_two_nominal_reads_and_formats_over
 
 #[test]
 fn the_own_roots_beside_another_position_s_root_are_refused_ahead_of_their_reset() {
-    for (format, ended) in [
-        (OTHER, MetadataOutcome::OtherDevice),
-        (FORMAT, MetadataOutcome::FormatMismatch),
-    ] {
-        for label in [Labeled::Pending(FORMAT), Labeled::Committed(FORMAT)] {
+    let mismatch = MetadataOutcome::FormatMismatch;
+    for (format, pending) in [(OTHER, MetadataOutcome::OtherDevice), (FORMAT, mismatch)] {
+        for (label, ended) in [
+            (Labeled::Pending(FORMAT), pending),
+            (Labeled::Committed(FORMAT), mismatch),
+        ] {
             let store = own_roots(4096);
             let root = atomic_root(16_384, format, Slot::B);
             store.borrow_mut()[16_384..32_768].copy_from_slice(&root);

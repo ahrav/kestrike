@@ -79,6 +79,8 @@ pub(crate) struct Header {
 pub(crate) enum Undecodable {
     /// The block has another length, or a field failed its check: the magic, the crc, the role, a zero format ID or generation, or the self-index; for a root, also a payload field `root::decode` refuses.
     Invalid,
+    /// Every byte of a root slot's area block is zero (`root::probe`).
+    Blank,
     /// The magic matched and the version differs from [`VERSION`], in a block whose role byte or crc does not check.
     Unsupported { version: u16 },
     /// The magic matched, the version differs from [`VERSION`], and the role byte names the caller's role and the crc
@@ -571,7 +573,9 @@ impl std::fmt::Display for Roots {
                     }
                     write!(f, " generation {generation} sequence {sequence}")
                 }
-                Err(Undecodable::Invalid) => f.write_str("not whole (invalid)"),
+                Err(Undecodable::Invalid | Undecodable::Blank) => {
+                    f.write_str("not whole (invalid)")
+                }
                 Err(Undecodable::Unsupported { version }) => write!(
                     f,
                     "version {version:#06x} of another encoding, crc holds, another role"
