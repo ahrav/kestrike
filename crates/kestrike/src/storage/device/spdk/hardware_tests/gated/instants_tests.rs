@@ -2330,6 +2330,48 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
     }
 }
 
+#[test]
+fn a_second_watch_on_a_thread_is_refused_and_the_standing_watch_stays() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let watch_of = |mark: &Rc<()>| {
+        let mark = Rc::clone(mark);
+        let park = Box::new(move || drop(Rc::clone(&mark)));
+        Watch::of(&dir, &base, (1, 2), None, park).unwrap()
+    };
+    let (standing, second) = (Rc::new(()), Rc::new(()));
+    let _watching = watching(watch_of(&standing));
+    let other = watch_of(&second);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watching(other)));
+    assert!(refused.is_err(), "a second watch on the thread is refused");
+    assert_eq!(
+        (Rc::strong_count(&standing), Rc::strong_count(&second)),
+        (2, 1),
+        "the standing watch holds its park hook and the refused watch is dropped"
+    );
+}
+
+#[test]
+fn a_refused_watch_that_owns_the_standing_watch_s_guard_drops_with_the_slot_free() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::instants_tests::",
+        "a_refused_watch_that_owns_the_standing_watch_s_guard_drops_with_the_slot_free",
+    );
+    crate::exact_child::run(case, Duration::from_secs(60), || {
+        let setup = owner_setup();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        let plain = || Watch::of(&dir, &base, (1, 2), None, Box::new(|| {})).unwrap();
+        let standing = watching(plain());
+        let park = Box::new(move || {
+            let _ = &standing;
+        });
+        let owning = Watch::of(&dir, &base, (1, 2), None, park).unwrap();
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watching(owning)));
+        assert!(refused.is_err(), "a second watch on the thread is refused");
+        let _third = watching(plain());
+    });
+}
+
 /// An answer states the counts of the storage's locks as they read at its turn: the pool gate's failed tries and
 /// the sum of the shard gates', read from the storage with no lock, so the answer is written while the case holds
 /// the pool gate, and the capture mutex's lost tries of both ends as the turn hands them from the owner's report,
