@@ -197,8 +197,11 @@ pub(crate) const HELD_CURE: &str = "chmod go-w cures a directory of this user, a
 fn held(dir: &Path) -> Result<(), String> {
     for held in [dir.to_owned(), dir.join("archive")] {
         match file::existing_private_dir(&held) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                 return Err(format!("{}: {error}; {HELD_CURE}", held.display()));
+            }
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: {error}", held.display()));
             }
             _ => {}
         }

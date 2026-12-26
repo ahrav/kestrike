@@ -745,7 +745,9 @@ build at the stint in which `current.json` names another build id and
 either that build is usable, so the stint selects it, or the fetched
 build's pair is refused, whichever build the stint selects and whether
 or not the fetched build's `record.json` still reads. A refusal counts
-also where it returned after that record stopped reading. A fetched
+also where it returned after that record stopped reading, ahead of the
+stint that forgets the build; one that returns behind that stint finds
+the build forgotten and is dropped. A fetched
 build that fails its check while no fetch of its id runs is forgotten in
 that stint as well, since no probe can ask a build that fails its check.
 Where the runner still holds a refusal of it under an earlier set of
@@ -1095,7 +1097,8 @@ stays. The runner starts no `confirm` on a root whose cursor it
 refuses, since the build's `campaign confirm` reads the cursor without
 that check and writes it again: a new suspect line starts none, and a
 root whose queued jobs or failed `confirm` call for one records
-`confirmation` `failed` with the refusal and tries again after one
+`confirmation` `failed` with the refusal, or stays `held` with the
+refusal as its reason, and tries again after one
 stint.
 It reads the root's files as plain
 files: a symlink there is an error, and so is a `confirm/confirmed` of

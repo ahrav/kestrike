@@ -199,16 +199,16 @@ fn listed(moved: &Moved, bound: u64) -> (Value, bool) {
         .into_iter()
         .map(|(campaign, root)| {
             let dir = state::roots(&moved.dir).join(campaign);
-            let past = |held: u64| {
+            let past = |held: u64, phrase: &str| {
                 format!(
-                    "the listings of this call hold {held} bytes with this root's, past their \
-                     total of {bound}: resolve the roots listed ahead of it and list again"
+                    "the listings of this call hold {held} bytes {phrase}, past their total of \
+                     {bound}: resolve the roots listed ahead of it and list again"
                 )
             };
             let listing = unstopped()
                 .and_then(|()| {
                     if held > bound {
-                        Err(past(held))
+                        Err(past(held, "ahead of this root"))
                     } else {
                         Ok(())
                     }
@@ -218,7 +218,7 @@ fn listed(moved: &Moved, bound: u64) -> (Value, bool) {
                 .and_then(|(bytes, listing)| {
                     held = held.saturating_add(bytes.len() as u64);
                     if held > bound {
-                        return Err(past(held));
+                        return Err(past(held, "with this root's"));
                     }
                     let shaped = snapshot::arrays(&listing).is_some();
                     shaped.then_some(listing).ok_or_else(|| {

@@ -4411,7 +4411,10 @@ fn a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tr
     case.wait_for("the wait behind the confirm in the health record", |case| {
         case.health_now()["fetch_error"]
             .as_str()
-            .is_some_and(|error| error.contains("waits for a confirm to end"))
+            .is_some_and(|error| {
+                error.starts_with(&format!("the fetch of builds/{build} waits for "))
+                    && error.contains("a confirm")
+            })
     });
     let program = sim_host::build::campaign(&case.state(), &build);
     case.wait_for("the named binary on disk", |_| {

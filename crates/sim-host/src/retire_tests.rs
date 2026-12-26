@@ -775,6 +775,28 @@ fn a_history_that_differs_from_the_count_of_the_call_exits_15_and_starts_no_disp
         "the history the call names"
     );
     assert_eq!(fixture.started().len(), listings.len() + 2);
+    fixture.history("f1", &json!([blocker]));
+    let named = |count: u64| {
+        let mut options = fixture.options(Some((&campaign, "f1")));
+        options
+            .disposal
+            .as_mut()
+            .expect("the second form")
+            .dispositions = count;
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let ended = retire(&options, INSTANCE, &mut out, &mut err);
+        (ended, String::from_utf8(out).expect("a text stream"))
+    };
+    assert_eq!(
+        named(2),
+        (Ok(EXIT_HISTORY), String::new()),
+        "a call that names more entries than the finding holds"
+    );
+    assert_eq!(
+        named(1),
+        (Ok(0), "the disposition\n".to_owned()),
+        "a call that names the one entry the finding holds"
+    );
     fixture.remove();
 }
 
@@ -947,20 +969,22 @@ fn the_listings_of_one_call_stay_under_one_total_and_a_root_past_it_names_both_f
         !complete,
         "a document that left two roots out reads as complete"
     );
-    let past = |held: u64| {
+    let past = |phrase: &str| {
         json!(format!(
-            "the listings of this call hold {held} bytes with this root's, past their total of \
-             {}: resolve the roots listed ahead of it and list again",
-            one + one - 1
+            "the listings of this call hold 76 bytes {phrase}, past their total of 75: resolve \
+             the roots listed ahead of it and list again"
         ))
     };
     let rows = document["roots"].as_array().expect("the rows");
     assert_eq!(rows.len(), 3, "every root keeps its row");
     assert!(rows[0]["listing"].is_object() && rows[0]["error"].is_null());
-    for row in &rows[1..] {
+    for (row, phrase) in rows[1..]
+        .iter()
+        .zip(["with this root's", "ahead of this root"])
+    {
         assert_eq!(
             (&row["error"], &row["listing"]),
-            (&past(2 * one), &Value::Null),
+            (&past(phrase), &Value::Null),
             "a listing kept past the total"
         );
     }
