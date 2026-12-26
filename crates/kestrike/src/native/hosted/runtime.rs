@@ -80,7 +80,7 @@ pub const PORT_READ_INTERVAL_US: u64 = 1_000_000;
 /// A stage of a hosted start: the bring-up's own, and the three the runtime adds around them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
-    /// The polling thread itself: the operating system refused it, its core is unreadable, or it is allowed a CPU at or above the native environment's limit on a core's number and none below it.
+    /// The polling thread itself: the operating system refused it, its core is unreadable, or it is allowed a CPU at or above the native environment's limit on a core's number and none below it. A refusal of the bring-up that names none of its stages reads as this stage as well, with the bring-up's error as its cause: beside the unreadable core, a DMA policy that admits no address mode on the host's posture, which the bring-up refuses ahead of its arena.
     Thread,
     /// A stage of the dataplane's bring-up.
     Dataplane(bringup::Stage),
@@ -95,7 +95,7 @@ pub enum Stage {
 pub enum Failure {
     /// The operating system refused the polling thread.
     Spawn(std::io::ErrorKind),
-    /// The bring-up's own error, which names its stage; an unreadable core names none and reads as the thread's, and so does a thread that is allowed no CPU the native environment can name.
+    /// The bring-up's own error, which names its stage; an unreadable core and a DMA policy that admits no address mode on the host's posture name none and read as the thread's, and so does a thread that is allowed no CPU the native environment can name.
     Dataplane(bringup::StartError<Infallible>),
     /// The start's budget does not hold the polling side's own storage, the release board or the shard routes.
     Budget(EngineBudgetExceeded),
@@ -269,6 +269,7 @@ pub(crate) fn probed<E>(refused: &bringup::StartError<E>) -> bool {
         | Refused::Second
         | Refused::Core
         | Refused::Config(_)
+        | Refused::Dma(_)
         | Refused::Arena(_) => false,
         Refused::Environment(refused) => refused.probed(),
         Refused::Registration(_)
@@ -527,7 +528,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// The checks of `config` run first, on the calling thread, and debit the completion table's entries, their buffers, records and waiters, to the start's budget; a budget short of that debit is refused as `Config`. The start then takes its reservation of the process's one environment, where a second start reads `Started`. The table is then allocated, the polling thread spawned, and the bring-up's stages run on that thread. The engine's client checks the receive view against the live transport, and its fetch boxes, inside its own construction, so those refusals come from the polling thread as the start's `Driver` stage, behind the ordered release of what the start acquired; the client's batch, its session caps' ranges and the session policy's two values are refused ahead of them, by the checks of `config`; the payload pool refuses a zero descriptor count at its own stage the same way.
 ///
-/// A start that fails may be corrected and tried again in this process only where it ended ahead of the point at which the environment's initialization spends the process's one reservation: every `Config` refusal, a refused thread, and a refusal of the arena's stage or of the environment's own configuration whose release ran to its end. Behind that point, and behind a release that kept a mapping, a later start in the process reads [`StartError::Started`], so a retry needs a fresh process; the stage's name alone does not tell the two apart, since the environment's stage refuses on both sides of it.
+/// A start that fails may be corrected and tried again in this process only where it ended ahead of the point at which the environment's initialization spends the process's one reservation: every `Config` refusal, a refused thread, a DMA policy that admits no address mode on the host's posture, and a refusal of the arena's stage or of the environment's own configuration whose release ran to its end. Behind that point, and behind a release that kept a mapping, a later start in the process reads [`StartError::Started`], so a retry needs a fresh process; the stage's name alone does not tell the two apart, since the environment's stage refuses on both sides of it.
 ///
 /// The process that calls this owns the runtime: from this call until the process exits it is not to be forked, and every other process a service needs is created before it. Where a refused start's release is held, the process keeps the memory of the held stage and of every stage behind it, and where a port's stop stays unproven the supervisor holds the polling thread, or where a step of the release passed the teardown watchdog's deadline it holds that watchdog's thread, on which the polling thread waits, so this call does not return. A start whose recorded network interface does not stand on `vfio-pci` or shows another device than an ENA by its PCI id, or whose function's `config` refuses its open, is refused as `Config`, naming `mappings`, ahead of any native step. A start that ends at or behind its environment's native initialization with no stop of a port proven returns its refusal only where its function's bus mastering is shown off: by a clear that read back, of a function the start is shown to control, or, where no port of the start's environment holds the function, by a read of the function's command register, with nothing written. Where neither shows it, the device may still reach memory the process hands back at its exit, and this call does not return: the polling thread parks for good with the lock of the mappings' directory, and the process is to stay alive until the host or the device is confirmed contained from outside. So a stage's refusal that returns says of this call that it did not enter native initialization or that its function's bus mastering read off, and a held release then binds the process to nothing but the memory it kept. `Ok` returns a running client, and `Started` says nothing of the start that holds the process's environment.
 ///

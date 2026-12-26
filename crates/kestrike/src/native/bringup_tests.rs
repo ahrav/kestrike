@@ -29,7 +29,7 @@ use super::dataplane::{
     stations, stop_functions, stop_port,
 };
 use super::dataplane_tests::{bound, host, mappings};
-use super::dma::{DmaPolicy, DmaReport};
+use super::dma::{DmaObserved, DmaPolicy, DmaReport, IovaMode};
 use super::ena::{EnaPort, PortError, PortReading, Unclosed};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::hosted::{self, Counts, Given, Locked, Ran, Record, Streams};
@@ -501,6 +501,14 @@ impl Stages<TestPlatform> for Scripted {
         (!self.script.plants(Plant::Coreless)).then_some(CORE)
     }
 
+    fn observed(&mut self) -> DmaObserved {
+        // The physical-address posture is the host's, so it stands on the scripted DMA port from the start's first read of the port on, ahead of the registration's.
+        if self.script.physical.get() {
+            self.fake.physical();
+        }
+        DmaObserved::read(&self.fake)
+    }
+
     fn arena(
         &mut self,
         config: &ValidatedBufferConfig,
@@ -596,15 +604,12 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.up(Stage::Registration) {
             return Err(refused(RegistrationStep::Mode));
         }
-        // The physical-address posture is the host's, and the start's own words admit it.
+        // The physical-address posture is the host's: it stands on the scripted DMA port since the start's read ahead of its arena, and the start's own words admit it.
         let physical = self.script.physical.get();
         let admitted = DmaPolicy {
             allow_no_iommu: physical,
         };
         assert_eq!(policy, admitted);
-        if physical {
-            self.fake.physical();
-        }
         let unfinished = Plant::Late(ReleaseStage::EnvironmentFinish);
         if self.script.plants(Plant::RetainedRegistration) || self.script.plants(unfinished) {
             let cleanup = Call::ExtmemUnregister;
@@ -2327,17 +2332,27 @@ fn a_start_without_a_core_or_a_valid_configuration_reaches_no_stage() {
 }
 
 /// A start whose DMA policy admits no address mode on the host's observed
-/// posture is refused ahead of every stage. The scripted host stands in the
-/// no-IOMMU posture: physical addresses, no guest IOMMU and VFIO in
-/// no-IOMMU mode. The bring-up cases' policy allows no such host, so the
-/// registration's rule admits neither address mode there. The start calls
-/// no stage, so no environment probes a device; nothing is mapped; and the
-/// process's one environment stays unspent.
+/// posture is refused ahead of every stage, with what it read. The scripted
+/// host stands in the no-IOMMU posture: physical addresses, no guest IOMMU
+/// and VFIO in no-IOMMU mode. The bring-up cases' policy allows no such
+/// host, so the registration's rule admits neither address mode there. The
+/// start returns the refusal that names no stage, with both observations.
+/// It calls no stage, so no environment probes a device; nothing is
+/// mapped; the release has nothing to run; and the process's one
+/// environment stays unspent. With the port back in the IOMMU posture, a
+/// second start in the same process is therefore no second start: it
+/// reaches its body and releases in order.
 ///
 /// The case rejects a start that first holds its policy to the posture at
 /// its registration: its log then holds the arena's, the environment's and
 /// the registration's stages ahead of the registration's refusal at its
-/// mode step, and the process is latched.
+/// mode step, and the process is latched. It rejects a refusal that keeps
+/// the start's reservation: the second start then reads
+/// [`StartError::Second`].
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
 #[test]
 fn a_dma_policy_that_admits_no_address_mode_refuses_the_start_ahead_of_every_stage() {
     let mut process = Process::new();
@@ -2354,6 +2369,64 @@ fn a_dma_policy_that_admits_no_address_mode_refuses_the_start_ahead_of_every_sta
         !process.latched(),
         "the process's one environment is unspent"
     );
+    let forbidden = StartError::Dma(DmaObserved {
+        guest_iommu: Some(false),
+        vfio_no_iommu: Some(true),
+    });
+    assert_eq!(forbidden.stage(), None);
+    assert_eq!(refused, forbidden);
+    assert_eq!(ended.release, Ok(ReleaseReport::default()));
+    // The port back in the IOMMU posture: VA, a guest IOMMU, VFIO out of no-IOMMU mode.
+    let fake = &process.stages.fake;
+    fake.observe(IovaMode::Va, Some(true), Some(false));
+    let (second, log) = process.served(None, None);
+    second
+        .body
+        .expect("the refusal gave the process's one environment back");
+    let down = DOWN.map(|(stage, _)| stage);
+    assert_eq!(released(second.release), down);
+    let calls = UP.map(Step::Up).into_iter().chain(down.map(Step::Down));
+    let calls: Vec<_> = calls.collect();
+    assert_eq!(log, calls, "the second start runs and releases in order");
+}
+
+/// The control of the case above, on the registration. What the start
+/// reads ahead of its arena admits an address mode: a guest IOMMU, and
+/// VFIO out of no-IOMMU mode. The environment's effective mode is one the
+/// rule refuses there, physical addresses. The start runs its arena, its
+/// environment and its registration, and ends at the registration's own
+/// check of the mode. Its release runs to its end as that of a start
+/// refused at its registration does: the stop of the functions the
+/// environment was allowed, the environment's finish and the arena's
+/// release.
+///
+/// The case rejects a start that takes its read ahead of the arena for the
+/// registration's check of the effective mode: it would register under an
+/// address mode the rule refuses.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_posture_the_start_s_first_read_admits_is_still_held_to_the_registration_s_rule() {
+    let mut process = Process::new();
+    // A guest IOMMU and VFIO out of no-IOMMU mode, which admit VA, under an environment that chose PA.
+    let fake = &process.stages.fake;
+    fake.observe(IovaMode::Pa, Some(true), Some(false));
+    let (ended, log) = process.start(None, None, &config(), |dataplane, _| {
+        (Returned::Transport(dataplane.transport), ())
+    });
+    let mode = StartError::Registration(refused(RegistrationStep::Mode));
+    assert_eq!(ended.body, Err(mode));
+    assert_eq!(ups(&log), UP[..3], "the registration is the last stage");
+    let release = [
+        ReleaseStage::PortStop,
+        ReleaseStage::EnvironmentFinish,
+        ReleaseStage::ArenaRelease,
+    ];
+    assert_eq!(released(ended.release), release);
+    assert_eq!(downs(&log), release);
+    assert_eq!(process.unmaps(), 1, "the arena unmaps once");
 }
 
 /// Each refused release stage ends the release there with the stage, its

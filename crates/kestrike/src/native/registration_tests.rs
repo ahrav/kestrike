@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use super::dma::{DmaMode, DmaPolicy, DmaPort, DmaReport, IovaMode};
+use super::dma::{DmaMode, DmaObserved, DmaPolicy, DmaPort, DmaReport, IovaMode};
 use super::env::{Environment, Finalizer, Unfinished};
 use super::registration::{
     ArenaRegistration, CHECK_CHUNK, Capacity, DeviceLease, Memlock, RegistrationError,
@@ -192,6 +192,17 @@ impl Fake {
             Some(true),
             Some(64 * PAGE as u64),
         );
+    }
+
+    /// Sets what this fake's environment shows: the effective address mode, the IOMMU class's reading and VFIO's mode.
+    pub(super) fn observe(
+        &self,
+        iova: IovaMode,
+        guest_iommu: Option<bool>,
+        no_iommu: Option<bool>,
+    ) {
+        let mut s = self.0.borrow_mut();
+        (s.iova, s.guest_iommu, s.no_iommu) = (iova, guest_iommu, no_iommu);
     }
 
     pub(super) fn fail(&self, call: Call, code: i32) -> &Self {
@@ -1533,21 +1544,46 @@ fn an_undo_step_that_returns_at_the_deadline_stops_the_undo_before_its_next_step
 
 /// The posture truth table: VA with a guest IOMMU and VFIO's IOMMU mode, or,
 /// on an allowlisted host, PA with no guest IOMMU and VFIO's no-IOMMU mode.
+/// The two observations a start reads ahead of its environment admit an
+/// address mode exactly where the table admits VA or PA for them, and an
+/// unreadable IOMMU class admits none.
 #[test]
 fn posture_selection_admits_exactly_the_two_supported_combinations() {
     for iova in [IovaMode::Va, IovaMode::Pa, IovaMode::Undecided] {
         for guest_iommu in [false, true] {
             for no_iommu in [None, Some(false), Some(true)] {
                 for policy in [IOMMU, ALLOWLISTED] {
-                    let expected = match (iova, guest_iommu, no_iommu, policy.allow_no_iommu) {
+                    let table = |iova| match (iova, guest_iommu, no_iommu, policy.allow_no_iommu) {
                         (IovaMode::Va, true, Some(false), _) => Some(DmaMode::Iommu),
                         (IovaMode::Pa, false, Some(true), true) => Some(DmaMode::NoIommu),
                         _ => None,
                     };
+                    let expected = table(iova);
                     assert_eq!(
                         DmaMode::select(iova, guest_iommu, no_iommu, policy),
                         expected,
                         "{iova:?} {guest_iommu} {no_iommu:?} {policy:?}"
+                    );
+                    let observed = DmaObserved {
+                        guest_iommu: Some(guest_iommu),
+                        vfio_no_iommu: no_iommu,
+                    };
+                    assert!(
+                        expected.is_none() || observed.admitted(policy),
+                        "{iova:?} is admitted, so the observations admit a mode: {observed:?} {policy:?}"
+                    );
+                    let either = table(IovaMode::Va).or(table(IovaMode::Pa)).is_some();
+                    assert!(
+                        either || !observed.admitted(policy),
+                        "neither VA nor PA is admitted, so the observations admit none: {observed:?} {policy:?}"
+                    );
+                    let unreadable = DmaObserved {
+                        guest_iommu: None,
+                        ..observed
+                    };
+                    assert!(
+                        !unreadable.admitted(policy),
+                        "an unreadable IOMMU class admits no mode: {unreadable:?} {policy:?}"
                     );
                 }
             }

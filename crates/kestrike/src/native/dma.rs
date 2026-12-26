@@ -42,6 +42,44 @@ pub struct DmaPolicy {
     pub allow_no_iommu: bool,
 }
 
+/// What a start reads of the host's posture ahead of its environment: the
+/// two observations [`DmaMode::select`] takes beside the address mode, which
+/// only an initialized environment reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DmaObserved {
+    /// Whether the kernel's IOMMU class lists a guest IOMMU unit; `None`
+    /// when the class cannot be read.
+    pub guest_iommu: Option<bool>,
+    /// VFIO's no-IOMMU mode as observed; `None` when it could not be read.
+    pub vfio_no_iommu: Option<bool>,
+}
+
+impl DmaObserved {
+    /// The two observations as `port` reads them, through the readers the
+    /// registration's mode step calls.
+    pub(crate) fn read(port: &impl DmaPort) -> Self {
+        Self {
+            guest_iommu: port.guest_iommu(),
+            vfio_no_iommu: port.vfio_no_iommu(),
+        }
+    }
+
+    /// Whether [`DmaMode::select`] admits a decided address mode, VA or PA,
+    /// for these observations under `policy`. An unreadable IOMMU class
+    /// admits nothing, as at the registration's mode step. Where this is
+    /// `false` the registration refuses whichever mode the environment
+    /// chooses. Where it is `true` the registration can still refuse: the
+    /// rule admits one mode for the observations, and the environment
+    /// chooses the effective one.
+    pub(crate) fn admitted(self, policy: DmaPolicy) -> bool {
+        self.guest_iommu.is_some_and(|guest_iommu| {
+            [IovaMode::Va, IovaMode::Pa].into_iter().any(|iova| {
+                DmaMode::select(iova, guest_iommu, self.vfio_no_iommu, policy).is_some()
+            })
+        })
+    }
+}
+
 /// The startup report of a registration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DmaReport {
@@ -136,7 +174,17 @@ pub(crate) trait DmaPort {
     fn dpdk_translations(&self, va: usize, page: usize, out: &mut [Option<u64>]);
 }
 
-/// The production [`DmaPort`]: the native calls of the initialized environment.
+/// The production [`DmaPort`]: the native calls of the initialized
+/// environment. Two of its readers need no environment and read no state of
+/// one, so a start calls them ahead of its environment's stage
+/// ([`DmaObserved::read`]): [`guest_iommu`](DmaPort::guest_iommu), a
+/// directory read of the kernel's IOMMU class, and
+/// [`vfio_no_iommu`](DmaPort::vfio_no_iommu), DPDK's read of one byte of
+/// VFIO's module parameter `enable_unsafe_noiommu_mode`. Where that
+/// parameter does not open, other than as absent, or gives no byte, DPDK
+/// writes one line to its log, which ahead of the environment is the
+/// process's standard error. Every other call needs the initialized
+/// environment.
 pub(crate) struct NativeDma;
 
 /// A DPDK result: zero, or -1 with the error number in `rte_errno`.

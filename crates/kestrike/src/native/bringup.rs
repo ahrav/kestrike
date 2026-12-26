@@ -113,6 +113,28 @@
 //!   and nothing acquired. The environment's probe maps, enables and
 //!   resets each device the inventory names, so the check stands ahead of
 //!   it; the port's attach checks again.
+//! - The start's DMA policy is held to the host's posture ahead of the
+//!   arena. Behind the inventory's check, the caller's claim, the
+//!   reservation, the core's read and the arena configuration's
+//!   validation, and directly ahead of the arena's stage, a start reads
+//!   two things ([`Stages::observed`]): whether the kernel's IOMMU class
+//!   lists a guest IOMMU unit, and whether VFIO runs in no-IOMMU mode. It
+//!   asks the registration's rule whether any decided address mode would
+//!   be admitted for them under its policy ([`DmaObserved::admitted`]).
+//!   Where none would, the start returns [`StartError::Dma`] with both
+//!   readings and its reservation given back, and reaches no stage:
+//!   nothing is mapped, and the environment, whose probe maps, enables
+//!   and resets each device the inventory names, is given no address. The
+//!   read acquires nothing. Over the native binding it is a directory
+//!   read of `/sys/class/iommu` and DPDK's read of VFIO's module
+//!   parameter `enable_unsafe_noiommu_mode`: it opens no VFIO container,
+//!   group or device and no PCI resource, changes no driver binding and
+//!   writes no entry of the host. It refuses nothing the registration
+//!   would admit, since both ask the one rule
+//!   ([`DmaMode::select`](super::dma::DmaMode::select)). It admits what
+//!   the registration can still refuse: the environment chooses the
+//!   effective address mode, and VFIO's parameter can change between the
+//!   two reads, so the registration's own check of the mode stands.
 //!
 //! [`Stages`] binds each acquisition and release. [`Native`] binds the
 //! process's SPDK and DPDK calls; a test binds a script, so every branch of
@@ -130,7 +152,7 @@ use super::dataplane::{
     Claimed, DataplaneError, StartupReport, allowed_devices, attach_port, claim, current,
     start_port, stations, stop_allowed, stop_port,
 };
-use super::dma::{DmaPolicy, DmaReport};
+use super::dma::{DmaObserved, DmaPolicy, DmaReport, NativeDma};
 use super::ena::{EnaPort, PortError, PortReading, Unclosed, identified};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
@@ -265,6 +287,13 @@ pub enum StartError<E> {
     Core,
     /// The arena's configuration is invalid; nothing was mapped.
     Config(BufferConfigError),
+    /// The start's DMA policy admits no address mode on the host's posture,
+    /// read ahead of the arena: for the two observations this holds, the
+    /// registration's rule refuses VA and PA alike, whichever the
+    /// environment would choose. No stage ran: nothing was mapped, the
+    /// environment was given no address, so no device was probed, and this
+    /// start gave its reservation back.
+    Dma(DmaObserved),
     Arena(ArenaFailure),
     /// The environment's initialization failed. A failure behind a started
     /// EAL leaves the EAL started: the arena's release is safe, since
@@ -321,13 +350,17 @@ pub enum StartError<E> {
 
 impl<E> StartError<E> {
     /// The stage the error belongs to: `None` for a stale inventory, a
-    /// refused claim of the caller's stage, a second start and an
-    /// unreadable core, which belong to none. An
-    /// invalid arena configuration belongs to the arena's stage, though it
-    /// is refused ahead of that stage's call.
+    /// refused claim of the caller's stage, a second start, an unreadable
+    /// core and a DMA policy that admits no address mode, which belong to
+    /// none. An invalid arena configuration belongs to the arena's stage,
+    /// though it is refused ahead of that stage's call.
     pub fn stage(&self) -> Option<Stage> {
         Some(match self {
-            Self::Inventory(_) | Self::CallerClaim(_) | Self::Second | Self::Core => return None,
+            Self::Inventory(_)
+            | Self::CallerClaim(_)
+            | Self::Second
+            | Self::Core
+            | Self::Dma(_) => return None,
             Self::Config(_) | Self::Arena(_) => Stage::Arena,
             Self::Environment(_) => Stage::Environment,
             Self::Registration(_) => Stage::Registration,
@@ -429,8 +462,9 @@ pub struct Held<E> {
 /// A release that ran to its end: its stages, in order, the arena's unmap
 /// last where an arena was mapped. Empty for a start that acquired nothing:
 /// a stale inventory, a refused claim of the caller's stage, a second
-/// start, an unreadable core, an invalid
-/// configuration, and an arena stage that failed with its rollback complete.
+/// start, an unreadable core, an invalid configuration, a DMA policy that
+/// admits no address mode, and an arena stage that failed with its rollback
+/// complete.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReleaseReport {
     pub stages: Vec<ReleaseStage>,
@@ -599,6 +633,13 @@ pub(crate) trait Stages<P: Platform> {
     fn reserve(&mut self) -> Option<Reservation<'static>>;
     /// The calling thread's core, which owns the environment.
     fn core(&mut self) -> Option<u32>;
+    /// The host's posture as it reads ahead of the environment: whether the
+    /// kernel's IOMMU class lists a guest IOMMU unit, and whether VFIO runs
+    /// in no-IOMMU mode, each `None` where unreadable, through the readers
+    /// the registration's mode step calls. The read acquires nothing: it
+    /// opens no VFIO container, group or device and no PCI resource,
+    /// changes no driver binding and writes no entry of the host.
+    fn observed(&mut self) -> DmaObserved;
     fn arena(
         &mut self,
         config: &ValidatedBufferConfig,
@@ -880,6 +921,10 @@ impl<P: Platform> Stages<P> for Native {
         crate::soak::current_cpu()
     }
 
+    fn observed(&mut self) -> DmaObserved {
+        DmaObserved::read(&NativeDma)
+    }
+
     fn arena(
         &mut self,
         config: &ValidatedBufferConfig,
@@ -1146,7 +1191,10 @@ impl<P: Platform> Stages<P> for Native {
 /// that check and before any stage, so the environment is given no address;
 /// and a second start in
 /// the process, one that overlaps a start still under way included, returns
-/// [`StartError::Second`] before any stage.
+/// [`StartError::Second`] before any stage. A start whose DMA policy admits
+/// no address mode on the host's posture returns [`StartError::Dma`] behind
+/// those checks and before any stage, with its reservation given back, so a
+/// corrected start runs in the same process.
 ///
 /// A body that unwinds runs no release stage and returns no result, and so
 /// does a caller's attach, check or `completed` that unwinds. A caller's
@@ -1291,6 +1339,12 @@ where
             return unstarted(StartError::Config(error));
         }
     };
+    // THE POLICY IS HELD TO THE POSTURE AHEAD OF THE PROBE: the environment's initialization maps, enables and resets each device the inventory names, and the registration behind it is the first stage that takes the start's policy. Where the registration's rule admits neither address mode for what the host shows now, that stage would refuse whichever mode the environment chose, so the start ends here, with nothing mapped and its reservation given back.
+    let observed = stages.observed();
+    if !observed.admitted(config.dma) {
+        reservation.give_back();
+        return unstarted(StartError::Dma(observed));
+    }
     let arena = match stages.arena(&validated, platform, budget) {
         Ok(arena) => arena,
         Err(failure) => {

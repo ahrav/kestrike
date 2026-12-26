@@ -233,7 +233,7 @@ pub use dataplane::{
 };
 #[cfg(test)]
 pub(crate) use dataplane::{StopFailure, watched};
-pub use dma::{DmaMode, DmaPolicy, DmaReport, IovaMode};
+pub use dma::{DmaMode, DmaObserved, DmaPolicy, DmaReport, IovaMode};
 #[cfg(test)]
 pub(crate) use ena::CAUSE_TURNS;
 pub use ena::{
