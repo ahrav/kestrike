@@ -43,7 +43,7 @@ use super::eni::{
 };
 use super::group::GroupError;
 use super::held_directory::{HeldDirectory, entry_of, link_target, opened_path, parent_of};
-use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
+use super::host::{Host, Kernel, batch, rereads_name_after_number, serial_of, volume_id_of};
 use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
 use super::kind::DeviceRequest;
 use super::listing;
@@ -182,6 +182,20 @@ pub enum EarlierBoot {
     },
 }
 
+/// [`Binder::bind_earlier`] returns the replaced record's boot ID followed by the mappings from the bind
+/// operation.
+pub type Rebound = (String, Mappings);
+
+/// [`Binder::bind_earlier`] returns `EarlierRecord` when the record holds the running boot's ID or its
+/// devices differ from `request`, and preserves the record byte for byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EarlierRecord {
+    /// The record holds the running boot's ID.
+    ThisBoot,
+    /// The record and `request` identify different devices.
+    Devices,
+}
+
 /// Why a bind or release refused or failed.
 #[derive(Debug)]
 pub enum BindError {
@@ -249,6 +263,7 @@ pub enum BindError {
     /// yields `NotRecorded`.
     NotRecorded(DeviceState),
     EarlierBoot(EarlierBoot),
+    EarlierRecord(EarlierRecord),
     /// The ENI's device did not return under its MAC after release, so its network state was not restored.
     Network(DeviceState),
     /// A bind failed with the first error, and restoring the devices it moved failed with the second; the record stays for `--release`.
@@ -323,6 +338,7 @@ impl fmt::Display for BindError {
             Self::Mappings(error) => write!(f, "Mappings({error:?})"),
             Self::NotRecorded(state) => write!(f, "NotRecorded({state:?})"),
             Self::EarlierBoot(_) => f.write_str("Mappings(Boot)"),
+            Self::EarlierRecord(unmet) => write!(f, "EarlierRecord({unmet:?})"),
             Self::Network(state) => write!(f, "Network({state:?})"),
             Self::Unrestored(pair) => write!(f, "Unrestored({pair:?})"),
             Self::VfioInUse => f.write_str("VfioInUse"),
@@ -1285,7 +1301,8 @@ impl<K: Kernel> Binder<K> {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                let bound = self.bound(request, lock, &read, &asked);
+                let bound = self.bound(request, &lock, None, &read, &asked);
+                drop(lock);
                 (bound, kept, read.take(), asked.take())
             }
             Err(error) => (
@@ -1297,10 +1314,77 @@ impl<K: Kernel> Binder<K> {
         }
     }
 
+    pub fn bind_earlier(
+        &self,
+        request: &BindRequest<'_>,
+    ) -> (
+        Result<Rebound, BindError>,
+        Vec<super::KeptStaging>,
+        EniClasses,
+        Vec<&'static str>,
+    ) {
+        let (read, asked) = (Cell::default(), RefCell::default());
+        match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
+            Ok(mut lock) => {
+                let kept = lock.take_kept();
+                let bound = self.bound_over(request, &lock, &read, &asked);
+                drop(lock);
+                (bound, kept, read.take().classes(), asked.take())
+            }
+            Err(error) => (
+                Err(BindError::Lock(error)),
+                Vec::new(),
+                EniClasses::default(),
+                Vec::new(),
+            ),
+        }
+    }
+
+    fn bound_over(
+        &self,
+        request: &BindRequest<'_>,
+        lock: &OwnerLock,
+        read: &Cell<Listings>,
+        asked: &RefCell<Vec<&'static str>>,
+    ) -> Result<Rebound, BindError> {
+        let earlier = self.earlier_record(request, lock)?;
+        let mappings = self.bound(request, lock, Some(&earlier), read, asked)?;
+        Ok((earlier.boot, mappings))
+    }
+
+    fn earlier_record(
+        &self,
+        request: &BindRequest<'_>,
+        lock: &OwnerLock,
+    ) -> Result<Mappings, BindError> {
+        let unread = |error| BindError::Mappings(MappingsError::Io(error));
+        let owner = lock.directory().metadata().map_err(unread)?.uid();
+        let trusted = Trusted::read(owner).map_err(unread)?;
+        let record = checkpoint::step("readRecord", "", || {
+            lock.mappings_where(|entry| trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0)
+        })
+        .map_err(BindError::Mappings)?;
+        let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
+        match record.check_current(&instance, &boot) {
+            Ok(()) => return Err(BindError::EarlierRecord(EarlierRecord::ThisBoot)),
+            Err(MappingsError::Boot) => {}
+            Err(error) => return Err(BindError::Mappings(error)),
+        }
+        if !names(&record, request) {
+            return Err(BindError::EarlierRecord(EarlierRecord::Devices));
+        }
+        if !(formed_boot_id(&record.boot) && formed_boot_id(&boot)) {
+            return Err(BindError::EarlierBoot(EarlierBoot::BootId));
+        }
+        Ok(record)
+    }
+
+    /// When `over` is `Some`, the caller must supply the earlier boot's record read under `lock`.
     fn bound(
         &self,
         request: &BindRequest<'_>,
-        lock: OwnerLock,
+        lock: &OwnerLock,
+        over: Option<&Mappings>,
         read: &Cell<Listings>,
         asked: &RefCell<Vec<&'static str>>,
     ) -> Result<Mappings, BindError> {
@@ -1311,6 +1395,7 @@ impl<K: Kernel> Binder<K> {
                     let link = io::Error::from_raw_os_error(libc::ELOOP);
                     return Err(BindError::Mappings(MappingsError::Io(link)));
                 }
+                Ok(_) if over.is_some() => {}
                 Ok(_) => {
                     return Err(BindError::AlreadyBound {
                         state_dir: self.state_dir.clone(),
@@ -1379,7 +1464,7 @@ impl<K: Kernel> Binder<K> {
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
             .collect::<Result<Vec<_>, _>>()?;
         checkpoint::step("consultRecords", "", || {
-            self.check_unrecorded(&lock, &bdfs, request.others)
+            self.check_unrecorded(lock, &bdfs, request.others)
         })?;
         // Resolving the next hops can remove and refresh neighbor entries,
         // a change to the ENI's network state, so it runs once the ownership
@@ -1425,28 +1510,53 @@ impl<K: Kernel> Binder<K> {
             nvme,
             eni: eni.as_ref().map(|(_, checked)| checked.binding.clone()),
         };
-        checkpoint::step("publish", "", || {
-            mappings.write_in(lock.directory(), record)
-        })
-        .map_err(|error| BindError::Step {
+        let unkept = |error| BindError::Step {
             step: "mappings",
             error: Some(error),
             state: self.state(mappings.first_bdf()),
-        })?;
+        };
+        let earlier = over.map(|earlier| Mappings {
+            boot: earlier.boot.clone(),
+            ..mappings.clone()
+        });
+        let earlier_again = |earlier: &Mappings, cause: &dyn fmt::Display| {
+            checkpoint::step("republish", "", || {
+                earlier.write_in(lock.directory(), record)
+            })
+            .map_err(|failed| {
+                let text =
+                    format!("{failed}, in the write of the earlier boot's record behind: {cause}");
+                io::Error::new(failed.kind(), text)
+            })
+        };
+        if let Err(error) = checkpoint::step("publish", "", || {
+            mappings.write_in(lock.directory(), record)
+        }) {
+            let error = match earlier
+                .as_ref()
+                .map(|earlier| earlier_again(earlier, &error))
+            {
+                Some(Err(both)) => both,
+                _ => error,
+            };
+            return Err(unkept(error));
+        }
         let mut moved = Vec::new();
         if let Err(error) = self.move_recorded(request, controller, eni, &mut moved, read, asked) {
-            let error = match self.restore_moved(&mappings, &moved) {
-                Ok(()) => match checkpoint::step("unlink", "", || {
+            let error = match (self.restore_moved(&mappings, &moved), &earlier) {
+                (Ok(()), Some(earlier)) => match earlier_again(earlier, &error) {
+                    Ok(()) => error,
+                    Err(both) => unkept(both),
+                },
+                (Ok(()), None) => match checkpoint::step("unlink", "", || {
                     Mappings::discard_in(lock.directory(), record)
                 }) {
-                    Err(discard) if moved.is_empty() => BindError::Step {
-                        step: "mappings",
-                        error: Some(discard),
-                        state: self.state(mappings.first_bdf()),
-                    },
+                    Err(discard) if moved.is_empty() => unkept(discard),
                     _ => error,
                 },
-                Err(restore) => return Err(BindError::Unrestored(Box::new((error, restore)))),
+                (Err(restore), _) => {
+                    return Err(BindError::Unrestored(Box::new((error, restore))));
+                }
             };
             return Err(match error {
                 BindError::Step { step, error, state } => BindError::Step {
@@ -2360,6 +2470,25 @@ fn inputs<'w>(commands: impl IntoIterator<Item = Vec<&'w str>>) -> Option<Vec<St
         processes.push(current);
     }
     processes.into_iter().map(batch).collect()
+}
+
+fn names(record: &Mappings, request: &BindRequest<'_>) -> bool {
+    let volume = match (&record.nvme, request.device) {
+        (None, None) => true,
+        (Some(nvme), Some(device)) => {
+            let looked_up = (device.serial.map(str::to_owned)).or_else(|| serial_of(device.volume));
+            volume_id_of(device.volume).as_deref() == Some(nvme.volume.as_str())
+                && device.kind == nvme.kind
+                && looked_up.as_deref() == Some(nvme.serial.as_str())
+        }
+        _ => false,
+    };
+    let eni = match (&record.eni, request.eni) {
+        (None, None) => true,
+        (Some(bound), Some(eni)) => bound.eni.id == eni.id,
+        _ => false,
+    };
+    volume && eni
 }
 
 /// Whether a line of `listing`, the output of `ip -o link show` or of a

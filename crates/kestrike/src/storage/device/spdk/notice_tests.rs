@@ -185,9 +185,7 @@ fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_opti
                 );
                 stop(disk, registration);
             }
-            (DeviceKind::Nvme | DeviceKind::Hdd, Ok(disk))
-                if kind == DeviceKind::Nvme || entry != "qualification" =>
-            {
+            (DeviceKind::Nvme | DeviceKind::Hdd, Ok(disk)) => {
                 let log = calls();
                 assert_eq!(
                     (
@@ -200,20 +198,6 @@ fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_opti
                     "{kind} {entry}: {log:?}"
                 );
                 stop(disk, registration);
-            }
-            (DeviceKind::Hdd, Err(SpdkAttachError::Unsupplied(_))) if entry == "qualification" => {
-                let log = calls();
-                let (log, rollback) = log.split_at(log.len() - ROLLBACK.len());
-                assert_eq!(rollback, ROLLBACK, "{kind} {entry}");
-                assert_eq!(
-                    (
-                        count(log, Call::GetFeature),
-                        count(log, Call::Admin),
-                        count(log, Call::ControllerData)
-                    ),
-                    (0, 0, 1),
-                    "{kind} {entry}: {log:?}"
-                );
             }
             (kind, other) => panic!("{kind} {entry}: {other:?}"),
         }
