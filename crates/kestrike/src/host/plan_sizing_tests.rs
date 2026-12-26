@@ -386,13 +386,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "an owner's plan admits {admitted} clients, so at most {admitted} client processes read one owner"
     ));
     page.states(&format!(
-        "the plan gives an owner a table of {} request slots and each client a share of {}",
+        "the plan gives an owner a table of {} request slots and each client a share of {}, and no key",
         plan.owner.request_slots, plan.owner.peer_requests
     ));
     page.states(&format!(
         "The owner file's loader takes {CLIENTS_MAX} `client.<n>` lines"
     ));
-    page.states(&third.to_string());
+    let refusal = third.to_string();
+    assert!(
+        page.raw.lines().any(|line| line == refusal),
+        "the page quotes on one line: {refusal}"
+    );
     page.states(&format!(
         "and no more than {admitted} hosts read a whole zone that way"
     ));
@@ -428,7 +432,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "The roll is due {margin} blocks ahead of the last."
     ));
     page.states(&format!(
-        "{} seconds or more behind the tenure's open",
+        "there it starts {} seconds or more behind the tenure's open",
         ROLL_LEAST_US / 1_000_000
     ));
 
