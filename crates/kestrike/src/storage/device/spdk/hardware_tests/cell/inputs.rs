@@ -272,6 +272,10 @@ host-wide count, under hugepages, and null where the variable is unset. The shar
 the driver's own allocations draw on the same pool. The check holds node 0's count to this unit's arena
 alone: on a host of several nodes the starter gives the units it starts together shares that sum to no more
 than node 0's free pages.
+Optional: KESTRIKE_CELL_ADMITTED_SERIAL, the serial the caller admitted for the volume: 1 to 20 printable
+ASCII characters with no space and no =. The device probe refuses, under KESTRIKE_CELL_DEVICE and ahead of
+the identity record and the bind, a node whose serial reads otherwise and a bound volume of this boot whose
+mappings record holds another serial. Unset, the probe takes the serial it reads under the node's name.
 Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it
 made first, in pieces of the shape's buffer_bytes, between two readings of the clock; the compare's pattern is
 set up ahead of the first of them. It makes those bytes only
@@ -421,6 +425,7 @@ pub(crate) struct Inputs {
     pub(crate) shape: Option<PathBuf>,
     pub(crate) step: Option<(i32, i32)>,
     pub(crate) hugepages: Option<u64>,
+    pub(crate) admitted_serial: Option<String>,
 }
 
 pub(crate) struct Reader<'v>(pub(crate) &'v dyn Fn(&str) -> Option<OsString>);
@@ -664,6 +669,9 @@ impl Inputs {
         let hugepages = reader.set("HUGEPAGES")?.map(|count| pages(&count));
         let hugepages = hugepages.map(|count| count.ok_or_else(|| Reader::name("HUGEPAGES")));
         let hugepages = hugepages.transpose()?;
+        let admitted_serial = reader.set("ADMITTED_SERIAL")?;
+        let formed = (admitted_serial.as_deref()).is_none_or(crate::bind::is_serial);
+        Reader::held("ADMITTED_SERIAL", formed)?;
         Ok(Self {
             run,
             cycle,
@@ -682,6 +690,7 @@ impl Inputs {
             shape,
             step,
             hugepages,
+            admitted_serial,
         })
     }
 }

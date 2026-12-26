@@ -385,6 +385,7 @@ impl Run {
         let inputs = Inputs {
             name: &name,
             device: &device,
+            volume: &volume,
             manifest: &manifest,
             commit: contract.named.id(),
             state: &state,
@@ -427,6 +428,7 @@ impl Run {
 pub(crate) struct Inputs<'a> {
     pub(crate) name: &'a str,
     pub(crate) device: &'a str,
+    pub(crate) volume: &'a str,
     pub(crate) manifest: &'a str,
     pub(crate) commit: &'a str,
     pub(crate) state: &'a Path,
@@ -460,6 +462,7 @@ pub(crate) fn cell(
         ("TOP", text(inputs.top)?),
         ("CLASS", "characterization".to_owned()),
         ("SHAPE", text(inputs.shape)?),
+        ("ADMITTED_SERIAL", inputs.volume.to_owned()),
     ];
     Ok(cell
         .into_iter()

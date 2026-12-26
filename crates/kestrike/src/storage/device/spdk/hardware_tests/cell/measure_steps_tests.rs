@@ -189,6 +189,61 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     );
 }
 
+/// For both `Binding::Bind` and `Binding::Reuse`, `device_of` accepts the device when the admitted serial is absent or matches the observed serial. On mismatch, the error reports the observed serial.
+#[test]
+fn a_probe_refuses_a_node_and_a_bound_volume_whose_serial_the_caller_did_not_admit() {
+    use super::binding_tests::{Bound, SERIAL, THIRD_SERIAL, locked};
+    use super::measure::device_of;
+    let _quiet = super::binding::spawn_quiet();
+    let other = |read: &str| {
+        format!(
+            "the volume's serial reads {read:?}, and KESTRIKE_CELL_ADMITTED_SERIAL names another"
+        )
+    };
+
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let inputs = inputs(&state);
+    let mappings = Record::sample();
+    mappings.write(&scratch.held_at(&state));
+    let pair = mappings.pair();
+    let host = made_host(scratch.path(), pair.0, pair.1);
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let (nvme, _) = mappings.standing(super::binding::Check::Current).unwrap();
+    let driver = super::binding_tests::on_driver(&host, nvme.bdf(), "vfio-pci");
+    assert!(driver.exists());
+    let reuse = |admitted| device_of(&inputs.base(), admitted, &host, &lock);
+    for admitted in [None, Some(nvme.serial())] {
+        let reused = reuse(admitted).unwrap();
+        assert_eq!(
+            (reused.step, reused.serial.as_str()),
+            (Binding::Reuse, nvme.serial())
+        );
+    }
+    assert_eq!(
+        reuse(Some(THIRD_SERIAL)),
+        Err(other(nvme.serial())),
+        "a bound volume"
+    );
+    drop(lock);
+
+    let bound = Bound::on("nvme");
+    std::fs::remove_file(super::binding::mappings_path(&bound.state)).unwrap();
+    let (base, binder) = (super::exercise_tests::base(&bound.state), bound.binder());
+    let lock = locked(&bound.state);
+    for admitted in [None, Some(SERIAL)] {
+        let fresh = device_of(&base, admitted, &binder, &lock).unwrap();
+        assert_eq!((fresh.step, fresh.serial.as_str()), (Binding::Bind, SERIAL));
+    }
+    let exchanged = device_of(&base, Some(THIRD_SERIAL), &binder, &lock);
+    assert_eq!(
+        exchanged,
+        Err(other(SERIAL)),
+        "a node under the device's name"
+    );
+}
+
 #[test]
 fn the_store_is_advanced_past_the_last_session_of_the_run() {
     let next = Cell::new(0);
@@ -4257,7 +4312,12 @@ fn a_measure_publishes_its_samples_behind_a_lock_taken_again_in_the_directory_it
     let command = &source[source.find("fn measured(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let read = concat!(
-        "        device(&inputs.base(), &*binder, lock)\n",
+        "        device_of(\n",
+        "            &inputs.base(),\n",
+        "            inputs.admitted_serial.as_deref(),\n",
+        "            &*binder,\n",
+        "            lock,\n",
+        "        )\n",
         "    }) {\n",
         "        Ok(admitted) => admitted,\n",
         "        Err(reason) => return usage(&reason),\n",
@@ -4943,7 +5003,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
     let order = [
         "if let Err(reason) = settled(&inputs.state, 0) {",
         "match admitted_alone(&inputs.base(), 0, |lock| {",
-        "device(&inputs.base(), &*binder, lock)",
+        "device_of(\n            &inputs.base(),\n            inputs.admitted_serial.as_deref(),\n",
         "    let inputs = Inputs {\n        state: lock.0.state_dir().to_owned(),\n        ..inputs\n    };\n",
         "    let mut provenance = Provenance {",
         "        io: None,\n        shape,\n        cpus,\n        generator: serde_json::Value::Null,\n        hugepages,\n    };\n",

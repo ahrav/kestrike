@@ -132,6 +132,10 @@ fn each_variable_is_read_once() {
     whole.insert("KESTRIKE_CELL_SHAPE".to_owned(), "/s.json".to_owned());
     whole.insert("KESTRIKE_CELL_STEP".to_owned(), "3,4".to_owned());
     whole.insert("KESTRIKE_CELL_HUGEPAGES".to_owned(), "9".to_owned());
+    whole.insert(
+        "KESTRIKE_CELL_ADMITTED_SERIAL".to_owned(),
+        "vol0a".to_owned(),
+    );
     let lookups = RefCell::new(HashMap::<String, u32>::new());
     let counted = |name: &str| {
         *lookups.borrow_mut().entry(name.to_owned()).or_default() += 1;
@@ -142,6 +146,7 @@ fn each_variable_is_read_once() {
     assert_eq!(read.targets, Some("/t.json".into()));
     assert_eq!(read.shape, Some("/s.json".into()));
     assert_eq!((read.step, read.hugepages), (Some((3, 4)), Some(9)));
+    assert_eq!(read.admitted_serial.as_deref(), Some("vol0a"));
     let lookups = lookups.into_inner();
     assert_eq!(lookups.len(), whole.len());
     assert!(lookups.values().all(|&count| count == 1), "{lookups:?}");
@@ -1464,6 +1469,36 @@ fn a_hugepage_share_of_another_form_is_refused_by_its_name() {
     assert!(!scratch.path().join("state").exists());
 }
 
+#[test]
+fn an_admitted_serial_of_another_form_is_refused_by_its_name() {
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let read = |serial: &str| {
+        let changed = given(&whole, &[("ADMITTED_SERIAL", serial)]);
+        Inputs::read(&|name| changed.get(name).cloned().map(Into::into))
+    };
+    let twenty = "vol0123456789abcdef0";
+    for serial in [
+        "",
+        " vol0a",
+        "vol0a ",
+        "vol 0a",
+        "vol0a\n",
+        "vol=0a",
+        "vol0123456789abcdef01",
+    ] {
+        let named = Err("KESTRIKE_CELL_ADMITTED_SERIAL".to_owned());
+        assert_eq!(read(serial).map(drop), named, "{serial:?}");
+    }
+    assert_eq!(
+        read(twenty).unwrap().admitted_serial.as_deref(),
+        Some(twenty)
+    );
+    let unset = Inputs::read(&|name| whole.get(name).cloned().map(Into::into)).unwrap();
+    assert_eq!(unset.admitted_serial, None);
+    assert!(!scratch.path().join("state").exists());
+}
+
 /// `Inputs::read` reports the first empty variable in `USAGE` order.
 #[test]
 fn the_reader_s_first_refusal_follows_the_usage_s_order_of_the_variables() {
@@ -1493,6 +1528,7 @@ fn the_reader_s_first_refusal_follows_the_usage_s_order_of_the_variables() {
         "SHAPE",
         "STEP",
         "HUGEPAGES",
+        "ADMITTED_SERIAL",
     ];
     assert_eq!(listed, order);
     let scratch = Scratch::new();

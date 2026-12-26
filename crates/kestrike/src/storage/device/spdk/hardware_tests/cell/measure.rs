@@ -726,6 +726,23 @@ impl Steps for Binder {
 }
 
 pub(crate) fn device(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Result<Device, String> {
+    device_of(inputs, None, kind, lock)
+}
+
+/// When `admitted` is `Some`, `device_of` returns an error if the node's serial, or the serial in the record of a
+/// volume bound in this boot, differs from it.
+pub(crate) fn device_of(
+    inputs: &Base,
+    admitted: Option<&str>,
+    kind: &dyn Reads,
+    lock: &OwnerLock,
+) -> Result<Device, String> {
+    let same = |serial: &str| match admitted {
+        Some(admitted) if admitted != serial => Err(format!(
+            "the volume's serial reads {serial:?}, and KESTRIKE_CELL_ADMITTED_SERIAL names another"
+        )),
+        _ => Ok(()),
+    };
     let host = kind.host();
     let namespace = (inputs.device.file_name())
         .and_then(|name| name.to_str())
@@ -741,6 +758,7 @@ pub(crate) fn device(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Resul
     let held = kind.held(lock, (&instance, &boot))?;
     let named = host.sys().join("block").join(&namespace);
     if let Some((nvme, true)) = &held {
+        same(nvme.serial())?;
         if let Err(error) = shown_directory(host.sys(), &host.sys().join("block")) {
             return Err(format!("the block listing: {:?}", error.kind()));
         }
@@ -771,6 +789,7 @@ pub(crate) fn device(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Resul
     }
     let serial = shown_attribute(host.sys(), &named.join("device/serial"));
     let serial = serial.ok_or("the serial is unreadable")?;
+    same(&serial)?;
     let controller =
         (kind.resolved(&serial)).map_err(|error| format!("the controller: {error}"))?;
     if controller.namespace() != namespace {
@@ -2948,7 +2967,12 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         return usage(&reason);
     }
     let (cycle, Admitted { device, lock, left }) = match admitted_alone(&inputs.base(), 0, |lock| {
-        device(&inputs.base(), &*binder, lock)
+        device_of(
+            &inputs.base(),
+            inputs.admitted_serial.as_deref(),
+            &*binder,
+            lock,
+        )
     }) {
         Ok(admitted) => admitted,
         Err(reason) => return usage(&reason),
