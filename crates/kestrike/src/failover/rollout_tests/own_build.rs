@@ -372,10 +372,15 @@ fn a_successor_whose_build_cannot_read_the_installed_target_holds_every_admissio
     let (earlier, mut world, action) = installed_unread();
     let mut gate = successor(&earlier, &world);
     world.later(20);
+    let moved = Command::HostMove {
+        host: host(4),
+        id: MoveId::new([1; 16]),
+    };
     let commands = vec![
         renewal(A, unread(1), 1),
         Command::Resume,
         handoff(&world, 2, 9),
+        moved,
     ];
     let first = tick(&mut gate, &mut world, commands);
     let refused = Reason::Incompatible;
@@ -384,10 +389,11 @@ fn a_successor_whose_build_cannot_read_the_installed_target_holds_every_admissio
         [
             Decision::Refused(refused),
             Decision::Accepted,
+            Decision::Refused(Reason::OwnBuild),
             Decision::Refused(Reason::OwnBuild)
         ]
     );
-    assert_eq!(first.details, [own_reads(), None, None]);
+    assert_eq!(first.details, [own_reads(), None, None, None]);
     assert_eq!((read(&first), first.hold_alarm), (HELD, false));
     assert_eq!(admitted_pairs(&first), []);
     let delivery = gate.deliverable(action.id, &world.observation());
