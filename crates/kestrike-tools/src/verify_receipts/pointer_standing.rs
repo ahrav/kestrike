@@ -161,6 +161,8 @@ fn kept(
 /// holds under another status than the low one. A property with no link is the formal
 /// validator's. Of a ledger that enters the list, the refusal says that the base's list does
 /// not name it, where the base may hold the entry in a file no run read.
+///
+/// Base-held verification rows must have status `open` or `credited`.
 fn entered(then: &Value, ledger: &Ledger, refusals: &mut Vec<Refusal>) {
     let (kind, word) = (ledger.kind, ledger.kind.word());
     let lead = match ledger.enters {
@@ -172,6 +174,13 @@ fn entered(then: &Value, ledger: &Ledger, refusals: &mut Vec<Refusal>) {
         let enters = olds(then, kind.member(), id).next().is_none();
         if judged && enters && status(new) != Some(low(kind)) {
             let reason = format!("{lead}, and it enters as {}, not {}", read(new), low(kind));
+            refusals.push(ledger.refused(CHANGE, id, &reason));
+        }
+        let known = [Some(OPEN), Some(CREDITED)].contains(&status(new));
+        if kind == Kind::Verification && !enters && !known {
+            let held = status(new).map_or_else(|| "no text".to_owned(), shown);
+            let reason =
+                format!("the base holds the {word}, and it reads {held}, not {OPEN} or {CREDITED}");
             refusals.push(ledger.refused(CHANGE, id, &reason));
         }
     }

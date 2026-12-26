@@ -63,6 +63,8 @@ mod second_failure_tests;
 #[cfg(test)]
 mod stepped;
 pub(crate) mod store;
+#[cfg(test)]
+mod unserving_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
 
@@ -85,7 +87,9 @@ pub use receipt::Receipt;
 #[cfg(test)]
 pub(crate) use scripted::{FAULT, Fault, SHARD_WRITES};
 #[cfg(test)]
-pub(crate) use store::{gated_client, recorded_tenure_authority, tenancy, tenure_authority};
+pub(crate) use store::{
+    gated_client, planted, recorded_tenure_authority, tenancy, tenure_authority,
+};
 
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use store::{Draw, Records, RecordsRefused, Tenancy, draw};
@@ -331,8 +335,8 @@ pub enum SoakFailure {
         contended: usize,
         clock_unavailable: bool,
     },
-    /// A SIGTERM ended the run before its duration; the run proves nothing
-    /// past that point.
+    /// A SIGTERM, SIGINT or SIGHUP ended the run before its duration. The run's results cover the interval up
+    /// to the interruption.
     Interrupted,
     /// `error` classifies the failure to write the receipt line. `withdrawn` holds the cause of an authority
     /// withdrawal, when present.
@@ -728,7 +732,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// Records that a SIGTERM ended the run, so the run fails as
+    /// `interrupt` records that a close request ended the run, so the run fails as
     /// [`SoakFailure::Interrupted`] and its receipt says so.
     pub fn interrupt(&mut self) {
         self.fail(SoakFailure::Interrupted);

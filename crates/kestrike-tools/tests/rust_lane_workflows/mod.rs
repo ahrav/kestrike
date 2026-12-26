@@ -1357,6 +1357,46 @@ fn a_refused_tlc_start_keeps_the_previous_evidence() {
 }
 
 #[cfg(target_os = "linux")]
+#[test]
+fn a_tlc_start_keeps_the_entries_of_a_mount_at_its_old_output_where_mountpoint_fails() {
+    use std::{fs, time::Duration};
+
+    use crate::{
+        judge_tlc::fixture::top, restart::executable, rust_lane::Lane, verify_tlc::capture,
+    };
+
+    let lane = Lane::new();
+    let held = lane.path("evidence/tlc");
+    fs::create_dir_all(&held).unwrap();
+    executable(&lane.bin().join("mountpoint"), "#!/bin/sh\nexit 1\n");
+    let script = "mount -t tmpfs tmpfs \"$HELD\" || exit 0\n\
+                  : > \"$HELD/kept\" || exit 97\n\
+                  code=0\n\
+                  bash scripts/rust-lane.sh tlc pr > /dev/null || code=$?\n\
+                  [ -e \"$HELD/kept\" ] && echo \"kept $code\" || echo \"lost $code\"\n";
+    let mut command = lane.command("unshare");
+    command
+        .args(["--user", "--map-root-user", "--mount", "bash", "-c", script])
+        .current_dir(top())
+        .env("HELD", &held);
+    let run = capture(command, Duration::from_secs(30));
+    if run.out().is_empty() {
+        assert!(
+            std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+            "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {run}"
+        );
+        eprintln!("not run: no tmpfs mounts in a user and mount namespace here: {run}");
+        return;
+    }
+    assert_eq!(run.out(), "kept 2\n", "{run}");
+    let line = format!(
+        "tlc: the old TLC output holds an entry the lane could not remove: {}\n",
+        held.display()
+    );
+    assert!(run.err().ends_with(&line), "{run}");
+}
+
+#[cfg(target_os = "linux")]
 const EARLIER_TLC_RUN: [&str; 14] = [
     "tlc/results.json",
     "results.json",
