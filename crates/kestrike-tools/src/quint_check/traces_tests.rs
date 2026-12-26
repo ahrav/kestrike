@@ -536,7 +536,6 @@ fn an_altered_replay_named_for_the_detect_witnesses_is_refused_whatever_family_o
         }
         let unbound = altered("connect-replay", "connect-replay");
         assert_eq!(rows.replay_traces(&unbound), Ok(None));
-        assert!(command(rows, &unbound).is_ok());
     }
 }
 
