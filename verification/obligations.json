@@ -905,6 +905,10 @@
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
           "violation": "crates/kestrike/src/host/gate.rs holds the lab guard under a further attribute, inside another item or as text that is no code, where the rule lists one item at the file's top level under cfg(kestrike_lab) alone"
+        },
+        {
+          "test": "gates_closed_tests::a_file_under_another_file_s_text_is_found_at_its_own_path_and_the_tree_reads_clean_behind_it",
+          "violation": "scripts/tool.sh holds KESTRIKE_LAB_SETTER, and the file can set a build's environment"
         }
       ],
       "reference": "the lane case behind the lab step of the workspace lane, which builds the owner binary under the step's environment, requires exit status 2 and the lab line as the first line of its standard error, and requires Cargo's failure status and the build's own error line, which ends with the guard's message, as the first error the build states, of three builds of the owner binary's package: with the marker unset and the cfg in RUSTFLAGS, with the marker unset and the cfg in CARGO_ENCODED_RUSTFLAGS, and with the marker empty; the tools crate's cases of the lab step hold the step's text and the lane case's and run the lane case's runner over stand-in commands, and no record cites the lane case; the cited cases read source text and compile nothing, and a pass judges names by their letters in the files the rule reads: it leaves unjudged a setter outside those files, a build script that assembles the text of a directive, and an environment that carries both the cfg and the marker, which the guard passes"
@@ -2331,6 +2335,14 @@
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
           "violation": "constructs StandbyGate in OperatorRelease::opened, which is no listed constructor"
+        },
+        {
+          "test": "gates_closed_tests::a_plant_of_its_text_s_length_is_found_and_the_tree_reads_clean_behind_it",
+          "violation": "declares StandbyGate with another field list than the rule lists"
+        },
+        {
+          "test": "gates_closed_tests::a_file_taken_out_of_the_map_is_read_as_absent_and_the_tree_reads_clean_behind_it",
+          "violation": "holds 0 constructions of StandbyGate in StandbyGate::qualified, where the rule lists one"
         }
       ],
       "reference": "the doc-test runs of the default build, cargo test --doc -p kestrike -p kestrike-reconciler, in which the four blocks fail to compile; the pinned stable toolchain's run shows the failure, and a nightly toolchain's run checks the stated codes E0423 and E0599; the cases read source text and compile nothing, and a pass leaves unjudged a gate made without the text the rule reads; the test-build arm of HostGate::lab is compiled by no command of the tree and is held by the rule's text pin and by review alone"
@@ -19208,7 +19220,7 @@
     {
       "id": "readiness-admits-a-gd2-record-on-its-pinned-seal-and-the-game-day-judges-rerun",
       "property": "c60-gd2-admission-seal-pin-and-rerun; PinnedSeal; DerivedVerdict",
-      "transition": "the simulated fleet's host-loss export written as a GD-2 evidence directory and judged by the tool gameday-judge through scripts/tool.sh, then the record it wrote, or that record with a field changed, admitted by the tool readiness-admission through scripts/tool.sh, which holds it to the readiness library's confirmation over its rerun of the directory, which starts the tool gameday-judge through scripts/tool.sh, under the seal SHA-256 the test computes from the export's injection/collected.json: once as exported, once with the directory removed, once with a witness row removed after the seal, its count in coverage.json lowered and the directory sealed again, and once for the export of a planted restored-entry miss beside a record stating HELD",
+      "transition": "the simulated fleet's host-loss export written as a GD-2 evidence directory and judged by the tool gameday-judge through scripts/tool.sh, then the record it wrote, or that record with a field changed, admitted by the tool readiness-admission through scripts/tool.sh, which holds it to the readiness library's confirmation and, where the directory stands, to its rerun of the directory, which starts the tool gameday-judge through scripts/tool.sh, under the seal SHA-256 the test computes from the export's injection/collected.json: once as exported, once with the directory removed, once with a witness row removed after the seal, its count in coverage.json lowered, the directory sealed again and, once the judge has written its record, removed, and once for the export of a planted restored-entry miss beside a record stating HELD",
       "invariant": "the export's record under the seal the test computed is confirmed, with no refusal and no doubt; the same record beside a removed directory has no refusal and the doubt that the directory is absent, so no rerun of the game-day judge confirms it (a HELD grade then reads UNVERIFIED); the record the judge writes for the resealed directory is refused and grades MISSING, the reason naming its seal and the pinned seal_sha256; the record stating HELD over evidence the judge reads DISPROVEN is refused and grades FAILED, the reason naming the stated COMPLETED HELD and the rerun's COMPLETED DISPROVEN. LIMITS: this lane runs confirmation and rerun alone; the grade gameday_grade gives each outcome, the inputs entry's shape (seal_sha256 and evidence on the GD-2 entry only), the evidence's own seal compared with the pin, a record differing from the rerun's in a field other than the verdict, a wrong-shaped or oversized directory passed on as the judge's refusal, the receipt's rerun identity and the output guard over the evidence directory are exercised by the readiness cases of the tools crate under crates/kestrike-tools/src/readiness/ and crates/kestrike-tools/tests/readiness_admission.rs, which the workspace lane runs with every case of the crate; the pin is the operator's copy of the digest the stop controller's seal printed, and the inputs file that holds it is the operator's",
       "job": "workspace",
       "tests": [
@@ -19224,7 +19236,7 @@
           "violation": "the record states COMPLETED HELD and the game-day judge's rerun over the evidence reads COMPLETED DISPROVEN"
         }
       ],
-      "reference": "the SHA-256 of the export's injection/collected.json, computed by the test apart from both judges, the game-day judge's own record of each directory, and the module documentation of crates/kestrike-tools/src/readiness/mod.rs, the inputs entry gamedays, which states the seal pin, the rerun and their refusals; the readiness cases of the tools crate run the same rules over the judge's held fixture"
+      "reference": "the SHA-256 of the export's injection/collected.json, computed by the test apart from both judges, the game-day judge's own record of each directory, and the module documentation of crates/kestrike-tools/src/readiness/mod.rs, the inputs entry gamedays, which states the seal pin, the rerun and their refusals; the readiness cases of the tools crate run the same rules over the judge's held fixture, and their receipt case of a directory sealed again holds the record's seal as the refusal of the record the judge wrote over the resealed directory"
     },
     {
       "id": "readiness-machine-opens-fills-only-at-live",
