@@ -6732,9 +6732,9 @@ line that names the file and the head or the commit it read:
   the walk, by the rule the scan holds each path it reads to;
 - a walk that a shallow clone ends ahead of the last change, which the whole
   history cures;
-- a commit of the walk with no `TABLE` at or behind it in a shallow clone,
-  since a commit outside the clone can declare one, which the whole history
-  cures.
+- a commit of the walk behind the head with no `TABLE` at or behind it in a
+  shallow clone, since a commit outside the clone can declare one, which the
+  whole history cures.
 
 The second and the four later refusals hold whatever the parents declare.
 Each of these exits before the acknowledgements are read, so no `Weakens-Test`
