@@ -1077,7 +1077,7 @@ type Building<'b, 'l, S, L, P> = (
 );
 
 fn handed_label(role: Role, ended: Option<Label>) -> Option<Label> {
-    ended.filter(|_| !matches!(role, Role::Standby { .. }))
+    ended.filter(|_| !matches!(role, Role::Standby { .. } | Role::Unnamed))
 }
 
 fn unserved(
