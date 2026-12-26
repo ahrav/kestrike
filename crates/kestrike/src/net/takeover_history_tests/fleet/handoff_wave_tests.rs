@@ -46,7 +46,16 @@ fn a_wave_behind_a_released_handoff_reaches_its_last_done_where_a_status_goes_st
                 assert_eq!(last, Some(halted), "{name}");
                 continue;
             }
-            assert!(read(ExitStatus::Withdrawn), "{name}: {:?}", log.exits);
+            let first = &log.released[0];
+            let withdrawn = (log.exits.iter())
+                .find(|&&(_, shard, of)| shard == first.shard && of == ExitStatus::Withdrawn)
+                .map(|&(round, ..)| round);
+            assert!(
+                withdrawn.is_some_and(|round| round <= first.round),
+                "{name}: {:?}, released at round {}",
+                log.exits,
+                first.round
+            );
             assert_eq!(report.credit(), Verdict::Pass, "{name}");
             whole_wave(&report, &name);
             released += 1;

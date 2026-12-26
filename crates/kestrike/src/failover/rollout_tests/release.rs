@@ -835,7 +835,10 @@ fn the_install_of_a_ninth_pair_leaves_the_lowest_mark_as_a_floor_for_every_pair_
     }
 }
 
-fn two_restarts_in_flight(first: Vec<([u8; 32], FormatSet)>) -> (Gate, World, [Action; 2]) {
+fn two_restarts_in_flight(
+    first: Vec<([u8; 32], FormatSet)>,
+    crowded: bool,
+) -> (Gate, World, [Action; 2]) {
     let mut world = World::new();
     let fifth = Hosted {
         placement: placed(5, A),
@@ -844,7 +847,10 @@ fn two_restarts_in_flight(first: Vec<([u8; 32], FormatSet)>) -> (Gate, World, [A
     world.hosts.insert(host(5), fifth);
     world.put(sixth(5, 3));
     world.hosts.get_mut(&host(2)).unwrap().sequence = 2 * SEQUENCES_AHEAD;
-    let crowd: Vec<Shard> = (0..=MAX_SLOTS as u32).map(|at| shard(100 + at)).collect();
+    let crowd: Vec<Shard> = (0..=MAX_SLOTS as u32)
+        .filter(|_| crowded)
+        .map(|at| shard(100 + at))
+        .collect();
     for at in &crowd {
         world.put(shard_record(at.get(), 3, Some(4)));
     }
@@ -869,7 +875,7 @@ fn two_restarts_in_flight_and_a_build_halt(
     first: Vec<([u8; 32], FormatSet)>,
     reason: Reason,
 ) -> (Gate, World, [Action; 2]) {
-    let (mut gate, mut world, [returned, other]) = two_restarts_in_flight(first);
+    let (mut gate, mut world, [returned, other]) = two_restarts_in_flight(first, false);
     world.later(1);
     second_host_onto_third(&mut world, &returned);
     world.hosts.get_mut(&host(2)).unwrap().fresh = false;
@@ -955,12 +961,14 @@ enum Seen {
 fn a_named_report_read_on_one_tick_alone_keeps_the_exemption_ended(seen: Seen) {
     let current = FormatSet::current();
     let first = vec![(OLD, current), (NEW, current)];
-    let (mut gate, mut world, [returned, other]) = two_restarts_in_flight(first.clone());
+    let refused = matches!(seen, Seen::Refused);
+    let (mut gate, mut world, [returned, other]) = two_restarts_in_flight(first.clone(), refused);
     world.later(1);
     second_host_onto_third(&mut world, &returned);
     let crowd: Vec<Shard> = (world.records.keys().copied())
         .filter(|at| at.get() >= 100)
         .collect();
+    assert_eq!(crowd.len(), if refused { MAX_SLOTS + 1 } else { 0 });
     match seen {
         Seen::Stale => world.hosts.get_mut(&host(2)).unwrap().fresh = false,
         Seen::Refused => world.omitted.clone_from(&crowd),
