@@ -680,7 +680,7 @@
   {"case": "each_committed_runbook_that_names_a_volume_s_modification_says_that_nothing_in_the_product_sets_the_mark",
    "document": "docs/runbooks/failover/RB-attach-slots.md",
    "region": [{"row": "Revision"}],
-   "equals": "38"},
+   "equals": "39"},
   {"case": "each_committed_runbook_that_names_a_volume_s_modification_says_that_nothing_in_the_product_sets_the_mark",
    "document": "docs/runbooks/failover/RB-attach-slots.md",
    "region": [{"step": "2", "field": "Action"}],
