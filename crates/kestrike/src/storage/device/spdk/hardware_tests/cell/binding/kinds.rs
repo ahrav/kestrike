@@ -1101,7 +1101,7 @@ fn noted(status: i32, case: &str) -> i32 {
 
 fn labelled(var: Var<'_>) -> Option<Assumed> {
     let stated = Stated::read(var, &Host::system()).ok()?;
-    Some(assume_label(stated.kind))
+    (stated.kind == DeviceKind::Hdd).then(|| assume_label(stated.kind))
 }
 
 fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {

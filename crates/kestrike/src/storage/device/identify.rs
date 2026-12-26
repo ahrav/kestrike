@@ -448,6 +448,7 @@ pub struct AttachedIdentity {
 pub struct AttachFacts {
     pub identity: AttachedIdentity,
     pub identify: IdentifySnapshot,
+    pub kind: crate::bind::DeviceKind,
     /// `block_write` determines how the metadata prefix is divided into blocks and how each block qualifies for a write.
     pub block_write: BlockWrite,
     /// `read_share` states whether the volume's fill writes may hold the read share's idle slots.

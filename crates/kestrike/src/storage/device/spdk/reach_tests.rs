@@ -545,7 +545,7 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
     for (row, kind, other_serial) in rows {
         for (index, end) in ends.into_iter().enumerate() {
             let local = kind != DeviceKind::Ebs;
-            if !local && end == ConnectEnd::Unsupplied {
+            if kind != DeviceKind::Hdd && end == ConnectEnd::Unsupplied {
                 continue;
             }
             let bdf = format!("0000:5e:0{row}.{index}");
@@ -554,10 +554,14 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
                 ConnectEnd::Attached | ConnectEnd::Unsupplied => Live::Recorded,
             };
             let setup = recorded_attach(row, live, &bdf);
-            let _assumed = (local && end == ConnectEnd::Attached).then(|| assume_supplies(kind));
+            let _assumed = match (local, end) {
+                (true, ConnectEnd::Attached) => Some(assume_supplies(kind)),
+                (true, ConnectEnd::Identity) => Some(super::super::acceptance::assume_label(kind)),
+                _ => None,
+            };
             let (env, arena) = (Environment::detached(), registration_tests::new_arena());
             let mut registration = registration_tests::ready(&env, &arena);
-            let result = if local {
+            let result = if local && end != ConnectEnd::Unsupplied {
                 attach(&setup, &setup.lock, &mut registration)
             } else {
                 SpdkDisk::<Scripted>::attach_without_authority(
@@ -600,7 +604,7 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!(connects, 11, "every case reached its connect");
+    assert_eq!(connects, 10, "every case reached its connect");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1664,6 +1668,8 @@ fn an_unwind_between_the_connect_and_the_hold_keeps_the_device_lock() {
         let setup = recorded_attach(row, Live::Recorded, &bdf);
         let recorded = setup.lock.mappings().unwrap().nvme.map(|nvme| nvme.kind);
         assert_eq!(recorded, Some(kind), "row {row}");
+        let _selected =
+            (kind != DeviceKind::Ebs).then(|| super::super::acceptance::assume_label(kind));
         SCRIPT.with_borrow_mut(|script| {
             if rollback {
                 script.namespace_data = None;
@@ -1855,8 +1861,8 @@ fn remapped_restart(
     } else {
         "0000:5e:13.1"
     };
-    let setup = recorded_attach(3, Live::Recorded, bdf);
-    let _assumed = assume_supplies(DeviceKind::Hdd);
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
     let record = crate::failover::single_reach::tests::single(
         crate::failover::restart::tests::shard_record(3),
         instance(),

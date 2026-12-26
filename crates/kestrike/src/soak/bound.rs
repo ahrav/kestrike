@@ -1537,7 +1537,9 @@ pub(super) fn shape_refusal(
         ShapeRefusal::HeaderFit { granted, chunk } => format!(
             "the driver's largest usable transfer of {granted} bytes selects a buffer below the record chunk of {chunk} bytes; "
         ),
-        ShapeRefusal::Departs { .. } | ShapeRefusal::Table(_) => String::new(),
+        ShapeRefusal::Kind(_) | ShapeRefusal::Departs { .. } | ShapeRefusal::Table(_) => {
+            String::new()
+        }
     };
     format!("attach shape: {words}{refusal:?} of {shape:?}; {SHAPE_ACT}")
 }
@@ -1971,7 +1973,7 @@ mod attach_refusal_tests {
             ),
             (
                 AdmissionError::Unattached,
-                "mappings records a device whose kind, identity, namespace or geometry the driver does not attach",
+                "mappings records a device whose kind, identity, namespace or geometry the driver does not attach, or a device of single reach, for which this build writes no authority",
             ),
             (
                 AdmissionError::Retained,
