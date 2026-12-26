@@ -328,7 +328,7 @@ version word is answered ahead of the parse.
   first line and then what it did:
 
   ```text
-  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true; 131 of at most 4096 hosts listed
   kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: installed as directory file /etc/kestrike-reconciler/directory.json, SHA-256 of its bytes e3e8009b5fe9cae44b50423c3064074c4c8de019577af73bc20a69bc8858de5c; the former file stands as /etc/kestrike-reconciler/directory.json.kept.1646ccdc, SHA-256 of its bytes 1646ccdc3a0e8c5b0f1d2f0c9a6e4b7d8c5a3f2e1d0c9b8a7f6e5d4c3b2a1f0e
   ```
 
