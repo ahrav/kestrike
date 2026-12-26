@@ -211,9 +211,9 @@ fn the_exit_stays_closed_without_its_release_its_receipt_format_or_its_page_gran
     let fenced = page_fence(&cell, 1);
     until(&mut cell, Replaced::Named);
     let denied = ReconcileError::Store(StoreError::Refused(Refusal::Denied));
+    let alarm = Verdict::Alarm(Reason::Step(denied));
     for _ in 0..40 {
         let (_, outcomes) = round(&mut cell);
-        let alarm = Verdict::Alarm(Reason::Step(denied.clone()));
         assert!(outcomes.iter().any(|outcome| outcome.verdict == alarm));
     }
     let record = cell.shard(1);

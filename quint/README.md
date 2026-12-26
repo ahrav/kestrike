@@ -8039,11 +8039,48 @@ hands Apalache holds 19.1 million characters for the case with the longest
 prefix, against the bound of 20,000,000 the loss model's section states,
 since each case carries both modules. These are finite checks at the
 stated bounds. They check the order of the step's requests against the
-owner's; the store's contract, the listing's settle period and the code of
-a step that does not exist are outside them. The cases of
+owner's; the store's contract and the listing's settle period are outside
+them. The cases of
 `crates/kestrike/src/failover/unfenced_exit_tests.rs` run the same orders
-over the simulated store with `Fresh::run`, the restart sequence and the
-coverage fence.
+over the simulated store with `Reconciler::seal`, `Reconciler::flip_to`,
+`Fresh::run`, the restart sequence and the coverage fence.
+
+### Replay against the reconciler
+
+`crates/kestrike/src/failover/unfenced_replay_tests.rs` replays the traces
+of the two directed runs, from the model's host loss on, against
+`Reconciler::seal`, `Reconciler::flip_to` and the fresh acquisition over
+the simulated store. The traces stand under
+`crates/kestrike/src/failover/unfenced_replay_fixtures`, one ITF file a
+run, written by the pinned Quint's simulator from the frame
+`quint-check cases --case NAME` prints for the run, with the run's recipe
+as the step. Each file's `#meta.replay` holds the case's name, its recipe
+and the SHA-256 digests of `unfenced.qnt` and `loss.qnt`, and the replay
+refuses a trace whose digests differ from the two files, so a change of
+either model needs both traces written again.
+
+A model step maps to the product as follows. The step's shard read and
+its first page read fall on its seal, which is one call of
+`Reconciler::seal`; a page read that finds the seal is that call
+returning with no write. `leave` takes the displaced volume out of the
+attachment listing, and the two listings read it empty. The second shard
+read is `Reconciler::displacement`, and the flip is `Reconciler::flip_to`
+over that witness: `ok` is a committed flip and `condition` the refusal
+`Stale`. The first owner's attempt is one `Fresh::run`, with the steps the
+model orders between its record read and its bump run ahead of the bump's
+write, and the steps between its bump and its next request run behind it.
+An attempt that ends at a failed Report runs against a device whose
+Report fails. Generation 3's owner is one `Fresh::run` at the step where
+the model's owner starts serving, and its cover is one INVALIDATE.
+
+After each step the replay compares coverage page 0's fence, the count of
+its entries and its version, counted from the host loss, the shard
+record's generation and attempt counter, and the count of committed flips
+with the model's. The model numbers the replaced generation 2 and the
+fixture numbers it 3. The replay holds two schedules and no search: the
+owner's requests inside one `Fresh::run` are compared at its end, the
+loss model's own steps ahead of the host loss are the fixture's, and the
+detach is a change of the listing double.
 
 ## Lookup model
 

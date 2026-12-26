@@ -37,6 +37,7 @@ use crate::storage::page_coverage::{
 use crate::storage::store::sim::{Arm, MemLog, Point, Shared, hooked};
 use crate::storage::store::{Client, Key, Outcome, Read, Refusal, Store, StoreError};
 use crate::storage::store_tests::{client, shard};
+use crate::net::ownership::ShardGeneration;
 use crate::storage::{CacheVersion, Crc32c, Fenced, Session, session_at};
 
 const GENERATION: u64 = 3;
@@ -816,6 +817,26 @@ fn a_host_refused_at_the_seal_pays_one_bump_an_attempt_and_none_behind_the_detac
     assert_eq!(host.commands().len(), commands + 3 * 2);
     flips(&store, &witness(&store).unwrap());
     served_by_successor(&store);
+}
+
+#[test]
+fn the_seal_refuses_a_replacement_whose_receipt_states_a_volume_loss() {
+    let _raised = WriterHeld::at(RECEIPT_CAUSE_VERSION);
+    let store = completed();
+    let record = shard_record(0);
+    let made = receipt_now(&store);
+    let lost = Receipt {
+        request: Request {
+            generation: ShardGeneration::new(GENERATION + 1).unwrap(),
+            ..made.value().request
+        },
+        phase: Phase::Created(record.spare.unwrap().0),
+        ..made.value().clone()
+    };
+    client(&store).replace(&made, lost).unwrap();
+    let before = versions(&store);
+    assert_eq!(seal(&store), Err(ReconcileError::Conflict));
+    assert_eq!((versions(&store), page_now(&store).fence), (before, EARLIER));
 }
 
 #[path = "unfenced_replay_tests.rs"]
