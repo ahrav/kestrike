@@ -10691,7 +10691,12 @@ fn a_compared_path_whose_directory_cannot_be_listed_keeps_the_binary_root_s_stop
 /// from `adapter/grandchild/inner`, the directory the compiler gives it in a file that a bare
 /// declaration loads: six `..` reach the checkout's top from there, where four do from the
 /// file's own directory. With the target at the checkout's top each of those files keeps the
-/// stop.
+/// stop. An inline module with a path attribute of its own moves the directory its children
+/// load from to that attribute's literal, taken from the file's own directory: under
+/// `#[path = "."]` four `..` reach the checkout's top and five leave it, and under
+/// `#[path = "one/two/three"]` seven reach it and eight leave it. A walk that takes the
+/// module's name for its directory reads the stop for the first escape and ends with the
+/// error for the second target, which stands in the checkout.
 #[test]
 fn a_reached_file_s_path_attribute_out_of_the_checkout_ends_the_classification() {
     let scope = |text: &str| {
@@ -10733,6 +10738,26 @@ fn a_reached_file_s_path_attribute_out_of_the_checkout_ends_the_classification()
         let place = format!("crates/kestrike/program/adapter/grandchild.rs:{line}: the target ");
         assert!(error.to_string().starts_with(&place), "{error}");
     }
+    let moved = [
+        ("#[path = \".\"]\nmod inner {\n", 4),
+        ("#[path = \"one/two/three\"]\nmod inner {\n", 7),
+    ];
+    let mut differing = Vec::new();
+    for (lead, top) in moved {
+        let inside = scope(&format!("{lead}{}}}\n", far(top)));
+        if !inside.is_ok_and(|found| found == (vec![], Some(stop.clone()))) {
+            differing.push((lead, "inside"));
+        }
+        let place = "crates/kestrike/program/adapter/grandchild.rs:3: the target ";
+        let outside = scope(&format!("{lead}{}}}\n", far(top + 1)));
+        let refused = outside.is_err_and(|error| {
+            crate::paths::Outside::of(&error).is_some() && error.to_string().starts_with(place)
+        });
+        if !refused {
+            differing.push((lead, "outside"));
+        }
+    }
+    assert_eq!(differing, vec![]);
 }
 
 /// A lone carriage return in a reached file keeps the root's stop, and the file's path
