@@ -370,8 +370,6 @@ pub(super) struct Cell {
     pub(super) restarts: usize,
     pub(super) drops: bool,
     pub(super) unenrolled: Vec<u64>,
-    /// The hosts whose process enrolls at its live entry while the listing omits its instance.
-    pub(super) ahead: Vec<u64>,
     pub(super) ends: bool,
     /// The value `survey` sets `plan::FRESH_FIRST` to on this thread before it plans; false makes a census refusal of
     /// a fresh start final for the tick, the planted control of FRESH-FIRST.
@@ -422,7 +420,6 @@ impl Cell {
             restarts: 0,
             drops: true,
             unenrolled: Vec::new(),
-            ahead: Vec::new(),
             ends: true,
             withholds: true,
             slot_host: true,
@@ -584,10 +581,7 @@ impl Cell {
                 .filter(|&live| held.enrolled(live).is_none())
                 .filter(|live| !self.unenrolled.contains(&live.get()))
                 .filter_map(|live| Some((live, held.event(held.live(live)?)?.instance?)))
-                .filter(|(live, bound)| {
-                    let listed = attached.iter().any(|id| id == bound.as_str());
-                    listed || self.ahead.contains(&live.get())
-                })
+                .filter(|(_, bound)| attached.iter().any(|id| id == bound.as_str()))
                 .collect();
             for (standby, bound) in waiting {
                 let holder = Holder {
@@ -780,28 +774,6 @@ pub(super) fn fence(store: &Shared, number: u32) {
 /// shard record names owner or standby, and an `Attach` or `Detach` step after a `ReleaseAttach` step.
 pub(super) fn plan_breaks(survey: &Survey) -> Vec<String> {
     let mut breaks = Vec::new();
-    if let Ok(view) = &survey.observation().zone {
-        for step in &survey.plan().steps {
-            let Step::Designate { shard, host, .. } = *step else {
-                continue;
-            };
-            let found = view.shards.iter().find(|held| held.shard == shard);
-            let records = found.and_then(|held| held.records.as_ref().ok()?.as_ref());
-            let shown = records.is_some_and(|records| {
-                let volume = &records.active;
-                let bound = (volume.live(host)).and_then(|seq| volume.event(seq)?.instance);
-                let listed = view.directory.host(host).map(|entry| entry.instance);
-                let rows = view.listing(volume.volume);
-                (bound.or(listed).zip(rows))
-                    .is_some_and(|(instance, rows)| rows.iter().any(|id| id == instance.as_str()))
-            });
-            if !shown {
-                breaks.push(format!(
-                    "{shard:?}: {host:?} designated ahead of its attachment"
-                ));
-            }
-        }
-    }
     if let Ok(view) = &survey.observation().zone {
         for step in &survey.plan().steps {
             let (Step::End { shard, host, .. }
@@ -2464,141 +2436,20 @@ fn an_attach_planned_before_a_slot_move_or_an_owner_bump_sends_no_request() {
 }
 
 #[test]
-fn an_entry_enrolled_after_the_survey_takes_its_attach_request_where_the_listing_omits_its_instance()
- {
-    for attached in [true, false] {
-        let mut cell = Cell::new(6, 1);
-        let survey = cell.planned(attaching);
-        let candidate = candidate_of(&survey);
-        let id = instance(candidate.get());
-        cell.fixture.world.attach(volume(1), id);
-        cell.enroll_listed();
-        if !attached {
-            cell.fixture.world.detach(volume(1), id);
-        }
-        assert!(cell.volume(1).enrolled(candidate).is_some());
-        let outcomes = cell.actuate(&survey);
-        let outcome = attach_outcome(&outcomes);
-        let (reply, calls) = match attached {
-            true => (None, vec![]),
-            false => (Some(AttachReply::Accepted), vec![(volume(1), id)]),
-        };
-        assert_eq!(
-            (outcome.verdict, outcome.reply),
-            (Verdict::Advance, reply),
-            "attached {attached}"
-        );
-        assert_eq!(cell.attach_calls(), calls, "attached {attached}");
-        assert_eq!(cell.shard(1).standby, None, "attached {attached}");
-        cell.clean();
-    }
-}
-
-#[test]
-fn a_host_that_enrolls_ahead_of_its_attachment_is_requested_and_then_named_behind_the_listing() {
-    use crate::failover::zone_loop::status::EnrollPhase;
-    let designating = |step: &Step| matches!(step, Step::Designate { .. });
-    for restart in [false, true] {
-        let mut cell = Cell::new(6, 1);
-        let recording = |step: &Step| matches!(step, Step::RecordAttach { .. });
-        let survey = cell.planned(recording);
-        let candidate = candidate_of(&survey);
-        let id = instance(candidate.get());
-        cell.ahead.push(candidate.get());
-        cell.actuate(&survey);
-        cell.after_actuate();
-        assert!(cell.volume(1).enrolled(candidate).is_some(), "{restart}");
-        assert!(
-            cell.attach_calls().is_empty() && cell.listed(1).iter().all(|row| *row != id.as_str())
-        );
-        if restart {
-            cell.restart();
-        }
-        let row = |survey: &Survey| {
-            let row = survey.plan().shards[0];
-            let phase = match row.state {
-                ShardState::Enrolling { phase, host, .. } if host == candidate => Some(phase),
-                _ => None,
-            };
-            (phase, row.blocker)
-        };
-        cell.fixture.world.faults.volumes = true;
-        let mut held = cell.tick().0;
-        for _ in 0..40 {
-            if row(&held).0.is_some() {
-                break;
-            }
-            assert!(restart && held.plan().steps.is_empty(), "{restart}");
-            held = cell.tick().0;
-        }
-        let survey = held;
-        assert!(
-            survey.plan().steps.is_empty(),
-            "{restart}: {:?}",
-            survey.plan().steps
-        );
-        let unread = Some(Blocker::ControlPlaneUnavailable);
-        assert_eq!(
-            row(&survey),
-            (Some(EnrollPhase::Recorded), unread),
-            "{restart}"
-        );
-        assert!(cell.attach_calls().is_empty(), "{restart}");
-        cell.fixture.world.faults.volumes = false;
-        cell.fixture
-            .world
-            .faults
-            .attach
-            .push_back(AttachFault::Refuse);
-        let attached =
-            |outcomes: &[Outcome]| outcomes.iter().any(|outcome| attaching(&outcome.step));
-        let (mut survey, mut outcomes) = cell.tick();
-        for _ in 0..10 {
-            if attached(&outcomes) {
-                break;
-            }
-            assert!(
-                restart && !survey.plan().steps.iter().any(designating),
-                "{restart}"
-            );
-            (survey, outcomes) = cell.tick();
-        }
-        assert!(!survey.plan().steps.iter().any(designating), "{restart}");
-        assert_eq!(
-            row(&survey),
-            (Some(EnrollPhase::Recorded), None),
-            "{restart}"
-        );
-        let refused = Verdict::Wait(Reason::AttachRefused(AttachRefusal::Other));
-        assert_eq!(attach_outcome(&outcomes).verdict, refused, "{restart}");
-        assert_eq!(cell.attach_calls(), [(volume(1), id)], "{restart}");
-        assert_eq!(cell.shard(1).standby, None, "{restart}");
-        // The provider holds the attachment while the survey's listing and the step's listing still omit it.
-        cell.now_us += 60 * S;
-        let stale = cell.fixture.world.volumes.clone();
-        let rows = cell.listed(1);
-        cell.fixture.world.attach(volume(1), id);
-        cell.fixture.world.faults.surveys.push_back(stale);
-        let listings = &mut cell.fixture.world.faults.listings;
-        listings.entry(volume(1)).or_default().push_back(rows);
-        cell.fixture
-            .world
-            .faults
-            .attach
-            .push_back(AttachFault::Listed);
-        let (survey, outcomes) = cell.tick();
-        assert!(!survey.plan().steps.iter().any(designating), "{restart}");
-        let outcome = attach_outcome(&outcomes);
-        let listed = (Verdict::Advance, Some(AttachReply::AlreadyListed));
-        assert_eq!((outcome.verdict, outcome.reply), listed, "{restart}");
-        assert_eq!(cell.shard(1).standby, None, "{restart}");
-        let (survey, _) = cell.tick();
-        assert!(survey.plan().steps.iter().any(designating), "{restart}");
-        assert_eq!(row(&survey).0, Some(EnrollPhase::Enrolled), "{restart}");
-        assert_eq!(cell.shard(1).standby, Some(candidate), "{restart}");
-        assert_eq!(cell.attach_calls().len(), 2, "{restart}");
-        cell.clean();
-    }
+fn an_entry_enrolled_after_the_survey_takes_no_attach_request() {
+    let mut cell = Cell::new(6, 1);
+    let survey = cell.planned(attaching);
+    let candidate = candidate_of(&survey);
+    let id = instance(candidate.get());
+    cell.fixture.world.attach(volume(1), id);
+    cell.enroll_listed();
+    cell.fixture.world.detach(volume(1), id);
+    assert!(cell.volume(1).enrolled(candidate).is_some());
+    let outcomes = cell.actuate(&survey);
+    let outcome = attach_outcome(&outcomes);
+    assert_eq!((outcome.verdict, outcome.reply), (Verdict::Advance, None));
+    assert!(cell.attach_calls().is_empty());
+    cell.clean();
 }
 
 #[test]
@@ -3033,17 +2884,6 @@ fn an_enrolled_entry_bound_to_another_instance_is_neither_attached_nor_designate
     assert!(cell.attach_calls().is_empty());
     cell.now_us += 10 * S;
     let designating = |step: &Step| matches!(step, Step::Designate { .. });
-    let survey = cell.planned(attaching);
-    assert!(!survey.plan().steps.iter().any(designating));
-    let outcome = attach_outcome(&cell.actuate(&survey));
-    assert_eq!(
-        (outcome.verdict, outcome.reply),
-        (Verdict::Alarm(Reason::Binding), None)
-    );
-    assert!(cell.attach_calls().is_empty());
-    assert_eq!(cell.shard(1).standby, None);
-    cell.fixture.world.attach(volume(1), instance(5));
-    cell.now_us += 10 * S;
     let survey = cell.planned(designating);
     let outcomes = cell.actuate(&survey);
     let designated = outcomes.iter().find(|o| designating(&o.step)).unwrap();

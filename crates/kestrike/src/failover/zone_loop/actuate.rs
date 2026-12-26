@@ -590,6 +590,8 @@ pub(super) enum Unrequestable {
     Unattached,
     /// The host's live entry binds another instance than the directory lists for the host.
     Rebound,
+    /// The host's live entry holds an enrolled pair: the attach landed, and the step advances with no request.
+    Enrolled,
     /// The host's live entry binds no instance.
     Unbound,
     /// The record fails `reconcile::bindings_hold`: another live entry binds no instance, or two attach or ended
@@ -603,13 +605,14 @@ impl Unrequestable {
         match self {
             Self::Unreservable | Self::Unattached => Verdict::Wait(Reason::Moved),
             Self::Rebound | Self::Unbound | Self::Bindings => Verdict::Alarm(Reason::Binding),
+            Self::Enrolled => Verdict::Advance,
         }
     }
 }
 
 /// The attach step's preconditions for a request, as far as the volume record `held` decides them: the record
 /// accepts census reservations of `shard`, the shard the step acts for, so it names no other shard
-/// (HOLD-UNDER-NAMED-SHARD in `failover::flip`), `host` holds a live entry bound to `instance`, the
+/// (HOLD-UNDER-NAMED-SHARD in `failover::flip`), `host` holds a live, unenrolled entry bound to `instance`, the
 /// instance the directory lists for the host, and BIND-AT-ATTACH holds of the whole record. Returns the entry's
 /// sequence number, or the first refusal in the order of [`Unrequestable`].
 pub(super) fn requestable(
@@ -625,6 +628,9 @@ pub(super) fn requestable(
     let bound = held.event(seq).and_then(|event| event.instance);
     if bound.is_some_and(|bound| bound != instance) {
         return Err(Unrequestable::Rebound);
+    }
+    if held.enrolled(host).is_some() {
+        return Err(Unrequestable::Enrolled);
     }
     if bound.is_none() {
         return Err(Unrequestable::Unbound);
@@ -2210,7 +2216,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (settle_us, stuck_us) = (config.attach_settle_us, config.attach_stuck_us);
         if let Some(requested) = self.requests.get(&(volume, seq)) {
             let waited = now_us.saturating_sub(requested.last_us);
-            let ends = tenure.standby != Some(host) && read.value().enrolled(host).is_none();
+            let ends = tenure.standby != Some(host);
             let window = ends && now_us.saturating_sub(requested.first_us) >= stuck_us;
             if window || waited < requested.wait_us(settle_us, stuck_us) {
                 return (Verdict::Wait(Reason::Settling), None);

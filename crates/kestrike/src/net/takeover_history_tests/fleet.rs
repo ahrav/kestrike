@@ -1604,6 +1604,8 @@ pub(crate) struct ShardReport {
     pub(crate) reports: usize,
     /// The reads and the writes of each view period of the shard's standby wait, in period order.
     pub(crate) waits: Vec<(u64, u64)>,
+    /// The index in `waits` of each view period in which a process that started again owed its shard write-back.
+    pub(crate) starts: Vec<usize>,
     /// Each view period of the shard's standby wait that ended other than `Exit::Stopped`, in period order.
     pub(crate) wait_exits: Vec<owners::WaitExit>,
     /// Each standby period of the shard that ended at an exit the fleet does not model ([`owners::Wait::models`]),
@@ -2959,6 +2961,7 @@ struct Cell {
     waited: std::collections::BTreeMap<Key, u64>,
     /// The reads and the writes of each view period of the shard's standby wait, in period order.
     waits: Vec<(u64, u64)>,
+    starts: Vec<usize>,
     /// Each view period of the shard's standby wait that ended other than `Exit::Stopped`, in period order.
     wait_exits: Vec<owners::WaitExit>,
     /// Each standby period of the shard that ended at an exit the fleet does not model, with its period's kind.
@@ -3249,6 +3252,7 @@ impl Cell {
             lines: Vec::new(),
             waited: std::collections::BTreeMap::new(),
             waits: Vec::new(),
+            starts: Vec::new(),
             wait_exits: Vec::new(),
             unmodeled_waits: Vec::new(),
             waiting: None,
@@ -3345,6 +3349,25 @@ impl Cell {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT,
             |kept| kept.1,
         )
+    }
+
+    /// Returns `true` while the cell retains a recovery status that [`Cell::mark`] recorded for `host`'s owner
+    /// process.
+    fn started(&self, host: Host) -> bool {
+        self.recovery.borrow().iter().any(|(of, _)| *of == host)
+    }
+
+    /// Each pair gives the read and write counts for one standby-wait view period, starting at `from`. A period
+    /// whose index appears in `starts` contributes one fewer read if its read count is positive and one fewer
+    /// write if its write count is positive.
+    fn judged_waits(&self, from: usize) -> Vec<(u64, u64)> {
+        let periods = self.waits.iter().enumerate().skip(from);
+        periods
+            .map(|(at, &(reads, writes))| match self.starts.contains(&at) {
+                true => (reads.saturating_sub(1), writes.saturating_sub(1)),
+                false => (reads, writes),
+            })
+            .collect()
     }
 
     /// Keeps `status` as the recovery status of `host`'s owner process: the value [`Cell::marked`] returned, after
@@ -6320,7 +6343,7 @@ impl<'c> Fleet<'c> {
                     splits,
                 },
                 waits: (!self.hosts.is_empty())
-                    .then(|| oracles::Waits::of(&cell.waits[neighbor.waits..])),
+                    .then(|| oracles::Waits::of(&cell.judged_waits(neighbor.waits))),
             });
         }
     }
@@ -6633,6 +6656,7 @@ impl<'c> Fleet<'c> {
                     fenced_rising: cell.fenced_rising.clone(),
                     reports: cell.reports,
                     waits: cell.waits.clone(),
+                    starts: cell.starts.clone(),
                     wait_exits: cell.wait_exits.clone(),
                     unmodeled_waits: cell.unmodeled_waits.clone(),
                     supervised: cell.supervised.borrow().clone(),

@@ -1518,6 +1518,7 @@ where
         witness_us: &mut || boot_ticks().map_or(u64::MAX, |ticks| ticks / 1_000),
         window_us: 0,
         persist: &mut |_| Err(AdmissionError::AttemptConsumed),
+        attached: &mut || false,
         record: &mut recovery,
         sink: &mut discarded,
         opens: &mut unprinted,

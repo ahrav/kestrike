@@ -1476,7 +1476,8 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
             None => Some(Unrequestable::Unreservable),
             Some(Unrequestable::Unreservable) => Some(Unrequestable::Unattached),
             Some(Unrequestable::Unattached) => Some(Unrequestable::Rebound),
-            Some(Unrequestable::Rebound) => Some(Unrequestable::Unbound),
+            Some(Unrequestable::Rebound) => Some(Unrequestable::Enrolled),
+            Some(Unrequestable::Enrolled) => Some(Unrequestable::Unbound),
             Some(Unrequestable::Unbound) => Some(Unrequestable::Bindings),
             Some(Unrequestable::Bindings) => None,
         }
@@ -1491,21 +1492,6 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
     cell.tick();
     assert!(!cell.zone.sighted.contains_key(&entry));
     assert_eq!(cell.attach_calls(), [(volume(1), own)]);
-
-    // When the listing omits the enrolled entry's instance, the attach step sends an attach request for that instance.
-    let (mut cell, candidate, _, _) = unrequestable_slot_host(|_, _| ());
-    let bounds = *cell.bounds.bounds();
-    plant_volume(&cell, 1, |held| {
-        let pair = Pair {
-            key: held.attach_key(candidate).unwrap(),
-            ..crate::failover::evidence_tests::pair(9, 9, 9)
-        };
-        *held = held.enroll(candidate, pair, &bounds).unwrap().unwrap();
-    });
-    assert!(requestable(&cell.volume(1), shard(1), candidate, own).is_ok());
-    cell.tick();
-    assert_eq!(cell.attach_calls(), [(volume(1), own)]);
-    assert_eq!(cell.shard(1).standby, None);
 
     let mut refusal = behind(None);
     let mut cases = 0;
@@ -1530,6 +1516,17 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
                 rebind(&cell, candidate, Some(instance(99)));
                 true
             }
+            Unrequestable::Enrolled => {
+                let bounds = *cell.bounds.bounds();
+                plant_volume(&cell, 1, |held| {
+                    let pair = Pair {
+                        key: held.attach_key(candidate).unwrap(),
+                        ..crate::failover::evidence_tests::pair(9, 9, 9)
+                    };
+                    *held = held.enroll(candidate, pair, &bounds).unwrap().unwrap();
+                });
+                false
+            }
             Unrequestable::Unbound => {
                 rebind(&cell, candidate, None);
                 true
@@ -1553,7 +1550,7 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
         cases += 1;
         refusal = behind(refusal);
     }
-    assert_eq!(cases, 5);
+    assert_eq!(cases, 6);
 }
 
 /// HOLD-UNDER-NAMED-SHARD at the attach step's last volume read. A slot host holds a recorded, bound, unenrolled
@@ -1936,6 +1933,7 @@ fn a_slot_entry_that_can_take_no_request_is_sighted_on_its_own_slot() {
         Unrequestable::Unreservable,
         Unrequestable::Unattached,
         Unrequestable::Rebound,
+        Unrequestable::Enrolled,
         Unrequestable::Unbound,
         Unrequestable::Bindings,
     ];
@@ -1945,8 +1943,8 @@ fn a_slot_entry_that_can_take_no_request_is_sighted_on_its_own_slot() {
         let own = instance(candidate.get());
         assert!(requestable(&cell.volume(1), shard(1), candidate, own).is_ok());
         match refused {
-            // The record holds no live entry of the host: no entry to sight.
-            Unrequestable::Unattached => continue,
+            // The record holds no live, unenrolled entry of the host under these two: no entry to sight.
+            Unrequestable::Unattached | Unrequestable::Enrolled => continue,
             Unrequestable::Unreservable => unreservable(&cell),
             Unrequestable::Rebound => rebind(&cell, candidate, Some(instance(99))),
             Unrequestable::Unbound => rebind(&cell, candidate, None),
@@ -3221,7 +3219,7 @@ fn waiting_end_holds_no_unit(third: bool) {
     match third {
         true => {
             assert_eq!(slot(&cell, 1).map(|slot| slot.host), Some(host(7)));
-            assert_eq!(cell.shard(1).standby, None);
+            assert_eq!(cell.shard(1).standby, Some(host(7)));
         }
         false => {
             assert_eq!(cell.volume(1), before);
@@ -3237,9 +3235,7 @@ fn waiting_end_holds_no_unit(third: bool) {
     let ran = outcomes.iter().find(|outcome| outcome.step == end);
     let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
     assert_eq!(ran, Some((Verdict::Advance, Some(Reclaim::Ended))));
-    if third {
-        cell.run_until(4, |cell| cell.shard(1).standby == Some(host(7)));
-    }
+    assert_eq!(cell.shard(1).standby, third.then(|| host(7)));
 }
 
 #[test]

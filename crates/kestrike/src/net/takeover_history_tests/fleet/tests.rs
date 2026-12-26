@@ -4980,7 +4980,8 @@ fn a_first_fresh_activation_ends_each_recovery_status_of_the_displaced_volume() 
         );
         let mut stands = aged;
         let enrolled = fleet.volume_now(0).enrolled(waiter);
-        stands.confirm(enrolled.expect("H1's pair on s0"));
+        let enrolled = enrolled.expect("H1's pair on s0");
+        stands.settle(enrolled, crate::failover::report::Barrier::Settled);
         assert_eq!(
             fleet.cells[0].marked(waiter),
             stands,
