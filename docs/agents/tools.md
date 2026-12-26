@@ -3565,10 +3565,10 @@ lane's inline program under Python 3.9.25 over evidence directories, inventories
 [The lane's reads](#the-lanes-reads). The tool opens `failure.txt` as the receipt verifier opens a file
 of the evidence: the evidence directory as it is spelled, then the name on that directory's descriptor
 with no link followed, an entry that is no regular file held without a read; on Linux that open reads
-`/proc/self/fd`. It reads the file up to 1,073,741,824 bytes, the verifier's `READ_LIMIT`, and prints a
+`/proc/thread-self/fd`. It reads the file up to 1,073,741,824 bytes, the verifier's `READ_LIMIT`, and prints a
 reason of at most 65,536 bytes: a longer one prints cut at the last whole character inside that bound,
 without the white space around it, and behind it the mark
-` [the reason is cut here: failure.txt holds N bytes, and the summary prints its first 65536]`.
+` [the reason is cut here: failure.txt holds N bytes, and the summary prints at most its first 65536]`.
 A `failure.txt` that is a symbolic link, a FIFO, a socket or another entry that is no regular file, or
 that holds more than the verifier's limit, ends the summary with exit 1, where the program read a link's
 target as the reason, read a
