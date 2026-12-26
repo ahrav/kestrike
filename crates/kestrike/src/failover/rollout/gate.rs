@@ -915,6 +915,19 @@ impl<'a> Observation<'a> {
         at.ok().map(|at| &self.shards[at])
     }
 
+    fn keyed(&self) -> Cow<'_, Self> {
+        let foreign =
+            |fact: &ShardFact<'_>| (fact.record).is_some_and(|record| record.shard != fact.shard);
+        if !self.shards.iter().any(foreign) {
+            return Cow::Borrowed(self);
+        }
+        let mut view = self.clone();
+        for fact in view.shards.iter_mut().filter(|fact| foreign(fact)) {
+            fact.record = None;
+        }
+        Cow::Owned(view)
+    }
+
     fn records(&self) -> impl Iterator<Item = &'a ShardRecord> + '_ {
         self.shards.iter().filter_map(|fact| fact.record)
     }
@@ -2015,6 +2028,7 @@ impl Gate {
     }
 
     pub fn unwritten(&self, action: &Action, observation: &Observation<'_>) -> Option<Shard> {
+        let observation = &*observation.keyed();
         let ActionKind::Restart { release, digest } = action.kind else {
             return None;
         };
@@ -2114,6 +2128,7 @@ impl Gate {
     /// input that a `Resume` left standing, or one a `Start` made active), then admits at most one wave action or
     /// retry.
     pub fn tick(&mut self, observation: &Observation<'_>, commands: Vec<Command>) -> TickOutcome {
+        let observation = &*observation.keyed();
         self.refused = self.overfull(observation);
         self.name(observation);
         self.read_moves(observation);
@@ -3644,6 +3659,7 @@ impl Gate {
         id: ExitOperation,
         observation: &Observation<'_>,
     ) -> Result<(), Reason> {
+        let observation = &*observation.keyed();
         let action = (self.unreleased())
             .find(|action| action.id == id)
             .copied()
@@ -4179,6 +4195,7 @@ impl Gate {
     /// reported exit in progress the gate did not admit.
     /// Flight counts the host of each action in [`Gate::abandoned`] and counts the action as a transfer if it is one.
     pub fn flight(&self, observation: &Observation<'_>) -> Flight {
+        let observation = &*observation.keyed();
         self.flight_without(observation, None)
     }
 

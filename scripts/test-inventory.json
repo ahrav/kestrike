@@ -3967,6 +3967,7 @@
             "failover::rollout::tests::baseline::a_rollback_of_an_earlier_color_that_read_accepted_installs_nothing_behind_the_install_of_another_release",
             "failover::rollout::tests::release::a_rollback_between_the_end_its_pair_held_and_the_floor_is_refused_and_one_at_that_end_is_a_copy",
             "failover::rollout::tests::release::a_successor_whose_clock_stands_below_the_marks_it_took_installs_no_rollback_of_any_release",
+            "failover::rollout::tests::abandoned::a_record_that_names_another_shard_than_the_fact_that_holds_it_ends_no_abandoned_action",
             "failover::zone_loop::tests::deploy::the_phase_that_decides_an_abandon_sends_the_owner_a_transfer_toward_itself_and_resends_it_until_an_end",
             "failover::zone_loop::tests::deploy::a_cancel_request_the_owner_s_report_names_received_is_sent_no_second_time",
             "failover::zone_loop::tests::deploy::the_cancel_request_goes_out_under_a_latched_halt_while_no_command_arrives",
