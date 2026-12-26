@@ -1024,7 +1024,7 @@ fn a_payload_pool_of_no_descriptor_is_counted_at_no_byte_and_passes_the_checks()
     );
 }
 
-/// THE TWO OVERFLOWS, the second: entries whose bytes can be formed and are the largest count exactly leave no room for the next part, so the sum of the start's parts passes `usize` at the arena's backing. The refusal names `dataplane.engine_bytes` and that part, with the entries' bytes as the bytes ahead of it and a request that cannot be counted, through the checks and through the public sum alike. The entries' own overflow, of their product or of their sum with the fixed bytes, names `entries`, as the two cases above this one hold.
+/// THE TWO OVERFLOWS, the second: entries whose bytes can be formed and are the largest count exactly leave no room for the next part, so the sum of the start's parts passes `usize` at the arena's backing. The refusal names `dataplane.engine_bytes` and that part, with the entries' bytes as the bytes ahead of it and a request that cannot be counted, through the checks and through the public sum alike. The entries' own overflow, of their product or of their sum with the fixed bytes, names `entries`, as `a_product_that_overflows_names_entries_under_the_largest_limit` and `a_debit_whose_sum_overflows_names_entries_though_its_product_can_be_formed` hold.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"

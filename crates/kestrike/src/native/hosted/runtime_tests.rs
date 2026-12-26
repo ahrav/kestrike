@@ -1470,7 +1470,7 @@ fn started_at_its_sum(mut config: Config) {
     assert_eq!(charged, sum, "the start's budget reads the sum as used");
 }
 
-/// EQUALITY: a start whose `dataplane.engine_bytes` equals the public sum comes up over the scripted stages, and its budget reads that sum as used where the start returns, at the fixture's values and at a second shape whose sizing values all differ from one another: other entries and limits, one request slot under a batch of two, a session window of 65 fragments beside a fetch window of four, and twelve read-response buffers beside eight of each packet kind. The fixture's own values coincide in pairs, so a part sized by the wrong one of a pair passes at the fixture and fails at the second shape.
+/// EQUALITY: a start whose `dataplane.engine_bytes` equals the public sum comes up over the scripted stages, and its budget reads that sum as used where the start returns, at the fixture's values and at a second shape that parts three of the fixture's pairs of equal sizing values: other entries and limits, one request slot under a batch of two, a session window of 65 fragments beside a fetch window of four, and twelve read-response buffers beside eight of each packet kind. A part sized by the wrong one of those pairs passes at the fixture and fails at the second shape.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"

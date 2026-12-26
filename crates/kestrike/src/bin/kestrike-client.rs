@@ -467,8 +467,7 @@
 //! `unstarted`; beside the bring-up's stages a start names `Thread`,
 //! `Memory` and `Driver`, the stages of its client's runtime around
 //! them: the polling thread the system refused, the client's memory
-//! and the client's driver, which a budget that holds the bring-up's
-//! stages and not the client fails at; and `Service` for a served start
+//! and the client's driver; and `Service` for a served start
 //! that came up and whose service of the request words then failed), `held` (the release stage that held, or `none`), `page`
 //! (the `--page` size, `2048kB` or `1048576kB`), `backing` (the pages of
 //! that size the `--pool` words back the arena with, or `none` where the
