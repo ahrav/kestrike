@@ -98,8 +98,8 @@ impl fmt::Display for StateError {
             ),
             Self::Busy => f.write_str("another process holds the directory's lock"),
             Self::Uninitialized => f.write_str(
-                "no watermark is recorded; run `init` for a new state directory, and restore the watermark of one \
-                 that has run before",
+                "no watermark is recorded; run `init` only for the first reconciler the zone has had, and bring \
+                 the recorded watermark into a directory whose zone has run before, on this host or another",
             ),
             Self::Initialized => f.write_str("a watermark is already recorded"),
             Self::Linked => f.write_str("the watermark file has more than one hard link"),
@@ -330,7 +330,7 @@ impl State {
             return Err(StateError::Used);
         }
         let mut log = self.file_log()?;
-        log.record(&Watermark::default()).map_err(StateError::Io)
+        log.seed().map_err(StateError::Io)
     }
 
     /// The log of the recorded watermark, for `storage::store::Client::open`, which reloads and checks it. The
@@ -364,20 +364,34 @@ pub struct Watermarks {
 }
 
 impl Watermarks {
-    /// `unshared` returns [`StateError::Linked`] when the watermark entry is a regular file with more than one hard
-    /// link.
-    pub fn unshared(&self) -> Result<(), StateError> {
-        let entry = self.log.entry().map_err(StateError::Io)?;
-        match entry.is_file() && entry.nlink() > 1 {
-            true => Err(StateError::Linked),
-            false => Ok(()),
-        }
+    pub fn looked(&self) -> Result<Watermark, StateError> {
+        let looked = self.log.looked().map_err(named);
+        let (mark, links) = looked.map_err(StateError::log)?;
+        linked(links).map(|()| mark)
+    }
+}
+
+fn linked(links: u64) -> Result<(), StateError> {
+    match links {
+        0 => Err(StateError::Io(io::Error::other(
+            "the watermark file lost its last name while the start read it",
+        ))),
+        1 => Ok(()),
+        _ => Err(StateError::Linked),
+    }
+}
+
+/// `named` identifies `watermark` within the state directory when reporting raw OS errors.
+fn named(error: io::Error) -> io::Error {
+    match error.raw_os_error() {
+        Some(_) => io::Error::new(error.kind(), format!("the file `{WATERMARK}`: {error}")),
+        None => error,
     }
 }
 
 impl WatermarkLog for Watermarks {
     fn load(&self) -> io::Result<Watermark> {
-        self.log.load()
+        self.log.load().map_err(named)
     }
 
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
@@ -389,7 +403,7 @@ impl WatermarkLog for Watermarks {
     }
 
     fn reload(&mut self) -> io::Result<Watermark> {
-        self.log.reload()
+        self.log.reload().map_err(named)
     }
 }
 

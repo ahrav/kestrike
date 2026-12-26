@@ -3829,7 +3829,7 @@ fn a_state_directory_the_rule_refuses_holds_no_lock_file_afterwards() {
 fn a_refused_state_directory_below_an_ancestor_closed_to_reading_is_refused_by_the_rule() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     if std::fs::metadata("/proc/self").unwrap().uid() == 0 {
-        eprintln!("not run: root reads a directory of mode 0o300");
+        crate::bind::fixture::not_run("root reads a directory of mode 0o300");
         return;
     }
     let base = owner_lock_scratch("unread-ancestor");
@@ -3842,6 +3842,14 @@ fn a_refused_state_directory_below_an_ancestor_closed_to_reading_is_refused_by_t
         .map(drop)
         .map_err(|error| error.kind());
     let refused = super::bound::owner_lock(&state.join("mappings")).map(|_| ());
+    crate::bind::CALLS.set(0);
+    let overflow = crate::bind::overflow_uid()
+        .map(drop)
+        .map_err(|error| error.kind());
+    let read = crate::bind::CALLS.replace(0);
+    let pinned = super::bound::unread(&state).map_err(|error| error.kind());
+    let opened = crate::bind::CALLS.replace(0);
+    let ancestors = std::fs::canonicalize(&state).map(|state| state.ancestors().count());
     mode(0o700);
     std::fs::remove_dir_all(&base).unwrap();
     assert_eq!(
@@ -3853,6 +3861,19 @@ fn a_refused_state_directory_below_an_ancestor_closed_to_reading_is_refused_by_t
         "(a listing of the ancestor, the refusal of a 0755 state directory below it): the refusal's pins of \
          the ancestors are `O_PATH` opens, which need no read permission; an open for reading of the \
          ancestor fails, and the refusal then names that error in the rule's place"
+    );
+    let beyond = opened
+        .checked_sub(read)
+        .and_then(|opens| usize::try_from(opens).ok());
+    assert_eq!(
+        (overflow, pinned, beyond),
+        (Ok(()), Ok(()), ancestors.ok()),
+        "(the overflow user ID's read, the refusal's read of the state directory's ancestors, the bind \
+         module's bounded opens of that read beyond the overflow read's, on this thread). The opens are one \
+         for each ancestor of the directory's canonical path by hand, the directory itself and the root \
+         among them. The counter holds that module's opens alone, so pins made through the standard \
+         library's options leave none. On a GNU target the refusal above shows no such pin, since the flag \
+         reaches the kernel there"
     );
 }
 
