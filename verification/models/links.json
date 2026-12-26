@@ -143,7 +143,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OBegin",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Route::Fresh if header.kind == Kind::PutBegin =>", "digest": "f9c8724f703914d3d5c8b0794929c2b595eff2c3b5d7de3ec82b448d6aa0e057"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "2a7bc2c0d63609d9164f0186286e72de9dd82b55577dd280594f01f922a15acb"}
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "29a236215e6c82632f83e7b7279ab6d79e308ea38d7c99f26473b76a6b8b7169"}
       ],
       "note": "`PutCore::take` routes a fresh BEGIN to `begin`, which takes the fill attempt through `begin_fill` and admits the PUT in `Authority`, and the arm answers PUT AUTHORITY. A refused BEGIN answers ERROR, which the model omits."
     },
@@ -354,7 +354,7 @@
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "fn settled(&self, at: usize, generation: u64) -> bool", "digest": "7627d2da6b222ebc63b5ce0fa51f6ecdeb5f86c2718e7bfa2e5fc7ad8227fdfb"},
         {"path": "crates/kestrike/src/net/requests.rs", "quote": "pub fn room(&self, peer: PeerId) -> Result<(), RequestPressure>", "digest": "62e7243e38b65604140077cb3355da55d9ec2d02faeb13aab74f9eeccddf4def"},
         {"path": "crates/kestrike/src/net/requests.rs", "quote": "pub fn admit(&mut self, peer: PeerId, state: T) -> Result<RequestId, (RequestPressure, T)>", "digest": "1d4099bcc2aac4dd222a3b39ce48c21e2e2b989f416245c87a8460c1b223c406"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "2a7bc2c0d63609d9164f0186286e72de9dd82b55577dd280594f01f922a15acb"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "29a236215e6c82632f83e7b7279ab6d79e308ea38d7c99f26473b76a6b8b7169"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn get_backlogged<T>(&self, table: &RequestTable<T>, peer: PeerId) -> bool", "digest": "facd832844fc5d48182d2f3ac2555537b78dea78a6edcb7081b7ddeee471ea4c"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "pub fn get<C: Chunk, F>(", "digest": "fffed87727536dc430e87b9bc4d1ad967f1b12c82d1df5651b7aa3fa8cadfe21"}
       ],
@@ -370,7 +370,7 @@
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Route::Fresh if header.kind == Kind::PutBegin =>", "digest": "f9c8724f703914d3d5c8b0794929c2b595eff2c3b5d7de3ec82b448d6aa0e057"},
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "pub fn settle(&mut self, peer: PeerId, wire: RequestId, cached: Option<Cached<T>>)", "digest": "0bf44952b128997648632abb910cf9f3927e96800c16bf03998f16adb819e818"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn settle_begin<C, P: Platform>(", "digest": "dfed897503db059551e1b013c164971132c37b1cbaebd3d009da3640a81b57d8"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "2a7bc2c0d63609d9164f0186286e72de9dd82b55577dd280594f01f922a15acb"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "29a236215e6c82632f83e7b7279ab6d79e308ea38d7c99f26473b76a6b8b7169"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "pub fn get<C: Chunk, F>(", "digest": "fffed87727536dc430e87b9bc4d1ad967f1b12c82d1df5651b7aa3fa8cadfe21"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn duplicate<C: Chunk, F>(", "digest": "b88b11ab9e01b58ddc29e7a03433547b137a6f0728b24c8ad4d348e3c08da803"}
       ],

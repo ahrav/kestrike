@@ -69,6 +69,8 @@ mod crash_tests;
 #[cfg(test)]
 mod index_tests;
 #[cfg(test)]
+mod saturated_tests;
+#[cfg(test)]
 mod tests;
 
 /// The bytes of one encoded entry: the 32-byte key, then the interval's low and high bounds, each a little-endian
@@ -2227,6 +2229,14 @@ impl Fencing {
     pub fn admits(&self, key: &[u8; 32], version: CacheVersion) -> bool {
         self.coverage()
             .is_some_and(|coverage| !coverage.excludes(key, version))
+    }
+
+    /// Returns `true` when every page is fenced, the tenure is not withdrawn, and the known value of `key`'s page is
+    /// saturated. [`Fencing::admits`] checks the coverage, pending entries included; `known_saturated` checks the
+    /// known page value, which the tenure's acknowledged write or a read set.
+    pub fn known_saturated(&self, key: &[u8; 32]) -> bool {
+        let page = page_of(key, self.coverage.pages);
+        self.coverage().is_some() && self.known(page).is_some_and(|read| read.value().saturated)
     }
 
     /// Settles a coverage write of page `page`, whose value the caller covered before submitting it: adopts the

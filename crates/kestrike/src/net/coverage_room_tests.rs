@@ -6,7 +6,7 @@ use crate::failover::records::ShardRecord;
 use crate::failover::report::alarm_tests::controls::{self, NEAR_CAP_BYTES, NEAR_CAP_ENTRIES};
 use crate::failover::report::alarm_tests::fired_on_entries;
 use crate::failover::report::{Gauge, Observed, VolumeEntry};
-use crate::storage::page_coverage::{Fencing, Progress, page_of};
+use crate::storage::page_coverage::{Fencing, Interval, Progress, page_of};
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::{WorkBudget, store_tests};
@@ -14,21 +14,52 @@ use crate::storage::{WorkBudget, store_tests};
 const NEAR: &str = "coverage-page-near-cap";
 const SATURATED: &str = "coverage-saturated";
 
-fn fenced(scene: &mut Scene<'_, '_>, pages: NonZeroU16) -> Client<Shared, MemLog> {
+pub(super) fn seeded(
+    scene: &Scene<'_, '_>,
+    pages: NonZeroU16,
+    page_cap: u32,
+) -> (Shared, ShardRecord) {
     let record = ShardRecord {
         pages,
-        page_cap: NonZeroU32::new(NEAR_CAP_BYTES).unwrap(),
+        page_cap: NonZeroU32::new(page_cap).unwrap(),
         ..store_tests::record_under(scene.owner.tenure())
     };
-    let mut client = store_tests::client(&Shared::new());
-    client.create_shard(record).unwrap();
-    let mut fencing = Fencing::new(&record, scene.owner.tenure(), 4).unwrap();
-    for page in 0..pages.get() {
+    let store = Shared::new();
+    store_tests::client(&store).create_shard(record).unwrap();
+    (store, record)
+}
+
+pub(super) fn fenced(
+    scene: &mut Scene<'_, '_>,
+    store: &Shared,
+    record: &ShardRecord,
+) -> Client<Shared, MemLog> {
+    let mut client = store_tests::client(store);
+    let mut fencing = Fencing::new(record, scene.owner.tenure(), 4).unwrap();
+    for page in 0..record.pages.get() {
         let fence = fencing.fence(&mut client, page);
         assert_eq!(fence, Ok(Progress::Done), "page {page}");
     }
     scene.owner.install_coverage(fencing).unwrap();
     client
+}
+
+pub(super) fn acknowledged(
+    scene: &mut Scene<'_, '_>,
+    client: &mut Client<Shared, MemLog>,
+    key: [u8; 32],
+    interval: Interval,
+) {
+    let mut budget = WorkBudget::new(1 << 12);
+    let held = (scene.owner).invalidate_interval(&key, interval, 4, &mut budget);
+    assert!(matches!(held, Ok(Some(_))), "{key:?}");
+    let mut acknowledged = Vec::new();
+    let covered = scene.owner.cover_pending(client, &mut acknowledged, 0);
+    assert_eq!(
+        (covered, acknowledged),
+        (Ok(()), vec![(key, interval)]),
+        "{key:?}"
+    );
 }
 
 fn invalidated(
@@ -42,16 +73,7 @@ fn invalidated(
     let head = u64::from(page) + u64::from(pages.get()) * n;
     key[..8].copy_from_slice(&head.to_le_bytes());
     assert_eq!(page_of(&key, pages), page, "key {n} lies on page {page}");
-    let mut budget = WorkBudget::new(1 << 12);
-    let held = (scene.owner).invalidate_interval(&key, versions(1, 1), 4, &mut budget);
-    assert!(matches!(held, Ok(Some(_))), "key {n} of page {page}");
-    let mut acknowledged = Vec::new();
-    let covered = scene.owner.cover_pending(client, &mut acknowledged, 0);
-    assert_eq!(
-        (covered, acknowledged),
-        (Ok(()), vec![(key, versions(1, 1))]),
-        "key {n} of page {page}"
-    );
+    acknowledged(scene, client, key, versions(1, 1));
     entry(scene, now, &Observed::UNAVAILABLE)
 }
 
@@ -60,7 +82,8 @@ fn a_page_of_thirty_six_entries_reads_the_near_cap_control_s_fault_gauge() {
     let pages = NonZeroU16::new(2).unwrap();
     scene(&[], |mut scene| {
         let now = viewed(&mut scene, active());
-        let mut client = fenced(&mut scene, pages);
+        let (store, record) = seeded(&scene, pages, NEAR_CAP_BYTES);
+        let mut client = fenced(&mut scene, &store, &record);
         let largest: Vec<Gauge> = (1..=36)
             .map(|n| invalidated(&mut scene, &mut client, pages, (1, n), now))
             .map(|entry| entry.coverage.largest)
@@ -86,7 +109,8 @@ fn a_stream_of_new_keys_fires_the_near_cap_row_ahead_of_each_saturated_page_and_
     let pages = NonZeroU16::new(8).unwrap();
     scene(&[], |mut scene| {
         let now = viewed(&mut scene, active());
-        let mut client = fenced(&mut scene, pages);
+        let (store, record) = seeded(&scene, pages, NEAR_CAP_BYTES);
+        let mut client = fenced(&mut scene, &store, &record);
         let rounds = (1..=10).flat_map(|n| (0..8).map(move |page| (page, n)));
         let filled = (0..4).flat_map(|page| (11..=41).map(move |n| (page, n)));
         let stream: Vec<(u16, u64)> = rounds.chain(filled).chain([(4, 11), (4, 12)]).collect();

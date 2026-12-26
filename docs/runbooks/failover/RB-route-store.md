@@ -193,11 +193,12 @@ neither row fires.
 - **A saturated page.** A coverage write that would take a page past its capacity, or that the store rejects
   for its size, is written saturated, with no entry. A saturated page excludes every version of every key on it
   (`Coverage::excludes` in `storage/cache/coverage.rs`): the owner admits no FILL of such a key, and a warm load
-  restores no object of one. The page's store key names the shard and the page number, and no generation and no
-  volume: `page#<shard>#<page>`. No write through the store client clears a page's saturation. So a restart, a
-  standby's takeover and a replacement volume each fence the same page and read it saturated, and no step of
-  this tree brings a saturated page back. A shard whose pages all read saturated admits no fill, and behind its
-  next warm load it serves no hit.
+  restores no object of one. A PUT whose BEGIN such a page refuses ends with status 27, `AttemptExhausted`,
+  which a service does not retry. The page's store key names the shard and the page
+  number, and no generation and no volume: `page#<shard>#<page>`. No write through the store client clears a
+  page's saturation. So a restart, a standby's takeover and a replacement volume each fence the same page and
+  read it saturated, and no step of this tree brings a saturated page back. A shard whose pages all read
+  saturated admits no fill, and behind its next warm load it serves no hit.
 - **The warning.** The row on the largest page fires on the third consecutive report in which that page reads
   at or above nine tenths of the page capacity. Both numbers are assumed. It says that one page is within a
   tenth of its capacity. It is not guaranteed ahead of a saturated page: a page can pass from below nine tenths

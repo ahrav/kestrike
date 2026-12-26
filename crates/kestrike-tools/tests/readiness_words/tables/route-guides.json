@@ -3569,6 +3569,7 @@
           "While the entry fits, an acknowledged INVALIDATE of a key that its page does not hold adds 48 bytes to that page, and every later tenure that fences the page keeps the key's coverage.",
           "A coverage write that would take a page past its capacity, or that the store rejects for its size, is written saturated, with no entry.",
           "A saturated page excludes every version of every key on it (`Coverage::excludes` in `storage/cache/coverage.rs`): the owner admits no FILL of such a key, and a warm load restores no object of one.",
+          "A PUT whose BEGIN such a page refuses ends with status 27, `AttemptExhausted`, which a service does not retry.",
           "The page's store key names the shard and the page number, and no generation and no volume: `page#<shard>#<page>`.",
           "So a restart, a standby's takeover and a replacement volume each fence the same page and read it saturated, and no step of this tree brings a saturated page back.",
           "A shard whose pages all read saturated admits no fill, and behind its next warm load it serves no hit.",
@@ -3596,5 +3597,14 @@
   {"case": "the_committed_store_guide_reads_a_shard_s_coverage_room_as_spent_once_and_names_no_step_that_returns_a_saturated_page",
    "document": "crates/kestrike/src/failover/reconcile.rs",
    "region": [{"written": true}, {"after": "/// Creates the shard's `B` empty coverage pages and then its shard record"}, {"before": "pub fn create_shard("}],
-   "in": ["[`ReconcileError::Conflict`] for a shard record of another shard, generation,", "active volume, owner, `B`, `C_page`, namespace or reach"]}
+   "in": ["[`ReconcileError::Conflict`] for a shard record of another shard, generation,", "active volume, owner, `B`, `C_page`, namespace or reach"]},
+  {"case": "the_committed_store_guide_reads_a_shard_s_coverage_room_as_spent_once_and_names_no_step_that_returns_a_saturated_page",
+   "document": "crates/kestrike/src/net/put.rs",
+   "region": [{"after": "fn begin<"}, {"before": "let attempt = volume"}],
+   "count": {"true => Status::AttemptExhausted,": 1, "false => Status::Contended,": 1, "match fencing.known_saturated(&header.key) {": 1}},
+  {"case": "the_committed_store_guide_reads_a_shard_s_coverage_room_as_spent_once_and_names_no_step_that_returns_a_saturated_page",
+   "document": "docs/agents/hosted-client.md",
+   "region": [{"after": "### A put that ends `Failed`"}, {"before": "### `Unknown` and `Expired`"}],
+   "in": ["| 27 `AttemptExhausted` | An index shard whose fill serials are spent, or a BEGIN of a key whose coverage page the owner knows saturated |",
+          "The service does not retry it: it stops putting the key, serves it from origin, and counts and reports the refusal."]}
 ]}
