@@ -700,6 +700,102 @@ fn a_drain_and_a_resume_drop_a_waiting_follow_up_request() {
     }
 }
 
+#[test]
+fn a_newer_fence_in_a_re_read_behind_the_first_error_of_its_job_deposes_the_tenure() {
+    staged(|mut stage| {
+        let (mut duties, probe) = page_duties(&stage);
+        let store = stage.store.clone();
+        let (mut phase, mut planted, mut observed) = (0, 0, false);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let pages = pages(owner);
+                if duties.open == Open::Opened && phase == 0 {
+                    store.0.borrow_mut().limit = page_len(0) - 1;
+                    hold(owner, entry(key_on(0, pages, 0)));
+                    phase = 1;
+                }
+                if phase == 1 && !duties.page_next.is_empty() && probe.on(0) == [true] {
+                    hold(owner, entry(key_on(1, pages, 0)));
+                    phase = 2;
+                }
+                if phase == 2 && duties.page_next.len() == 2 && probe.on(1) == [true] {
+                    store.0.borrow_mut().limit = usize::MAX;
+                    let mut client = store_client(&store);
+                    let read: Read<CoveragePage> = client.read(Key::Page(shard(), 1)).unwrap();
+                    planted = read.value().fence + (1 << 33);
+                    let newer = CoveragePage {
+                        fence: planted,
+                        ..read.value().clone()
+                    };
+                    client.replace(&read, newer).unwrap();
+                    store.0.borrow_mut().limit = page_len(0) - 1;
+                    phase = 3;
+                }
+                let exit = duties.turn(owner, now);
+                assert!(duties.acknowledged().is_empty(), "nothing is acknowledged");
+                if let Some(exit) = &exit {
+                    assert_eq!(phase, 3, "the job of the saturated write and the re-read");
+                    assert_eq!(exit, &Exit::Deposed);
+                    let cause = Cause::NewerFence {
+                        page: 1,
+                        fence: planted,
+                    };
+                    assert_eq!(owner.authority_report().withdrawal, Some(cause));
+                    observed = true;
+                }
+                exit
+            },
+        );
+        assert!(observed, "the turn returned the exit");
+        assert_eq!(served.exit, Exit::Deposed);
+        assert_eq!(probe.on(0), [true, false, true], "page 0's rejected writes");
+        assert_eq!(probe.on(1), [true, false], "page 1's write and its re-read");
+    });
+}
+
+#[test]
+fn a_loss_read_while_a_page_job_is_gathered_submits_no_request() {
+    use crate::net::owner_drain_tests::{gate_reads_to_loss, lose_at_gate_read};
+    staged(|mut stage| {
+        let (mut duties, probe) = page_duties(&stage);
+        let store = stage.store.clone();
+        let (mut held, mut armed, mut gathered) = (false, false, false);
+        let (_, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if duties.open == Open::Opened && !held {
+                    let current = store.0.borrow().current(&Key::Page(shard(), 0)).cloned();
+                    store.0.borrow_mut().limit = current.unwrap().value.len() + 8;
+                    let entry = entry(key_on(0, pages(owner), 0));
+                    hold(owner, entry);
+                    held = true;
+                }
+                if held && !armed && !duties.page_next.is_empty() && probe.on(0).len() == 2 {
+                    store.0.borrow_mut().limit = usize::MAX;
+                    lose_at_gate_read(2);
+                    armed = true;
+                }
+                let before = commits(&store, 0);
+                let exit = duties.turn(owner, now);
+                if armed && gate_reads_to_loss().is_none() {
+                    assert_eq!(probe.on(0), [true, false], "the saturated write is dropped");
+                    assert!(!duties.paging && duties.page_next.is_empty());
+                    assert_eq!(commits(&store, 0), before, "no page commit");
+                    assert!(!stored(&store, 0).saturated);
+                    gathered = true;
+                    return Some(Exit::Stopped);
+                }
+                exit
+            },
+        );
+        assert!(
+            gathered,
+            "the gate read the loss while the job was gathered"
+        );
+    });
+}
+
 /// A store rejection of the saturated write withdraws the fencing with no authority event: the turn that adopts it
 /// ends the incarnation with `Rerun::Withdrawn`, with the held entry dropped, no authority withdrawal and the
 /// fencing's coverage closed, and nothing is acknowledged.
@@ -781,6 +877,8 @@ fn a_regression_behind_another_reply_of_its_job_withdraws_the_authority_under_it
                             Some(Cause::Regression),
                             "{reread_first}"
                         );
+                        assert_eq!(duties.page_single, !reread_first, "{reread_first}");
+                        assert!(owner.coverage_mut().unwrap().coverage().is_none());
                         observed = true;
                     }
                     exit

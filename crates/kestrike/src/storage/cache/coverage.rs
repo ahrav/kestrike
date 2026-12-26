@@ -1577,14 +1577,6 @@ impl PageReply {
     pub fn page(&self) -> u16 {
         self.page
     }
-
-    pub fn error(&self) -> Option<&StoreError> {
-        let (Answer::Written {
-            written: result, ..
-        }
-        | Answer::Reread { read: result, .. }) = &self.answer;
-        result.as_ref().err()
-    }
 }
 
 #[derive(Debug)]
@@ -2267,6 +2259,39 @@ impl Fencing {
 
     pub fn awaits(&self, request: &PageRequest) -> bool {
         self.awaited(request.page) == Some(request.step)
+    }
+
+    /// `shown` reports `StoreError::Regression` from any write or re-read reply, regardless of the awaited step.
+    /// For the awaited re-read of its page it reports a fence above the tenure's session as
+    /// [`Withdraw::NewerFence`] and a fence below the tenure's session as `StoreError::Regression`.
+    pub fn shown(&self, reply: &PageReply) -> Option<Withdraw> {
+        let read = match &reply.answer {
+            Answer::Written {
+                written: Err(error),
+                ..
+            }
+            | Answer::Reread {
+                read: Err(error), ..
+            } => {
+                let regressed = matches!(error, StoreError::Regression(_));
+                return regressed.then_some(Withdraw::Store(*error));
+            }
+            Answer::Reread { read: Ok(read), .. }
+                if self.awaited(reply.page) == Some(reply.step) =>
+            {
+                read
+            }
+            _ => return None,
+        };
+        let (page, fence) = (reply.page, read.value().fence);
+        match fence.cmp(&self.own) {
+            std::cmp::Ordering::Greater => Some(Withdraw::NewerFence { page, fence }),
+            std::cmp::Ordering::Less => {
+                let regression = Regression::Value(Key::Page(self.shard, page));
+                Some(Withdraw::Store(StoreError::Regression(regression)))
+            }
+            std::cmp::Ordering::Equal => None,
+        }
     }
 
     /// Issues the next coverage request, on page `page`, as the one request the fencing awaits. The request carries

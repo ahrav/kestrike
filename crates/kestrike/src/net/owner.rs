@@ -4736,6 +4736,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     pub fn cover_open(&mut self) -> bool {
         use crate::failover::serving::State;
         self.observe_unwind();
+        #[cfg(test)]
+        if super::owner_drain_tests::gate_read_loses() {
+            self.admission.lose();
+        }
         let open = self.mutation_open().is_ok() && !self.mutations_refused;
         match self.volume.authority_state() {
             State::Serving if open => return true,
@@ -4910,9 +4914,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     fn withdraw_coverage(&mut self, withdraw: Withdraw, now_us: u64) -> Withdraw {
-        use crate::failover::serving::{Cause, Event};
         self.invalidations.clear();
         self.end_flights();
+        self.withdrawal_event(withdraw, now_us);
+        withdraw
+    }
+
+    fn withdrawal_event(&mut self, withdraw: Withdraw, now_us: u64) {
+        use crate::failover::serving::{Cause, Event};
         let cause = match withdraw {
             Withdraw::NewerFence { page, fence } => Some(Cause::NewerFence { page, fence }),
             Withdraw::Store(StoreError::Regression(_)) => Some(Cause::Regression),
@@ -4921,7 +4930,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if let Some(cause) = cause {
             self.authority_event(Event::Withdraw(cause), now_us);
         }
-        withdraw
+    }
+
+    /// When [`Fencing::shown`](crate::storage::page_coverage::Fencing::shown) reports a newer fence or a regression, `cover_evidence` sends the serving authority a withdrawal event at `now_us`. `cover_evidence` preserves fencing, held entries, and flights.
+    pub fn cover_evidence(&mut self, reply: &PageReply, now_us: u64) {
+        let shown = (self.coverage.as_ref()).and_then(|fencing| fencing.shown(reply));
+        if let Some(withdraw) = shown {
+            self.withdrawal_event(withdraw, now_us);
+        }
     }
 
     /// Advances the applied coverage position, as [`Storage::advance_coverage`](crate::storage::Storage::advance_coverage), whose promise the caller makes for every event at or below `position`.

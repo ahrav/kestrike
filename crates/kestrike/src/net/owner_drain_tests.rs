@@ -59,6 +59,32 @@ pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
     out
 }
 
+thread_local! {
+    static GATE_READS_TO_LOSS: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// For `reads > 0`, the `reads`-th subsequent call to `gate_read_loses()` on this thread returns `true` and clears
+/// the countdown. A zero count disables the trigger.
+pub(crate) fn lose_at_gate_read(reads: u32) {
+    GATE_READS_TO_LOSS.with(|left| left.set(Some(reads)));
+}
+
+pub(crate) fn gate_reads_to_loss() -> Option<u32> {
+    GATE_READS_TO_LOSS.with(Cell::get)
+}
+
+pub(crate) fn gate_read_loses() -> bool {
+    GATE_READS_TO_LOSS.with(|left| {
+        let lost = left.get() == Some(1);
+        left.set(
+            left.get()
+                .and_then(|reads| reads.checked_sub(1))
+                .filter(|&reads| reads > 0),
+        );
+        lost
+    })
+}
+
 /// The status a refused PUT BEGIN answers, or `None` when the owner grants it authority.
 fn begin_status(scene: &mut Scene<'_, '_>, slot: u16, name: u8) -> Option<Status> {
     let begin = scene.frame(1, Kind::PutBegin, request(slot, 1), name, |_| {});

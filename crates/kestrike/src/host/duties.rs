@@ -192,7 +192,7 @@ use crate::net::{Datagrams, Owner};
 use crate::storage::checkpoint::{
     PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused, required_history,
 };
-use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageReply, PageRequest};
+use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest};
 use crate::storage::store::{AT_ONCE, Read, Store, StoreError, Tally, WatermarkLog};
 use crate::storage::{Disk, Platform, PolledRefusal, PolledReport, Readiness};
 
@@ -772,6 +772,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if requests.is_empty() {
             return None;
         }
+        if !owner.cover_open() {
+            return None;
+        }
         match self.lane.submit(Job::Page { requests }) {
             Ok(()) => self.paging = true,
             Err(job) => {
@@ -964,8 +967,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                         }
                         Ok(Cover::Rebased | Cover::Done) => {}
                         Err(_) => {
-                            let left = replies.as_slice().iter().filter_map(PageReply::error);
-                            client_withdrawn(owner, left, now);
+                            for left in replies.as_slice() {
+                                owner.cover_evidence(left, now);
+                            }
                             return withdrawn(owner);
                         }
                     }
