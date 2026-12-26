@@ -259,7 +259,10 @@ pub enum BindError {
     /// The `network` step also fails where a replay cannot take the host's
     /// route-step lock (`RouteStepLock` in `lock.rs`), or has waited 180
     /// seconds for it, behind the addresses and ahead of the route read:
-    /// its error names the lock and its directory.
+    /// its error names the lock and its directory. A bind's `network` step
+    /// fails the same way where the bind cannot take that lock, or has
+    /// waited 180 seconds for it, ahead of its last capture of the ENI,
+    /// with the ENI unmoved.
     Step {
         step: &'static str,
         error: Option<io::Error>,
@@ -980,7 +983,8 @@ impl<K: Kernel> Binder<K> {
     /// with what that check saw, and refuses with `Changed` when the ENI,
     /// its driver state or its network configuration differs from the
     /// record. The caller holds the ENI's device lock from before this call
-    /// through the move it guards.
+    /// through the move it guards, and the host's route-step lock from ahead
+    /// of this call to the end of that move ([`Self::move_recorded`]).
     fn eni_second_check(
         &self,
         eni: &EniRequest<'_>,
@@ -1016,7 +1020,8 @@ impl<K: Kernel> Binder<K> {
     /// check of the other owners' records against every requested device;
     /// then the ENI's next hops; then the record, and only then the driver
     /// moves, the controller before the ENI, each after its checks and the
-    /// loaded modules' identity repeat.
+    /// loaded modules' identity repeat, the ENI's second check and its move
+    /// under the host's route-step lock ([`Self::move_recorded`]).
     ///
     /// # Errors
     ///
@@ -1070,11 +1075,18 @@ impl<K: Kernel> Binder<K> {
     /// its removal error outranks the refusal, which the next run
     /// reproduces. `Unrestored` keeps the record for `--release`.
     ///
+    /// A bind of an ENI waits up to 180 seconds for the host's
+    /// `RouteStepLock` when another owner's release, rollback or bind of an
+    /// ENI holds the lock. A bind that fails to acquire the lock, including
+    /// on timeout, answers `Step` naming `network`, ahead of the ENI's
+    /// second check and of every driver write for the ENI: it restores a
+    /// controller it moved and removes the record.
+    ///
     /// Each replay of a rollback that restores the ENI waits up to 180
-    /// seconds for the host's `RouteStepLock` when another owner's release
-    /// or rollback holds the lock. If a replay fails to acquire
-    /// `RouteStepLock`, including on timeout, `Unrestored` records the
-    /// `network` step's error regardless of the ENI's device name.
+    /// seconds for the host's `RouteStepLock` when another owner's release,
+    /// rollback or bind of an ENI holds the lock. If a replay fails to
+    /// acquire `RouteStepLock`, including on timeout, `Unrestored` records
+    /// the `network` step's error regardless of the ENI's device name.
     pub fn bind(&self, request: &BindRequest<'_>) -> Result<Mappings, BindError> {
         self.bind_kept(request).0
     }
@@ -1300,6 +1312,23 @@ impl<K: Kernel> Binder<K> {
     /// Every bind holds a device's lock from its ownership check through its
     /// move, so of two binds naming one device, the second finds it locked,
     /// recorded or on `vfio-pci` and moves nothing.
+    ///
+    /// ROUTE-STEP: from ahead of a bind's last capture of an ENI to the end
+    /// of that interface's move, no replay of another owner, a release's or
+    /// a failed bind's rollback's, runs its route step. The ENI's second
+    /// check and its move run under the host's route-step lock
+    /// ([`Self::route_step`]), taken behind the controller's move and let
+    /// go when the ENI's move has ended or failed, ahead of a rollback's
+    /// own acquisition. The detach takes the ENI's addresses off the host,
+    /// and the kernel removes with an address each main-table route whose
+    /// preferred source is that address, on whatever device the route
+    /// stands. A route of another owner's replay that names such a source
+    /// therefore stands at the capture, which refuses the bind with the
+    /// ENI unmoved, or is asked of the kernel behind the detach, which
+    /// refuses it, so that the replay fails its `network` step with its
+    /// record kept. An acquisition that fails, behind a wait of 180
+    /// seconds among others, fails the bind's `network` step ahead of the
+    /// capture: the ENI is noted in no `moved` and gets no driver write.
     fn move_recorded(
         &self,
         request: &BindRequest<'_>,
@@ -1336,6 +1365,10 @@ impl<K: Kernel> Binder<K> {
         }
         if let Some((eni, checked)) = eni {
             let bdf = checked.binding.eni.bdf.clone();
+            // ROUTE-STEP: held from ahead of the ENI's last capture to the end of its move, where the guard
+            // drops. No replay of another owner writes a route in between, so none that names an address
+            // of the ENI as its source is written behind the capture and removed with the address.
+            let _route_step = self.route_step(&bdf)?;
             checkpoint::step("secondCapture", &bdf, || {
                 self.eni_second_check(&eni, request.posture, checked, read)
             })?;
@@ -1351,6 +1384,29 @@ impl<K: Kernel> Binder<K> {
     fn lock_device(&self, bdf: &str) -> Result<DeviceLock, BindError> {
         DeviceLock::acquire(&self.host.under_root(Path::new(DEVICE_LOCKS)), bdf)
             .map_err(BindError::Lock)
+    }
+
+    /// ROUTE-STEP: takes the host's route-step lock ([`RouteStepLock`]) in
+    /// the device lock directory for a step on the ENI at `bdf`: a replay's
+    /// route step ([`Self::restore_net_at`]), or a bind's last capture of
+    /// the ENI and its move ([`Self::move_recorded`]). The caller holds its
+    /// owner lock and the ENI's device lock by then and acquires no lock
+    /// under this one. The lock waits for its holder, for 180 seconds at
+    /// the most.
+    ///
+    /// # Errors
+    ///
+    /// The `network` step, with the device's state and an error that names
+    /// the lock and its directory and carries a [`RouteStepRefusal`], for
+    /// an acquisition that fails, as on a lock directory that no longer
+    /// passes its checks or behind a wait that reached its bound.
+    fn route_step(&self, bdf: &str) -> Result<RouteStepLock, BindError> {
+        let locks = self.host.under_root(Path::new(DEVICE_LOCKS));
+        RouteStepLock::acquire(&locks).map_err(|error| BindError::Step {
+            step: "network",
+            error: Some(RouteStepRefusal::error(&locks, error)),
+            state: self.state(bdf),
+        })
     }
 
     /// Refuses with `OtherOwner` when a mappings file in one of `others`
@@ -1688,13 +1744,14 @@ impl<K: Kernel> Binder<K> {
     /// `link/none` line fails the MAC check, whatever its alias reads.
     ///
     /// ROUTE-STEP: behind the addresses the replay takes the host's
-    /// route-step lock ([`RouteStepLock`]) in the device lock directory and
-    /// holds it from ahead of the route read to its return, behind its last
-    /// route command, and starts each route batch holding the lock's open
-    /// file, which that `ip` keeps to its exit. So no replay of another
-    /// owner on the host makes its route read or runs a route command until
-    /// this replay has returned and each `ip` that writes its routes has
-    /// exited. The
+    /// route-step lock ([`Self::route_step`]) in the device lock directory
+    /// and holds it from ahead of the route read to its return, behind its
+    /// last route command, and starts each route batch holding the lock's
+    /// open file, which that `ip` keeps to its exit. So no replay of
+    /// another owner on the host makes its route read or runs a route
+    /// command, and no bind of another owner makes its last capture of an
+    /// ENI or moves it ([`Self::move_recorded`]), until this replay has
+    /// returned and each `ip` that writes its routes has exited. The
     /// caller holds its owner lock and the ENI's device lock by then, and
     /// the replay acquires no lock under this one. The lock waits for its
     /// holder, for 180 seconds at the most. An acquisition that fails, as
@@ -1777,9 +1834,7 @@ impl<K: Kernel> Binder<K> {
         // until this replay has returned and each `ip` that writes its routes has exited, and then reads
         // the routes this replay wrote. Its addresses stand by then: the address batch above runs ahead of
         // the lock.
-        let locks = self.host.under_root(Path::new(DEVICE_LOCKS));
-        let route_step = RouteStepLock::acquire(&locks)
-            .map_err(|error| failed(RouteStepRefusal::error(&locks, error)))?;
+        let route_step = self.route_step(&binding.eni.bdf)?;
         // The read prints every link line beside the routes, so its run captures up to twice one run's bound.
         let shown = self
             .kernel
@@ -1968,9 +2023,10 @@ impl<K: Kernel> Binder<K> {
     /// now.
     ///
     /// Each replay of a release that restores an ENI waits up to 180
-    /// seconds for the host's `RouteStepLock` when another owner's release
-    /// or rollback holds the lock. If a replay fails to acquire the lock,
-    /// the release keeps the mappings file and fails its `network` step.
+    /// seconds for the host's `RouteStepLock` when another owner's release,
+    /// rollback or bind of an ENI holds the lock. If a replay fails to
+    /// acquire the lock, the release keeps the mappings file and fails its
+    /// `network` step.
     pub fn release(&self, others: &[PathBuf]) -> Result<(), BindError> {
         self.release_kept(others).0.map(drop)
     }

@@ -1,11 +1,14 @@
-//! The host's route-step lock ([`RouteStepLock`]) in a release and in a
-//! failed bind's rollback: its place among the locks a replay holds, and
-//! its wait.
+//! The host's route-step lock ([`RouteStepLock`]) in a release, in a
+//! failed bind's rollback and in a bind of an ENI: its place among the
+//! locks its holder has, its hold and its wait.
 //!
 //! ROUTE-STEP: a replay of the ENI's network state takes the lock last,
 //! behind its owner lock and the ENI's device lock, holds it from ahead of
 //! its route read to behind its last route command, and acquires no lock
-//! under it. A replay that cannot take it runs no route read. A second
+//! under it. A replay that cannot take it runs no route read. A bind of an
+//! ENI takes it behind the same two locks, ahead of its last capture of
+//! the interface, and holds it through the interface's detach; a bind that
+//! cannot take it makes neither that capture nor a driver write. A second
 //! holder waits and goes on once the first lets go. An entry that is a
 //! second name of another file is refused ahead of the wait.
 //! A failed acquisition ends the release's restore under any device name.
@@ -37,6 +40,7 @@ use super::fixture::{
 };
 use super::host::{Kernel, SysfsKernel};
 use super::lock::{DeviceLock, LOCK_NAME, ROUTE_STEP_LOCK, RouteStepLock};
+use super::replay_control;
 use crate::exact_child;
 
 /// The listing of the ENI's addresses that a bind's capture reads.
@@ -260,14 +264,18 @@ fn a_failed_bind_s_rollback_holds_the_route_step_lock_as_a_release_does() {
 /// lock and its directory ahead of the error. A directory stands at the
 /// lock's entry, which no acquisition opens: the entry's type is read on
 /// a pin, and an entry that is no regular file is refused with
-/// `PermissionDenied`.
+/// `PermissionDenied`. The case removes the entry that its own bind left
+/// there first: a bind of an ENI takes the lock and so makes its entry, a
+/// regular file, and no directory is made where an entry stands.
 #[test]
 fn a_release_that_cannot_take_the_route_step_lock_fails_its_network_step_ahead_of_the_route_read() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the bind succeeds");
-    let entry =
-        fs::create_dir(fixture.device_locks().join(ROUTE_STEP_LOCK)).map_err(|error| error.kind());
+    let at = fixture.device_locks().join(ROUTE_STEP_LOCK);
+    let entry = fs::remove_file(&at)
+        .and_then(|()| fs::create_dir(&at))
+        .map_err(|error| error.kind());
     let recorded = || fs::read(mappings_path(&fixture.state_dir())).ok();
     let bound = recorded();
     binder.kernel.runs.borrow_mut().clear();
@@ -305,14 +313,19 @@ fn a_release_that_cannot_take_the_route_step_lock_fails_its_network_step_ahead_o
 
 /// The rename tests whether a route-step lock failure triggers a restore
 /// retry under `eth0`. A second address batch or a retry wait exposes that
-/// retry.
+/// retry. The directory that refuses the lock is made behind the removal
+/// of the entry that the case's own bind left: a bind of an ENI takes the
+/// lock and so makes its entry, a regular file, and no directory is made
+/// where an entry stands.
 #[test]
 fn a_failed_route_step_acquisition_ends_the_restore_under_a_new_device_name() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the bind succeeds");
-    let entry =
-        fs::create_dir(fixture.device_locks().join(ROUTE_STEP_LOCK)).map_err(|error| error.kind());
+    let at = fixture.device_locks().join(ROUTE_STEP_LOCK);
+    let entry = fs::remove_file(&at)
+        .and_then(|()| fs::create_dir(&at))
+        .map_err(|error| error.kind());
     let net = fixture.root.join("sys/class/net");
     let (named, renamed) = (net.join("ens6"), net.join("eth0"));
     let rename = {
@@ -585,5 +598,80 @@ fn a_release_starts_each_route_batch_holding_the_route_step_lock_s_file_and_no_o
         ),
         "(the release's answer, each run that was started holding a file: its commands, and whether the \
          file is the route-step lock's entry)"
+    );
+}
+
+/// A bind of the ENI takes the route-step lock ahead of its last capture
+/// of the interface and holds it through the interface's detach, behind
+/// its owner lock and the ENI's device lock, and holds none once it
+/// returned. The case reads the fixture's locked entries ahead of the
+/// second check's call, so ahead of every read of that capture, at the
+/// bind's write that unbinds the ENI from `ena`, and behind the return.
+///
+/// The wrong builds this rejects: a lock taken behind the capture's
+/// listings, which a route written during those reads can miss, and a
+/// lock let go ahead of the detach.
+#[test]
+fn a_bind_holds_the_route_step_lock_from_its_last_capture_of_an_eni_through_its_detach() {
+    let fixture = Rc::new(Fixture::new(4096));
+    let binder = new_binder(&fixture);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let look = {
+        let (fixture, seen) = (Rc::clone(&fixture), Rc::clone(&seen));
+        move || seen.borrow_mut().push(locked(&fixture))
+    };
+    let at_the_capture = replay_control::ahead_of("secondCapture", look.clone());
+    let at_the_detach = ("ena/unbind", Box::new(look.clone()) as Action);
+    binder.kernel.before_write.replace(Some(at_the_detach));
+    let bound = bind_eni(&binder, None, &FakeMetadata::new()).map(drop);
+    drop(at_the_capture);
+    look();
+    let [_, held, _, none] = taken_last();
+    assert_eq!(
+        (bound.map_err(|error| format!("{error:?}")), seen.take()),
+        (Ok(()), vec![held.clone(), held, none]),
+        "(the bind's answer, the locked entries ahead of its last capture of the ENI, at the ENI's unbind \
+         from ena and behind the bind)"
+    );
+}
+
+/// A bind that cannot take the route-step lock fails its `network` step
+/// ahead of its last capture of the ENI: it makes no second read of the
+/// ENI's addresses and no driver write, leaves the ENI on `ena` and no
+/// record, and its line names the lock and its directory ahead of the
+/// error. A directory stands at the lock's entry, in a device lock
+/// directory that an acquisition made.
+///
+/// The wrong build this rejects is a bind that goes on to its capture and
+/// its move where the lock's acquisition failed.
+#[test]
+fn a_bind_that_cannot_take_the_route_step_lock_fails_its_network_step_with_the_eni_unmoved() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    drop(fixture.lock_device(ENI_BDF));
+    let entry =
+        fs::create_dir(fixture.device_locks().join(ROUTE_STEP_LOCK)).map_err(|error| error.kind());
+    let answer = bind_eni(&binder, None, &FakeMetadata::new());
+    let runs = binder.kernel.runs.borrow();
+    let captures = runs.iter().filter(|run| *run == SHOW_ADDR).count();
+    let named = format!(
+        "network failed: the route-step lock in {}: {}; device now ",
+        fixture.device_locks().display(),
+        io::Error::from(io::ErrorKind::PermissionDenied)
+    );
+    let line = answer.as_ref().map(drop).map_err(ToString::to_string);
+    assert_eq!(
+        (
+            entry,
+            line.is_err_and(|line| line.starts_with(&named)),
+            captures,
+            binder.kernel.writes.borrow().len(),
+            fixture.host.driver(ENI_BDF).as_deref(),
+            mappings_path(&fixture.state_dir()).exists(),
+        ),
+        (Ok(()), true, 1, 0, Some("ena"), false),
+        "(the directory made at the lock's entry, the bind's line names the network step, the lock and its \
+         directory ahead of the refusal, the reads of the ENI's addresses, the driver writes, the ENI's \
+         driver, a record left): {answer:?} behind {runs:?}"
     );
 }

@@ -355,9 +355,9 @@ aliases with no newline, and aliases with no backslash ahead of
 files in which each name stands for one value and no name spells
 another value's number, with each built-in name at its built-in value
 and each recorded name at its value through the release; one device
-lock directory, `/run/kestrike-bind`, that every release and every
-rollback of the host reaches, so that all share its entry
-`route-step.lock`; and
+lock directory, `/run/kestrike-bind`, that every bind of an ENI, every
+release and every rollback of the host reaches, so that all share its
+entry `route-step.lock`; and
 mappings files that the
 bind tool alone writes. The host gate that admits a host to serve
 establishes none of them.
@@ -456,6 +456,19 @@ beside which another process sets the device's block size between the
 bind's two claims, and the count reads neither of the namespace's two
 character devices. So nothing may start on the volume, or set its
 block size, while a bind of it runs.
+
+A bind of an ENI takes the host's route-step lock, the entry
+`route-step.lock` of the device lock directory `/run/kestrike-bind`,
+ahead of its second check of the ENI and holds it to the end of the
+ENI's move to `vfio-pci`; a bind of a volume alone takes no such lock.
+It waits for each holder ahead of it, another owner's release, rollback
+or bind of an ENI, for 180 seconds at the most, prints nothing while it
+waits and keeps its owner lock, its device locks and its record that
+long. A bind that cannot take that lock, or that has waited for it for
+180 seconds, fails at its `network` step ahead of that check and of
+every driver write of the ENI: its line names `the route-step lock in
+<directory>` ahead of the error, the ENI stays on `ena`, a controller
+that the bind had moved returns to `nvme`, and the record is removed.
 
 A bind admits the ENI's network state only inside the domain release
 restores: its MTU, link state, global IPv4 addresses and main-table IPv4
@@ -572,10 +585,22 @@ of the device lock directory `/run/kestrike-bind`, and so does the
 rollback of a failed bind: a release waits there while another owner's
 release or rollback reads and writes its routes, for one route read and
 the route commands behind it, and then reads the routes that owner
-wrote. It waits for each holder ahead of it in turn, for 180 seconds at
+wrote. A bind of an ENI holds that lock as well, from ahead of its last
+read of the ENI's network state to the end of the ENI's move to
+`vfio-pci`, so that no release and no rollback of another owner writes
+a route in between: the ENI's leave takes its addresses off the host,
+and the kernel removes with an address each main-table route whose
+`src` is that address, on whatever device it stands. A release waits
+there for such a bind as well, for the reads of that check and the
+three driver writes of the move, which the tool does not bound. Behind
+the ENI's leave the kernel refuses a recorded route whose `src` is one
+of that ENI's addresses, and the release fails at its `network` step
+with the mappings file kept. A release waits for each holder ahead of
+it in turn, for 180 seconds at
 the most in each replay of its network state, prints nothing while it
 waits and keeps its owner lock and its
-device locks that long; a release that is stopped and has not ended
+device locks that long; a release or a bind that is stopped and has not
+ended
 keeps the lock, and while it does each other owner's release waits its
 180 seconds and then fails its `network` step with the mappings file
 kept. So the

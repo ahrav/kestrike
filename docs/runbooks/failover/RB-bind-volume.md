@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -1417,7 +1417,12 @@ What the read does not see:
   a record it refuses as well: the lines judge, and the exit status alone judges nothing.
 - **Timeout:** `{bind_wait}`, on the operator's clock, from the start of this step's command to its return; a new
   run of this step starts it again. Wait for the tool's last line: `bound`, or a refusal's first line. The tool
-  prints nothing while its readings wait, and it holds its owner lock, its device locks and its record that long. At
+  prints nothing while its readings wait, and it holds its owner lock, its device locks and its record that long. A
+  bind that takes the ENI also prints nothing while it waits for the host's route-step lock, the entry
+  `route-step.lock` of `/run/kestrike-bind`, for 180 seconds at the most: it takes that lock ahead of the ENI's
+  second check, behind the controller's move where it takes the volume too, and holds it through the ENI's move
+  (`Binder::move_recorded` in `bind/binder.rs`), and a release, a failed bind's rollback or such a bind of another
+  owner on `{bind_host}` can hold it meanwhile. At
   `{bind_wait}` with no return, and where the tool or its session ended with no line: leave the process as it is,
   press no key in its terminal, signal nothing, run no release and no second bind, and open no node of the
   namespace. From a second root shell, read the record and its devices with the inspector of the build that the bind
@@ -1590,7 +1595,8 @@ What the read does not see:
     another node than that path. Under each cause the line is a refusal: the check had no
     answer, the controller is still on `nvme`, and no later step follows it. Run step 2 and this step again,
     and where the refusal stays escalate to `{escalation_owner}` with the output.
-  - The tool has printed no line by `{bind_wait}`: it can still be waiting in a reading, with its locks held, and
+  - The tool has printed no line by `{bind_wait}`: it can still be waiting in a reading or, where it takes the
+    ENI, for the host's route-step lock, with its locks held, and
     can still move the controller. `{bind_wait}` is the point at which a bind that has printed no line is escalated,
     and no proof that the tool has ended. Each of the second check's three readings of the processes waits for a
     window in which the host starts no task, through 300 windows of one pass over the process table and 100 ms each
@@ -1607,7 +1613,12 @@ What the read does not see:
     check's closing windows, where each of its four checks runs to its last window, is four times those times,
     488 s, 1,228 s and 2,088 s, and with its three waits 518 s, 1,258 s and 2,118 s. The first check, which makes
     no closing pass and can be made four times with three waits of its own as well, 30 s, the rounds of each
-    reading and the bind's other steps come on top, and no run timed them. A site sets `{bind_wait}` at or above
+    reading and the bind's other steps come on top, and no run timed them. For a bind that takes the ENI the
+    wait for the host's route-step lock, 180 s at the most, comes on top as well. The tool bounds none of the
+    three driver writes of a device's move, to `driver_override`, `unbind` and `bind`: each returns when the
+    kernel has made it. The ENI's three are made under the route-step lock, so a bind whose write to `unbind`
+    does not return keeps that lock, and each release of another owner on `{bind_host}` then waits its 180 s
+    and fails its `network` step with its record kept. A site sets `{bind_wait}` at or above
     the fit of four checks and three waits for the largest table of its
     hosts, since a shorter wait escalates a bind that can still answer; the fit is no run, no run timed a check
     made again, and the longest refusal timed took 232.7 s. `ls -d /proc/[0-9]* | wc -l` prints the host's count
@@ -2106,6 +2117,20 @@ What the read does not see:
     In a bind that takes the volume too, `Eni(Metadata("<path>"))` can come from the ENI's second check behind the
     controller's move to `vfio-pci` and its return to `nvme`: there run step 1 again from its first block ahead
     of step 2, and take no name from the earlier run.
+  - `kestrike-bind: network failed: the route-step lock in <directory>: <error>; device now <state>`, for a bind
+    that takes the ENI: the tool could not take the host's route-step lock, the entry `route-step.lock` of the
+    device lock directory that the line names, which a bind takes ahead of the ENI's second check and holds
+    through the ENI's move. The ENI did not move: the tool wrote no driver attribute for it, `<state>` names it
+    on `ena`, and the tool's record is removed. In a bind that takes the volume too the controller had moved to
+    `vfio-pci` by then, and the tool returned it to `nvme` ahead of this line. Where `<error>` reads
+    `its holder kept it past the wait's bound of 180s`, a release, a failed bind's rollback or a bind of an ENI
+    by another owner on `{bind_host}` held the lock through the tool's whole wait: once that owner's operator
+    confirms that its `kestrike-bind` command returned, run step 2 and this step again, with step 1 from its
+    first block ahead of them where the bind took the volume, and take no name from the earlier run. Where no
+    such command was running, where its return is not confirmed within `{bind_wait}`, where `<error>` reads
+    anything else, as for a lock directory that fails the tool's checks or an entry that has a second name, or
+    where the refusal stays, escalate to `{escalation_owner}` with the output and that of
+    `ls -lna <directory>`.
   - A refusal that a slip of this step's command, or of a file it names, causes prints its first line as each item
     below gives it. Behind it the tool prints `kestrike-bind: cause:` with the condition that failed, with the path,
     option, module or texts compared it holds, and `kestrike-bind: remedy:` with the tool's act for it. A usage line

@@ -27,12 +27,26 @@
 //! `src`, is that address, on whatever device the route stands. And the
 //! kernel refuses a route whose preferred source is no address of the
 //! host, with `EINVAL`.
+//!
+//! A third case binds one owner's interface while the other owner's
+//! release runs, over the same scripted host. The second owner's record
+//! holds a gateway route whose preferred source is the first interface's
+//! address, and its release starts between the bind's last capture of the
+//! first interface and the bind's first driver write. A bind holds the
+//! host's route-step lock from ahead of that capture to the end of the
+//! interface's move, so the release waits there, and behind the detach
+//! the kernel refuses its route, whose source has left the host: the
+//! release fails with its record kept. A bind that held no such lock
+//! would let the release restore the route and remove its record ahead of
+//! the detach, which then takes the route off the host with the address.
 
+use std::cell::Cell;
 use std::fs::{self, File};
 use std::io;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::rc::Rc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::binder::{BindRequest, Binder, EniRequest, mappings_path};
@@ -40,13 +54,20 @@ use super::binder_tests::{
     ALLOWLISTED, PEERS, SECONDARY_BDF, bind_eni, new_binder, with_secondary,
 };
 use super::eni::{HostRoutes, IP_SHOW};
-use super::fixture::{ENI_BDF, FakeKernel, FakeMetadata, Fixture, lock_requests, neighbor_entry};
+use super::fixture::{
+    ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, lock_requests, neighbor_entry,
+};
 use super::host::{Host, Kernel, Started, run_once_finished};
 use super::lock::ROUTE_STEP_LOCK;
+use super::mappings::Mappings;
 
 /// The gateway route both records hold: one destination and one metric, and
 /// no address of either interface derives it.
 const GATEWAY_ROUTE: &str = "10.9.0.0/16 via 10.0.1.1";
+/// The gateway route of the second owner's record in the case of a bind
+/// beside a release: its preferred source is the first interface's
+/// address.
+const SOURCED_ROUTE: &str = "10.9.0.0/16 via 10.0.1.1 src 10.0.1.5";
 /// The ENI ID the fixture's metadata gives its second interface.
 const SECOND_ENI: &str = "eni-0bbbbbbbbbbbbbbbb";
 /// How long a route read's answer is held back for the other release, and
@@ -99,14 +120,16 @@ fn source(words: &str) -> Option<&str> {
     words.next()
 }
 
-/// What the scripted host holds for the two releases.
+/// What the scripted host holds for the two owners.
 #[derive(Default)]
 struct Held {
     /// The host's main-table routes, in the kernel's order under each key:
     /// each route's words as `ip` lists it by device, and the interface
     /// index of its device.
     routes: Vec<(String, u32)>,
-    /// The interfaces whose address a release has put back.
+    /// The interfaces that hold their address on the host: each whose
+    /// address a release has put back, and each that a case starts on
+    /// `ena`.
     addressed: Vec<Interface>,
     /// The route reads made so far.
     reads: usize,
@@ -187,7 +210,7 @@ impl Held {
     }
 }
 
-/// The scripted host the two releases share: the routes it holds, and the
+/// The scripted host the two owners share: the routes it holds, and the
 /// device locks' directory of the fixture's host.
 struct Routes {
     held: Mutex<Held>,
@@ -246,23 +269,44 @@ impl Routes {
         }
     }
 
+    /// Waits until a release has ended or waits on the route-step lock of
+    /// the device locks' directory, and returns whether one waits there.
+    fn await_an_end_or_a_wait(&self) -> bool {
+        let until = Instant::now() + HELD;
+        let waits = || lock_requests(&self.locks).contains(&(ROUTE_STEP_LOCK.to_owned(), true));
+        let mut held = self.held();
+        loop {
+            if held.ended > 0 {
+                return false;
+            }
+            if waits() {
+                return true;
+            }
+            assert!(
+                Instant::now() < until,
+                "the release neither ended nor waited on the route-step lock"
+            );
+            held = self.looked(held);
+        }
+    }
+
     fn ended(&self) {
         self.held().ended += 1;
         self.changed.notify_all();
     }
 }
 
-/// The fake kernel of one release over the scripted host: it takes the
-/// release's route commands to the host's routes and answers the release's
-/// route read from them, takes its interface off the host's routes where a
-/// write unbinds it from `ena`, and leaves every other run and write to
-/// the fake kernel. It holds the release's record to its place at each
-/// route command it takes.
+/// The fake kernel of one owner's release or bind over the scripted host:
+/// it takes a release's route commands to the host's routes and answers
+/// its route read from them, takes its interface off the host's routes
+/// where a write unbinds it from `ena`, as a bind's detach does, and
+/// leaves every other run and write to the fake kernel. It holds a
+/// release's record to its place at each route command it takes.
 struct Hosted<'r> {
     inner: FakeKernel,
     routes: &'r Routes,
     interface: Interface,
-    /// The mappings file of the release's state directory.
+    /// The mappings file of the owner's state directory.
     record: PathBuf,
 }
 
@@ -416,6 +460,37 @@ fn release(
 /// One host of the fixture's kind with a second interface, and its metadata.
 type Tree = (Fixture, FakeMetadata);
 
+/// Binds the second interface of `tree` under a state directory of its
+/// own, with `gateway` behind its prefix route in its record, and returns
+/// that directory.
+fn second_bound((fixture, metadata): &Tree, gateway: &str) -> PathBuf {
+    let state_dir = fixture.root.join("owner-2");
+    fs::create_dir_all(&state_dir).expect("premise: the second owner's state directory");
+    let binder = Binder {
+        state_dir: state_dir.clone(),
+        ..new_binder(fixture)
+    };
+    let listing = format!("ip -4 -o route show table all dev {}", SECOND.name);
+    let routes = Some(format!("{} \n{gateway} \n", SECOND.prefix));
+    binder.kernel.outputs.borrow_mut().insert(listing, routes);
+    let entry = neighbor_entry("10.0.1.9", Some("0a:00:00:00:01:09"), "REACHABLE");
+    fixture.neighbor(SECOND.name, &entry);
+    let manifest = Fixture::manifest_of(&fixture.host);
+    let request = BindRequest {
+        device: None,
+        eni: Some(EniRequest {
+            id: SECOND_ENI,
+            peers: &PEERS[..1],
+            metadata,
+        }),
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: &[],
+    };
+    (binder.bind(&request)).expect("premise: the second owner's bind succeeds");
+    state_dir
+}
+
 /// What two releases at once left: each release's answer, whether each
 /// record stayed, each interface's driver, and the interface index of each
 /// device that holds the gateway route on the scripted host.
@@ -437,41 +512,14 @@ struct Left {
 /// its own, as two owners have where a deployment gives each another
 /// `/run/kestrike-bind`: such owners share no route-step lock.
 fn released_at_once(first: &Tree, second: &Tree) -> Left {
-    let captured = |interface: Interface| {
-        (
-            format!("ip -4 -o route show table all dev {}", interface.name),
-            Some(format!("{} \n{GATEWAY_ROUTE} \n", interface.prefix)),
-        )
-    };
     let binder = new_binder(&first.0);
-    let (listing, routes) = captured(FIRST);
+    let listing = format!("ip -4 -o route show table all dev {}", FIRST.name);
+    let routes = Some(format!("{} \n{GATEWAY_ROUTE} \n", FIRST.prefix));
     binder.kernel.outputs.borrow_mut().insert(listing, routes);
     bind_eni(&binder, None, &first.1).expect("premise: the first owner's bind succeeds");
     // The first interface is on `vfio-pci` from here on, and its routes are off the host.
-    let (fixture, metadata) = second;
-    let second_dir = fixture.root.join("owner-2");
-    fs::create_dir_all(&second_dir).expect("premise: the second owner's state directory");
-    let binder = Binder {
-        state_dir: second_dir.clone(),
-        ..new_binder(fixture)
-    };
-    let (listing, routes) = captured(SECOND);
-    binder.kernel.outputs.borrow_mut().insert(listing, routes);
-    let entry = neighbor_entry("10.0.1.9", Some("0a:00:00:00:01:09"), "REACHABLE");
-    fixture.neighbor(SECOND.name, &entry);
-    let manifest = Fixture::manifest_of(&fixture.host);
-    let request = BindRequest {
-        device: None,
-        eni: Some(EniRequest {
-            id: SECOND_ENI,
-            peers: &PEERS[..1],
-            metadata,
-        }),
-        posture: ALLOWLISTED,
-        wc: &manifest,
-        others: &[],
-    };
-    (binder.bind(&request)).expect("premise: the second owner's bind succeeds");
+    let fixture = &second.0;
+    let second_dir = second_bound(second, GATEWAY_ROUTE);
     drop(binder);
 
     let routes = Routes {
@@ -553,4 +601,131 @@ fn two_releases_that_share_no_route_step_lock_leave_one_route_written_over() {
         left.holders
     );
     each_route_stands(left);
+}
+
+/// A bind of one owner beside a release of another, over one scripted
+/// host. The second owner's record holds a gateway route whose preferred
+/// source is the address of the first owner's interface, which stands on
+/// `ena` with that address. The first owner binds its interface, and the
+/// second owner's release starts, on a thread of its own, at the bind's
+/// first driver write of the interface: behind the bind's last capture and
+/// ahead of its detach. The bind goes on once the release has ended or
+/// waits on the route-step lock.
+///
+/// The release waits there for the bind's move, the bind ends `Ok`, and
+/// the release then fails its `network` step on the route the kernel
+/// refuses, since the route's source left the host with the detach. Its
+/// record stands as its bind wrote it, and no device holds the route.
+///
+/// The wrong build this rejects is a bind that holds no route-step lock
+/// across its last capture and its move: there the release restores the
+/// route and removes its record inside the gap, and the detach then takes
+/// the route off the host with the address, behind a release that ended
+/// `Ok`.
+#[test]
+fn a_release_beside_another_owner_s_bind_waits_for_the_move_and_keeps_its_record() {
+    let tree = with_secondary();
+    let (fixture, metadata) = &tree;
+    let second_dir = second_bound(&tree, SOURCED_ROUTE);
+    let record = mappings_path(&second_dir);
+    let recorded = fs::read(&record).ok();
+    let sourced = Mappings::read(&record).is_ok_and(|mappings| {
+        let routes = mappings.eni.map(|eni| eni.net.routes);
+        routes.is_some_and(|routes| routes.iter().any(|route| route == SOURCED_ROUTE))
+    });
+    // The first interface stands on `ena` with its address and the prefix route the kernel derives from it.
+    let routes = Arc::new(Routes {
+        held: Mutex::new(Held {
+            routes: vec![(FIRST.prefix.to_owned(), FIRST.index)],
+            addressed: vec![FIRST],
+            ..Held::default()
+        }),
+        changed: Condvar::new(),
+        locks: fixture.device_locks(),
+        readers: 1,
+    });
+    let binder = Binder {
+        host: fixture.host.clone(),
+        kernel: Hosted {
+            inner: FakeKernel::new(&fixture.host),
+            routes: &routes,
+            interface: FIRST,
+            record: mappings_path(&fixture.state_dir()),
+        },
+        state_dir: fixture.state_dir(),
+    };
+    let (started, waited) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(None)));
+    let in_the_gap = {
+        let (host, routes, state_dir) = (fixture.host.clone(), Arc::clone(&routes), second_dir);
+        let (started, waited) = (Rc::clone(&started), Rc::clone(&waited));
+        move || {
+            let host_of = Arc::clone(&routes);
+            let released = std::thread::spawn(move || release(&host, &host_of, state_dir, SECOND));
+            started.set(Some(released));
+            waited.set(Some(routes.await_an_end_or_a_wait()));
+        }
+    };
+    let first_write = ("0000:00:06.0/driver_override", Box::new(in_the_gap) as _);
+    binder.kernel.inner.before_write.replace(Some(first_write));
+    let manifest = Fixture::manifest_of(&fixture.host);
+    let request = BindRequest {
+        device: None,
+        eni: Some(EniRequest {
+            id: ENI,
+            peers: &PEERS,
+            metadata,
+        }),
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: &[],
+    };
+    let bound = binder.bind(&request).map(drop);
+    let bound = bound.map_err(|error| format!("{error:?}"));
+    let released = started.take().map(|released| {
+        let ended = released.join();
+        ended.unwrap_or_else(|_| Err("the release panicked".to_owned()))
+    });
+    let holders: Vec<u32> = (routes.held().routes.iter())
+        .filter(|(words, _)| words == SOURCED_ROUTE)
+        .map(|(_, index)| *index)
+        .collect();
+    let kept = fs::read(&record).ok();
+    let drivers = [ENI_BDF, SECONDARY_BDF].map(|bdf| fixture.host.driver(bdf));
+    assert_eq!(
+        (ENI_BDF, sourced, recorded.is_some(), released.is_some()),
+        ("0000:00:06.0", true, true, true),
+        "premise: (the first interface's address, which the armed write names; the second owner's record \
+         holds the route with its source; the record's bytes read; the release started at that write)"
+    );
+    assert!(
+        kept.is_some() || holders == [SECOND.index],
+        "a release removed its record and its route is off the host: the bind answered {bound:?}, the \
+         release {released:?}, and the devices {holders:?} hold the route"
+    );
+    // The kernel's refusal of the route, `EINVAL`, as the release's `network` step carries it.
+    let refused = "Step { step: \"network\", error: Some(Os { code: 22, ";
+    let failed = matches!(&released, Some(Err(answer)) if answer.starts_with(refused));
+    let on = |driver: &str| Some(driver.to_owned());
+    assert_eq!(
+        (
+            waited.get(),
+            bound,
+            failed,
+            kept == recorded,
+            holders,
+            drivers
+        ),
+        (
+            Some(true),
+            Ok(()),
+            true,
+            true,
+            Vec::new(),
+            [on("vfio-pci"), on("ena")]
+        ),
+        "(the release waited on the route-step lock between the bind's last capture and its detach, the \
+         bind's answer, the release failed its network step on the route the kernel refused, the \
+         release's record as its bind wrote it, the devices that hold the route, each interface's \
+         driver): the release answered {released:?}"
+    );
 }
