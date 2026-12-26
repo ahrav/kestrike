@@ -192,7 +192,7 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   run that is killed, that parks or whose receipt line fails ahead of the rename leaves the lines it wrote in
   the partial receipt and the receipt's name as it stood. A next run at that path is refused while the partial
   receipt stands, and the refusal's line gives its rule: a partial receipt of a run that was killed or parked,
-  or that ended on a failure whose act keeps the volume, is evidence, so start no run and escalate to
+  or that ended on an error or on a failure whose act keeps the volume, is evidence, so start no run and escalate to
   `{escalation_owner}` with it; only where that run's act was a rerun, or the entry is no run's, move it to
   another name, which keeps its lines, and run again. Across a power cut only what a
   sync covered is kept: the run syncs the partial receipt once, ahead of the rename, so a partial receipt can

@@ -2155,7 +2155,7 @@
           "A run refused before its first receipt write leaves an earlier receipt as it stood. A receipt that is a regular file at its own name keeps its bytes until the run concludes",
           "Behind the `concluded` line the run syncs the partial receipt, renames it over the receipt's name and syncs the directory",
           "A run that is killed, that parks or whose receipt line fails ahead of the rename leaves the lines it wrote in the partial receipt and the receipt's name as it stood",
-          "a partial receipt of a run that was killed or parked, or that ended on a failure whose act keeps the volume, is evidence, so start no run and escalate to `{escalation_owner}` with it",
+          "a partial receipt of a run that was killed or parked, or that ended on an error or on a failure whose act keeps the volume, is evidence, so start no run and escalate to `{escalation_owner}` with it",
           "A receipt reached through a symbolic link, `/dev/stdout`, `/dev/stderr` and a descriptor's path among them, takes its lines in place",
           "Each receipt line has 30 seconds from the start of its own write. The opening of the partial receipt, the `inputs` line and the first record share one such bound, which does not cover the open",
           "the run's last line names the receipt: it is not confirmed as this run's whole receipt, and the lines the run wrote stand in the partial receipt where that file stands, or in a receipt that took its lines in place or whose rename had begun",

@@ -496,9 +496,9 @@ impl<'p> Entry<'p> {
                 "receipt: {shown}{PARTIAL_SUFFIX} exists and keeps what it holds: a run that was killed, that \
                  parked or whose receipt was not published leaves its lines in a file of that name. Read the \
                  entry and that run's printed lines ahead of any run on its volume. Where that run was killed \
-                 or parked, or its act keeps the volume, start no run and escalate with the entry. Where its \
-                 act was a rerun, or the entry is no run's, move the entry to another name, which keeps what \
-                 it holds, and run again"
+                 or parked, ended on an error, or its act keeps the volume, start no run and escalate with the \
+                 entry. Where its act was a rerun, or the entry is no run's, move the entry to another name, \
+                 which keeps what it holds, and run again"
             )),
         }
     }

@@ -177,11 +177,11 @@ the run with `<path>.partial exists`, and where one appears behind the open
 the run's first line fails with `File exists`. The entry keeps its bytes
 either way. Read an entry that stands there, and the lines of the run that
 left it, ahead of any run on that run's volume: where that run was killed
-or parked, or ended on a failure whose act keeps the volume, start no run
-and escalate with the entry; where its act was a rerun, or the entry is no
-run's, move it to another name, which keeps what it holds, before the
-next run at the path. Ahead of its first byte the partial receipt takes the
-owner, the group, the access ACL and the permission bits of the receipt
+or parked, or ended on an error or on a failure whose act keeps the
+volume, start no run and escalate with the entry; where its act was a
+rerun, or the entry is no run's, move it to another name, which keeps
+what it holds, before the next run at the path. Ahead of its first byte
+the partial receipt takes the owner, the group, the access ACL and the permission bits of the receipt
 that stood, and no other attribute of that file. A run that is neither root
 nor the receipt's owner cannot give a file that owner and is refused at the
 open, and so is a run that cannot give the group, the ACL or the permission
