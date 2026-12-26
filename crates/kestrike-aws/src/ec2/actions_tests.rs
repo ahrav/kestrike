@@ -2171,9 +2171,10 @@ fn a_wire_that_sends_again_fails_the_one_attempt_check() {
 }
 
 /// The adapter builds for an EC2 client of the zone's region with a spec of
-/// `io2` values that holds the replacement layout.
+/// `io2` values, and `create` refuses a layout wider than a volume of the
+/// spec holds.
 #[test]
-fn the_adapter_builds_only_for_its_zone_and_a_spec_that_holds_the_layout() {
+fn the_adapter_builds_only_for_its_zone_and_an_io2_spec_and_creates_only_a_layout_the_spec_holds() {
     for (region, name, served) in ZONE_NAMES {
         let standard = name
             .strip_prefix(region)
