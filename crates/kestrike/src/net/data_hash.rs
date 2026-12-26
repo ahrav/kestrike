@@ -1,4 +1,4 @@
-//! POLYVAL (RFC 8452) of a GET DATA body under its session's data key: the digest a DATA frame's tag covers in the body's place.
+//! POLYVAL (RFC 8452) hashes a body under a 16-byte key.
 //!
 //! Invariants owned by this module:
 //!
