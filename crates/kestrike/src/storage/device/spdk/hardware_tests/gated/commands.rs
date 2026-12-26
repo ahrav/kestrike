@@ -1249,8 +1249,6 @@ impl Readying {
                 (None, Some(vec![why]))
             }
         };
-        #[cfg(not(test))]
-        drop(writer);
         Self {
             done,
             #[cfg(test)]
