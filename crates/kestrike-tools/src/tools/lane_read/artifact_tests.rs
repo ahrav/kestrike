@@ -250,3 +250,175 @@ fn archive_rows_off_the_form_of_a_row_are_refused() {
     );
     assert_eq!(absent.answer, refused(reason));
 }
+
+fn apart(artifact: &std::path::Path, entries: &[&std::path::Path]) -> Result<String, Stop> {
+    let entries: Vec<std::ffi::OsString> = entries.iter().map(|entry| entry.into()).collect();
+    let what = std::ffi::OsStr::new("the artifact reference");
+    super::provisioned_apart(what, artifact.as_os_str(), &entries)
+}
+
+fn taken(artifact: &std::path::Path, entry: &std::path::Path) -> Result<String, Stop> {
+    refused(format!(
+        "the artifact reference {} is at {}, a file the lane removes at its start; provision it \
+         under another name",
+        artifact.display(),
+        entry.display()
+    ))
+}
+
+#[test]
+fn a_reference_at_a_removed_entry_is_refused_under_each_spelling_of_its_directory() {
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new("provisioned-apart");
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).expect("the evidence directory is made");
+    symlink(&evidence, scratch.0.join("linked")).expect("the directory link is made");
+    fs::write(evidence.join("pins.txt"), published()).expect("the reference is written");
+    let (exit, pins) = (evidence.join("exit.txt"), evidence.join("pins.txt"));
+    for spelled in [
+        "evidence/pins.txt",
+        "evidence/./pins.txt",
+        "linked/pins.txt",
+    ] {
+        let artifact = scratch.0.join(spelled);
+        assert_eq!(
+            apart(&artifact, &[&exit, &pins]),
+            taken(&artifact, &pins),
+            "{spelled}"
+        );
+    }
+    let through = scratch.0.join("linked/pins.txt");
+    assert_eq!(apart(&pins, &[&through]), taken(&pins, &through));
+}
+
+#[test]
+fn a_reference_that_a_removal_leaves_in_place_gives_an_empty_answer() {
+    let scratch = Scratch::new("provisioned-apart");
+    let (evidence, provisioned) = (scratch.0.join("evidence"), scratch.0.join("provisioned"));
+    for directory in [&evidence, &provisioned] {
+        fs::create_dir(directory).expect("the directory is made");
+    }
+    let (exit, pins) = (evidence.join("exit.txt"), evidence.join("pins.txt"));
+    let outside = provisioned.join("pins.txt");
+    let beside = evidence.join("artifact-reference.json");
+    for artifact in [&outside, &beside] {
+        fs::write(artifact, published()).expect("the reference is written");
+        assert_eq!(apart(artifact, &[&exit, &pins]), Ok(String::new()));
+    }
+    fs::hard_link(&outside, &pins).expect("the second name is made");
+    assert_eq!(apart(&outside, &[&exit, &pins]), Ok(String::new()));
+}
+
+#[test]
+fn a_link_into_a_removed_entry_and_a_removed_link_are_each_refused() {
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new("provisioned-apart");
+    let (evidence, provisioned) = (scratch.0.join("evidence"), scratch.0.join("provisioned"));
+    for directory in [&evidence, &provisioned] {
+        fs::create_dir(directory).expect("the directory is made");
+    }
+    let (pins, run) = (evidence.join("pins.txt"), evidence.join("run.txt"));
+    fs::write(&pins, published()).expect("the reference is written");
+    let link = provisioned.join("artifact.json");
+    symlink(&pins, &link).expect("the link to the entry is made");
+    assert_eq!(apart(&link, &[&run, &pins]), taken(&link, &pins));
+    let outside = provisioned.join("outside.json");
+    fs::write(&outside, published()).expect("the reference is written");
+    symlink(&outside, &run).expect("the removed link is made");
+    assert_eq!(apart(&run, &[&run, &pins]), taken(&run, &run));
+    assert_eq!(apart(&outside, &[&run]), Ok(String::new()));
+    let chained = provisioned.join("chained.json");
+    symlink("../evidence/run.txt", &chained).expect("the link to the removed link is made");
+    assert_eq!(apart(&chained, &[&pins, &run]), taken(&chained, &run));
+    assert_eq!(apart(&chained, &[&pins]), Ok(String::new()));
+    let (first, second) = (provisioned.join("first"), provisioned.join("second"));
+    symlink(&second, &first).expect("the first link of the loop is made");
+    symlink(&first, &second).expect("the second link of the loop is made");
+    let Err(stop) = apart(&first, &[&pins]) else {
+        panic!("a loop of links gives no answer");
+    };
+    let looped = io::Error::from_raw_os_error(libc::ELOOP);
+    assert_eq!(
+        (stop.code, stop.stderr),
+        (3, format!("{}: {looped}", first.display()))
+    );
+}
+
+#[test]
+fn a_path_that_does_not_resolve_ends_with_the_unresolved_code_and_no_answer() {
+    let scratch = Scratch::new("provisioned-apart");
+    let reference = scratch.0.join("artifact.json");
+    fs::write(&reference, published()).expect("the reference is written");
+    let absent = scratch.0.join("absent/pins.txt");
+    let missing = io::Error::from_raw_os_error(libc::ENOENT);
+    for (artifact, entry, named) in [
+        (&absent, &reference, &absent),
+        (&reference, &absent, &absent),
+        (
+            &scratch.0.join("gone.json"),
+            &reference,
+            &scratch.0.join("gone.json"),
+        ),
+    ] {
+        let Err(stop) = apart(artifact, &[entry]) else {
+            panic!("an unresolved path gives no answer");
+        };
+        assert_eq!(
+            (stop.code, stop.stdout.as_str(), stop.named),
+            (3, "", true),
+            "{stop:?}"
+        );
+        assert_eq!(stop.stderr, format!("{}: {missing}", named.display()));
+    }
+}
+
+#[test]
+fn measured_rows_gives_the_line_of_the_measured_digest_or_the_refusal_of_the_rows() {
+    let scratch = Scratch::new("measured-rows");
+    let rows = scratch.0.join("rows.txt");
+    let measured = |listed: Option<&str>, digest: &str| {
+        if rows.exists() {
+            fs::remove_file(&rows).expect("the earlier rows are removed");
+        }
+        if let Some(listed) = listed {
+            fs::write(&rows, listed).expect("the rows are written");
+        }
+        super::measured_rows(rows.as_os_str(), digest.as_ref())
+    };
+    assert_eq!(
+        measured(Some(ROWS), ROWS_SHA256),
+        Ok(format!(
+            "- measured archives_sha256 {ROWS_SHA256}: the SHA-256 of the install's archive rows\n"
+        ))
+    );
+    let shown = rows.display();
+    assert_eq!(
+        measured(Some(REBUILT), ROWS_SHA256),
+        refused(format!(
+            "the archive rows in {shown} have the SHA-256 {REBUILT_SHA256}, and the run measured \
+             {ROWS_SHA256}"
+        ))
+    );
+    let upper = ROWS_SHA256.to_uppercase();
+    for digest in ["", &ROWS_SHA256[1..], upper.as_str()] {
+        assert_eq!(
+            measured(Some(ROWS), digest),
+            refused(format!(
+                "the run measured the archive rows as {digest}, which is no SHA-256 digest"
+            )),
+            "{digest:?}"
+        );
+    }
+    let no_row = "no row\n";
+    assert_eq!(
+        measured(Some(no_row), &hexdigest(no_row.as_bytes())),
+        refused(format!("line 1 of {shown} is no Archive row"))
+    );
+    assert_eq!(
+        measured(None, ROWS_SHA256),
+        refused(format!(
+            "unreadable archive rows {shown}: {}",
+            io::Error::from_raw_os_error(libc::ENOENT)
+        ))
+    );
+}
