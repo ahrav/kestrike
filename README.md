@@ -20,14 +20,15 @@ The comment at the head of each program's source file states what the program
 takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,
 `kestrike-client`, `kestrike-inspect`, `kestrike-record`, `kestrike-soak` and
 `kestrike-measure`, and `crates/kestrike-aws/src/bin/kestrike-owner/main.rs`
-is the file of `kestrike-owner`. Of these programs, `kestrike-bind` and
-`kestrike-record` answer `--help`, with the text of
-`crates/kestrike/help/kestrike-bind.md` and of
-`crates/kestrike/help/kestrike-record.txt`.
+is the file of `kestrike-owner`. Of these programs, `kestrike-bind`,
+`kestrike-record` and `kestrike-soak` answer `--help`, with the text of
+`crates/kestrike/help/kestrike-bind.md`, of
+`crates/kestrike/help/kestrike-record.txt` and of
+`crates/kestrike/help/kestrike-soak.txt`.
 Run with `--help` as its only argument, each of the others prints one line or
-its usage and exits 2; `kestrike-soak` does so while its variables are unset.
-It reads environment variables and no argument, so `--help` does not stop a
-run whose variables are set. The header
+its usage and exits 2. `kestrike-soak` reads its inputs from the environment,
+and `--help` on its command line prints the help text and starts no run, also
+while those variables are set. The header
 `crates/kestrike-c/include/kestrike.h` states the C interface's calls, and
 [docs/agents/c-interface.md](docs/agents/c-interface.md) states what else a
 caller relies on.
@@ -77,15 +78,25 @@ cargo build --locked --release -p kestrike-aws --bins  # target/release/kestrike
 Build the C library with its own command, the first above, as
 `crates/kestrike-c/src/lib.rs` says: a build of the whole workspace can give
 another artifact. `kestrike-measure` is built only with the feature `measure`,
-so none of the commands above builds it; the command below does. Run with no
-subcommand, it names its subcommands.
+so none of the commands above builds it; the command below does.
 
 ```sh
 cargo build --locked --release -p kestrike --features measure --bin kestrike-measure  # target/release/kestrike-measure
 ```
 
 This command leaves the five programs of the second command as that command
-built them.
+built them. Run with no subcommand, `kestrike-measure` names its subcommands
+in one line on the error stream and exits 2.
+
+The commands above set no `KESTRIKE_SOURCE_REVISION`, the variable a build
+takes its source revision from. Run with `--version`, each of the five
+programs of the second command then prints on standard output
+`<program> unrecorded` and one line for each format it reads or writes, names
+the variable on the error stream and exits 1. The text on `--version` in
+`crates/kestrike/help/kestrike-bind.md` gives the command that sets the
+variable to the checkout's commit and builds `kestrike-bind`. Set the same
+way ahead of the second command above, the variable records that commit in
+all five, and each then prints it in the place of `unrecorded` and exits 0.
 
 ## A first result without a device
 
@@ -116,23 +127,44 @@ directory and prints one `RESULT` line. `DIR` is an absolute path to a
 directory that exists. The calling user owns `DIR`, root or the calling user
 owns each directory above it, none of them is writable by its group or by
 others, and each stands on a local file system type, which
-`crates/kestrike/src/bind/local_fs.rs` lists. For a new directory with mode
-0700 that the calling user owns, on a host whose free hugepage counts can be
-read, `check` prints the line below and leaves its lock file `bind.lock` in
-the directory:
+`crates/kestrike/src/bind/local_fs.rs` lists. The commands below make a new
+directory under the home directory, with the mode 0700 that `mktemp -d` gives
+it, and pass it as `DIR`. Where the home directory and each directory above
+it meet that rule, on a host whose free hugepage counts can be read, `check`
+prints the line below and leaves its lock file `bind.lock` in the directory:
 
 ```sh
-target/release/kestrike-client check --state DIR
+DIR="$(mktemp -d "$HOME/kestrike-state.XXXXXX")"
+target/release/kestrike-client check --state "$DIR"
 # RESULT {"ok": false, "open": null, "reason_code": "check:record", "format_version": null, "first_hit_ms": null, "refill_s": null}
 ```
 
 `check:record` says that `check` found no whole `end` record it accepts in the
-directory, the record that `kestrike-client serve` publishes there as it ends.
+directory. A start publishes that record there as it ends, with its own
+verdict, and two steps are starts: `kestrike-client serve` and
+`kestrike-client start-fail`. `check` prints `"ok": true` only where it
+admitted the directory and found its lock free, the host's free hugepage
+counts equal the first count the record holds, and the record reads a release
+that ran to its end and a start that met its own rule with the host's counts
+in its third count's place. The exit status is no part of that answer:
+`check` exits 0 once the `RESULT` line went out whole on standard output,
+whatever the line reads, 1 where standard output does not take the line, and
+2, with its usage on the error stream and no `RESULT` line, for words it
+refuses, as a relative `DIR` is.
 The head comment of `kestrike-client` lists the other reason codes in the
 order `check` tries them. The `RESULT` line is the standard output. `check`
 also writes one line on the error stream that states what it read, here
 `kestrike-client: check:record: no end record and no ready record stand`;
-[docs/client-host.md](docs/client-host.md) lists those lines. `check` takes the directory's lock, as a start and a
+[docs/client-host.md](docs/client-host.md) lists those lines.
+
+Where a directory above `DIR` breaks that rule, `check` prints `check:state`
+in the place of `check:record`, exits 0 as well and leaves no lock file in
+`DIR`. Its line on the error stream names the directory that breaks the rule
+and what `check` read there: the owner, the mode or the file system type. A
+directory that `mktemp -d` makes under `/tmp` is such a `DIR` where others
+may write `/tmp`.
+
+`check` takes the directory's lock, as a start and a
 bind do, and each taking removes whole or empty staging files of the
 directory's records: ahead of a first `check` of a directory that an earlier
 build wrote, read the entry conditions of
@@ -146,7 +178,13 @@ root on a host with reserved hugepages and a network interface (ENI) that
 argument of a start, and the help file of `kestrike-bind`,
 `crates/kestrike/help/kestrike-bind.md`, describes the bind of an ENI.
 [The runbook of the bind](docs/runbooks/failover/RB-bind-volume.md) covers the
-bind of a volume. A client's requests also need an owner. A default build of
+bind of a volume. That bind is the owner's side: a client's mappings record
+its ENI and no storage controller, so a start of the hosted client refuses
+the mappings of a bind that named a volume, alone or with an ENI. A client's
+requests also need an owner. `kestrike-client serve` reports ready once its
+dataplane is up and waits for no owner; the request words of a served client,
+`fill`, `get` and `miss` among them, are what send requests to the owner that
+`--peer` names. A default build of
 `kestrike-owner` refuses every invocation and serves no volume: it constructs
 no host gate, and its head comment states why.
 [The runbook of activation](docs/runbooks/failover/RB-activation.md) is the
