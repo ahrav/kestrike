@@ -266,9 +266,11 @@ pub(crate) fn page(store: &Shared, page: u16) -> CoveragePage {
     CoveragePage::decode(&item.value).unwrap()
 }
 
-/// A directory of the caller's own under the temporary directory. Mode `0o700` reserves entry creation for the owner.
+/// Root and the test's effective user alone can rename or remove an entry along the scratch base path. Mode
+/// `0o700` reserves entry creation in the returned directory for its owner.
 pub(crate) fn fresh_directory(name: &str) -> std::path::PathBuf {
-    crate::scratch::own_dir(&std::env::temp_dir(), name, 0o700)
+    let base = crate::scratch::temp_base(crate::bind::fixture::euid());
+    crate::scratch::own_dir(&base, name, 0o700)
 }
 
 /// The re-read control: after an unknown bump, re-read and take the attempt the record shows consumed, `E - 1`.
@@ -2138,7 +2140,7 @@ fn file_log_refuses_a_path_that_an_open_by_path_cannot_take() {
 fn file_log_raises_each_mark_in_place() {
     use super::store::{FileLog, Watermark, WatermarkLog};
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-raise", 0o777);
+    let directory = fresh_directory("watermark-raise");
     let path = directory.join("mark");
     FileLog::new(path.clone())
         .unwrap()
@@ -2206,7 +2208,7 @@ fn file_log_crash_leaves_previous_or_new_slot() {
 
     use super::store::{FileLog, Watermark, WatermarkLog};
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-crash", 0o777);
+    let directory = fresh_directory("watermark-crash");
     let path = directory.join("mark");
     FileLog::new(path.clone())
         .unwrap()
@@ -2801,7 +2803,14 @@ fn shard_writes_refuse_a_store_of_another_namespace() {
     ) -> Result<(), StoreError> {
         let (spare, _) = read.value().spare.unwrap();
         let target = Target::of(read.value());
-        let request = Retirement::new(spare, Role::Spare, target, Trigger::Events).unwrap();
+        let request = Retirement::new(
+            read.value().shard,
+            spare,
+            Role::Spare,
+            target,
+            Trigger::Events,
+        )
+        .unwrap();
         client.retire(read, &request).map(drop)
     }
     let writes: [(&str, Write); 4] = [
@@ -2836,6 +2845,88 @@ fn shard_writes_refuse_a_store_of_another_namespace() {
         unused_arm(&store);
         withdrawn(&mut owner);
         assert_eq!(store.0.borrow().commit_count(&key), commits, "{what}");
+    }
+}
+
+/// A volume record names no namespace, so no check of the value tells its store instance. Two stores of two
+/// namespaces hold one volume key at one version and value, and the reads of the two compare equal. A client of
+/// the second store refuses the first store's read with no request sent and withdraws, whether the first store's
+/// client holds the read from its own acknowledged create or from a read of the store, and the second store
+/// commits nothing. The first store's own client then commits the same read.
+#[test]
+fn a_read_that_names_no_namespace_is_refused_through_a_client_of_another_store_instance() {
+    let volume = volume_with(Vec::new());
+    let key = Key::Volume(volume.volume);
+    let next = VolumeRecord {
+        shard: Some(shard()),
+        ..volume.clone()
+    };
+    let origins = [
+        ("its own acknowledged create", false),
+        ("its read of the store", true),
+    ];
+    let seen = origins.map(|(origin, reread)| {
+        let (first, second) = (Shared::new(), Shared::new());
+        second.0.borrow_mut().namespace = other_namespace();
+        let (mut own, mut other) = (client(&first), client(&second));
+        let created = own.create(key, volume.clone()).unwrap();
+        let read = if reread {
+            own.read::<VolumeRecord>(key).unwrap()
+        } else {
+            created
+        };
+        let held = other.create(key, volume.clone()).unwrap();
+        assert!(
+            read == held,
+            "premise, {origin}: both stores hold the key at one version and value"
+        );
+        let asked = second.0.borrow().asked();
+        let refused = other.replace(&read, next.clone()).map(drop);
+        let sent = second.0.borrow().asked() - asked;
+        let crossed = (
+            refused,
+            other.alarm(),
+            sent,
+            second.0.borrow().commit_count(&key),
+        );
+        let through_own = own.replace(&read, next.clone()).map(drop);
+        (
+            origin,
+            crossed,
+            (through_own, first.0.borrow().commit_count(&key)),
+        )
+    });
+    let refused = (
+        Err(StoreError::Namespace),
+        super::store::Alarm::Namespace,
+        0,
+        1,
+    );
+    assert_eq!(
+        seen,
+        origins.map(|(origin, _)| (origin, refused, (Ok(()), 2))),
+        "for each origin of the first store's read: the second store's client on it, its alarm behind it, the \
+         requests it sent and the commits of the key in the second store; then the first store's own client on \
+         the same read and the commits of the key in the first store"
+    );
+}
+
+/// A directory's instance holds its device and its inode apart, each in full: a directory of the same inode on
+/// another device, one of another inode on the same device, one whose device and inode are exchanged, and one
+/// that differs in the highest bit of its device or of its inode each differ from it.
+#[test]
+fn a_directory_s_instance_tells_its_device_and_its_inode_apart() {
+    use super::store::Instance;
+    let instance = Instance::directory(1, 7);
+    assert_eq!(instance, Instance::directory(1, 7));
+    for other in [
+        Instance::directory(2, 7),
+        Instance::directory(1, 8),
+        Instance::directory(7, 1),
+        Instance::directory(1 | (1 << 63), 7),
+        Instance::directory(1, 7 | (1 << 63)),
+    ] {
+        assert_ne!(instance, other);
     }
 }
 
@@ -3968,8 +4059,14 @@ fn a_withdrawn_client_refuses_each_tenure_writer_before_its_own_refusal() {
         ..target
     };
     let unnamed = Host::new(SPARE + 1).unwrap();
-    let retirement =
-        Retirement::new(read.value().active, Role::Active, earlier, Trigger::Events).unwrap();
+    let retirement = Retirement::new(
+        read.value().shard,
+        read.value().active,
+        Role::Active,
+        earlier,
+        Trigger::Events,
+    )
+    .unwrap();
     let calls = |writer: &mut Client<Shared, MemLog>| {
         [
             writer.bump(&read).map(drop),

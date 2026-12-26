@@ -823,6 +823,7 @@ mod survey {
             closed: None,
             exposure_us: Some(1),
             overdue,
+            unserved: None,
         }
     }
 
@@ -837,6 +838,7 @@ mod survey {
             down: verdict == HostEvidence::Lost,
             held_us: 0,
             gap_us: None,
+            over_us: 0,
         }
     }
 
@@ -999,6 +1001,23 @@ fn the_status_builder_gives_the_status_rows() {
             .unwrap()]
     };
     assert_eq!(twin(held(true), held(false)), controls::replacement_held());
+    let issued = |phase: crate::failover::loss::Phase| {
+        let records = survey::records(|r| {
+            let receipt = survey::receipt(&r.record, false);
+            r.receipt = Some(crate::failover::loss::Receipt { phase, ..receipt });
+        });
+        one(protected, Some(records)).receipts[RECEIPTS
+            .iter()
+            .position(|r| *r == ReceiptCount::Issued)
+            .unwrap()]
+    };
+    assert_eq!(
+        twin(
+            issued(crate::failover::loss::Phase::Issued),
+            issued(crate::failover::loss::Phase::Open)
+        ),
+        controls::replacement_issued()
+    );
     let lost = |health| {
         let records = survey::records(|r| r.judgement.health = Some(health));
         one(protected, Some(records)).volumes

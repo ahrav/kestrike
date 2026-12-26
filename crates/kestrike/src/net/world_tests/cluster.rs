@@ -11,6 +11,12 @@
 //! read, so competing GETs and PUTs meet on shared keys, and each client's
 //! requests cross owners as the keys they name route.
 //!
+//! A profile stands its partitions on the fixture's geometry, or names an
+//! attach shape: each partition's storage then holds the shape's members
+//! over room for whole extents, its scene's buffers, device and command
+//! table the shape's buffer length and depth, and the scene's attach
+//! requires the shape's own admission, the one a serving gate asks.
+//!
 //! A run alternates fault phases and healthy phases on one retained world.
 //! A fault phase turns on the profile's link faults, device faults and
 //! delayed transmit returns and issues its budget of generated operations,
@@ -110,8 +116,8 @@ use crate::storage::store::Client as StoreClient;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store_tests::seeded_under;
 use crate::storage::{
-    AllocationId, CacheVersion, CommandToken, DeviceStatus, Operation, SECTOR, SlotIndex,
-    WorkBudget,
+    AllocationId, AttachShape, CacheVersion, CommandToken, DeviceStatus, EXTENT_PAYLOAD, Operation,
+    SECTOR, SlotIndex, WorkBudget,
 };
 
 use super::super::audit::{Audit, Class, Verdict};
@@ -349,6 +355,15 @@ pub(crate) struct Shape {
     /// The upload bound the shape declares in place of its own: a member of
     /// a drawn family declares the bound of the family's envelope.
     uploads: Option<u64>,
+    /// The attach shape every partition stands on: its storage holds the
+    /// shape's members over room for whole extents
+    /// ([`storage_of_extents`](crate::storage::owner_fixture::storage_of_extents)),
+    /// its buffers and its device's largest transfer the shape's buffer
+    /// length, and its device's queue and command table the shape's depth;
+    /// each scene asks the shape's admission ahead of its attach, and its
+    /// client 0 holds a source slot for each fragment of the shape's
+    /// buffer. `None` stands every partition on the fixture's geometry.
+    attach: Option<AttachShape>,
 }
 
 /// Faults of `loss`, `duplicate` and `reorder` percent and at most `delay`
@@ -405,6 +420,7 @@ const BROAD: Shape = Shape {
     first_version: 0,
     compact: true,
     uploads: None,
+    attach: None,
     minima: Minima {
         published: 4,
         hits: 1,
@@ -441,6 +457,7 @@ const PRESSURE: Shape = Shape {
     first_version: 0,
     compact: true,
     uploads: None,
+    attach: None,
     minima: Minima {
         published: 10,
         hits: 4,
@@ -449,6 +466,37 @@ const PRESSURE: Shape = Shape {
         healthy: 2,
         reused: 1,
     },
+};
+
+/// The extent profile: the pressure profile's sibling on the `ebs` attach
+/// shape. It runs the pressure profile's owners, keys, phases and faults,
+/// with every partition on the shape and every upload one whole extent's
+/// payload, 31 fragments, which a partition on the shape writes and reads
+/// with one command each. Its property is the cluster checker's rule "a
+/// GET returned bytes no upload of its key wrote" (`CLUSTER` of
+/// `narrate::rules`), which also judges the pressure profile's runs: a
+/// complete GET's bytes are exactly one upload of its key at its uploaded
+/// length.
+///
+/// Several owners' whole extents fall at one world time, 31 supplies and
+/// 31 fragments read each. Under the supervisor's default turn limits
+/// (`turns` 20,000, `same_time` 400, `no_progress` 5,000), 250 of the
+/// roots 1 to 500 end inconclusive at `same_time` and none fails; with
+/// `same_time` at 800 and the other two unchanged all 500 end done. A
+/// sweep that takes the profile sets `same_time` to 800 or more.
+const EXTENT: Shape = Shape {
+    name: "cluster-extent",
+    sizes: &[EXTENT_PAYLOAD as u32],
+    attach: Some(AttachShape::EBS),
+    minima: Minima {
+        published: 6,
+        hits: 8,
+        cross: 4,
+        faults: 1,
+        healthy: 2,
+        reused: 2,
+    },
+    ..PRESSURE
 };
 
 /// A virtual day.
@@ -492,8 +540,8 @@ const LATE: Shape = Shape {
 /// Every cluster profile admission accepts: the broad, pressure and long
 /// profiles, the controls whose planted wrong behavior the checks must
 /// fail, the swarm family's envelope and the envelope of each swarm
-/// control.
-pub(crate) const PROFILES: [Shape; 20] = [
+/// control, and the extent profile.
+pub(crate) const PROFILES: [Shape; 21] = [
     BROAD,
     PRESSURE,
     Shape {
@@ -555,6 +603,7 @@ pub(crate) const PROFILES: [Shape; 20] = [
     ordered("cluster-order-1", Plant::Depth1),
     ordered("cluster-order-2", Plant::Depth2),
     ordered("cluster-order-3", Plant::Depth3),
+    EXTENT,
 ];
 
 const fn ordered(name: &'static str, plant: Plant) -> Shape {
@@ -590,10 +639,18 @@ impl Shape {
         self.sizes.iter().copied().max().unwrap_or(0)
     }
 
+    /// The depth of each partition's device queue and command table: the
+    /// attach shape's, or the fixture's.
+    pub(crate) fn disk_depth(&self) -> u16 {
+        let fixture = crate::storage::owner_fixture::DEPTH;
+        self.attach.map_or(fixture, |attach| attach.table_depth)
+    }
+
     /// Client 0's source-byte bound: the larger of its source slot pool and
     /// its largest upload object.
     pub(crate) fn source_bytes(&self) -> u64 {
-        let pool = u64::from(super::super::put_tests::SOURCES) * u64::from(FRAGMENT_LEN);
+        let slots = super::super::put_tests::sources_on(self.attach);
+        let pool = u64::from(slots) * u64::from(FRAGMENT_LEN);
         u64::from(self.largest()).max(pool)
     }
 
@@ -3396,7 +3453,8 @@ impl Cluster<'_> {
 
     /// The topology and every profile field that shapes the run's actions,
     /// as the configuration record's bytes. The minima judge the finished
-    /// run and stay out; the profile name and `GENERATOR` fix them.
+    /// run and stay out, as does the attach shape; the profile name and
+    /// `GENERATOR` fix them.
     fn record(&self) -> Vec<u8> {
         let shape = self.shape;
         let mut out = vec![GENERATOR];
@@ -3721,13 +3779,16 @@ impl<H: Hook> Hook for Streaming<'_, H> {
     }
 }
 
-/// One partition's drawn setup: its owner's and two clients' boot nonces
-/// and its index key pair.
+/// One partition's setup: its owner's and two clients' boot nonces and its
+/// index key pair, each drawn, and the attach shape its profile stands it
+/// on.
 struct Setup {
     nonces: [[u8; 16]; 3],
     hasher: crate::index::KeyHasher,
     /// The incarnation of the partition's storage key-pair actor.
     incarnation: u32,
+    /// [`Shape::attach`] of the run's profile.
+    attach: Option<AttachShape>,
 }
 
 /// Draws the topology inside `shape`'s ranges and every partition's setup
@@ -3752,6 +3813,7 @@ fn drawn_setup(draws: &Draws, shape: &Shape) -> Result<(Topology, Vec<Setup>), D
             nonces,
             hasher,
             incarnation,
+            attach: shape.attach,
         });
     }
     Ok((topology, setups))
@@ -3777,8 +3839,13 @@ fn nest<'c>(
     let numbered = || setups.iter().enumerate().skip(at);
     let drawn = numbered()
         .map(|(cell, setup)| {
-            let (shape, chunk_len) = Geometry::Fixture.shape();
-            let mut storage = crate::storage::owner_fixture::storage_shaped_as(shape, chunk_len);
+            let mut storage = match setup.attach {
+                None => {
+                    let (shape, chunk_len) = Geometry::Fixture.shape();
+                    crate::storage::owner_fixture::storage_shaped_as(shape, chunk_len)
+                }
+                Some(attach) => crate::storage::owner_fixture::storage_of_extents(attach),
+            };
             storage.install_hasher(setup.hasher.clone());
             let (_, _, links) = actors(cell as u8);
             let drawn = Drawn {
@@ -3786,7 +3853,7 @@ fn nest<'c>(
                 draws,
                 links,
             };
-            (storage, drawn)
+            (storage, setup.attach, drawn)
         })
         .collect();
     scenes_drawn(drawn, OWNER, &PRINCIPALS, |scenes| {
@@ -3881,6 +3948,7 @@ pub(crate) fn run(
                     nonces: actors(cell).1.map(|actor| [actor as u8; 16]),
                     hasher: crate::index::KeyHasher::with_key_pair(0, 0),
                     incarnation: 0,
+                    attach: shape.attach,
                 })
                 .collect();
             (topology, setups, Some(refusal))
