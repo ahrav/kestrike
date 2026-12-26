@@ -274,6 +274,10 @@ fn check_watch(
     need(counted && number(from) <= number(to), || {
         said!("injection/watch.json counts no read or spans its reads backwards")
     })?;
+    let single = *checked_field(watch, "reads") == Value::Integer(Integer::from(1_usize));
+    need(!single || number(from) == number(to), || {
+        said!("injection/watch.json counts one read with two different times")
+    })?;
     let follows = stopped.is_some_and(|stopped| {
         checked_field(stopped, "instance") == instance
             && is_stopped(stopped)

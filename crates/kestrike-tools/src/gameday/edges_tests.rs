@@ -327,7 +327,13 @@ fn the_seal_binds_every_mark_that_stood_when_it_was_written() {
     let changed = mark("injection/abort.json", "detail", text("changed"));
     let stop_at_149 = mark("injection/stop.json", "time", int(149));
     let at_421 = restored(int(421));
-    let rows: [(Fixture, &str); 8] = [
+    let unnamed = |fixture: &mut Fixture| {
+        object_mut(field_mut(fixture.file(SEAL), "files"))
+            .remove("injection/watch.json")
+            .expect("the seal names the watch");
+    };
+    let watch_to_401 = mark("injection/watch.json", "to", int(401));
+    let rows: [(Fixture, &str); 10] = [
         (
             resealed(&[&deadline], &unaborted),
             "injection/collected.json seals injection/abort.json, which is missing",
@@ -359,6 +365,14 @@ fn the_seal_binds_every_mark_that_stood_when_it_was_written() {
         (
             resealed(&[], &at_421),
             "injection/restoration.json differs from the bytes injection/collected.json seals",
+        ),
+        (
+            resealed(&[], &unnamed),
+            "injection/watch.json stands unsealed, and only a restoration may",
+        ),
+        (
+            resealed(&[], &watch_to_401),
+            "injection/watch.json differs from the bytes injection/collected.json seals",
         ),
     ];
     for (fixture, words) in &rows {

@@ -461,9 +461,13 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
     if seen.restored() && !rule.closes {
         gaps.push(said!("observation ends on the restoration at ", shown(end)));
     }
-    if !seen.restored() && !rule.closes {
-        gaps.extend(unwatched(seen, facts));
-    }
+    let unread_end = if seen.restored() || rule.closes {
+        None
+    } else {
+        unwatched(seen, facts)
+    };
+    let blind = unread_end.is_some();
+    gaps.extend(unread_end);
     if rule.reads.contains(&"records") {
         gaps.extend(shards(p).filter_map(|shard| facts.unread_reference(seen, shard)));
     }
@@ -472,7 +476,9 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
         .filter_map(|(rel, _)| short.get_text(rel))
         .map(number)
         .min();
-    let cut = earliest.map(|short_end| seen.ending_at(short_end));
+    let cut = earliest
+        .or_else(|| blind.then(|| seen.end().clone()))
+        .map(|end| seen.ending_at(end));
     let seen = cut.as_ref().unwrap_or(seen);
     let (word, detail, met) = rule.grade(seen, facts);
     if (word == Word::Disproven && !late) || gaps.is_empty() {
@@ -508,7 +514,9 @@ fn unwatched(seen: &Observed<'_>, facts: &Facts) -> Option<Text> {
         said!(
             "injection/watch.json reads the target stopped to ",
             str_of(to),
-            ", short of the end of observation ",
+            ", which less the clock error ",
+            shown(facts.error()),
+            " is short of the end of observation ",
             shown(end)
         )
     })

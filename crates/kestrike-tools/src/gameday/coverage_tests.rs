@@ -2347,12 +2347,12 @@ fn a_staging_day_is_held_only_where_the_target_is_read_stopped_to_the_end_of_obs
         .filter(|rule| !CLOSING.contains(rule))
         .collect();
     let absent = "no injection/watch.json reads the target stopped to the end of observation 400";
-    let short = "injection/watch.json reads the target stopped to 132, short of the end of \
-                 observation 400";
+    let short = "injection/watch.json reads the target stopped to 132, which less the clock error 0 \
+                 is short of the end of observation 400";
     let erred = clock_error(int(2));
     let (to_132, to_401) = (watched_to(int(132)), watched_to(int(401)));
-    let within = "injection/watch.json reads the target stopped to 401, short of the end of \
-                  observation 400";
+    let within = "injection/watch.json reads the target stopped to 401, which less the clock error 2 \
+                  is short of the end of observation 400";
     let rows: [(&str, Plants<'_>, &str); 4] = [
         (
             "no restoration and no watch",
@@ -2389,6 +2389,34 @@ fn a_staging_day_is_held_only_where_the_target_is_read_stopped_to_the_end_of_obs
     judging.assert_pair(&simulated, "COMPLETED", "HELD");
     let contradicted = planted(&[&unwatched, &control("no-generation-change")]);
     judging.assert_disproven(&contradicted, &["no-generation-change"], "COMPLETED");
+}
+
+#[test]
+fn takeover_reads_its_end_state_only_behind_a_watch_to_the_end_of_observation() {
+    let judging = Judging::blocked_alone();
+    let takeover = |plants: &[Plant<'_>]| {
+        let (_, record) = judging.record(&planted(plants));
+        (result(&record, "takeover"), detail(&record, "takeover"))
+    };
+    let (word, found) = takeover(&[&no_recovery, &unrestored]);
+    assert_eq!(word, text("disproven"), "{found:?}");
+    assert!(found[0].contains(" ends the run window as "), "{found:?}");
+    let absent = "no injection/watch.json reads the target stopped to the end of observation 400";
+    assert_eq!(
+        takeover(&[&no_recovery, &unrestored, &unwatched]),
+        (text("unobserved"), vec![absent.to_owned()])
+    );
+    let replaced_volume = control("takeover");
+    for (watched, plants) in [
+        (true, vec![&unrestored as Plant<'_>, &replaced_volume]),
+        (false, vec![&unrestored, &unwatched, &replaced_volume]),
+    ] {
+        let (word, found) = takeover(&plants);
+        assert_eq!(word, text("disproven"), "{found:?}");
+        let says = |words: &str| found.iter().any(|sentence| sentence.contains(words));
+        assert!(says("from its takeover write on"), "{found:?}");
+        assert_eq!(says(" ends the run window as "), watched, "{found:?}");
+    }
 }
 
 fn no_recovery(fixture: &mut Fixture) {

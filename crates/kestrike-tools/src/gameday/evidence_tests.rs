@@ -628,7 +628,7 @@ fn watch(old: &'static str, new: &'static str) -> Op {
 fn each_order_rule_reads_each_mark_it_names() {
     let precedes = "injection/restoration.json precedes the stop request, the stopped report or the \
                     abort mark";
-    let refused: [(&str, Vec<Op>, &str); 11] = [
+    let refused: [(&str, Vec<Op>, &str); 12] = [
         (
             "a restoration of the target after a stop of another instance",
             vec![STOP_OF_H2],
@@ -681,6 +681,11 @@ fn each_order_rule_reads_each_mark_it_names() {
             "injection/watch.json counts no read or spans its reads backwards",
         ),
         (
+            "a watch of one read that spans two times",
+            vec![watch("\"reads\": 2", "\"reads\": 1")],
+            "injection/watch.json counts one read with two different times",
+        ),
+        (
             "a watch that starts before the stopped report at 112",
             vec![watch("\"from\": 112,", "\"from\": 111.5,")],
             "injection/watch.json follows no stopped report of its instance",
@@ -699,7 +704,14 @@ fn each_order_rule_reads_each_mark_it_names() {
     for (row, ops, expected) in refused {
         assert_eq!(refusal(&ops, true), expected, "{row}");
     }
-    let loaded: [(&str, Vec<Op>); 4] = [
+    let loaded: [(&str, Vec<Op>); 5] = [
+        (
+            "a watch of one read whose two times are one number in two spellings",
+            vec![
+                watch("\"reads\": 2", "\"reads\": 1"),
+                watch("\"from\": 112,", "\"from\": 400.0,"),
+            ],
+        ),
         (
             "a restoration of the stop's instance before a stopped report of another",
             vec![
