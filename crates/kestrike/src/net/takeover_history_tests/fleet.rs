@@ -6058,7 +6058,12 @@ impl<'c> Fleet<'c> {
     /// The duties are built as a deployed owner's are, through `Duties::capturing` and `Duties::rolling` under
     /// [`roll_cap`]. The capture policy follows the tenure's source. A tenure that attached cold, over a record that
     /// named no checkpoint, takes [`open_policy`]: its first pass is due at its open, so the record names a
-    /// checkpoint of that tenure and a later restart or takeover of the shard loads warm. A tenure that loaded a
+    /// checkpoint of that tenure and a later restart or takeover of the shard loads warm, and a pass is due again
+    /// each time the tenure has served as long as the run had run when it opened. In the drawn cycles
+    /// ([`Scenario::Cycles`]) a cold attach takes [`one_pass_policy`] in its place, whose one pass is due at the
+    /// open and none by time: under the timed passes such a tenure fills the volume's three checkpoint slots and
+    /// rolls, and the zone rule ([`hosts::zone_outcome`]) reads the commits of the restart's open as a change made
+    /// by a loss of another zone that covers them. A tenure that loaded a
     /// named checkpoint takes [`standing_policy`], whose time ceiling no run reaches, so it publishes only when its
     /// suffix makes a publication due. A cell of [`Fleet::capturing`] takes [`open_policy`] for every tenure. With
     /// the roll cap, a tenure whose capture start finds no free checkpoint slot rolls: its duties end
@@ -6122,9 +6127,11 @@ impl<'c> Fleet<'c> {
             return self.planned_duties(at, serving, duties);
         }
         let now_us = serving.turn * ROUND_US;
-        let policy = match at_open || serving.restores.is_none() {
-            true => open_policy(now_us),
-            false => standing_policy(now_us),
+        let cold = serving.restores.is_none();
+        let policy = match (at_open, cold) {
+            (false, false) => standing_policy(now_us),
+            (false, true) if self.config.scenario == Scenario::Cycles => one_pass_policy(now_us),
+            _ => open_policy(now_us),
         };
         match duties.capturing(policy, crate::storage::EngineBudget::unlimited()) {
             Ok(duties) => duties.rolling(roll_cap()),
@@ -7015,7 +7022,8 @@ fn note_capture(world: &mut World, serving: &Serving<'_>) {
     }
 }
 
-/// The fleet's capture policy with a time ceiling of `ceiling_ns` counted from `start_ns`. No byte trigger fires.
+/// The fleet's capture policy with a time ceiling of `ceiling_ns` counted from `start_ns`. Its byte trigger is the
+/// most a count holds, so it fires only where a caller sets the changed bytes to that most.
 fn capture_policy(ceiling_ns: u64, start_ns: u64) -> crate::storage::CapturePolicy {
     let config = crate::storage::CaptureConfig {
         n_max: 1 << 12,
@@ -7050,6 +7058,17 @@ const STANDING_CEILING_NS: u64 = 1 << 50;
 /// a publication its suffix makes due or for a planned exit.
 fn standing_policy(now_us: u64) -> crate::storage::CapturePolicy {
     capture_policy(STANDING_CEILING_NS, now_us.saturating_mul(1_000))
+}
+
+/// The capture policy of a tenure of the drawn cycles that attached cold at `now_us` outside a capturing cell:
+/// [`standing_policy`] with its changed bytes fed up to the byte trigger ahead of the duties' build, the count the
+/// duties themselves feed for a due publication. One pass is due at the tenure's open and its start clears the
+/// count; no pass is due by time inside a run, so no timed pass fills the checkpoint slots, and from then on the
+/// tenure publishes as under [`standing_policy`].
+fn one_pass_policy(now_us: u64) -> crate::storage::CapturePolicy {
+    let mut policy = standing_policy(now_us);
+    policy.changed_bytes(u64::MAX);
+    policy
 }
 
 /// The cap of a roll at a tenure's bound, and of each planned exit a tenure's duties take: 400 rounds.
