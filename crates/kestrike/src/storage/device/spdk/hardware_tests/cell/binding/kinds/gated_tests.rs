@@ -230,6 +230,44 @@ fn a_process_record_that_is_missing_foreign_malformed_or_of_another_start_takes_
 }
 
 #[test]
+fn an_owner_that_ended_by_itself_takes_no_signal_and_no_kill_is_printed() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let mut command = system_tool("sh").expect("the shell");
+    let command = command.args(["-c", "kill -ABRT $$"]).stdin(Stdio::null());
+    let mut quiet = spawn_quiet();
+    let child = spawned(&mut quiet, command.stdout(Stdio::null())).expect("an aborting child");
+    drop(quiet);
+    let mut owner = Sleeper(child);
+    let pid = owner.0.id();
+    let begun = std::time::Instant::now();
+    let ended = || {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        stat.rsplit_once(") ")
+            .is_some_and(|(_, rest)| rest.starts_with('Z'))
+    };
+    while !ended() {
+        assert!(begun.elapsed().as_secs() < 10, "the child did not end");
+        std::thread::yield_now();
+    }
+    assert_eq!(owner.process(&base, 3).lodged(&base.state), Ok(()));
+    let noted = RefCell::new(Noted::default());
+    let refused = killed(&base, &unit_name(&base, 3), &noted).expect_err("an owner that aborted");
+    assert!(refused.contains("ended by itself"), "{refused}");
+    let noted = noted.into_inner();
+    assert!(
+        noted.unsignalled && noted.lines.is_empty(),
+        "no PROCESS line"
+    );
+    let status = owner.0.wait().expect("the child's exit");
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGABRT),
+        "the child's own signal"
+    );
+}
+
+#[test]
 fn a_unit_of_another_name_than_the_cycle_s_takes_no_signal() {
     let scratch = Scratch::new();
     let base = base(scratch.path());

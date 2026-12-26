@@ -58,10 +58,29 @@ pub(super) struct Process {
     pub(super) started: u64,
 }
 
-pub(super) fn started_at(proc: &Path, pid: u32) -> Option<u64> {
+pub(super) struct Stat {
+    pub(super) state: String,
+    pub(super) started: u64,
+    pub(super) status: Option<i32>,
+}
+
+pub(super) fn stat_of(proc: &Path, pid: u32) -> Option<Stat> {
     let stat = std::fs::read_to_string(proc.join(pid.to_string()).join("stat")).ok()?;
     let (_, behind_name) = stat.rsplit_once(") ")?;
-    behind_name.split(' ').nth(19)?.parse().ok()
+    let fields: Vec<&str> = behind_name.split_whitespace().collect();
+    Some(Stat {
+        state: (*fields.first()?).to_owned(),
+        started: fields.get(19)?.parse().ok()?,
+        status: fields.get(49).and_then(|status| status.parse().ok()),
+    })
+}
+
+pub(super) fn by_kill(status: i32) -> bool {
+    status & 0x7f == libc::SIGKILL
+}
+
+pub(super) fn started_at(proc: &Path, pid: u32) -> Option<u64> {
+    stat_of(proc, pid).map(|stat| stat.started)
 }
 
 impl Process {
@@ -144,17 +163,15 @@ fn ended_within(process: &OwnedFd, wait: Duration) -> io::Result<bool> {
 }
 
 pub(super) fn wait_status(proc: &Path, pid: u32, started: u64) -> Option<i32> {
-    let stat = std::fs::read_to_string(proc.join(pid.to_string()).join("stat")).ok()?;
-    let (_, behind_name) = stat.rsplit_once(") ")?;
-    let fields: Vec<&str> = behind_name.split_whitespace().collect();
-    let own = fields.first() == Some(&"Z") && fields.get(19)?.parse() == Ok(started);
-    own.then(|| fields.get(49)?.parse().ok()).flatten()
+    let stat = stat_of(proc, pid).filter(|stat| stat.state == "Z" && stat.started == started);
+    stat.and_then(|stat| stat.status)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Unkilled {
     Unsignalled(String),
     Unended(String),
+    Other(String, String),
 }
 
 impl Process {
@@ -171,9 +188,14 @@ impl Process {
         }
         let process = described(pid)
             .map_err(|error| unsignalled(format!("the process {pid}: {:?}", error.kind())))?;
-        if started_at(proc, pid) != Some(self.started) {
+        let stat = stat_of(proc, pid).filter(|stat| stat.started == self.started);
+        let Some(stat) = stat else {
             let other = format!("the process {pid} started at another time than the record states");
             return Err(unsignalled(other));
+        };
+        if matches!(stat.state.as_str(), "Z" | "X") {
+            let ended = format!("the process {pid} ended by itself ahead of the signal");
+            return Err(unsignalled(ended));
         }
         signalled(&process)
             .map_err(|error| unsignalled(format!("SIGKILL to {pid}: {:?}", error.kind())))?;
@@ -197,6 +219,7 @@ impl Process {
 pub(super) struct Noted {
     pub(super) lines: Vec<u8>,
     pub(super) unsignalled: bool,
+    pub(super) other: bool,
 }
 
 pub(super) struct ByRecord<'n, U> {
@@ -247,7 +270,17 @@ impl<U> ByRecord<'_, U> {
             "signal": "SIGKILL",
             "wait_status": status,
         });
-        Ok(line.to_string())
+        match status.filter(|status| !by_kill(*status)) {
+            Some(status) => Err(Unkilled::Other(
+                line.to_string(),
+                format!(
+                    "the process {} ended with the wait status {status}, by another cause than this \
+                     kill's signal",
+                    process.pid
+                ),
+            )),
+            None => Ok(line.to_string()),
+        }
     }
 }
 
@@ -263,6 +296,12 @@ impl<U: Units> Signals for ByRecord<'_, U> {
                 Err(why)
             }
             Err(Unkilled::Unended(why)) => Err(why),
+            Err(Unkilled::Other(line, why)) => {
+                noted.other = true;
+                tagged(&mut noted.lines, "PROCESS", &line)
+                    .map_err(|error| format!("the PROCESS line: {:?}", error.kind()))?;
+                Err(why)
+            }
         }
     }
 }
@@ -375,11 +414,15 @@ pub(super) fn kill_command(var: Var<'_>) -> i32 {
         custody,
         &mut out,
     );
-    match noted.into_inner().unsignalled {
-        true => 2,
-        false => exit,
+    let noted = noted.into_inner();
+    match (noted.unsignalled, noted.other) {
+        (true, _) => 2,
+        (false, true) => OTHER_CAUSE,
+        (false, false) => exit,
     }
 }
+
+pub(super) const OTHER_CAUSE: i32 = 3;
 
 pub(super) fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
     super::super::super::said::entered();

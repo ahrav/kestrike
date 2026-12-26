@@ -1343,15 +1343,19 @@ to a group or by a bare process ID. It then prints, in order:
 
 - `PROCESS` with the unit, the process ID, the start time, `"signal":"SIGKILL"` and `wait_status`: the
   status the kernel reports of the ended process while its parent has not collected it, 9 for SIGKILL, or
-  `null` once the service manager collected it;
+  `null` once the service manager collected it. A `null` status proves no signal: it says that the process
+  ended and that its status was collected ahead of the read. A cycle that counts a kill takes the status 9;
 - `KILL` and `RELEASE`, as the crash exercise's `kill` prints them;
 - `CUSTODY` as its last line where the device stays bound under this boot's stop mark, with
   `"next_bind":"the host's next boot"`.
 
 It exits 2, with no signal sent, for a record that is missing, of another form, run,
 cycle, ordinal or boot, with other members or other text than its one line, for a process ID that names
-no process, and for a process of another start time than the record's. It exits 1 where the process
-outlives the limit behind the signal.
+no process, for a process of another start time than the record's, and for a process that the same read of
+its `stat` file shows ended by itself, in state `Z` or `X`. It exits 1 where the process
+outlives the limit behind the signal. It exits 3, with `PROCESS` and no `KILL`, where the process took the
+signal while it was ending by itself: the low seven bits of its wait status then name another signal than 9,
+as 6 or 134 for an abort.
 
 `KESTRIKE_CELL_LIMIT_S` on `kill` bounds each of its two waits: the unit's end and the release. On a host
 with no IOMMU the device's kernel node does not return behind a kill, and the release waits one whole
