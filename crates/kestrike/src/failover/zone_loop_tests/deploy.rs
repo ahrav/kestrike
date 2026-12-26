@@ -198,6 +198,7 @@ impl Zone {
         VolumeEntry {
             serving: Some(self.serving),
             served: Some(5),
+            read_defects: Some(0),
             recovery: Recovery {
                 kind: Some(crate::failover::report::RecoveryKind::Restart),
                 outcome: Some(RecoveryOutcome::Completed),
@@ -2023,6 +2024,7 @@ pub(super) fn surveyed_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) 
                 let mut owned = VolumeEntry {
                     serving: Some(Serving::Serving),
                     served: Some(5),
+                    read_defects: Some(0),
                     ..entry(
                         name.as_str(),
                         shard,

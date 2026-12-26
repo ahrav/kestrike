@@ -117,6 +117,7 @@ pub(crate) fn graded(
         && entry.refusal.is_none()
         && entry.withdrawal.is_none()
         && entry.served.is_some_and(|served| served > 0)
+        && entry.read_defects == Some(0)
         && (!action.saved || entry.retention.is_some())
         && standby_of(fact, record, observation).is_ok()
         && windowed;

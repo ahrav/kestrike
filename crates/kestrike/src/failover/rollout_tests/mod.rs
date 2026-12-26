@@ -222,6 +222,7 @@ pub(crate) fn serving_entry(record: &ShardRecord) -> VolumeEntry {
         )),
         serving: Some(Serving::Serving),
         served: Some(10),
+        read_defects: Some(0),
         metadata: Some(Metadata::Open),
         retention: kept(),
         recovery: Recovery {

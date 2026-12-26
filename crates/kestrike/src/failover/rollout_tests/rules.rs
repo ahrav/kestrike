@@ -5756,6 +5756,42 @@ fn a_renewed_tenure_that_reports_a_read_defect_halts_the_load() {
     assert!(gate.unreleased().any(|held| held.id == action.id));
 }
 
+#[test]
+fn a_renewed_tenure_is_released_only_on_a_known_count_of_zero_read_defects() {
+    for transfer in [false, true] {
+        let mut world = solo();
+        let mut gate = gate();
+        let command = match transfer {
+            true => handoff(&world, 1, 7),
+            false => start(A, release(1, NEW)),
+        };
+        let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+        world.later(20);
+        world.complete(&action);
+        if transfer {
+            world.records.get_mut(&shard(1)).unwrap().standby = Some(host(2));
+        }
+        let counts = [
+            (None, Grade::Inconclusive),
+            (Some(1), Grade::Unhealthy(Reason::LoadDamage)),
+            (Some(0), Grade::Healthy { full: true }),
+        ];
+        for (count, expected) in counts {
+            world.entry(1).read_defects = count;
+            let graded = grade(&action, &world.observation(), &bounds());
+            assert_eq!(graded, expected, "transfer {transfer}, {count:?}");
+        }
+        world.entry(1).read_defects = None;
+        tick(&mut gate, &mut world, Vec::new());
+        let unreleased = |gate: &Gate| gate.unreleased().any(|held| held.id == action.id);
+        assert!(unreleased(&gate), "transfer {transfer}: no count");
+        world.entry(1).read_defects = Some(0);
+        world.later(20);
+        tick(&mut gate, &mut world, Vec::new());
+        assert!(!unreleased(&gate), "transfer {transfer}: a count of zero");
+    }
+}
+
 fn saved_world() -> World {
     let mut world = solo();
     let record = world.records.get_mut(&shard(1)).unwrap();
