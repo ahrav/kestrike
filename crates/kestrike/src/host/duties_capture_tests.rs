@@ -3,12 +3,16 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::capture::{ADMIT_ARENA, ADMIT_SIDE_LIST, Pass, STALE_EPOCH, Unit};
-use super::tests::{Filling, fill_bytes_until, fill_step, log_open, periods, records, rewrite};
+use super::tests::{
+    Filling, fill_bytes_until, fill_step, log_open, periods, records, rewrite, unnamed_volume,
+};
 use super::view_tests::{Events, Listing};
 use super::{CaptureRefusal, Duties, Open, Uncaptured};
 use crate::failover::fresh::tests as fresh_tests;
 pub(super) use crate::failover::fresh::tests::shard_now as shard_record;
-use crate::failover::records::{Host, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord};
+use crate::failover::records::{
+    Ancestry, Host, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord,
+};
 use crate::failover::report::Gauge;
 use crate::host::duties::tests::TEST_VIEW_US as VIEW_US;
 use crate::host::lane::tests::{Locked, bounds, landed, locked_client};
@@ -3140,6 +3144,92 @@ fn a_cold_tenures_view_behind_a_failed_step_of_a_checkpoint_it_never_published_s
             (Open::Stopped, planted),
             "the View that names a checkpoint the tenure never published stops the open, and no shard write follows"
         );
+    });
+}
+
+/// LOAD-BEFORE-CHAIN reads the record's ancestry on a View that returns a cold tenure's open to its Confirm. The
+/// tenure's first Publish commits with its reply lost, so the open returns to its View with that Publish's name
+/// kept. The record that View shows names that checkpoint at its cut and holds a predecessor's suffix, certified
+/// at its start, that no load of this tenure read. The open stops there: no Confirm writes the record back, and no
+/// suffix of the tenure is reserved behind the predecessor's.
+#[test]
+fn a_cold_tenures_retry_view_of_a_predecessors_suffix_behind_its_own_checkpoint_stops_the_open() {
+    staged_over(unnamed_volume(), |mut stage| {
+        let unanswered = Unanswered::over(&stage.store, Arm::Timeout { commit: true });
+        let armed = Rc::clone(&unanswered.armed);
+        let mut duties = capturing_on(&stage, unanswered, MemLog::default());
+        let (storage, store) = (stage.storage, stage.store.clone());
+        let commits = || store.0.borrow().commit_count(&Key::Shard(shard()));
+        let (mut cold, mut submitted, mut planted) = (None, None, None);
+        let (mut refusal, mut behind) = (None, None);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                cold.get_or_insert(owner.warm_layout().is_none());
+                let exit = duties.turn(owner, now);
+                let session = owner.tenure().get();
+                let capture = duties.capture.as_ref().unwrap();
+                refusal = refusal.or(capture.refusal);
+                if submitted.is_none()
+                    && let Pass::Proving { staged, .. } = &capture.pass
+                {
+                    submitted = Some(staged.named());
+                    armed.set(true);
+                }
+                // The lane ran the Publish, which committed with its reply lost; the duties adopt it next turn.
+                let ran = matches!(capture.pass, Pass::Publishing { .. }) && !armed.get();
+                if planted.is_none() && ran {
+                    let own = shard_record(&store);
+                    assert_eq!(own.checkpoint, submitted, "premise: the Publish committed");
+                    assert!(
+                        own.ancestry.as_slice().is_empty(),
+                        "premise: an empty chain"
+                    );
+                    let predecessor = Suffix {
+                        session: session - 2,
+                        start: own.cut,
+                        certified: own.cut,
+                        end: own.cut + 1,
+                    };
+                    rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
+                        ancestry: Ancestry::new(&[predecessor]).unwrap(),
+                        ..record
+                    });
+                    planted = Some((now, commits(), predecessor));
+                }
+                // The first chain the record holds with a suffix of the tenure behind the predecessor's.
+                let chain = shard_record(&store).ancestry;
+                let reserved = (chain.as_slice().iter()).any(|suffix| suffix.session == session);
+                if planted.is_some() && behind.is_none() && reserved {
+                    behind = Some(chain.as_slice().to_vec());
+                }
+                ended.set(planted.is_some_and(|(at, ..)| now >= at + 6 * VIEW_US));
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(cold, Some(true), "premise: the tenure attached cold");
+        assert_eq!(
+            refusal,
+            Some(WriteRefused::Store(StoreError::Unknown)),
+            "premise: the first Publish's reply was lost"
+        );
+        let (_, planted, predecessor) = planted.expect("premise: the first Publish ran");
+        assert_eq!(
+            behind, None,
+            "no suffix of the tenure is reserved behind {predecessor:?}, which no load of the tenure read"
+        );
+        assert_eq!(
+            (duties.open, commits()),
+            (Open::Stopped, planted),
+            "the View of the predecessor's suffix stops the open, and no Confirm writes the record back"
+        );
+        assert!(!log_open(storage), "no log opens");
     });
 }
 
