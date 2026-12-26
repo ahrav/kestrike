@@ -460,11 +460,38 @@ fn a_family_of_the_table_holds_one_landed_row_or_enters_with_the_table_s_row() {
 }
 
 #[test]
-fn a_break_of_a_family_of_the_table_excuses_a_refusal_between_its_two_rows_alone() {
-    let (three, four) = (Versions::one(3), Versions::one(4));
-    assert!(
-        (BREAKS.iter()).any(|each| each.family == "Mappings" && each.rows() == Some((three, four)))
+fn an_owed_break_excuses_a_refusal_between_its_two_rows_alone() {
+    let (six, seven) = (Versions::one(6), Versions::one(7));
+    let owed = (BREAKS.iter()).any(|each| {
+        each.family == "Link"
+            && matches!(each.migration, Migration::Owed { before, after, .. } if (before, after) == (six, seven))
+    });
+    assert!(owed, "the link step from 6 to 7 is an owed break");
+    assert_eq!(FormatSet::current().versions(Family::Link), seven);
+    assert_eq!(unrecorded(&with_row("Link", 6), &BREAKS), [""; 0]);
+    let unexcused = ["Link 6 to 7 is refused with no break that holds its two rows"];
+    assert_eq!(
+        unrecorded(&with_rows("Link", (5, 7), (5, 6)), &BREAKS),
+        unexcused
     );
+    assert_eq!(
+        unrecorded(&with_rows("Link", (5, 6), (6, 6)), &BREAKS),
+        unexcused
+    );
+    let without: Vec<Break> = (BREAKS.into_iter())
+        .filter(|each| !(each.family == "Link" && each.step() == (6, 7)))
+        .collect();
+    assert_eq!(unrecorded(&with_row("Link", 6), &without), unexcused);
+}
+
+#[test]
+fn a_crossing_break_excuses_a_refusal_between_its_two_rows_alone() {
+    let (three, four) = (Versions::one(3), Versions::one(4));
+    let crossing = (BREAKS.iter()).any(|each| {
+        each.family == "Mappings"
+            && matches!(each.migration, Migration::Crossing { before, after, .. } if (before, after) == (three, four))
+    });
+    assert!(crossing, "the mappings step from 3 to 4 is a crossing");
     assert_eq!(FormatSet::current().versions(Family::Mappings), four);
     assert_eq!(unrecorded(&with_row("Mappings", 3), &BREAKS), [""; 0]);
     assert_eq!(
@@ -491,7 +518,11 @@ fn the_status_breaks_are_the_steps_of_the_status_schema_up_to_the_one_this_build
 #[test]
 fn a_break_that_names_no_migration_is_reported() {
     let mut blank = BREAKS.to_vec();
-    for at in [0, 2] {
+    let frame = (BREAKS.iter()).position(|each| each.family == "Frame");
+    let frame = frame.expect("the frame step is a break");
+    assert!(matches!(blank[0].migration, Migration::Crossing { .. }));
+    assert!(matches!(blank[frame].migration, Migration::Owed { .. }));
+    for at in [0, 2, frame] {
         match &mut blank[at].migration {
             Migration::Owed { work: text, .. } | Migration::Crossing { road: text, .. } => {
                 *text = " ";
@@ -503,7 +534,8 @@ fn a_break_that_names_no_migration_is_reported() {
         unrecorded(LANDED, &blank),
         [
             "Mappings 3 to 4 (bind-by-kind) names no migration",
-            "Status 2 to 3 (status-lsn-budget) names no migration"
+            "Status 2 to 3 (status-lsn-budget) names no migration",
+            "Frame 3 to 4 (three-compression-frame-tag) names no migration"
         ]
     );
 }
@@ -552,11 +584,21 @@ fn a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no
              holds for operator telemetry alone"
         ]
     );
+    let mut crossing = BREAKS.to_vec();
+    assert!(matches!(crossing[0].migration, Migration::Crossing { .. }));
+    crossing[0].family = "Mapping";
+    assert_eq!(
+        unrecorded(&sealed, &crossing),
+        ["Mapping names no family of the table in its break 3 to 4 (bind-by-kind)"]
+    );
     let mut owed = BREAKS.to_vec();
-    owed[0].family = "Mapping";
+    let frame = (BREAKS.iter()).position(|each| each.family == "Frame");
+    let frame = frame.expect("the frame step is a break");
+    assert!(matches!(owed[frame].migration, Migration::Owed { .. }));
+    owed[frame].family = "Frames";
     assert_eq!(
         unrecorded(&sealed, &owed),
-        ["Mapping names no family of the table in its break 3 to 4 (bind-by-kind)"]
+        ["Frames names no family of the table in its break 3 to 4 (three-compression-frame-tag)"]
     );
 }
 
@@ -577,9 +619,8 @@ fn the_mappings_break_s_road_is_a_step_of_the_wave_runbook_that_orders_the_relea
         _ => None,
     });
     let road = road.expect("the mappings break names a crossing");
-    for text in [road, crate::bind::WRITER_RELEASE] {
-        assert!(text.contains("step 9 of RB-wave"), "{text}");
-    }
+    assert_eq!(crate::bind::CROSSING, "step 9 of RB-wave");
+    assert!(road.contains(crate::bind::CROSSING), "{road}");
     let mut rest = words.as_str();
     for item in [
         "6. The release, by the build that wrote the record",

@@ -1356,7 +1356,7 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         refused(step, &state, &record, &unversioned);
         written(&record, "format=3\nan earlier build's record\n");
         let other_build = format!(
-            "kestrike-client: the mappings: {record:?}: the file holds mappings format 3 in its format= line, and this build reads and writes format 4 alone; a record that another kestrike-bind build wrote is released by the build that wrote it, as that build's kestrike-bind --release with the --state-dir and each --other-state-dir of its bind, and this build binds again behind that release; step 9 of RB-wave orders the release, the install and the bind and states when a host is withheld; where what wrote the record cannot be confirmed, release nothing and escalate with this output to the owner of the host's bindings\n"
+            "kestrike-client: the mappings: {record:?}: the file holds mappings format 3 in its format= line, and this build reads and writes format 4 alone; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: withhold the host and escalate with this output to the owner of the host's bindings; step 9 of RB-wave states the crossing, in which the build that wrote the record releases it\n"
         );
         refused(step, &state, &record, &other_build);
         let unformed = format!(

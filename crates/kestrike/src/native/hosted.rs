@@ -1903,7 +1903,10 @@ pub(crate) fn file_fault(error: &MappingsError) -> String {
         }
         MappingsError::OtherVersion { record, build } => {
             let formats = MappingsError::formats(*record, *build);
-            format!("the file {formats}; {}", crate::bind::WRITER_RELEASE)
+            let crossing = crate::bind::CROSSING;
+            format!(
+                "the file {formats}; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: withhold the host and escalate with this output to the owner of the host's bindings; {crossing} states the crossing, in which the build that wrote the record releases it"
+            )
         }
         MappingsError::Instance => "the file was written on another instance".to_owned(),
         MappingsError::Boot => {

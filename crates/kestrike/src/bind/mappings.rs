@@ -596,12 +596,7 @@ impl MappingsError {
     }
 }
 
-pub const WRITER_RELEASE: &str = "\
-a record that another kestrike-bind build wrote is released by the build that wrote it, as that build's \
-kestrike-bind --release with the --state-dir and each --other-state-dir of its bind, and this build binds \
-again behind that release; step 9 of RB-wave orders the release, the install and the bind and states when a \
-host is withheld; where what wrote the record cannot be confirmed, release nothing and escalate with this \
-output to the owner of the host's bindings";
+pub const CROSSING: &str = "step 9 of RB-wave";
 
 /// The cause a record write carries when the entry it checked is another file than the one it wrote, or than the
 /// one its caller read, or, behind the publication of a write with a file read, no entry. The write

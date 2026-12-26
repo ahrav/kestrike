@@ -890,12 +890,16 @@ these codes:
 - `Mappings(<code>)`. `Io(<error>)`: the record, or another owner's state
   directory or record, could not be read. `Format("<field>")`: a field of
   a record is missing, repeated, unknown or malformed, or a record names
-  no device. `Version` and `Instance`: a record of another format or
-  instance. `OtherVersion { record: <n>, build: <m> }`: a record whose one
-  `format` line names the format `<n>`, 1 or above in digits alone with a
-  nonzero first digit, where this build reads and writes the format `<m>`;
-  its cause names both formats and its remedy the release by the build
-  that wrote the record. `Boot`, at a release: a record of an earlier boot of this
+  no device. `Instance`: a record of another instance. `Version`: a
+  record that holds no `format` line of this build's format and names no
+  one other format; its remedy names no release.
+  `OtherVersion { record: <n>, build: <m> }`: a record that holds no
+  `format` line of this build's format and one `format` line whose value
+  is the number `<n>`, from 1 to 4294967295 in digits alone with a nonzero
+  first digit, where this build reads and writes the format `<m>`; its
+  cause names both formats, and its remedy clears no release and no bind
+  and names step 9 of RB-wave, in which the build that wrote the record
+  releases it. `Boot`, at a release: a record of an earlier boot of this
   instance that the release kept, as stated below.
 - `NotRecorded(<device>)`: at a release, the device at a recorded address
   has other PCI IDs than the record's, or sits on a driver other than
@@ -1011,7 +1015,8 @@ that clears the record of an earlier boot writes no driver file and runs
 none of those checks, so it clears under another kernel or other VFIO
 modules than the record's manifest names.
 The tool refuses a mappings file whose `format` differs from the one
-this build writes, and the build that wrote such a file releases its
-binding. It can also refuse a file of its own `format` whose
+this build writes. Where the file's one `format` line names another
+format, the refusal names both formats, and within step 9 of RB-wave the
+build that wrote the file releases its binding. It can also refuse a file of its own `format` whose
 values break a rule its read holds, though an earlier build of that
 format admitted the file; the refusal names the field.

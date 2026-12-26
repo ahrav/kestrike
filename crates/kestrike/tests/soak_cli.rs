@@ -2109,11 +2109,12 @@ fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_
             Some("format=3\nan earlier build's mappings record\n"),
             "kestrike-soak: mappings: OtherVersion { record: 3, build: 4 }\n\
              kestrike-soak: remedy: the record holds mappings format 3 in its format= line, and this build \
-             reads and writes format 4 alone; a record that another kestrike-bind build wrote is released by \
-             the build that wrote it, as that build's kestrike-bind --release with the --state-dir and each \
-             --other-state-dir of its bind, and this build binds again behind that release; step 9 of RB-wave \
-             orders the release, the install and the bind and states when a host is withheld; where what \
-             wrote the record cannot be confirmed, release nothing and escalate with this output to the \
+             reads and writes format 4 alone; this line clears no release and no bind: step 9 of RB-wave \
+             states when a host crosses and when it is withheld, a host on which a hosted client ran on this \
+             boot and a host whose record names a network interface among them; within that step the build \
+             that wrote the record releases it, as that build's kestrike-bind --release with the --state-dir \
+             and each --other-state-dir of its bind, and this build binds again behind that release; where \
+             what wrote the record cannot be confirmed, release nothing and escalate with this output to the \
              owner of the host's bindings\n",
         ),
     ] {

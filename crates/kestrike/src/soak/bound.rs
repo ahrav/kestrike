@@ -9,7 +9,7 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient};
 use super::{Closed, Ended, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, WRITER_RELEASE, authority_directory,
+    CROSSING, Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
     private_canonical_outside_proc, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
@@ -1360,7 +1360,14 @@ fn unread_record(error: &MappingsError) -> String {
         MappingsError::OtherVersion { record, build } => {
             let formats = MappingsError::formats(*record, *build);
             format!(
-                "mappings: {error:?}\nkestrike-soak: remedy: the record {formats}; {WRITER_RELEASE}"
+                "mappings: {error:?}\nkestrike-soak: remedy: the record {formats}; this line clears \
+                 no release and no bind: {CROSSING} states when a host crosses and when it is \
+                 withheld, a host on which a hosted client ran on this boot and a host whose record \
+                 names a network interface among them; within that step the build that wrote the \
+                 record releases it, as that build's kestrike-bind --release with the --state-dir and \
+                 each --other-state-dir of its bind, and this build binds again behind that release; \
+                 where what wrote the record cannot be confirmed, release nothing and escalate with \
+                 this output to the owner of the host's bindings"
             )
         }
         _ => format!("mappings: {error:?}"),
