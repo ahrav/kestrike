@@ -4169,8 +4169,8 @@ fn a_session_after_a_rekey_starts_with_an_empty_replay_window() {
     );
 }
 
-/// `count` canonical full-fragment PUT DATA headers, each with its own sequence, index and offset, alternating between two sessions' owner nonces so consecutive inputs differ in their first block; a MAC input pairs one with a body of another length, which the tag covers as given.
-fn put_data_headers(count: usize) -> Vec<[u8; HEADER_LEN]> {
+/// Each header uses READY's kind byte with full-fragment PUT DATA fields so the MAC covers the entire body at any length. Each header has a distinct sequence, index, and offset. Alternating owner nonces from two sessions give consecutive MAC inputs different first blocks.
+fn covered_body_headers(count: usize) -> Vec<[u8; HEADER_LEN]> {
     let fragment = [0; 8192];
     (0..count)
         .map(|at| {
@@ -4193,6 +4193,7 @@ fn put_data_headers(count: usize) -> Vec<[u8; HEADER_LEN]> {
             };
             let mut out = [0; HEADER_LEN];
             encode(crc(), &header, [&fragment, &[]], &mut out).unwrap();
+            out[10] = Kind::Ready as u8;
             out
         })
         .collect()
@@ -4228,7 +4229,7 @@ fn many_tags_equal_the_hmac_of_each_input() {
             (0..len).map(|byte| (byte * 7 + at) as u8).collect()
         })
         .collect();
-    let encoded = put_data_headers(bodies.len());
+    let encoded = covered_body_headers(bodies.len());
     for split in [false, true] {
         let inputs: Vec<MacInput<'_>> = bodies
             .iter()
@@ -4347,7 +4348,7 @@ fn many_tags_equal_the_hmac_of_each_input() {
     }
 }
 
-/// Tags `count` PUT DATA inputs through `tag`, each with its own header and a body whose length cycles through empty, short, block and padding boundaries, a whole fragment and one byte short of it, 64 bytes longer on each later cycle, as whole and as split slices; every tag must equal the hand-built HMAC of the input at its position.
+/// The test passes `count` inputs from [`covered_body_headers`] to `tag` with whole and split body slices. Body lengths cover empty and short bodies, block and padding boundaries, and fragments both full and one byte short. Each cycle adds 64 bytes to each length. Each tag must match the hand-built HMAC for the corresponding input.
 fn tags_in_place_match_the_hmac(count: usize, tag: impl Fn(&[MacInput<'_>], &mut [[u8; 16]])) {
     let lengths = [
         0, 1, 16, 55, 56, 63, 64, 65, 119, 120, 100, 4096, 8191, 8192,
@@ -4358,7 +4359,7 @@ fn tags_in_place_match_the_hmac(count: usize, tag: impl Fn(&[MacInput<'_>], &mut
             (0..len).map(|byte| (byte * 5 + at * 11) as u8).collect()
         })
         .collect();
-    let encoded = put_data_headers(count);
+    let encoded = covered_body_headers(count);
     for split in [false, true] {
         let inputs: Vec<MacInput<'_>> = bodies
             .iter()
@@ -4448,7 +4449,7 @@ fn sixteen_full_fragments_tag_in_four_groups_of_four_chains() {
     let bodies: Vec<Vec<u8>> = (0..16)
         .map(|at| (0..8192).map(|byte| (byte * 13 + at) as u8).collect())
         .collect();
-    let encoded = put_data_headers(bodies.len());
+    let encoded = covered_body_headers(bodies.len());
     let inputs: Vec<MacInput<'_>> = bodies
         .iter()
         .zip(&encoded)
@@ -4554,7 +4555,7 @@ fn header_only_batches_tag_as_the_hmac_of_each_input() {
         hmac_tags(&inputs, &vec![Vec::new(); inputs.len()]),
         "headers of four kinds"
     );
-    let put = put_data_headers(2);
+    let put = covered_body_headers(2);
     let bodies = [Vec::new(), vec![0x3C; 8192], Vec::new(), vec![0x3C]];
     let inputs: Vec<MacInput<'_>> = [&encoded[0], &put[0], &encoded[1], &put[1]]
         .iter()
@@ -4573,7 +4574,7 @@ fn header_only_batches_tag_as_the_hmac_of_each_input() {
     assert_eq!(
         tags.to_vec(),
         hmac_tags(&inputs, &bodies),
-        "GET headers grouped with PUT DATA bodies"
+        "GET headers grouped with covered bodies"
     );
 }
 

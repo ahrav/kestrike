@@ -12760,7 +12760,7 @@
     {
       "id": "isa-required-entry-aarch64",
       "property": "isa-required-entry",
-      "transition": "the aarch64 qualification lane's exact-ID tests whose predicate is runtime feature detection: the two-, three- and four-chain sha2 kernels, the four-chain sha2 kernel inside KeyRing::tags over sixteen 8 KiB PUT DATA bodies, the frame header's crc lane fold, the CRC-instruction mechanism, the carry-less multiply fold and the GET DATA body's POLYVAL",
+      "transition": "the aarch64 qualification lane's exact-ID tests whose predicate is runtime feature detection: the two-, three- and four-chain sha2 kernels, the four-chain sha2 kernel inside KeyRing::tags over sixteen inputs with 8 KiB covered bodies, the frame header's crc lane fold, the CRC-instruction mechanism, the carry-less multiply fold and the GET DATA body's POLYVAL",
       "invariant": "each required kernel reports a positive execution count of its own inside its credited test on a host whose runtime detection reports every feature of the kernel's predicate; an unreached kernel, a count from another test, batch or kernel, or a host short of one feature leaves its row uncredited",
       "job": "isa-aarch64",
       "tests": [
@@ -12808,7 +12808,7 @@
     {
       "id": "isa-result-equivalence-aarch64",
       "property": "isa-result-equivalence",
-      "transition": "the same aarch64 tests over every block count and alignment of each chain, the published messages in every chain position, sixteen 8 KiB PUT DATA tags in four groups of four chains, every golden frame at every split and alignment with one-byte edits, empty, short, whole, tail, split and alignment-class crc inputs with copies between guard bytes, and POLYVAL bodies of every length from 0 to 1,600 bytes and at 2, 3, 4 and 8 KiB, split at every block boundary class",
+      "transition": "the same aarch64 tests over every block count and alignment of each chain, the published messages in every chain position, sixteen inputs with 8 KiB covered bodies in four groups of four chains, every golden frame at every split and alignment with one-byte edits, empty, short, whole, tail, split and alignment-class crc inputs with copies between guard bytes, and POLYVAL bodies of every length from 0 to 1,600 bytes and at 2, 3, 4 and 8 KiB, split at every block boundary class",
       "invariant": "every entered kernel's complete result equals its independent reference at its position, encoded frames equal their byte-assembled bytes and parse to their fields, the bytes past each copy keep their sentinels, and copied bytes equal their source",
       "job": "isa-aarch64",
       "tests": [

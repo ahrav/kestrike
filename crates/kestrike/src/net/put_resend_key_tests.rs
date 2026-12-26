@@ -11,6 +11,7 @@ use super::fetch::Outcome;
 use super::frame::{Header, Kind, Status};
 use super::frame_reference::bitwise_crc32c;
 use super::geometry::FRAGMENT_LEN;
+use super::owner::DropReason;
 use super::owner_tests::{OWNER, PRINCIPALS, entries, payload};
 use super::put_tests::{Scene, error, ready_upload, scene};
 use super::restart::{MANIFEST, Run, restart_scene};
@@ -205,13 +206,21 @@ fn resends(object: &[u8]) -> [Vec<u8>; 2] {
     [equal, changed]
 }
 
-/// Under the peer's current session, sending both bodies from [`resends`] as fragment 1 of upload `(at, serial)` produces zero owner comparisons and zero acknowledgments.
+/// Under the peer's current session, the PUT core declines each body from [`resends`] sent as fragment 1 of upload `(at, serial)`, and the owner makes zero comparisons and sends zero acknowledgments.
 fn finds_no_attempt(scene: &mut Scene<'_, '_>, (at, serial): (u64, u64), object: &[u8]) {
+    let declined =
+        |scene: &Scene<'_, '_>| scene.owner.report().dropped_by[DropReason::Declined as usize];
     let compared = comparisons();
     for body in resends(object) {
+        let before = declined(scene);
         let (header, _) = scene.fragment(at, serial, object, 1);
         scene.inject_edited(PEER, &header, &body, |_| {});
         scene.polls(4);
+        assert_eq!(
+            declined(scene),
+            before + 1,
+            "the frame reached the PUT core, which declined it"
+        );
         let replies = scene.replies(PEER);
         assert_eq!(acks(&replies), [], "{replies:?}");
         assert!(
