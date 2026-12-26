@@ -1,19 +1,24 @@
 //! `rule!` checks at compile time that the catalog lists a raised text. The
-//! tests in this file check that each listed text is raised, and that its
-//! scope names the file that writes it.
+//! tests in this file check that each listed text is raised, that its scope
+//! names the file that writes it, and that the macro and [`cataloged`] are
+//! the only makers of a rule text in a source that holds checks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
+use sha2::{Digest, Sha256};
+
 use super::{
     CLUSTER, CLUSTER_SHARED, COMPLETE_MISREAD, HISTORY_SHARED, ORACLE, PREFIX_MISREAD, WORLD,
-    cataloged, listing, scoped, texts,
+    cataloged, listing, resolve, scoped, texts,
 };
 use crate::oracle::guard_tests::{decoded, literal_tokens, sources};
 
 type Texts = BTreeSet<String>;
 
+/// `raised`, `constants` and `literals` hold what the source writes ahead of
+/// its first test, and `unchecked` holds what the whole source writes.
 #[derive(Default)]
 struct Source {
     path: String,
@@ -22,29 +27,33 @@ struct Source {
     raised: Vec<Result<String, String>>,
     constants: BTreeMap<String, Texts>,
     literals: Texts,
+    /// `RuleText::listed` and `RuleText::unlisted` add the maker's name, and
+    /// a literal handed to `cataloged` adds its token.
     unchecked: Vec<String>,
 }
 
-fn ahead_of_tests(source: &str) -> Vec<&str> {
-    let mut tokens = literal_tokens(source);
-    let first = (0..tokens.len()).find(|&at| {
+fn read(path: String, text: &str) -> Source {
+    let tokens = literal_tokens(text);
+    let tests = (0..tokens.len()).find(|&at| {
         matches!(
             &tokens[at..],
             ["#", "[", "test", "]", ..] | ["mod", "tests", "{", ..]
         )
     });
-    tokens.truncate(first.unwrap_or(tokens.len()));
-    tokens
-}
-
-fn read(path: String, text: &str) -> Source {
-    let tokens = ahead_of_tests(text);
+    let tests = tests.unwrap_or(tokens.len());
     let mut source = Source {
         path,
         ..Source::default()
     };
     for (at, token) in tokens.iter().enumerate() {
         match (*token, &tokens[at + 1..]) {
+            ("RuleText", ["::", maker @ ("listed" | "unlisted"), ..]) => {
+                source.unchecked.push((*maker).to_owned());
+            }
+            ("cataloged", ["(", text, ..]) if decoded(text).is_some() => {
+                source.unchecked.push((*text).to_owned());
+            }
+            _ if at >= tests => continue,
             ("rule", ["!", "(", argument @ ..]) => {
                 let end = argument.iter().position(|token| *token == ")").unwrap();
                 let last = argument[..end].iter().rfind(|token| **token != ",");
@@ -57,15 +66,11 @@ fn read(path: String, text: &str) -> Source {
                 let values = source.constants.entry((*name).to_owned()).or_default();
                 values.extend(value);
             }
-            ("RuleText", ["::", maker @ ("listed" | "unlisted"), ..]) => {
-                source.unchecked.push((*maker).to_owned());
-            }
-            ("cataloged", ["(", text, ..]) if decoded(text).is_some() => {
-                source.unchecked.push((*text).to_owned());
-            }
             _ => {}
         }
-        source.literals.extend(decoded(token));
+        if at < tests {
+            source.literals.extend(decoded(token));
+        }
     }
     source
 }
@@ -80,8 +85,7 @@ fn holds_checks(path: &str) -> bool {
 static SOURCES: LazyLock<Vec<Source>> = LazyLock::new(|| {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = Vec::new();
-    sources(&src, &src.join("oracle"), &mut found);
-    sources(&src, &src.join("net"), &mut found);
+    sources(&src, &src, &mut found);
     found
         .into_iter()
         .filter(|(path, _)| holds_checks(path))
@@ -132,25 +136,62 @@ fn every_cataloged_rule_is_raised() {
             raised.extend(found);
         }
     }
-    let unraised: Vec<&str> = texts().filter(|text| !raised.contains(*text)).collect();
-    assert!(unraised.is_empty(), "{unraised:#?}");
+    let unraised = |text: &&str| !raised.contains(*text);
+    let found: Vec<&str> = texts().filter(unraised).collect();
+    assert!(found.is_empty(), "{found:#?}");
+    assert!(unraised(&"a rule no check raises"));
     let distinct: BTreeSet<&str> = texts().collect();
     assert_eq!(distinct.len(), texts().count(), "a text is cataloged twice");
 }
 
+/// Across the sources that hold checks, their tests included, the makers of
+/// a rule text are the two calls of `RuleText::listed`: the macro's in
+/// `mod.rs` and [`cataloged`]'s.
 #[test]
 fn a_check_outside_the_tests_takes_its_rule_from_the_macro() {
     assert!(std::panic::catch_unwind(|| cataloged("a rule no catalog holds")).is_err());
-    let makers = ["oracle/verdict.rs", "net/world_tests/narrate/rules.rs"];
-    for source in &*SOURCES {
-        let maker = makers.contains(&source.path.as_str());
-        assert!(
-            maker || source.unchecked.is_empty(),
-            "{}: {:?}",
-            source.path,
-            source.unchecked
-        );
+    let mut makers: Vec<(&str, &str)> = SOURCES
+        .iter()
+        .flat_map(|source| {
+            let path = source.path.as_str();
+            source.unchecked.iter().map(move |maker| (path, &maker[..]))
+        })
+        .collect();
+    makers.sort_unstable();
+    assert_eq!(
+        makers,
+        [
+            ("mod.rs", "listed"),
+            ("net/world_tests/narrate/rules.rs", "listed")
+        ]
+    );
+}
+
+/// `read` reports each maker of the whole source, and takes `rule!`
+/// arguments, constants and literals from ahead of the source's first test
+/// alone.
+#[test]
+fn a_maker_behind_a_source_s_tests_is_read_and_a_rule_there_is_not_raised() {
+    let ahead = "const LATE: &str = \"late\"; fn check() { rule!(\"early\"); }";
+    let behind = "fn late() { RuleText::unlisted(LATE); cataloged(\"late\"); rule!(LATE); }";
+    for tests in ["mod tests {}", "#[test] fn case() {}"] {
+        let source = read("check.rs".to_owned(), &format!("{ahead} {tests} {behind}"));
+        assert_eq!(source.unchecked, ["unlisted", "\"late\""], "{tests}");
+        assert_eq!(source.raised, [Ok("early".to_owned())], "{tests}");
+        let literals: Vec<&str> = source.literals.iter().map(String::as_str).collect();
+        assert_eq!(literals, ["early", "late"], "{tests}");
     }
+}
+
+#[test]
+fn rules_resolve_by_their_full_hash_alone() {
+    let hash = |rule: &str| Sha256::digest(rule.as_bytes()).to_vec();
+    let long = "unrelated work stalled or read bytes outside the visible versions";
+    for rule in ["an unexpected binding", long] {
+        assert_eq!(resolve(&hash(rule)), Some(rule));
+    }
+    assert_eq!(resolve(&hash(&format!("{long} and more"))), None);
+    assert_eq!(resolve(&hash(&long[..41])), None);
 }
 
 /// The world scope holds exactly the cataloged texts the single-owner

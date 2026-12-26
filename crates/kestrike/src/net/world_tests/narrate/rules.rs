@@ -1,6 +1,8 @@
 //! The catalog groups violation rule texts by producer.
 //! The violation record keeps at most 41 bytes of rule text, and a narrative
 //! resolves the full text from the SHA-256 in the violation's identity.
+//! The catalog holds the texts of the checks that record a violation's
+//! identity.
 
 use sha2::{Digest, Sha256};
 
@@ -432,6 +434,7 @@ pub(crate) fn listing() -> String {
     out
 }
 
+/// `rule!` and [`cataloged`] search these lists.
 pub(crate) const LISTS: [&[&str]; 5] = [OBSERVER, ORACLE, MIXED, CLUSTER, FLEET];
 
 /// Every cataloged rule.
@@ -439,6 +442,11 @@ pub(crate) fn texts() -> impl Iterator<Item = &'static str> {
     LISTS.into_iter().flatten().copied()
 }
 
+/// A declared ending or another check's verdict supplies `text` at run time.
+///
+/// # Panics
+///
+/// Panics if `text` is outside [`LISTS`].
 pub(crate) fn cataloged(text: &'static str) -> RuleText {
     RuleText::listed(text, &LISTS)
 }
