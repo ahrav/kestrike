@@ -1,0 +1,58 @@
+# At each boot this unit binds the cache devices that the record of the earlier boot in the state directory
+# names, by one run of kestrike-bind --earlier-boot. That run binds only over such a record, so a host whose
+# state directory holds no record, a record of this boot or a record of other devices binds nothing here.
+# One unit serves one state directory: the devices of another owner's directory stay an operator's bind.
+#
+# The environment file names the bind. KESTRIKE_BIND_STATE_DIR and KESTRIKE_BIND_WC_MANIFEST each hold one
+# path. KESTRIKE_BIND_VOLUME holds the volume ID and KESTRIKE_BIND_KIND one of ebs, nvme and hdd.
+# KESTRIKE_BIND_SERIAL is empty or "--serial <text>". KESTRIKE_BIND_ENI is empty or "--eni <id>" with one
+# "--peer <ipv4>" for each peer. KESTRIKE_BIND_OPTIONS is empty or holds "--other-state-dir <dir>" for each
+# other owner's state directory and "--allow-no-iommu". The service manager takes quotes and backslashes out
+# of each value as it reads the file, and again as it splits the last three values into words, so a value that
+# needs either is no value for this file.
+#
+# RequiresMountsFor= names the directories that hold the state directory, the manifest and the environment
+# file. A host that keeps one of them elsewhere, or whose KESTRIKE_BIND_OPTIONS names another owner's state
+# directory under another mount, adds that directory in a drop-in.
+#
+# A unit that opens the namespace of this directory's volume names this unit in Requisite= and After=, and its
+# [Install] section holds WantedBy=kestrike-bind.service. It then starts only behind a run that exited 0, and
+# each start of this unit, a start behind a refusal among them, queues its start again. In a boot whose bind
+# an operator made, this unit made no run that exited 0, and such a unit takes no start. On systemd 252 one job
+# passes that order: a restart of such a unit that is active and still stopping when a run of this unit ends
+# with exit 2 starts it again.
+#
+# No run of this unit reads the processes that hold the volume's namespace. Enable it only on a host where, from
+# the boot until this unit reads active, only the units that name it in Requisite= open that namespace.
+
+[Unit]
+Description=Kestrike bind of the cache devices that the record of the earlier boot names
+Wants=network-online.target
+After=network-online.target systemd-modules-load.service
+RequiresMountsFor=/var/lib/kestrike /etc/kestrike
+# Four starts in all: the interval has no end, so the count stands until `systemctl reset-failed`. On systemd
+# 252 a reload of the service manager returns the four starts as well.
+StartLimitIntervalSec=infinity
+StartLimitBurst=4
+# A stop or a restart of this unit stops each unit that names it in Requisite=, so it takes neither by hand.
+RefuseManualStop=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/kestrike/bind.env
+ExecStart=/usr/local/bin/kestrike-bind --earlier-boot --wc-manifest ${KESTRIKE_BIND_WC_MANIFEST} --state-dir ${KESTRIKE_BIND_STATE_DIR} --volume ${KESTRIKE_BIND_VOLUME} --kind ${KESTRIKE_BIND_KIND} $KESTRIKE_BIND_SERIAL $KESTRIKE_BIND_ENI $KESTRIKE_BIND_OPTIONS
+# kestrike-bind exits 1 for every refusal of a bind, so each of them starts the unit again inside the start
+# limit, 60 seconds behind the end of the run. Exit 2 is a command line the tool refuses, which the environment
+# file's author corrects.
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=60
+# kestrike-bind ignores SIGTERM from ahead of its first check, so a run that passes TimeoutStartSec= ends by
+# SIGKILL once TimeoutStopSec= has passed as well. The 1800 seconds are a chosen value: a host whose bind can
+# take longer sets TimeoutStartSec= in a drop-in.
+TimeoutStartSec=1800
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target

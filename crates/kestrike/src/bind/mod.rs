@@ -297,6 +297,8 @@ mod derived_flags_tests;
 mod descriptor;
 #[cfg(test)]
 mod descriptor_tests;
+#[cfg(test)]
+mod earlier_boot_tests;
 mod eni;
 #[cfg(test)]
 mod eni_classes_tests;
@@ -487,9 +489,9 @@ pub(crate) use behind_open::STAND_IN_READ;
 #[cfg(test)]
 pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
-    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
-    Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
-    private_state_dir, shell_word,
+    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, PathFault,
+    RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path,
+    prepare_state_dir, private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use block_device::Part;

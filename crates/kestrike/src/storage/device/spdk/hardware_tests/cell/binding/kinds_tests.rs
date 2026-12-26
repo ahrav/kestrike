@@ -6253,7 +6253,7 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
         (&[(VOLUME, VOLUME_ID)], DeviceKind::Hdd, (0x1d0f, 0x8061)),
     ];
     for (pairs, kind, pci) in rows {
-        let everywhere = kind == DeviceKind::Nvme;
+        let everywhere = pci != (0x1d0f, 0xcd02);
         let unheld = everywhere.then_some(Mechanism::LabelAtOpen);
         assert_eq!(loss_mechanism(kind, pci), unheld, "{kind}: no entry runs");
         assert_eq!(attaches_kind(kind, pci), everywhere, "{kind}");
@@ -6265,7 +6265,7 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
             "{kind}"
         );
         assert!(attaches_kind(kind, pci), "{kind}");
-        if everywhere {
+        if kind == DeviceKind::Nvme {
             let other = loss_mechanism(DeviceKind::Hdd, (0x1d0f, 0xcd02));
             assert_eq!(other, None, "{kind}: the selection is its kind's alone");
         }
@@ -6286,7 +6286,10 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
     for pairs in unstated {
         assert!(super::labelled(&var(pairs)).is_none(), "{pairs:?}");
         assert_eq!(loss_mechanism(DeviceKind::Hdd, (0x1d0f, 0xcd02)), None);
-        assert_eq!(loss_mechanism(DeviceKind::Hdd, (0x1d0f, 0x8061)), None);
+        assert_eq!(
+            loss_mechanism(DeviceKind::Hdd, (0x1d0f, 0x8061)),
+            Some(Mechanism::LabelAtOpen)
+        );
     }
 
     let kinds = include_str!("kinds.rs");
