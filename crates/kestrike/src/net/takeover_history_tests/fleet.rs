@@ -176,6 +176,8 @@ mod handoff_wave_tests;
 #[cfg(test)]
 mod held_attach_tests;
 #[cfg(test)]
+mod histories;
+#[cfg(test)]
 mod hold_tests;
 #[cfg(test)]
 mod host_tests;
@@ -4942,6 +4944,9 @@ impl<'c> Fleet<'c> {
         let whole = self.config.planted_at(Plant::WholeShare, index);
         HostShare {
             bytes: self.config.shape.share_bytes,
+            #[cfg(test)]
+            interval: histories::share_interval().unwrap_or(SHARE_INTERVAL_US),
+            #[cfg(not(test))]
             interval: SHARE_INTERVAL_US,
             owners: match whole {
                 true => 1,
@@ -5134,6 +5139,8 @@ impl<'c> Fleet<'c> {
         if !self.deposed.is_empty() {
             self.withdraw(live);
         }
+        #[cfg(test)]
+        histories::sample(self, live);
         self.round += 1;
         self.note_rises(live);
         let recovered = match self.hosts.is_empty() {

@@ -442,7 +442,10 @@ impl Fleet<'_> {
     /// `host::survey`, and takes the second, the step-1 read of `host::recover`. Above both reaches,
     /// `owners::Returning` keeps in the fleet's owner replies the first value each read returned to the process.
     pub(super) fn owner_store(&mut self, member: usize, at: usize) -> OwnerStore {
-        let arm = self.faults.restart_arms.remove(&member).map(|arm| {
+        let armed = self.faults.restart_arms.remove(&member);
+        #[cfg(test)]
+        let armed = armed.or_else(|| super::histories::refused_start(self, member, at));
+        let arm = armed.map(|arm| {
             let key = Key::Shard(self.cells[at].placement.shard);
             let read = matches!(
                 arm,
