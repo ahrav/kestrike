@@ -112,7 +112,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CExpire",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "12a7794fa654d208035e5bccb8bc4480bcfa524b88a05bfd4aa6788c17be69e0"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "428b8904b6867377e1289ddcc2110363f8872ba2ffb6a24988ef9e2d2170b50b"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn stage(", "digest": "5018bc21c637b0143bb55a188cf3070a23adc079601955bb3735107078f957df"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn end(&mut self, slot: u16, upload: &mut Upload)", "digest": "4c7f621cd06c6bd6ac18f0c32dbe3b8f5cc1cf5ce507151d0bf7547275496e28"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn uncertain(&self) -> UploadOutcome", "digest": "84c5b25410fcc1717e4294292c0f50af1495fae3cb85b0bf9f5a30a8f96337ab"}
@@ -489,7 +489,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "URetry",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "12a7794fa654d208035e5bccb8bc4480bcfa524b88a05bfd4aa6788c17be69e0"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "428b8904b6867377e1289ddcc2110363f8872ba2ffb6a24988ef9e2d2170b50b"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn send_marked(", "digest": "fd15aa2f66c7773501f0e625dcb97cd024a90daf01be8c5082d84c1c8be3c122"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn frame(&self, now_us: u64) -> Header", "digest": "9d63bc8588786a29172d1e6d9b6e0d6e3c7247ccbd0087680cb135541f5357d6"}
       ],
@@ -511,7 +511,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "UExpire",
       "anchors": [
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "12a7794fa654d208035e5bccb8bc4480bcfa524b88a05bfd4aa6788c17be69e0"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "428b8904b6867377e1289ddcc2110363f8872ba2ffb6a24988ef9e2d2170b50b"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn uncertain(&self) -> UploadOutcome", "digest": "84c5b25410fcc1717e4294292c0f50af1495fae3cb85b0bf9f5a30a8f96337ab"}
       ],
       "note": "`scan` decides an upload whose deadline passed or whose PUT CANCEL's resends ran out, `Unknown` once a send reached the transport (`uncertain`). At the spent resends of a handed upload that is not cancelled it decides nothing: the upload asks its owner with PUT CANCEL or waits for its deadline, and the model's expiry stands for that later instant. The model's upload is always handed, so it expires only to `Unknown`."
