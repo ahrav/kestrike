@@ -144,10 +144,10 @@
 //!   its last pair, so a record cut at a pair's end holds none, and one
 //!   cut inside a pair, its last line feed alone included, does not end
 //!   as the writer ends it: each reads as no
-//!   record. One record the writer does not make is taken: an end record
-//!   that holds neither key of the reading ahead of the arena's release,
-//!   which a writer of this format that makes no such reading leaves, and
-//!   which reads as unasked; one that holds both keys is none. No step judges the stages' times, which are for the record's
+//!   record. An end record that holds neither key of the reading ahead of
+//!   the arena's release is taken: a writer of this format that makes no
+//!   such reading leaves it, and it reads as unasked; one that holds both
+//!   keys is none. No step judges the stages' times, which are for the record's
 //!   reader. The mappings file is held to the same rule of owner and
 //!   mode, on the descriptor its bytes are read from, and the inventory
 //!   it decodes to is held to a client's: it records the client's network

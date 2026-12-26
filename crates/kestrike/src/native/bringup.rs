@@ -538,18 +538,19 @@ pub trait CallerStage<P: Platform> {
     /// Down, once, between the finish and the arena's release: behind the
     /// environment's finish and the drop of the receive view, and ahead of
     /// the arena's unmap, so every release stage of the start ran but the
-    /// arena's. `view`
-    /// says whether the start made a receive view, which the finish then
-    /// dropped. A start whose environment's stage refused gets the call
-    /// too, behind no finish and with no view. A start refused at its
-    /// arena's stage or ahead of it gets none, and neither does a start
-    /// whose release held at the environment's finish or ahead of it. The
-    /// teardown watchdog has ended by then, so the call stands under no
-    /// deadline. It returns nothing: it can neither hold nor fail the
-    /// release, it is no stage, and no report names it. An unwind out of it
-    /// leaves the arena mapped and the start's reservation kept, as an
-    /// unwind out of [`completed`](Self::completed) behind the arena's
-    /// stage does. The default does nothing.
+    /// arena's. `view` says whether the start made a receive view, which
+    /// the finish then dropped. A start whose environment's stage refused
+    /// gets the call too, behind no finish and with no view. A start
+    /// refused at its arena's stage or ahead of it gets none, and neither
+    /// does a start whose release held at the environment's finish or ahead
+    /// of it. No teardown watchdog stands by then: the finish ended the
+    /// release's own, and a start whose environment's stage refused armed
+    /// none. So the call stands under no deadline. It returns nothing: it
+    /// can neither hold nor fail the release, it is no stage, and no report
+    /// names it. An unwind out of it leaves the arena mapped and the
+    /// start's reservation kept, as an unwind out of
+    /// [`completed`](Self::completed) behind the arena's stage does. The
+    /// default does nothing.
     fn ahead_of_arena_release(&mut self, _view: bool) {}
 }
 
