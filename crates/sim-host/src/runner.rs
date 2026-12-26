@@ -1711,6 +1711,13 @@ impl Runner {
         if let Err(reason) = snapshot::cursor(&self.root_dir(&root)) {
             return self.confirmed(campaign, Some(Confirmation::Failed(reason)), false);
         }
+        let list = self.root_dir(&root).join(snapshot::SUSPECTS);
+        if let Err(error) = file::open_plain(&list)
+            && error.raw_os_error() == Some(libc::ELOOP)
+        {
+            let reason = format!("{} is a symbolic link", list.display());
+            return self.confirmed(campaign, Some(Confirmation::Failed(reason)), false);
+        }
         let group = match cgroup::make_confirm_root(&self.layout, &root.nonce) {
             Ok(group) => group,
             Err(error) => {
@@ -2420,6 +2427,56 @@ mod tests {
             (std::fs::read(&cursor).expect("the cursor"), mode & 0o7777),
             (b"0".to_vec(), 0o620),
             "the cursor changed"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_linked_list_under_a_root_with_queued_jobs_records_failed_and_starts_no_confirm() {
+        let dir = crate::file::scratch("linked-list-pending");
+        let mut runner = runner(&dir);
+        let campaign = unconfirmed_root(&mut runner, "00");
+        let list = crate::state::roots(&dir)
+            .join(&campaign)
+            .join("suspects.jsonl");
+        let outside = dir.join("outside");
+        std::fs::write(&outside, "{}\n{}\n").expect("a list outside the root");
+        std::fs::remove_file(&list).expect("the list");
+        std::os::unix::fs::symlink(&outside, &list).expect("a link");
+        runner
+            .state
+            .roots
+            .get_mut(&campaign)
+            .expect("the root")
+            .pending = true;
+        assert!(runner.wants_confirm(&campaign), "a root with queued jobs");
+        let started = |runner: &mut Runner| {
+            runner
+                .start_confirm(&campaign)
+                .expect("the outcome is recorded");
+            assert!(runner.confirm.is_none(), "a confirm started");
+            match &runner.state.roots[&campaign].confirmation {
+                Confirmation::Failed(reason) => reason.clone(),
+                other => panic!("the confirmation is {other:?}"),
+            }
+        };
+        assert_eq!(
+            started(&mut runner),
+            format!("{} is a symbolic link", list.display()),
+            "a launcher that follows the link counts the linked list into this root's cursor"
+        );
+        std::fs::remove_file(&list).expect("the link");
+        let absent = started(&mut runner);
+        assert!(
+            absent.starts_with("the confirmation cgroup: "),
+            "the start ended ahead of the confirmation cgroup for an absent list: {absent}"
+        );
+        std::fs::create_dir(&list).expect("a directory at the list");
+        let unreadable = started(&mut runner);
+        assert!(
+            unreadable.starts_with("the confirmation cgroup: "),
+            "the start ended ahead of the confirmation cgroup for a directory at the list: \
+             {unreadable}"
         );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }

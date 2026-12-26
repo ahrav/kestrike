@@ -1018,7 +1018,11 @@ earlier `confirm` admitted jobs and ended before its dispatch queue was
 empty, or when its confirmation is `failed`. A list or cursor that cannot
 be read also starts one, so `campaign` names the fault. A symlink at the
 list's path starts none, since `campaign` reads it without a fault; the
-store pass names it under `upload_error` and keeps the root. Each poll made
+store pass names it under `upload_error` and keeps the root. A root
+whose queued jobs or failed `confirm` call for one over such a link
+records `confirmation` `failed` with `<path> is a symbolic link`, or
+stays `held` with that reason, and tries again after one stint. Each
+poll made
 while no `confirm` runs
 considers the current root and one earlier root of this instance in
 order, and starts a `confirm` for the first that needs one. It counts the
