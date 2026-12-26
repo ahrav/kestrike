@@ -17,7 +17,7 @@ use crate::storage::page_coverage::Fencing;
 use crate::storage::{
     BeginError, Crc32c, Decision, Disk, EngineBudget, EngineBudgetExceeded, FillAttempt,
     FillFailure, FillPublishError, FillReserveError, Ineligible, PlacingFill, Platform,
-    ReceiveError, Volume, WorkBudget, WorkKind, WritableFill,
+    ReceiveError, Volume, WorkBudget, WorkKind, WritableFill, expired,
 };
 
 use super::auth::{KeyRing, TAG_LEN};
@@ -2856,6 +2856,10 @@ fn reserve<'s, 'a, P: Platform, D: Disk>(
         .and_then(|deadline| u32::try_from(deadline / NANOS).ok())
         .filter(|&seconds| seconds < u32::MAX)
         .ok_or(before(Status::InvalidRequest))?;
+    // The end rounds down to a whole second, so a life under one second can end at a second this sample has already reached. The publication judges the same predicate on the same end and refuses it `Expired` at every sample not below this one, so the PREPARE ends here, ahead of any claim on the storage, and the client uploads nothing.
+    if expired(ticks, expires_s) {
+        return Err(before(Status::Expired));
+    }
     let Some(Stage::Authority(attempt)) = put.stage.take() else {
         return Err(before(Status::InvalidRequest));
     };
@@ -2916,7 +2920,7 @@ enum Wait {
 /// Why a PREPARE or a placement turn refused its reservation.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum ReserveRefusal {
-    /// The PREPARE ended before its reservation with `TooLarge`, `OwnerUnavailable`, `Closed`, `ClockUnavailable` or `InvalidRequest`.
+    /// The PREPARE ended before its reservation with `TooLarge`, `OwnerUnavailable`, `Closed`, `ClockUnavailable`, `InvalidRequest` or `Expired`.
     Before(Status),
     /// The storage refused the reservation or a placement step.
     Fill(FillReserveError),
