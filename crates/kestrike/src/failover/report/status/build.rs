@@ -61,7 +61,7 @@ use crate::failover::standbys::{self, Zone};
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{HostView, ShardRecords, held_entry};
-use crate::failover::zone_loop::plan::need_of;
+use crate::failover::zone_loop::plan::{attempt_serves, need_of};
 use crate::failover::zone_loop::status::{EnrollPhase, ShardState, ShardStatus, ZoneStatus};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::checkpoint::suffix_start;
@@ -506,7 +506,7 @@ impl<'a> Builder<'a> {
         let unfenced = matches!(class, Class::Fresh | Class::Blocked)
             && lost(record.owner)
             && self.unfenced(status.shard, record);
-        if let Some(need) = need_of(records, lost) {
+        if let Some(need) = need_of(records, lost).filter(|_| !attempt_serves(records)) {
             count_one(&mut self.part.needs[need_at(need)]);
         }
         if unfenced {

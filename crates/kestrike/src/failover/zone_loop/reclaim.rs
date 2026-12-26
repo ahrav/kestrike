@@ -54,7 +54,9 @@ use crate::failover::reconcile::{
     UNREAD, bound as bound_instance, end_binds, fence_waits, foreign as other_shard,
     mark_successor, reclaims, shows_marked, standby_awaited, unrecorded as foreign,
 };
-use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::records::{
+    AttachmentEvent, EventKind, Host, MAX_EVENTS, ShardRecord, VolumeId, VolumeRecord,
+};
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
@@ -64,12 +66,12 @@ use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::evidence::{ListedVolumeState, loss_run};
 use crate::failover::zone_loop::observe::{HostView, ShardRecords, ZoneView};
 use crate::failover::zone_loop::plan::{
-    Step, hold_due, last_stated, marked, nominated, owner_serves, peers, pending, stated,
-    takes_mark,
+    Step, flip_awaits, hold_due, last_stated, marked, nominated, owner_serves, peers, pending,
+    stated, takes_mark,
 };
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
 use crate::net::ownership::Shard;
-use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Key, Store, StoreError, Version, WatermarkLog};
 
 /// The first qualifying listing that omits an ended entry's bound instance: the time of the next survey, `None`
 /// until that survey starts, the bound instance, and every identifier the listing returned.
@@ -164,7 +166,7 @@ impl Fencing {
     }
 
     fn fences(&self, witness: &Displacement) -> bool {
-        self.witness == *witness
+        self.witness.fences_as(witness)
     }
 
     fn renewed(&self, witness: &Displacement, made_us: u64, inherited: bool) -> Self {
@@ -229,6 +231,56 @@ pub(super) fn serves((request, volume): (Request, VolumeId), held: &ShardRecords
 pub(crate) type Fences = BTreeMap<Shard, Fencing>;
 
 pub(crate) type Unfenced = BTreeMap<Shard, VolumeId>;
+
+#[derive(Debug, Clone)]
+pub(crate) struct Attempted {
+    receipt: Option<Version>,
+    fence: AttemptFence,
+    next: u32,
+    volume: VolumeId,
+    read: u32,
+    shed: AttemptFence,
+    bound: BTreeMap<InstanceId, Bound>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttemptFence {
+    Unnamed,
+    Awaits,
+    Ending,
+    Over(u64),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Bound {
+    closed: Option<u32>,
+    open: Option<u32>,
+    fence: AttemptFence,
+}
+
+impl AttemptFence {
+    fn dated(last: Option<Self>, now_us: u64) -> Self {
+        match last {
+            Some(Self::Ending) => Self::Over(now_us),
+            Some(over @ Self::Over(_)) => over,
+            Some(Self::Awaits | Self::Unnamed) | None => Self::Ending,
+        }
+    }
+
+    fn reaches(self, surveyed_us: u64, settle_us: u64) -> bool {
+        match self {
+            Self::Unnamed | Self::Awaits => false,
+            Self::Ending => true,
+            Self::Over(at) => surveyed_us.saturating_sub(at) < settle_us,
+        }
+    }
+}
+
+fn attempted(held: &ShardRecords) -> bool {
+    pending(held).is_some_and(|receipt| receipt.attempt > 1 || receipt.phase.volume().is_some())
+}
+
+pub(crate) type Attempts = BTreeMap<Shard, Attempted>;
 
 pub(crate) type Abandoned = BTreeMap<Shard, (Request, VolumeId)>;
 
@@ -398,6 +450,138 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.fences
             .values_mut()
             .for_each(|fencing| fencing.kept = None);
+    }
+
+    pub(super) fn keep_attempts(&mut self, view: &ZoneView, now_us: u64) {
+        let tick_us = self.bounds.config().tick_us;
+        let listed: BTreeSet<Shard> = view.shards.iter().map(|held| held.shard).collect();
+        self.attempts.retain(|shard, _| listed.contains(shard));
+        for held in &view.shards {
+            let Ok(Some(records)) = &held.records else {
+                continue;
+            };
+            let last = self.attempts.remove(&held.shard);
+            let receipt = records.receipt_version;
+            let fence = match attempted(records) {
+                false => AttemptFence::Unnamed,
+                true if flip_awaits(records) => AttemptFence::Awaits,
+                true => {
+                    let last = last.as_ref().filter(|last| last.receipt == receipt);
+                    AttemptFence::dated(last.map(|last| last.fence), now_us)
+                }
+            };
+            let stamped = last.as_ref().is_none_or(|last| last.fence != fence);
+            let next = match last.as_ref().filter(|_| !stamped) {
+                Some(last) => last.next,
+                None => records.active.next,
+            };
+            let (shed, bound) = self.keep_bound(view, &records.active, last.as_ref(), now_us);
+            let attempt = Attempted {
+                receipt,
+                fence,
+                next,
+                volume: records.active.volume,
+                read: records.active.next,
+                shed,
+                bound,
+            };
+            self.attempts.insert(held.shard, attempt);
+            let returned_us = match fence {
+                AttemptFence::Ending => None,
+                AttemptFence::Over(_) if stamped => Some(now_us.saturating_add(tick_us)),
+                AttemptFence::Unnamed | AttemptFence::Awaits | AttemptFence::Over(_) => continue,
+            };
+            let volume = records.record.active;
+            let ended = |event: &&AttachmentEvent| event.kind == EventKind::Ended;
+            for entry in records.active.events.iter().filter(ended) {
+                self.clean.remove(&(held.shard, volume, entry.seq));
+                let requested = self.request(volume, entry.seq, held.shard, (now_us, now_us));
+                requested.returned_us = returned_us;
+            }
+        }
+    }
+
+    fn keep_bound(
+        &self,
+        view: &ZoneView,
+        held: &VolumeRecord,
+        last: Option<&Attempted>,
+        now_us: u64,
+    ) -> (AttemptFence, BTreeMap<InstanceId, Bound>) {
+        let last = last.filter(|last| last.volume == held.volume);
+        let read = last.map_or(0, |last| last.read);
+        let unseen = (read..held.next).any(|seq| held.event(seq).is_none());
+        let shed = match last.map_or(AttemptFence::Unnamed, |last| last.shed) {
+            _ if unseen => AttemptFence::Ending,
+            AttemptFence::Unnamed => AttemptFence::Unnamed,
+            shed => AttemptFence::dated(Some(shed), now_us),
+        };
+        let rows: BTreeSet<&str> = rows_of(view, held.volume).map(String::as_str).collect();
+        let whole = view.listing(held.volume).is_some();
+        let seen = (last.into_iter()).flat_map(|last| last.bound.keys().copied());
+        let bound = held.events.iter().filter_map(|event| event.instance);
+        let instances: BTreeSet<InstanceId> = bound.chain(seen).collect();
+        let kept = instances.into_iter().filter_map(|instance| {
+            let newest = |gone: bool| {
+                let mut events = held
+                    .events
+                    .iter()
+                    .filter(|event| event.instance == Some(instance));
+                let event = events.rfind(|event| (event.kind == EventKind::Gone) == gone)?;
+                Some(event.seq)
+            };
+            let prior = last.and_then(|last| last.bound.get(&instance));
+            let (open, gone) = (newest(false), newest(true));
+            let ended = prior.and_then(|prior| prior.open.filter(|_| prior.open != open));
+            let closed = gone.max(ended).max(prior.and_then(|prior| prior.closed));
+            let shown = rows.contains(instance.as_str());
+            let stands = |prior: &&Bound| {
+                prior.closed == closed
+                    && match open {
+                        Some(_) => prior.open == open || (whole && !shown),
+                        None => !shown,
+                    }
+            };
+            let fence = match prior.filter(stands).map(|prior| prior.fence) {
+                _ if closed.is_none() => AttemptFence::Unnamed,
+                Some(AttemptFence::Ending) if open.is_none() && !whole => AttemptFence::Ending,
+                fence => AttemptFence::dated(fence, now_us),
+            };
+            let kept = open.or(gone).is_some() || fence.reaches(now_us, self.settled_us());
+            kept.then_some((
+                instance,
+                Bound {
+                    closed,
+                    open,
+                    fence,
+                },
+            ))
+        });
+        (shed, kept.collect())
+    }
+
+    pub(super) fn detach_reaches(
+        &self,
+        tick: &Tick<'_>,
+        shard: Shard,
+        instance: InstanceId,
+        entry: Option<u32>,
+    ) -> bool {
+        let Some(attempted) = self.attempts.get(&shard) else {
+            return true;
+        };
+        let settle_us = self.settled_us();
+        let reaches = |fence: AttemptFence| fence.reaches(tick.surveyed_us, settle_us);
+        let bound = attempted.bound.get(&instance).map(|bound| bound.fence);
+        let bound = bound.unwrap_or(AttemptFence::Unnamed);
+        let own = match entry {
+            Some(seq) => seq < attempted.next && reaches(attempted.fence),
+            None if [bound, attempted.shed] == [AttemptFence::Unnamed; 2] => {
+                attempted.fence == AttemptFence::Ending
+            }
+            None => reaches(attempted.shed) || reaches(attempted.fence),
+        };
+        own || reaches(bound)
     }
 
     pub(super) fn unnamed(&mut self, named: &BTreeSet<Shard>) {
@@ -1820,6 +2004,16 @@ impl Kept {
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(crate) fn forget_fence(&mut self, shard: Shard) {
         self.fences.remove(&shard);
+    }
+
+    pub(crate) fn rest(&mut self, shard: Shard, instance: InstanceId, seq: u32) {
+        let bound = Bound {
+            closed: Some(seq),
+            open: None,
+            fence: AttemptFence::Over(0),
+        };
+        let attempted = self.attempts.get_mut(&shard).expect("a surveyed shard");
+        attempted.bound.insert(instance, bound);
     }
 
     pub(crate) fn fence_from(&self, shard: Shard) -> Option<u64> {

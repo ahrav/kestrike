@@ -278,11 +278,6 @@
 //!   only the other volumes' debts on each host (`Zone::owing_beside`): the placed volume's own debt already
 //!   accounts for its attachment on the charged host.
 //!   `Zone::owing_beside` counts debts marked `Debt::retried`.
-//!   `Census::pending` excludes one shard's census entry when its caller
-//!   names that shard. Only standby admission requests this exclusion (`Zone::headroom`, `Population::admit`): the
-//!   census entry reserves the attachment being admitted. `Zone::attachable` counts every entry: the replacement
-//!   uses a different volume, so its attachment on the shard's census host costs a slot in addition to the active
-//!   volume's reservation.
 //! - LOSS-NEEDS-EVIDENCE, CORRELATED-HOLD: for a shard with no retirement request and no receipt of a later
 //!   generation (ONE-STATE in `zone_loop::status` orders those first), `Zone::assess` passes a lost active volume to
 //!   `loss::decide` only once the loss is decided, and reads `LossUnconfirmed` before. A loss beside another
@@ -339,7 +334,9 @@ use crate::failover::report::{
 };
 use crate::failover::retire::Target;
 use crate::failover::serving::State as ServingState;
-use crate::failover::standbys::{self, Attach, Census, Closed, Need, lists_standby, room};
+use crate::failover::standbys::{
+    self, Attach, Census, Closed, Need, attach_crowds, lists_standby, room,
+};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::config::{ZoneBounds, ZoneConfig};
 use crate::failover::zone_loop::directory::{
@@ -1017,6 +1014,17 @@ pub(super) fn refuses(report: Option<&HostReport>, record: &ShardRecord) -> bool
     report.is_some_and(|report| report.entries.iter().any(stated))
 }
 
+fn borrows(records: &ShardRecords, host: Host) -> bool {
+    attacher(records) == Some(host) && records.active.live(host).is_none()
+}
+
+pub(super) fn outgrown(view: &ZoneView, records: &ShardRecords, host: Host) -> bool {
+    let found = view.hosts.iter().find(|view| view.entry.host == host);
+    let report = found.and_then(|view| view.report.as_ref());
+    let full = report.is_some_and(|report| !room(report.host.headroom.attachments, 0));
+    full && borrows(records, host)
+}
+
 /// `items` as a list that takes one allocation, of `bound` entries, at its first item, and none for no item.
 /// `bound` is the count the caller expects `items` to stay within; past it the list grows as any list does. A list
 /// collected from a filter starts at four entries and doubles: a reallocation at the fifth, ninth and seventeenth
@@ -1379,12 +1387,18 @@ impl<'a> Zone<'a> {
 
     fn closed(&self, records: &ShardRecords, host: Host) -> Option<Closed> {
         let (record, volume) = (&records.record, &records.active);
-        Closed::reserving(volume, record, self.candidate(host), self.bounds.bounds())
+        let candidate = self.candidate(host);
+        let closed = Closed::reserving(volume, record, candidate, self.bounds.bounds());
+        let crowds = || pending(records).is_some() && attach_crowds(volume, record, candidate);
+        closed.or_else(|| crowds().then_some(Closed::EntryCap))
     }
 
     fn attaches(&self, records: &ShardRecords, host: Host) -> Attach {
-        let (record, volume) = (&records.record, &records.active);
-        Attach::reserving(volume, record, self.candidate(host), self.bounds.bounds())
+        match (self.closed(records, host), records.active.live(host)) {
+            (Some(_), _) => Attach::Closed,
+            (None, Some(_)) => Attach::Live,
+            (None, None) => Attach::Open,
+        }
     }
 
     fn parks(
@@ -1596,6 +1610,7 @@ impl<'a> Zone<'a> {
         self.lost(host)
             || standbys::own_entry_closed(&records.active, host)
             || drained(self.view, records, host)
+            || outgrown(self.view, records, host)
             || self.silent(records) == Some(host)
             || self.timed_out(records, host)
             || (records.record.standby != Some(host) && self.unhealthy(host))
@@ -1904,7 +1919,7 @@ impl<'a> Zone<'a> {
                 Some(Blocker::RetirementRequested),
             );
         }
-        if let Some(receipt) = pending(records) {
+        if let Some(receipt) = pending(records).filter(|_| !resumes(records)) {
             return match receipt.held {
                 true => done(ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold)),
                 false => done(
@@ -2035,6 +2050,13 @@ impl<'a> Zone<'a> {
             .or(named)
     }
 
+    fn keeps_room(&self, records: &ShardRecords, host: Host) -> bool {
+        let open = |view: &&HostView| {
+            self.headroom(view, &records.record, Attach::Open, &Tally::default())
+        };
+        !borrows(records, host) || self.hosts.get(&host).is_some_and(open)
+    }
+
     fn enroll(
         &self,
         records: &'a ShardRecords,
@@ -2133,6 +2155,8 @@ impl<'a> Zone<'a> {
                 (EnrollPhase::Reserved, blocker, None)
             } else if !self.records_next(records, host) {
                 (EnrollPhase::Reserved, None, None)
+            } else if !self.keeps_room(records, host) {
+                (EnrollPhase::Reserved, Some(Blocker::Headroom), None)
             } else {
                 let step = Step::RecordAttach {
                     shard,
@@ -2609,6 +2633,7 @@ impl<'a> Zone<'a> {
                     && !self.holds_device(slot.host, records)
                     && !view.is_some_and(|view| Self::unwithdrawn(view, records))
                     && self.attaches(&freed, slot.host) == Attach::Open
+                    && self.keeps_room(records, slot.host)
                     && view.is_some_and(|view| self.opens(view, listing))
                     && admits(slot.host);
                 open.then_some(slot.host)
@@ -2700,6 +2725,8 @@ impl<'a> Zone<'a> {
                 self.awaited.push(Step::Detach { shard, host });
             } else if !fenced && (held || !(releases && self.defers(records, host))) {
                 self.awaited.push(Step::ReleaseAttach { shard, host });
+            } else if !fenced && standby.is_none() && self.stalled.contains(&shard) {
+                self.stood.push(Step::ReleaseAttach { shard, host });
             }
         }
     }
@@ -2963,7 +2990,15 @@ impl<'a> Zone<'a> {
             }
             let judged = &records.judgement;
             let receipt = pending(records);
-            let advances = match (plan.state, receipt) {
+            let state = match receipt.filter(|_| resumes(records)) {
+                Some(receipt) if plan.state != ShardState::RetirementRequested => {
+                    ShardState::Replacing {
+                        phase: receipt.phase,
+                    }
+                }
+                _ => plan.state,
+            };
+            let advances = match (state, receipt) {
                 (_, Some(receipt)) if receipt.held => false,
                 (ShardState::ReplacementHeld, None) => true,
                 (ShardState::Replacing { .. }, Some(_))
@@ -3041,7 +3076,7 @@ impl<'a> Zone<'a> {
                 && era.is_some_and(|era| era >= MIN_ERA)
                 && !self.holds_device(view.entry.host, records)
                 && !self.disowned(view.entry.host)
-                && self.attachable(view, placed, extra(view.entry.host))
+                && self.attachable(view, (placed, records), extra(view.entry.host))
         };
         let owner = (self.hosts.get(&record.owner).copied()).filter(eligible);
         let roles = |host: Host| {
@@ -3072,14 +3107,21 @@ impl<'a> Zone<'a> {
     /// Whether `view`'s report shows a recovery slot and an attachment slot beyond the census reservations awaiting
     /// a standby entry in `view`'s report (HEADROOM), the host's debts for volumes other than `placed`
     /// (ATTACH-DEBT) and the `extra` attachments this plan gave the host.
-    fn attachable(&self, view: &HostView, placed: Option<VolumeId>, extra: usize) -> bool {
+    fn attachable(
+        &self,
+        view: &HostView,
+        (placed, records): (Option<VolumeId>, &ShardRecords),
+        extra: usize,
+    ) -> bool {
         let Some(report) = view.report.as_ref() else {
             return false;
         };
         let headroom = report.host.headroom;
+        let unattached = records.active.live(view.entry.host).is_none();
+        let exempt = unattached.then_some(records.record.shard);
         let owed = (self
             .census
-            .pending(None, report, |held| active_in(self.ordered, held)))
+            .pending(exempt, report, |held| active_in(self.ordered, held)))
         .saturating_add(self.owing_beside(view.entry.host, placed))
         .saturating_add(extra as u64);
         room(headroom.recovery, 0)
@@ -3459,6 +3501,21 @@ pub(crate) fn marked(records: &ShardRecords) -> Option<loss::FenceMark> {
 
 pub(crate) fn flip_awaits(records: &ShardRecords) -> bool {
     pending(records).is_some_and(|receipt| flip_pends(&records.record, receipt))
+}
+
+pub(crate) fn resumes(records: &ShardRecords) -> bool {
+    let unheld = pending(records).is_some_and(|receipt| !receipt.held);
+    let healthy = records.judgement.health == Some(Health::Available);
+    unheld && healthy && !flip_awaits(records)
+}
+
+pub(crate) fn attempt_serves(records: &ShardRecords) -> bool {
+    let latest = |host| records.active.latest_entry(host);
+    let standby = records.record.standby.and_then(latest);
+    let ended = standby.is_some_and(|(_, entry)| entry.kind == EventKind::Ended);
+    let receipt = pending(records).filter(|receipt| !receipt.held);
+    let detaches = receipt.is_some_and(|receipt| receipt.attempt > 1 || flip_awaits(records));
+    ended && detaches && !resumes(records)
 }
 
 /// The host of the attach event of the volume `records`' pending receipt records as created, as its replacement or
@@ -4439,8 +4496,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let moving = self.moving();
         let lapsed = self.lapsed(observation.zone.as_ref().ok(), started_us, now_us);
         let kept = self.losses_kept(observation.zone.as_ref().ok());
-        if let Ok(view) = &observation.zone {
-            self.keep_stages(view, (started_us, now_us));
+        match &observation.zone {
+            Ok(view) => {
+                self.keep_stages(view, (started_us, now_us));
+                self.keep_attempts(view, now_us);
+            }
+            Err(_) => self.stages_unread(),
         }
         let stalled = self.stalled(observation.zone.as_ref().ok(), started_us, now_us);
         let fenced = self.fences_held(observation.zone.as_ref().ok());

@@ -155,7 +155,7 @@
     "live-invalidation-excludes": {"outcome": "Error: Invariant LiveAckIsNotExclusion is violated.", "invariants": ["TypeOK", "LiveAckIsNotExclusion"]},
     "live-publish": {"outcome": "Model checking completed. No error has been found.", "invariants": ["TypeOK", "Safety"], "properties": ["ClosedIsFinal", "Publishes"], "distinct": 94},
     "loss-fence": {"outcome": "Model checking completed. No error has been found.", "invariants": ["TypeOK", "Safety"], "distinct": 76377285},
-    "loss-fence-late": {"outcome": "Model checking completed. No error has been found.", "invariants": ["TypeOK", "Safety"], "distinct": 2965656},
+    "loss-fence-late": {"outcome": "Model checking completed. No error has been found.", "invariants": ["TypeOK", "Safety"], "properties": ["LfNoFlipBehindLateWitness"], "distinct": 4050416},
     "loss-fence-live": {"outcome": "Model checking completed. No error has been found.", "invariants": ["TypeOK"], "properties": ["AlarmAtBound"], "distinct": 159768},
     "loss-fence-stalled": {"outcome": "Model checking completed. No error has been found.", "invariants": ["TypeOK", "Safety"], "distinct": 7107985},
     "loss-fence-turning": {"outcome": "Model checking completed. No error has been found.", "invariants": ["TypeOK", "Safety"], "distinct": 154523491},

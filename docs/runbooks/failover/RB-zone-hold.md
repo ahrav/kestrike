@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 11 |
+| Revision | 12 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and its deploy gate admits no planned restart, handoff or host move; all resume when it is cleared. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -39,7 +39,7 @@ and so withholds no standby re-reservation to free an entry for it (FRESH-FIRST,
 `failover/zone_loop/plan.rs`). Under the hold a fresh need still gets its reservation when that candidate
 already holds a live attach entry of the active volume, which `Zone::choose` ranks ahead of a host that needs a
 new one, and its designation once that entry's pair is enrolled. `fresh-held-operator` reads `zones.needs.fresh`
-while the hold is set: the count holds every shard the tick read whose need is fresh, whether or not the hold is
+while the hold is set: the count holds every shard the tick read whose need is fresh, less one with an unheld receipt of a later generation that awaits its flip, or stands at a later attempt than its first, beside a named standby whose latest entry of the active volume reads ended (`attempt_serves` in `failover/zone_loop/plan.rs`), whether or not the hold is
 what stops that shard (step 2). On a failed or refused directory read the loop keeps the last admitted directory's
 hold.
 

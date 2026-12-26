@@ -612,6 +612,14 @@ impl Closed {
 pub(crate) fn mark_reserved(
     volume: &VolumeRecord,
     record: &ShardRecord,
+    candidate: (Host, Option<InstanceId>),
+) -> bool {
+    volume.live(record.owner).is_none() && attach_crowds(volume, record, candidate)
+}
+
+pub(crate) fn attach_crowds(
+    volume: &VolumeRecord,
+    record: &ShardRecord,
     (host, instance): (Host, Option<InstanceId>),
 ) -> bool {
     let attached = || {
@@ -626,7 +634,7 @@ pub(crate) fn mark_reserved(
     };
     let fits = |next: VolumeRecord| attach_fits(&next, record, host, |gone| !bound(&next, gone));
     let new = host != record.owner && volume.live(host).is_none();
-    new && volume.live(record.owner).is_none() && attached().is_some_and(|next| !fits(next))
+    new && attached().is_some_and(|next| !fits(next))
 }
 
 /// Whether `host`'s own entries of `volume` admit no new attach of it ([`Closed::OwnEntry`]): `host` holds no live
