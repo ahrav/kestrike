@@ -262,6 +262,8 @@
 //!   alone, by no process ID, and the one signal it sends is `SIGTERM`
 //!   (`supervise`, `descriptor`).
 
+#[cfg(test)]
+mod attachment_change_tests;
 mod authority;
 #[cfg(test)]
 mod authority_mounts_tests;

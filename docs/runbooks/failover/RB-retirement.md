@@ -3,14 +3,14 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 59 |
+| Revision | 60 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
 | Entry conditions | Alarm `retirement-requested` (a serving owner's reported `entries.flip`), or a shard row whose state reads `RetirementRequested`; or alarm `fence-foreign` or `fence-overdue`, which opens step F1 of [a fence stopped with no flip committed](#a-fence-stopped-with-no-flip-committed) in place of step 1. Open step 1 on the `retirement-parked-fresh` ticket, even at `E = 0`, or on a separately reported owner entry with `entries.recovery.next` `flip` and `entries.ended` `retire`. For this volume and incarnation, a captured `Exit::Retire` or a captured parked status labelled `retire` opens the same read-only check without a report entry. Step 5's return opens that check, confirms no target and authorizes neither exit. The shipped host code supplies neither the `entries.recovery.next` `flip` and `entries.ended` `retire` entry for a restart or fresh acquisition that parks before serving, nor the `entries.metadata` `foreign-format` entry for a shared-reach bring-up that parks short of `Live`. The planner would read the latter label as a request only with `entries.serving` present and neither `withdrawn` nor `closed`. As with [a hold without a final entry](RB-blocker.md#a-restart-held-on-a-store-error), the agent could report either refusal only from a separately published status carrying its entry. |
 | Global abort | A step would create a volume, release a hold or declare a loss without its two approvals. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; `{ec2_read_role}`; `{directory_file}` on `{reconciler_host}` (a host's instance), for steps F1 and F2. |
-| Decision authority | `{oncall}` requests and `{approver}` approves steps 4, 5, 6, 7 and F2; `{oncall}` decides the rest. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; `{ec2_read_role}`; `{directory_file}` on `{reconciler_host}` (a host's instance), for steps F1 and F2; for a release that step 7's escalation rules, the Required access of [RB-bind-volume](RB-bind-volume.md) on the instance the detached attachment stood on, with `{stray_state_dir}` and each `{other_state_dir}` of that instance. |
+| Decision authority | `{oncall}` requests and `{approver}` approves steps 4, 5, 6, 7 and F2; step 7's approval covers its detach and no release; `{oncall}` decides the rest. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (steps 4, 5, 6, 7 and F2) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes steps 4, 5, 6, 7 and F2. |
 | Verification | Exit A: the owner entry reads `serving` on the same volume and `entries.flip` reads false. Exit B: the shard record names the spare active and the displaced volume reads retired. A stopped fence (step F1): the attachment listing omits the blocking instance, and the zone loop ends and detaches the entry of the owner and of every other displaced host of the volume record: the owner's then reads ended behind its mark, and another host's reads so too, or gone where it held no recorded pair. This shard's own records and listing decide: the counts of `fence-foreign` and `fence-overdue` are the zone's and can rise for another shard. A stale request (step 1): the shard record names a later tenure than the request's, and the shard row does not read `RetirementRequested`. A request that stands, at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the shard record and the volume record read as before, the owner entry still reads the request, and the escalation is acknowledged. For a request parked before service without an owner entry, keep the evidence in hand and verify instead that any records read are unchanged and the escalation is acknowledged. |
@@ -522,7 +522,15 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   - A retained refusal (`bump` with `unknown`, `write`, a `confirm` or `named` that reads `next` `flip`, a
     `persist` shown retained, and a restart's `local` with `next` `flip`) asks again on every start that reads
     its marker (step 2 states which starts do), and no operator act clears its marker:
-    never remove, rename or edit an `authority-refused-*` file. Exit A cannot end it. Exit B needs a spare: its
+    never remove, rename or edit the marker `authority-refused-<hex>` itself, the name with nothing behind its
+    digest. A staging entry of the marker is no marker, and two procedures of RB-bind-volume move one, and
+    nothing else does. The first is the item on a kept staging entry of
+    [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind), for an entry that a kept line with the pointer
+    `see RB-bind-volume step 3` names. The second is the move of RB-bind-volume's Entry conditions ahead of an
+    upgraded binary's first owner lock, which waits for no kept line. Each runs under its own guard, reads and
+    sync and keeps its own exceptions, among them that a symbolic link under the name is not moved and is
+    escalated, and a kept line that names no step authorizes no move. Exit A cannot
+    end it. Exit B needs a spare: its
     flip moves the shard to the volume the shard record names `spare` and refuses a record that names none
     (`FlipRefusal::NoSpare`). A retained refusal provisions none, and no road of this build gives a shard a
     spare for it at its first acquisition: creation leaves the record's spare unset (the reconciler's creation
@@ -721,8 +729,11 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   from an owner process whose duties hold a `StandbyGate`, and that gate and `HostGate` are constructed in test builds
   and, under the lab cfg `kestrike_lab`, in a lab build, which no shipped binary is
   ([RB-activation](RB-activation.md)). A foreign attachment is detached with the command the activation change names;
-  a host-local fault is repaired by the host's own procedure, which never removes, renames or edits an
-  `authority-refused-*` file.
+  a host-local fault is repaired by the host's own procedure, which never removes, renames or edits the marker
+  `authority-refused-<hex>` itself; a staging entry of it is moved by two procedures of RB-bind-volume alone:
+  [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind)'s item on a kept staging entry, for an entry that a
+  kept line with the pointer `see RB-bind-volume step 3` names, and the move of RB-bind-volume's Entry
+  conditions ahead of an upgraded binary's first owner lock, which waits for no kept line.
 - **Expected invariant:** the owner's next Report or listing no longer shows the cause.
 - **Timeout:** `{recovery_wait}`.
 - **Deviation:** the cause stays: return to step 2. A registrant cause is no deviation: inside the bound it goes
@@ -947,16 +958,87 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   (`aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`) shows the
   instance.
 - **Action:** detach the attachment: `TBD - BLOCKS EXECUTION` (no production command sends `DetachVolume`;
-  `VolumeActions` in `crates/kestrike-aws/src/ec2/actions.rs` has no production caller).
+  `VolumeActions` in `crates/kestrike-aws/src/ec2/actions.rs` has no production caller). Behind a detach that
+  the listing confirms, a mappings record that a bind of the volume left on the instance names an address
+  whose PCI function has left, and a bind in that record's state directory refuses with `AlreadyBound` until a
+  release removes the record. That release is
+  `kestrike-bind --release --state-dir {stray_state_dir}`, with `--other-state-dir {other_state_dir}` for each
+  other owner's state directory on that instance, and in this step it is `TBD - BLOCKS EXECUTION`: no step of
+  this runbook fixes its approval, its target proof on the instance or its wait, and no run of it on a host is
+  recorded. Stop here and escalate to `{escalation_owner}` with the listing before and after the detach. This
+  step runs no release: the approval of the detach does not cover it, and the conditions below, once
+  confirmed, do not lift the mark. A release runs only under a ruling of the escalation that names its own
+  requester, a different approver, its target proof on the instance and its wait. Where the instance holds no
+  such record, or is no host a bind was made on, the detach ends the step. A missing value of
+  `{stray_state_dir}` or of an `{other_state_dir}` is no proof of either: escalate. The escalation takes
+  these conditions as evidence, each confirmed on the instance and recorded:
+  - The instance. The shell runs on the instance whose ID the Target proof's attachment listing showed and the
+    detach was approved for. The release takes no instance and no volume and acts on the host it runs on, so
+    the ID is held against that listing and not against a value read on the host alone, and the read below
+    and the release run in that one shell.
+  - The record. `{stray_state_dir}` is the state directory the bind of that volume was made with, by the
+    evidence of that bind or by the operator file, and every other owner's state directory of the instance is
+    given as `--other-state-dir`: the release refuses on another owner's record only for a directory the
+    command names. A read of the record made right before the release,
+    `kestrike-inspect bind-record --state-dir {stray_state_dir} --volume <volume id> --address <address>` with
+    `--eni <ENI>` where that bind took one, with the address and the ENI ID taken from the evidence of that
+    bind and not from the record, exits 0 and shows a record of the running boot whose `record:` line names
+    the detached volume, that address and that ENI, or `eni.id=none` for a bind that took none, with a
+    `driver:` and an `override:` line for each recorded device. Exit status 0 alone shows no match: a line that
+    ends `no read of a device` or `no read of its device` exits 0 as well, confirms no target and is a stop.
+    A `driver:` line that names a driver, or an `override:` line that prints a value, at the controller's
+    address shows a function there, which a release would restore as the record's own: that read is a stop
+    as well, and the detach's approval covers no such controller. The read's lines show the address at the
+    read alone, and a line that holds `unread:` is no proof that the function left.
+  - The ENI, where the record names one. The release runs in the host's own network namespace, the one whose
+    devices `/sys` shows, and the recorded ENI is the one still attached and stays unmanaged by DHCP, SLAAC
+    and any network manager until the release returns, as the ENI conditions that `kestrike-bind --help`
+    prints state. The tool checks an ENI's PCI pair and its driver ahead of its driver writes and finds its
+    network device by its MAC only behind them.
+  - The host. The conditions that the Rollback of [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind) sets
+    ahead of every release hold on this instance, its rule on a hosted client of the present boot among them,
+    with RB-bind-volume's Required access for the shell. Each owner and client of `{stray_state_dir}` has
+    ended, and no bind, release or client start touches that directory from the read until the release
+    returns. The release stops no process. Where the instance's `kestrike-bind` is a later build than the one
+    that made the bind, a release can be that binary's first owner lock over the directory, so the move of
+    RB-bind-volume's Entry conditions comes ahead of it.
 - **Expected invariant:** no other attachment of the volume changes. Behind step F1, once the zone loop's
   listings omit the instance, its next fenced end or mark of the displaced host proceeds and
   `part.events.alarms.foreign` stands still.
-- **Timeout:** `{detach_wait}`.
-- **Deviation:** the listing keeps the attachment: escalate to `{escalation_provider}`.
+  This step runs no release. One that a ruling of the escalation runs can end in two ways that both print
+  `released` and exit 0, as the Rollback of [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind) states.
+  Where no function stands at the
+  recorded controller's address when the release runs, it writes nothing at that address, returns the ENI to
+  `ena` with its recorded network state where the record names one, and removes the record. Where a
+  controller of the recorded PCI pair stands there on `nvme`, on `vfio-pci` or on no driver, as where the
+  provider placed another volume's controller at the address behind the detach, the release restores that
+  controller as the record's own and removes the record: it reads no serial and tells no volume. That second
+  end is a hazard that the detach's approval does not cover, and no accepted end of this step. So
+  `released` alone does not show that nothing was written at the address, and no read ahead of the release
+  excludes a controller that arrives between the read and the release. No run of this release on a host
+  stands behind this step: the cases of `bind/attachment_change_tests.rs` run it on the bind module's
+  fixture, a file tree and a fake kernel.
+- **Timeout:** `{detach_wait}` for the detach. The release has no wait of its own in this runbook, which is
+  one of the facts its `TBD - BLOCKS EXECUTION` stands for.
+- **Deviation:** the listing keeps the attachment: escalate to `{escalation_provider}`. A read of the record
+  that the record condition names as a stop: run no release and hand the escalation the read. A release that
+  the escalation ruled and that ends any other way than with `released` and exit status 0, a release that does
+  not return and a session lost behind its start among them: send it no signal, run no second release, start
+  no bind in `{stray_state_dir}`, and hand the escalation the release's output, its exit status where one was
+  seen, and a read of the record made from another root shell. A refusal's line with exit status 1 names the
+  address or the directory it concerns and keeps the record, except `mappings failed`, behind which the
+  unlink can have run; a record that such a read still shows, while the release's process can still run, shows
+  no refusal, and a record it no longer shows is not shown to be removed durably. A release that failed at the
+  ENI's driver or network step kept the record and has written to the ENI. Lines that end
+  `see RB-bind-volume step 3` beside any of these ends are notices of kept staging entries and go through that
+  step's item.
 - **Retry or reconcile:** repeat the whole target proof, and `{approver}`'s check of it, ahead of each further
-  request.
-- **Rollback or roll-forward:** none.
-- **Evidence:** both persons, the listing before and after.
+  request. A release has no retry.
+- **Rollback or roll-forward:** none for the detach. A release that printed `released` is not undone: a new
+  bind of a volume in `{stray_state_dir}` starts at step 1 of [RB-bind-volume](RB-bind-volume.md).
+- **Evidence:** both persons, the listing before and after; where a release was ruled, the ruling with its
+  requester, its approver, its target proof and its wait, the conditions as confirmed, the read ahead of it,
+  and the release's output and exit status.
 
 ## A fence stopped with no flip committed
 
