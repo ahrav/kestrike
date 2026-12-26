@@ -10,6 +10,8 @@ use super::declared::{
     INVENTORY, fuzz_seconds, isa, loom_crate, loom_modules, miri_controls, qualified,
     quint_apalache, quint_archives, quint_prefix, tlc_digests, tlc_prefix, tlc_urls, verus,
 };
+#[cfg(target_os = "linux")]
+use super::evidence::evidence;
 use super::killed::killed;
 use super::listed::other_features;
 use super::unheld::{kept, unheld};
@@ -28,6 +30,8 @@ usage: lane-read loom-modules | miri-controls
        lane-read other-features WHOLE PART
        lane-read unheld FILE | unheld-kept FILE SHA256
        lane-read killed NAME FILE
+       lane-read evidence lane PATH [NAME ...]
+       lane-read evidence run|join PATH SHARD [NAME ...]
        lane-read artifact-rows ARTIFACT ROWS SHA256
        lane-read provisioned-apart WHAT FILE ENTRY...
        lane-read measured-rows ROWS SHA256";
@@ -77,6 +81,7 @@ pub fn answer(args: &[OsString], inventory: &OsStr) -> Result<String, Stop> {
         ("unheld", [file]) => unheld(OsStr::new(LANE_SCRIPT), file),
         ("unheld-kept", [file, digest]) => kept(file, digest),
         ("killed", [name, file]) => Ok(killed(name, file)),
+        ("evidence", [kind, path, rest @ ..]) => evidence(kind, path, rest, USAGE),
         ("artifact-rows", [artifact, rows, measured]) => artifact_rows(artifact, rows, measured),
         ("provisioned-apart", [what, file, entries @ ..]) if !entries.is_empty() => {
             provisioned_apart(what, file, entries)
@@ -84,6 +89,16 @@ pub fn answer(args: &[OsString], inventory: &OsStr) -> Result<String, Stop> {
         ("measured-rows", [rows, measured]) => measured_rows(rows, measured),
         _ => Err(Stop::exit(2, USAGE)),
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn evidence(
+    _kind: &OsStr,
+    _path: &OsStr,
+    _rest: &[OsString],
+    _usage: &str,
+) -> Result<String, Stop> {
+    Err(Stop::refused("the word evidence needs Linux"))
 }
 
 /// `run` ends as [`finish`] ends [`answer`] on `args` and the inventory of the working directory.

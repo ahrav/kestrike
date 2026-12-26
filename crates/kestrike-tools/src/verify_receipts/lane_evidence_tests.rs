@@ -24,7 +24,7 @@ fn a_lane_binds_its_judges_raw_files_and_a_job_with_none_binds_nothing() {
     );
     assert_eq!(
         files("loom", &[]),
-        format!("report.json pins.txt {selected}")
+        format!("report.json pins.txt loom-env.txt {selected}")
     );
     assert_eq!(files("rc11", &[]), "report.json identity.json pins.txt");
     assert_eq!(

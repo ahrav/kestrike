@@ -139,7 +139,13 @@ fn a_sigterm_closes_the_run_behind_one_notice_that_starts_close_requested_by_sig
     );
 }
 
-const BANNER: &str = "owner serving until 600s or SIGTERM\n";
+const BANNER: &str = "owner serving until 600s or SIGTERM, SIGINT, SIGHUP\n";
+
+fn terminal_defaults() {
+    for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+        crate::exact_child::default_action(signal);
+    }
+}
 
 fn piped_standard_error() -> (
     std::os::fd::OwnedFd,
@@ -194,6 +200,7 @@ fn a_sigterm_closes_the_run_where_standard_error_is_a_pipe_that_filled_behind_th
         "soak::bound_tests::a_sigterm_closes_the_run_where_standard_error_is_a_pipe_that_filled_behind_the_banner_and_nobody_reads",
         Duration::from_secs(120),
         || {
+            terminal_defaults();
             let (saved, reader, mut writer) = piped_standard_error();
             let serving = super::bound::announced(Duration::from_secs(600));
             filled(&mut writer, BANNER.len());
@@ -493,7 +500,8 @@ fn a_park_of_the_driver_prints_the_failure_its_run_recorded_and_the_park_s_act_a
                     format!(
                         "kestrike-soak: volume: a refused attach\n\
                          {PARK_ACT}\n\
-                         kestrike: {why}; custody stays held until the host is contained\n"
+                         kestrike: {why}; custody stays held until the host is contained\n\
+                         kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n"
                     ),
                     "the run's error and the park's act, then the park's notice"
                 );
@@ -541,7 +549,8 @@ fn a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_the_park_s_act
                 "kestrike-soak: NeverServing\n\
                  kestrike-soak: cause: the serving authority never reached Serving, so the volume admitted no fill and no read\n\
                  {PARK_ACT}\n\
-                 kestrike: the volume's stop stayed unproven; custody stays held until the host is contained\n"
+                 kestrike: the volume's stop stayed unproven; custody stays held until the host is contained\n\
+                 kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n"
             );
             assert!(
                 printed.ends_with(&expected),
@@ -991,6 +1000,30 @@ fn every_composition_holds_the_chunk_length_and_the_header_version_its_volumes_w
         assert_eq!(
             chunk_len, 8192,
             "the chunk length of {composition}: {PLANNED}"
+        );
+    }
+}
+
+#[test]
+fn the_soak_s_composition_gives_each_index_shard_room_for_every_pool_slot() {
+    const ROOM: &str = "a shard whose visible limit is below the pool's slot count can refuse the warm load of a \
+                        checkpoint that states no index key pair: the row SHARD-ROOM of \
+                        docs/storage-assumptions.md states the bound";
+    let storage = storage(&SMOKE, &QUICK_BOUND, crate::storage::test_recovery(), &EBS)
+        .expect("the smoke storage");
+    let slots = storage
+        .pool_report()
+        .expect("a live pool")
+        .descriptor
+        .slot_count;
+    let geometry = storage.index_geometry().expect("an indexed storage");
+    assert!(!geometry.enabled().is_empty(), "an enabled shard");
+    for enabled in geometry.enabled() {
+        let visible = geometry.shards()[enabled.shard.0].visible;
+        assert!(
+            visible >= slots,
+            "shard {} holds {visible} keys of {slots} slots: {ROOM}",
+            enabled.shard.0
         );
     }
 }
@@ -1911,7 +1944,7 @@ fn a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_la
                 };
                 let first = line("02020202020202020202020202020202", "0x0000000200000001");
                 let second = line("0123456789abcdeffedcba9876543210", "0x0000000300000009");
-                let replaced = "kestrike-soak: replaced: Interrupted: a SIGTERM ended the run before its duration. The close then met the failure this run ends with, whose act comes ahead of a rerun\n";
+                let replaced = "kestrike-soak: replaced: Interrupted: a SIGTERM, SIGINT or SIGHUP ended the run before its duration. The close then met the failure this run ends with, whose act comes ahead of a rerun\n";
                 let lines = match case {
                     "acquire" => first,
                     "unread" => String::new(),
@@ -4005,6 +4038,14 @@ fn a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_o
 }
 
 fn sim_run<W: std::io::Write>(storage: &Storage<TestPlatform>, receipt: W) -> Option<SoakFailure> {
+    sim_run_for(storage, receipt, Duration::from_millis(200))
+}
+
+fn sim_run_for<W: std::io::Write>(
+    storage: &Storage<TestPlatform>,
+    receipt: W,
+    run: Duration,
+) -> Option<SoakFailure> {
     let arena = arena_on(TestPlatform::heap(4096), 16, 8);
     let Device { volume, control } = Device::new(storage, &arena);
     let reader = storage.register().unwrap();
@@ -4018,7 +4059,7 @@ fn sim_run<W: std::io::Write>(storage: &Storage<TestPlatform>, receipt: W) -> Op
     let mut soak = Soak::new(storage, volume, reader, config, receipt);
     soak.device = Some(control);
     soak.begin(super::bound::DRIVEN, None);
-    let ended = super::bound::soaked(soak, Duration::from_millis(200), None);
+    let ended = super::bound::soaked(soak, run, None);
     assert!(matches!(ended.closed, Closed::Drained(_)));
     ended.failure
 }
@@ -4217,6 +4258,7 @@ fn a_fifo_receipt_whose_reader_stops_reading_fails_the_run_as_receipt_and_the_so
 /// Each build records its shape and keeps its storage's log.
 struct Steps {
     address: &'static str,
+    kind: DeviceKind,
     grants: Vec<(u32, u32)>,
     renamed: Option<&'static str>,
     renumbered: Option<u32>,
@@ -4225,6 +4267,7 @@ struct Steps {
     watched: bool,
     seen: Seen,
     lease_first: bool,
+    asks: Option<libc::c_int>,
     leases: Vec<crate::native::DeviceLease>,
     requests: Vec<u32>,
     builds: Vec<(AttachShape, Log)>,
@@ -4258,6 +4301,7 @@ impl Steps {
     fn new(address: &'static str, grants: &[(u32, u32)], first: &Log) -> Self {
         Self {
             address,
+            kind: DeviceKind::Ebs,
             grants: grants.to_vec(),
             renamed: None,
             renumbered: None,
@@ -4266,6 +4310,7 @@ impl Steps {
             watched: false,
             seen: Seen::default(),
             lease_first: false,
+            asks: None,
             leases: Vec::new(),
             requests: Vec::new(),
             builds: Vec::new(),
@@ -4326,8 +4371,12 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
                 facts.identity.nsid = nsid;
             }
         }
-        disk.set_facts(facts);
+        disk.set_facts_as(self.kind, facts);
         self.requests.push(config.queue_depth);
+        if let Some(signal) = self.asks.take() {
+            // SAFETY: `raise` takes the signal's number by value and sends it to the calling thread.
+            assert_eq!(unsafe { libc::raise(signal) }, 0);
+        }
         Ok(disk)
     }
 
@@ -4414,10 +4463,11 @@ fn attached_with<'c>(
 
 fn run_built_under(
     address: &'static str,
-    first: AttachShape,
+    (kind, first): (DeviceKind, AttachShape),
     grants: &[(u32, u32)],
 ) -> (Result<Option<SoakFailure>, String>, Steps) {
     let mut steps = Steps::new(address, grants, &Log::default());
+    steps.kind = kind;
     steps.first_shape = first;
     let built = super::bound::first_build(&mut steps).expect("the first storage and arena");
     steps.first = steps.builds[0].1.clone();
@@ -4465,13 +4515,13 @@ fn assert_first_drained_before_the_second_attach(steps: &Steps) {
 
 fn attaches_once(
     address: &'static str,
-    first: AttachShape,
+    (kind, first): (DeviceKind, AttachShape),
     granted: u32,
     depth: u32,
     served_buffer: u32,
 ) {
     let grant = (QUEUE_ENTRIES, granted);
-    let (outcome, steps) = run_built_under(address, first, &[grant, grant]);
+    let (outcome, steps) = run_built_under(address, (kind, first), &[grant, grant]);
     assert_eq!(steps.requests, [depth]);
     assert_eq!(outcome, Ok(Some(SoakFailure::NeverServing)));
     assert_eq!(built_shapes(&steps), [first], "no rebuild");
@@ -4483,13 +4533,13 @@ fn attaches_once(
 
 fn attaches_twice(
     address: &'static str,
-    first: AttachShape,
+    (kind, first): (DeviceKind, AttachShape),
     granted: u32,
     depths: [u32; 2],
     served_buffer: u32,
 ) {
     let grant = (QUEUE_ENTRIES, granted);
-    let (outcome, steps) = run_built_under(address, first, &[grant, grant]);
+    let (outcome, steps) = run_built_under(address, (kind, first), &[grant, grant]);
     assert_eq!(steps.requests, depths);
     assert_eq!(
         outcome,
@@ -4523,7 +4573,8 @@ fn a_run_of_the_ebs_kind_over_a_131_072_grant_attaches_twice_the_second_at_24_an
                 "premise: the listing shows an armed teardown watchdog"
             );
             drop(armed);
-            let first = AttachShape::expected(DeviceKind::Ebs, CHUNK);
+            let kind = DeviceKind::Ebs;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
             attaches_twice(
                 "scripted:soak-two-attaches",
                 first,
@@ -4541,7 +4592,8 @@ fn a_run_of_the_nvme_kind_over_a_131_072_grant_attaches_once_at_24() {
         "soak::bound_tests::a_run_of_the_nvme_kind_over_a_131_072_grant_attaches_once_at_24",
         Duration::from_secs(120),
         || {
-            let first = AttachShape::expected(DeviceKind::Nvme, CHUNK);
+            let kind = DeviceKind::Nvme;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
             attaches_once("scripted:soak-nvme-one-attach", first, 131_072, 24, 131_072);
         },
     );
@@ -4553,27 +4605,22 @@ fn a_run_of_the_nvme_kind_over_a_196_608_grant_attaches_once_at_24() {
         "soak::bound_tests::a_run_of_the_nvme_kind_over_a_196_608_grant_attaches_once_at_24",
         Duration::from_secs(120),
         || {
-            let first = AttachShape::expected(DeviceKind::Nvme, CHUNK);
+            let kind = DeviceKind::Nvme;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
             attaches_once("scripted:soak-nvme-196608", first, 196_608, 24, 131_072);
         },
     );
 }
 
 #[test]
-fn a_run_of_the_nvme_kind_over_a_262_144_grant_attaches_twice_and_serves_under_the_ebs_shape() {
+fn a_run_of_the_nvme_kind_over_a_262_144_grant_attaches_once_at_24() {
     crate::exact_child::run(
-        "soak::bound_tests::a_run_of_the_nvme_kind_over_a_262_144_grant_attaches_twice_and_serves_under_the_ebs_shape",
+        "soak::bound_tests::a_run_of_the_nvme_kind_over_a_262_144_grant_attaches_once_at_24",
         Duration::from_secs(120),
         || {
-            let first = AttachShape::expected(DeviceKind::Nvme, CHUNK);
-            attaches_twice(
-                "scripted:soak-nvme-wide-grant",
-                first,
-                262_144,
-                [24, 16],
-                262_144,
-            );
-            assert_eq!(selected(262_144), EBS);
+            let kind = DeviceKind::Nvme;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
+            attaches_once("scripted:soak-nvme-wide-grant", first, 262_144, 24, 131_072);
         },
     );
 }
@@ -4584,7 +4631,8 @@ fn a_run_of_the_nvme_kind_over_a_65_536_grant_attaches_twice_at_24_under_the_gra
         "soak::bound_tests::a_run_of_the_nvme_kind_over_a_65_536_grant_attaches_twice_at_24_under_the_grant_s_shape",
         Duration::from_secs(120),
         || {
-            let first = AttachShape::expected(DeviceKind::Nvme, CHUNK);
+            let kind = DeviceKind::Nvme;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
             attaches_twice(
                 "scripted:soak-nvme-narrow-grant",
                 first,
@@ -4603,7 +4651,7 @@ fn a_run_built_for_65_536_bytes_over_a_131_072_grant_attaches_twice_at_24_under_
         "soak::bound_tests::a_run_built_for_65_536_bytes_over_a_131_072_grant_attaches_twice_at_24_under_the_grant_s_shape",
         Duration::from_secs(120),
         || {
-            let first = selected(65_536);
+            let first = (DeviceKind::Ebs, selected(65_536));
             attaches_twice(
                 "scripted:soak-unselected-first-shape",
                 first,
@@ -4616,12 +4664,26 @@ fn a_run_built_for_65_536_bytes_over_a_131_072_grant_attaches_twice_at_24_under_
 }
 
 #[test]
+fn a_run_of_the_hdd_kind_over_a_262_144_grant_attaches_once_at_16() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_of_the_hdd_kind_over_a_262_144_grant_attaches_once_at_16",
+        Duration::from_secs(120),
+        || {
+            let kind = DeviceKind::Hdd;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
+            attaches_once("scripted:soak-hdd-one-attach", first, 262_144, 16, 262_144);
+        },
+    );
+}
+
+#[test]
 fn a_run_of_the_ebs_kind_over_a_262_144_grant_attaches_once_at_16() {
     crate::exact_child::run(
         "soak::bound_tests::a_run_of_the_ebs_kind_over_a_262_144_grant_attaches_once_at_16",
         Duration::from_secs(120),
         || {
-            let first = AttachShape::expected(DeviceKind::Ebs, CHUNK);
+            let kind = DeviceKind::Ebs;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
             attaches_once("scripted:soak-one-attach", first, 262_144, 16, 262_144);
         },
     );
@@ -4907,6 +4969,107 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
     }
     drop(steps);
     assert!(free(), "the steps' end released the device lock");
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Second {
+    Parked {
+        why: String,
+        attached: bool,
+        claimed: bool,
+    },
+    Returned {
+        refused: Result<(), String>,
+        attached: bool,
+        leases: u32,
+        claimed: bool,
+        released: bool,
+    },
+}
+
+/// During the second attach, every scripted connect on the worker thread returns null.
+fn second_shipped_attach(bdf: &'static str, keeps: bool) -> Second {
+    use super::bound::spdk_for;
+    use crate::storage::device::connect::stop;
+    use crate::storage::device::{DeviceClaim, Scripted, recorded_serving_attach};
+    let (ending, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let setup = recorded_serving_attach(bdf);
+        let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+        let claimed = {
+            let (host, nvme) = (setup.host().clone(), nvme.clone());
+            move || DeviceClaim::acquire(&host, &nvme).is_err()
+        };
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut steps = shipped(&setup, &nvme);
+        let mut registration = registration_tests::ready(&env, &arena);
+        let disk = steps
+            .attach(&mut registration, SPDK)
+            .expect("premise: the first attach");
+        drop(stop(disk, registration, PATIENT.patience).expect("premise: the proven stop"));
+        assert!(
+            !scripted_attached(bdf),
+            "premise: the first driver detached"
+        );
+        Scripted::unconnected(keeps);
+        let (parking, at_park) = (ending.clone(), claimed.clone());
+        HELD.set(Some(Box::new(move |why: &str| {
+            let parked = Second::Parked {
+                why: why.to_owned(),
+                attached: scripted_attached(bdf),
+                claimed: at_park(),
+            };
+            parking.send(parked).unwrap();
+        })));
+        let mut registration = registration_tests::ready(&env, &arena);
+        let refused = steps
+            .attach(&mut registration, spdk_for(&selected(131_072)))
+            .map(drop);
+        let (attached, leases, held) = (scripted_attached(bdf), registration.devices(), claimed());
+        drop(steps);
+        let returned = Second::Returned {
+            refused,
+            attached,
+            leases,
+            claimed: held,
+            released: !claimed(),
+        };
+        ending.send(returned).unwrap();
+    });
+    ended
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the second attach parks or returns")
+}
+
+#[test]
+fn the_second_shipped_attach_parks_behind_a_null_connect_only_where_the_library_kept_its_controller()
+ {
+    crate::storage::device::isolated(
+        "soak::bound_tests::the_second_shipped_attach_parks_behind_a_null_connect_only_where_the_library_kept_its_controller",
+        || {
+            let refusal = SpdkAttachError::Connect;
+            assert_eq!(
+                second_shipped_attach("0000:5e:15.0", false),
+                Second::Returned {
+                    refused: Err(format!("attach: {refusal}")),
+                    attached: false,
+                    leases: 0,
+                    claimed: true,
+                    released: true,
+                }
+            );
+            assert_eq!(
+                second_shipped_attach("0000:5e:15.1", true),
+                Second::Parked {
+                    why: format!(
+                        "attach: {refusal}\nkestrike: the refused attach kept the controller attached with its stop unproven"
+                    ),
+                    attached: true,
+                    claimed: true,
+                }
+            );
+        },
+    );
 }
 
 #[test]
@@ -5252,4 +5415,264 @@ fn a_bump_that_fails_behind_the_attach_ends_the_run_behind_the_proven_stop_with_
     );
     assert_unmapped_in_reverse(&steps.first);
     assert!(!scripted_attached(ADDRESS));
+}
+
+fn closed_by(signal: libc::c_int, name: &str, at: Option<Duration>) {
+    use std::os::fd::AsFd;
+    const RUN: Duration = Duration::from_secs(60);
+    terminal_defaults();
+    let dir = state(&format!("closed-by-{name}"));
+    let log = dir.join("standard-error");
+    let file = fs::File::create(&log).unwrap();
+    let mut storage = heap_storage_on(512 << 10, 64 << 10);
+    let mut receipt = Vec::new();
+    let ran = crate::exact_child::on_standard_error(file.as_fd(), || {
+        let serving = super::bound::announced(RUN);
+        let began = std::time::Instant::now();
+        let sender = at.map(|at| {
+            std::thread::spawn(move || {
+                std::thread::sleep(at);
+                // SAFETY: `getpid` names the calling process, and `kill` takes both arguments by value.
+                assert_eq!(unsafe { libc::kill(libc::getpid(), signal) }, 0);
+            })
+        });
+        if sender.is_none() {
+            // SAFETY: the guard installed a handler for `signal`.
+            assert_eq!(unsafe { libc::raise(signal) }, 0);
+        }
+        let failure = sim_run_for(&storage, &mut receipt, RUN);
+        let took = began.elapsed();
+        if let Some(sender) = sender {
+            sender.join().expect("the sender sent its signal");
+        }
+        drop(serving);
+        (failure, took)
+    });
+    let (failure, took) = ran.expect("the run returns");
+    assert_eq!(failure, Some(SoakFailure::Interrupted), "{name}");
+    assert!(
+        took >= at.unwrap_or_default() && took < RUN / 2,
+        "{name}: the run closed at its signal, {took:?} in"
+    );
+    assert_eq!(drain(&mut storage), Ok(()), "{name}");
+    assert_eq!(storage.phase(), Phase::Drained, "{name}");
+    let printed = fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = printed.lines().collect();
+    let notice = format!("soak: close requested by {name} after ");
+    assert!(
+        matches!(lines[..], [banner, close]
+            if banner == "owner serving until 60s or SIGTERM, SIGINT, SIGHUP" && close.starts_with(&notice)),
+        "{name}: {printed}"
+    );
+    let receipt = String::from_utf8(receipt).unwrap();
+    let lifecycle = receipt.lines().last().unwrap_or_default();
+    assert!(
+        lifecycle.contains("\"lifecycle\": \"drained\"")
+            && lifecycle.contains("\"failure\": \"Some(Interrupted)\""),
+        "{name}: {lifecycle}"
+    );
+    fs::remove_file(&log).unwrap();
+    remove(&dir);
+}
+
+const INSIDE: Option<Duration> = Some(Duration::from_millis(750));
+
+#[test]
+fn a_sigint_750_ms_into_a_run_closes_it_interrupted_and_drained_behind_a_notice_that_names_it() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sigint_750_ms_into_a_run_closes_it_interrupted_and_drained_behind_a_notice_that_names_it",
+        Duration::from_secs(120),
+        || closed_by(libc::SIGINT, "SIGINT", INSIDE),
+    );
+}
+
+#[test]
+fn a_sighup_750_ms_into_a_run_closes_it_interrupted_and_drained_behind_a_notice_that_names_it() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sighup_750_ms_into_a_run_closes_it_interrupted_and_drained_behind_a_notice_that_names_it",
+        Duration::from_secs(120),
+        || closed_by(libc::SIGHUP, "SIGHUP", INSIDE),
+    );
+}
+
+#[test]
+fn a_sigterm_750_ms_into_a_run_closes_it_interrupted_and_drained_behind_a_notice_that_names_it() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sigterm_750_ms_into_a_run_closes_it_interrupted_and_drained_behind_a_notice_that_names_it",
+        Duration::from_secs(120),
+        || closed_by(libc::SIGTERM, "SIGTERM", INSIDE),
+    );
+}
+
+#[test]
+fn a_sigint_ahead_of_the_first_step_closes_the_run_interrupted_and_drained() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sigint_ahead_of_the_first_step_closes_the_run_interrupted_and_drained",
+        Duration::from_secs(120),
+        || closed_by(libc::SIGINT, "SIGINT", None),
+    );
+}
+
+#[test]
+fn a_sighup_ahead_of_the_first_step_closes_the_run_interrupted_and_drained() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sighup_ahead_of_the_first_step_closes_the_run_interrupted_and_drained",
+        Duration::from_secs(120),
+        || closed_by(libc::SIGHUP, "SIGHUP", None),
+    );
+}
+
+#[test]
+fn a_parked_run_keeps_its_controller_through_sigint_sighup_and_sigquit_and_through_its_guard_s_drop()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_parked_run_keeps_its_controller_through_sigint_sighup_and_sigquit_and_through_its_guard_s_drop",
+        Duration::from_secs(120),
+        || {
+            terminal_defaults();
+            let serving = super::bound::announced(Duration::from_secs(600));
+            let (parked, park) = std::sync::mpsc::channel();
+            let run = std::thread::spawn(move || {
+                HELD.set(Some(Box::new(move |why: &str| {
+                    let _ = parked.send(why.to_owned());
+                })));
+                silent_gate_outcome(IMPATIENT)
+            });
+            assert_eq!(
+                park.recv_timeout(Duration::from_secs(60)).as_deref(),
+                Ok("the volume's stop stayed unproven"),
+                "the run parks at its volume's close"
+            );
+            let sent = |signal: libc::c_int| {
+                assert_eq!(
+                    signal_state(signal),
+                    (libc::SIG_IGN, false),
+                    "the park set signal {signal} ignored, and this thread leaves it unblocked"
+                );
+                // SAFETY: `getpid` names the calling process, and `kill` takes both arguments by value.
+                assert_eq!(unsafe { libc::kill(libc::getpid(), signal) }, 0);
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(!run.is_finished(), "the run ended instead of parking");
+                assert!(
+                    scripted_attached(GATE_ADDRESS),
+                    "the parked run keeps its controller attached"
+                );
+            };
+            for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+                sent(signal);
+            }
+            assert!(
+                !crate::net::serving::Serving::requested(),
+                "an ignored signal requests no close"
+            );
+            drop(serving);
+            for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+                sent(signal);
+            }
+        },
+    );
+}
+
+#[test]
+fn a_run_s_park_ignores_sigint_sighup_and_sigquit_while_its_lines_wait_on_a_full_pipe() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_s_park_ignores_sigint_sighup_and_sigquit_while_its_lines_wait_on_a_full_pipe",
+        Duration::from_secs(120),
+        || {
+            const TERMINAL: [libc::c_int; 3] = [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
+            terminal_defaults();
+            let (saved, reader, mut writer) = piped_standard_error();
+            filled(&mut writer, 0);
+            let (parked, park) = std::sync::mpsc::channel();
+            let run = std::thread::spawn(move || {
+                HELD.set(Some(Box::new(move |why: &str| {
+                    let _ = parked.send(why.to_owned());
+                })));
+                silent_gate_outcome(IMPATIENT)
+            });
+            let began = std::time::Instant::now();
+            let ignored = loop {
+                if TERMINAL
+                    .iter()
+                    .all(|signal| signal_state(*signal).0 == libc::SIG_IGN)
+                {
+                    break true;
+                }
+                if began.elapsed() >= Duration::from_secs(15) {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            for signal in TERMINAL.into_iter().filter(|_| ignored) {
+                // SAFETY: `getpid()` targets the test process, and the loop above confirmed `SIG_IGN` for every
+                // signal in `TERMINAL`.
+                assert_eq!(unsafe { libc::kill(libc::getpid(), signal) }, 0);
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            let waiting = park.try_recv();
+            let (ended, attached) = (run.is_finished(), scripted_attached(GATE_ADDRESS));
+            let held = drained(saved, reader, writer);
+            assert!(
+                ignored,
+                "the run's park sets the three signals ignored ahead of its lines, which wait 30 s on the full \
+                 pipe"
+            );
+            assert_eq!(
+                waiting,
+                Err(std::sync::mpsc::TryRecvError::Empty),
+                "premise: the run still waited inside the write of its park's lines"
+            );
+            assert!(!ended, "the run ended instead of parking");
+            assert!(attached, "the parked run keeps its controller attached");
+            assert!(
+                held.ends_with(format!("{PARK_ACT}\n").as_bytes()),
+                "the park's lines reach the pipe once it drains: {}",
+                String::from_utf8_lossy(&held[held.len().saturating_sub(400)..])
+            );
+        },
+    );
+}
+
+#[test]
+fn a_close_request_that_stands_ahead_of_an_attach_ends_the_run_by_the_signal_s_name_with_that_attach_unmade()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_close_request_that_stands_ahead_of_an_attach_ends_the_run_by_the_signal_s_name_with_that_attach_unmade",
+        Duration::from_secs(120),
+        || {
+            const FIRST: &str = "scripted:soak-asked-ahead-of-the-first";
+            const SECOND: &str = "scripted:soak-asked-ahead-of-the-second";
+            terminal_defaults();
+            let grant = (QUEUE_ENTRIES, 131_072);
+
+            let serving = super::bound::announced(Duration::from_secs(600));
+            let (storage, mut steps) = first_steps(FIRST, &[grant, grant]);
+            // SAFETY: the guard installed the process-wide SIGINT handler and unblocked SIGINT on the calling
+            // thread, which `raise` targets.
+            assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+            assert_eq!(
+                attached_over(&mut steps, storage),
+                Err("SIGINT: the soak run stopped ahead of an attach".to_owned())
+            );
+            assert!(steps.requests.is_empty(), "{:?}", steps.requests);
+            assert!(!scripted_attached(FIRST), "no controller attached");
+            drop(serving);
+
+            let serving = super::bound::announced(Duration::from_secs(600));
+            let (storage, mut steps) = first_steps(SECOND, &[grant, grant]);
+            steps.asks = Some(libc::SIGHUP);
+            assert_eq!(
+                attached_over(&mut steps, storage),
+                Err("SIGHUP: the soak run stopped ahead of an attach".to_owned())
+            );
+            assert_eq!(steps.requests, [16], "the second attach is not made");
+            assert_unmapped_in_reverse(&steps.first);
+            assert!(
+                !scripted_attached(SECOND),
+                "the first controller stopped and detached"
+            );
+            assert!(!scripted_device_commanded(), "no driver took a command");
+            drop(serving);
+        },
+    );
 }

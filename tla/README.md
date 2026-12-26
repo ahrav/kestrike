@@ -151,10 +151,12 @@ bash scripts/tool.sh judge-tlc pins --evidence evidence
 
 `pins` reads the lane's evidence directory (`$EVIDENCE`, default `evidence`).
 The TLC lane writes the runner evidence, identity and command records. `pins`
-reads the profile from `tlc.argv`, applies every check of
-`judge` except the comparisons with the `cases` map, and prints each entry,
+reads the profile from `tlc.argv`, judges the run as `judge` does except for
+the comparisons with the `cases` map, and prints each entry,
 with the count of each completing case derived from its log, only for a run
-those checks credit. Every other section of the registry must already hold,
+that judgment credits. It reads none of the inputs that `judge` binds in its
+receipt alone, `pins.txt` and the lane's `commit.txt` among them, so `judge` can
+refuse a run that `pins` prints. Every other section of the registry must already hold,
 so a new case is in its tier's `profiles` list before `pins` prints its entry.
 Every case is in the `pr` tier, so a `pr` run prints every entry.
 
@@ -231,9 +233,12 @@ TLC lane alone compares a count with a run. It runs on
 schedule and on manual dispatch, so only a lane run of a profile that holds a
 case compares that case's count, and a changed count surfaces after merge
 unless the author runs the lane. A lane that is skipped or does not complete
-earns no TLC credit. The runner bounds each Java start. The lane gives the runner command the time left from twice
-`TLC_MEASURED_SECONDS`, measured from the start of the lane. The shutdown grace
-and judgment follow that command. The constant records the longest scheduled
+earns no TLC credit. The runner bounds each Java start, and a start that passes
+its bound ends the runner with 124, which the judge reads as an interrupted run.
+The lane gives the runner command the time left from twice
+`TLC_MEASURED_SECONDS`, measured from the start of the lane. The shutdown grace,
+the judgment and the closing checks of the lock and the checkout
+follow that command. The constant records the longest scheduled
 run used to set the allowance.
 
 ### Unreached spans
@@ -355,7 +360,7 @@ grant, and reports `Published`, `Failed`, `NotStarted` or `Unknown`. The owner
 credits each fragment once, fails the upload when a copy with different bytes
 arrives after the credited one, submits each write range once with the header
 range last, and publishes the client's bytes only when every range completed
-under current authority. An ended fill drains until its own writes end. Device
+under current authority on a volume that is not lost. An ended fill drains until its own writes end. Device
 terminals name the serial and range of their command, so a revoked serial's
 late terminal reaches only its own write. A read holds its record until every
 command ends, hands off chunks in order after their terminals, and delivers
@@ -369,7 +374,7 @@ the most a volume attaches with.
 client  BEGIN -> AUTHORITY -> PREPARE -> READY -> DATA within grant -> ACK base
 owner                       credit once -> submit payload ranges -> header last
 device                                     terminals keyed by (serial, range)
-owner   all ranges written, current authority, no conflict -> publish -> RESULT
+owner   all ranges written, current authority, no conflict, no loss -> publish -> RESULT
 read    admit -> current + read-ahead commands -> chunks in order -> one Done
 ```
 
@@ -403,7 +408,7 @@ whether the model matches the code stay outside the check.
 
 | Invariant | Guarantee |
 |---|---|
-| `PublishedComplete` | The PUT's serial publishes only with every fragment credited once, every range written, no conflict and current authority. |
+| `PublishedComplete` | The PUT's serial publishes only with every fragment credited once, every range written, no conflict, current authority and a volume that is not lost. |
 | `PublishedNeedsResult` | A client `Published` needs that publication; full receipt is not enough. |
 | `PublishedClientBytes` | The PUT's serial publishes the bytes the client sent. |
 | `FailedMeansUnpublished` | A known failure or `NotStarted` means the serial never published. |
@@ -429,7 +434,7 @@ after an accepted submit, a header-only publication, and, seven ahead, a
 read with eight commands outstanding and a complete read. Mutation cases
 publish a missing range, credit a duplicate, let a later differing copy
 replace the credited bytes, publish under revoked
-authority, hand off an unverified chunk or a chunk after `Done`, issue a
+authority or on a lost volume, hand off an unverified chunk or a chunk after `Done`, issue a
 ninth read command beside eight issued and not handed off, treat full
 receipt as publication or `Unknown` as failure, free a source slot the NIC
 still reads, keep a slot sendable after the upload ended, end a fill with a

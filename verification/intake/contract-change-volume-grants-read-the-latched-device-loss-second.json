@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-volume-grants-read-the-latched-device-loss-second",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record volume-grants-read-the-latched-device-loss. The naming renewal behind a tick that unwound runs in Recovering with no open window. A Report's terminal whose loss query unwinds withholds the renewal of a Report that would renew, and a Report that lists a foreign holder makes a flip request where one that shows the reservation unheld makes none. A refused gate ends its phase, closes the storage's admission and latches the loss on the volume in the tick of its deciding step. A publication's bracket that reads the storage open makes one admission reading, behind the logged inhibition and expiry sample and ahead of the logged cutoff decision, and reads the loss behind that admission. The record's transition names the starting state of the unwound tick's row, and its reference states the readings of the cases by grant. No production code changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "volume-grants-read-the-latched-device-loss",
+    "reason": "The record's invariant states the narrowed and the added clauses, and its three table cases of storage::volume::loss_grant_tests compare the readings that its reference states."
+  }
+}

@@ -216,6 +216,9 @@ pub(crate) struct Card {
     pub(crate) write_status: Option<DeviceStatus>,
     pub(crate) report_override: Option<Vec<u8>>,
     pub(crate) on: Option<OnCommand>,
+    pub(crate) skip: usize,
+    pub(crate) landing: Option<(&'static str, Pair)>,
+    pub(crate) delivered: Option<bool>,
     /// The pair the activation-unit write and read must carry: [`own`] by default, or with `None` the pair last registered.
     pub(crate) own: Option<Pair>,
     registered: Option<Pair>,
@@ -240,6 +243,9 @@ impl Card {
             write_status: None,
             report_override: None,
             on: None,
+            skip: 0,
+            landing: None,
+            delivered: None,
             own: Some(own()),
             registered: None,
         }
@@ -248,7 +254,21 @@ impl Card {
     fn command(&mut self, name: &'static str) -> Result<(), Failed> {
         self.log.borrow_mut().push(name);
         if self.on.as_ref().is_some_and(|(at, _)| *at == name) {
-            (self.on.take().unwrap().1)();
+            match self.skip {
+                0 => (self.on.take().unwrap().1)(),
+                _ => self.skip -= 1,
+            }
+        }
+        if let Some((_, pair)) = self.landing.take_if(|(at, _)| *at == name) {
+            let registered = self.entries.iter().any(|entry| entry.pair == pair);
+            let other = (self.entries.iter()).any(|entry| entry.holder && entry.pair != pair);
+            self.delivered = Some(registered && !other);
+            if registered && !other {
+                for entry in &mut self.entries {
+                    entry.holder = entry.pair == pair;
+                }
+                self.rtype = 2;
+            }
         }
         let stopped = self.stop_at.is_some_and(|at| self.log.borrow().len() > at);
         if stopped || self.fail == Some(name) {
@@ -1695,8 +1715,10 @@ fn own_target() -> Target {
 
 #[test]
 fn a_fresh_acquisition_over_a_cut_past_the_last_lsn_refuses_before_the_listing_and_any_write() {
-    use crate::storage::LSN_LIMIT;
-    use crate::storage::store_tests::{ending_at, plant_chain};
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
+    let narrow = narrow_writer();
     let store = store(shard_record(0), volume_record());
     let past = ending_at(shard_record(0), LSN_LIMIT + 2);
     plant_chain(&store, &past);
@@ -1751,6 +1773,24 @@ fn a_fresh_acquisition_over_a_cut_past_the_last_lsn_refuses_before_the_listing_a
         (refused.check, shard_now(&store).attempts),
         (Check::Named, 1),
         "a cut at the last LSN's successor passes the record checks, and the bump commits"
+    );
+
+    drop(narrow);
+    let store = self::store(shard_record(0), volume_record());
+    plant_chain(&store, &past);
+    let log = Log::default();
+    let (mut local, mut card) = (records(&log), Card::new(&log));
+    let refused = run(&store, &mut plane(), &mut local, &mut card).unwrap_err();
+    let bumped = shard_now(&store);
+    assert_eq!(
+        (refused.check, bumped.attempts),
+        (Check::Named, 1),
+        "this build passes the same cut through the record checks, and the bump commits"
+    );
+    assert_eq!(
+        (bumped.version(), bumped.cut),
+        (5, past.cut),
+        "the bump stores the cut in the wide version of its length"
     );
 }
 
@@ -3103,6 +3143,7 @@ fn a_standby_waits_for_the_fresh_owners_activation() {
                     instance: holder().instance,
                 }],
                 listing: None,
+                stated: &[],
             },
         )
         .unwrap();
@@ -3276,3 +3317,6 @@ fn a_fresh_acquisition_refuses_a_volume_whose_record_names_another_shard_before_
         );
     }
 }
+
+#[path = "fresh_resume_tests.rs"]
+pub(crate) mod resume;

@@ -1153,7 +1153,7 @@ fn a_write_whose_lookup_is_interrupted_past_its_retries_returns_eintr_with_the_n
  {
     use super::held_directory::{HeldDirectory, INTERRUPTED};
     use super::record_step::{RecordStep, SCRIPT, Script};
-    use super::{Unconfirmed, Unsynced};
+    use super::{LINKED, Unconfirmed, Unsynced};
     use std::ffi::OsStr;
     use std::io::ErrorKind;
     let (earlier, written) = ("the earlier record", "the written record");
@@ -1180,11 +1180,14 @@ fn a_write_whose_lookup_is_interrupted_past_its_retries_returns_eintr_with_the_n
         let dir = scratch("interrupted-lookup");
         let held = HeldDirectory::open(&dir).unwrap();
         Mappings::write_bytes_in(&held, OsStr::new("record"), earlier.as_bytes()).unwrap();
+        if at == RecordStep::Link {
+            LINKED.set(Some(Box::new(move || INTERRUPTED.set(scripted))));
+        }
         SCRIPT.set(Some(Script {
             outcomes: Vec::new(),
             reached: Vec::new(),
             observe: Box::new(move |step| {
-                if step == at {
+                if step == at && step != RecordStep::Link {
                     INTERRUPTED.set(scripted);
                 }
             }),
@@ -1946,6 +1949,37 @@ fn a_read_that_ends_ahead_of_the_length_it_observed_is_refused() {
     assert_eq!(
         (shortened.map_err(|error| error.kind()), left),
         (Err(std::io::ErrorKind::InvalidData), Some(10))
+    );
+}
+
+#[test]
+fn a_read_of_an_opened_file_takes_the_file_from_offset_zero_and_refuses_a_later_offset() {
+    use std::io::{Seek, SeekFrom};
+    let dir = scratch("read-offset");
+    let path = dir.join("record");
+    fs::write(&path, b"0123456789").unwrap();
+    let mut file = fs::File::open(&path).unwrap();
+    let read = |file: &mut fs::File, offset: Option<u64>| {
+        if let Some(offset) = offset {
+            file.seek(SeekFrom::Start(offset)).unwrap();
+        }
+        Mappings::read_opened(file, 64, |_| true).map_err(|error| error.kind())
+    };
+    let seen = [
+        read(&mut file, None),
+        read(&mut file, None),
+        read(&mut file, Some(1)),
+        read(&mut file, Some(0)),
+    ];
+    fs::remove_dir_all(dir).unwrap();
+    let whole = || Ok(b"0123456789".to_vec());
+    let refused = || Err(std::io::ErrorKind::InvalidData);
+    assert_eq!(
+        seen,
+        [whole(), refused(), refused(), whole()],
+        "the read of a ten-byte file through one descriptor [as opened, behind that read with the offset at \
+         the file's end, from offset 1, from offset 0 again]: a reader that took what stands behind a later \
+         offset for the file would answer no bytes and then nine"
     );
 }
 

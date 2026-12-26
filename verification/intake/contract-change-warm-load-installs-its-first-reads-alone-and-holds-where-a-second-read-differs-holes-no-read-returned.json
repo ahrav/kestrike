@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-warm-load-installs-its-first-reads-alone-and-holds-where-a-second-read-differs-holes-no-read-returned",
+  "kind": "contract-change",
+  "changed": "The invariant of warm-load-installs-its-first-reads-alone-and-holds-where-a-second-read-differs said that the load issues once more the read of each suffix's first hole, with the stop at a closed end as the one first hole that takes no second read. A first hole whose command failed or came back short takes none either: it counts as unread, and the same invariant says that such a command is not issued again. The invariant now states the second read for the read that returned a first hole, names the two first holes that no read returned, the unread one and the stop at a closed end, and gives a hole below a closed end its second read where a read returned its block.",
+  "property_action": {
+    "action": "none",
+    "reason": "The sentence is restated to what ReplayJob::judged of storage::recovery::checkpoint selects and the record's listed cases already hold, and adds no property: the selection leaves out a hole of cause Unread and a hole whose LSN no kept read holds. The record's tables run a read with no bytes beside every pair of images and hold such a block to unread with no install. No test, control or code changes with it."
+  }
+}
