@@ -4484,54 +4484,19 @@ fn a_takeover_over_a_chain_past_the_last_lsn_refuses_before_its_compare_and_swap
     assert_eq!(card.log, FULL);
 }
 
-/// An out-of-bounds final record fails preflight with `Check::PastLimit` before `completable` checks the layout.
-#[test]
-fn a_takeover_judges_the_final_records_lsn_bound_before_its_warm_source() {
-    use crate::failover::records::{Ancestry, Suffix};
-    use crate::storage::LSN_LIMIT;
-
-    fn crossed(record: ShardRecord, end: u64) -> ShardRecord {
-        let later = restart_tests::named_later_at(record, 1);
-        let suffix = later.ancestry.as_slice()[0];
-        ShardRecord {
-            cut: end - 16,
-            ancestry: Ancestry::new(&[Suffix {
-                start: end - 16,
-                certified: end,
-                end,
-                ..suffix
-            }])
-            .unwrap(),
-            ..later
-        }
-    }
-
-    let store = restart_tests::store(shard_record(), with_c());
-    fence_owner(&store);
-    let before = restart_tests::fences(&store);
-    let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
-    let hooked = store.clone();
-    card.on_second = Some(Box::new(move || {
-        rewrite(&hooked, |record| crossed(record, LSN_LIMIT + 2));
-    }));
-    let path = takeover_of(&store, c_host());
-    let refused = path
-        .run(&mut client(&store), &stored_c(), &mut card)
-        .expect_err("the final record exceeds this writer's LSN bound");
-    assert_eq!(refused.recovery, Some(own_target()));
-    assert!(matches!(refused.check, Check::PastLimit(_)), "{refused:?}");
-    assert!(matches!(path.next(&refused), Next::Restart(_)));
-    assert_eq!(restart_tests::fences(&store), before, "no page is fenced");
-}
-
 #[test]
 fn a_wide_record_flips_to_a_narrow_cold_record_under_a_narrow_writer() {
     use crate::failover::records::{Ancestry, SHARD_VERSION};
-    use crate::storage::LSN_LIMIT;
-    use crate::storage::store_tests::{ending_at, plant_chain};
+    use crate::storage::store_tests::{NARROW_LIMIT, ending_at, narrow_writer, plant_chain};
 
+    let _narrow = narrow_writer();
     for wide in [false, true] {
-        let record = ending_at(shard_record(), LSN_LIMIT + u64::from(wide) * 2);
+        let record = ending_at(shard_record(), NARROW_LIMIT + u64::from(wide) * 2);
+        assert_eq!(
+            (record.within_limit().is_err(), record.version() == 6),
+            (wide, wide),
+            "premise: the wide row's record lies past the writer's bound in format 6"
+        );
         let store = restart_tests::store(shard_record(), with_c());
         plant_chain(&store, &record);
         let mut writer = client(&store);
@@ -4746,6 +4711,53 @@ fn control_the_same_takeover_over_a_record_the_layout_holds_completes() {
         let warm = taken.warm().map(|source| source.named());
         assert_eq!(warm, named, "row {at}: the warm source");
     }
+}
+
+#[test]
+fn a_takeover_judges_the_final_records_lsn_bound_before_its_warm_source() {
+    use crate::storage::store_tests::{NARROW_LIMIT, narrow_writer};
+    let crossed: fn(ShardRecord) -> ShardRecord =
+        |record| restart_tests::ending_later_at(record, 1, NARROW_LIMIT + 2);
+    let unfenced = restart_tests::fences(&restart_tests::store(shard_record(), with_c()));
+    let path = takeover(Target::of(&shard_record()), c_host());
+
+    let narrow = narrow_writer();
+    let (result, card, store) = taken_over_with(Some(crossed));
+    let refused = result.expect_err("the narrow writer refuses the last read's record");
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (
+            Check::PastLimit(restart_tests::past_limit(5)),
+            Some(own_target())
+        )
+    );
+    assert!(
+        matches!(path.next(&refused), Next::Restart(next) if next.holder == holder_of(c_host())),
+        "the next step is C's same-host restart"
+    );
+    assert_eq!(card.log, FULL, "no command after Report #2");
+    assert_eq!(
+        restart_tests::fences(&store),
+        unfenced,
+        "no coverage page is fenced"
+    );
+    drop(narrow);
+
+    let (result, card, store) = taken_over_with(Some(crossed));
+    let taken = result.expect("this build's writer completes on the same record");
+    assert_eq!(taken.session().target(), own_target());
+    assert_eq!(card.log, FULL);
+    let fenced = vec![taken.session().get(); usize::from(shard_record().pages.get())];
+    assert_eq!(restart_tests::fences(&store), fenced);
+    let read = *taken.read().value();
+    assert_eq!(read, shard_now(&store), "the last read's record");
+    assert_eq!(
+        (read.cut, read.ancestry.as_slice()[0].end),
+        (NARROW_LIMIT - 14, NARROW_LIMIT + 2)
+    );
+    assert_eq!(read.checkpoint, crossed(shard_record()).checkpoint);
+    let warm = taken.warm().map(|source| source.named());
+    assert_eq!(warm, read.checkpoint, "the warm source");
 }
 
 /// C's live entry in `volume` set to `kind`.
