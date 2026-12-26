@@ -4015,6 +4015,123 @@ fn a_store_value_syncs_a_new_entry_of_a_record_above_its_first_version_ahead_of_
 }
 
 #[test]
+fn a_renewal_that_fails_or_stops_at_any_of_its_steps_leaves_the_record_to_a_later_use() {
+    use RecordStep::{Create, DirectoryOpen, DirectorySync, Exchange, FileSync, Link, Probe};
+    use RecordStep::{Rename, Unlink, Write as Bytes};
+    let key = |shard| Key::Shard(Shard::new(shard).unwrap());
+    let create = |value: &[u8]| Write::Create(value.to_vec());
+    let exact = |expect: u64, value: &[u8]| Write::Exact {
+        expect: Version::new(expect).unwrap(),
+        value: value.to_vec(),
+    };
+    let steps = [
+        Create,
+        Bytes,
+        FileSync,
+        Link,
+        Exchange,
+        Probe,
+        Unlink,
+        DirectoryOpen,
+        DirectorySync,
+    ];
+    let uses = [(false, false), (false, true), (true, false), (true, true)];
+    let mut wrong = Vec::new();
+    for (step, (stops, writes)) in (steps.iter()).flat_map(|step| uses.map(|way| (*step, way))) {
+        let state = state(&format!("renewal-at-{step:?}-{stops}-{writes}"));
+        let (record, pending) = (state.join("shard-1"), state.join("shard-2"));
+        let open = || LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+        let mut earlier = open();
+        let made = [create(b"one"), exact(1, b"two")].map(|write| earlier.write(&key(1), &write));
+        assert!(
+            made.iter()
+                .all(|made| matches!(made, Outcome::Committed(_))),
+            "premise"
+        );
+        drop(earlier);
+        let bytes = fs::read(&record).unwrap();
+        let mut store = open();
+        let (from, to, mut cut) = (state.join("shard-2.tmp"), pending, true);
+        let observe = move |step| {
+            if step == Rename && std::mem::take(&mut cut) {
+                fs::rename(&from, &to).unwrap();
+            }
+        };
+        let fault = [(Rename, Scripted::Errno(libc::EIO))];
+        let (unknown, _) =
+            scripted_run(&fault, observe, || store.write(&key(2), &create(b"other")));
+        assert_eq!(
+            unknown,
+            Outcome::Unknown,
+            "premise: a create waits for a directory sync"
+        );
+        let overwritten = std::rc::Rc::new(std::cell::Cell::new(false));
+        let heard = std::rc::Rc::clone(&overwritten);
+        SLOT_STEPS.set(Some(Box::new(move |_, step| {
+            heard.set(heard.get() || matches!(step, SlotStep::Write { .. }));
+            Ok(())
+        })));
+        let used = |store: &mut LocalStore| match writes {
+            false => store.read(&key(1)).is_ok(),
+            true => {
+                store.write(&key(1), &exact(2, b"three")) != Outcome::NotCommitted(Refusal::Unsent)
+            }
+        };
+        let behind = match stops {
+            true => {
+                let stop = move |at| {
+                    if at == step {
+                        std::panic::panic_any("the renewal stops here");
+                    }
+                };
+                let run = || scripted_run(&[], stop, || used(&mut store));
+                let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+                drop(crate::bind::record_step::SCRIPT.take());
+                (stopped.is_err(), overwritten.get(), true, true)
+            }
+            false => {
+                let fails = match step {
+                    DirectorySync => sync_fault(&state),
+                    _ => Scripted::Errno(libc::EIO),
+                };
+                let (done, _) = scripted_run(&[(step, fails)], |_| {}, || used(&mut store));
+                let early = overwritten.get();
+                let other = store.read(&key(2)).is_ok() != (step == DirectorySync);
+                (
+                    !done,
+                    early,
+                    other,
+                    used(&mut store) != (step == DirectorySync),
+                )
+            }
+        };
+        drop(SLOT_STEPS.take());
+        drop(store);
+        let kept = fs::read(&record).unwrap() == bytes || (writes && !stops);
+        let mut later = open();
+        let read = later.read(&key(1)).unwrap().map(|item| item.version.get());
+        let raised = writes && !stops && step != DirectorySync;
+        let held = read == Some(2 + u64::from(raised));
+        let left = names(&state) == ["shard-1", "shard-2"];
+        drop(later);
+        remove(&state);
+        let seen = (behind, kept, held, left);
+        if seen != ((true, false, true, true), true, true, true) {
+            wrong.push((step, stops, writes, seen));
+        }
+    }
+    assert_eq!(
+        wrong,
+        [],
+        "each step that fails or ends the run, in a first read or a first exact write of a record at version 2, \
+         with a create of another key waiting for a directory sync: ((the use fails or stops, a slot was \
+         written ahead of that, a failed directory sync alone refuses the waiting key, and the record at its \
+         next use), the record file keeps its bytes, a later store value reads the record, no staging entry \
+         is left)"
+    );
+}
+
+#[test]
 fn a_replaced_file_that_a_stopped_renewal_left_at_the_staging_name_blocks_no_later_renewal() {
     let key = Key::Shard(Shard::new(1).unwrap());
     let mut seen = Vec::new();
@@ -4961,7 +5078,6 @@ fn two_shared_clients_of_a_directory_raise_different_keys_into_one_watermark_log
 
 #[test]
 fn a_failed_write_of_the_shared_log_refuses_every_live_client_and_every_join() {
-    use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
     let state = state("shared-log-failed");
     let mut lock = lock(&state);
     volume_session(&mut lock, "vol-0a").unwrap();

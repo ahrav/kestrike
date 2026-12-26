@@ -608,8 +608,7 @@ pub(crate) enum Unconfirmed {
     /// ahead of the write's renames, and under the record's displaced name where it came at the exchange or
     /// behind it. A staged watermark that holds marks beside an absent log is kept by the sweep of the log's
     /// next open, which is refused over it. A file at the displaced name is read by no sweep, and the next
-    /// write of this form refuses while it stands. Only [`Mappings::write_kept_over`] returns it, in an error
-    /// of kind `NotFound`.
+    /// write of this form refuses while it stands.
     DisplacedUncleared(io::ErrorKind),
     /// Behind its publication, the write's look at the record's name found no entry: the name was unlinked
     /// or renamed aside behind the exchange, and the written file stands under no name the write knows. The

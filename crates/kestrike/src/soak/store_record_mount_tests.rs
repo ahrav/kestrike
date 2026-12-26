@@ -705,6 +705,10 @@ fn first_open_under_another_store(root: &Path) -> Result<Vec<String>, i32> {
 
 fn create_under_another_store(root: &Path) -> Result<Vec<String>, i32> {
     let lock = Rc::new(super::locked_under(root)?);
+    (DirBuilder::new()
+        .mode(0o700)
+        .create(Path::new("/beside").join(STORE_DIR)))
+    .map_err(|_| NO_STORE)?;
     let landed = Rc::new(std::cell::Cell::new(Err(NO_REPORT)));
     let (lands, own) = (Rc::clone(&landed), Rc::clone(&lock));
     BEHIND.set(Some((
@@ -749,7 +753,7 @@ fn a_store_directory_is_opened_and_made_in_the_lock_s_directory_under_a_cover_th
                 [
                     "the first open: refused",
                     "the create and its open: refused",
-                    "a store directory stands in (the lock's, the other) directory: [true, false]",
+                    "a store directory stands in (the lock's, the other) directory: [true, true]",
                 ],
                 "a cover whose entries lead to a store directory of another parent"
             );
