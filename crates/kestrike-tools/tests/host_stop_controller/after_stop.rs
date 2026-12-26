@@ -97,9 +97,6 @@ fn an_alarm_without_data() {
     check(&mut case, "guardrail", Some(&guardrails()[1]), &ALL);
 }
 
-/// A guardrail abort after the stop is shown dates the abort mark at the wall time of the abort.
-/// The 3 s stall falls between the request's monotonic and wall readings. The 2 s forward step of
-/// the wall clock falls inside the stop call.
 #[test]
 fn a_stall_before_the_request_or_a_forward_step_behind_it_dates_the_abort_at_its_wall_time() {
     const STALL: f64 = 3.0;
