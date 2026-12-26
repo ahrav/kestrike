@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use kestrike_tools::{python::hexdigest, qualified_envelope};
 
-use super::fixture::{Fixture, refusal_codes, success};
+use super::fixture::{Fixture, refusal_codes, replaced, success};
 use super::*;
 use crate::pre_push_checks::push::Run;
 use crate::restart::executable;
@@ -574,6 +574,69 @@ fn the_asan_lane_refuses_an_unsanitized_install_a_missing_runtime_a_refused_enve
 #[test]
 fn the_asan_envelope_is_refused_over_rows_replaced_behind_the_lane_s_measurement() {
     refuses(Case::ReplacedRows, REFUSED_ENVELOPE, &MID);
+}
+
+/// The lane writes the line of the digest it measured into `pins.txt` ahead of its envelope. A
+/// verifier that reads no such line credits a rows file and an envelope's digest that were
+/// replaced together behind the lane.
+#[test]
+fn the_verifier_refuses_asan_rows_and_an_envelope_replaced_together_behind_the_lane_s_line() {
+    let fx = Fixture::new();
+    let env = setup(&fx, Case::Pass);
+    let (lane, credit) = attempt(&fx, &env, true);
+    success(&lane);
+    refusal_codes(&credit, &[], "ASan pass");
+    let named = fx.rows_digest();
+    let line =
+        format!("- measured archives_sha256 {named}: the SHA-256 of the install's archive rows\n");
+    let pins = fx.lane.read("evidence/pins.txt");
+    assert!(pins.ends_with(&line), "{pins}");
+    assert_eq!(
+        pins.matches("- measured archives_sha256 ").count(),
+        1,
+        "{pins}"
+    );
+    let rows = fx.lane.path("evidence/native-archive-rows.txt");
+    let measured = fx.lane.read("evidence/native-archive-rows.txt");
+    assert_eq!(hexdigest(measured.as_bytes()), named);
+    let row = measured
+        .lines()
+        .find(|row| row.ends_with("  librte_eal.a"))
+        .expect("the rows hold the row of librte_eal.a");
+    let other = measured.replacen(
+        row,
+        &format!("Archive: {}  librte_eal.a", "0".repeat(64)),
+        1,
+    );
+    let moved = hexdigest(other.as_bytes());
+    assert_ne!(moved, named);
+    replaced(&rows, other.as_bytes());
+    let envelope = fx.lane.path("evidence/qualified.json");
+    let written = fx.lane.read("evidence/qualified.json");
+    contains(
+        &written,
+        &format!("    \"archives_sha256\": \"{named}\",\n"),
+    );
+    replaced(&envelope, written.replacen(&named, &moved, 1).as_bytes());
+    let reasons = |credit: &Value| -> Vec<String> {
+        array(member(credit, "refusals"))
+            .iter()
+            .map(|row| string(row, "reason").to_owned())
+            .collect()
+    };
+    let credit = fx.credit("asan", 1, &env);
+    assert_eq!(
+        reasons(&credit),
+        [format!(
+            "the envelope names archives_sha256 {moved}, and the receipt's tool.provenance states another line for the lane's measured archives_sha256"
+        )]
+    );
+    replaced(
+        &fx.lane.path("evidence/pins.txt"),
+        pins.replacen(&line, "", 1).as_bytes(),
+    );
+    let credit = fx.credit("asan", 0, &env);
+    refusal_codes(&credit, &[], "evidence written before the line");
 }
 
 #[test]

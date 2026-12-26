@@ -4,7 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use super::NAME;
-use super::artifact::{artifact_apart, artifact_rows};
+use super::artifact::{artifact_apart, artifact_rows, measured_rows};
 use super::built::{library_record, target_executables, test_executable};
 use super::declared::{
     INVENTORY, fuzz_seconds, isa, loom_crate, loom_modules, miri_controls, qualified,
@@ -29,7 +29,8 @@ usage: lane-read loom-modules | miri-controls
        lane-read unheld FILE | unheld-kept FILE SHA256
        lane-read killed NAME FILE
        lane-read artifact-rows ARTIFACT ROWS SHA256
-       lane-read artifact-apart ARTIFACT ENTRY...";
+       lane-read artifact-apart ARTIFACT ENTRY...
+       lane-read measured-rows ROWS SHA256";
 
 /// The standard output of `lane-read` for `args`, with `inventory` as the inventory's path.
 ///
@@ -80,6 +81,7 @@ pub fn answer(args: &[OsString], inventory: &OsStr) -> Result<String, Stop> {
         ("artifact-apart", [artifact, entries @ ..]) if !entries.is_empty() => {
             artifact_apart(artifact, entries)
         }
+        ("measured-rows", [rows, measured]) => measured_rows(rows, measured),
         _ => Err(Stop::exit(2, USAGE)),
     }
 }

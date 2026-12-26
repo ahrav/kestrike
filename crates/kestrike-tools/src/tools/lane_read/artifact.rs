@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::qualified_envelope::{
-    ArchiveRows, Refusal, UNPROTECTED_REFERENCE, protected_reference, reference_rows,
+    self, ArchiveRows, Refusal, UNPROTECTED_REFERENCE, protected_reference, reference_rows,
 };
 use crate::text::{Text, escaped};
 use crate::tools::json_field::document::Stop;
@@ -26,10 +26,26 @@ pub fn artifact_rows(artifact: &OsStr, rows: &OsStr, measured: &OsStr) -> Result
     match reference_rows(&Text::from_os(artifact), &rows) {
         Ok(Some(digest)) => Ok(format!("{}\n", protected_reference(&digest))),
         Ok(None) => Ok(format!("{UNPROTECTED_REFERENCE}\n")),
-        Err(Refusal::Sentence(sentence)) => Err(Stop::exit(1, "").after(format!("{sentence}\n"))),
-        Err(Refusal::Fault(fault)) => {
-            Err(Stop::exit(1, "").after(format!("{}\n", escaped(&fault.to_string()))))
-        }
+        Err(refusal) => Err(refused(refusal)),
+    }
+}
+
+fn refused(refusal: Refusal) -> Stop {
+    let line = match refusal {
+        Refusal::Sentence(sentence) => sentence.to_string(),
+        Refusal::Fault(fault) => escaped(&fault.to_string()),
+    };
+    Stop::exit(1, "").after(format!("{line}\n"))
+}
+
+pub fn measured_rows(rows: &OsStr, measured: &OsStr) -> Result<String, Stop> {
+    let rows = ArchiveRows {
+        path: Text::from_os(rows),
+        measured: Text::from_os(measured),
+    };
+    match qualified_envelope::measured_rows(&rows) {
+        Ok(line) => Ok(format!("{line}\n")),
+        Err(refusal) => Err(refused(refusal)),
     }
 }
 

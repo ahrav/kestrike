@@ -51,6 +51,7 @@ fn each_word_the_lane_script_starts_is_one_the_tool_serves() {
         "killed",
         "loom-crate",
         "loom-modules",
+        "measured-rows",
         "miri-controls",
         "other-features",
         "qualified",
@@ -102,6 +103,9 @@ fn a_word_the_tool_does_not_serve_or_one_with_other_operands_is_refused_with_the
         ],
         &["artifact-apart"],
         &["artifact-apart", "artifact.json"],
+        &["measured-rows"],
+        &["measured-rows", "rows.txt"],
+        &["measured-rows", "rows.txt", "digest", "more"],
     ] {
         let args: Vec<OsString> = words.iter().map(OsString::from).collect();
         let refused = answer(&args, OsStr::new("absent.json"));

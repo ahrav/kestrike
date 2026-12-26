@@ -1479,7 +1479,7 @@ ASAN_RUN_MINUTES=119
 # builds for ASAN_TARGET, and the sanitized install records are of x86-64
 # installs.
 asan() {
-  local sysroot runtime llvm symbolizer version envelope archive sanitized failover storage
+  local sysroot runtime llvm symbolizer version envelope archive sanitized failover storage measured code=0
   rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
     "$EVIDENCE"/{replay.txt,run.txt,report.json,build.txt,build-net.txt,build-failover.txt,build-storage.txt} \
     "$EVIDENCE"/{pkg-config.txt,measure.txt,native.txt,native-lineage.txt} \
@@ -1517,6 +1517,11 @@ asan() {
     || fail "llvm-symbolizer --version failed; provision LLVM on the runner"
   printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS; ASAN_OPTIONS=$ASAN_OPTIONS" \
     "- llvm-symbolizer $symbolizer; $(printf '%s' "$version" | tr -s '[:space:]' ' ' | sed 's/ $//')" > "$EVIDENCE/pins.txt"
+  measured=$(bash scripts/tool.sh lane-read measured-rows "$EVIDENCE/native-archive-rows.txt" "$SPDK_SYS_ARCHIVES") \
+    || code=$?
+  [ "$code" -ne 1 ] || fail "the install's archive rows were refused: $measured"
+  [ "$code" -eq 0 ] || fail "lane-read measured-rows ended with status $code and judged no archive rows of the install"
+  printf '%s\n' "$measured" >> "$EVIDENCE/pins.txt"
   # The minutes `build-failover` may take are the build's factor times the seconds the measurement records for
   # that step, `build_failover_seconds`, taken behind the two build steps ahead of it in one target directory. A
   # record without the figure gives the step none, and the lane stops here, ahead of its envelope and of any

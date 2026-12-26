@@ -355,3 +355,56 @@ fn a_path_that_does_not_resolve_ends_with_the_unresolved_code_and_no_answer() {
         assert_eq!(stop.stderr, format!("{}: {missing}", named.display()));
     }
 }
+
+/// The word prints the line for the digest the lane measured once the rows file has that SHA-256
+/// and holds well-formed rows.
+#[test]
+fn measured_rows_gives_the_line_of_the_measured_digest_or_the_refusal_of_the_rows() {
+    let scratch = Scratch::new("measured-rows");
+    let rows = scratch.0.join("rows.txt");
+    let measured = |listed: Option<&str>, digest: &str| {
+        if rows.exists() {
+            fs::remove_file(&rows).expect("the earlier rows are removed");
+        }
+        if let Some(listed) = listed {
+            fs::write(&rows, listed).expect("the rows are written");
+        }
+        super::measured_rows(rows.as_os_str(), digest.as_ref())
+    };
+    assert_eq!(
+        measured(Some(ROWS), ROWS_SHA256),
+        Ok(format!(
+            "- measured archives_sha256 {ROWS_SHA256}: the SHA-256 of the install's archive rows\n"
+        ))
+    );
+    let shown = rows.display();
+    assert_eq!(
+        measured(Some(REBUILT), ROWS_SHA256),
+        refused(format!(
+            "the archive rows in {shown} have the SHA-256 {REBUILT_SHA256}, and the run measured \
+             {ROWS_SHA256}"
+        ))
+    );
+    let upper = ROWS_SHA256.to_uppercase();
+    for digest in ["", &ROWS_SHA256[1..], upper.as_str()] {
+        assert_eq!(
+            measured(Some(ROWS), digest),
+            refused(format!(
+                "the run measured the archive rows as {digest}, which is no SHA-256 digest"
+            )),
+            "{digest:?}"
+        );
+    }
+    let no_row = "no row\n";
+    assert_eq!(
+        measured(Some(no_row), &hexdigest(no_row.as_bytes())),
+        refused(format!("line 1 of {shown} is no Archive row"))
+    );
+    assert_eq!(
+        measured(None, ROWS_SHA256),
+        refused(format!(
+            "unreadable archive rows {shown}: {}",
+            io::Error::from_raw_os_error(libc::ENOENT)
+        ))
+    );
+}
