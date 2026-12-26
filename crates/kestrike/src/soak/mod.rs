@@ -88,7 +88,9 @@ pub use receipt::Receipt;
 #[cfg(test)]
 pub(crate) use scripted::{FAULT, Fault, SHARD_WRITES};
 #[cfg(test)]
-pub(crate) use store::{gated_client, recorded_tenure_authority, tenancy, tenure_authority};
+pub(crate) use store::{
+    gated_client, planted, recorded_tenure_authority, tenancy, tenure_authority,
+};
 
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use store::{Draw, Records, RecordsRefused, Tenancy, draw};

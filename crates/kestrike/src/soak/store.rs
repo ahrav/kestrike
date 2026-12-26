@@ -1614,6 +1614,17 @@ pub(crate) fn gated_client(
     Ok((client, (shard, host, NAMESPACE)))
 }
 
+/// `planted` replaces the bytes of the record that stands at `expect` through the file store itself, with no
+/// successor rule of the typed client, so a case can give the store a loss that a client refuses.
+#[cfg(test)]
+pub(crate) fn planted(lock: &OwnerLock, key: Key, expect: Version, value: Vec<u8>) {
+    let (dir, owner) = store_dir(lock).unwrap();
+    let store = Shared::over(dir, owner).unwrap();
+    let write = Write::Exact { expect, value };
+    let outcome = store.with(|store| store.write(&key, &write));
+    assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+}
+
 #[cfg(test)]
 pub(crate) fn reconciler_client(
     lock: &OwnerLock,
