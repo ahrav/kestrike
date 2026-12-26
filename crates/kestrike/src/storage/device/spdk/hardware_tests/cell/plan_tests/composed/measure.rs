@@ -462,9 +462,21 @@ pub(super) fn judged(
     }
 }
 
+const FIGURES: [&str; 6] = [
+    "pattern_bytes",
+    "pattern_us",
+    "hit_bytes",
+    "compared_bytes",
+    "span_us",
+    "share_ppm",
+];
+
 pub(super) fn completed(ran: &phases::Ran, generator: &serde_json::Value) -> bool {
     let cut = ran.cut.is_some() || ran.drained_hit().is_some();
-    !cut && ran.samples.whole() && generator.is_object()
+    let unsigned = |name: &&str| generator.get(*name).is_some_and(serde_json::Value::is_u64);
+    let members = generator.as_object().map(serde_json::Map::len);
+    let probed = members == Some(FIGURES.len()) && FIGURES.iter().all(unsigned);
+    !cut && ran.samples.whole() && probed
 }
 
 /// `closed_for` appends the digest line to `text` only when `ran` contains a run that satisfies [`completed`].
