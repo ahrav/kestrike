@@ -2476,7 +2476,7 @@ What the read does not see:
   `kestrike: the refused attach kept the controller attached`, is a custody notice as well, read as the third
   line. A line of a lab build of `kestrike-owner` that ends
   `the process keeps its custody until the host is contained` is a custody notice as well: that program's
-  `run` writes it, once, as it parks (`hold` in `crates/kestrike-aws/src/bin/kestrike-owner/run/hold.rs`).
+  `run` writes it, once, as it parks, by a park of its own and not through the storage side's `hold`.
   A thread that parks through `hold` (`storage/device/spdk/connect.rs`) attempts its notice at once, and
   again one period of 60 seconds behind the return of each attempt, a refused one among them, for as long as
   its process lives. A write that never returns holds the thread at that attempt, and the thread keeps the
