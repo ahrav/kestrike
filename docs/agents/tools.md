@@ -693,7 +693,10 @@ and the library `crates/kestrike-tools/src/verus/` is the one implementation of 
 The Kani judge's script and its self-test left the tree with the change
 that made the tool `judge-kani` the one implementation of the Kani judge.
 
-The `quint` lane runs `bash scripts/tool.sh quint-check`. The Rust runner selects all 46
+The `quint` lane runs `bash scripts/tool.sh quint-check`. Ahead of its first case the runner
+holds the program behind `--quint` and the `java` on `PATH` to the versions that
+`verification/quint/expected.json` declares, as [the Quint guide](../../quint/README.md) states.
+The Rust runner selects all 46
 families through `RUN_TABLE` and preserves the declaration order. The `cases` word prints one
 JSON array in that order with case fields, input texts and the projection module for each join
 projection. `cases --fields` prints every case from its declaration alone, with empty `inputs` and a
@@ -731,10 +734,15 @@ run's last state, an added run of the same recipe carries it:
 `watermark-run-refused-drop-keeps-the-adopted-floor` runs the recipe of
 `watermark-run-drop-refused-behind-another-writers-fifth-version`, and
 `crates/kestrike-tools/src/quint_check/watermark.rs` builds its outcome from the recorded run's
-outcome and the terms on the floor, the log's floor and the observation. A change of what the
+outcome and the terms on the floor, the log's floor, the observation and `obs`. A change of what the
 refused drop leaves behind goes to the added run. The family's test file holds each added
-watermark case to the SHA-256 of the input texts its verdict was read on, and passes over the
-model's digest while the model's blob differs from the recorded one, as `compare` does.
+watermark case to a recorded case of the family, which its row of the test's table names. The
+two share their argv, and the added case's fields are the recorded case's apart from its name,
+its `mutations`, `extra` and `recipe`, its `BOUND` setting, which is the recipe's length, and its
+`trace`, which for a violation is that length plus one. The row holds three SHA-256 digests: of
+the model's text behind the case's mutations, of `case.qnt`, which carries `BOUND`, `extra` and
+the recipe, and of the mutations. The test passes over the model's digest while the model's blob
+differs from the recorded one, as `compare` does.
 
 `control` of `crates/kestrike-tools/src/quint_check/recorded_tests.rs` compares the recordings of the
 families that hold one case row and one input row a case, `coverage_recorded.json` and
@@ -2463,7 +2471,17 @@ top the tools of [The top a tool reads](#the-top-a-tool-reads) end with exit 2 a
 Each entry lists the index with `git --no-literal-pathspecs ls-files --stage -z --full-name -- :/`,
 which reads the whole index from any directory of the work tree, under a relative `GIT_DIR` or
 `GIT_WORK_TREE`, and expands a sparse index. A listing passes only in Git's order: paths ascend by
-their bytes, a path at stage 0 has one record, and the stages of an unmerged path ascend. A path
+their bytes, a path at stage 0 has one record, and the stages of an unmerged path ascend. A record
+at stage 0 whose path extends by `/` the path of a file, a link or a submodule at stage 0 gives no
+verdict, so a commit's tree that holds a file and a directory of one name has none; an index holds
+such a pair where one of the two paths is unmerged, and that pair passes. A record of a commit
+whose name, relative to the deepest directory listed above it or to the tree's top, holds a `/`
+gives no verdict either: Git lists a record for each directory ahead of that directory's entries,
+so such a record stands for a tree entry whose own name holds a `/`. Behind a real directory of
+that prefix such an entry lists as a path below it, so `record-places pinned` and
+`workload-inputs --commit` ask Git's own lookup of `<commit>:<path>` for each path they take from a
+commit's listing, and give no verdict where it fails or names another object. A listing of more
+than 67,108,864 bytes gives no verdict. A path
 with an empty component, `.` or `..` gives no verdict, and so does a commit's listing whose ids
 have another length than the id the entry named: Git then read the name as a ref or an
 abbreviation. Git sends each regular blob in full. The reader keeps the whole blob for the port
@@ -2993,12 +3011,15 @@ stays blocked in the tool, it returns 128 plus the signal's number; where BINARY
 and the record opened and closed, it writes no row and exits 1 with `binary basename is not UTF-8`; and a
 refusal before the start (a tab or a line feed in the basename, SIGCHLD ignored, a hold the kernel
 refuses, a start that fails) or a failed wait exits 1 with no row. A record it cannot write leaves
-BINARY's end as the tool's. `check` prints the verdict on RECORD's largest peak under NAME, a regular
+BINARY's end as the tool's: `run` opens the record behind BINARY's end, creates it where the name is
+free, and writes to a regular file or to the null device alone, so a symbolic link at the record's last
+name and an entry of another type are records it cannot write. `check` prints the verdict on RECORD's largest peak under NAME, a regular
 expression of the subset `crates/kestrike-tools/src/peak_rss/pattern.rs` compiles, and exits 0 within
 BOUND_MIB, 1 above it or on a record it refuses, 2 for a NAME outside that subset and 120 where it cannot
 write the verdict line. `check` reads rows of three fields alone and refuses a record that holds a row of
 four, so it judges the records of the build steps, whose Cargo leaves no own peak. `own` reads rows of
-either form, refuses a row whose own peak is above its third field or stands beside a signal's end, and
+either form, refuses a row whose own peak is above its third field or stands beside another end than
+`exit N` with N from 0 to 255, and
 judges the rows NAME matches:
 it exits 1 where one of them holds no own peak, and names that row; otherwise it holds the greatest own
 peak to BOUND_MIB and the greatest third field, the tree's largest process, to TREE_BOUND_MIB, prints
@@ -4002,20 +4023,24 @@ bash scripts/tool.sh record-places moved
 The tool holds the quotations of `docs/durability-guarantees.md` and `docs/storage-assumptions.md` to
 the files they cite. A record names a path in a code span and words of that path in quotation marks,
 and names once the commit its places were read at. `pinned` reads each quotation where the record's
-head says its citation resolves: a quotation of `docs/DECISIONS.md` or of one of the two records in
+head says its citation resolves: a quotation of `docs/DECISIONS.md` or of the other record in
 the working tree, and each other quotation in the tree of the record's commit, from Git's object
-store with replacement objects and lazy fetches off. `moved` reads every quotation in the working tree
+store with replacement objects and lazy fetches off. `pinned` reads commits of the project's
+history: it lists the tree of each commit a record names, holds the listing to the form and the
+order Git writes, and has Git look each cited path up as well, so a path at which the two name
+different objects has no verdict. `moved` reads every quotation in the working tree
 and reports each one that stands on no line of its path there. A quotation behind its own record's
-path is a fault of both readings. `bash scripts/tool.sh record-places -h` states the
+path is a fault of both readings, the cell word `not stated` aside, which is counted as a cell.
+`bash scripts/tool.sh record-places -h` states the
 form of a record, the report's lines, the exit statuses and what a pass leaves unchecked.
 
 The tool holds the two records and one cited file at a time, each of at most 134,217,728 bytes. A
-path of the working tree names no file where a part of it reads `.git`, in either case, once its
-trailing dots and spaces are taken off. A reading holds for a tree that no other process changes
+path of the working tree names no file where a part of it reads `.git` in letters of either case
+once its trailing dots are taken off. A reading holds for a tree that no other process changes
 while it runs.
 
-The case `record_places::the_checkout_s_two_records_pass_pinned` of the test target `tools`, which
-is compiled on Linux alone, starts
+The case `record_places::the_checkout_s_two_records_pass_pinned`, a case of the test target `tools`
+that is itself compiled on Linux alone, starts
 `pinned` on the checkout, so the `workspace` job's suite, whose checkout holds the full history, fails
 a record whose quotation is absent where the record reads it, once that job's workflow is enabled. Until
 then the case runs where an author or a landing check runs that test target. On a host that is not
@@ -4033,6 +4058,40 @@ word the record quotes outside `docs/DECISIONS.md` and the two records, and run 
 the change's own branch is such a commit once it holds the cited files' change, and it stays in
 `main`'s history where the change lands as a merge commit, as the decision under "Landing" in
 `docs/DECISIONS.md` has it.
+
+Where a record's commit moves from one commit to another, read again each row whose cited line, or
+one of the three lines on either side of it, differs between the two commits.
+`git diff -U3 OLD NEW -- PATH` prints those lines for a cited path: a row is read again where a
+line it quotes stands in a hunk, changed or as context. Both readings compare the quoted words alone
+and read no item around a line, so a quoted line that now stands under an item of another name, and
+two quotations side by side whose lines are no longer consecutive, pass `pinned` and `moved`. This
+step is their check.
+
+## The tool workload-inputs
+
+```sh
+bash scripts/tool.sh workload-inputs verification/measurement/targets/workload-KIND.json
+bash scripts/tool.sh workload-inputs --commit COMMIT verification/measurement/targets/workload-KIND.json
+```
+
+The tool checks each row of a workload file's `inputs`: the SHA-256 of the file at the row's `path`
+against the row's `sha256`. The first form reads the working tree of the checkout it is started
+for. The second reads the workload file and each row's file from the tree of the commit `COMMIT`,
+a full object id, through one listing of that tree and one read of each blob, and reads no file
+of the working tree. It prints nothing and exits 0 where every row holds, prints one line for each
+row whose file holds another digest or is absent and exits 1, and exits 2 with one line on
+standard error for a top that is no directory, a workload file or a row it refuses and a file
+whose read fails. The second form also exits 2 for a listed object that Git states as no blob and
+for a path that Git's own lookup in the commit does not give the listed object for. A usage fault
+exits 2 with the whole usage text on standard error, which states
+the form of a row, the two lines and the bounds.
+
+A seal takes its rows at the commit it is made from, so a seal is checked with `--commit` and that
+commit: a pass of the first form holds for the working tree and shows nothing of a commit. Between
+two seals a change to a file that a row names leaves that row off its file until the rows are
+stated again, and no lane and no hook row starts the tool. The cases
+of `tools::workload_inputs::tests` and of `workload_inputs` in the test target `tools` run it over
+trees and repositories they make, and none runs it over the checkout's own workload files.
 
 ## The tool cargo-config
 
@@ -4223,7 +4282,9 @@ The ends:
   that long; the tool itself forks from no other thread while the pipe stands. Where the start has
   not returned at its 10 seconds, the tool attempts SIGKILL for the child's process group through
   the descriptor, which Linux 6.9 and later take, and for the child alone where that attempt fails
-  and no earlier `KILL` went out; a tool that holds no descriptor sends none. The reading and the
+  and no earlier `KILL` went out. A tool that holds no descriptor at that point, or at the reading
+  that finds the starting thread ended, makes one more attempt to open and check one, and a tool
+  that then holds none sends no signal. The reading and the
   `KILL` are two calls, so a child whose `execve` completes between them takes the `KILL` in its
   first instants.
   A pause of the wait of up to 60 seconds for the start's return that fails cuts the launch as
@@ -4243,6 +4304,8 @@ The ends:
   and exits 125, also beside a recorded signal.
   The thread that forked the command lives until the tool has reaped the command or returns, so a
   parent-death signal the command requests is sent at that point and not at the start's return.
+  A thread that starts the command and ends with no answer is the exception: the kernel sends that
+  signal when the thread ends.
 - Exit 125 for a command whose exit the tool did not read: another waiter reaped it, a state reading
   failed, or the reap found it running. The line names the command and its ID. The same exit stands
   for an end that the tool read and could not write to its end file, a write or a close of the file
@@ -4334,7 +4397,10 @@ Behind the `KILL` the wait takes its passes the same way for up to 10 seconds, a
 reaches that bound behind a pass that failed or found a running member, the tool says so and
 exits 125. The 10 seconds count from a clock reading the tool takes directly behind the clearing,
 behind its `KILL` or the attempt that sent none, and ahead of the line it writes about the
-clearing, so the write of that line runs inside them. Every wait reads the
+clearing, so the tool's wait for that line's writer, up to one second, runs inside them. Where the
+clearing sent no `KILL` and the command runs on to that bound, the tool prints
+`deadline: <command> (<ID>) stays unreaped 10 seconds behind the clearing that sent no KILL`.
+Every wait reads the
 monotonic clock. The tool writes each line from a thread of its own and goes on after one second where
 standard error takes no byte. It ignores SIGXFSZ from its start, so a line written to a standard error
 at its file size limit fails with `EFBIG` and the stop goes on; the command starts with SIGXFSZ at its
@@ -4347,7 +4413,11 @@ state reading ahead of the `TERM` fails, no `TERM` goes out and the wait is skip
 `KILL` goes out behind its own reading, the tool prints
 `deadline: the state of <command> (<ID>) was not read ahead of its TERM: <error>; the group got its KILL and no TERM`,
 makes the wait behind the `KILL`, reaps the command and exits 125, at the limit, at a signal and
-behind a drain. A reading ahead of the `KILL` that fails leaves the `KILL` unsent.
+behind a drain. A reading ahead of the `KILL` that fails leaves the `KILL` unsent. A reading inside
+the wait between the `TERM` and the `KILL` that fails ends that wait. Where the `KILL` then goes out behind
+its own reading, the tool prints
+`deadline: the state of <command> (<ID>) was not read inside the grace behind its TERM: <error>; the group got its KILL`
+and makes the wait behind the `KILL` with its passes. It exits 125 on each of these paths.
 
 Each wait reads the clock ahead of each reading of its state. A wait that ends because its bound
 expired ends behind a reading that began with the bound spent, so a line that names a bound follows
@@ -4377,8 +4447,10 @@ that code. The handler writes the record ahead of its stop of the tool. Each of 
 the two waits of the probe ahead of the start, 10 seconds each, the 60 seconds of the launch, the
 limit, 30 seconds of grace and 10
 seconds of reap, or 30 seconds of drain and 10 seconds behind the drain's `KILL`, and up to one second
-for each line the tool writes outside those waits; a line written between a `KILL` and the wait
-behind it runs inside that wait's 10 seconds. A stop that arrives inside the launch ends the tool inside two waits
+for each line the tool writes outside those waits; the tool's wait for the writer of a line that it
+writes between a `KILL` and the wait
+behind it runs inside that wait's 10 seconds. A wait that runs to its bound ends behind one reading that began with the
+bound spent. The length of that reading, and of a reading that began ahead of the bound and ends behind it, stands outside the sum. A stop that arrives inside the launch ends the tool inside two waits
 of 10 seconds, or inside the 30 seconds of grace and the 10 seconds of reap where the command's
 program had started, and with `--end FILE` inside a further wait, for the write and the close of the
 file or for its close alone. The
@@ -4403,7 +4475,8 @@ with a member under another user ID. A `/proc` that refuses a member's record to
 pass, the waits run to their bounds, 30 seconds behind the `TERM` (behind the cut for a child that
 a cut launch hands back) and 10 seconds behind the `KILL`, and the tool exits 125: by the kernel's source a mount
 with `hidepid=1` refuses the record of a process the tool
-may not trace. A `/proc` that leaves such a member out of its listing, as `hidepid=2` does, hides it
+may not trace. The wait behind the `TERM` ends ahead of its 30 seconds at a signal recorded inside a
+drain, and a child that took the `KILL` of a cut launch gets no grace. A `/proc` that leaves such a member out of its listing, as `hidepid=2` does, hides it
 from the pass. No case ran under either mount. No case holds a member that outlasts a `KILL` the
 kernel took: the unit case of that end scripts the pass. A command
 that SIGKILL does not end inside 10 seconds stays unreaped, and the tool says so and exits 125. A tool that
@@ -4643,6 +4716,7 @@ The refusals read
 `native-install: DIRECTORY lists no install record RECORD, so every output stays`,
 `native-install: DIRECTORY is no directory, so every output stays`,
 `native-install: the entry ENTRY is no output, so every output stays: an output is a directory of the file system of DIRECTORY, named by 16 lowercase hexadecimal digits`,
+`native-install: reading the output ENTRY failed, so every output stays: <error>`,
 `native-install: the output ENTRY holds other entries than the regular files bindings.rs, layout.inc, layout_table.rs, so every output stays` and
 `native-install: the install record ENTRY names the output NAME, which DIRECTORY lacks, so every output stays`.
 The rule reads the tree by its names behind the records' open, so an entry of `outputs`
@@ -4877,7 +4951,9 @@ it starts the word `unnamed-outputs` once, with the lock's descriptor closed for
 holds the answer to lines of 16 lowercase hexadecimal digits and removes the directories of
 `outputs` the answer names, and no other. Where the word refuses, the script stops with
 `regenerate.sh: reading the install records failed, so every output stays` behind the word's
-own line, and every output is in place. The header
+own line, and where the answer has another form, with
+``regenerate.sh: native-install unnamed-outputs answered `<answer>`, which is no list of output names, so every output stays``;
+in both cases every output is in place. The header
 digest script keeps each header the compiler names under
 `includedir` as spelled or under its physical path, by the header's path below `includedir`, and
 stops with a message where the compiler names none or where its `sort` of the names fails. The install is the work of the pinned
@@ -4919,7 +4995,8 @@ each read with `EIO`, at the start of the text and behind a whole register text.
 `prefix_tests.rs` stand on directories of their own as well, and four of them take a path of
 the host as their input: the case of the byte list looks up `/x<byte>y` under `/` for each of
 the 67 listed bytes; the case of the names the kernel resolves per process reads `/proc/self/root`,
-`/proc/<pid>/root`, `/proc/thread-self/root`, `/proc/self/fd/<n>` and `/dev/fd/<n>`; the case
+`/proc/<pid>/root`, `/proc/thread-self/root`, `/proc/self/fd/<n>` and `/dev/fd/<n>`, and returns
+ahead of those lookups, with no line, under a scratch root whose path holds a byte outside the list; the case
 of an entry on procfs reads `/proc`, `/proc/self`, `/proc/self/cwd`, `/proc/self/status/under`
 and `/`; and the case of an absent PREFIX under the root directory looks up a name under `/`
 and lists `/root` where the tool admits that PREFIX. The row of `build` over a register whose read fails behind its open, in
