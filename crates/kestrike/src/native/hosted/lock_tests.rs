@@ -127,7 +127,7 @@ fn four_threads_each_read_their_own_terminals_from_one_polling_thread() {
                         "the instants stand in order"
                     );
                     assert!(matches!(lock.take(ticket), Taken::Gone));
-                    lock.release(read);
+                    lock.release(read).unwrap();
                 }
             })
         })
@@ -184,7 +184,7 @@ fn a_wait_returns_expired_at_its_deadline_while_the_polling_side_is_stalled() {
                     "the timed wait returned {} microseconds past its deadline",
                     returned_us - deadline_us
                 );
-                lock.release(expired);
+                lock.release(expired).unwrap();
             })
         })
         .collect();
@@ -204,7 +204,7 @@ fn a_wait_returns_expired_at_its_deadline_while_the_polling_side_is_stalled() {
     let refused = get(&lock, 9, FAR_US).unwrap_err();
     assert_eq!(refused.cause, Refusal::Busy, "a full table answers at once");
     assert_eq!(lock.counters().busy, 1);
-    held.into_iter().for_each(|lent| lock.unlend(lent));
+    held.into_iter().for_each(|lent| lock.unlend(lent).unwrap());
 
     let (late, late_us) = get_due(&lock, 10, 50_000);
     let mut work = Vec::new();
@@ -223,7 +223,7 @@ fn a_wait_returns_expired_at_its_deadline_while_the_polling_side_is_stalled() {
         "the drain stamps the expiry it writes with its turn's time"
     );
     assert!(late_us <= now_us, "the turn came behind the deadline");
-    lock.release(expired);
+    lock.release(expired).unwrap();
     let Some(Work::Start {
         started: key,
         submit,
@@ -281,7 +281,7 @@ fn a_wait_under_the_production_timer_far_from_zero_returns_at_its_deadline() {
         "the timed wait returned {} microseconds past its deadline",
         returned_us - deadline_us
     );
-    lock.release(expired);
+    lock.release(expired).unwrap();
 }
 
 /// A start the polling thread hands back waits in its entry again: the polling thread's sleep returns at once, and the next drain gives the request out under the same key with its own buffer. A start whose admission was reported is the driver's: the lock hands its submit back whole, and the request ends with the terminal the polling thread then publishes.
@@ -340,7 +340,7 @@ fn a_start_handed_back_is_given_out_again_and_an_admitted_one_is_refused() {
         Outcome::Complete,
         "the request ends with the polling thread's own terminal"
     );
-    lock.release(read);
+    lock.release(read).unwrap();
 }
 
 /// A REFUSED REPORT COMES BACK WHOLE: a terminal reported under a key that names no request its entry holds, and a retirement no entry owes, stay in the reports with the refused count, the terminal with the buffer it carries, while the admission beside them is consumed. Reported again under its right key the same terminal is the request's own, its retirement frees the entry, and the entry's one buffer is lent again: nothing was lost in the refused call.
@@ -409,7 +409,7 @@ fn a_refused_report_comes_back_whole_and_its_terminal_publishes_under_its_right_
     assert!(reports.is_empty());
     let read = done(lock.wait(ticket));
     assert_eq!(read.terminal().outcome, Outcome::Complete);
-    lock.release(read);
+    lock.release(read).unwrap();
     assert_eq!(lock.counters().entries_in_use, 0);
     let mut lent = lock.lend().expect("the entry serves again");
     assert_eq!(
@@ -417,7 +417,7 @@ fn a_refused_report_comes_back_whole_and_its_terminal_publishes_under_its_right_
         home,
         "with the one buffer it was started with"
     );
-    lock.unlend(lent);
+    lock.unlend(lent).unwrap();
 }
 
 /// A REFUSED REPORT COMES BACK WHOLE, over two entries whose live keys the polling side transposed: each terminal reported under the other request's key is refused for the buffer it carries and comes back with that buffer, and reported under its own key each ends its own request, both entries retire, and both are lent again with the buffers they were started with.
@@ -514,7 +514,7 @@ fn transposed_terminals_come_back(limits: Limits) {
             (Outcome::Complete, marker),
             "each request reads its own terminal"
         );
-        lock.release(read);
+        lock.release(read).unwrap();
     }
     assert_eq!(lock.counters().entries_in_use, 0);
     let mut lent = [(); 2].map(|()| lock.lend().expect("both entries serve again"));
@@ -524,7 +524,7 @@ fn transposed_terminals_come_back(limits: Limits) {
     homes.sort_unstable();
     assert_eq!(again, homes, "with the buffers they were started with");
     for lent in lent {
-        lock.unlend(lent);
+        lock.unlend(lent).unwrap();
     }
 }
 
@@ -598,7 +598,9 @@ fn a_put_through_a_lent_buffer_carries_the_lend_s_attempt_and_the_written_bytes(
     };
     let lent = lock.lend().unwrap();
     let lent_us = lent.attempted_us();
-    let refused = lock.put(lent, KEY, put(0), 7, lock.now_us() + FAR_US);
+    let refused = lock
+        .put(lent, KEY, put(0), 7, lock.now_us() + FAR_US)
+        .unwrap();
     assert_eq!(
         refused.unwrap_err(),
         Refused {
@@ -614,7 +616,7 @@ fn a_put_through_a_lent_buffer_carries_the_lend_s_attempt_and_the_written_bytes(
         std::hint::spin_loop();
     }
     assert_eq!(
-        lock.refuse(lent),
+        lock.refuse(lent).unwrap(),
         Refused {
             cause: Refusal::Invalid,
             attempted_us: lent_us
@@ -625,7 +627,9 @@ fn a_put_through_a_lent_buffer_carries_the_lend_s_attempt_and_the_written_bytes(
     let mut lent = lock.lend().expect("the refused put returned its entry");
     let lent_us = lent.attempted_us();
     lent.buffer()[..3].copy_from_slice(b"abc");
-    let submitted = lock.put(lent, KEY, put(1), 7, lock.now_us() + FAR_US);
+    let submitted = lock
+        .put(lent, KEY, put(1), 7, lock.now_us() + FAR_US)
+        .unwrap();
     assert_eq!(submitted.unwrap().attempted_us, lent_us);
     let mut work = Vec::new();
     let (now_us, closed) = lock.drain(&mut work);
@@ -752,7 +756,7 @@ fn a_request_s_path_through_the_lock_allocates_nothing() {
     lock.publish(&mut reports);
     let read = done(lock.wait(submitted.ticket));
     assert_eq!(read.terminal().outcome, Outcome::Complete);
-    lock.release(read);
+    lock.release(read).unwrap();
 
     assert_eq!(
         crate::instrument::allocations(),
@@ -798,7 +802,7 @@ fn a_wait_on_the_all_zero_ticket_returns_gone_without_parking() {
     let lent = lock.lend().unwrap();
     names_nothing("lent");
     let deadline_us = lock.now_us() + FAR_US;
-    let put = lock.put(lent, KEY, Request::Get, 1, deadline_us);
+    let put = lock.put(lent, KEY, Request::Get, 1, deadline_us).unwrap();
     let real = put.expect("the lent entry takes the request").ticket;
     assert_eq!(real.entry, 0);
     assert_ne!(real, zero, "no issued ticket is all zero");
@@ -828,7 +832,7 @@ fn a_wait_on_the_all_zero_ticket_returns_gone_without_parking() {
     );
     assert!(matches!(lock.wait(real), Taken::Gone), "once");
     names_nothing("taken");
-    lock.release(own);
+    lock.release(own).unwrap();
 
     let late = loop {
         let deadline_us = lock.now_us() + 20_000;
@@ -969,7 +973,7 @@ fn parked_readers<T: Timer, R: Send + 'static>(
                 let outcome = match lock.wait(ticket) {
                     Taken::Done(done) => {
                         let outcome = own(&done);
-                        lock.release(done);
+                        lock.release(done).unwrap();
                         Some(outcome)
                     }
                     Taken::Gone => None,
@@ -1016,7 +1020,7 @@ fn a_take_that_removes_a_terminal_wakes_every_parked_waiter_of_its_ticket() {
     );
     let read = woken(parked, "the take woke every waiter of its ticket");
     assert_eq!(read, (WAITERS, vec![]), "each waiter reads gone");
-    lock.release(expired);
+    lock.release(expired).unwrap();
     assert_eq!(lock.counters().entries_in_use, 0);
 }
 
@@ -1376,7 +1380,7 @@ fn the_lock_counts_its_parked_waiters_and_marks_its_parked_polling_thread_until_
         (false, 0),
         "each left the count"
     );
-    lock.release(expired);
+    lock.release(expired).unwrap();
     let began = hand.parked.load(Ordering::SeqCst);
     let polling = {
         let lock = Arc::clone(&lock);
@@ -1518,7 +1522,7 @@ fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
     let mut second = None;
     let put = &mut || {
         let lent = lent.take().expect("the other entry is lent");
-        second = Some(lock.put(lent, KEY, Request::Get, 2, far_us));
+        second = Some(lock.put(lent, KEY, Request::Get, 2, far_us).unwrap());
     };
     assert!(ahead(put), "a put reads its time ahead of the lock");
     let second = second
@@ -1564,7 +1568,7 @@ fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
     assert!(inside(take), "a take reads its time under the lock");
     let read = done(read.unwrap());
     assert_eq!(read.terminal().outcome, Outcome::Complete);
-    lock.release(read);
+    lock.release(read).unwrap();
     // The same calls with the lock held. A take reads its time under the lock, as the probe above found, and while that read stands the probe's thread turns the table, which has no work, publishes no report and idles to the clock's own reading, in place of asking for the lock. Each returns while the read stands; one that asked for the lock would stand behind the take's section for the probe's whole bound. The clock stands at one reading for the idle, so the idle's time is exactly the clock's, and an idle that took the lock at the equal time stands behind that section.
     let unlocked: Beside = |lock, probe| {
         let mut none = Vec::new();
@@ -1708,7 +1712,7 @@ fn a_turn_behind_a_section_that_took_the_last_work_away_takes_no_lock() {
         let expired = done(call());
         probe.fixed_us.store(0, Ordering::SeqCst);
         assert_eq!(expired.terminal().outcome, Outcome::Expired);
-        lock.release(expired);
+        lock.release(expired).unwrap();
     };
 
     let (ticket, deadline_us) = queued();
@@ -1754,7 +1758,7 @@ fn a_take_of_a_pending_ticket_returns_while_a_turn_s_section_holds_the_table_s_l
     let queued = lock.submit(KEY, Request::Get, 1, FAR_US);
     let submitted = queued.expect("a free entry takes the get").ticket;
     let lent = lock.lend().expect("the other entry is lent");
-    let queued = lock.put(lent, KEY, Request::Get, 2, FAR_US + 1);
+    let queued = lock.put(lent, KEY, Request::Get, 2, FAR_US + 1).unwrap();
     let put = queued.expect("the lent entry takes the get").ticket;
     assert_eq!(
         (submitted, put),
@@ -1867,7 +1871,7 @@ fn a_take_answers_pending_for_a_queued_or_driven_request_alone() {
         matches!(lock.take(second), Taken::Gone),
         "a terminal is read once"
     );
-    lock.release(read);
+    lock.release(read).unwrap();
 
     let third = submit(30);
     hand.now_us.store(29, Ordering::SeqCst);
@@ -1882,7 +1886,7 @@ fn a_take_answers_pending_for_a_queued_or_driven_request_alone() {
         "an expiry a take wrote and removed is gone"
     );
     hand.now_us.store(30, Ordering::SeqCst);
-    lock.release(read);
+    lock.release(read).unwrap();
 
     let queued = submit(50);
     hand.now_us.store(50, Ordering::SeqCst);
@@ -1893,7 +1897,7 @@ fn a_take_answers_pending_for_a_queued_or_driven_request_alone() {
     let read = done(lock.take(queued));
     assert_eq!(read.terminal().outcome, Outcome::Expired);
     hand.now_us.store(50, Ordering::SeqCst);
-    lock.release(read);
+    lock.release(read).unwrap();
 
     let waited = submit(60);
     hand.now_us.store(60, Ordering::SeqCst);
@@ -1905,12 +1909,12 @@ fn a_take_answers_pending_for_a_queued_or_driven_request_alone() {
         "an expiry a wait wrote and removed is gone"
     );
     hand.now_us.store(60, Ordering::SeqCst);
-    lock.release(read);
+    lock.release(read).unwrap();
 
     let last = submit(70);
     assert!(pending(last, 70));
     lock.stop();
     let read = done(lock.take(last));
     assert_eq!(read.terminal().outcome, Outcome::Stopped);
-    lock.release(read);
+    lock.release(read).unwrap();
 }

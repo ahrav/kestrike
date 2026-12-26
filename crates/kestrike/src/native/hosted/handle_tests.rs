@@ -635,7 +635,7 @@ fn the_other_entry_s_buffer_stands(shell: &Shell) {
         lent.buffer().len(),
         (LIMITS.metadata_cap + LIMITS.body_cap) as usize
     );
-    shell.lock.unlend(lent);
+    shell.lock.unlend(lent).unwrap();
 }
 
 /// The table's end today, with a taken completion kept: behind the runtime's reference and every handle, the completion alone keeps the table with its other entry's buffer, and the table goes with the completion's drop.

@@ -337,6 +337,7 @@ impl State {
         };
         let intended_us = mark(self.count);
         let queued = (self.table).put(lent, KEY, request, intended_us, DEADLINE_US, EARLY_US);
+        let queued = queued.expect("the table takes a loan of its own");
         let agreed = queued.err() == expected;
         self.hold(agreed, "a put answered other than the model expects");
         match queued {
@@ -631,7 +632,7 @@ impl State {
                 let lent = self.lents[slot]
                     .take()
                     .expect("the call names a lent buffer");
-                self.table.unlend(lent);
+                self.table.unlend(lent).unwrap();
             }
             Call::Put { slot, valid } => self.put(slot, valid, tally),
             Call::Cancel { request } => self.cancel(request, tally),
@@ -639,7 +640,7 @@ impl State {
             Call::Release { slot } => {
                 let taken = self.dones[slot].take();
                 let (request, done) = taken.expect("the call names a taken terminal");
-                self.table.release(done);
+                self.table.release(done).unwrap();
                 self.asked[request].read = false;
             }
             Call::Next { now_us } => self.next(now_us, tally),

@@ -531,9 +531,11 @@ impl Lent {
         // The buffer stands until this call or the drop takes it, and this call consumes the loan.
         let lent = self.lent.take().expect("a lent buffer is put once");
         let declared = u64::from(metadata_len).checked_add(u64::from(body_len));
+        // A BUFFER MOVES: this value pairs its loan with the table that lent it, so the table hands no loan of it back.
+        let paired = "a loan is put through the table that lent it";
         // THE WRITTEN BYTES ARE WHAT A PUT PUBLISHES: the declared lengths sum to exactly what this loan wrote.
         if declared != Some(self.written as u64) {
-            return Err(self.shell.lock.refuse(lent));
+            return Err(self.shell.lock.refuse(lent).expect(paired));
         }
         let request = Request::Put {
             version: CacheVersion(version),
@@ -541,14 +543,17 @@ impl Lent {
             body_len,
             ttl_ms,
         };
-        (self.shell.lock).put(lent, key, request, intended_us, deadline_us)
+        (self.shell.lock)
+            .put(lent, key, request, intended_us, deadline_us)
+            .expect(paired)
     }
 }
 
 impl Drop for Lent {
     fn drop(&mut self) {
         if let Some(lent) = self.lent.take() {
-            self.shell.lock.unlend(lent);
+            // A BUFFER MOVES: the loan goes back to the table that lent it, which hands none of its own back. A loan it did hand back ends here, behind the table's lock, with no panic inside a drop.
+            drop(self.shell.lock.unlend(lent));
         }
     }
 }
@@ -653,7 +658,8 @@ impl std::fmt::Debug for Completion {
 impl Drop for Completion {
     fn drop(&mut self) {
         if let Some(done) = self.done.take() {
-            self.shell.lock.release(done);
+            // A BUFFER MOVES: the terminal goes back to the table it was taken from, which hands none of its own back. One it did hand back ends here, behind the table's lock, with no panic inside a drop.
+            drop(self.shell.lock.release(done));
         }
     }
 }

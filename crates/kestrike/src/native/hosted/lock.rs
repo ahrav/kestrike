@@ -370,12 +370,20 @@ impl<T: Timer> Shared<T> {
     }
 
     /// Returns a lent buffer unused.
-    pub(crate) fn unlend(&self, lent: Lent) {
-        self.lock().unlend(lent);
+    ///
+    /// # Errors
+    ///
+    /// `lent` itself, whole, where the table hands it back as no loan of its own; nothing changed.
+    pub(crate) fn unlend(&self, lent: Lent) -> Result<(), Lent> {
+        self.lock().unlend(lent)
     }
 
     /// Refuses a put ahead of its queueing and returns its lent buffer, so the entry is free again: `Stopped` once admission is closed, the order [`Table::put`] keeps, else `Invalid`.
-    pub(crate) fn refuse(&self, lent: Lent) -> Refused {
+    ///
+    /// # Errors
+    ///
+    /// `lent` itself, whole, where the table hands it back as no loan of its own; nothing changed.
+    pub(crate) fn refuse(&self, lent: Lent) -> Result<Refused, Lent> {
         let attempted_us = lent.attempted_us();
         let mut table = self.lock();
         let cause = if table.closed() {
@@ -383,18 +391,18 @@ impl<T: Timer> Shared<T> {
         } else {
             Refusal::Invalid
         };
-        table.unlend(lent);
-        Refused {
+        table.unlend(lent)?;
+        Ok(Refused {
             cause,
             attempted_us,
-        }
+        })
     }
 
     /// Queues `request` for `key` with the lent buffer, as [`Table::put`] does, and signals the polling thread.
     ///
     /// # Errors
     ///
-    /// The table's refusal with the time of the lend's entry.
+    /// `lent` itself, whole, where the table hands it back as no loan of its own; nothing changed. Behind that, inside: the table's refusal with the time of the lend's entry.
     pub(crate) fn put(
         &self,
         lent: Lent,
@@ -402,18 +410,18 @@ impl<T: Timer> Shared<T> {
         request: Request,
         intended_us: u64,
         deadline_us: u64,
-    ) -> Result<Submitted, Refused> {
+    ) -> Result<Result<Submitted, Refused>, Lent> {
         let (attempted_us, now_us) = (lent.attempted_us(), self.timer.now_us());
         let mut table = self.lock();
         let had = table.waiting();
         let queued = table.put(lent, key, request, intended_us, deadline_us, now_us);
         self.note_changed(&table, had);
-        if let Ok(ticket) = &queued {
+        if let Ok(Ok(ticket)) = &queued {
             self.mark(&table, ticket.entry);
         }
         let parked = self.polling_parked(&table);
         drop(table);
-        self.queued(queued, attempted_us, parked)
+        queued.map(|queued| self.queued(queued, attempted_us, parked))
     }
 
     /// Queues `request` for `key` with a free entry's own buffer, as [`Table::submit`] does, and signals the polling thread.
@@ -513,8 +521,12 @@ impl<T: Timer> Shared<T> {
     }
 
     /// Returns a taken terminal with its buffer.
-    pub(crate) fn release(&self, done: Done) {
-        self.lock().release(done);
+    ///
+    /// # Errors
+    ///
+    /// `done` itself, whole, where the table hands it back as no terminal taken from it; nothing changed.
+    pub(crate) fn release(&self, done: Done) -> Result<(), Done> {
+        self.lock().release(done)
     }
 
     /// Cancels `ticket`'s request, as [`Table::cancel`] does, waking its waiters and the polling thread.

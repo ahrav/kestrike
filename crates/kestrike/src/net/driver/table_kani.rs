@@ -223,7 +223,10 @@ mod verification {
         fn unlend(&mut self, at: u32) {
             let entry = held(self.entries.get_mut(at as usize));
             let lent = held(entry.lent.take());
-            self.table.unlend(lent);
+            assert!(
+                self.table.unlend(lent).is_ok(),
+                "the table hands back a loan of its own"
+            );
             entry.settle();
         }
 
@@ -234,6 +237,9 @@ mod verification {
             let result = self
                 .table
                 .put(lent, KEY, Request::Get, marker, DEADLINE_US, now_us);
+            let Ok(result) = result else {
+                panic!("the table hands back a loan of its own")
+            };
             if self.closed {
                 self.refused(result);
                 self.entries[at as usize].settle();
@@ -302,7 +308,10 @@ mod verification {
         fn release(&mut self, at: u32) {
             let entry = held(self.entries.get_mut(at as usize));
             let done = held(entry.done.take());
-            self.table.release(done);
+            assert!(
+                self.table.release(done).is_ok(),
+                "the table hands back a terminal taken from it"
+            );
             entry.settle();
         }
 
