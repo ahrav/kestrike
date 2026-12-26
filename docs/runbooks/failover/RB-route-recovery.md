@@ -413,8 +413,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   RB-blocker's step 3; or an alarm that step G1 recorded as uncorrelated, which runs this step's branch for it. Before
   the reads, take the acts below in order. An act that sends an escalation of its own ends the acts for its arrival,
   and so do the claim that act 4 writes and the attachment behind a verified reference. An act that names another act
-  goes to it, and act 8 takes an arrival that act 6 or act 7 sends to it and no other. Each write that these acts
-  and the Deviation make to a C1 record that stands names the record's claim, its handler and its time, as the
+  goes to it, and act 8 takes an arrival that act 6 or act 7 sends to it and no other. Each write that these acts,
+  the Action and the Deviation make to a C1 record that stands names the record's claim, its handler and its time, as the
   Required access row states.
   1. An uncorrelated alarm gives no key: look for no C1 record for it and attach it to none. Run this step's branch
      for it and send an escalation of its own: the rule of one escalation for an entry applies to an alarm only once
@@ -872,7 +872,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   gives no key.
 - **Retry or reconcile:** none, beside the one search that act 4 states behind a claim that finds a record under the
   key, that `{evidence_store}` refuses for another cause or that has no answer, the one return to the Precondition's
-  acts 6 to 8 that act 8 states, the follow-up that act 8 sends in place of a second escalation where whether an
+  acts 6 to 8 that act 8 states, the pass to act 6 that act 7 and act 8 each state behind a read that shows no
+  current reference, which is no such return, the follow-up that act 8 sends in place of a second escalation where whether an
   earlier escalation went out stays unknown, the one follow-up that act 7 states behind an attachment that
   `{escalation_owner}` refuses or does not confirm, and the one follow-up that the Deviation states behind a send that
   returns no reference.
