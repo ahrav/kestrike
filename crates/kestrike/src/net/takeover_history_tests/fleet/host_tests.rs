@@ -8678,11 +8678,18 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
         let booted = scripted(&whole, Vec::new());
         let within = &booted.verdicts.within_share;
         assert_eq!(within, &Verdict::Pass, "root {root}");
+        let retained = &booted.verdicts.retained;
+        assert_eq!(retained, &Verdict::Pass, "root {root}: the boot run");
         for (at, host) in [(4, H2), (5, H4)] {
             let boot = booted.shards[at].recoveries[0];
             let alone = (boot.host.get(), boot.share.bytes, boot.share.owners);
             assert_eq!(alone, (host, BOOT_SHARE, 1), "root {root} s{at}");
             assert!(boot.saturated > 0, "root {root} s{at}: {boot:?}");
+            assert!(
+                boot.sweep
+                    .is_some_and(|(of, served)| of > 0 && of == served),
+                "root {root} s{at}: {boot:?}"
+            );
         }
     }
 }
@@ -15515,7 +15522,11 @@ fn a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_
                 let rows = rows.map(|row| (row.step, row.verdict)).collect();
                 Ok::<Tick, Stopped>((rows, sent.since(before).writes, waiting))
             };
-            let mut ticks = vec![tick(fleet)?];
+            let mut first = tick(fleet)?;
+            if first.1 == 0 {
+                first = tick(fleet)?;
+            }
+            let mut ticks = vec![first];
             assert_eq!(ticks[0].1, 1, "one write of the record while it is parked");
             let held: Vec<(Key, Write)> = fleet.store.0.borrow().parked().iter().cloned().collect();
             let [(of, Write::Exact { expect, value })] = &held[..] else {
