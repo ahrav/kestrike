@@ -393,11 +393,20 @@ impl World {
             let held = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
             let standbys: Vec<Host> = {
                 let held = store.0.borrow();
+                let census = held.current(&Key::Standbys(self.zone));
+                let census = census.and_then(|item| {
+                    crate::failover::standbys::Census::decode_owned(item.value.clone()).ok()
+                });
+                let slot = |record: &ShardRecord| census.as_ref()?.slot(record.shard);
                 let shards = held.keys().filter(|key| matches!(key, Key::Shard(_)));
                 let records =
                     shards.filter_map(|key| ShardRecord::decode(&held.current(key)?.value).ok());
                 let naming = records.filter(|record| record.active == volume);
-                naming.filter_map(|record| record.standby).collect()
+                let hosts = naming.flat_map(|record| {
+                    let entry = slot(&record).map(|slot| slot.host);
+                    record.standby.into_iter().chain(entry)
+                });
+                hosts.collect()
             };
             let recorded = held.is_some_and(|held| {
                 let replacement = held.pairs.is_empty()

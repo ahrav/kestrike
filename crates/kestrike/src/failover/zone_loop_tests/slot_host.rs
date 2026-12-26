@@ -788,6 +788,61 @@ fn a_slot_host_whose_attach_never_enrolls_is_ended_and_yields_its_slot_to_the_na
     cell.clean();
 }
 
+#[test]
+fn an_enrolled_slot_host_the_listing_omits_takes_its_attach_request_ahead_of_its_designation() {
+    use super::world::AttachFault;
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    let (first, next) = moved_inside_the_designation(&mut cell);
+    let designates =
+        move |step: &Step| matches!(*step, Step::Designate { host, .. } if host == next);
+    let due = cell.planned(designates);
+    let before = cell.shard(1);
+    let (active, listed) = (before.active, instance(next.get()));
+    assert!(cell.volume(1).enrolled(next).is_some());
+    assert_eq!(before.standby, Some(first));
+    assert_eq!(state(&restored(&due)), ShardState::Protected);
+    cell.fixture.world.detach(active, listed);
+    let unlanded = [AttachFault::Unlanded; 64];
+    cell.fixture.world.faults.attach.extend(unlanded);
+    let sent = |cell: &Cell| {
+        let calls = cell.attach_calls();
+        calls
+            .iter()
+            .filter(|call| **call == (active, listed))
+            .count()
+    };
+    let requests = sent(&cell);
+    let request = Step::Attach {
+        shard: shard(1),
+        host: next,
+        target: Target::of(&before),
+    };
+    for tick in 0..12 {
+        let (survey, _) = cell.tick();
+        assert_eq!(steps(&survey), [request], "tick {tick}");
+        assert_eq!(
+            cell.shard(1),
+            before,
+            "tick {tick}: the listed standby stays named"
+        );
+        assert!(
+            cell.listed(1)
+                .iter()
+                .any(|id| id == instance(first.get()).as_str())
+        );
+    }
+    assert!(
+        sent(&cell) > requests,
+        "the provider takes the entry host's attach request"
+    );
+    cell.fixture.world.faults.attach.clear();
+    let stuck = (cell.bounds.config().attach_stuck_us / (10 * S)) as usize;
+    cell.run_until(stuck + 4, |cell| cell.shard(1).standby == Some(next));
+    assert!(cell.listed(1).iter().any(|id| id == listed.as_str()));
+    cell.clean();
+}
+
 pub(super) fn part_tick(cell: &mut Cell) -> Tick {
     publishing_tick(cell, None)
 }

@@ -621,7 +621,11 @@ impl State {
                 let synced = go().and_then(|()| synced(held)).map_err(unsynced);
                 match (staged, synced) {
                     (Ok(()), synced) => synced,
-                    (Err(first), Ok(())) => Err(first),
+                    (Err(staged), Ok(())) => {
+                        return Err(format!(
+                            "{name}: {error}; the installed entry is removed again; {staged}"
+                        ));
+                    }
                     (Err(first), Err(second)) => Err(both(first, second)),
                 }
             }

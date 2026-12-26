@@ -8,6 +8,7 @@ use std::fs::{self, File};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -528,6 +529,131 @@ fn an_enveloped_lane_carries_its_records_and_an_unreadable_one_is_null() {
     assert!(matches!(&receipt, Value::Object(receipt) if receipt.get("guest").is_none()));
     let receipt = planted.receipt("campaigns").unwrap();
     assert!(matches!(&receipt, Value::Object(receipt) if receipt.get("qualified").is_none()));
+    let absent = Planted::new(&[]).receipt("qemu").unwrap();
+    assert_eq!(line(&absent, &["qualified"]), "null");
+    assert_eq!(line(&absent, &["guest"]), "null");
+    assert_eq!(
+        bound(at(&absent, &["inputs"]), &EMBEDDED),
+        [None, None],
+        "an absent record binds no digest"
+    );
+}
+
+const EMBEDDED: [&str; 2] = ["qualified.json", "guest.json"];
+
+#[test]
+fn an_enveloped_lane_opens_its_envelope_and_its_guest_record_once_each() {
+    let planted = Planted::new(&[
+        ("qualified.json", r#"{"target": "t"}"#),
+        ("guest.json", r#"{"kernel": "k"}"#),
+    ]);
+    let evidence = planted.evidence();
+    for job in ["qemu", "asan"] {
+        let mut opens = Opens::own(&evidence);
+        let receipt = planted.receipt(job).unwrap();
+        let opens = opens.counted();
+        once(&receipt, &evidence, &opens, &EMBEDDED);
+        assert_eq!(
+            line(&receipt, &["qualified"]),
+            r#"{"target": "t"}"#,
+            "{job}"
+        );
+    }
+}
+
+#[test]
+fn an_embedded_record_and_its_digest_are_of_the_one_read_whatever_stands_at_the_name_afterwards() {
+    let first = r#"{"target": "first"}"#;
+    for name in EMBEDDED {
+        let planted = Planted::new(&[(name, first)]);
+        let evidence = planted.evidence();
+        let mut held = Held::new(&evidence);
+        let record = held.record(name).unwrap();
+        // The digest binds the bytes `held.record(name)` read before the overwrite.
+        fs::write(evidence.join(name), r#"{"target": "second"}"#).unwrap();
+        let (job, revision, ci) = (Text::from("qemu"), Text::from("r1"), ci_of(|_| None));
+        let lane = LaneRun {
+            top: &planted.scratch.0,
+            inventory: &planted.inventory,
+            job: &job,
+            module: None,
+            revision: &revision,
+            ci: &ci,
+        };
+        let inputs = Value::Object(digests(&lane, &mut held, false).unwrap());
+        assert_eq!(json::line(&record), first, "{name}");
+        let digest = python::hexdigest(first.as_bytes());
+        assert_eq!(bound(&inputs, &[name]), [Some(format!("{digest:?}"))]);
+        let fault = held.record(name).unwrap_err().to_string();
+        assert_eq!(
+            fault,
+            format!("Crash: the receipt reads {name} for its content a second time")
+        );
+    }
+}
+
+const REPLACED_ROUNDS: usize = 256;
+
+struct Stopped<'s>(&'s AtomicBool);
+
+impl Drop for Stopped<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn a_receipt_s_embedded_record_is_of_the_bytes_its_digest_binds_while_a_writer_replaces_the_file() {
+    let records = [r#"{"target": "a"}"#, r#"{"target": "b"}"#];
+    for name in EMBEDDED {
+        let planted = Planted::new(&[(name, records[0])]);
+        let evidence = planted.evidence();
+        let stop = AtomicBool::new(false);
+        let member = name.strip_suffix(".json").unwrap();
+        // A rename puts each record at the name, so every open finds one record whole. A
+        // receipt built from two opens of the name can bind one record's digest and embed the
+        // other record.
+        let receipts: Vec<Result<Value, String>> = thread::scope(|scope| {
+            scope.spawn(|| {
+                let next = planted.scratch.0.join("next");
+                for record in records.iter().cycle() {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    fs::write(&next, record).unwrap();
+                    fs::rename(&next, evidence.join(name)).unwrap();
+                }
+            });
+            let _stopped = Stopped(&stop);
+            let bound = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let (mut receipts, mut read) = (Vec::new(), [false; 2]);
+            while receipts.len() < REPLACED_ROUNDS
+                || (read != [true; 2] && std::time::Instant::now() < bound)
+            {
+                let receipt = planted.receipt("qemu");
+                if let Ok(receipt) = &receipt {
+                    let embedded = line(receipt, &[member]);
+                    for (seen, record) in read.iter_mut().zip(records) {
+                        *seen |= embedded == record;
+                    }
+                }
+                receipts.push(receipt);
+            }
+            assert_eq!(read, [true; 2], "{name}: a receipt embeds each record");
+            receipts
+        });
+        for receipt in receipts {
+            let receipt = receipt.unwrap();
+            let embedded = line(&receipt, &[member]);
+            assert!(records.contains(&embedded.as_str()), "{name}: {embedded}");
+            let digest = python::hexdigest(embedded.as_bytes());
+            assert_eq!(
+                line(&receipt, &["inputs", name]),
+                format!("{digest:?}"),
+                "{name}: the receipt embeds {embedded}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -1168,6 +1168,8 @@ fn a_survey_that_counts_a_second_unit_or_steps_a_waiting_slot_breaks_the_propert
 #[test]
 fn a_start_over_a_volume_whose_record_names_another_shard_leaves_its_unit_and_its_write_to_the_next_start()
  {
+    use crate::failover::report::alarm_tests::controls::slot;
+    use crate::failover::report::status::{STEP_ERRORS, StepError};
     use crate::failover::zone_loop::actuate::Reason;
     let reserving = |steps: &[Step]| -> Vec<_> {
         let reserved = steps.iter().filter(|step| reserves(step));
@@ -1206,12 +1208,18 @@ fn a_start_over_a_volume_whose_record_names_another_shard_leaves_its_unit_and_it
             (vec![shard(started)], refused.clone(), 0),
             "naming {named:?}: {plan:?}"
         );
+        let mut errors = cell.zone.telemetry.events.errors;
         let outcomes = cell.actuate(&survey);
-        let verdict = |number: u32| {
-            let line = (outcomes.iter())
-                .find(|outcome| reserves(&outcome.step) && outcome.step.shard() == shard(number));
-            line.map(|outcome| outcome.verdict)
+        errors[slot(STEP_ERRORS, StepError::Conflict)] += refused.len() as u32;
+        assert_eq!(
+            cell.zone.telemetry.events.errors, errors,
+            "naming {named:?}: the refused line counts under the conflict label"
+        );
+        let line = |number: u32| {
+            (outcomes.iter())
+                .find(|outcome| reserves(&outcome.step) && outcome.step.shard() == shard(number))
         };
+        let verdict = |number: u32| line(number).map(|outcome| outcome.verdict);
         assert_eq!(verdict(started), Some(Verdict::Advance), "naming {named:?}");
         if started == 2 {
             assert_eq!(
@@ -1219,6 +1227,9 @@ fn a_start_over_a_volume_whose_record_names_another_shard_leaves_its_unit_and_it
                 Some(Verdict::Wait(Reason::Moved)),
                 "naming {named:?}: the refused line reads the conflict"
             );
+            let refused = line(1).unwrap();
+            assert_eq!(refused.reply, None, "no attach request went out");
+            assert_eq!(refused.replaced, None, "no replacement step ran");
         }
         let census = census_of(cell.store()).unwrap();
         assert_eq!(
