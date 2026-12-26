@@ -27,6 +27,7 @@ mod restore;
 mod restoring;
 pub(crate) mod script;
 mod sealed;
+mod sealed_marks;
 mod sealing;
 mod signals;
 mod started;

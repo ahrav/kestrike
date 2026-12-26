@@ -232,12 +232,23 @@ fn placed(scratch: &Path, words: &Path, row: &Value) -> Result<(), String> {
     Ok(())
 }
 
+const PINS: &str =
+    "{\"quint\": {\"version\": \"0.33.0\"}, \"java\": {\"version\": \"21.0.12.1\"}}\n";
+
+fn registry(top: &Path) {
+    let directory = top.join("verification/quint");
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("expected.json"), PINS).unwrap();
+}
+
 fn laid_out(row: &Value) -> (Scratch, Scratch, String) {
     let scratch = Scratch::new("quint-command");
+    crate::paths::tests::clear_default_list(&scratch.0);
     let top = Scratch::new("quint-command-top");
     placed(&scratch.0, &top.0.join(GIT_WORDS), row)
         .unwrap_or_else(|refusal| panic!("{}: {refusal}", text(member(row, "name"))));
     private_dir(&top.0.join("quint"));
+    registry(&top.0);
     let mut model = String::new();
     if let Value::Array(names) = member(row, "cases") {
         for name in names {
@@ -257,9 +268,17 @@ fn environ_of(row: &Value, scratch: &Scratch) -> Environ {
             OsString::from(scratch.0.join("bin")),
         ),
         (OsString::from("LC_ALL"), OsString::from("en_US.UTF-8")),
+        (
+            OsString::from("QUINT_HOME"),
+            OsString::from(scratch.0.join("quint-home")),
+        ),
     ];
     for (name, value) in object(member(row, "environment")).iter() {
-        environ::set(&mut environ, name.to_str().unwrap(), at(text(value)));
+        let name = name.to_str().unwrap();
+        match value {
+            Value::Null => environ::remove(&mut environ, name),
+            value => environ::set(&mut environ, name, at(text(value))),
+        }
     }
     environ
 }
@@ -383,7 +402,7 @@ fn line(name: &str) -> &'static str {
         "quint-version-exits-3" => "{scratch}/quint --version returned exit status 3",
         "quint-version-ends-by-a-signal" => "{scratch}/quint --version returned exit status -15",
         "a-quint-path-that-names-nothing" => {
-            "{scratch}/absent --version did not start: No such file or directory (os error 2)"
+            "Quint was not found at '{scratch}/absent': No such file or directory (os error 2)"
         }
         "no-java-on-the-path" => {
             "java -version did not start: No such file or directory (os error 2)"
@@ -477,12 +496,19 @@ fn holds(name: &str) -> Ran {
                 "{name}: the mode"
             );
         }
-        Value::Null => assert!(
-            !recorded_output
-                .as_deref()
-                .is_some_and(|output| output.contains("kestrike-quint-{random}")),
-            "{name}: a made scratch directory records its mode"
-        ),
+        Value::Null => {
+            assert!(
+                !recorded_output
+                    .as_deref()
+                    .is_some_and(|output| output.contains("kestrike-quint-{random}")),
+                "{name}: a made scratch directory records its mode"
+            );
+            if let Some(made) = &made {
+                let masked = 0o777 & !crate::plants::umask().unwrap();
+                let found = fs::metadata(made).unwrap().permissions().mode() & 0o7777;
+                assert_eq!(found, masked, "{name}: an explicit output's mode");
+            }
+        }
         other => panic!("{name}: the mode {other:?} is a string or null"),
     }
     let results = made
@@ -878,6 +904,7 @@ fn a_top_below_its_repository_s_top_level_ends_with_exit_1_and_no_record() {
     let top = level.join("below");
     private_dir(&top);
     private_dir(&top.join("quint"));
+    registry(&top);
     fs::copy(
         level.join("quint").join(MODEL),
         top.join("quint").join(MODEL),
@@ -949,6 +976,7 @@ fn a_top_that_the_core_worktree_of_the_repository_above_names_ends_with_exit_1_a
     let top = level.join("below");
     private_dir(&top);
     private_dir(&top.join("quint"));
+    registry(&top);
     fs::copy(
         level.join("quint").join(MODEL),
         top.join("quint").join(MODEL),
@@ -1309,7 +1337,8 @@ const FINISHED: &str = "finished";
 fn sleeper(path: &str, seconds: u32) -> Value {
     let second = "/bin/sleep 1 < /dev/null > /dev/null 2>&1";
     let slept = format!("n=0; while [ \"$n\" -lt {seconds} ]; do {second}; n=$((n + 1)); done");
-    let ended = format!("echo > {{scratch}}/{FINISHED}; exit");
+    let stated = if path == "quint" { "echo 0.33.0; " } else { "" };
+    let ended = format!("echo > {{scratch}}/{FINISHED}; {stated}exit");
     let sleep = format!("echo $$ > {{scratch}}/started; {slept}; {ended}");
     let standin = match path {
         "rev-parse" | "status" => {
@@ -1472,7 +1501,7 @@ fn a_signal_recorded_ahead_of_the_first_start_starts_no_program() {
     let absent = row("a-quint-path-that-names-nothing");
     let unsignalled = ran_within(absent, START_BOUND);
     assert_eq!(unsignalled.exit, 1);
-    assert!(masked(&unsignalled, &unsignalled.stderr).contains("did not start"));
+    assert!(masked(&unsignalled, &unsignalled.stderr).contains("Quint was not found at "));
     let (exit, err, scratch, calls) = signalled(absent, Sent::AheadOfTheFirstStart);
     assert_eq!((exit, err), (128 + 2, Vec::new()));
     assert_eq!(calls, Vec::<String>::new());
@@ -2455,7 +2484,7 @@ fn run_beside(dispatch: &Dispatch, chosen: &[&str], models: &[(&str, Witness)]) 
             Witness::File(text) => fs::write(source.join(file), text).unwrap(),
             Witness::Committed => {
                 let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
-                fs::copy(committed.join(file), source.join(file)).unwrap();
+                crate::quint_check::sweep_tests::restaged(&committed, file, &source).unwrap();
             }
         }
     }
@@ -2567,4 +2596,208 @@ fn a_case_name_that_two_listed_modules_generate_is_refused_and_a_run_of_one_hold
     assert_eq!(exit, 0, "{stderr}");
     assert_eq!(calls, [("free".to_owned(), false)]);
     assert_eq!(opened, counts(&[]));
+}
+
+fn with_quint(given: &str) -> Value {
+    let mut row = row("the-record-names-no-run").clone();
+    let Value::Object(fields) = &mut row else {
+        panic!("a row is an object")
+    };
+    let args = ["--quint", given, "--output", "{scratch}/out"];
+    let args = args.map(|word| Value::String(Text::from(word)));
+    fields.insert("args", Value::Array(args.to_vec()));
+    row
+}
+
+fn refused_ahead_of_the_first_case(row: &Value, layout: (Scratch, Scratch, String), wanted: &str) {
+    let ran = ran_in(row, layout, START_BOUND);
+    assert_eq!(ran.exit, 1, "{wanted}");
+    assert_eq!(
+        masked(&ran, &ran.stderr),
+        format!("quint-check: {wanted}\n")
+    );
+    assert_eq!(ran.calls, Vec::<String>::new(), "{wanted}: no case starts");
+    let output = ran.scratch.0.join("out");
+    let left = fs::read_dir(&output).unwrap().count();
+    assert_eq!(left, 0, "{wanted}: no results.json");
+}
+
+const DECLARES: &str = "verification/quint/expected.json declares";
+
+#[test]
+fn a_program_that_reports_no_pinned_version_is_refused_ahead_of_the_first_case() {
+    for (answer, reported) in [
+        (
+            "echo 'true (GNU coreutils) 8.32'",
+            "true (GNU coreutils) 8.32",
+        ),
+        ("echo 0.32.0", "0.32.0"),
+        ("echo 0.33.0-rc.1", "0.33.0-rc.1"),
+        (":", ""),
+    ] {
+        let row = with_standin("quint", &format!("#!/bin/sh\n{answer}\n"));
+        let wanted =
+            format!("{{scratch}}/quint reports version '{reported}' and {DECLARES} 0.33.0");
+        refused_ahead_of_the_first_case(&row, laid_out(&row), &wanted);
+    }
+}
+
+#[test]
+fn a_program_of_the_pinned_version_runs_its_cases_under_any_file_name() {
+    let quint = member(member(row("the-record-names-no-run"), "standins"), "quint");
+    let named = with_quint("{scratch}/bin/checker");
+    let row = keyed(&named, "standins", "bin/checker", quint.clone());
+    let ran = ran_within(&row, START_BOUND);
+    assert_eq!((ran.exit, masked(&ran, &ran.stderr)), (0, String::new()));
+    assert_eq!(ran.calls, ["a"]);
+    let results = fs::read_to_string(ran.scratch.0.join("out/results.json")).unwrap();
+    let Ok(Value::Object(results)) = parse_unique(&results) else {
+        panic!("the results are a JSON object")
+    };
+    assert_eq!(results.get("complete"), Some(&Value::Bool(true)));
+    assert_eq!(results.get("quint"), Some(&Value::String("0.33.0".into())));
+}
+
+#[test]
+fn a_path_that_names_no_executable_file_is_refused_with_the_sentence_on_quint() {
+    let plain = Value::String("#!/bin/sh\necho 0.33.0\n".into());
+    let plain = keyed(&with_quint("{scratch}/plain"), "entries", "plain", plain);
+    for (row, reason) in [
+        (with_quint(""), "'': the path is empty"),
+        (
+            with_quint("{scratch}/bin"),
+            "'{scratch}/bin': it is a directory",
+        ),
+        (plain, "'{scratch}/plain': it is no executable file"),
+    ] {
+        let wanted = format!("Quint was not found at {reason}");
+        refused_ahead_of_the_first_case(&row, laid_out(&row), &wanted);
+    }
+}
+
+#[test]
+fn java_is_held_to_the_declared_release_by_its_number() {
+    let declared = Text::from("21.0.12.1");
+    let answer = |version: &str| {
+        format!("openjdk version \"{version}\" 2026-01-20 LTS\nOpenJDK Runtime Environment\n")
+    };
+    for version in ["21", "21.0.4", "21.0.12.1", "25", "25.0.1", "100.0.2"] {
+        assert!(released(&answer(version), &declared).is_ok(), "{version}");
+    }
+    let refused = |runtime: &str, version: &str| {
+        let Err(Stop::Failed(sentence)) = released(runtime, &declared) else {
+            panic!("{version} is refused")
+        };
+        let wanted = format!(
+            "java reports version '{version}' and {DECLARES} 21.0.12.1: the models run under \
+             Java 21 or later"
+        );
+        assert_eq!(sentence.to_str(), Some(wanted.as_str()));
+    };
+    for version in ["17.0.12", "9.0.4", "1.8.0_402", "20.0.2", "", "abc", "-21"] {
+        refused(&answer(version), version);
+    }
+    refused("openjdk version \"21.0.4\n", "21.0.4");
+    let noted = "Picked up JAVA_TOOL_OPTIONS: -Xmx1g\nopenjdk version \"17.0.12\" 2024-07-16\n";
+    refused(noted, "17.0.12");
+}
+
+#[test]
+fn a_java_below_the_declared_release_is_refused_ahead_of_the_first_case() {
+    let java = |line: &str| with_standin("bin/java", &format!("#!/bin/sh\necho '{line}' >&2\n"));
+    let old = java("openjdk version \"17.0.12\" 2024-07-16 LTS");
+    let wanted = format!(
+        "java reports version '17.0.12' and {DECLARES} 21.0.12.1: the models run under Java 21 \
+         or later"
+    );
+    refused_ahead_of_the_first_case(&old, laid_out(&old), &wanted);
+    let new = java("openjdk version \"25\" 2025-09-16 LTS");
+    let ran = ran_within(&new, START_BOUND);
+    assert_eq!((ran.exit, masked(&ran, &ran.stderr)), (0, String::new()));
+    assert_eq!(ran.calls, ["a"]);
+}
+
+#[test]
+fn a_registry_that_declares_no_version_is_refused_ahead_of_the_first_case() {
+    let row = row("the-record-names-no-run");
+    let unread = "unreadable {top}/verification/quint/expected.json: No such file or directory \
+                  (os error 2)";
+    for (held, wanted) in [
+        (None, unread.to_owned()),
+        (
+            Some("{\"quint\": {\"version\": \"0.33.0\"}, \"java\": {}}\n"),
+            format!("{DECLARES} no version of java as a string"),
+        ),
+        (
+            Some("{\"quint\": {\"version\": 0.33}, \"java\": {\"version\": \"21\"}}\n"),
+            format!("{DECLARES} no version of quint as a string"),
+        ),
+        (
+            Some("{\"quint\": {\"version\": \"0.33.0\"}, \"java\": {\"version\": \"v21\"}}\n"),
+            format!("{DECLARES} the Java version 'v21', which opens with no release number"),
+        ),
+    ] {
+        let layout = laid_out(row);
+        let registry = layout.1.0.join("verification/quint/expected.json");
+        match held {
+            None => fs::remove_file(&registry).unwrap(),
+            Some(text) => fs::write(&registry, text).unwrap(),
+        }
+        refused_ahead_of_the_first_case(row, layout, &wanted);
+    }
+}
+
+#[test]
+fn the_versions_a_run_is_held_to_are_the_ones_the_registry_declares() {
+    let declared = "{\"quint\": {\"version\": \"0.34.1\"}, \"java\": {\"version\": \"25.0.1\"}}\n";
+    let declaring = |row: &Value| {
+        let layout = laid_out(row);
+        fs::write(
+            layout.1.0.join("verification/quint/expected.json"),
+            declared,
+        )
+        .unwrap();
+        layout
+    };
+    let pinned = row("the-record-names-no-run");
+    let wanted = format!("{{scratch}}/quint reports version '0.33.0' and {DECLARES} 0.34.1");
+    refused_ahead_of_the_first_case(pinned, declaring(pinned), &wanted);
+    let quint = with_standin("quint", "#!/bin/sh\necho 0.34.1\n");
+    let wanted = format!(
+        "java reports version '21.0.12' and {DECLARES} 25.0.1: the models run under Java 25 or \
+         later"
+    );
+    refused_ahead_of_the_first_case(&quint, declaring(&quint), &wanted);
+    let java = "#!/bin/sh\necho 'openjdk version \"25.0.1\" 2025-10-21 LTS' >&2\n";
+    let both = keyed(&quint, "standins", "bin/java", Value::String(java.into()));
+    let ran = ran_in(&both, declaring(&both), START_BOUND);
+    assert_eq!((ran.exit, masked(&ran, &ran.stderr)), (0, String::new()));
+    assert_eq!(ran.calls, ["a"]);
+    let results = fs::read_to_string(ran.scratch.0.join("out/results.json")).unwrap();
+    let Ok(Value::Object(results)) = parse_unique(&results) else {
+        panic!("the results are a JSON object")
+    };
+    assert_eq!(results.get("quint"), Some(&Value::String("0.34.1".into())));
+}
+
+#[test]
+fn a_run_without_quint_home_names_the_place_of_quint_s_download_on_standard_error() {
+    let held = row("the-record-names-no-run");
+    let unset = keyed(held, "environment", "QUINT_HOME", Value::Null);
+    let home = Value::String("{scratch}/home".into());
+    let homed = keyed(&unset, "environment", "HOME", home);
+    for (row, place) in [
+        (&homed, "{scratch}/home/.quint"),
+        (&unset, ".quint of the home directory"),
+    ] {
+        let ran = ran_within(row, START_BOUND);
+        let wanted = format!(
+            "quint-check: QUINT_HOME is unset, so Quint keeps Apalache in {place} and downloads \
+             it there where it is absent\n"
+        );
+        assert_eq!((ran.exit, masked(&ran, &ran.stderr)), (0, wanted));
+        assert_eq!(ran.calls, ["a"]);
+    }
+    let ran = ran_within(held, START_BOUND);
+    assert_eq!((ran.exit, ran.stderr), (0, Vec::new()));
 }

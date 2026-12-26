@@ -197,9 +197,7 @@ impl Replay {
         request.run(&mut self.client)
     }
 
-    /// Applies `reply`, traces its outcome and returns the request the step continues with. `batch` is the batch the
-    /// fencing awaits: its entries enter `done` only where `reply` ends `Cover::Done`, which under the fencing's
-    /// pairing of a reply with its request is the batch's own reply.
+    /// The caller supplies the `batch` belonging to the request that produced `reply`.
     fn end(&mut self, reply: PageReply, batch: &[Entry]) -> Option<PageRequest> {
         let result = self.fencing.cover_end(reply);
         self.trace.push(outcome(&result));
@@ -299,7 +297,7 @@ fn replay(history: &History, plant: IndexPlant) -> Replayed {
                 if let Some(late) = late {
                     let reply = replay.run(late);
                     if let Some(early) = early {
-                        replay.end(early, second);
+                        replay.end(early, first);
                     }
                     if let Some(next) = replay.end(reply, second) {
                         replay.finish(next, second);

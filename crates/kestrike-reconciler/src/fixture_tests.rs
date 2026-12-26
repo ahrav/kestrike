@@ -3,16 +3,19 @@
 //! The cases stand at the library's root, so they compile into the library's test target alone: the `service`
 //! target includes `fixture`'s file by path, and with it every module that file declares.
 
+use std::ffi::CString;
 use std::fs::{self, DirBuilder, File};
 use std::io::{ErrorKind, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::panic::{UnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use crate::fixture::{Scratch, held};
+use crate::state::tests::spawned;
 
 /// The file each case writes into a directory the fixture must leave.
 const MARKER: &str = "marker";
@@ -326,16 +329,21 @@ fn the_open_refuses_a_link_and_a_directory_that_holds_an_entry() {
 }
 
 /// Runs the case `case` of this test binary alone in the process that `command` starts, and fails the calling
-/// case with the child's output unless that one case passes there. `command` ends in the binary's path.
-fn run_alone(command: &mut Command, case: &str) {
-    let output = command
-        .args([case, "--exact", "--nocapture", "--test-threads", "1"])
-        .output()
-        .unwrap();
+/// case with the child's output unless that one case passes there. `command` ends in the binary's path. The
+/// process starts through [`spawned`], so it is forked while no state case holds a scratch directory, and it
+/// gets no standard input.
+pub(crate) fn run_alone(command: &mut Command, case: &str) {
+    let output = spawned(
+        command
+            .args([case, "--exact", "--nocapture", "--test-threads", "1"])
+            .stdin(Stdio::null()),
+    )
+    .unwrap();
     let printed = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && printed.contains("test result: ok. 1 passed"),
-        "{printed}{}",
+        "{}\n{printed}{}",
+        output.status,
         String::from_utf8_lossy(&output.stderr)
     );
 }
@@ -550,12 +558,15 @@ fn a_cleanup_leaves_a_tree_that_was_moved_aside_while_the_mount_table_was_read()
     File::create_new(path.join("below/inside")).unwrap();
     File::create_new(path.join("inside")).unwrap();
     let table = aside.path().join("table");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&table)
-            .status()
-            .unwrap()
-            .success()
+    let name = CString::new(table.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(
+        made,
+        0,
+        "mkfifo {}: {}",
+        table.display(),
+        std::io::Error::last_os_error()
     );
     let moved = fs::canonicalize(aside.path()).unwrap().join("moved");
     let mut replacement = Planted(Vec::new());

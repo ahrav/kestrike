@@ -20,7 +20,7 @@ fn record(outcome: &str, written: u64) -> Value {
 }
 
 fn judged(record: &Value) -> (Value, Raised) {
-    let (row, raised) = publisher(&stored_at(record, NOW), NOW);
+    let (row, raised) = publisher(&stored_at(record, NOW));
     (serde_json::to_value(row).expect("a row"), raised)
 }
 
@@ -101,7 +101,7 @@ fn a_bucket_without_a_publishers_record_reads_unknown_and_raises_nothing() {
         object: Object::Absent,
         observed: NOW,
     };
-    let (row, raised) = publisher(&absent, NOW);
+    let (row, raised) = publisher(&absent);
     assert_eq!(raised, Raised::Nothing);
     assert_eq!(
         serde_json::to_value(row).expect("a row"),
@@ -196,7 +196,7 @@ fn a_publishers_record_the_report_cannot_judge_is_missing() {
             object: Object::Read(bytes.to_vec()),
             observed: NOW,
         };
-        let (_, raised) = publisher(&reading, NOW);
+        let (_, raised) = publisher(&reading);
         let Raised::Missing(error) = raised else {
             panic!("{bytes:?}: {raised:?}");
         };
@@ -206,13 +206,10 @@ fn a_publishers_record_the_report_cannot_judge_is_missing() {
         object: Object::Unreadable("holds more than 1048576 bytes".into()),
         observed: NOW,
     };
-    assert_eq!(
-        publisher(&past, NOW).1,
-        missing("holds more than 1048576 bytes")
-    );
+    assert_eq!(publisher(&past).1, missing("holds more than 1048576 bytes"));
     let observed_late = stored_at(&record("published", NOW + 301), NOW + 1);
     assert_eq!(
-        publisher(&observed_late, NOW).1,
+        publisher(&observed_late).1,
         Raised::Nothing,
         "the ahead check reads the clock taken after the download"
     );
@@ -230,7 +227,7 @@ fn report(interval: Option<u64>, seconds: f64, written: u64) -> Value {
 }
 
 fn watched(stored: &Value) -> (Value, Raised) {
-    let (row, raised) = watch(&stored_at(stored, NOW), NOW);
+    let (row, raised) = watch(&stored_at(stored, NOW));
     (serde_json::to_value(row).expect("a row"), raised)
 }
 
@@ -285,7 +282,7 @@ fn a_stored_report_without_a_usable_interval_reads_unknown_and_raises_nothing() 
         object: Object::Absent,
         observed: NOW,
     };
-    let (row, raised) = watch(&absent, NOW);
+    let (row, raised) = watch(&absent);
     assert_eq!(raised, Raised::Nothing, "a bucket no watch has reported to");
     assert_eq!(
         serde_json::to_value(row).expect("a row"),
@@ -381,25 +378,19 @@ fn a_stored_report_the_report_cannot_judge_is_missing() {
             observed: NOW,
         };
         let reason = missing("does not parse: it holds bytes that are no UTF-8");
-        assert_eq!(watch(&reading, NOW).1, reason, "{name}");
-        assert_eq!(publisher(&reading, NOW).1, reason, "{name}");
+        assert_eq!(watch(&reading).1, reason, "{name}");
+        assert_eq!(publisher(&reading).1, reason, "{name}");
     }
     for bytes in [&b"[]"[..], b"{\"written\": 1, \"written\": 2}", b""] {
         let reading = Reading {
             object: Object::Read(bytes.to_vec()),
             observed: NOW,
         };
-        assert!(
-            matches!(watch(&reading, NOW).1, Raised::Missing(_)),
-            "{bytes:?}"
-        );
+        assert!(matches!(watch(&reading).1, Raised::Missing(_)), "{bytes:?}");
     }
     let past = Reading {
         object: Object::Unreadable("holds more than 1073741824 bytes".into()),
         observed: NOW,
     };
-    assert_eq!(
-        watch(&past, NOW).1,
-        missing("holds more than 1073741824 bytes")
-    );
+    assert_eq!(watch(&past).1, missing("holds more than 1073741824 bytes"));
 }

@@ -11,6 +11,7 @@ use super::constants::{
     ROLE_KEYS, UNREAD, identity_lines, is_device_identity, is_environment_name, is_episode_name,
 };
 use super::error::{Error, need};
+use super::record::PATH_INPUTS;
 use super::shape::{
     self, Fault, Item, compare, contains, count, distinct, equals, get, index_by, is_integer,
     items, keys, limit, members, object,
@@ -570,6 +571,12 @@ pub(crate) fn predecessors<'a>(
 }
 
 /// The checks of one case, in order; `env` is its role's `env`, where the role holds one.
+///
+/// The last check counts the names of [`PATH_INPUTS`] among the case's `inputs` and the keys of
+/// `env`, the names the lane gives the case. The lane and the judge take a case's mappings file from
+/// `KESTRIKE_MAPPINGS` ahead of `KESTRIKE_RELEASE_STATE_DIR`, while a case that releases its binding
+/// reads the state directory's file, so a case that can receive both names has two selectors of one
+/// file and is refused, whatever the values and also where both name one file.
 fn check_case(case: &Object, env: Option<&Object>) -> Result<(), Error> {
     let names = keys(case);
     need(
@@ -629,7 +636,21 @@ fn check_case(case: &Object, env: Option<&Object>) -> Result<(), Error> {
     need(
         matches!(member(case, "closes_on_sigterm"), Value::Bool(_)),
         || text!(at, " closes_on_sigterm"),
-    )
+    )?;
+    let selects = |name: &str| {
+        contains(inputs, name).expect(read_inputs) || env.is_some_and(|env| env.get(name).is_some())
+    };
+    let [mappings, state_directory] = PATH_INPUTS;
+    need(!(selects(mappings) && selects(state_directory)), || {
+        text!(
+            at,
+            " names both ",
+            mappings,
+            " and ",
+            state_directory,
+            ", two selectors of its mappings file"
+        )
+    })
 }
 
 #[cfg(test)]

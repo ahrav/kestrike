@@ -16,7 +16,7 @@ use std::os::fd::{AsRawFd, BorrowedFd};
 /// A file system type as `statfs` reports it in `f_type`.
 pub(crate) type Magic = libc::c_long;
 
-const LOCAL: [Magic; 7] = [
+pub(crate) const LOCAL: [Magic; 7] = [
     libc::TMPFS_MAGIC,
     libc::EXT4_SUPER_MAGIC,
     libc::XFS_SUPER_MAGIC,

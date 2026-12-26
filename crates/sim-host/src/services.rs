@@ -130,7 +130,7 @@ fn record<T: Shape>(reading: &Reading) -> Object<T> {
     }
 }
 
-pub(crate) fn publisher(reading: &Reading, now: u64) -> (Publisher, Raised) {
+pub(crate) fn publisher(reading: &Reading) -> (Publisher, Raised) {
     let missing = |reason: &str| {
         let reason = kept_text(reason);
         (
@@ -158,7 +158,7 @@ pub(crate) fn publisher(reading: &Reading, now: u64) -> (Publisher, Raised) {
     };
     let stale = (1..=assignment::SECONDS_MAX)
         .contains(&interval)
-        .then(|| status::older(written, publish::stale_after(interval), now));
+        .then(|| status::older(written, publish::stale_after(interval), reading.observed));
     let row = Publisher {
         error: None,
         head: text(&record.head),
@@ -214,7 +214,7 @@ impl Watch {
     }
 }
 
-pub(crate) fn watch(reading: &Reading, now: u64) -> (Watch, Raised) {
+pub(crate) fn watch(reading: &Reading) -> (Watch, Raised) {
     let missing = |reason: &str| {
         let reason = kept_text(reason);
         (Watch::unread(Some(reason.clone())), Raised::Missing(reason))
@@ -241,7 +241,13 @@ pub(crate) fn watch(reading: &Reading, now: u64) -> (Watch, Raised) {
     };
     let stale = interval
         .filter(|interval| (1..=assignment::SECONDS_MAX).contains(interval))
-        .map(|interval| status::older(written, crate::watch::stale_after(interval, seconds), now));
+        .map(|interval| {
+            status::older(
+                written,
+                crate::watch::stale_after(interval, seconds),
+                reading.observed,
+            )
+        });
     let row = Watch {
         error: None,
         interval: interval.map_or_else(unknown, Value::from),

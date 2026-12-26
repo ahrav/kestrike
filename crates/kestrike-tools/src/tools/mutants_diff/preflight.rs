@@ -23,6 +23,7 @@ use crate::git::{REPOSITORY_VARIABLES, is_object_id};
 use crate::ownership::{self, foreign_toolchain_paths};
 use crate::paths;
 use crate::text::{Text, text};
+use crate::tools::record_places::top::{Launch, named as printed_path};
 
 pub(super) const CONFIG: &str = ".cargo/mutants.toml";
 /// The remote-tracking ref whose merge base with the head is the default base.
@@ -440,28 +441,32 @@ fn private_artifacts(artifacts: Option<&OsStr>, top: &Path) -> Result<PathBuf, S
 /// # Errors
 ///
 /// A rejected input.
-pub fn preflight(options: Options) -> Result<Prepared, Stop> {
+pub fn preflight(launcher: &Path, options: Options) -> Result<Prepared, Stop> {
     let environ: Environ = std::env::vars_os().collect();
     refuse_inherited(&environ)?;
-    let mut git_env = environ.clone();
-    set(&mut git_env, "GIT_NO_REPLACE_OBJECTS", OsString::from("1"));
-    git_env.retain(|(name, _)| name != "GIT_DIFF_OPTS");
+    let mut given = environ.clone();
+    set(&mut given, "GIT_NO_REPLACE_OBJECTS", OsString::from("1"));
+    given.retain(|(name, _)| name != "GIT_DIFF_OPTS");
     let here = std::env::current_dir()
         .map_err(|error| rejected_fault(&Fault::os(&error, None)))?
         .into_os_string();
+    let level = ["rev-parse", "--show-toplevel"].map(OsStr::new);
+    let launch = Launch::at(launcher, Path::new(&here), given)
+        .map_err(|sentence| Stop::rejected(Text::from(sentence)))?;
+    if let Some(refusal) = launch.refused(|given| git(given, &here, &level).ok()) {
+        return Err(Stop::rejected(Text::from(refusal)));
+    }
+    let git_env = launch.environ().clone();
     let cargo = if options.cargo.as_bytes().contains(&b'/') {
         join(&here, &options.cargo)
     } else {
         options.cargo.clone()
     };
-    let output = git(
-        &git_env,
-        &here,
-        &["rev-parse", "--show-toplevel"].map(OsStr::new),
-    )
-    .map_err(GitError::rejected)?;
-    let top = output.strip_suffix(b"\n").unwrap_or(&output);
-    let top = PathBuf::from(OsStr::from_bytes(top));
+    let output = git(&git_env, &here, &level).map_err(GitError::rejected)?;
+    let top = printed_path(&output).to_path_buf();
+    if let Some(refusal) = launch.strayed(&top) {
+        return Err(Stop::rejected(Text::from(refusal)));
+    }
     let head = commit(&git_env, &top, &options.head, None)?;
     let base = base_commit(&git_env, &top, options.base.as_deref(), &head)?;
     let config_text = read_pins(&top.join(CONFIG))?;
@@ -473,7 +478,7 @@ pub fn preflight(options: Options) -> Result<Prepared, Stop> {
         ))));
     };
     let artifacts = private_artifacts(options.artifacts.as_deref(), &top)?;
-    let env = tool_env(&git_env, &here, &artifacts, stable);
+    let env = tool_env(launch.given(), &here, &artifacts, stable);
     let version = tool_version(&cargo, &env, pin)?;
     let machine = host_machine(&cargo, &env)?;
     let tests = options

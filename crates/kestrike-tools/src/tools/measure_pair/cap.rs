@@ -20,10 +20,20 @@
 //! 3,750,000,000 bits a second the caps are 454,865,233 bytes a second for hits and
 //! 453,357,029 for fills.
 //!
-//! The cap is a rule of the score at the workload file's mix and no figure of a run: a
-//! throughput line prints the lesser of its figure and the cap. A figure above the cap names
-//! no regime of the wire; the record's readings of the client's port at the phase's two bounds
-//! state what the port counted.
+//! The cap is the raw wire's limit, one figure for the raw path and for a candidate alike: it
+//! is a rule of the score at the workload file's mix and no figure of a run, and a throughput
+//! line prints the lesser of its figure and the cap. The rule counts an object's DATA
+//! datagrams and, for a fill, one request more. The START and the COMPLETE of a served GET,
+//! and the BEGIN and the PREPARE of a served fill where they are more than that one request,
+//! are the cache's own framing and are left out of the cap on purpose: that framing costs
+//! bytes on the wire that the rule does not count; the cost belongs to the served path and is
+//! no cap. A figure above the cap names no regime of the wire; the record's readings of the
+//! client's port at the phase's two bounds state what the port counted.
+//!
+//! The rule multiplies the rate by the mix's body bytes ahead of its division, so [`caps`]
+//! gives none where that product leaves 128 bits though the cap itself would stand in them;
+//! `measure-pair lines` holds the sizes of a driven workload to a driver's plan, under which
+//! the product stands, and hands the rule no such mix.
 
 use crate::measure::workload::Workload;
 

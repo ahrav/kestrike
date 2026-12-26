@@ -888,6 +888,7 @@ fn a_fifo_at_the_log_s_name_takes_no_data_open_from_the_sweep_the_load_or_the_re
     crate::bind::fixture::make_fifo(&log_path);
     let held = std::fs::File::open(&directory).unwrap();
     let mut log = FileLog::new(log_path.clone()).unwrap();
+    let tells = crate::bind::fixture::watch_tells_a_pin(&log_path);
     let mut kept = Vec::new();
     let swept = crate::bind::fixture::data_opened(&log_path, || {
         kept = log
@@ -906,6 +907,7 @@ fn a_fifo_at_the_log_s_name_takes_no_data_open_from_the_sweep_the_load_or_the_re
     });
     let left = std::fs::read(&staging).ok();
     std::fs::remove_dir_all(&directory).unwrap();
+    assert!(tells, "{}", crate::bind::fixture::NO_WATCH);
     assert_eq!(
         (swept, load, reload),
         (false, false, false),

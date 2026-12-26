@@ -9,7 +9,6 @@ use std::sync::{Arc, Barrier};
 
 use super::batch::{BatchError, BatchSlot};
 use super::budget::WorkBudget;
-use super::free::WINDOW_LINES;
 use super::lookup::{ACQUISITION, GUARD_STEPS, INTERPOSE, LookupError, Pause};
 use super::lookup_tests::{hit_key, place_record, replace};
 use super::lookup_tests::{paused, paused_with};
@@ -111,19 +110,16 @@ fn derivations() -> usize {
     DERIVATIONS.with(|count| count.replace(0))
 }
 
-/// Write hints on this thread since the last call: the batch's are the
-/// placement-window hints, [`WINDOW_LINES`] per route staged with a
-/// summary that admits its tag, and one record hint per candidate an
-/// element validates.
+/// `write_hints` counts write hints on this thread since the last call. The
+/// batch issues one record hint per candidate an element validates.
 fn write_hints() -> usize {
     WRITE_HINTS.with(|count| count.replace(0))
 }
 
-/// Read hints on this thread since the last call: the batch's are one
-/// summary line per route derived ahead; both bucket lines and the
-/// generation and version lines of the placement window's first and last
-/// slots per route staged with a summary that admits its tag; and, from
-/// the batch's third key on, one record line per route whose base bucket,
+/// `read_hints` counts read hints on this thread since the last call. The
+/// batch issues one summary line per position the lookahead asks for, both bucket lines
+/// per route staged with a summary that admits its tag, and the record,
+/// generation and version lines of the slot per route whose base bucket,
 /// read one lookup ahead, holds a pair that carries its tag and names a
 /// slot of the pool.
 fn read_hints() -> usize {
@@ -305,6 +301,7 @@ fn prepaid_overhead_is_refused_short_and_fills_contended_when_exact() {
     assert_eq!(derivations(), 0);
 
     let mut exact = WorkBudget::new(6);
+    read_hints();
     write_hints();
     assert_eq!(
         reader.lookup_batch(&keys, &mut outputs, RETRIES, &mut exact),
@@ -317,7 +314,7 @@ fn prepaid_overhead_is_refused_short_and_fills_contended_when_exact() {
     // route derived, no charged hash pass, no probe, no sample, nothing
     // reserved.
     assert_eq!(exact.counters().hashes, 0);
-    assert_eq!((derivations(), write_hints()), (0, 0));
+    assert_eq!((derivations(), read_hints(), write_hints()), (0, 0, 0));
     assert_eq!(intervals(&storage, &reader), 0);
     assert_eq!(samples(&storage), 0);
     assert_eq!(reserved(&storage), 0);
@@ -664,6 +661,7 @@ fn a_spent_budget_stops_the_lookahead() {
 
     let mut funded = empty(WIDE);
     derivations();
+    read_hints();
     write_hints();
     assert_eq!(
         reader.lookup_batch(&keys, &mut funded, RETRIES, &mut generous()),
@@ -672,11 +670,11 @@ fn a_spent_budget_stops_the_lookahead() {
     assert_eq!(hits(&funded), WIDE);
     // Every key is present, so every route derived ahead is staged once,
     // by the prologue, the second iteration's catch-up or a later
-    // iteration's one step, and hints its bucket and placement window; each
+    // iteration's one step, and hints its bucket; every key's bucket is read once, by the prologue or by the iteration before its own, and hints its slot's three lines; each
     // hit's validation hints its record.
     assert_eq!(
-        (derivations(), write_hints()),
-        (WIDE, WINDOW_LINES * WIDE + WIDE)
+        (derivations(), read_hints(), write_hints()),
+        (WIDE, (1 + 2 + 3) * WIDE, WIDE)
     );
     drop(funded);
 
@@ -700,13 +698,14 @@ fn a_spent_budget_stops_the_lookahead() {
     // The prologue asks for the first `DEPTH` elements and stages the first
     // `STAGE`; the first iteration asks for one more and stages nothing, and
     // its hit spends the rest of the budget. Each ask derives the whole group
-    // holding it.
+    // holding it. The prologue reads the first key's bucket and the first iteration the second's.
     let prologue_and_first_iteration = DEPTH + 1;
     assert_eq!(
-        (derivations(), write_hints()),
+        (derivations(), read_hints(), write_hints()),
         (
             derived_through(&storage, prologue_and_first_iteration),
-            WINDOW_LINES * STAGE + 1
+            prologue_and_first_iteration + 2 * STAGE + 3 * 2,
+            1
         )
     );
     // The hit pinned; the elements refused after it could not pay their
@@ -725,6 +724,7 @@ fn a_budget_the_prepaid_writes_exhaust_derives_no_route() {
     let mut none = empty(WIDE);
     let mut short = WorkBudget::new(2 * WIDE + GUARD_STEPS + HASH_CHARGE - 1);
     derivations();
+    read_hints();
     write_hints();
     assert_eq!(
         reader.lookup_batch(&keys, &mut none, RETRIES, &mut short),
@@ -732,11 +732,11 @@ fn a_budget_the_prepaid_writes_exhaust_derives_no_route() {
     );
     assert_eq!(refusals(&none), vec![Some(LookupError::Contended); WIDE]);
     assert_eq!(short.remaining(), 0);
-    assert_eq!((derivations(), write_hints()), (0, 0));
+    assert_eq!((derivations(), read_hints(), write_hints()), (0, 0, 0));
 }
 
 /// A key whose chain summary excludes its tag costs the lookahead its
-/// summary hint alone: its base bucket and placement window stay unhinted,
+/// summary hint alone: its base bucket and its slot's lines stay unhinted,
 /// and its element still reports `Missing` through its own search.
 #[test]
 fn an_excluding_summary_ends_the_lookahead_at_the_summary() {
@@ -766,6 +766,7 @@ fn a_close_stops_the_lookahead() {
     let mut reader = storage.register().unwrap();
     let mut outputs = empty(WIDE);
     derivations();
+    read_hints();
     write_hints();
     paused_at_element(
         &storage,
@@ -783,13 +784,14 @@ fn a_close_stops_the_lookahead() {
     // The close occurs at the second iteration's start. That iteration's
     // ask for one more element and the catch-up's two stagings are the last
     // lookahead work; its element then reports `Closed`. The first
-    // element's hit validation hints its record.
+    // element's hit validation hints its record. The prologue and the two iterations read the first three keys' buckets.
     let prologue_and_two_iterations = DEPTH + 2;
     assert_eq!(
-        (derivations(), write_hints()),
+        (derivations(), read_hints(), write_hints()),
         (
             derived_through(&storage, prologue_and_two_iterations),
-            WINDOW_LINES * (STAGE + 2) + 1
+            prologue_and_two_iterations + 2 * (STAGE + 2) + 3 * 3,
+            1
         )
     );
     assert_eq!(intervals(&storage, &reader), 1);
