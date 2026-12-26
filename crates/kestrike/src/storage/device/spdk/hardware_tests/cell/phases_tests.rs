@@ -3518,40 +3518,41 @@ fn a_run_whose_five_phases_pass_and_whose_gate_outlasts_its_bound_is_cut_with_st
     assert!(phases.iter().all(|phase| phase.end_us.is_some()));
 }
 
-super::binding::refusal_cases! {
-    #[test]
-    fn a_later_read_of_go_takes_the_first_read_s_buffer_and_a_refused_buffer_takes_no_byte() {
-        let case = concat!(
-            "storage::device::spdk::hardware_tests::cell::phases_tests::",
-            "a_later_read_of_go_takes_the_first_read_s_buffer_and_a_refused_buffer_takes_no_byte",
+#[test]
+#[cfg(debug_assertions)]
+fn a_later_read_of_go_takes_the_first_read_s_buffer_and_a_refused_buffer_takes_no_byte() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::phases_tests::",
+        "a_later_read_of_go_takes_the_first_read_s_buffer_and_a_refused_buffer_takes_no_byte",
+    );
+    crate::exact_child::run(case, Duration::from_secs(120), || {
+        let room = 16 * LinuxPlatform.page_size().unwrap();
+        let (go, mut release) = std::io::pipe().unwrap();
+        let (_word, ready) = std::io::pipe().unwrap();
+        resized(&release, room);
+        let (tell, asked) = channel();
+        let seen = move |go: &PipeReader| {
+            let _ = tell.send(crate::instrument::allocated_bytes());
+            readable(go)
+        };
+        let mut step = Step::polled(stepped(go, ready), Box::new(seen)).unwrap();
+        for word in ["load", "steady", "restart"] {
+            release.write_all(format!("{word}\n").as_bytes()).unwrap();
+            let waited = released(&mut step, word, (&mut ticks(1), secs(40)), &mut || {});
+            assert_eq!(waited.map_err(|cut| cut.what), Ok(()), "{word}");
+        }
+        let read: Vec<usize> = asked.try_iter().collect();
+        let [first, second, third] = read[..] else {
+            panic!("premise: one look a word: {read:?}");
+        };
+        assert!(
+            second - first > room,
+            "premise: the first read's buffer: {read:?}"
         );
-        crate::exact_child::run(case, Duration::from_secs(120), || {
-            let room = 16 * LinuxPlatform.page_size().unwrap();
-            let (go, mut release) = std::io::pipe().unwrap();
-            let (_word, ready) = std::io::pipe().unwrap();
-            resized(&release, room);
-            let (tell, asked) = channel();
-            let seen = move |go: &PipeReader| {
-                let _ = tell.send(crate::instrument::allocated_bytes());
-                readable(go)
-            };
-            let mut step = Step::polled(stepped(go, ready), Box::new(seen)).unwrap();
-            for word in ["load", "steady", "restart"] {
-                release.write_all(format!("{word}\n").as_bytes()).unwrap();
-                let waited = released(&mut step, word, (&mut ticks(1), secs(40)), &mut || {});
-                assert_eq!(waited.map_err(|cut| cut.what), Ok(()), "{word}");
-            }
-            let read: Vec<usize> = asked.try_iter().collect();
-            let [first, second, third] = read[..] else {
-                panic!("premise: one look a word: {read:?}");
-            };
-            assert!(
-                second - first > room,
-                "premise: the first read's buffer: {read:?}"
-            );
-            assert!(third - second < room, "the second read's buffer: {read:?}");
-            drop(step);
+        assert!(third - second < room, "the second read's buffer: {read:?}");
+        drop(step);
 
+        super::binding::head_form! {
             let (go, mut release) = std::io::pipe().unwrap();
             let (_word, ready) = std::io::pipe().unwrap();
             let mut unread = go.try_clone().unwrap();
@@ -3571,8 +3572,8 @@ super::binding::refusal_cases! {
                 "the refused read's bytes"
             );
             assert_eq!(&kept[..5], b"load\n");
-        });
-    }
+        }
+    });
 }
 
 fn within<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> Option<T> {
