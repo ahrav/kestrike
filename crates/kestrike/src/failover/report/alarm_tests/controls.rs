@@ -315,9 +315,9 @@ pub(crate) fn coverage_saturated() -> Twin<Gauge> {
     }
 }
 
-/// Held INVALIDATEs at the owner's hold bound of 64, and none.
+/// `mutation_backlog_full` returns gauges for owners holding `crate::net::INVALIDATIONS` and zero INVALIDATE pairs, respectively.
 pub(crate) fn mutation_backlog_full() -> Twin<Gauge> {
-    let bound = 64;
+    let bound = crate::net::INVALIDATIONS as u64;
     Twin {
         fault: Gauge::known(bound, bound),
         clean: Gauge::known(0, bound),

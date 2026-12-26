@@ -28,7 +28,7 @@ use super::observe::Media;
 use super::owner::{Bundle, Keys, Owner, OwnerConfig, OwnerError, OwnerRekeyError, Refused};
 use super::owner_tests::{
     Mux, OWNER, PRINCIPALS, TestOwner, client_config, configured_client, drive, entries, key, open,
-    payload, pool,
+    payload, pool, wide_key,
 };
 use super::packet::PacketPool;
 use super::put::{
@@ -10642,13 +10642,33 @@ fn held_invalidates_cap_and_clear_on_withdrawal() {
                 .err(),
             Some(crate::storage::InvalidateError::Withdrawn)
         );
-        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
-        let (fencing, mut tenure) = fenced_coverage(&store, scene.owner.tenure());
+        let wide = |session: &crate::storage::Session| crate::failover::records::ShardRecord {
+            page_cap: core::num::NonZeroU32::new(409_600).unwrap(),
+            ..crate::storage::store_tests::record_under(session)
+        };
+        let store = crate::storage::store::sim::Shared::new();
+        client(&store)
+            .create_shard(wide(scene.owner.tenure()))
+            .unwrap();
+        let mut tenure = client(&store);
+        let mut fencing =
+            Fencing::new(&wide(scene.owner.tenure()), scene.owner.tenure(), 4).unwrap();
+        for at in 0..2 {
+            assert!(
+                (0..8).any(|_| fencing.fence(&mut tenure, at) == Ok(Progress::Done)),
+                "page {at} fences"
+            );
+        }
         scene.owner.install_coverage(fencing).unwrap();
-        for n in 0..super::owner::INVALIDATIONS as u8 {
+        for n in 0..super::owner::INVALIDATIONS as u16 {
             scene
                 .owner
-                .invalidate_interval(&key(n), versions(1, 1), 4, &mut budget)
+                .invalidate_interval(
+                    &wide_key(n),
+                    versions(1, 1),
+                    4,
+                    &mut WorkBudget::new(1 << 12),
+                )
                 .unwrap();
         }
         let over = scene
@@ -10668,7 +10688,7 @@ fn held_invalidates_cap_and_clear_on_withdrawal() {
             "the refused INVALIDATE leaves the coverage as it was"
         );
         let next = crate::storage::next_session();
-        let record = crate::storage::store_tests::record_under(&next);
+        let record = wide(&next);
         let mut successor = Fencing::new(&record, &next, 4).unwrap();
         let mut other = client(&store);
         for at in 0..record.pages.get() {
@@ -10898,9 +10918,14 @@ fn a_local_invalidate_joins_a_wire_held_entry_at_capacity() {
         let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
         scene.owner.install_coverage(fencing).unwrap();
         let mut budget = WorkBudget::new(1 << 12);
-        for n in 1..super::owner::INVALIDATIONS as u8 {
+        for n in 1..super::owner::INVALIDATIONS as u16 {
             (scene.owner)
-                .invalidate_interval(&key(n), versions(1, 1), 4, &mut budget)
+                .invalidate_interval(
+                    &wide_key(n),
+                    versions(1, 1),
+                    4,
+                    &mut WorkBudget::new(1 << 12),
+                )
                 .unwrap();
         }
         let wire = scene.frame(1, Kind::Invalidate, request(1, 1), 100, |header| {
@@ -10915,10 +10940,12 @@ fn a_local_invalidate_joins_a_wire_held_entry_at_capacity() {
             "the local INVALIDATE joins the held wire entry"
         );
         let mut acknowledged = Vec::new();
-        scene
-            .owner
-            .cover_pending(&mut client, &mut acknowledged, 0)
-            .unwrap();
+        while scene.owner.cover_waits() {
+            scene
+                .owner
+                .cover_pending(&mut client, &mut acknowledged, 0)
+                .unwrap();
+        }
         assert_eq!(
             acknowledged
                 .iter()
@@ -10928,6 +10955,55 @@ fn a_local_invalidate_joins_a_wire_held_entry_at_capacity() {
         );
         scene.turns(4);
         assert_eq!(scene.sent_of(1, Kind::Invalidated).len(), 1);
+    });
+}
+
+/// The owner acknowledges each INVALIDATE only after a page write commits its entry.
+#[test]
+fn a_page_write_acknowledges_the_entries_it_carried_and_leaves_the_rest_of_its_page_held() {
+    use crate::failover::records::{CoveragePage, Record};
+    use crate::storage::store::Key;
+    scene(&PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let entries: Vec<_> = (0..70_u16)
+            .map(|n| (wide_key(2 * n), versions(1, 1)))
+            .collect();
+        for (key, interval) in &entries {
+            (scene.owner)
+                .invalidate_interval(key, *interval, 4, &mut WorkBudget::new(1 << 12))
+                .unwrap();
+        }
+        let stored = || {
+            let page = Key::Page(crate::storage::store_tests::shard(), 0);
+            let item = store.0.borrow().current(&page).cloned().expect("page 0");
+            CoveragePage::decode(&item.value).expect("a coverage page")
+        };
+        let mut acknowledged = Vec::new();
+        (scene.owner)
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        assert_eq!(acknowledged, entries[..64]);
+        assert_eq!(scene.owner.held_invalidations(), 6);
+        let page = stored();
+        assert!(!page.saturated);
+        assert_eq!(page.entries.len(), 64 * 48);
+        for (key, _) in &entries[64..] {
+            assert!(
+                page.entries
+                    .as_chunks::<48>()
+                    .0
+                    .iter()
+                    .all(|entry| entry[..32] != key[..])
+            );
+        }
+        (scene.owner)
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        assert_eq!(acknowledged, entries);
+        assert_eq!(scene.owner.held_invalidations(), 0);
+        assert_eq!(stored().entries.len(), 70 * 48);
     });
 }
 
