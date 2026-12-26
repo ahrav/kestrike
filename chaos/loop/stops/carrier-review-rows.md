@@ -1,7 +1,8 @@
 # Stop: the follow of the chaos carrier's review rows changes frozen files and ledger texts, and the fifteen runs of record go stale
 
-Receipts of record on `main`, read at `af7b4df165763786bbd7984b4aa8011c8bb70280` on
-2026-12-24. Three requests, each its own answer:
+Receipts of record on `main`, read at `da229eb8659660b3fee989203f0dfab8e4247e65` on
+2026-12-26, where the fifteen runs of 25 December 2026 stand; the note was first read at
+`af7b4df165763786bbd7984b4aa8011c8bb70280` on 2026-12-24. Three requests, each its own answer:
 
 1. Name the run and receipt pairs a session may retire, fifteen pairs with 34 receipts,
    for one make of those runs under new run ids.
@@ -100,12 +101,12 @@ four changes act where a call is refused, where a caller exports a function name
 The build script's `CHAOS_FILES` names the changed Rust files and the launcher, and each
 chaos judge's and the harness's build digest covers them, so on a tree that holds the
 change every run receipt reads `stale-receipt`: the 34 receipts of the fifteen runs
-`upload-live-1217b`, `upload-corrupted-1217b`, `cluster-live-1217b`,
-`cluster-stale-read-1217b`, `record-upload-1-1217b`, `record-upload-2-1217b`,
-`record-cluster-1-1217b`, `record-cluster-2-1217b`, `reach-live-1217b`,
-`reach-control-1217b`, `ordering-live-1217b`, `ordering-premise-unmet-1217b`,
-`closed-owner-live-1-1217b`, `closed-owner-live-2-1217b` and
-`closed-owner-open-fill-1217b`. The ledger texts change the digest of each scenario row,
+`upload-live-1225`, `upload-corrupted-1225`, `cluster-live-1225`,
+`cluster-stale-read-1225`, `record-upload-1-1225`, `record-upload-2-1225`,
+`record-cluster-1-1225`, `record-cluster-2-1225`, `reach-live-1225`,
+`reach-control-1225`, `ordering-live-1225`, `ordering-premise-unmet-1225`,
+`closed-owner-live-1-1225`, `closed-owner-live-2-1225` and
+`closed-owner-open-fill-1225`. The ledger texts change the digest of each scenario row,
 so each of the fifteen runs also reads `row-changed-after-run`. The five fence receipts
 under `chaos/receipts/fences/` bind no build digest and no scenario row, so the validator
 reports none of them as stale from this change. That is no leave to run: the change
@@ -114,9 +115,10 @@ edits files that the probe's launcher builds and runs (`scripts/tool.sh` and fil
 `docs/agents/chaos.md` probes the four other fences again at the reviewed commit and
 commits their receipts ahead of the first run.
 
-Read once on an aarch64 Linux host. On `af7b4df16576` the contract check exits 1 with one
-line, `stale-probe` of `ks-no-workflow-file-push`. On a tree that holds the change it
-exits 1 with 60 lines, that one and 59 more: 34 `stale-receipt`, 15
+Read once on an aarch64 Linux host. On `af7b4df16576` the contract check exited 1 with one
+line, `stale-probe` of `ks-no-workflow-file-push`; on `da229eb86596` it prints nothing and
+exits 0. On a tree that holds the change it
+exits 1 with 59 lines: 34 `stale-receipt`, 15
 `row-changed-after-run`, and `witness-missing` and `control-missing` for each of
 `ks-get-not-older-than-collected`, `ks-bound-record-passes-its-checks`,
 `ks-no-fill-admitted-after-close`, `ks-required-events-reached` and
@@ -176,3 +178,46 @@ Option 1, since one make then serves every change. The diff is the sitting's to 
 The fifteen pairs, the first three ledger texts and the workflow fence are the owner's
 to answer, or the named delegate's, apart from the sitting. Filing this note retires no
 pair, starts no run and lets no session edit a frozen path on a pushed tip.
+
+## The note brought to the runs of 25 December, added on 2026-12-26
+
+Read at `da229eb8659660b3fee989203f0dfab8e4247e65`. The pairs this note asks for are the
+fifteen `-1225` pairs with their 34 receipts, the ones that
+`chaos/loop/stops/record-guard-main-bound.md` lists row by row. This change and the change
+of that note share one exact diff, one sitting and one make of the fifteen runs: each
+edits files of the chaos tools' build digest, so either makes the same 34 receipts stale.
+
+The third request is settled. The make of 25 December 2026 probed
+`ks-no-workflow-file-push` with the probe that reads the token of a GitHub App
+installation, and the contract check prints no `stale-probe` on `main`, so the sentence
+on that finding in step 6 of the route describes the tree of 24 December alone.
+
+The diff put to the sitting carries these rows more, each in a frozen path this note or
+the other one already names:
+
+- `crates/kestrike-tools/src/hook/plan.rs` and `hook/reads.rs`: the record guard takes the
+  object of `refs/remotes/origin/main` as a bound only where the push's URL, the hook's
+  second argument, and the URL of `origin` both name this repository. A push to another
+  repository keeps the bounds it had, so it still reads a record in a commit that the
+  project's main branch holds. `.githooks/pre-push` hands the URL to the tool.
+- `crates/kestrike-tools/src/process.rs`: the read of `self/status` opens with
+  `O_NONBLOCK` and `O_NOCTTY` and refuses an entry that is no regular file; `pidfd`
+  returns an error for a returned 0 and leaves that descriptor open, and `sent_own` sends
+  no descriptor for one.
+- `crates/kestrike-tools/src/fixtures/quint.rs`: a starter thread that ends with no
+  answer makes one attempt to send SIGKILL through a process descriptor its child
+  reported, and the error says what that attempt found; `above_streams` is visible to the
+  pool's cases.
+- `scripts/tool.sh`: the build counts as passed only where the command substitution that
+  holds it prints its own last line behind Cargo's exit 0, so a substitution that bash
+  cannot make starts no binary of an earlier build; a fresh-build path whose last
+  component is `.` is refused.
+- `chaos/project.yaml`: the two items of `trusted_base` on unfenced reach give the one
+  rule and the one word on bypass as github.com's response of 26 December 2026 held them,
+  say that the response shows neither whether the rule is in force on `main` today nor
+  who else may bypass it, and name the token's permissions as those github.com stated at
+  its making; no probe shows what a token with the permission administration or workflows
+  could do. `chaos/READINESS.md` holds the earlier wording of those two items and of the
+  two items above until the claim is rendered behind the make.
+
+No judge, harness step, ledger row, status, run or receipt changes with these rows.
