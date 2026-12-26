@@ -55,6 +55,8 @@ mod run_lines;
 #[cfg(test)]
 mod scripted;
 pub(crate) mod store;
+#[cfg(test)]
+mod unserving_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod writer_tests;
 
