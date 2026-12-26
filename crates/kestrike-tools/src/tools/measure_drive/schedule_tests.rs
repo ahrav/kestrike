@@ -192,6 +192,45 @@ fn a_fill_offered_while_the_client_is_busy_holds_its_first_offer_its_admission_a
     assert_eq!(put, content(miss.key, put.len()));
 }
 
+/// A fill in flight delays no GET. The client holds the decision of the first fill back for 50
+/// turns, past the tape time of the request behind the fill's miss, and that request's GET is
+/// first offered and admitted in the first turn at or behind its tape time, with the fill in
+/// flight. A driver that admits no GET while a fill is in flight sends it where the fill ends.
+#[test]
+fn a_fill_held_past_the_next_request_s_tape_time_delays_no_get() {
+    let case = Case::new();
+    let begin_us = case.closes(&mut Rig::default()).span("steady").begin_us;
+    let missed = case.steady.iter().position(|asked| asked.key >= POPULATION);
+    let missed = missed.expect("a steady request misses");
+    // The first PUT of a new key is its fill.
+    let mut rig = Rig::put(case.steady[missed].key, 0, Change::Hold(50));
+    let file = case.closes(&mut rig);
+    assert_eq!(rig.changed, 1, "the hold reached the driver");
+    follows_the_tape(&case, &file);
+    let mut fills = file.span("steady").rows.iter();
+    let fill = fills.find(|row| row.op == "fill");
+    let fill = fill.expect("the steady phase holds a fill");
+    let held = (fill.key, fill.end_us - fill.start_us);
+    assert_eq!(
+        held,
+        (case.steady[missed].key, 51 * TURN_US),
+        "{}",
+        fill.line
+    );
+    // The next request comes due while the fill is in flight.
+    let next = file.steady_gets()[missed + 1];
+    let turn_us = first_turn_us(begin_us, due_us(begin_us, missed + 1));
+    let flight_us = fill.start_us + 1..fill.end_us - TURN_US;
+    assert!(flight_us.contains(&turn_us), "{}", next.line);
+    let stamps = (next.attempted_us, next.start_us, next.end_us);
+    assert_eq!(
+        stamps,
+        (turn_us, turn_us, turn_us + TURN_US),
+        "{}",
+        next.line
+    );
+}
+
 #[test]
 fn the_steady_phase_closes_behind_a_request_that_waits_as_the_last_one_comes_due() {
     let case = Case::new();
