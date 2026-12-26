@@ -3018,7 +3018,8 @@ expression of the subset `crates/kestrike-tools/src/peak_rss/pattern.rs` compile
 BOUND_MIB, 1 above it or on a record it refuses, 2 for a NAME outside that subset and 120 where it cannot
 write the verdict line. `check` reads rows of three fields alone and refuses a record that holds a row of
 four, so it judges the records of the build steps, whose Cargo leaves no own peak. `own` reads rows of
-either form, refuses a row whose own peak is above its third field or stands beside a signal's end, and
+either form, refuses a row whose own peak is above its third field or stands beside another end than
+`exit N` with N from 0 to 255, and
 judges the rows NAME matches:
 it exits 1 where one of them holds no own peak, and names that row; otherwise it holds the greatest own
 peak to BOUND_MIB and the greatest third field, the tree's largest process, to TREE_BOUND_MIB, prints
