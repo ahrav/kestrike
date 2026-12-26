@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 26 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | The operator knows what the deploy alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `deploy`. |
@@ -44,6 +44,9 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 - **Deviation:** the field no longer reads it: the condition ended; record it. `report-schema` fires on a rise of its
   count, and the loop counts a run of equal refused reports once: a count that stands still shows no new refused
   report, not that the refusals ended; go to step G2. The count reads in `status.json`, and an alarm record carries none (`Fired` of the reference evaluator in `failover/report/alarm_tests/mod.rs`): each record of the series shows a rise at its time, so compare the records' times with the count of two documents.
+  `exit-restarting` fires once for an ended exit, by the exit's tenure and operation, and reads no level: an
+  entry that reads `entries.ended_exit` null, or a report with no entry of the volume, shows no end of that
+  exit; go to step G2 with the operation the ticket's report read.
   For `handoff-due`, an `entries.roll_due` that no longer reads
   true does not show by itself that the bound ended: each tenure starts with the flag down (`Duties::new` in
   `host/duties.rs`), so the flag reads unavailable or false after any restart of the owner. Read `entries.phase`
