@@ -1040,7 +1040,7 @@ so is a `null` in place of any field's value.
 | `directory` | The absolute path of the fleet directory file. |
 | `report_period_us` | The host report producers' sealing period. |
 | `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. |
-| `replacement` | The replacement volume layout: `units`, `slots`, `slot_units`, `entries`. Its delta region, `units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more, the fewest over which any suffix bounds are admitted. The load refuses a smaller region as `zone configuration refused: Layout(TooFewDeltaBlocks { units, least })`, where `least` is the smallest `units` that passes this check for the same slots. The load reads no owner's suffix bounds: an owner's bounds need a region at or above their step and above their margin, so size `units` for the widest bounds an owner of the zone runs, within the prefix and the payload the volume holds. |
+| `replacement` | The replacement volume layout: `units`, `slots`, `slot_units`, `entries`. `kestrike-inspect plan --volume-bytes <n> --keys-max <n> --object-bytes <n>` prints the four on its line `layout`, from the three sizing values of the zone's owners; an owner refuses a volume whose layout differs from its plan's ([Sizing a zone](../sizing.md#when-a-host-or-a-volume-is-lost)). Its delta region, `units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more, the fewest over which any suffix bounds are admitted. The load refuses a smaller region as `zone configuration refused: Layout(TooFewDeltaBlocks { units, least })`, where `least` is the smallest `units` that passes this check for the same slots. The load reads no owner's suffix bounds: an owner's bounds need a region at or above their step and above their margin, so size `units` for the widest bounds an owner of the zone runs, within the prefix and the payload the volume holds. |
 
 Every other field of `ZoneConfig` in
 `crates/kestrike/src/failover/zone_loop/config.rs` but `controller` may be
@@ -1151,6 +1151,19 @@ is not 64 lowercase hexadecimal digits reads
 `the request key` so. A listing refusal reads `refused: `, the check's
 name and the condition it refuses, as
 `refused: MissingKey(Host(12)): host 12 lacks a report key or a request key`.
+
+A shard's `layout` is the layout of the shard's volumes: the `units`,
+`slots`, `slot_units` and `entries` of its owner's plan, which
+`kestrike-inspect plan` prints on its line `layout` for the owner's
+`volume_bytes`, `keys_max` and `object_bytes`.
+
+`host_roles_max` is the most roles one host holds, its owned shards and its
+standby entries together. Each role is a process with a dataplane network
+interface and a polling CPU of its own, and the loop counts roles and reads
+neither. Set the value no higher than the network interfaces of the
+instance type less the one the host keeps for itself, and no higher than
+the CPUs the host gives one each
+([Sizing a zone](../sizing.md#what-each-owner-and-each-standby-takes)).
 
 `shards` lists this zone's shards alone. A row holds a shard's number and
 its layout and names no zone, so the load holds no row to the zone: a file

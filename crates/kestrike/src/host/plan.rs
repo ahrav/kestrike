@@ -1006,6 +1006,9 @@ fn pools(commands: u32, report: u32) -> Vec<PoolSpec> {
     ]
 }
 
+#[path = "plan_sizing.rs"]
+pub mod sizing;
+
 #[cfg(test)]
 #[path = "plan_tests.rs"]
 mod tests;
