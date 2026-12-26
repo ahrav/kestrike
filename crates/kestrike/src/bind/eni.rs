@@ -1425,9 +1425,13 @@ impl Host {
         // reads the kernel while `ip IP_SHOW` does. Each is finished here,
         // inside the bounds of its run, ahead of the first judgment of
         // either listing: a refusal below returns with no program left to
-        // its drop, whose reap of a killed tool has no bound, and a finish
+        // its drop, and a finish
         // that fails has reaped its tool or given it up inside its own
-        // cleanup bound. The two finishes follow one another, so the pair
+        // cleanup bound. A refusal above returns ahead of the feed and
+        // leaves both programs to their drops, each of which kills its
+        // listing run and awaits its reap for the cleanup bound and no
+        // longer (`Drop for Running` in `tool.rs`).
+        // The two finishes follow one another, so the pair
         // ends within the later program's deadline and one cleanup bound for
         // each of the two. The IPv6
         // run's failure is judged where its listing is read, behind every

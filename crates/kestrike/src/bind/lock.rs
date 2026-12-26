@@ -159,7 +159,10 @@
 //!   round behind it (`Host::resolve_eni_while` in `eni.rs` states the
 //!   sequence and `DISCOVERY_LIMIT` the deadline), and, on a refusal
 //!   ahead of the listings' end, the reap of each `ip` it then kills,
-//!   which has no bound. It keeps it through the read of the loaded
+//!   for the tool runner's cleanup bound at the most: behind that bound
+//!   the bind leaves that `ip` unreaped, a listing that writes nothing
+//!   and holds no file of the lock (`Drop for Running` in `tool.rs`).
+//!   It keeps it through the read of the loaded
 //!   modules and the three driver writes of the move, which the kernel
 //!   alone bounds: a bind whose unbind does not return keeps the lock. A
 //!   holder that is stopped and not ended keeps the lock: while it does,
