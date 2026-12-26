@@ -106,8 +106,8 @@ use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
 use crate::storage::store::{
-    Client, FileLog, ITEM_LIMIT, Instance, Item, Key, Linked, Outcome, Refusal, Regression, Store,
-    StoreError, Unavailable, UnreadFormat, Version, Watermark, WatermarkLog, Write,
+    Client, FileLog, ITEM_LIMIT, Instance, Item, Key, Linked, Outcome, Read, Refusal, Regression,
+    Store, StoreError, Unavailable, UnreadFormat, Version, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{OpenReason, Session};
 
@@ -1186,6 +1186,34 @@ pub(super) struct Opened<S = LocalStore> {
     pub(super) read: crate::host::recover::Enrollment,
 }
 
+/// `Prepared` retains the store client and the shard record read during the open as the inputs to the run's bump of `E`.
+pub(super) struct Prepared<S = LocalStore> {
+    client: Client<S, HeldLog>,
+    read: Read<ShardRecord>,
+}
+
+impl<S: Store> Prepared<S> {
+    /// `activate` bumps `E` from the value the open read and takes the run's session from the acknowledged bump.
+    ///
+    /// # Errors
+    ///
+    /// `activate` prefixes bump errors with `soak store:`. A `soak session:` error means the store already acknowledged the bump.
+    pub(super) fn activate(self) -> Result<Opened<S>, String> {
+        let Self { mut client, read } = self;
+        let bumped = client
+            .bump(&read)
+            .map_err(|error| format!("soak store: {error:?}"))?;
+        let read = crate::host::recover::Enrollment::of(bumped.enrolled());
+        let session =
+            Session::activate(bumped).map_err(|error| format!("soak session: {error:?}"))?;
+        Ok(Opened {
+            session,
+            client,
+            read,
+        })
+    }
+}
+
 /// The reach of the device kind and PCI identity `nvme` records: its single reach, or `Shared` for a kind whose
 /// ownership mechanism is NVMe reservations.
 pub(super) fn reach(nvme: &NvmeBinding) -> Reach {
@@ -1195,22 +1223,22 @@ pub(super) fn reach(nvme: &NvmeBinding) -> Reach {
     }
 }
 
-/// `open_held` obtains the run's session for `nvme.volume` from the store under `lock`. The driver's checks of the
-/// record before its connect (the kind, the recorded identity's serial rule, the namespace ID and the geometry)
-/// run before the store directory is created and before any store file is opened. A first run creates the shard
-/// record with the [`reach`] of `nvme`; every run compares the record's reach with it ahead of the bump.
+/// `open_held` checks the kind, the recorded identity's serial rule, the namespace ID and the geometry before creating
+/// the store directory or opening any store file.
 pub(super) fn open_held(
     lock: &mut OwnerLock,
     held: Hold,
     nvme: &NvmeBinding,
-) -> Result<Opened, String> {
-    opened(lock, held, nvme).map_err(Unopened::text)
+) -> Result<Prepared, String> {
+    let volume = attachable(nvme)?;
+    let (dir, owner) = held_dir(lock, held)?;
+    open_typed(dir, owner, &volume, reach(nvme)).map_err(Unopened::text)
 }
 
 #[cfg(test)]
 pub(super) fn open(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, String> {
     let held = Hold::take(lock);
-    open_held(lock, held, nvme)
+    open_held(lock, held, nvme)?.activate()
 }
 
 fn attachable(nvme: &NvmeBinding) -> Result<VolumeId, String> {
@@ -1325,12 +1353,6 @@ impl Unopened {
     }
 }
 
-fn opened(lock: &mut OwnerLock, held: Hold, nvme: &NvmeBinding) -> Result<Opened, Unopened> {
-    let volume = attachable(nvme).map_err(Unopened::other)?;
-    let (dir, owner) = held_dir(lock, held).map_err(Unopened::other)?;
-    open_typed(dir, owner, &volume, reach(nvme))
-}
-
 /// `reported` writes one line to standard error for each entry that [`LocalStore::swept`] kept.
 fn reported(kept: &[KeptStaging], dir: &HeldDir) {
     if kept.is_empty() {
@@ -1345,7 +1367,9 @@ fn reported(kept: &[KeptStaging], dir: &HeldDir) {
 
 #[cfg(test)]
 fn open_in(dir: HeldDir, owner: u32, volume: &VolumeId, reach: Reach) -> Result<Opened, String> {
-    open_typed(dir, owner, volume, reach).map_err(Unopened::text)
+    open_typed(dir, owner, volume, reach)
+        .map_err(Unopened::text)?
+        .activate()
 }
 
 fn open_typed(
@@ -1353,7 +1377,7 @@ fn open_typed(
     owner: u32,
     volume: &VolumeId,
     reach: Reach,
-) -> Result<Opened, Unopened> {
+) -> Result<Prepared, Unopened> {
     let store = LocalStore::over(dir, owner)
         .map_err(|error| Unopened::other(format!("soak store: {error}")))?;
     let (log, first) = seeded(&store)?;
@@ -1403,7 +1427,7 @@ fn open_over<S: Store>(
     first: bool,
     volume: &VolumeId,
     reach: Reach,
-) -> Result<Opened<S>, Unopened> {
+) -> Result<Prepared<S>, Unopened> {
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
     let mut client = Client::open(store, log).map_err(unopened)?;
@@ -1469,15 +1493,9 @@ fn open_over<S: Store>(
             "soak store: shard {SHARD} states {recorded:?} reach over a device of {reach:?} reach, {code}; {FORMAT}"
         )));
     }
-    let bumped = client.bump(&read).map_err(failed)?;
-    let read = crate::host::recover::Enrollment::of(bumped.enrolled());
-    let session = Session::activate(bumped)
-        .map_err(|error| Unopened::other(format!("soak session: {error:?}")))?;
-    Ok(Opened {
-        session,
-        client,
-        read,
-    })
+    crate::failover::restart::exhausted(read.value())
+        .map_err(|refusal| Unopened::other(format!("soak store: {refusal:?}")))?;
+    Ok(Prepared { client, read })
 }
 
 #[cfg(test)]
@@ -1573,7 +1591,9 @@ fn shared_opened(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<Opened<Shared>,
     let store = Shared::over(dir, owner)
         .map_err(|error| Unopened::other(format!("soak store: {error}")))?;
     let (log, first) = store.with(|store| seeded(store))?;
-    open_over(store, log, first, &volume, reach(nvme))
+    open_over(store, log, first, &volume, reach(nvme))?
+        .activate()
+        .map_err(Unopened::other)
 }
 
 /// `gated_client` preserves the shard record's presence and contents. The client's lifetime is independent of
@@ -1937,13 +1957,17 @@ fn unguarded(
     ///
     /// The sweep removes the entry under the log's exact staging name that is a file of the sweep's user with
     /// one link, no longer than the longest log file, and that is empty, a watermark with no mark, or a
-    /// watermark with marks beside a log that loads and whose file then syncs. It keeps every other entry
+    /// watermark with marks beside a log that loads and, for a converted stage, holds the same marks in the same
+    /// slot count. The sweep keeps every other entry
     /// whose name reads as a staging name of the log's, another spelling of it among them. The look holds the
     /// entry's user to the user of the store's records and counts an entry it cannot read as kept. It syncs
-    /// nothing: it counts an entry with marks beside a log that loads as removed, where the sweep keeps that
+    /// nothing: the look counts a marked entry that the adjacent log accounts for as removed, and the sweep keeps the
     /// entry behind a failed sync of the log. A failed sync is reported once and is no state of an entry, so,
     /// like an error of the log's load other than `InvalidData`, it keeps no plan. In every other difference
     /// from the sweep the look refuses a plan.
+    /// [`FileLog::judged`] tells the sweep and the look whether the adjacent log accounts for the marks of an entry.
+    /// Before the sweep removes a marked entry, the sweep writes the log's bytes back and syncs the log.
+    /// The look counts a marked entry as removed only where `loads` is true.
     fn staging_kept(store: &LocalStore, name: &str, loads: bool) -> io::Result<bool> {
         let log = |record: &[u8]| record.eq_ignore_ascii_case(b"watermark");
         if !staged_record(name.as_bytes()).is_some_and(log) {

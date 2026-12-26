@@ -3,20 +3,28 @@
 //! end of the form, how a finish at each end ends where it outlasts its deadline, and how the cases' shared
 //! finish ends where it is refused with its watchdog at its deadline. Each writing case's writer is of the
 //! restart's form, whose meeting is the disable: the writes the stop ended, which have no status, are what
-//! that meeting holds.
+//! that meeting holds. The last three cases hold the enrollment of the recorded pair in the successor's
+//! fixture, which the restart's case runs inside its check, over an owner lock's scratch state directory and a
+//! host double.
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::super::cases::{ended, finish, last_stop};
+use super::super::cases::{ended, finish, last_stop, recorded_pair, start_behind};
 use super::super::reading::{Trial, Word};
 use super::super::reserve::Steps;
 use super::super::session::{Side, limits, pair, take};
 use super::super::stamp::Form;
 use super::{MS, PLAN, Rig, kept, status};
+use crate::bind::authority_tests::Setup;
+use crate::failover::assignment_tests::record;
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
+use crate::failover::identity::Key;
+use crate::failover::record::LocalRecord;
+use crate::failover::restart::Local;
 use crate::host::fencer::Release;
 use crate::native::{Environment, Supervisor, Watchdog, registration_tests, watchdog_tests};
 use crate::storage::device::identify_tests::SERIAL;
@@ -26,8 +34,8 @@ use crate::storage::device::spdk::connect;
 use crate::storage::device::spdk::disk::address_attached;
 use crate::storage::device::spdk::disk_tests::{SCRIPT, Scripted};
 use crate::storage::device::spdk::hardware_tests::{
-    AbortOnUnwind, StopFailure, arena_on, census, masks, script_disable, scripted, scripted_table,
-    stop_outstanding, witness,
+    AbortOnUnwind, Enrolled, StopFailure, arena_on, census, enrolled, masks, script_disable,
+    scripted, scripted_table, stop_outstanding, witness,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
@@ -835,4 +843,86 @@ fn a_finish_refused_for_a_live_registration_at_its_deadline_ends_in_the_watchdog
     let ended = child.finish(Instant::now() + PARKED_FOR);
     let runs = matches!(ended, Outcome::Stalled { .. });
     assert_eq!((contained, runs), (true, true), "{ended:?}");
+}
+
+/// The words in which the restart's fixture refuses a pair under another key than its live attach's.
+const UNENROLLED: &str =
+    "the restart's fixture does not enroll the local record's pair: Key; nothing is attached";
+
+/// A local record of the sample binding whose key is the key of the volume's attach entry 0, epoch 1 and
+/// incarnation 1, under a host ID of sixteen bytes `id`.
+fn of_entry_0(id: u8) -> LocalRecord {
+    let key = Key::decode((1 << 32) | 1).expect("a key of epoch 1 and incarnation 1");
+    let fresh = LocalRecord::fresh(record().binding().clone(), key, || Some([id; 16]));
+    fresh.expect("a record of the sample binding")
+}
+
+/// The check of the restart's case over `setup`'s owner lock and host double: the admission of the recorded
+/// pair, then the enrollment of the admitted record in the successor's fixture.
+fn checked(setup: &Setup) -> Result<Enrolled, String> {
+    let recorded = recorded_pair(&setup.lock, setup.host())?;
+    enrolled(recorded.record().clone(), limits())
+}
+
+/// A recorded pair that the restart's fixture cannot enroll is refused inside the case's check, with no
+/// environment started. The sample record's key carries incarnation 2, and the fixture's volume record holds
+/// its one live attach at entry 0, whose key carries incarnation 1. The mappings admit the record, and the
+/// enrollment refuses its pair with `Key`, in words; through the case's check under `start_behind`, the
+/// stand-in for the environment's start is not called. A fixture that unwraps its enrollment panics here in the
+/// refusal's place.
+#[test]
+fn a_recorded_pair_the_restarts_fixture_cannot_enroll_is_refused_with_no_environment_started() {
+    let setup = Setup::new();
+    let sample = record().pair().key.incarnation().get();
+    assert_eq!(sample, 2, "the sample record's key incarnation");
+    let refused = Some(UNENROLLED.to_owned());
+    assert_eq!(enrolled(record(), limits()).err(), refused);
+    let starts = Cell::new(0);
+    let behind = start_behind(|| checked(&setup), || starts.set(starts.get() + 1));
+    assert_eq!((behind.err(), starts.get()), (refused, 0));
+}
+
+/// The restart's fixture enrolls a pair under the key of the volume's attach entry 0. For a record of the
+/// sample binding whose key is that key, written out as epoch 1 and incarnation 1, the fixture's volume record
+/// holds the record's pair for the holder's live attach. A fixture that refused every pair, under which the
+/// case above holds as well, refuses this one.
+#[test]
+fn the_restarts_fixture_enrolls_a_pair_under_the_key_of_attach_entry_0() {
+    let first = of_entry_0(9);
+    let fixture = enrolled(first.clone(), limits()).unwrap_or_else(|refusal| panic!("{refusal}"));
+    assert_eq!(
+        fixture.volume.enrolled(fixture.holder.host),
+        Some(first.pair())
+    );
+}
+
+/// The restart's second step holds the lock's record to the pair the case's check enrolled. The state
+/// directory's local record carries the key of attach entry 0, and the case's check admits and enrolls it.
+/// With the record as the check read it, the restart sequence's second step over the check's fixture gives the
+/// record's pair. The record is then replaced by one of the same binding and key under another host ID, which
+/// the admission admits as well: the second step over the check's fixture refuses it with `Altered`, the
+/// refusal that stands ahead of the successor's connect. A fixture enrolled from a second read of the record
+/// holds the replaced record's pair and passes it, which the last assertion shows.
+#[test]
+fn the_restarts_second_step_holds_the_locks_record_to_the_pair_the_check_enrolled() {
+    let mut setup = Setup::new();
+    let (first, later) = (of_entry_0(9), of_entry_0(4));
+    let second_step = |fixture: &Enrolled, setup: &Setup| {
+        crate::failover::restart::bound(&fixture.holder, &setup.lock, &fixture.volume)
+    };
+    setup.lock.persist_local(&first).unwrap();
+    let fixture = checked(&setup).unwrap_or_else(|refusal| panic!("{refusal}"));
+    assert_eq!(second_step(&fixture, &setup), Ok(first.pair()));
+    setup.lock.persist_local(&later).unwrap();
+    assert_eq!(
+        second_step(&fixture, &setup),
+        Err(Local::Altered),
+        "a record replaced behind the check"
+    );
+    let reread = checked(&setup).unwrap_or_else(|refusal| panic!("{refusal}"));
+    assert_eq!(
+        second_step(&reread, &setup),
+        Ok(later.pair()),
+        "a fixture enrolled from a second read"
+    );
 }
