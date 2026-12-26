@@ -83,7 +83,8 @@ fn a_successor_decides_the_held_start_as_a_new_command_and_the_held_rollback_as_
         [Decision::Accepted],
         "the gate that installed the wave answers a copy of its `Start`"
     );
-    let rows: [(&str, Reason, fn(&mut Gate, &mut World, &[Shard])); 3] = [
+    type Enter = fn(&mut Gate, &mut World, &[Shard]);
+    let rows: [(&str, Reason, Enter); 3] = [
         ("a latched halt", Reason::Halted, |gate, world, _| {
             world.entry(1).retention = damaged();
             let faulted = tick(gate, world, Vec::new());

@@ -1134,6 +1134,8 @@ fn admitted_pairs_of(admitted: &[Action]) -> Vec<(u64, u32)> {
 
 const ALARMED: (State, Option<Reason>) = (State::Halted, Some(Reason::StoreRegression));
 
+type Change = fn(&mut World);
+
 fn ended_handoff(window_us: u64, latched: bool) -> (Gate, World, Action) {
     let bounds = || Bounds::new(1, 1, window_us, 10_000, 5_000, 100, 0, u64::MAX).unwrap();
     let mut world = World::new();
@@ -1239,7 +1241,7 @@ fn an_ended_handoff_waits_for_a_fresh_report_of_its_target_and_completes_on_the_
 #[test]
 fn an_ended_handoff_short_of_one_completion_fact_keeps_its_mark_and_halts_takeover_behind_the_resume()
  {
-    let rows: [(&str, bool, fn(&mut World)); 6] = [
+    let rows: [(&str, bool, Change); 6] = [
         ("host 1 reports no exit", false, |world| {
             world.departed.clear()
         }),
@@ -1286,20 +1288,20 @@ fn an_ended_handoff_short_of_one_completion_fact_keeps_its_mark_and_halts_takeov
 
 #[test]
 fn an_ended_handoff_waits_no_longer_once_a_tick_reads_against_it_or_past_its_progress_bound() {
-    let refused = ExitStatus::Restarting(Restart::TransferRefused);
     let waiting = Some(Reason::StoreRegression);
-    let rows: [(&str, Option<Reason>, &dyn Fn(&mut World)); 5] = [
-        ("no report reads against the handoff", waiting, &|_| {}),
-        ("host 1 reports the transfer refused", None, &|world| {
+    let rows: [(&str, Option<Reason>, Change); 5] = [
+        ("no report reads against the handoff", waiting, |_| {}),
+        ("host 1 reports the transfer refused", None, |world| {
+            let refused = ExitStatus::Restarting(Restart::TransferRefused);
             world.entry(1).exit = exit(operation(7), refused)
         }),
-        ("host 1 reports a resume in place", None, &|world| {
+        ("host 1 reports a resume in place", None, |world| {
             world.entry(1).exit = exit(operation(7), resumed())
         }),
-        ("host 4 owns the shard", None, &|world| {
+        ("host 4 owns the shard", None, |world| {
             take_over(world, 1, 4)
         }),
-        ("the row stands past its progress bound", None, &|world| {
+        ("the row stands past its progress bound", None, |world| {
             world.later(10_000)
         }),
     ];
