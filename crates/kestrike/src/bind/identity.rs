@@ -2430,7 +2430,8 @@ impl Host {
     ///
     /// The rule refuses part of what that premise sets aside. An entry
     /// whose lookup passes a [task's place link](place_link), one of three
-    /// links of `proc` that lead to a held place, counts as covered. So
+    /// links of `proc` that lead to a held place, counts as covered, and so
+    /// does an entry whose own path spells such a link, present or not. So
     /// does an entry whose walk hands on a place outside its base, under
     /// neither name the rule holds for the base: the end of a descent, an
     /// absent name or a link there, as [`lookups`] keeps them. Under the
@@ -2673,7 +2674,9 @@ impl Host {
     /// of a judgment hold: where a judgment answers, such a place counts
     /// the entry as covered, under the whole mount as under the admitted
     /// bind. So does, below `proc`, a [task's place link](place_link)
-    /// under either name. The base as spelled is no place outside it:
+    /// under either name, and an entry whose own path spells such a link,
+    /// whether or not the link stands there when the entry is walked. The
+    /// base as spelled is no place outside it:
     /// where the base is a link, a lookup that passes it comes to the
     /// directory the walk starts at, by the tie above.
     ///
@@ -2735,10 +2738,14 @@ impl Host {
         // A judgment with no answer refuses nothing: a place under neither
         // of its names can stand under the next judgment's origin.
         let tasks = base == self.proc;
+        // The entry's own names are judged as the walk's places are: a
+        // task's link that is absent at the walk can stand at the read.
+        let names_link = tasks
+            && (entry.strip_prefix(base)).is_ok_and(|below| below.ancestors().any(place_link));
         let spelled = base.strip_prefix(&self.root).ok();
         let judge = |origin: &Path| {
             let mut lookups = Vec::new();
-            let mut refused = false;
+            let mut refused = names_link;
             for (seen, place) in &places {
                 let below = place.strip_prefix(&named);
                 match below.or_else(|_| place.strip_prefix(origin)) {
@@ -3719,7 +3726,9 @@ fn lookups(root: &Path, real: &Path, below: &Path) -> Option<(Vec<(Seen, PathBuf
 /// behind the link's text are no lookup's. The kernel's manual says so of
 /// `exe` and `root` (symlink(7), proc(5)); for `cwd` and for a thread's
 /// three it is this rule's reading. The cases pin the refusal on a
-/// fixture's links.
+/// fixture's links. [`Host::covered`] holds the entry's own path to the
+/// same test, so a link that is absent when the entry is walked is
+/// refused by its name as well.
 fn place_link(below: &Path) -> bool {
     let numbered = |name: &OsStr| name.as_encoded_bytes().iter().all(u8::is_ascii_digit);
     let mut names = below.iter();
