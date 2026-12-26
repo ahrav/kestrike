@@ -109,6 +109,13 @@ pub enum Refusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unavailable;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadFailure {
+    Lost,
+    /// The store refused the request, or the class gives no cause.
+    Other,
+}
+
 /// A [`Store`] implementation has at most `AT_ONCE` requests in flight for one [`Store::read_all`] or
 /// [`Store::write_all`] call.
 pub const AT_ONCE: usize = 16;
@@ -147,6 +154,10 @@ pub trait Store {
     ///
     /// [`Unavailable`] when the class returns no value.
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable>;
+
+    fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
+        self.read(key).map_err(|Unavailable| ReadFailure::Other)
+    }
 
     /// `read_all` issues one read per slice entry and returns results in input order. An implementation may issue
     /// the reads of one call concurrently; each result follows [`Store::read`]'s contract. The default

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 66 |
+| Revision | 67 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -440,11 +440,20 @@ For the shard of each role, the named host:
    for the shard counts the same, and that includes the report
    of a host whose owner process stopped publishing: the planner reads the last accepted report alone, names
    such a host on its kept attach, and the shard then reads `Protected` behind a standby with no waiting
-   process. Behind a takeover, read the named standby's last accepted report for the entry its waiting process
+   process for the bound of the `standby-silent` row of
+   [RB-route-standby-capacity](RB-route-standby-capacity.md), and carries the blocker `StandbySilent` past it.
+   Behind a takeover, read the named standby's last accepted report for the entry its waiting process
    seals: an entry for the shard and its active volume whose `entries.phase` reads `standby`, with no
    `entries.serving`, in a report sealed since the takeover. Its `entries.tenure` reads null, or, where
-   `entries.recovery.kind` reads `takeover`, the tenure which that takeover aimed at. The role alone does not
+   `entries.recovery.kind` reads `takeover`, the tenure which that takeover aimed at. An entry that reads
+   `entries.role` `unrecorded` beside `entries.recovery.check` `local` is no such entry: its process waits, and its
+   takeover would refuse the host-local record
+   ([RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal)). The role alone does not
    tell a waiting process from a deposed owner's last entry, which can carry the role `standby` too;
+   a host whose last accepted report reads `health` `unhealthy` is counted for no shard, until a report of it
+   reads `healthy`, holds no `health` or comes from a new boot, since such a host
+   nominates no takeover (`Zone::choose` in `failover/zone_loop/plan.rs`, and the `standby-silent` row of that
+   guide);
 3. holds no stuck attach of the shard's active volume. A live attach there with no enrolled pair enters the
    planner's stuck set once its last attach request is `attach_stuck_us` old (900 s), or once the provider's
    listing has shown its instance for `enroll_stuck_us` (300 s); an entry with no request time counts
@@ -618,10 +627,12 @@ For the shard of each role, the named host:
    later document and it runs at the second read. An `InvocationID` that differs reads as a restart: the
    documents can be the earlier run's, and the new run owes its restart read, so take the check again on two
    documents of the new run. A unit in any other state than `active` is stopping, stopped or waiting for its
-   restart, and a stopped unit keeps the `InvocationID` and the exit status of its last run only where it is
-   enabled or ended `failed`; a unit that is not enabled and reads `inactive (dead)` holds neither, and its
-   last run's end stands in the journal's `Main process exited` line alone: the documents count for nothing, and
-   the check is taken again once the unit reads `active`. For a shard that every survey of the last
+   restart. A stopped unit keeps the `InvocationID` and the exit status of its last run while the service
+   manager keeps the unit loaded, as it keeps an enabled unit and one that ended `failed`: class the unit by
+   the fields its reply shows. Where the reply shows neither, the last run's end stands in the journal alone:
+   the `Main process exited` line of a run that ended by a status above 0, and the service manager's
+   `Stopping` and `Stopped` lines for the unit behind a run that a stop ended. The documents count for nothing,
+   and the check is taken again once the unit reads `active`. For a shard that every survey of the last
    `debt_max_us` read, the count from the records is the most the loop charges the host: a host that this count
    leaves room passes, and a host that it leaves none can pass in the loop once a debt has ended. For a shard
    the directory omits, or one that a survey of that time left unread, the loop holds a debt up to

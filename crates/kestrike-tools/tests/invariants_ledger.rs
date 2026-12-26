@@ -1,11 +1,15 @@
 //! Each row of the invariants ledger names the assertion its mutant fails at, by quoted source text or by its
 //! message, with the line the assertion opens at. The test checks each row's assertion and opening line number
-//! against the mutant's file in the tree.
+//! against the code of the mutant's file in the tree, read with each comment blanked.
+
+#![cfg(target_os = "linux")]
 
 use std::fs;
 use std::path::Path;
 
 use kestrike_tools::json::{self, Value};
+
+use crate::readiness_words::reading;
 
 const LEDGER: &str = "verification/invariants/ledger.json";
 const OPENS: &str = "Under the mutant the test fails at the assertion";
@@ -21,7 +25,11 @@ fn misplaced(bounds: &str, path: &str, source: &str) -> Option<String> {
     let Some((named, line)) = stated else {
         return Some("the bounds state no assertion with its line".to_owned());
     };
-    let lines: Vec<&str> = source.lines().collect();
+    let code = match reading(path, source.to_owned()) {
+        Ok(code) => code,
+        Err(refusal) => return Some(format!("{path} does not read as its code: {refusal}")),
+    };
+    let lines: Vec<&str> = code.lines().collect();
     let Some(first) = line.checked_sub(1).and_then(|at| lines.get(at)) else {
         return Some(format!("{path} holds no line {line}"));
     };
@@ -99,6 +107,11 @@ fn a_row_whose_assertion_moved_or_reads_otherwise_is_reported() {
     const PATH: &str = "src/case_tests.rs";
     const SOURCE: &str = "fn case() {\n    let found = 1;\n    assert_eq!(found, 1, \"{found}\");\n    \
                           assert_eq!(\n        found,\n        1,\n        \"the count found\"\n    );\n}\n";
+    const COMMENTED: &str = "fn case() {\n    let found = 1;\n    // assert_eq!(found, 1, \"{found}\");\n    /*\n    \
+                             assert_eq!(found, 1, \"{found}\");\n    assert_eq!(\n        found,\n        1,\n        \
+                             \"the count found\"\n    );\n    */\n    assert_eq!(\n        found,\n        1,\n        \
+                             // \"the count found\"\n        \"{found}\"\n    );\n    \
+                             assert_eq!(found, 1, \"{found}\"); // the count found\n}\n";
     let quoted = |words: &str, line: usize| {
         format!("One test. {OPENS} `{words}` of {PATH}{STOOD}{line}{CLOSES}; the rest.")
     };
@@ -128,5 +141,22 @@ fn a_row_whose_assertion_moved_or_reads_otherwise_is_reported() {
         "[the quoted line at its line, one line above, one line below, other words at the line, the message of \
          the assertion that opens at its line, at the one-line assertion above it, at a line inside it, \
          another message, a line past the file's end, a line with no quotation and no message]"
+    );
+    let commented = |bounds: String| misplaced(&bounds, PATH, COMMENTED).is_none();
+    assert_eq!(
+        [
+            commented(quoted("// assert_eq!(found, 1, \"{found}\");", 3)),
+            commented(quoted(line, 5)),
+            commented(message("the count found", 6)),
+            commented(message("the count found", 12)),
+            commented(quoted(line, 18)),
+            commented(message("{found}", 12)),
+        ],
+        [false, false, false, false, true, true],
+        "[a row that quotes a line comment whole, the assertion's words on a line of a block comment, the \
+         message of an assertion inside that block comment, a message that a comment inside a live assertion \
+         holds and its code does not, the code of a line that ends in a comment, the live assertion's own \
+         message]: a reading of the lines as they stand, with their comments, credits the first four and \
+         refuses the fifth"
     );
 }
