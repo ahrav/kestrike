@@ -14,10 +14,21 @@ use super::super::volume_fixture::{
     DEPTH, OneBlock, TestVolume, decoded_roots, facts_for, fixture_format,
 };
 use super::bootstrap_tests::{arena_maintaining, attach_with, hold_new, submitted, tick};
+use super::gate_fixture::{ZeroClock, bounds_of, limits};
+use super::helpers::PARK;
 use super::volume_tests::storage_changed;
 use crate::failover::records::{Layout, UNIT_ENTRIES};
-use crate::storage::ServingAuthority;
+use crate::failover::takeover::tests::{
+    Card, a_holds_c_registered, c_host, c_pair, fence_owner, stored_c, takeover_of,
+};
 use crate::storage::device::CommandToken;
+use crate::storage::lookup::LookupError;
+use crate::storage::lookup_tests::lookup;
+use crate::storage::recovery::session_at;
+use crate::storage::store_tests::client;
+use crate::storage::volume_fixture::{MEDIA, attach_under};
+use crate::storage::warm_sim as warm;
+use crate::storage::{Readiness, ServingAuthority};
 
 const UNIT: u64 = 4096;
 
@@ -432,4 +443,131 @@ fn a_clear_command_that_fails_once_is_written_again_over_its_own_range_and_the_f
     );
     holds_zeros_in(&store, SMALL_AT as usize..40 * 4096);
     assert_eq!(generations(&store), [Some(volume.session()); 2]);
+}
+
+const OBJECTS: u8 = 4;
+const REMOVED: u8 = 2;
+
+fn content(n: u8) -> Vec<u8> {
+    [&warm::object_key(n)[..4], &[n; 40][..]].concat()
+}
+
+/// `Loaded` records the successor's recovery outcome for a checkpoint whose one-block suffix records the removal of [`REMOVED`].
+#[derive(Debug, PartialEq, Eq)]
+struct Loaded {
+    refused: bool,
+    tails: u32,
+    damage: u32,
+    removed: Option<Result<(), LookupError>>,
+}
+
+/// The device holds the first volume's clear command across the drop. The fixture copies the second tenure's suffix block to LSN 0, where the held clear writes zeros if `lands` is true. The store certifies `certified` suffix blocks.
+fn loaded_behind_a_held_clear(certified: u64, lands: bool) -> Loaded {
+    let store = media(MEDIA);
+    let first = warm::block_unit(0) as usize * UNIT as usize;
+    let (dropped_storage, dropped_buffers) = (
+        warm::storage(1),
+        crate::storage::volume_fixture::arena_with(4, 9),
+    );
+    let authority = ServingAuthority::fixture_under(session_at(2, 1)).laid_out(warm::layout());
+    let (mut dropped, old) = attach_under(&dropped_storage, &dropped_buffers, &store, authority)
+        .expect("the cold attach admits");
+    assert_eq!(run(&mut dropped, &old, 64), MetadataOutcome::Unformatted);
+    dropped
+        .format_from(fixture_format)
+        .expect("two invalid roots");
+    let (late, start) = outstanding_behind(&mut dropped, &old, 0).expect("a clear command");
+    assert_eq!(start, first as u64, "the clear's first command");
+    drop(dropped);
+
+    let a = warm::tenure_a_over(Rc::clone(&store), OBJECTS, content);
+    let records = warm::shard_store(a.named, false);
+    let removed = a
+        .entries
+        .iter()
+        .find(|entry| entry.key == warm::object_key(REMOVED));
+    let removal = [warm::removal_of(
+        removed.expect("the checkpoint holds the object"),
+    )];
+    let appended =
+        warm::append_suffix_to(&records, (0, BlockWrite::Atomic), &removal, Some(certified));
+    assert!(appended.unreserved.is_none(), "the suffix reserves");
+    let [(0, block)] = &appended.blocks[..] else {
+        panic!("the suffix seals LSN 0");
+    };
+    store.borrow_mut()[first..first + UNIT as usize].copy_from_slice(block);
+    if lands {
+        old.release(late);
+        old.tick(64);
+        let unit = &store.borrow()[first..first + UNIT as usize];
+        assert!(unit.iter().all(|&byte| byte == 0), "the held clear landed");
+    }
+
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    fence_owner(&records);
+    let taken = takeover_of(&records, c_host())
+        .run(&mut client(&records), &stored_c(), &mut card)
+        .expect("the takeover");
+    let own = taken.fenced().own();
+    let (authority, _fencing) =
+        ServingAuthority::restarted(bounds_of(limits()), Box::new(ZeroClock), taken);
+    let (storage, buffers) = (warm::storage(1), super::gate_fixture::arena_with(4, 9));
+    let (mut volume, control, _) =
+        warm::attach_successor(&storage, &buffers, &store, authority, own);
+    PARK.with(|park| park.set(true));
+    for _ in 0..128 {
+        if !volume.readiness().initializing() {
+            break;
+        }
+        warm::tick(&mut volume, &control);
+    }
+    PARK.with(|park| park.set(false));
+    let report = volume.recovery_report().warm;
+    let refused = match volume.metadata_outcome() {
+        MetadataOutcome::Open => false,
+        MetadataOutcome::Unloadable(_) => true,
+        outcome => panic!("the warm load ended {outcome:?}: {}", volume.open_reason()),
+    };
+    let removed = (!refused).then(|| {
+        let live = match volume.begin_replay(storage.feed_contract(), 0) {
+            Ok(Readiness::Replaying) => volume.complete_replay() == Ok(Readiness::Live),
+            began => began == Ok(Readiness::Live),
+        };
+        assert!(live, "the warm volume reaches Live");
+        let mut reader = storage.register().expect("a registration");
+        lookup(&mut reader, &warm::object_key(REMOVED), 4).map(drop)
+    });
+    Loaded {
+        refused,
+        tails: report.suffix_tails,
+        damage: report.suffix_damage,
+        removed,
+    }
+}
+
+#[test]
+fn a_held_clear_command_that_lands_behind_the_next_tenure_s_first_suffix_block_leaves_a_hole_at_its_lsn()
+ {
+    let applied = Loaded {
+        refused: false,
+        tails: 0,
+        damage: 0,
+        removed: Some(Err(LookupError::Missing)),
+    };
+    assert_eq!(loaded_behind_a_held_clear(1, false), applied, "certified");
+    assert_eq!(loaded_behind_a_held_clear(0, false), applied, "uncertified");
+    let damaged = Loaded {
+        refused: true,
+        tails: 0,
+        damage: 1,
+        removed: None,
+    };
+    assert_eq!(loaded_behind_a_held_clear(1, true), damaged);
+    let dropped = Loaded {
+        refused: false,
+        tails: 1,
+        damage: 0,
+        removed: Some(Ok(())),
+    };
+    assert_eq!(loaded_behind_a_held_clear(0, true), dropped);
 }
