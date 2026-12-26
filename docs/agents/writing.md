@@ -23,6 +23,11 @@ units, and a writer breaks a longer line at the end of a sentence. The entry
 of 2026-12-22 under "Guidance" in `docs/DECISIONS.md` names the loader
 behind each bound.
 
+A third case holds `REVIEW.md` to 10,000 UTF-16 code units, the characters
+that Kilo's review service loads of it. No hook counts them:
+`wc -m REVIEW.md` prints the count while the file holds ASCII alone, and the
+last command of the block under [Enforcement](#enforcement) runs the case.
+
 When editing instructions, use `/writing-for-agents` if available. Otherwise:
 
 - Name the consumer, load trigger, required action, and completion gate.

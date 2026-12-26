@@ -2404,7 +2404,9 @@ fn review_policy_fits_the_kilo_guidance_limit() {
     let length = guidance_length(&read(&root().join("REVIEW.md")));
     assert!(
         length <= KILO_GUIDANCE_LIMIT,
-        "REVIEW.md has {length} characters; Kilo truncates past {KILO_GUIDANCE_LIMIT}"
+        "REVIEW.md has {length} UTF-16 code units, {} over the {KILO_GUIDANCE_LIMIT} that Kilo \
+         loads; docs/agents/writing.md states the bound under \"Agent instructions\".",
+        length - KILO_GUIDANCE_LIMIT
     );
 }
 
