@@ -341,6 +341,7 @@ MOUNT_CASE=(
   state::tests::a_watermark_under_a_mount_is_refused_at_the_load_and_at_the_reload_and_keeps_its_bytes
   state::tests::the_link_check_under_a_mount_of_a_file_with_two_names_answers_the_placement
   state::tests::a_marked_stage_beside_a_watermark_under_a_mount_is_kept_for_the_placement_with_no_step
+  state::tests::a_stage_under_a_mount_is_kept_for_its_placement_with_no_step_and_keeps_its_bytes
 )
 readonly MOUNT_CASE
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty

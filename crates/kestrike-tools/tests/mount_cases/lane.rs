@@ -396,7 +396,7 @@ fn each_case_of_the_reconciler_s_library_that_runs_in_a_mount_namespace_is_liste
         .collect();
     mounting.sort();
     listed.sort();
-    assert_eq!(mounting.len(), 3, "{mounting:?}");
+    assert_eq!(mounting.len(), 4, "{mounting:?}");
     assert_eq!(listed, mounting);
 }
 
@@ -574,19 +574,19 @@ fn behind_the_run(gap: &str) -> String {
 }
 
 #[test]
-fn a_list_that_is_not_twenty_four_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
+fn a_list_that_is_not_twenty_five_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
-    let with = |last: &str| [&cases[..23], &[last.to_owned()]].concat();
-    let quoted = format!("'{}'", cases[23]);
+    let with = |last: &str| [&cases[..24], &[last.to_owned()]].concat();
+    let quoted = format!("'{}'", cases[24]);
     let rows = [
         (
-            cases[..23].to_vec(),
-            "MOUNT_CASE lists 23 cases that mount, not twenty-four".to_owned(),
+            cases[..24].to_vec(),
+            "MOUNT_CASE lists 24 cases that mount, not twenty-five".to_owned(),
         ),
         (
             [&cases[..], &["bind::another::case".to_owned()]].concat(),
-            "MOUNT_CASE lists 25 cases that mount, not twenty-four".to_owned(),
+            "MOUNT_CASE lists 26 cases that mount, not twenty-five".to_owned(),
         ),
         (
             with(&cases[1]),
