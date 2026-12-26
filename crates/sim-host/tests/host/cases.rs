@@ -1555,6 +1555,8 @@ fn a_second_runner_under_another_text_for_the_same_metadata_service_exits_and_na
         let other_text = Metadata {
             address: format!("{text}:{port}"),
             id: Arc::clone(&case.metadata.id),
+            held: Arc::clone(&case.metadata.held),
+            asked: Arc::clone(&case.metadata.asked),
         };
         let other = case.dir.join(format!("state-{name}"));
         let cgroup = case.dir.join(format!("cgroup-{name}"));
