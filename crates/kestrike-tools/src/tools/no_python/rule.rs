@@ -848,7 +848,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// it, into another source. So is a call behind the `>` at which the count of `<` and `>` alone
 /// ends a generic list behind `new`, as `Command::new::<{ a > ("python3") }>(x)` holds one
 /// inside the list's braces. A start inside a macro's call is read as the pieces the source
-/// holds, and the reader expands no macro.
+/// holds, and the reader expands no macro. A call of a macro that rewrites its input, or a
+/// macro's text whose parameter gives a bracket, can make a start out of pieces that are
+/// each harmless, and the reader draws no line for it.
 ///
 /// The pieces of the source and the lists the reader makes of them, its constants, where the
 /// search for a constant's value ends from each piece, which [`valued`] records for a source
