@@ -493,7 +493,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             // reported age.
             let stands = |bounds: &ZoneBounds, at_us: u64| {
                 let elapsed_us = at_us.checked_sub(tick.surveyed_us);
-                let aged = |(view, elapsed_us)| nominated(bounds, view, &record, elapsed_us);
+                let aged = |(view, elapsed_us)| nominated(bounds, view, records, host, elapsed_us);
                 standby.zip(elapsed_us).is_some_and(aged)
             };
             if !stands(&self.bounds, tick.now_us) {
