@@ -498,6 +498,12 @@ fn a_refusal_of_a_job_s_options_names_the_first_that_differs_with_both_values() 
     let rate = ("\"rate\" : \"3145728\"", "\"rate\" : \"3145729\"");
     let cases = [
         (
+            nth(OUTPUT, rate.0, 0, "\"rate\" : \"1\\nMEASURE \\\"x\\\"\""),
+            "read",
+            "rate=3145728",
+            "rate=1\\nMEASURE \\\"x\\\"".to_owned(),
+        ),
+        (
             nth(OUTPUT, rate.0, 0, rate.1),
             "read",
             "rate=3145728",

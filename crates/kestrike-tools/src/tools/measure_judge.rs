@@ -96,8 +96,8 @@ const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE
        measure-judge fio-shape --workload FILE --shape FILE --devices FILE --output FILE
                                [--receipt FILE]
        measure-judge --help
---help prints this text on standard output and exits 0. A usage fault prints its cause and the
-usage lines of its subcommand on standard error.
+--help prints this text on standard output and exits 0, or 3 where that write returns an error.
+A usage fault prints its cause and the usage lines of its subcommand on standard error.
 On the measurement road this tool stands behind measure-trace and ahead of measure-raw:
 docs/agents/tools.md, section The measurement road.
 The raw- figures are fio's: fio times an operation from its submission on its own clock. Under a

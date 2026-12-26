@@ -63,7 +63,7 @@ pub(super) const USAGE: &str = "usage: measure-raw
        measure-raw --help
 One raw-mode measure of a cell: the steps of measure-judge fio-run, then the judgement of
 measure-judge fio over the receipt that run published. --help prints this text on standard
-output and exits 0. With no argument the command reads
+output and exits 0, or 1 where that write returns an error. With no argument the command reads
 these variables, each UTF-8:
   KESTRIKE_CELL_RUN       the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CLASS     baseline, noise, characterization or candidate

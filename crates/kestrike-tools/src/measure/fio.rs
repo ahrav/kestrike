@@ -1154,8 +1154,10 @@ fn judged(
                 format!("{key}={given}")
             });
             let output = match output {
-                Some((key, Value::Text(text))) => format!("{key}={text}"),
-                Some((key, _)) => format!("{key} with a value that is no text"),
+                Some((key, Value::Text(text))) => {
+                    format!("{}={}", key.escape_debug(), text.escape_debug())
+                }
+                Some((key, _)) => format!("{} with a value that is no text", key.escape_debug()),
                 None => "no option".to_owned(),
             };
             let first = format!("the job file gives {file} and the output gives {output}");

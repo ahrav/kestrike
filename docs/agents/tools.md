@@ -4003,8 +4003,8 @@ projection and to a refusal with none of Cargo's output.
 
 A measurement leads from a workload file to a judged run of one cell and to a judged pair. The
 table lists each tool that the launcher lists under `measure-` and the cell's binary
-`kestrike-measure`, in the order a run takes them, with what each reads and writes. Each tool's
-usage text names the tool before it and the tool behind it on this road.
+`kestrike-measure`, in the order a run takes them, with what each reads and writes. The usage
+text of each `measure-` tool names the tool before it and the tool behind it on this road.
 
 | Step | Tool | Reads | Writes |
 | --- | --- | --- | --- |

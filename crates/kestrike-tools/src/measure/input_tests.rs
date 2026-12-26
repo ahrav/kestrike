@@ -47,17 +47,17 @@ fn the_target_is_64_bit_linux_on_x86_64_or_aarch64() {
 fn a_usage_fault_states_its_cause_and_the_usage_lines_of_its_subcommand() {
     use super::{fault, helps};
     let usage = "usage: tool one --a FILE\n       tool two --b FILE\n                --c FILE\n       \
-                 tool --help\nA sentence.\n       tool three";
+                 tool two --d FILE\n       tool --help\nA sentence.\n       tool three";
     let args = |words: &[&str]| -> Vec<std::ffi::OsString> {
         words.iter().map(std::ffi::OsString::from).collect()
     };
     let every = "tool: why\nusage: tool one --a FILE\n       tool two --b FILE\n                --c \
-                 FILE\n       tool --help\n";
+                 FILE\n       tool two --d FILE\n       tool --help\n";
     let cases: [(&[&str], &str); 7] = [
         (&["one", "--x"], "tool: why\nusage: tool one --a FILE\n"),
         (
             &["two"],
-            "tool: why\nusage: tool two --b FILE\n                --c FILE\n",
+            "tool: why\nusage: tool two --b FILE\n                --c FILE\n       tool two --d FILE\n",
         ),
         (&["--help", "--help"], "tool: why\nusage: tool --help\n"),
         (&[], every),
