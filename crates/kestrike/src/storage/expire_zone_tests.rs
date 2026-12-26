@@ -1,12 +1,13 @@
 //! The expiry sweep's zones: a zone whose bound no sample has reached costs
 //! the sweep one visit, a bind lowers the bound of the zone it lands in, and
 //! the bound a zone's end publishes holds every deadline bound into the zone
-//! while the cursor was inside it.
+//! while the cursor was inside it; and a table of one zone is walked as the
+//! volume's bound alone has it walked.
 
 use super::AllocationId;
 use super::budget::WorkBudget;
 use super::evict::{SELECT_MIN, SELECT_PER_VISIT};
-use super::evict_tests::drain;
+use super::evict_tests::{drain, ready};
 use super::expire_tests::{earliest_deadline, expire, in_flight_and_cursor, removed, roomy, ticks};
 use super::lookup_tests::{body, publish, remove};
 use super::owner::Storage;
@@ -155,5 +156,36 @@ fn a_bind_behind_the_cursor_is_in_the_bound_its_zone_publishes() {
     assert_eq!(earliest_deadline(&storage), 70);
     ticks(&storage, &[Some(70)]);
     assert_eq!(to_rest(&storage).0, [freed]);
+    drain(&storage);
+}
+
+/// A table of one zone is walked slot by slot, as the volume's bound alone
+/// has it walked. The third step passes the table's end, where the wrap
+/// publishes 100 as the volume's bound and as the one zone's, and walks the
+/// three slots before its start: eight visits for eight slots, the cursor
+/// back where it began.
+///
+/// A sweep that passed the one zone whole behind that wrap would be charged
+/// six visits and leave the cursor at slot 0.
+#[test]
+fn a_table_of_one_zone_is_walked_slot_by_slot() {
+    let storage = ready(8);
+    for (n, deadline) in [(0, 100), (1, 100), (2, 10)] {
+        let id = publish(&storage, key_of(n), deadline * SECOND, &body(1));
+        assert_eq!(id.slot_index(), n, "the fixture's slots");
+    }
+    ticks(&storage, &[Some(50)]);
+    let first = expire(&storage);
+    assert_eq!((removed(&first), first.visited), (Some(2), 3));
+    // The wrap of the second step republishes the removed deadline.
+    let second = expire(&storage);
+    assert_eq!((removed(&second), second.visited), (None, 8));
+    assert_eq!(earliest_deadline(&storage), 10);
+    let third = expire(&storage);
+    assert_eq!((removed(&third), third.visited), (None, 8));
+    assert!(third.wrapped && !third.budget_exhausted);
+    assert_eq!(in_flight_and_cursor(&storage).1, 3);
+    assert_eq!(earliest_deadline(&storage), 100);
+    assert_eq!(expire(&storage).visited, 0);
     drain(&storage);
 }
