@@ -358,7 +358,7 @@ fn the_clients_slots_and_boxes_recover_once_released() {
     });
 }
 
-/// The owner counts active and draining GETs against the peer's two-request share. After the client retires a cancelled GET, that GET's record retains its share until its device read finishes.
+/// The owner counts active and draining GETs against the peer's two-request share. After the client retires a cancelled GET, that GET's record retains its share until its device read finishes. Once the device runs both reads, a GET issued right behind the surviving GET's completion at the client completes: the owner frees the share by then, with no later turn of its own.
 #[test]
 fn the_peers_share_recovers_once_its_reads_finish() {
     scene(8, |mut scene| {
@@ -400,7 +400,6 @@ fn the_peers_share_recovers_once_its_reads_finish() {
         let mut held = Vec::new();
         assert_eq!(scene.finish(second, &mut held), Some(Outcome::Complete));
         assert_eq!(joined(&held), object(2));
-        scene.settle();
         assert_eq!(scene.get(1), Some(Outcome::Complete), "the share freed");
         scene.shut_down();
     });
