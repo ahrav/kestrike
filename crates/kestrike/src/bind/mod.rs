@@ -484,13 +484,13 @@ pub(crate) use authority::{
 pub(crate) use authority::{authority_directory, private_read};
 #[cfg(test)]
 pub(crate) use behind_open::STAND_IN_READ;
-#[cfg(test)]
-pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
     Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
     private_state_dir, shell_word,
 };
+#[cfg(test)]
+pub(crate) use binder::{OPENED, STAND_IN_TYPE};
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};

@@ -854,8 +854,10 @@ fn an_arena_of_the_nvme_kind_s_first_shape_with_no_reservation_pool_asks_for_two
     assert_eq!(
         refused_arena(None, &shape),
         format!(
-            "arena: the Map of 2 hugepages of 2 MiB on node 0 failed: {}; reserve 2 free 2 MiB pages on node 0 \
-             beyond the native environment's draw from the same pool, and run again",
+            "arena: the Map of 2 hugepages of 2 MiB on node 0 failed: {}, as it does where the pages run short \
+             there or this process's hugetlb control group is at its reservation limit (hugetlb.2MB.rsvd.max); \
+             reserve 2 free 2 MiB pages on node 0 beyond the native environment's draw from the same pool, or \
+             raise that limit, and run again",
             std::io::Error::from_raw_os_error(libc::ENOMEM)
         )
     );

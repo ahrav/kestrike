@@ -3547,21 +3547,19 @@ type Replaced = (std::path::PathBuf, std::path::PathBuf);
 
 thread_local! {
     static REPLACED: std::cell::RefCell<Option<Replaced>> = const { std::cell::RefCell::new(None) };
+    static WALKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The state-directory rule reads the filesystem type through the directory descriptor opened with
-/// `O_DIRECTORY`. At that read, `replaces_behind_the_rule` moves the directory aside and creates a mode `0o755`
-/// directory at the state path.
+/// The test's `OPENED` hook sets `WALKED`, marking the next `replaces_behind_the_rule` call as a walk read. At
+/// the first other type read of the state directory, `replaces_behind_the_rule` moves the directory aside and
+/// creates a mode `0o755` directory at the state path.
 fn replaces_behind_the_rule(
     file: std::os::fd::BorrowedFd<'_>,
 ) -> std::io::Result<crate::bind::local_fs::Magic> {
-    use std::os::fd::AsRawFd;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    // SAFETY: `F_GETFL` takes no argument and reads the status flags of the borrowed descriptor.
-    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    let walked = WALKED.replace(false);
     let own = std::fs::File::from(file.try_clone_to_owned()?).metadata()?;
-    let due = flags >= 0
-        && flags & libc::O_DIRECTORY != 0
+    let due = !walked
         && REPLACED.with_borrow(|replaced| {
             replaced.as_ref().is_some_and(|(state, _)| {
                 std::fs::metadata(state)
@@ -3583,9 +3581,11 @@ fn a_state_directory_replaced_behind_its_check_gets_no_lock_file_and_the_checked
     let state = state_dir(&base, 0o700);
     let aside = base.join("aside");
     REPLACED.set(Some((state.clone(), aside.clone())));
+    crate::bind::OPENED.set(Some(Box::new(|_: &Path| WALKED.set(true))));
     let reader = crate::bind::fixture::StandInType::set(replaces_behind_the_rule);
     let locked = super::bound::owner_lock(&state.join("mappings")).map(drop);
     drop(reader);
+    crate::bind::OPENED.set(None);
     let ran = REPLACED.take().is_none();
     let found = (
         locked,

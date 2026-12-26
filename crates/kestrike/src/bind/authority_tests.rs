@@ -7741,34 +7741,28 @@ fn swapping_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::l
     super::local_fs::type_of(file)
 }
 
-/// The device and inode of a directory, whether a type read through a descriptor opened with `O_DIRECTORY`
-/// fails, and the number of reads through such descriptors so far.
-type Opened = ((u64, u64), bool, usize);
+/// The device and inode of a directory, whether a type read of it outside the walk fails, and the number of
+/// such reads so far.
+type Own = ((u64, u64), bool, usize);
 
 thread_local! {
-    static OPENED: std::cell::Cell<Option<Opened>> = const { std::cell::Cell::new(None) };
+    static OWN: std::cell::Cell<Option<Own>> = const { std::cell::Cell::new(None) };
+    static WALKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// `opened_reads` counts type reads on `O_DIRECTORY` descriptors for the tracked directory and returns `EIO` for
-/// those reads when `fails` is true.
-fn opened_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
-    use std::os::fd::AsRawFd;
+/// The test's `OPENED` hook sets `WALKED`, marking the next `own_reads` call as a walk read. `own_reads` counts
+/// every other type read of the tracked directory and returns `EIO` for those reads when `fails` is true.
+fn own_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
+    let walked = WALKED.replace(false);
     let meta = fs::File::from(file.try_clone_to_owned()?).metadata()?;
-    let Some((at, fails, seen)) = OPENED
-        .get()
-        .filter(|(at, ..)| *at == (meta.dev(), meta.ino()))
+    let Some((at, fails, seen)) = OWN.get().filter(|(at, ..)| *at == (meta.dev(), meta.ino()))
     else {
         return super::local_fs::type_of(file);
     };
-    // SAFETY: `F_GETFL` takes no argument and reads the status flags of the borrowed descriptor.
-    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
-    if flags < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    if flags & libc::O_DIRECTORY == 0 {
+    if walked {
         return Ok(libc::XFS_SUPER_MAGIC);
     }
-    OPENED.set(Some((at, fails, seen + 1)));
+    OWN.set(Some((at, fails, seen + 1)));
     match fails {
         true => Err(std::io::Error::from_raw_os_error(libc::EIO)),
         false => Ok(libc::XFS_SUPER_MAGIC),
@@ -7781,11 +7775,13 @@ fn the_path_rule_refuses_a_failed_type_read_of_the_descriptor_it_opened() {
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let meta = fs::metadata(&setup.state).unwrap();
     let judged = |fails: bool| {
-        OPENED.set(Some(((meta.dev(), meta.ino()), fails, 0)));
-        let reader = StandInType::set(opened_reads);
+        OWN.set(Some(((meta.dev(), meta.ino()), fails, 0)));
+        super::binder::OPENED.set(Some(Box::new(|_: &Path| WALKED.set(true))));
+        let reader = StandInType::set(own_reads);
         let judged = super::authority_directory(&setup.state);
         drop(reader);
-        let seen = OPENED.take().map(|(_, _, seen)| seen);
+        super::binder::OPENED.set(None);
+        let seen = OWN.take().map(|(_, _, seen)| seen);
         (judged, seen)
     };
     assert_eq!(
@@ -7794,8 +7790,8 @@ fn the_path_rule_refuses_a_failed_type_read_of_the_descriptor_it_opened() {
             (Ok(owner), Some(1)),
             (Err(AdmissionError::StateDirectory), Some(1))
         ],
-        "(the path rule, the type reads through a descriptor of the state directory opened with `O_DIRECTORY`) \
-         with every read answered XFS, then with that descriptor's read failed"
+        "(the path rule, the type reads of the state directory outside the walk) with every read answered \
+         XFS, then with that read failed"
     );
 }
 
