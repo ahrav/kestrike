@@ -5067,6 +5067,147 @@
       "reference": "quint/binder.qnt at the constants crates/kestrike-tools/src/quint_check/binder.rs states; crates/kestrike-tools/src/quint_check/binder.rs defines the property and the two witnesses in the instance text of their cases and holds the three text replacements of the model's copy; quint/README.md states the finite instance and the failure model"
     },
     {
+      "id": "binding-end-model",
+      "property": "binding-end-model-end-binds; END-BINDS; EndBinds; BindsInTheEndingWrite; EndBindsAFreeInstance; NoRowRefuses; TakenRefuses; EndedTakesNone; NoLiveAttachTakesNone; BoundTakesNoSecond; GoneNamesItsInstance; OneEntryBindsAnInstance; WitnessHolds; KindMovesForward; EndReturnsBehindItsWriteBack; RefusedWritesNothing",
+      "transition": "quint/endbind.qnt: Reconciler::end_attach_bound and end_attach, with the instance the caller's directory lists for the host or none as a free argument, and Reconciler::detachable followed by release_attach, one store request per step on two processes, over one volume record whose entries each bind an instance or none; an end reads the volume record, reads the shard record, writes the volume record at the version of its first read and writes the shard record back at the version of its second, and over an entry it finds ended it goes from the shard read to the write-back; with exact-version writes, a write whose reply is lost with or without its commit, one held write delivered later, any other writer of the shard record (touch), which raises its version and changes no field, and any other writer's proposal of an instance for an entry (bind) in a write that keeps the entry's kind or moves it forward, which commits where the instance clause of the volume record's successor rule (VolumeRecord::succeeds) admits it; from four roots: stuck (the owner's and host 2's attaches bind their instances and host 3's binds none), free (host 2's gone entry binds an instance behind its later attach, which binds none, as host 3's does), stored (a record no end leaves: an ended entry that binds none, and an attach that binds none behind its host's detach and later attach) and ended (stuck once host 2's entry ended as it stood)",
+      "invariant": "in every history of 9 steps from the stuck and ended roots and of 8 steps from the free and stored roots: every ended entry that the root did not hold ended names an instance (EndBinds, END-BINDS); a write of an end changes an entry's instance only as it moves the entry from attach to ended (BindsInTheEndingWrite); the instance a write of an end gives an entry is bound by no other attach or ended entry of the record the write lands on, a held write delivered later included (EndBindsAFreeInstance); the volume read of an end of a host other than the owner whose live attach binds none leaves the end holding a refusal and the record as it was, where the directory lists no row for the host (NoRowRefuses) and where an attach or ended entry binds the instance it lists (TakenRefuses); an ended or gone entry keeps the instance it holds, none included (EndedTakesNone); an attach that is not its host's live attach keeps the instance it holds (NoLiveAttachTakesNone); an entry that binds an instance keeps it (BoundTakesNoSecond); every gone entry that the root did not hold gone names an instance (GoneNamesItsInstance); no two attach or ended entries bind one instance, from each of the four roots, whose records hold no such two (OneEntryBindsAnInstance); no gone mark's second read refuses over a moved entry (WitnessHolds); an entry's kind stays, or moves from attach to ended or from ended to gone (KindMovesForward); an end returns ended or found in the step that commits its write of the shard record at the version it read (EndReturnsBehindItsWriteBack); and an end that holds a refusal of its volume read stands ahead of its shard read, an end at its volume write ends an attach under a named instance, and an end at its shard write stands behind an entry that reads ended or gone (RefusedWritesNothing); each of the 36 reach cases finds a schedule to its witness under the root that reaches it, and each of the four directed runs holds safety on its recipe and reaches its stated end; each of the nineteen mutants, one text replacement of the model, ends in a violation of the invariant its control names at the last step of its recipe, and the mutant end-counts-a-gone-instance, an end that counts a gone entry's instance as taken, completes the search of the free root with BoundToAGoneEntrysInstance and FirstInstanceAGoneEntryHeld unreached. LIMITS: a finite check of the model at its bounds and of no code; the model holds no recorded pair, no shard record whose value changes, no directory lookup of the detach judge, no listing, no new entry, no second held write and no write that changes two entries; the record binding-end-trace-correspondence holds the reconciler to the model's committed schedules",
+      "job": "quint",
+      "tests": [
+        "endbind-typecheck",
+        "endbind-stuck-safety",
+        "endbind-stuck-reach-EndedAsItStands",
+        "endbind-stuck-reach-BoundInTheEndingWrite",
+        "endbind-stuck-reach-EndReturned",
+        "endbind-stuck-reach-WriteBackRefused",
+        "endbind-stuck-reach-WriteBackUnknownCommitted",
+        "endbind-stuck-reach-HeldWriteBackCommitted",
+        "endbind-stuck-reach-HeldWriteBackRefused",
+        "endbind-stuck-reach-EndRefusedWithNoRow",
+        "endbind-stuck-reach-EndRefusedOverALiveAttachsInstance",
+        "endbind-stuck-reach-EndRefusedForTheOwner",
+        "endbind-stuck-reach-EndWriteRefused",
+        "endbind-stuck-reach-GoneRefusedWithNoWitness",
+        "endbind-stuck-reach-UnknownCommitted",
+        "endbind-stuck-reach-UnknownLost",
+        "endbind-stuck-reach-Held",
+        "endbind-stuck-reach-DeliveryCommitted",
+        "endbind-stuck-reach-DeliveryRefused",
+        "endbind-stuck-reach-FirstInstanceAsItStaysAnAttach",
+        "endbind-stuck-reach-FirstInstanceInTheWriteThatEndsIt",
+        "endbind-stuck-reach-SecondInstanceRefused",
+        "endbind-stuck-reach-LostInstanceRefused",
+        "endbind-stuck-reach-FirstInstanceRefusedOverALiveAttachsInstance",
+        "endbind-free-safety",
+        "endbind-free-reach-BoundToAGoneEntrysInstance",
+        "endbind-free-reach-FirstInstanceAGoneEntryHeld",
+        "endbind-stored-safety",
+        "endbind-stored-reach-InstanceRefusedOnAnEndedEntry",
+        "endbind-stored-reach-InstanceRefusedOnAHiddenAttach",
+        "endbind-stored-reach-EndFoundAStoredEntry",
+        "endbind-stored-reach-NoWitnessForAStoredEntry",
+        "endbind-stored-reach-HiddenAttachStaysAsTheLiveOneEnds",
+        "endbind-ended-safety",
+        "endbind-ended-reach-EndFoundTheEntryEnded",
+        "endbind-ended-reach-EndRefusedOverAnEndedEntrysInstance",
+        "endbind-ended-reach-EndRefusedWithNoLiveEntry",
+        "endbind-ended-reach-GoneMarked",
+        "endbind-ended-reach-GoneFound",
+        "endbind-ended-reach-FirstInstanceRefusedOverAnEndedEntrysInstance",
+        "endbind-ended-reach-GoneWriteRefused",
+        "endbind-run-binding-end",
+        "endbind-run-binding-end-reached",
+        "endbind-run-racing-ends",
+        "endbind-run-racing-ends-reached",
+        "endbind-run-gone-instance-is-free",
+        "endbind-run-gone-instance-is-free-reached",
+        "endbind-run-stored-record",
+        "endbind-run-stored-record-reached"
+      ],
+      "controls": [
+        {
+          "test": "endbind-mutant-end-drops-the-binding",
+          "violation": "violation EndBinds"
+        },
+        {
+          "test": "endbind-mutant-end-without-a-row-ends-unbound",
+          "violation": "violation EndBinds"
+        },
+        {
+          "test": "endbind-mutant-binding-ahead-of-the-end",
+          "violation": "violation BindsInTheEndingWrite"
+        },
+        {
+          "test": "endbind-mutant-end-binds-a-taken-instance-twice",
+          "violation": "violation EndBindsAFreeInstance"
+        },
+        {
+          "test": "endbind-mutant-held-end-lands-on-a-moved-record",
+          "violation": "violation EndBindsAFreeInstance"
+        },
+        {
+          "test": "endbind-mutant-end-without-a-row",
+          "violation": "violation NoRowRefuses"
+        },
+        {
+          "test": "endbind-mutant-end-binds-a-taken-instance",
+          "violation": "violation TakenRefuses"
+        },
+        {
+          "test": "endbind-mutant-rule-binds-an-ended-entry",
+          "violation": "violation EndedTakesNone"
+        },
+        {
+          "test": "endbind-mutant-rule-binds-a-hidden-attach",
+          "violation": "violation NoLiveAttachTakesNone"
+        },
+        {
+          "test": "endbind-mutant-rule-binds-a-second-instance",
+          "violation": "violation BoundTakesNoSecond"
+        },
+        {
+          "test": "endbind-mutant-rule-binds-an-ended-entrys-instance",
+          "violation": "violation OneEntryBindsAnInstance"
+        },
+        {
+          "test": "endbind-mutant-rule-binds-a-live-attachs-instance",
+          "violation": "violation OneEntryBindsAnInstance"
+        },
+        {
+          "test": "endbind-mutant-rule-moves-a-witnessed-entry",
+          "violation": "violation WitnessHolds"
+        },
+        {
+          "test": "endbind-mutant-rule-rebinds-a-witnessed-entry",
+          "violation": "violation WitnessHolds"
+        },
+        {
+          "test": "endbind-mutant-rule-moves-an-attach-to-gone",
+          "violation": "violation KindMovesForward"
+        },
+        {
+          "test": "endbind-mutant-end-returns-over-a-refused-write-back",
+          "violation": "violation EndReturnsBehindItsWriteBack"
+        },
+        {
+          "test": "endbind-mutant-found-end-skips-the-write-back",
+          "violation": "violation EndReturnsBehindItsWriteBack"
+        },
+        {
+          "test": "endbind-mutant-end-drops-its-refusal",
+          "violation": "violation RefusedWritesNothing"
+        },
+        {
+          "test": "endbind-mutant-witness-without-an-instance",
+          "violation": "violation GoneNamesItsInstance"
+        },
+        {
+          "test": "endbind-mutant-end-counts-a-gone-instance",
+          "violation": "ok unreached"
+        }
+      ],
+      "reference": "quint/endbind.qnt at BOUND 9 in the stuck and ended roots and BOUND 8 in the free and stored roots, which crates/kestrike-tools/src/quint_check/endbind.rs states, with each run's and each mutant's BOUND its recipe's length; each safety case covers every schedule of the model's step from its root up to its bound; a reach case finds one schedule that reaches its witness; each directed run holds runSafety on its recipe alone, at the recipe's length, and its reached case finds that recipe's stated end; each mutant is one text replacement of the model's copy; the typecheck checks the model's types and no schedule; the replay of the committed schedules against the reconciler is the workspace job's, under the record binding-end-trace-correspondence"
+    },
+    {
       "id": "binding-end-trace-correspondence",
       "property": "binding-end-committed-schedules-replay-end-binds",
       "transition": "29 committed ITF schedules under crates/kestrike/src/failover/endbind_replay_fixtures, replayed through Reconciler::end_attach_bound, end_attach, detachable and release_attach over the simulated store, each operation on its own thread behind a proxy store that parks every request until the schedule's step answers it, a gone mark's two calls taking the shard record the replay reads from its store at the step that begins the mark, and, for a schedule's bind, through the driver's own read of the volume record and Client::replace of it with one entry's kind and instance changed, which VolumeRecord::succeeds judges, and, for its touch, through the driver's own read of the shard record and Client::replace of it unchanged",
@@ -5086,7 +5227,7 @@
           "violation": "write at 23: result ok, modeled condition"
         }
       ],
-      "reference": "the schedules are committed files: each records the digest of quint/endbind.qnt, which the replay compares with the file's bytes, the tool endbind_fixtures writes each schedule from the declaration of crates/kestrike-tools/src/quint_check/endbind.rs, and no lane of this tree runs that tool or checks the model; the model holds no listing, and the replay hands each end that binds the one directory row of the step's host, under the instance of the step's lookup, and an empty listing, under which the listing's check of the end (BIND-LISTED) refuses nothing, so no schedule reaches RowUnlisted; agreement of the code with the committed schedules alone"
+      "reference": "the schedules are committed files: each records the digest of quint/endbind.qnt, which the replay compares with the file's bytes, the tool endbind_fixtures writes each schedule from the declaration of crates/kestrike-tools/src/quint_check/endbind.rs, no lane of this tree runs that tool, and the quint job checks the model under the record binding-end-model; the model holds no listing, and the replay hands each end that binds the one directory row of the step's host, under the instance of the step's lookup, and an empty listing, under which the listing's check of the end (BIND-LISTED) refuses nothing, so no schedule reaches RowUnlisted; agreement of the code with the committed schedules alone"
     },
     {
       "id": "boot-nonce-requires-complete-entropy",

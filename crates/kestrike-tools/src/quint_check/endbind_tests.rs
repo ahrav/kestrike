@@ -424,40 +424,62 @@ fn an_empty_invariant_stands_as_an_empty_argument() {
 }
 
 #[test]
-fn the_recorded_replay_row_has_no_command_and_the_dispatch_knows_no_endbind() {
+fn the_recorded_replay_row_has_no_command_and_the_dispatch_gives_the_family_s_inputs_and_argv() {
     let row = rows("cases")
         .into_iter()
         .find(|r| text(get(r, "name")) == "endbind-replay")
         .unwrap();
     let replay = Case::try_from(fields(&row)).unwrap();
+    let refused = "endbind-replay: the endbind replay has no declared command";
+    let (quint, evidence) = (OsStr::new("quint"), Path::new("/evidence"));
     assert_eq!(
-        command(
-            &replay,
-            OsStr::new("quint"),
-            Path::new("/evidence"),
-            Some(9999)
-        )
-        .unwrap_err()
-        .to_string(),
-        "endbind-replay: the endbind replay has no declared command"
-    );
-    let typecheck = case_named("endbind-typecheck");
-    assert_eq!(inputs(&typecheck, &source()).unwrap().len(), 2);
-    assert_eq!(
-        DISPATCH
-            .inputs(&typecheck, &source())
+        command(&replay, quint, evidence, Some(9999))
             .unwrap_err()
             .to_string(),
-        "endbind-typecheck: unknown family endbind"
+        refused
     );
     assert_eq!(
         DISPATCH
-            .family_checks(&typecheck)
-            .err()
-            .unwrap()
+            .command(&replay, quint, evidence, Some(9999), None)
+            .unwrap_err()
             .to_string(),
-        "endbind-typecheck: unknown family endbind"
+        refused
     );
+    let listed = DISPATCH.cases(&source()).unwrap();
+    let own: Vec<&Case> = listed
+        .iter()
+        .filter(|case| case.fields().family == NAME)
+        .collect();
+    assert_eq!(own.len(), 69);
+    assert!(
+        own.iter()
+            .all(|case| case.fields().command != Command::Replay)
+    );
+    for (listed, declared) in own.into_iter().zip(cases().unwrap()) {
+        let name = &declared.fields().name;
+        assert_eq!(&listed.fields().name, name);
+        assert_eq!(
+            DISPATCH.inputs(listed, &source()).unwrap(),
+            inputs(&declared, &source()).unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            DISPATCH
+                .command(listed, quint, evidence, Some(9999), None)
+                .unwrap(),
+            command(&declared, quint, evidence, Some(9999)).unwrap(),
+            "{name}"
+        );
+    }
+    let names: Vec<&str> = listed.iter().map(|c| c.fields().name.as_str()).collect();
+    let first = names.iter().position(|name| *name == "endbind-typecheck");
+    let first = first.unwrap();
+    assert!(
+        names[first - 1].starts_with("creation-"),
+        "{}",
+        names[first - 1]
+    );
+    assert_eq!(names[first + 69], "standbys-typecheck");
 }
 
 #[test]
