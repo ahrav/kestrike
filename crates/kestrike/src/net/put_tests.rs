@@ -10518,7 +10518,7 @@ fn covering(
 }
 
 /// The owner's live requests, the BEGINs that acquired fill authority and the payload writes submitted.
-fn attempts(scene: &Scene<'_, '_>) -> (u32, u64, u64) {
+pub(super) fn attempts(scene: &Scene<'_, '_>) -> (u32, u64, u64) {
     (
         scene.live(),
         scene.owner.put_report().begun,
@@ -10527,7 +10527,7 @@ fn attempts(scene: &Scene<'_, '_>) -> (u32, u64, u64) {
 }
 
 /// A BEGIN of key `name` that names `version` in its offset word.
-fn named_begin(scene: &mut Scene<'_, '_>, at: u64, name: u8, version: u64) -> Header {
+pub(super) fn named_begin(scene: &mut Scene<'_, '_>, at: u64, name: u8, version: u64) -> Header {
     scene.frame(1, Kind::PutBegin, at, name, |header| {
         header.remaining_ms = 10_000;
         header.offset = version;
@@ -10878,6 +10878,12 @@ fn held_invalidates_cap_and_clear_on_withdrawal() {
             .owner
             .invalidate_interval(&key(200), versions(3, 3), 4, &mut budget);
         assert_eq!(over.err(), Some(crate::storage::InvalidateError::Contended));
+        let report = scene.owner.report();
+        assert_eq!(
+            (report.invalidations_full, report.invalidations_unrecorded),
+            (1, 0),
+            "the owner counts the INVALIDATE refused at the full held list, apart from one its suffix refuses"
+        );
         assert_eq!(
             scene
                 .owner
@@ -11752,13 +11758,11 @@ fn a_kept_invalidated_outlives_each_drop_of_the_held_entries_and_leaves_with_its
         assert_eq!((covered, acknowledged), (Ok(()), vec![]));
     };
     let withdrawn_coverage: Apply = |scene, (store, client)| {
-        let mut other = crate::storage::store_tests::client(store);
-        let read = other.read::<CoveragePage>(Key::Page(shard(), 0)).unwrap();
         let undecodable = CoveragePage {
             entries: vec![0; 3],
-            ..read.value().clone()
+            ..crate::storage::store_tests::page(store, 0)
         };
-        other.replace(&read, undecodable).unwrap();
+        crate::storage::store_tests::plant_page(store, Key::Page(shard(), 0), &undecodable);
         let covered = scene.owner.cover_pending(client, &mut Vec::new(), 0);
         assert_eq!(covered, Err(Withdraw::Malformed { page: 0 }));
         assert_eq!(scene.owner.authority_report().withdrawal, None);
