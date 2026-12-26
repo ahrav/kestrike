@@ -2529,10 +2529,16 @@ What the read does not see:
   or ahead of any
   connect, and that the owner's process then ended by its own exit, with no owner process of the shard running
   on `{bind_host}`. Fourth, the owner's operator's account of this binding since the bind: every invocation
-  of the owner on it, each with its start and its end, each ended by its own exit; what starts the owner, a
+  of the owner on it, each with its start, its end and the evidence that its custody ended: that it took no
+  controller, since it refused ahead of any connect or its refused attach returned through the wrapper, or
+  that its stop and its detach completed. A process's own exit is not that evidence: a caller outside the
+  wrapper returns behind a refused detach and exits by itself, and a soak that exits 2 behind a refused stop,
+  unregistration or detach has ended abruptly. An escalation of custody that stands open from an earlier
+  invocation carries forward and bars the release. The account names as well what starts the owner, a
   unit's supervisor and a launcher among them; and that no owner of the shard is started on `{bind_host}`, by
   a supervisor either, from the account until this operator reports the release returned or the step ended
-  with none. An earlier end that is not resolved, as of a parked invocation that was killed, a launcher that
+  with none. An earlier invocation whose custody is not shown ended, as a parked invocation that was killed,
+  a launcher that
   is not accounted for and a hold on new starts that cannot be kept are each a veto on the release.
   A release needs step 3's verified result for this binding as well: on the present boot
   the bind of `{bind_state_dir}` printed `bound` and exited 0, its read of the record and its devices printed
@@ -2606,8 +2612,9 @@ What the read does not see:
     and a veto, or a confirmation or an account that did not come whole
     within `{bind_wait}`: the owner attaches outside the wrapper that holds custody (`attach_or_hold`),
     as a case of the hardware lane does, or its path is not known; the owner's process ended by a panic or was
-    killed; the owner recorded a stop as unproven; the detach is not known; an earlier invocation's end is not
-    resolved; a launcher is not accounted for; the hold on new starts cannot be kept; or the word did not
+    killed; the owner recorded a stop as unproven; the detach is not known; an earlier invocation's custody is
+    not shown ended, whatever its exit, or an escalation of its custody stands open; a launcher is not
+    accounted for; the hold on new starts cannot be kept; or the word did not
     come. An exit
     of the process, at whatever status, lifts none of them. Run no release, start no new
     bind, leave the bind and every process as they are, and escalate to `{escalation_owner}` with the owner's
