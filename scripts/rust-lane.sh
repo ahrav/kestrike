@@ -2761,7 +2761,7 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name resolved refusal made head started
+  local prefix workers code=0 shard=$1 names name resolved refusal made head started read=0
   local kind=run
   local -a argv identity=() artifact=() sources=() inputs=() built old=()
   # The lane must read HEAD from the checkout that `judge-quint sources` checks.
@@ -2842,9 +2842,12 @@ quint() {
   export PATH="$prefix/jdk/bin:$prefix/node/bin:$PATH" QUINT_HOME="$prefix/home"
   # An empty revision represents an unborn HEAD to `judge-quint sources`. `LC_ALL=C` keeps Git's failure line
   # untranslated for the comparison. The lane aborts on any other `show-ref` failure.
-  if head=$("${own[@]}" LC_ALL=C git show-ref --verify --hash HEAD 2>&1); then
+  head=$(deadline 60s "${own[@]}" LC_ALL=C git show-ref --verify --hash HEAD 2>&1) || read=$?
+  if [ "$read" -eq 0 ]; then
     [[ $head =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] \
       || fail "git show-ref printed no commit ID for HEAD: ${head%%$'\n'*}"
+  elif [ "$read" -eq 124 ]; then
+    fail "git show-ref --verify --hash HEAD did not end within its 60s deadline"
   elif [ "$head" = "fatal: 'HEAD' - not a valid ref" ]; then
     head=
   else
@@ -2897,8 +2900,10 @@ fuzz() {
     > "$EVIDENCE/pins.txt"
   target_dir fuzz
   mkdir -p "$EVIDENCE/seeds" "$EVIDENCE/artifacts"
-  git -C "$dir" ls-files -z corpus/frame | (cd "$dir" && xargs -0 -I{} cp {} "$EVIDENCE/seeds/")
-  seeds=$(git -C "$dir" ls-files corpus/frame | wc -l)
+  deadline 60s git -C "$dir" ls-files -z corpus/frame | (cd "$dir" && xargs -0 -I{} cp {} "$EVIDENCE/seeds/") \
+    || fail "git ls-files could not list the frame corpus under its 60s deadline, or the copy of its seeds failed"
+  seeds=$(deadline 60s git -C "$dir" ls-files corpus/frame | wc -l) \
+    || fail "git ls-files could not list the frame corpus under its 60s deadline"
   printf '{"seeds": %s}\n' "$seeds" > "$EVIDENCE/fuzz.json"
   # The pinned nightly's rustdoc fails a `compile_fail` block whose stated error code the compiler does not give;
   # the pinned stable's, under which the workspace lane runs the doctests, checks only that the block fails to
@@ -3383,9 +3388,10 @@ plants() {
 # or more in a directory of the store that the checkout no longer holds, as a removed plant's, makes nothing due.
 # A moved file counts under both of its names.
 plants_due() {
-  local base=${1:-origin/main} cargo
-  git rev-parse --verify --quiet "$base^{commit}" > /dev/null \
-    || { echo "plants-due: $base names no commit" >&2; exit 2; }
+  local base=${1:-origin/main} cargo named=0
+  deadline 60s git rev-parse --verify --quiet "$base^{commit}" > /dev/null || named=$?
+  [ "$named" -ne 124 ] || { echo "plants-due: git rev-parse did not end within its 60s deadline" >&2; exit 2; }
+  [ "$named" -eq 0 ] || { echo "plants-due: $base names no commit" >&2; exit 2; }
   # The Cargo that names the roots is the pinned toolchain's, by the path rustup gives for STABLE. With STABLE
   # unset, or where rustup gives no such path, the path is empty and the tool answers for neither tree.
   cargo=$(rustup which --toolchain "${STABLE:-}" cargo 2> /dev/null) || cargo=

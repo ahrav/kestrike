@@ -2043,6 +2043,31 @@ fn the_lane_reads_head_without_an_exported_object_directory_and_ends_at_a_read_t
     }
 }
 
+#[test]
+fn a_read_of_head_that_stalls_ends_the_lane_at_its_deadline_with_the_read_s_name() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let script = "#!/bin/bash\n[ \"$*\" != 'show-ref --verify --hash HEAD' ] || exec sleep 600\n\
+                  exec \"$STUB_GIT\" \"$@\"\n";
+    executable(&lane.bin().join("git"), script);
+    let mut stalled = quint(&lane, &root, &["quint", "1"]);
+    stalled.env("STUB_GIT", which("git"));
+    let began = std::time::Instant::now();
+    let step = lane.run_within(stalled, Duration::from_secs(150));
+    let took = began.elapsed();
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert!(
+        took >= Duration::from_secs(60),
+        "{took:?}: {}",
+        shown(&step)
+    );
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "git show-ref --verify --hash HEAD did not end within its 60s deadline\n"
+    );
+    assert_eq!(calls(&lane), "");
+}
+
 /// With an unborn HEAD and a tag named `HEAD`, the lane passes an empty `--revision` argument to
 /// `judge-quint sources`.
 #[test]
