@@ -416,10 +416,12 @@ fn within(path: &Path, bound: u64) -> Result<bool, String> {
 /// The variable that gives the archive's build the profile at `profile`, and
 /// its value (PROFILE-PINNED). The variable is Cargo's rustflags of the host
 /// target that `cargo -vV` lists, the target the archive's build binds where
-/// its environment names none; Cargo joins those flags with the flags of the
-/// checkout's own target tables. The value is what the publisher's
-/// environment holds for the variable, then `-Cprofile-use=` and the path of
-/// a copy of the profile in `work`, named by the copy's SHA-256.
+/// its environment names none. Cargo joins those flags with the flags of
+/// each matching `cfg` target table of the checkout's configuration and
+/// takes the variable in the place of a table of that same triple. The value
+/// is what the publisher's environment holds for the variable, then
+/// `-Cprofile-use=` and the path of a copy of the profile in `work`, named by
+/// the copy's SHA-256.
 fn trained(profile: &Path, work: &Path, checkout: &Path) -> Result<(String, String), String> {
     let bytes = file::read(profile, PROFILE_BOUND)
         .map_err(|error| format!("{}: {error}", profile.display()))?

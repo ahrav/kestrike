@@ -221,14 +221,16 @@ that profile. A pass copies the file into its work directory as
 `-Cprofile-use=` with the copy's path in Cargo's rustflags variable of the
 host target that `cargo -vV` lists, `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`,
 behind what the publisher's environment holds for that variable. Cargo
-joins those flags with the flags of the checkout's own target tables, and
-the archive's build record keeps the variable, so the record names the
-profile's bytes. A pass whose profile is absent or holds more than 1 GiB
-ends `failed` ahead of its build, and stores no archive. A publisher given
-`--profile-use` exits 2 where its environment holds `RUSTFLAGS`,
-`CARGO_ENCODED_RUSTFLAGS` or `CARGO_BUILD_TARGET`: the first two take the
-place of every target's flags, and the third can move the build to a
-target whose variable the publisher did not set.
+joins those flags with the flags of each `cfg` target table of the
+checkout's configuration that matches the target, as the table that gives
+an aarch64 build `+lse`, and takes the variable in the place of a table of
+that same triple. The archive's build record keeps the variable, so the
+record names the profile's bytes. A pass whose profile is absent or holds
+more than 1 GiB ends `failed` ahead of its build, and stores no archive. A
+publisher given `--profile-use` exits 2 where its environment holds
+`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` or `CARGO_BUILD_TARGET`: the first
+two take the place of every target's flags, and the third can move the
+build to a target whose variable the publisher did not set.
 
 A profile is made from a worker of the same command. Where that variable
 holds `-Cprofile-generate=<directory>` and
