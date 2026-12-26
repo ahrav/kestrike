@@ -592,7 +592,16 @@ fn barrier_due_beside_the_owner() -> (Cell, Lost, Host) {
 fn moves_host(cell: &mut Cell, host: Host) {
     use crate::failover::rollout::{Bounds, MoveId};
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(1, 1, TICK_US, 60 * TICK_US, 30 * TICK_US, 3 * TICK_US, 0);
+    let bounds = Bounds::new(
+        1,
+        1,
+        TICK_US,
+        60 * TICK_US,
+        30 * TICK_US,
+        3 * TICK_US,
+        0,
+        u64::MAX,
+    );
     let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
     let opened = cell.zone.open_served(&gate, bounds.unwrap(), deadline, 100);
     assert_eq!(opened, Ok(()));
@@ -1058,6 +1067,7 @@ fn a_rejection_that_leaves_the_receipt_as_it_was_ends_the_attempt_for_the_next_a
     let store = cell.store().clone();
     let record = cell.shard(1);
     let request = Retirement::new(
+        shard(1),
         record.spare.unwrap().0,
         Role::Spare,
         Target::of(&record),
