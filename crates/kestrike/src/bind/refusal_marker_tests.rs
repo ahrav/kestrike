@@ -571,8 +571,8 @@ impl World {
             Err(error) => {
                 return Ran {
                     end: End::Unopened(error.kind()),
-                    trace: Vec::new(),
-                    late: 0,
+                    trace: life.trace.borrow().clone(),
+                    late: life.late.get(),
                 };
             }
         };
