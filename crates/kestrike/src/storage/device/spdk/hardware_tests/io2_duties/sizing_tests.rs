@@ -1,7 +1,8 @@
 //! The plan of a duties' tenure at the workload's sizes.
 
+use super::super::cell::binding::filtered;
 use super::super::cell::ops::Class;
-use super::super::cell::owner::Shape;
+use super::super::cell::owner::{Shape, cpus_of};
 use super::super::cell::shape::Record;
 use super::sizing::{Plan, RECORD};
 use super::tenure::{capturing, timed};
@@ -10,7 +11,7 @@ use crate::failover::records::delta_blocks;
 use crate::host::{HostGate, Lane};
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
-use crate::storage::{Decision, IO_UNIT, WorkBudget};
+use crate::storage::{CpuSet, Decision, IO_UNIT, WorkBudget};
 
 /// The sizes are those the kind's workload states: 64 GiB, 600,000 objects of four classes at equal weights, a
 /// concurrency of 8, and 1,000 requests a second over 300 s with a miss share of 0.05. Its misses fill keys beside the
@@ -88,6 +89,57 @@ fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_th
     assert_eq!(captures, Ok(Some(0)), "the duties under the plan's policy");
 }
 
+/// A shape on 64 MiB at a concurrency of 8, whose classes hold the bytes of `sizes`, each its metadata and its body.
+fn small(keys: u64, sizes: &[(usize, usize)], record: &str) -> Result<Shape, String> {
+    let class = |&(metadata, body): &(usize, usize)| Class { metadata, body };
+    Record::parse(record.as_bytes()).map(|record| Shape {
+        bytes: 64 << 20,
+        keys,
+        classes: sizes.iter().map(class).collect(),
+        concurrency: 8,
+        record: Some(record),
+        cpus: None,
+    })
+}
+
+/// A shape that states its CPU pair has its storage built on a thread whose affinity does not read. The pair is made of
+/// CPUs 3, 7 and 11 with the owner on 7, so the storage's recovery takes 3 and 11. The thread's filter answers each
+/// read of an affinity with `EINVAL`. A shape with no pair takes the fixture's read, and its storage panics there.
+#[test]
+fn a_shape_with_a_cpu_pair_has_its_storage_where_the_thread_s_affinity_does_not_read() {
+    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).unwrap(),
+        jt,
+        jf: 0,
+        k,
+    };
+    let read = u32::try_from(libc::SYS_sched_getaffinity).unwrap();
+    let invalid = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EINVAL).unwrap();
+    // The system call's number is the first word that a filter reads. A match jumps over the statement that admits.
+    let filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, read),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, invalid),
+    ];
+    let pair = cpus_of(Ok(CpuSet::from_cpus(&[3, 7, 11]).unwrap()), Ok(7)).unwrap();
+    let recovery = |cpus| {
+        let shape = small(24, &[(48, 241_011)], RECORD)?;
+        let plan = Plan::new(&Shape { cpus, ..shape }, 24, 8)?;
+        plan.storage().map(|storage| storage.recovery.cpus)
+    };
+    let filtered = std::thread::spawn(move || {
+        filtered(&filter);
+        let read = CpuSet::current().map_err(|error| error.raw_os_error());
+        let unpaired = std::panic::catch_unwind(|| recovery(None));
+        (read, recovery(Some(pair)), unpaired.is_err())
+    });
+    let (read, paired, unpaired) = filtered.join().unwrap();
+    assert_eq!(read, Err(Some(libc::EINVAL)), "premise: the filter answers");
+    assert_eq!(paired, Ok(CpuSet::from_cpus(&[3, 11]).unwrap()));
+    assert!(unpaired, "a shape with no pair read no affinity");
+}
+
 /// A plan names each count that its layout or its endpoint cannot hold, on a volume of 64 MiB, 16,384 units.
 ///
 /// - One extent takes 253,952 bytes of an object, and one byte more is refused.
@@ -106,17 +158,6 @@ fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_th
 /// watermark would be 1,009, under that floor.
 #[test]
 fn a_plan_refuses_what_it_cannot_hold_and_its_watermarks_count_an_object_of_both_caps_whole() {
-    let small = |keys, sizes: &[(usize, usize)], record: &str| {
-        let class = |&(metadata, body): &(usize, usize)| Class { metadata, body };
-        Record::parse(record.as_bytes()).map(|record| Shape {
-            bytes: 64 << 20,
-            keys,
-            classes: sizes.iter().map(class).collect(),
-            concurrency: 8,
-            record: Some(record),
-            cpus: None,
-        })
-    };
     let planned = |keys, class, passes, record: &str| {
         let shape = small(keys, &[class], record)?;
         Plan::new(&shape, keys, passes)?.endpoint(16).map(drop)

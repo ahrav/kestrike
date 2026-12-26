@@ -16,6 +16,7 @@ use super::super::cell::ops::{Class, SHARDS};
 use super::super::cell::owner::{CHUNK_LEN, ENGINE_BUDGET, Shape};
 use super::super::cell::shape::{Planner, Record};
 use super::super::gated::owner::BOUNDS;
+use super::host_form;
 use crate::failover::records::{Layout, MAX_ROOT_UNIT, MIN_SLOTS, prefix_floor, slot_units};
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::net::{BUFFERS_PER_READ, MAX_REQUEST_SLOTS, OwnerConfig};
@@ -214,10 +215,18 @@ impl Plan {
     ///
     /// The text names the refusal of the shape's payload under the layout, of a configuration, or of the storage's
     /// initialization.
+    ///
+    /// # Panics
+    ///
+    /// Where the shape states no CPU pair and the calling thread's affinity does not read.
     pub(super) fn storage(&self) -> Result<Storage<TestPlatform>, String> {
         let (shape, slots) = (&self.shape, self.layout.entries as usize);
         let payload = shape.payload(&self.layout)?;
-        let mut volume = crate::storage::test_volume_with(payload, self.layout.units, slots);
+        // The test volume reads the thread's affinity, which a shape that states its CPUs does not need.
+        let mut volume = match shape.cpus {
+            Some(cpus) => host_form::volume_on(cpus.recovery(), payload, self.layout.units, slots),
+            None => crate::storage::test_volume_with(payload, self.layout.units, slots),
+        };
         volume.record.chunk_len = CHUNK_LEN;
         volume.reserve_units = RESERVE_UNITS;
         volume.maintenance = Some(VolumeWatermarks {
@@ -230,9 +239,6 @@ impl Plan {
         volume.read_commands = values.read_commands;
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
-        if let Some(cpus) = shape.cpus {
-            volume.recovery.cpus = cpus.recovery();
-        }
         let concurrency = shape.concurrency as usize;
         let (metadata_cap, body_cap) = caps(shape);
         let config = StorageConfig {

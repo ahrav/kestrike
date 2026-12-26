@@ -1,4 +1,4 @@
-//! The two host calls whose form differs between the trees the module is built in, in this tree's form.
+//! The three calls whose form differs between the trees the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form.
 
 use std::io::Write;
@@ -12,7 +12,7 @@ use crate::host::{HostGate, Lane};
 use crate::net::ownership::Shard;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
-use crate::storage::{CpuSet, Storage};
+use crate::storage::{CpuSet, Storage, VolumeConfig};
 
 /// Starts the store lane in `scope` over `client`. A failed start drops the client in either form: this tree's
 /// [`Lane::start`] leaves it in its place, which ends here, and the start commit's takes it by value.
@@ -28,6 +28,12 @@ where
     L: WatermarkLog + Send + 'scope,
 {
     Lane::start(gate, scope, &mut Some(client), storage, cpus)
+}
+
+/// The storage's test volume with `cpus` for its recovery helpers. It reads no affinity of the calling thread, where
+/// `test_volume_with` does.
+pub(super) fn volume_on(cpus: CpuSet, payload: usize, units: u64, slots: usize) -> VolumeConfig {
+    crate::storage::test_volume_on(cpus, payload, units, slots)
 }
 
 /// The hand-over of a bring-up's final status, in one try. `sink` takes the line of a load held on a clock refusal,

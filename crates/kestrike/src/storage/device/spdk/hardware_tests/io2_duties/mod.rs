@@ -8,7 +8,7 @@
 //!
 //! The module's files are laid over the tree of the start commit that the kind's baseline is built from, so they call
 //! only what that tree and this one hold with one signature. One file is the exception and has two forms:
-//! `host_form.rs`, which the `mod` line names, holds each host call whose form differs between the two trees in this
+//! `host_form.rs`, which the `mod` line names, holds each call whose form differs between the two trees in this
 //! tree's form, and `host_form.start.rs`, which no `mod` line names, holds the same functions with the same
 //! signatures in the start commit's form. The lay is by hand, beside the one of `io2`'s recipe: it adds this directory
 //! and its `mod` line to the start commit's tree, copies the second form over the first and every other file unchanged.
