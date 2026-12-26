@@ -1198,32 +1198,42 @@ fn a_successor_reads_a_handoff_that_a_reopen_ended_complete_inside_the_row_s_win
 #[test]
 fn an_ended_handoff_waits_for_a_fresh_report_of_its_target_and_completes_on_the_tick_that_reads_one()
  {
-    let (mut gate, mut world, action) = ended_handoff(10, false);
-    world.complete(&action);
-    world.records.get_mut(&shard(1)).unwrap().standby = None;
-    world.hosts.get_mut(&host(3)).unwrap().fresh = false;
-    world.later(1);
-    let stale = tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(
-        (read(&stale), kept_shards(&gate)),
-        (ALARMED, vec![1]),
-        "the first fitting tick holds no fresh report of host 3"
-    );
-    assert_eq!(
-        gate.deliverable(action.id, &world.observation()),
-        Err(Reason::Unknown),
-        "the row stays ended"
-    );
-    world.hosts.get_mut(&host(3)).unwrap().fresh = true;
-    world.later(1);
-    let fresh = tick(&mut gate, &mut world, Vec::new());
-    assert_eq!((read(&fresh), kept_shards(&gate)), (ALARMED, Vec::new()));
-    world.later(1);
-    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
-    assert_eq!(
-        (resumed.decisions, gate.halt()),
-        (vec![Decision::Accepted], None)
-    );
+    for left in [false, true] {
+        let (mut gate, mut world, action) = ended_handoff(10, false);
+        world.complete(&action);
+        world.records.get_mut(&shard(1)).unwrap().standby = None;
+        world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+        world.later(1);
+        let stale = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (read(&stale), kept_shards(&gate)),
+            (ALARMED, vec![1]),
+            "left {left}: the first fitting tick holds no fresh report of host 3"
+        );
+        assert_eq!(
+            gate.deliverable(action.id, &world.observation()),
+            Err(Reason::Unknown),
+            "left {left}: the row stays ended"
+        );
+        world.hosts.get_mut(&host(3)).unwrap().fresh = true;
+        if left {
+            world.departed.clear();
+        }
+        world.later(1);
+        let fresh = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (read(&fresh), kept_shards(&gate)),
+            (ALARMED, Vec::new()),
+            "left {left}: the first tick read host 1's exit, and this one reads host 3's recovery"
+        );
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(
+            (resumed.decisions, gate.halt()),
+            (vec![Decision::Accepted], None),
+            "left {left}"
+        );
+    }
 }
 
 #[test]
