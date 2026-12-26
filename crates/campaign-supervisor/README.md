@@ -1322,7 +1322,7 @@ nothing, so it reads a root while a run holds it. `runs` holds one entry
 for each kept run directory, oldest first. From the run's `run.json` an
 entry gives `ended`, `ending`, `failed`, `merge` (the merge's `adopted`,
 `null` for a run with no merge) and `keys`: under each key a worker of
-the run failed with, the run's `failures` and the `rerun` result where
+the run was filed under, the run's `failures` and the `rerun` result where
 the run filed that key's first failure, `null` for a key an earlier run
 filed. A key that the merge filed, or a start filed from a killed run's
 files, stands in no entry's `keys`. A run directory with no `run.json`
@@ -1841,7 +1841,8 @@ reads a merge's output size every 100 ms and kills the merge once it
 passes 64 MiB, so an output can end longer than that, and an input
 whose report or file line lies past the first 64 MiB keeps the kind
 key. Each other failing input of a merge is keyed by the report that
-names it. An input that a merge left under two kinds, as a `timeout-`
+names it, or by the claim of the worker's line directly ahead of that
+report. An input that a merge left under two kinds, as a `timeout-`
 and a `crash-` file of the same bytes, is filed once under each, where
 the directory holds no `first-failure.input`: the filing of a kept
 input takes every file of its bytes. The error type is

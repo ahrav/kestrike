@@ -1062,7 +1062,8 @@ counted every such input.
    The rerun repeats the key when `$OUT/first-failure.claim` and
    `failures/$ID/claim` hold one text through the bytes of its JSON form
    that the key keeps: 256, or 249 for a claim keyed with the `claim: `
-   prefix. For a finding with no `claim`, it repeats the
+   prefix, and for a panic at a known place the text through its
+   column. For a finding with no `claim`, it repeats the
    key when the worker ran the input, ended nonzero and wrote no claim;
    a worker whose output shows that it ended before it ran the input
    gives no result. The stored `rerun` also compares the two runs'

@@ -31,8 +31,8 @@
 //! A filing removes the files of its own input and leaves the file
 //! libFuzzer wrote for another, which a merge's processes can leave in
 //! their shared directory. [`Session::drained`] files such a directory
-//! once per failing input; the worker keeps a claim for the first alone,
-//! so a later input's key is its libFuzzer file's.
+//! once per failing input. The worker records the first failing input's
+//! claim in `first-failure.claim`.
 //!
 //! A rerun's process takes paths as its arguments. The rerun keeps
 //! its output in the staged directory even when a symlink replaces
@@ -572,7 +572,7 @@ const PANICKED: &str = "the run panicked at ";
 
 /// The key of a panic's claim, `the run panicked at FILE:LINE:COLUMN:
 /// MESSAGE`, ends at the column, so one panic site has one key under
-/// every message. Other claims use their full text as the key.
+/// every message.
 fn sited(claim: &str) -> &str {
     let located = claim.strip_prefix(PANICKED);
     let Some((at, _)) = located.and_then(|panic| panic.split_once(": ")) else {
@@ -1084,7 +1084,7 @@ fn stored(base: &HeldDir, key: &str) -> Result<Option<Stored>, Error> {
 /// Whether `filed`, the control's failure under `base`, is a complete
 /// violation of the `planted` target, reproduced by its rerun and stored
 /// with directory and line. The key holds the terminal's class and event
-/// masks, and the stored bundle alone records the rule the run violated.
+/// masks.
 /// A caught control shows that a failure of the planted target reaches
 /// its line through intake.
 pub(super) fn caught(base: &HeldDir, filed: &Filed) -> Result<bool, Error> {
