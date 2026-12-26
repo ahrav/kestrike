@@ -752,9 +752,11 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   capture for this volume and incarnation, take it
   to step 1. For a known retained refusal, read step 3's rule. `local` with `next` `flip` on restart and `persist`
   with `next` `flip` on fresh acquisition describe the refusal when the sequence reaches it, not fields supplied by
-  its park. Neither an `unheld` nor an `unobserved` restart refusal renews the earlier process's flip request. Neither
-  restart publishes an owner entry. Do not wait for `entries.recovery.check`: neither refusal alone pages
-  `hold-no-holder` or `hold-device`. Read the refused `open` line only if it passes step 1's line check for this run.
+  its park. Neither an `unheld` nor an `unobserved` restart refusal renews the earlier process's flip request. A
+  restart refused `unheld` parks on a status that carries its refusal: its owner entry reads
+  `entries.recovery.check` `unheld`, and that entry pages `hold-no-holder`. A restart refused `unobserved` publishes
+  no owner entry, and that refusal alone pages neither `hold-no-holder` nor `hold-device`: do not wait for
+  `entries.recovery.check` for it. Read the refused `open` line only if it passes step 1's line check for this run.
   The command to show it is `TBD - BLOCKS EXECUTION` (step 1). Without that line, do not infer either check from the
   host report. With `restart::Check::Unheld`, the restart finds nobody holding among the admitted registrants and
   calls for a park. A fresh acquisition can leave this reservation at `E = 1`. A rerun over the same reservation
