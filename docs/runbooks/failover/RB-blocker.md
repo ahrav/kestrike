@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 113 |
+| Revision | 114 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -54,10 +54,12 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
 
 A takeover refusal never reads `next = hold`: it reads `next = restart` if its check is `Check::Restart` or the
 refusal carries a recovery target. Otherwise (`takeover::Next::Stop`), the standby wait records the `takeover`
-attempt it started as `refused`, with its check and `next = stop`, and waits again. The standby status leaves
-recovery unavailable. The attempt counts toward `entries.recovery.attempts` if a later host report includes a
-tenure's owner entry or a final held entry (a held restart's diagnostic entry or the entry from a held load's final
-status), in either case built from the same process's recovery status for this volume.
+attempt it started as `refused`, with its check and `next = stop`, and waits again. The standby's entry in a later
+host report carries that attempt (`standing` in `host/recover.rs`): `entries.recovery.kind` reads `takeover`,
+`entries.recovery.outcome` `refused`, and the check, `next = stop` and `entries.recovery.attempts` stand beside
+them. The attempt also counts in a tenure's owner entry or a final held entry (a held restart's diagnostic
+entry or the entry from a held load's final status), in either case built from the same process's recovery status for
+this volume.
 
 ### Step 1: Find the blocked shard
 
@@ -1600,9 +1602,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   incarnation, a captured `Exit::Retire` or a captured parked status labelled `retire` opens
   [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request). A takeover that refuses this layout at its step
   1 stops before its compare-and-swap with no flip request (`takeover::Next::Stop` in `failover/takeover.rs`). The
-  wait records the `takeover` attempt it started as `refused`, with check `volume` and `next = stop`. Its standby
-  status leaves recovery unavailable. The layout before the root area started its slots at unit 1, so a record of that
-  layout can hold a prefix of `1 + K*S` units.
+  wait records the `takeover` attempt it started as `refused`, with check `volume` and `next = stop`. The
+  standby's entry in a later host report carries that attempt. The layout before the root area started its slots at
+  unit 1, so a record of that layout can hold a prefix of `1 + K*S` units.
 - The report carries the label and neither the slot nor the version. An entry that reads `entries.phase` held
   classes the shard `blocked`, which `shard-blocked` counts (`entry_class` in `report/status/build.rs`).
   `metadata-unsupported` reads `entries.metadata` `unsupported` in phase `recovering` or `withdrawn`, and no alarm
@@ -2716,11 +2718,11 @@ volume or tenure than the record is no entry of this shard: record the mismatch 
 
 `takeover::Next::Stop` ends an attempt that committed nothing and issued no device command; the standby wait counts
 the `takeover` attempt at its start, records `refused` with its check and `next = stop`, and waits again
-(`host/recover.rs`). In the status the wait publishes, recovery is unavailable. If a later host report includes a
-tenure or final held entry built from the same process's recovery status for this volume, it shows the cumulative
-count, not a history of stops. No row fires. The detector nominates the
-standby again while the owner stays failed. No decision names an operator exit for a stopped takeover: any
-operator step reads `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the shard's `target`
+(`host/recover.rs`). The standby's entry in a later host report shows the last attempt alone, with its check,
+`next = stop` and the cumulative count in `entries.recovery.attempts`, and no history of stops. A tenure or final
+held entry built from the same process's recovery status for this volume shows that count too. No row fires. The
+detector nominates the standby again while the owner stays failed. No decision names an operator exit for a stopped
+takeover: any operator step reads `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the shard's `target`
 from step 1 and, if available, the standby host's `detector.nominations` from successive reports of one writer
 boot. That count is for nominations across the host's shards, not for stopped takeovers of this shard.
 

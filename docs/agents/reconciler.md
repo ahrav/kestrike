@@ -583,6 +583,9 @@ The write that completes a takeover fence waits `detach_settle_us` from the
 first survey behind the last listing that showed a host marked by then
 (LAST-MARK in the same file). A listing of a discarded survey counts as
 well, and so does one read before the loop knew of the mark.
+A gone write on a volume whose record names another shard than the one that
+asks waits so too, whoever owns the asking shard: the fence that it can
+complete is the named shard's.
 
 At ticks of 21.007 s the gap adds 1.007 s to the nomination's age. A gap of
 at most one report period and one tick period adds nothing. The loop reads

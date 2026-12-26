@@ -1303,3 +1303,6 @@ mod takeover;
 
 #[path = "last_mark_seen.rs"]
 mod seen;
+
+#[path = "last_mark_foreign.rs"]
+mod foreign;
