@@ -108,22 +108,15 @@ mod clock_probe {
     //!
     //! The word takes one of two modes. `--wait-ms <n>` gives a bound, and `--no-wait-bound`, which takes no value
     //! and is refused beside `--wait-ms`, says that the change supplied none. With no bound the word takes one
-    //! reading and prints reads 1 and 2 as that reading observed them. On x86-64 with both inputs open, where a
-    //! wait applies, it prints read 3 as blocked and its exit status is 1, whatever the sample shows, a fresh
-    //! trusted reading inside the width among them: one sample is no verdict of a wait that was given no bound.
-    //! Where an input did not open, and on AArch64, read 3 is printed as the reading with its cause, as in a run
-    //! with a bound, and the status is 1. `--wait-ms 0` is a bound of zero, the numeric one-shot: one reading,
+    //! reading and prints reads 1 and 2 as that reading observed them. `--wait-ms 0` is a bound of zero, the numeric one-shot: one reading,
     //! which stands and can end 0.
     //!
-    //! On x86-64 the word reads again, one pause apart, until a trusted reading inside the width stands or `--wait-ms`
-    //! has passed from its start on the monotonic clock; a wider trusted reading does not end the wait. Where
+    //! Where
     //! `--wait-ms` is above zero, a reading that ends past it is counted and is no verdict inside the wait, the first
     //! included: a run that stands on such a first reading prints it, with a waited time above `--wait-ms`, and its
     //! exit status is 1. Reads 1 and 2 are taken with each reading and are kept or dropped with it: the three lines
     //! of a report are of the one reading the run stands on, and the count of readings and the time waited are
-    //! the whole run's. At `--wait-ms 0` the word takes one reading, which stands. On AArch64, where the reader
-    //! trusts no reading, and where the segment or the marker device did not open at the reader's construction, it
-    //! takes one reading and waits for none.
+    //! the whole run's. At `--wait-ms 0` the word takes one reading, which stands.
     //!
     //! Exit status: 0 where reads 1 and 2 pass and read 3 is a trusted reading inside the width that ended inside
     //! the wait, in a run that was given a bound; 1 for every other reading; 2 for a refused command line, an input that opens as a pipe, a reader
@@ -137,14 +130,12 @@ mod clock_probe {
     //! without it where that open fails; an input whose open fails stays absent for the reader's life, and the
     //! reader opens no path. A path that opens as a pipe is refused by the kind of the opened descriptor, ahead of
     //! the first line: the word ends 2 at once with a sentence on standard error that names the input and with no
-    //! line on standard output. An owner's open of such a path waits for a writer, and the reader reads no pipe.
-    //! Every other kind of file is handed to the reader, a device among them, and is read as an owner's reader
-    //! reads it.
+    //! line on standard output. The reader reads no pipe.
 
     use std::ffi::{OsStr, OsString};
     use std::fs::{File, OpenOptions};
     use std::io::{self, Write};
-    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
@@ -496,10 +487,8 @@ mod clock_probe {
     /// each open the function tries, in order, each beside `O_NONBLOCK`, under which the open of a FIFO with no
     /// writer returns at once. The input is `None` where every open fails, as for an absent file.
     ///
-    /// A FIFO is refused, by the kind of the opened descriptor and never by the path's, with a sentence that names
-    /// the input as `named`: an owner's open of that path waits for a writer, and the reader's positioned reads
-    /// take no pipe. Every other kind is admitted. An admitted descriptor is set to wait again, so the reads the
-    /// reader makes through it are the reads an owner's reader makes.
+    /// `admitted` returns an error naming `named` when the opened descriptor's metadata identifies a FIFO. It
+    /// admits a descriptor of every other kind and clears `O_NONBLOCK` on it.
     fn admitted(path: &Path, named: &str, flags: &[libc::c_int]) -> Result<Option<File>, String> {
         let open = |flags: &libc::c_int| {
             OpenOptions::new()
@@ -594,8 +583,8 @@ mod clock_probe {
         // The report goes out through a duplicate of standard output. The process's own handle reports a write that
         // fails with a bad descriptor as done, as on a descriptor open for reading alone; a write through the
         // duplicate returns its error.
-        let mut out = match io::stdout().as_fd().try_clone_to_owned() {
-            Ok(out) => File::from(out),
+        let mut out = match super::standard_output() {
+            Ok(out) => out,
             Err(error) => return refused(format!("standard output: {error}")),
         };
         let standing = Standing {
@@ -681,9 +670,7 @@ mod clock_probe {
 
 mod clock_writer {
     use std::ffi::OsString;
-    use std::fs::File;
     use std::io::{self, Write};
-    use std::os::fd::AsFd;
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
     use std::time::Instant;
@@ -756,14 +743,10 @@ mod clock_writer {
             Ok(record) => record,
             Err(sentence) => return said(1, sentence),
         };
-        let written = io::stdout()
-            .as_fd()
-            .try_clone_to_owned()
-            .map(File::from)
-            .and_then(|mut out| {
-                out.write_all(format!("{record}\n").as_bytes())?;
-                out.flush()
-            });
+        let written = super::standard_output().and_then(|mut out| {
+            out.write_all(format!("{record}\n").as_bytes())?;
+            out.flush()
+        });
         match written {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => said(2, format!("writing the record: {error}")),
@@ -841,6 +824,9 @@ mod bind_words {
         reason = "the word reads the host's clock and pauses on its own thread"
     )]
     pub(super) fn starts(args: impl Iterator<Item = OsString>) -> ExitCode {
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
         let refused = |sentence: String| refused("bind-starts", &sentence);
         let [ran, span] = match options(["--ran", "--span"], args) {
             Ok(values) => values,
@@ -885,17 +871,20 @@ mod bind_words {
                 ));
             }
         };
-        let mut out = io::stdout();
-        match out
-            .write_all(found.report(ran).as_bytes())
-            .and_then(|()| out.flush())
-        {
+        let written = super::standard_output().and_then(|mut out| {
+            out.write_all(found.report(ran).as_bytes())?;
+            out.flush()
+        });
+        match written {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => refused(format!("writing the report: {error}")),
         }
     }
 
     pub(super) fn record(args: impl Iterator<Item = OsString>) -> ExitCode {
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
         let refused = |sentence: String| refused("bind-record", &sentence);
         let names = ["--state-dir", "--volume", "--address", "--eni"];
         let [dir, volume, address, eni] = match options(names, args) {
@@ -919,13 +908,14 @@ mod bind_words {
             Ok(asked) => asked,
             Err(message) => return refused(format!("{message}; {RECORD}")),
         };
-        let mut out = io::stdout();
-        let read = record_reads(
-            &Host::system(),
-            &asked,
-            |read| bounded(&SysfsKernel, read),
-            &mut out,
-        );
+        let read = super::standard_output().and_then(|mut out| {
+            record_reads(
+                &Host::system(),
+                &asked,
+                |read| bounded(&SysfsKernel, read),
+                &mut out,
+            )
+        });
         match read {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => refused(format!("writing the report: {error}")),
@@ -1048,6 +1038,10 @@ const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial 
 fn refused(sentence: std::fmt::Arguments<'_>) -> ExitCode {
     let _ = writeln!(io::stderr(), "kestrike-inspect: {sentence}");
     ExitCode::from(2)
+}
+
+fn standard_output() -> io::Result<File> {
+    io::stdout().as_fd().try_clone_to_owned().map(File::from)
 }
 
 fn usage(message: &str) -> ExitCode {
@@ -1253,8 +1247,8 @@ fn scan(args: impl Iterator<Item = OsString>, image: Option<(String, Read)>) -> 
             Err(error) => return refused(format_args!("reading {shown}: {error}")),
         },
     };
-    let out = match io::stdout().as_fd().try_clone_to_owned() {
-        Ok(out) => held(File::from(out)),
+    let out = match standard_output() {
+        Ok(out) => held(out),
         Err(error) => return refused(format_args!("standard output: {error}")),
     };
     let changed = RefCell::new(None);

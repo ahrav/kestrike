@@ -127,5 +127,6 @@ campaign-monitor check --state /data/dst/state --json   # one JSON object
 | 3 | the snapshot failed |
 | 4 | the history file is unusable |
 | 5 | `watch` lost its terminal or poller |
+| 6 | standard output refused the help text, or the report of a `check` that would otherwise exit 0 |
 | 64 | usage error |
 | 128 + signal | `watch` stopped by `SIGHUP` (129), `SIGINT` (130) or `SIGTERM` (143) |

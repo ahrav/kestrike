@@ -991,7 +991,10 @@ mod check {
         assert_eq!(admitted.status.code(), Some(0), "{}", stderr(&admitted));
         assert_eq!(
             String::from_utf8_lossy(&admitted.stdout),
-            line(&current, "version 1 -> 2; zone_hold false -> true")
+            line(
+                &current,
+                "version 1 -> 2; zone_hold false -> true; 2 of at most 4096 hosts listed"
+            )
         );
         assert!(admitted.stderr.is_empty(), "{}", stderr(&admitted));
 
@@ -999,7 +1002,10 @@ mod check {
         assert_eq!(over_kept.status.code(), Some(0), "{}", stderr(&over_kept));
         assert_eq!(
             String::from_utf8_lossy(&over_kept.stdout),
-            line(&kept, "version 1 -> 2; the version alone changed")
+            line(
+                &kept,
+                "version 1 -> 2; the version alone changed; 2 of at most 4096 hosts listed"
+            )
         );
 
         let refused = check(&config, &kept, None);
@@ -1471,7 +1477,9 @@ mod install {
             );
             let line = match placed {
                 true => " admits it: it repeats version 2, ",
-                false => " admits it: version 1 -> 2; zone_hold false -> true\n",
+                false => {
+                    " admits it: version 1 -> 2; zone_hold false -> true; 2 of at most 4096 hosts listed\n"
+                }
             };
             assert!(out(&again).contains(line), "{scenario}: {}", out(&again));
             assert_eq!(sha256sum(&site.configured), digest, "{scenario}");
@@ -1642,7 +1650,7 @@ mod install {
         let unlisted = text(&|directory| directory["version"] = json!(2));
         alone(
             &unlisted,
-            " admits it: version 1 -> 2; the version alone changed\n",
+            " admits it: version 1 -> 2; the version alone changed; 2 of at most 4096 hosts listed\n",
         );
 
         let shell = "exec 9>>\"$1\" && flock --nonblock 9 && echo locked && exec sleep 60";
@@ -1691,7 +1699,7 @@ mod install {
         });
         alone(
             &rerun,
-            " admits it: version 2 -> 3; the version alone changed\n",
+            " admits it: version 2 -> 3; the version alone changed; 2 of at most 4096 hosts listed\n",
         );
     }
 
@@ -1715,7 +1723,7 @@ mod install {
         let digest = sha256sum(&next);
         let phrases = "version 1 -> 2; zone_hold false -> true; host 11 report key replaced, SHA-256 of its 32 \
                        bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout \
-                       changed, units 64 -> 128";
+                       changed, units 64 -> 128; 2 of at most 4096 hosts listed";
         let line = format!(
             "kestrike-reconciler: candidate {}: a loop that last admitted directory file {} admits it: {phrases}\n",
             next.display(),
@@ -2559,7 +2567,7 @@ mod runs {
         };
         let both = [
             " version 1 as this run's first directory, compared with no earlier directory",
-            ": version 1 -> 2",
+            ": version 1 -> 2; 2 of at most 4096 hosts listed",
         ];
         assert_eq!(admissions(), both);
         scratch.directory(|directory| {

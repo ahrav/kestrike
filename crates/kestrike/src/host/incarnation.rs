@@ -1040,7 +1040,9 @@ fn unserved(
     if let Err(refused) = serving.bounds.admitted() {
         return Some(Exit::Fault(format!("suffix {refused:?}")));
     }
-    let (config, headroom) = serving.capture?;
+    let Some((config, headroom)) = serving.capture else {
+        return CaptureRefusal::of_arena(arena).map(uncaptured);
+    };
     match CapturePolicy::new(config, 0, &mut engine) {
         Ok(policy) => CaptureRefusal::of(&policy, headroom, arena).map(uncaptured),
         Err(refused) => Some(uncaptured(refused)),
