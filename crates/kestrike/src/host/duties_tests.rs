@@ -397,6 +397,8 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
         let mut hit: Option<(u64, Fetched)> = None;
         // Each INVALIDATE the transport took, as its round, its request field and the ordinal the link gave its datagram.
         let mut purges: Vec<(u64, u64, u64)> = Vec::new();
+        // The epoch of the session that sent the last of them.
+        let mut sent_under = 0;
         // Whether the link had delivered each INVALIDATE to the owner when the held rounds ended.
         let mut delivered: Option<Vec<bool>> = None;
         let mut answers: Vec<Invalidated> = Vec::new();
@@ -426,10 +428,11 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
                 };
                 let ordinal = rounds.carried();
                 if due
-                    && let Ok(request) =
-                        client.invalidate(object_key(PURGED), interval.0, interval.1)
+                    && let Ok(sent) =
+                        client.invalidate_under(object_key(PURGED), interval.0, interval.1)
                 {
-                    purges.push((since, request, ordinal));
+                    purges.push((since, sent.request, ordinal));
+                    sent_under = sent.epoch;
                 }
                 while let Some(invalidated) = client.take_invalidated() {
                     answers.push(invalidated);
@@ -517,6 +520,7 @@ fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_un
             key: object_key(PURGED),
             low: interval.0,
             high: interval.1,
+            epoch: sent_under,
         };
         assert_eq!(
             answers,

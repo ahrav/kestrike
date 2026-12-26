@@ -1597,16 +1597,22 @@ fn an_unrouted_refusal_backs_off_one_opening_time_and_a_get_the_route_ends_opens
     });
 }
 
-/// A session that a spent send sequence ended shows as `NoSession` at the next admission, and the driver opens in that turn. The session's send sequence stands at its end when an invalidate is offered: the engine's call finds no sequence, ends the session and leaves the invalidate waiting. The next turn's offer is refused `NoSession`, which ends the invalidate `OwnerUnavailable` with no admission and opens a session, and a later invalidate is acknowledged under the next generation.
+/// A session that a spent send sequence ended shows as `NoSession` at the next admission, and the driver opens in that turn. The session's send sequence stands at its end when an invalidate is offered: the engine's call finds no sequence, ends the session and leaves the invalidate waiting, with no get and no put in flight, so that turn returns its own time plus the interval of the engine's client, which lies inside the invalidate's deadline. The next turn's offer is refused `NoSession`, which ends the invalidate `OwnerUnavailable` with no admission and opens a session, and a later invalidate is acknowledged under the next generation. The client's count of invalidate request fields stands one below its last value throughout, so that later invalidate takes the last field: neither refused offer took one, or the engine would refuse it for its spent request numbers.
 #[test]
 fn a_session_a_spent_send_sequence_ended_opens_at_the_next_admissions_refusal() {
     scene_built(0x5E9, slot_zero, &[], 0, |mut scene| {
         scene.open(1);
         let owner = crate::net::datagram::PeerId(0);
         (scene.driver.client_mut().sessions_mut()).set_send(owner, u64::MAX);
+        (scene.driver.client_mut()).seed_invalidate_request(u64::MAX - 1);
         let asked = Request::Invalidate { low: 0, high: 1 };
         let spent = scene.submit(key(1), asked, &[], 40_000);
-        scene.round();
+        let now = scene.now();
+        assert_eq!(
+            scene.round(),
+            Some(now + 3_000),
+            "the turn that spends the send sequence returns its time plus the interval"
+        );
         let up = Standing::Up { silence_us: None };
         assert_eq!(scene.driver.record().standing, up, "no refusal yet");
         let ended = scene.end(spent, 1);

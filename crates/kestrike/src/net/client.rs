@@ -244,13 +244,22 @@ pub struct Client<'m, D> {
     invalidated: VecDeque<Invalidated>,
 }
 
-/// An INVALIDATED the owner sent: the key and the inclusive version interval of the INVALIDATE it acknowledges.
+/// An INVALIDATED the owner sent: the key and the inclusive version interval of the INVALIDATE it acknowledges, with the epoch of the session that admitted it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Invalidated {
     pub request: u64,
     pub key: [u8; 32],
     pub low: u64,
     pub high: u64,
+    /// The epoch of the session the frame was admitted under, read from the frame's header: the admission held that header's epoch and both boot nonces to the client's active session, so the frame came under the session that stood when it arrived. An epoch names a session inside one owner boot, and the session an owner opens behind its restart can bear an epoch an earlier boot's session bore.
+    pub epoch: u64,
+}
+
+/// What [`Client::invalidate_under`] returns for an INVALIDATE the transport took: the request field the call took, and the epoch of the session that sent the frame, which an [`Invalidated`] admitted under that session repeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidateSent {
+    pub request: u64,
+    pub epoch: u64,
 }
 
 /// What [`Client::observe`] reads of the client's session.
@@ -613,6 +622,28 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             Sent::Taken => Ok(self.invalidate_request),
             _ => Err(PutRefused::RequestPressure),
         }
+    }
+
+    /// [`invalidate`](Self::invalidate), returning beside the request field the epoch of the session that sent the frame. The session is read ahead of the call, and nothing between that read and the send changes the client's active session, so a call that returns a request field sent its frame under the epoch returned with it.
+    ///
+    /// # Errors
+    ///
+    /// As [`invalidate`](Self::invalidate).
+    pub fn invalidate_under(
+        &mut self,
+        key: [u8; 32],
+        low: u64,
+        high: u64,
+    ) -> Result<InvalidateSent, PutRefused> {
+        let active = self.sessions.active(OWNER).ok_or(PutRefused::NoSession)?;
+        let request = self.invalidate(key, low, high)?;
+        let epoch = active.epoch;
+        Ok(InvalidateSent { request, epoch })
+    }
+
+    /// The interval, in microseconds, at which a caller offers again a request that waited for local buffer capacity no datagram brings back: the lesser of the fetch and the upload retry interval of the client's configuration.
+    pub fn capacity_interval_us(&self) -> u64 {
+        self.config.fetch.retry_us.min(self.config.upload.retry_us)
     }
 
     /// The oldest INVALIDATED received and not yet taken. The inbox holds `INVALIDATED_INBOX` untaken acknowledgments and drops the next one to arrive.
@@ -1797,6 +1828,7 @@ fn received_invalidated(invalidated: &mut VecDeque<Invalidated>, header: &Header
         key: header.key,
         low: header.allocation,
         high: header.offset,
+        epoch: header.epoch,
     });
     Taken::Accepted
 }

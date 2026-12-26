@@ -3369,6 +3369,39 @@ fn a_polling_thread_that_holds_a_request_asks_to_wake_within_its_outstanding_per
     }
 }
 
+/// An invalidate whose INVALIDATE no send takes leaves the polling thread its period between turns. The driver's transport fails each receive and each send, so the engine leaves a submitted INVALIDATE unsent in every turn, and the driver names the next turn one interval of its client on, three milliseconds, far behind the thread's own 100 microseconds. Each turn then asks the thread to wait: of 64 turns taken one at a time, the time at least 48 return for the thread to wait to lies behind the clock the hook reads behind the turn, which allows 16 turns whose hook read its clock a whole period late. A driver that names its own time behind each unsent INVALIDATE asks for no wait in any turn, and the thread turns without sleeping until the INVALIDATE leaves or its deadline ends it.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn behind_sends_that_fail_an_unsent_invalidate_leaves_the_polling_thread_its_period() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = settled(link_config().idle_sleep_us, &gate);
+    let handle = runtime.handle();
+    let _shut = gate.stall();
+    gate.failing.store(true, Ordering::SeqCst);
+    let submitted = handle.invalidate(KEY, 0, 9, 0, handle.now_us() + FAR_US);
+    let unsent = submitted.expect("the table takes the invalidate").ticket;
+    let mut waits = 0;
+    for _ in 0..64 {
+        gate.step();
+        let (now_us, until_us) = gate.asked();
+        waits += u32::from(until_us > now_us);
+    }
+    let offered = gate.invalidates.load(Ordering::SeqCst);
+    assert!(
+        matches!(handle.take(unsent), Taken::Pending) && offered == 0,
+        "the premise: the link took no INVALIDATE, and the invalidate waited through every turn"
+    );
+    assert!(
+        waits >= 48,
+        "{waits} of 64 turns behind an unsent INVALIDATE asked the polling thread to wait"
+    );
+    gate.open();
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
 /// The wait of a quiet miss's deadline, in microseconds: far above the time its polls take.
 const MISS_WAIT_US: u64 = 500_000;
 
