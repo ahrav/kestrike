@@ -308,6 +308,10 @@ pub const CASES: &[(&str, fn())] = &[
         a_binary_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again,
     ),
     (
+        "a_binary_its_owner_cannot_execute_blocks_the_stint_by_its_path_and_is_fetched_again",
+        a_binary_its_owner_cannot_execute_blocks_the_stint_by_its_path_and_is_fetched_again,
+    ),
+    (
         "a_build_directory_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again",
         a_build_directory_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again,
     ),
@@ -2331,16 +2335,24 @@ fn a_completed_sweep_resets_the_failure_count() {
     }
 }
 
+fn sweep_log_blocked(case: &Case) -> PathBuf {
+    let log = sim_host::runner::logs(&case.state()).join("sweep.out");
+    case.wait_for("a directory at the sweep's log", |_| {
+        let _ = fs::remove_file(&log);
+        fs::create_dir(&log).is_ok()
+    });
+    log
+}
+
 fn a_sweep_that_cannot_start_waits_before_its_retry() {
     let case = Case::new("no-start");
     let build = case.install("one");
     case.assign(&build, &["a"], 2);
-    let program = sim_host::build::campaign(&case.state(), &build);
     let runner = case.start();
     case.wait_for("the first stint", |case| {
         !case.events("sweep", "start").is_empty()
     });
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).expect("no execute bit");
+    let log = sweep_log_blocked(&case);
     case.wait_for("the failed start", |case| {
         let health = case.health_now();
         health["phase"] == "waiting"
@@ -2353,7 +2365,7 @@ fn a_sweep_that_cannot_start_waits_before_its_retry() {
         .expect("the failed start's stored deadline");
     let after = fake::boot_ms();
     let started = case.events("sweep", "start").len();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the execute bit");
+    fs::remove_dir(&log).expect("the directory leaves");
     case.wait_for("the retry", |case| {
         case.events("sweep", "start").len() > started
     });
@@ -2385,8 +2397,7 @@ fn a_sweep_that_cannot_start_publishes_no_stint_share() {
     case.wait_for("a measured stint", |case| {
         case.health_now()["share_stint"] == 1
     });
-    let program = sim_host::build::campaign(&case.state(), &build);
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).expect("no execute bit");
+    sweep_log_blocked(&case);
     case.wait_for("the failed start", |case| {
         let health = case.health_now();
         health["phase"] == "waiting"
@@ -4524,6 +4535,22 @@ fn a_binary_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_ag
         fs::set_permissions(&program, fs::Permissions::from_mode(0o775)).expect("its mode");
         format!(
             "{} is writable by its group or other users",
+            program.display()
+        )
+    });
+    let (mode, inode) = mode_and_inode(&sim_host::build::campaign(&case.state(), &build));
+    assert_eq!(mode, 0o755, "the binary the fetch put in place");
+    assert_ne!(inode, installed, "the fetch left the refused file in place");
+}
+
+fn a_binary_its_owner_cannot_execute_blocks_the_stint_by_its_path_and_is_fetched_again() {
+    let mut installed = 0;
+    let (case, build) = refused_and_fetched_again("unexecutable-binary", |state, build| {
+        let program = sim_host::build::campaign(state, build);
+        installed = mode_and_inode(&program).1;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).expect("its mode");
+        format!(
+            "{} has mode 644, which gives its owner no execute permission",
             program.display()
         )
     });
