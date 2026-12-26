@@ -2854,19 +2854,27 @@ of other keys than the five it takes. Like `check`, it needs the
 pinned Rust toolchain. It reads the record, the pinned files and the committed
 evidence from the tree it runs in, so it runs in
 a git checkout of the inputs' `revision` and refuses a checkout at another
-commit or with a tracked file that differs from that commit. It also holds
+commit or with a tracked file that differs from that commit; it asks Git for
+that comparison with the clone's file monitor (`core.fsmonitor`) and its
+replace refs off. It also holds
 the bytes it reads to the revision's stored objects, whatever Git reports of
 the checkout. For each file that its own readers and the registry check's
 reader read below the checkout's top, it takes Git's blob ID of the bytes
 that read returned and compares it with the ID the revision's tree names at
-that path, listed with replace refs off. It refuses, with exit 2, a path
-whose ID differs, a path the revision stores as a link or a submodule, and a
-path the index holds and the revision does not; the line names the path, the
-ID read and what the revision stores. A replace ref, a filter of the clone's
-`.git/info/attributes`, a file monitor (`core.fsmonitor`) that reports no
-change, a line-end conversion of the clone and a file that holds other bytes
-only while it is read each end the run so. Untracked files,
-such as the inputs, the evidence and the receipt, are admitted. The programs
+that path, listed with replace refs off. A read counts as below the top by
+the file's resolved name where its path holds a `..` component or reaches
+the checkout through a link above it. It refuses, with exit 2, a path
+whose ID differs, a path the revision stores as a link or a submodule, a
+path the index holds and the revision does not, and an optional pinned file
+or the runbook README that its read found absent and the revision stores;
+the line names the path, the ID read and what the revision stores. It makes
+the comparison once behind the checkout's check, ahead of the lanes and the
+rerun, and once more behind the judgment. A filter of the clone's
+`.git/info/attributes`, a line-end conversion of the clone and a file that
+holds other bytes, or is absent, only while it is read each end the run so.
+Untracked files,
+such as the inputs, the evidence and the receipt, are admitted, and so is an
+untracked Rust source below a crate that the sizing worksheet's scan reads. The programs
 `judge` starts read their files themselves, outside this comparison: Git, the
 source lister, `verify-receipts` and the rerun of the game-day judge with its
 build. It runs by

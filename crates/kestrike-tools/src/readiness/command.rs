@@ -429,6 +429,11 @@ fn judged(
         &registry,
     );
     let revision = revised(&inputs, root, &environ)?;
+    let held = |watch: &Watch| match &revision {
+        Some(revision) => stored_bytes(root, &environ, revision, &watch.seen()),
+        None => Ok(()),
+    };
+    held(&watch)?;
     let judge_sha256 = own_digest(TOOL);
     let mut again = || Ok(owning_map());
     let mut caller = Caller {
@@ -452,9 +457,7 @@ fn judged(
     let receipt = Value::Object(
         receipt.map_err(|refusal| placed(refusal, &parsed, Some(&inputs), &committed))?,
     );
-    if let Some(revision) = &revision {
-        stored_bytes(root, &environ, revision, &watch.seen())?;
-    }
+    held(&watch)?;
     drop(watch);
     let text = rendered(&receipt)?;
     let exit = ready_exit(&receipt)?;

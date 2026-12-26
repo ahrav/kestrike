@@ -203,7 +203,7 @@ fn decoded(
         return Err(unreadable(path, error));
     }
     let bytes = outcome?;
-    crate::hit_gate::noted(path, &bytes);
+    crate::hit_gate::noted(path, Some(&bytes));
     String::from_utf8(bytes).map_err(|error| unreadable(path, error.utf8_error()))
 }
 

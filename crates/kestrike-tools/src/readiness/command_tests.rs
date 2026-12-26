@@ -3512,6 +3512,44 @@ fn hidden(judging: &Judging, path: &str) -> [String; 2] {
     [read, stored]
 }
 
+fn shown_clean(judging: &Judging, path: &str) {
+    assert_eq!(stood(judging, &["rev-parse", "HEAD"]), judging.head);
+    let status = ["status", "--porcelain", "--untracked-files=no"];
+    assert_eq!(stood(judging, &status), "", "{path}: a clean status");
+    let entries = stood(judging, &["ls-files", "-v"]);
+    let shown = entries.lines().all(|entry| entry.starts_with("H "));
+    assert!(shown, "{path}: each entry is shown to the comparison");
+}
+
+fn monitored(judging: &Judging) {
+    let root = judging.root();
+    let hook = judging.bin.join("monitor");
+    script(&hook, "#!/bin/sh\nprintf 'token\\0'\n");
+    git(
+        &root,
+        &["config", "core.fsmonitor", hook.to_str().expect("UTF-8")],
+    );
+    git(&root, &["config", "core.fsmonitorHookVersion", "2"]);
+    git(&root, &["update-index", "--fsmonitor"]);
+    git(&root, &["status", "--porcelain"]);
+}
+
+fn listed_as_differing(judging: &mut Judging, case: &Case, path: &str) {
+    let inputs = case.inputs(&judging.head.clone(), true);
+    let output = case.path("refused.json");
+    let ran = judging.judge(&["judge", "--inputs", &inputs, "--output", &output]);
+    let sentence = format!(
+        "tracked files of this checkout differ from commit {} or are hidden from git's \
+         comparison: ['{path}']: judge reads the revision's own bytes",
+        judging.head
+    );
+    assert_eq!(ran, (2, String::new(), refusal(&sentence)), "{path}");
+    assert!(
+        !Path::new(&output).exists(),
+        "{path}: a refused run leaves the receipt unwritten"
+    );
+}
+
 fn unstored(judging: &mut Judging, case: &Case, path: &str, [read, stored]: &[String; 2]) {
     let inputs = case.inputs(&judging.head.clone(), true);
     let output = case.path("refused.json");
@@ -3541,7 +3579,8 @@ fn admitted(judging: &mut Judging) {
 }
 
 /// Under a replace ref for the twin's commit, Git reports a clean checkout while the alarm
-/// catalog holds the replacement's bytes. `judge` refuses the catalog by the blob ID it read.
+/// catalog holds the replacement's bytes. `judge` lists the catalog as differing from the
+/// commit.
 #[test]
 fn judge_refuses_a_file_that_a_replace_ref_of_the_commit_changes() {
     let mut judging = judging_with(Rows::Agree, &[(CATALOG, ROWLESS)]);
@@ -3553,8 +3592,23 @@ fn judge_refuses_a_file_that_a_replace_ref_of_the_commit_changes() {
     git(&root, &["reset", "--quiet", "--hard", &judging.head]);
     git(&root, &["replace", &judging.head, &other]);
     git(&root, &["reset", "--quiet", "--hard"]);
-    let ids = hidden(&judging, CATALOG);
-    unstored(&mut judging, &case, CATALOG, &ids);
+    hidden(&judging, CATALOG);
+    listed_as_differing(&mut judging, &case, CATALOG);
+}
+
+#[test]
+fn judge_refuses_a_file_that_a_replace_ref_of_the_commit_removes() {
+    let mut judging = judging_with(Rows::Agree, &[(CATALOG, ROWLESS)]);
+    let case = Case::new();
+    let root = judging.root();
+    git(&root, &["rm", "--quiet", CATALOG]);
+    let other = commit(&root, "the tree without the catalog");
+    git(&root, &["reset", "--quiet", "--hard", &judging.head]);
+    git(&root, &["replace", &judging.head, &other]);
+    git(&root, &["reset", "--quiet", "--hard"]);
+    assert!(!root.join(CATALOG).exists(), "the catalog is gone");
+    shown_clean(&judging, CATALOG);
+    listed_as_differing(&mut judging, &case, CATALOG);
 }
 
 /// A clean filter named in the clone's `.git/info/attributes` turns the record's working bytes
@@ -3576,25 +3630,27 @@ fn judge_refuses_a_file_that_a_filter_of_the_clone_converts() {
 }
 
 /// A file monitor hook that lists no changed path leaves Git's status clean while the test
-/// registry's bytes differ from the committed bytes. The registry check reads the file, and
-/// `judge` refuses it by the blob ID of that read.
+/// registry's bytes differ from the committed bytes. `judge` lists the registry as differing
+/// from the commit.
 #[test]
 fn judge_refuses_a_file_that_a_file_monitor_reports_unchanged() {
     let mut judging = judging(Rows::Agree);
     let case = Case::new();
     let root = judging.root();
-    let hook = judging.bin.join("monitor");
-    script(&hook, "#!/bin/sh\nprintf 'token\\0'\n");
-    git(
-        &root,
-        &["config", "core.fsmonitor", hook.to_str().expect("UTF-8")],
-    );
-    git(&root, &["config", "core.fsmonitorHookVersion", "2"]);
-    git(&root, &["update-index", "--fsmonitor"]);
-    git(&root, &["status", "--porcelain"]);
+    monitored(&judging);
     fs::write(root.join(REGISTRY), respelled(&judging, REGISTRY)).expect("the registry is written");
-    let ids = hidden(&judging, REGISTRY);
-    unstored(&mut judging, &case, REGISTRY, &ids);
+    hidden(&judging, REGISTRY);
+    listed_as_differing(&mut judging, &case, REGISTRY);
+}
+
+#[test]
+fn judge_refuses_a_file_removed_under_a_file_monitor_that_reports_no_change() {
+    let mut judging = judging_with(Rows::Agree, &[(CATALOG, ROWLESS)]);
+    let case = Case::new();
+    monitored(&judging);
+    fs::remove_file(judging.root().join(CATALOG)).expect("the catalog is removed");
+    shown_clean(&judging, CATALOG);
+    listed_as_differing(&mut judging, &case, CATALOG);
 }
 
 /// With `core.autocrlf` set, Git reports a clean checkout while the alarm catalog ends its line
@@ -3631,6 +3687,31 @@ fn judge_refuses_bytes_that_a_file_holds_only_while_it_is_read() {
             "{tag}: Git answered for a clean checkout"
         );
     }
+}
+
+#[test]
+fn judge_refuses_a_file_that_is_absent_only_while_it_is_read() {
+    let mut judging = judging_with(Rows::Agree, &[(CATALOG, ROWLESS)]);
+    let case = Case::new();
+    let catalog = judging.root().join(CATALOG);
+    let kept = case.path("catalog.json");
+    let stored = stood(&judging, &["hash-object", "--no-filters", CATALOG]);
+    fs::copy(&catalog, &kept).expect("the committed catalog is kept");
+    fs::remove_file(&catalog).expect("the catalog is removed");
+    let restore = format!("cp {} {}", shell_word(&kept), shell_word(&catalog));
+    git_stand_in(&judging.bin, &restore);
+    let inputs = case.inputs(&judging.head.clone(), true);
+    let output = case.path("refused.json");
+    let ran = judging.judge(&["judge", "--inputs", &inputs, "--output", &output]);
+    let sentence = format!(
+        "judge found no file at '{CATALOG}' and commit {} stores blob {stored} at that path: \
+         judge reads the revision's own bytes",
+        judging.head
+    );
+    assert_eq!(ran, (2, String::new(), refusal(&sentence)));
+    assert!(!Path::new(&output).exists(), "no receipt is written");
+    assert_eq!(fs::read(&catalog).expect("the catalog reads"), ROWLESS);
+    assert!(judging.probed(STATUS_PROBE), "Git answered for the status");
 }
 
 #[test]

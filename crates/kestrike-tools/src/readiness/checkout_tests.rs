@@ -112,7 +112,7 @@ fn stand_in(scratch: &Scratch, status: &str, listing: &str) -> Environ {
     script(
         &directory.join("git"),
         &format!(
-            "#!/bin/sh\ncase \"$4\" in\nstatus) {status} ;;\nls-files) {listing} ;;\n*) exit 99 ;;\nesac\n"
+            "#!/bin/sh\n[ \"$4\" = -c ] && shift 2\ncase \"$4\" in\nstatus) {status} ;;\nls-files) {listing} ;;\n*) exit 99 ;;\nesac\n"
         ),
     );
     vec![(OsString::from("PATH"), directory.into_os_string())]
@@ -1401,8 +1401,8 @@ fn answered(root: &Path, args: &[&str]) -> String {
     printed.trim().to_owned()
 }
 
-fn seen(path: &str, blob: &str) -> Vec<(PathBuf, String)> {
-    vec![(PathBuf::from(path), blob.to_owned())]
+fn seen(path: &str, blob: &str) -> Vec<(PathBuf, Option<String>)> {
+    vec![(PathBuf::from(path), Some(blob.to_owned()))]
 }
 
 #[test]
@@ -1413,7 +1413,7 @@ fn a_read_passes_where_the_commit_stores_its_blob_or_git_tracks_no_entry_at_its_
     let stored = answered(root, &["rev-parse", "HEAD:a.txt"]);
     write(root, b"other", b"other bytes\n");
     let other = answered(root, &["hash-object", "--no-filters", "other"]);
-    let held = |reads: &[(PathBuf, String)]| stored_bytes(root, &environ(), &head, reads);
+    let held = |reads: &[(PathBuf, Option<String>)]| stored_bytes(root, &environ(), &head, reads);
     assert_eq!(held(&seen("a.txt", &stored)), Ok(()));
     assert_eq!(held(&seen("other", &other)), Ok(()));
     assert_eq!(held(&[]), Ok(()));
@@ -1424,7 +1424,21 @@ fn a_read_passes_where_the_commit_stores_its_blob_or_git_tracks_no_entry_at_its_
     assert_eq!(refused(held(&seen("a.txt", &other))), refusal);
     let twice = [seen("a.txt", &stored), seen("a.txt", &other)].concat();
     assert_eq!(refused(held(&twice)), refusal);
+    let reversed = [seen("a.txt", &other), seen("a.txt", &stored)].concat();
+    assert_eq!(refused(held(&reversed)), refusal);
+    let absent = |path: &str| vec![(PathBuf::from(path), None)];
+    assert_eq!(held(&absent("nowhere")), Ok(()));
+    let unfound = format!(
+        "judge found no file at 'a.txt' and commit {head} stores blob {stored} at that path{OWN}"
+    );
+    let once_absent = [seen("a.txt", &stored), absent("a.txt")].concat();
+    assert_eq!(
+        refused(held(&once_absent)),
+        (Kind::Refused, unfound.clone())
+    );
+    assert_eq!(refused(held(&absent("a.txt"))), (Kind::Refused, unfound));
     git(root, &["add", "other"]);
+    assert_eq!(held(&absent("other")), Ok(()));
     let unheld =
         format!("judge read 'other', which the index tracks and commit {head} does not hold{OWN}");
     assert_eq!(

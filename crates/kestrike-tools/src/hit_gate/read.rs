@@ -20,17 +20,18 @@
 //! after the open, a refusal included. Each sentence names the file as `<what> <path>`, with the path
 //! written in the [`Form`] the caller names.
 //!
-//! A [`Watch`] over a directory records each read that returns bytes from a path below the
-//! directory: the path and Git's blob ID of the returned bytes.
+//! A [`Watch`] records the reads reported to [`noted`] for paths below its directory: the path
+//! below the directory with Git's blob ID of the returned bytes, or with no ID for a read that
+//! found no file.
 
 use std::collections::{BTreeMap, TryReserveError};
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::ops::RangeInclusive;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use sha1::Sha1;
@@ -332,13 +333,14 @@ fn read_open_with(
     (steps.close)(file)
         .map_err(|error| Refusal::fault(text!(name(), " cannot be closed: ", strerror(&error))))?;
     let data = outcome?;
-    noted(&spelled(path, form), &data);
+    noted(&spelled(path, form), Some(&data));
     Ok(data)
 }
 
-/// One recorded read: the file's path below the watched directory and Git's blob ID of the bytes
-/// the read returned, SHA-1 in 40 hexadecimal digits.
-pub type Seen = (PathBuf, String);
+/// One recorded read: the file's path below the watched directory, and Git's blob ID of the
+/// bytes the read returned, SHA-1 in 40 hexadecimal digits, or `None` for a read that found no
+/// file at the path.
+pub(crate) type Seen = (PathBuf, Option<String>);
 
 /// `WATCHED` maps each live [`Watch`]'s number to its directory and its own read record.
 static WATCHED: Mutex<BTreeMap<u64, (PathBuf, Vec<Seen>)>> = Mutex::new(BTreeMap::new());
@@ -349,14 +351,12 @@ fn watched() -> MutexGuard<'static, BTreeMap<u64, (PathBuf, Vec<Seen>)>> {
 
 /// A `Watch` names a directory whose reads [`noted`] records, from any thread.
 #[derive(Debug)]
-pub struct Watch(u64);
+pub(crate) struct Watch(u64);
 
 impl Watch {
-    /// `over` registers `top`, an absolute path, as a watched directory. A read is below `top`
-    /// where its path starts with the components of `top`, with a relative path joined to the
-    /// working directory and empty and `.` components dropped, as [`std::path::absolute`] gives
-    /// it. A `..` component and a link's name stay as spelled.
-    pub fn over(top: &Path) -> Self {
+    /// `over` registers `top`, an absolute path with its links resolved, as a watched
+    /// directory.
+    pub(crate) fn over(top: &Path) -> Self {
         let mut watched = watched();
         let number = watched.keys().next_back().map_or(0, |last| {
             last.checked_add(1)
@@ -367,7 +367,7 @@ impl Watch {
     }
 
     /// `seen` returns the recorded reads in the order [`noted`] recorded them.
-    pub fn seen(&self) -> Vec<Seen> {
+    pub(crate) fn seen(&self) -> Vec<Seen> {
         let watched = watched();
         let (_, reads) = watched.get(&self.0).expect("a live watch has its record");
         reads.clone()
@@ -381,19 +381,31 @@ impl Drop for Watch {
 }
 
 /// For each watched directory that `path` is below, `noted` records the path below that
-/// directory and Git's blob ID of `data`, the bytes a read of `path` returned. It computes the
-/// ID once, where `path` is below a watched directory, with the record unlocked.
-pub fn noted(path: &Path, data: &[u8]) {
+/// directory with Git's blob ID of `data`, the bytes a read of `path` returned, or with `None`
+/// for a read that found no file at `path`.
+///
+/// `noted` makes `path` absolute with [`std::path::absolute`]. It resolves the path with
+/// [`fs::canonicalize`] when the path contains `..` or lies below no watched directory, and
+/// keeps the unresolved path when that call fails. It computes the ID once, with the record
+/// unlocked.
+pub(crate) fn noted(path: &Path, data: Option<&[u8]>) {
     if watched().is_empty() {
         return;
     }
-    let Ok(place) = std::path::absolute(path) else {
+    let Ok(mut place) = std::path::absolute(path) else {
         return;
     };
-    if !watched().values().any(|(top, _)| place.starts_with(top)) {
-        return;
+    let below = |place: &Path| watched().values().any(|(top, _)| place.starts_with(top));
+    let stepped = place.components().any(|part| part == Component::ParentDir);
+    if stepped || !below(&place) {
+        if let Ok(resolved) = fs::canonicalize(&place) {
+            place = resolved;
+        }
+        if !below(&place) {
+            return;
+        }
     }
-    let blob = blob_id::<Sha1>(data);
+    let blob = data.map(blob_id::<Sha1>);
     for (top, reads) in watched().values_mut() {
         if let Ok(name) = place.strip_prefix(&*top) {
             reads.push((name.to_path_buf(), blob.clone()));
