@@ -912,6 +912,12 @@ where
     // shape check's is. Behind the claim the attach disposes of the authority itself.
     let mut lent = Some(authority);
     let attached = catch_unwind(AssertUnwindSafe(|| {
+        let peers = u16::try_from(keys.principals.len()).unwrap_or(0);
+        let later = Volume::shape_ahead(storage, arena, &disk, depth)
+            .and_then(|shape| Owner::<P, D, T>::charges_over(&config, storage, &shape, peers))
+            .and_then(|charges| charges.total());
+        let later = later.unwrap_or(0).saturating_add(budget.later());
+        let budget = (&mut *budget, later);
         Volume::attach_lent(storage, arena, disk, clock, &mut lent, depth, tick, budget)
     }));
     let volume = match attached {

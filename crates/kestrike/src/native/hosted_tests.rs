@@ -48,6 +48,8 @@ mod unread_causes;
 /// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.
 const SERVED: &str =
     "native::hosted_tests::the_service_manager_s_ready_and_stop_reach_a_served_start";
+const INTERRUPTED: &str = "native::hosted_tests::a_sigint_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does";
+const HUNG_UP: &str = "native::hosted_tests::a_sighup_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does";
 const EARLY: &str = "native::hosted_tests::a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line";
 const UNTOLD: &str = "native::hosted_tests::a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one";
 const FAULTED: &str = "native::hosted_tests::a_served_start_whose_listener_fails_behind_ready_stops_releases_and_ends_at_one";
@@ -80,6 +82,7 @@ const UNSTOPPED_RETURNS: &str = "native::hosted_tests::a_failed_start_that_stopp
 const STOPPED: &str = "native::hosted_tests::a_start_that_proved_its_port_s_stop_or_probed_no_function_makes_no_clear_and_returns";
 const UNWOUND_COUNT: &str = "native::hosted_tests::a_start_in_reach_whose_starter_unwinds_at_its_last_count_still_parks_with_the_notice";
 const UNWOUND_READY: &str = "native::hosted_tests::a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with_the_notice";
+const ARMED: &str = "native::hosted_tests::a_start_in_reach_ignores_sigint_sighup_and_sigquit_from_its_end_record_s_attempt_on";
 const CONTAINED: &str = "native::hosted_tests::a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it";
 const DEADLINE: Duration = Duration::from_secs(60);
 
@@ -637,12 +640,101 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     assert_eq!(line(&["check", "--state", "/s"]), Ok(Step::Check { state }));
 }
 
-/// Each value a word admits gives its own field: the largest batch, the
-/// 1 GiB page, a host that may run without an IOMMU, one millisecond for
-/// each of the two deadlines, the least value their words state, each pool
-/// kind by its name, the receive ring's bound from the packet receive pool
-/// wherever it stands among the pools and zero where the words name none,
-/// and the peers in the order given.
+fn parsed_with(name: &str, value: &str) -> Result<Step, String> {
+    let mut words = words("serve", Path::new("/var/lib/kestrike/client/state"), ROUTED);
+    let at = words.iter().position(|word| word == name).unwrap();
+    words[at + 1] = value.into();
+    parse(words)
+}
+
+#[test]
+fn each_deadline_word_takes_one_second_to_one_day_and_refuses_a_value_outside_that_range() {
+    type Field = fn(&Start) -> Duration;
+    let fields: [(&str, Field); 2] = [
+        ("--recovery-ms", |start| start.recovery),
+        ("--teardown-ms", |start| start.teardown),
+    ];
+    for (name, field) in fields {
+        for outside in ["0", "1", "999", "86400001", "18446744073709551615"] {
+            assert_eq!(
+                parsed_with(name, outside),
+                Err(format!("{name} does not take \"{outside}\""))
+            );
+        }
+        for (inside, millis) in [("1000", 1_000), ("86400000", 86_400_000)] {
+            let Ok(Step::Start(Kind::Serve, start)) = parsed_with(name, inside) else {
+                panic!("{name} takes {inside}");
+            };
+            assert_eq!(
+                field(&start),
+                Duration::from_millis(millis),
+                "{name} {inside}"
+            );
+        }
+    }
+}
+
+#[test]
+fn each_number_of_the_client_s_words_is_read_in_its_one_decimal_spelling() {
+    let numbers = [
+        ("--shard", "7"),
+        ("--principal", "3089"),
+        ("--endpoint", "14745601"),
+        ("--slots", "1"),
+        ("--idle-sleep-us", "50000"),
+        ("--node", "0"),
+        ("--reserve", "2"),
+        ("--descriptors", "6"),
+        ("--batch", "4"),
+        ("--port", "7000"),
+        ("--engine-bytes", "16777216"),
+        ("--recovery-ms", "60000"),
+        ("--teardown-ms", "45000"),
+    ];
+    for (name, canonical) in numbers {
+        assert!(parsed_with(name, canonical).is_ok(), "{name} {canonical}");
+        for other in [format!("+{canonical}"), format!("0{canonical}")] {
+            assert_eq!(
+                parsed_with(name, &other),
+                Err(format!("{name} does not take \"{other}\""))
+            );
+        }
+    }
+    let Ok(Step::Start(_, start)) = parsed_with("--idle-sleep-us", "0") else {
+        panic!("--idle-sleep-us takes 0");
+    };
+    assert_eq!(start.idle_sleep_us, 0);
+    let parts = [
+        ("--pool", "read-response:+8x16384"),
+        ("--pool", "read-response:8x+16384"),
+        ("--pool", "read-response:08x16384"),
+        ("--pool", "read-response:8x016384"),
+        ("--peer", "10.0.2.7:+9000"),
+        ("--peer", "10.0.2.7:09000"),
+        ("--peer", "+10.0.2.7:9000"),
+        ("--peer", "010.0.2.7:9000"),
+    ];
+    for (name, other) in parts {
+        assert_eq!(
+            parsed_with(name, other),
+            Err(format!("{name} does not take \"{other}\""))
+        );
+    }
+    let request = |seed: &str, limit: &str| {
+        let words = ["fill", "--state", "/s", "--seed", seed, "--limit-ms", limit];
+        parse(words.map(OsString::from))
+    };
+    assert!(matches!(request("7", "1000"), Ok(Step::Ask { .. })));
+    for (seed, limit, named) in [
+        ("+7", "1000", "--seed does not take \"+7\""),
+        ("07", "1000", "--seed does not take \"07\""),
+        ("7", "+1000", "--limit-ms does not take \"+1000\""),
+        ("7", "01000", "--limit-ms does not take \"01000\""),
+    ] {
+        assert_eq!(request(seed, limit), Err(named.to_owned()));
+    }
+}
+
 #[test]
 fn each_admitted_value_of_a_word_gives_its_own_field() {
     let state = Path::new("/var/lib/kestrike/client/state");
@@ -650,20 +742,20 @@ fn each_admitted_value_of_a_word_gives_its_own_field() {
         ("--batch", "65535"),
         ("--page", "1G"),
         ("--no-iommu", "allowed"),
-        ("--recovery-ms", "1"),
-        ("--teardown-ms", "1"),
+        ("--recovery-ms", "1000"),
+        ("--teardown-ms", "1000"),
     ];
     let (_, start) = start_with("serve", state, ROUTED, &changed);
     assert_eq!(start.batch, 65535);
     assert_eq!(start.page, HugepageSize::OneGiB);
     assert!(start.dma.allow_no_iommu);
     assert!(!start_of("serve", state, ROUTED).1.dma.allow_no_iommu);
-    assert_eq!(start.recovery, Duration::from_millis(1));
-    assert_eq!(start.teardown, Duration::from_millis(1));
+    assert_eq!(start.recovery, Duration::from_millis(1000));
+    assert_eq!(start.teardown, Duration::from_millis(1000));
     // The configuration a start launches with holds both deadlines as the words gave them.
     let dataplane = start.hosted(&credential()).dataplane;
-    assert_eq!(dataplane.recovery, Duration::from_millis(1));
-    assert_eq!(dataplane.teardown, Duration::from_millis(1));
+    assert_eq!(dataplane.recovery, Duration::from_millis(1000));
+    assert_eq!(dataplane.teardown, Duration::from_millis(1000));
 
     let good = words("serve", state, ROUTED);
     let pools_at = good.iter().position(|word| word == "--pool").unwrap();
@@ -922,6 +1014,8 @@ struct Parked {
     creates: usize,
     /// Whether the start's ready step had been entered.
     readied: bool,
+    /// Whether SIGINT, SIGHUP and SIGQUIT each read ignored at the parking thread's last create step.
+    ignored: Option<bool>,
 }
 
 /// How a start ended that a rule may park.
@@ -970,10 +1064,18 @@ fn started_over(
         let scene = Arc::new(given);
         let (seen, parks) = (Arc::clone(&scene), told.clone());
         // The steps of each record's writer on this thread, the starter's, which makes the attempt at the end record.
+        let at_create = Rc::new(std::cell::Cell::new(None));
+        let read = Rc::clone(&at_create);
         let steps = Script {
             outcomes: Vec::new(),
             reached: Vec::new(),
-            observe: Box::new(|_| {}),
+            observe: Box::new(move |step| {
+                if step == RecordStep::Create {
+                    let terminal = [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
+                    let ignored = terminal.map(handler_of) == [libc::SIG_IGN; 3];
+                    read.set(Some(ignored));
+                }
+            }),
         };
         SCRIPT.set(Some(steps));
         crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
@@ -986,6 +1088,7 @@ fn started_over(
                 notice: why.to_owned(),
                 creates: reached.iter().filter(|step| create(step)).count(),
                 readied: seen.readied.load(Ordering::SeqCst),
+                ignored: at_create.get(),
             }));
         })));
         let (start, inventory) = ((kind, &words), mappings(false));
@@ -1729,6 +1832,38 @@ fn a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with
         assert_eq!(parked.clears, 1, "one attempt at the clear");
         assert_eq!(parked.command, Some(QUIET), "the port's own clear");
         assert!(!parked.stood, "the unwind passes the end record by");
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_in_reach_ignores_sigint_sighup_and_sigquit_from_its_end_record_s_attempt_on() {
+    crate::exact_child::run(ARMED, DEADLINE, || {
+        for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+            crate::exact_child::default_action(signal);
+        }
+        let state = scratch("armed");
+        let [(_, script, counts, _, _, _), ..] = unstopped();
+        let parked = parked_over(
+            Some(0),
+            false,
+            "start-fail",
+            &state,
+            UNROUTED,
+            script,
+            &counts,
+        );
+        assert!(parked.stood, "premise: the starter wrote its end record");
+        assert_eq!(
+            parked.ignored,
+            Some(true),
+            "the polling thread set the three signals ignored where it armed the hold, ahead of the \
+             starter's attempt at its end record"
+        );
         let _ = std::fs::remove_dir_all(&state);
     });
 }
@@ -4107,43 +4242,74 @@ fn stop_the_unit() {
 )]
 #[test]
 fn the_service_manager_s_ready_and_stop_reach_a_served_start() {
-    crate::exact_child::run(SERVED, DEADLINE, || {
-        let state = scratch("served");
-        let name = format!("kestrike-hosted-{}", state.file_name().unwrap().display());
-        let address = SocketAddr::from_abstract_name(&name).unwrap();
-        let manager = UnixDatagram::bind_addr(&address).unwrap();
-        manager.set_read_timeout(Some(DEADLINE / 2)).unwrap();
-        let (released, release) = mpsc::channel();
-        let stop = std::thread::spawn(move || {
-            let mut datagram = [0; 64];
-            let read = manager.recv(&mut datagram).expect("the unit reports ready");
-            assert_eq!(&datagram[..read], b"READY=1");
-            let early = release.recv_timeout(Duration::from_millis(400));
-            assert!(early.is_err(), "the start waits for the stop");
-            stop_the_unit();
-        });
-        let mut counts = VecDeque::from(no_share(free(10), free(6), free(10)));
-        let read = move || {
-            if counts.len() == 1 {
-                // The third read stands behind the release.
-                let _ = released.send(());
-            }
-            counts.pop_front().expect("a count the case scripted")
-        };
-        let served = serve_guarded(&state, read, Some(&format!("@{name}")));
-        stop.join()
-            .expect("the manager's thread saw ready, the wait and sent the stop");
-        let lines = served.lines;
-        assert_eq!(served.status, 0);
-        assert_eq!(served.said, [], "a start that met its rule says nothing");
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        let ready = format!("READY format=1 word=serve run={RUN} first=");
-        assert!(lines[0].starts_with(&ready), "{lines:?}");
-        let end = format!("END format=1 word=serve run={RUN} ready=true failed=none held=none");
-        assert!(lines[1].starts_with(&end), "{lines:?}");
-        assert!(lines[1].contains(" ok=true"), "{lines:?}");
-        assert_eq!(value(&record(&state, "end"), "ok"), "true");
-        let _ = std::fs::remove_dir_all(&state);
+    crate::exact_child::run(SERVED, DEADLINE, || served_until("served", stop_the_unit));
+}
+
+fn served_until(scratch_name: &str, stop_the_unit: fn()) {
+    let state = scratch(scratch_name);
+    let name = format!("kestrike-hosted-{}", state.file_name().unwrap().display());
+    let address = SocketAddr::from_abstract_name(&name).unwrap();
+    let manager = UnixDatagram::bind_addr(&address).unwrap();
+    manager.set_read_timeout(Some(DEADLINE / 2)).unwrap();
+    let (released, release) = mpsc::channel();
+    let stop = std::thread::spawn(move || {
+        let mut datagram = [0; 64];
+        let read = manager.recv(&mut datagram).expect("the unit reports ready");
+        assert_eq!(&datagram[..read], b"READY=1");
+        let early = release.recv_timeout(Duration::from_millis(400));
+        assert!(early.is_err(), "the start waits for the stop");
+        stop_the_unit();
+    });
+    let mut counts = VecDeque::from(no_share(free(10), free(6), free(10)));
+    let read = move || {
+        if counts.len() == 1 {
+            // The third read stands behind the release.
+            let _ = released.send(());
+        }
+        counts.pop_front().expect("a count the case scripted")
+    };
+    let served = serve_guarded(&state, read, Some(&format!("@{name}")));
+    stop.join()
+        .expect("the manager's thread saw ready, the wait and sent the stop");
+    let lines = served.lines;
+    assert_eq!(served.status, 0);
+    assert_eq!(served.said, [], "a start that met its rule says nothing");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let ready = format!("READY format=1 word=serve run={RUN} first=");
+    assert!(lines[0].starts_with(&ready), "{lines:?}");
+    let end = format!("END format=1 word=serve run={RUN} ready=true failed=none held=none");
+    assert!(lines[1].starts_with(&end), "{lines:?}");
+    assert!(lines[1].contains(" ok=true"), "{lines:?}");
+    assert_eq!(value(&record(&state, "end"), "ok"), "true");
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+fn sent_to_the_process(signal: libc::c_int) {
+    // SAFETY: `kill` takes this process's own id and a valid signal number, and reads no memory.
+    assert_eq!(unsafe { libc::kill(libc::getpid(), signal) }, 0);
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_sigint_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does() {
+    crate::exact_child::run(INTERRUPTED, DEADLINE, || {
+        crate::exact_child::default_action(libc::SIGINT);
+        served_until("interrupted", || sent_to_the_process(libc::SIGINT));
+    });
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_sighup_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does() {
+    crate::exact_child::run(HUNG_UP, DEADLINE, || {
+        crate::exact_child::default_action(libc::SIGHUP);
+        served_until("hung-up", || sent_to_the_process(libc::SIGHUP));
     });
 }
 
@@ -4287,11 +4453,22 @@ fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
     crate::exact_child::run(UNGUARDED, DEADLINE, || {
         let state = scratch("unguarded");
         let standing = Serving::try_installed().expect("the case's own guard");
+        let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let listener = Rc::clone(&heard);
+        super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
+            listener.borrow_mut().push(line.to_owned());
+        })));
         let read = || -> Option<Free> { panic!("a start its guard refuses reads no count") };
         let Served { status, lines, .. } = serve_guarded(&state, read, None);
+        super::hosted::HEARD.set(None);
         drop(standing);
         assert_eq!(status, 1);
         assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(
+            *heard.borrow(),
+            ["the stop signals: one serving loop owns SIGTERM at a time"],
+            "the refusal names the guard's signals, of which the install can refuse each"
+        );
         assert!(
             !state.join("end").exists(),
             "no record of a start that did not begin"
@@ -4303,13 +4480,12 @@ fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
     });
 }
 
-/// The handler of SIGTERM's action as the kernel reads it: the two fields of the action are read through
-/// raw pointers, so no byte the call left unwritten is moved.
-fn sigterm_handler() -> libc::sighandler_t {
+/// `handler_of` reads only `sa_sigaction` through a raw pointer, so no byte the call left unwritten is moved.
+fn handler_of(signal: libc::c_int) -> libc::sighandler_t {
     let mut found = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
     // SAFETY: a null new action changes nothing, and `found` is writable storage for the one action the call writes.
-    let read = unsafe { libc::sigaction(libc::SIGTERM, std::ptr::null(), found.as_mut_ptr()) };
-    assert_eq!(read, 0, "the action of SIGTERM reads");
+    let read = unsafe { libc::sigaction(signal, std::ptr::null(), found.as_mut_ptr()) };
+    assert_eq!(read, 0, "the action of signal {signal} reads");
     // SAFETY: the storage was zeroed and the call that returned 0 wrote the handler's field; the read goes through a raw pointer to that field alone.
     unsafe { (&raw const (*found.as_ptr()).sa_sigaction).read() }
 }
@@ -4323,7 +4499,7 @@ fn a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s
     crate::exact_child::run(SECOND, DEADLINE, || {
         let state = scratch("second-start");
         let standing = Serving::try_installed().expect("the first start's guard");
-        let ahead = sigterm_handler();
+        let ahead = handler_of(libc::SIGTERM);
         let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
         let listener = Rc::clone(&heard);
         super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
@@ -4331,7 +4507,7 @@ fn a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s
         })));
         let status = run_client(words("serve", &state, ROUTED), None);
         super::hosted::HEARD.set(None);
-        let behind = sigterm_handler();
+        let behind = handler_of(libc::SIGTERM);
         let left = names(&state);
         drop(standing);
         let _ = std::fs::remove_dir_all(&state);

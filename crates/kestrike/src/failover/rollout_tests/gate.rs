@@ -389,7 +389,7 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     let volume = current.versions(Family::VolumeRecord);
     assert_eq!((volume.reads, volume.writes), ((2, 4), (2, 4)));
     let shard = current.versions(Family::ShardRecord);
-    assert_eq!((shard.reads, shard.writes), ((2, 7), (2, 4)));
+    assert_eq!((shard.reads, shard.writes), ((2, 7), (2, 7)));
     assert_eq!(
         (
             records::WIDE_SHARD_VERSION,
@@ -397,7 +397,7 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
             records::WIDE_SINGLE_REACH_VERSION,
         ),
         (5, 6, 7),
-        "one wide version for each record length, each inside the declared reads and above the declared writes"
+        "one wide version for each record length, each inside the declared reads and the declared writes"
     );
     assert_eq!(
         (
@@ -412,10 +412,10 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
             3,
             4,
             records::STANDBY_VERSION,
-            records::SINGLE_REACH_VERSION
+            records::WIDE_SINGLE_REACH_VERSION
         ),
         "the shard record's versions: a create writes up to the standby version and a successor write up to \
-         the single-reach version"
+         the wide single-reach version"
     );
     let ceilings = [records::SHARD_CREATE_MAX, records::SHARD_SUCCESSOR_MAX];
     assert!(
@@ -534,88 +534,53 @@ fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside
 }
 
 #[test]
-fn this_build_reads_shard_formats_2_to_7_and_stands_beside_their_writer_and_beside_the_landed_build()
- {
+fn this_build_writes_shard_formats_2_to_7_and_is_refused_beside_a_build_whose_reads_end_below_7() {
     let current = FormatSet::current();
     let with_shard = |reads, writes| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::ShardRecord.position()] = Versions { reads, writes };
         FormatSet::new(rows).unwrap()
     };
-    let landed = with_shard((2, 4), (2, 4));
-    let short = with_shard((2, 5), (2, 4));
-    let writer = with_shard((2, 7), (2, 7));
     assert_eq!(
         current.versions(Family::ShardRecord),
         Versions {
             reads: (2, 7),
-            writes: (2, 4)
+            writes: (2, 7)
         },
-        "this build declares reads of 2 to 7 over writes of 2 to 4"
+        "this build declares each wide version it writes"
     );
+    let reader = with_shard((2, 7), (2, 4));
     let unread = Family::ShardRecord;
-    for top in [5, 6, 7] {
-        let writes = with_shard((2, top), (2, top));
-        assert_eq!(
-            (compatible(&current, &writes), compatible(&writes, &current)),
-            (Ok(()), Ok(())),
-            "a writer of versions up to {top} beside this build, in both orders"
-        );
-        assert_eq!(
-            (compatible(&landed, &writes), compatible(&writes, &landed)),
-            (
-                Err(FormatRefusal::PresentReads(unread)),
-                Err(FormatRefusal::TargetReads(unread))
-            ),
-            "a writer of versions up to {top} beside the landed build, in both orders"
-        );
-    }
-    let cases = [
-        ("this build over the landed build", landed, current, Ok(())),
+    let mut cases = vec![
+        ("this build beside itself", current, current, Ok(())),
         (
-            "this build rolled back to the landed build",
-            current,
-            landed,
-            Ok(()),
-        ),
-        (
-            "a writer of the wide versions over this build",
-            current,
-            writer,
-            Ok(()),
-        ),
-        (
-            "the writer rolled back to this build",
-            writer,
+            "this build over a build that reads 2 to 7 and writes 2 to 4",
+            reader,
             current,
             Ok(()),
         ),
         (
-            "the writer over a build that reads 2 to 4",
-            landed,
-            writer,
-            Err(FormatRefusal::PresentReads(unread)),
+            "this build rolled back to a build that reads 2 to 7 and writes 2 to 4",
+            current,
+            reader,
+            Ok(()),
         ),
-        (
-            "the writer rolled back to a build that reads 2 to 4",
-            writer,
-            landed,
-            Err(FormatRefusal::TargetReads(unread)),
-        ),
-        (
-            "the writer over a build that reads 2 to 5",
-            short,
-            writer,
-            Err(FormatRefusal::PresentReads(unread)),
-        ),
-        (
-            "the writer rolled back to a build that reads 2 to 5",
-            writer,
-            short,
-            Err(FormatRefusal::TargetReads(unread)),
-        ),
-        ("the writer beside itself", writer, writer, Ok(())),
     ];
+    for top in [4, 5, 6] {
+        let short = with_shard((2, top), (2, 4));
+        cases.push((
+            "this build over a build whose reads end below 7",
+            short,
+            current,
+            Err(FormatRefusal::PresentReads(unread)),
+        ));
+        cases.push((
+            "this build rolled back to a build whose reads end below 7",
+            current,
+            short,
+            Err(FormatRefusal::TargetReads(unread)),
+        ));
+    }
     for (id, (what, present, target, expected)) in cases.into_iter().enumerate() {
         assert_eq!(compatible(&present, &target), expected, "{what}");
         let mut world = solo();
@@ -1024,7 +989,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::ShardRecord,
             (
                 u32::from(records::SHARD_VERSION),
-                u32::from(records::SINGLE_REACH_VERSION),
+                u32::from(records::WIDE_SINGLE_REACH_VERSION),
             ),
         ),
         (
@@ -1085,7 +1050,6 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         assert_eq!(Family::ALL[at], family);
         let versions = current.versions(family);
         let reads = match family {
-            Family::ShardRecord => (range.0, records::WIDE_SINGLE_REACH_VERSION.into()),
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             Family::Receipt => (range.0, crate::failover::loss::RECEIPT_FENCE_VERSION.into()),
             Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_READ_FORM),
@@ -1133,22 +1097,27 @@ fn a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_direction
             "{family:?}"
         );
     }
-    let mut rows = Family::ALL.map(|at| current.versions(at));
-    rows[Family::ShardRecord.position()] = Versions {
-        reads: (2, 4),
-        writes: (4, 4),
+    let with_shard = |reads, writes| {
+        let mut rows = Family::ALL.map(|at| current.versions(at));
+        rows[Family::ShardRecord.position()] = Versions { reads, writes };
+        FormatSet::new(rows).unwrap()
     };
-    let writer = FormatSet::new(rows).unwrap();
+    let writer = with_shard((2, 7), (7, 7));
     assert_eq!(compatible(&current, &writer), Ok(()));
     assert_eq!(compatible(&writer, &current), Ok(()));
+    let behind = with_shard((2, 4), (4, 4));
+    assert_eq!(
+        compatible(&current, &behind),
+        Err(FormatRefusal::TargetReads(Family::ShardRecord)),
+        "a target whose shard reads end at 4 beside this build's writes of 5 to 7"
+    );
+    assert_eq!(
+        compatible(&behind, &current),
+        Err(FormatRefusal::PresentReads(Family::ShardRecord)),
+        "this build as the target beside a build whose shard reads end at 4"
+    );
 }
 
-/// `FormatSet::current` declares `ShardRecord` writes of formats 2 to 4 because an owner bump preserves format 4
-/// on stored single-reach records. `compatible` returns `PresentReads` when the build limited to shard formats
-/// 2 to 3 is present and `TargetReads` when it is the target. The gate refuses `Rollback` as `Incompatible` in
-/// both directions.
-/// A build that reads formats 2 to 4 and writes formats 2 to 3 remains compatible in either direction because
-/// it can read format 4 after an owner bump.
 #[test]
 fn a_build_that_reads_shard_formats_2_to_3_is_refused_beside_this_build() {
     let current = FormatSet::current();
@@ -1159,7 +1128,7 @@ fn a_build_that_reads_shard_formats_2_to_3_is_refused_beside_this_build() {
     };
     let before = with_shard(Versions::both(2, 3));
     let reader = with_shard(Versions {
-        reads: (2, 4),
+        reads: (2, 7),
         writes: (2, 3),
     });
     let unread = Family::ShardRecord;
@@ -1213,14 +1182,14 @@ fn a_build_that_reads_shard_formats_2_to_3_is_refused_beside_this_build() {
 
 /// `Gate::deliverable` checks the reported build against the release target using the observation supplied at
 /// delivery time. Host 2's reported digest changes after the gate's last tick, so `gate.halt()` stays `None`.
-/// Delivery requires a release-listed digest whose shard read range covers the target's write range, 2 to 4.
 #[test]
 fn a_delivery_on_a_view_no_tick_read_is_refused_for_a_build_the_target_s_shard_writes_exclude() {
     const BEFORE: [u8; 32] = [0x3C; 32];
     const READER: [u8; 32] = [0x4A; 32];
+    const SHORT: [u8; 32] = [0x6D; 32];
     const UNLISTED: [u8; 32] = [0x5B; 32];
     let current = FormatSet::current();
-    assert_eq!(current.versions(Family::ShardRecord).writes, (2, 4));
+    assert_eq!(current.versions(Family::ShardRecord).writes, (2, 7));
     let with_shard = |versions: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::ShardRecord.position()] = versions;
@@ -1228,12 +1197,17 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_a_build_the_target_s_shard_w
     };
     let before = with_shard(Versions::both(2, 3));
     let reader = with_shard(Versions {
-        reads: (2, 4),
+        reads: (2, 7),
+        writes: (2, 3),
+    });
+    let short = with_shard(Versions {
+        reads: (2, 6),
         writes: (2, 3),
     });
     let cases = [
         ("reads formats 2 to 3", BEFORE, Err(Reason::Incompatible)),
-        ("reads formats 2 to 4", READER, Ok(())),
+        ("reads formats 2 to 6", SHORT, Err(Reason::Incompatible)),
+        ("reads formats 2 to 7", READER, Ok(())),
         ("has no listed set", UNLISTED, Err(Reason::Digest)),
     ];
     for (what, digest, expected) in cases {
@@ -1241,6 +1215,7 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_a_build_the_target_s_shard_w
         let mut gate = gate();
         let mut release = release(1, NEW);
         release.formats.push((BEFORE, before));
+        release.formats.push((SHORT, short));
         release.formats.push((READER, reader));
         let first = tick(&mut gate, &mut world, vec![start(A, release)]);
         assert_eq!(admitted_pairs(&first), [(1, 1)], "{what}");

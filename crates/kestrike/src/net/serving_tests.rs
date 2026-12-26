@@ -43,7 +43,7 @@ fn sigterm_action() -> Action {
     action_of(libc::SIGTERM)
 }
 
-fn action_of(signal: libc::c_int) -> Action {
+pub(super) fn action_of(signal: libc::c_int) -> Action {
     // SAFETY: a zeroed `sigaction` is a valid out-parameter, a null new action reads the disposition without changing it, and `sigismember` reads the mask `sigaction` filled.
     unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
@@ -56,7 +56,7 @@ fn action_of(signal: libc::c_int) -> Action {
 }
 
 /// Reinstalling the inherited action for `signal` includes any libc-added flags in the baseline for comparison after restoration. On x86_64, glibc adds a restorer flag.
-fn reinstall_inherited(signal: libc::c_int) {
+pub(super) fn reinstall_inherited(signal: libc::c_int) {
     // SAFETY: reads the process's action and installs the same action; a zeroed `sigaction` is a valid out-parameter.
     unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
@@ -65,7 +65,13 @@ fn reinstall_inherited(signal: libc::c_int) {
     }
 }
 
-fn thread_mask() -> Vec<bool> {
+pub(super) fn dispose(signal: libc::c_int, disposition: libc::sighandler_t) {
+    // SAFETY: each caller passes `SIG_IGN` or `SIG_DFL`, and the call changes the disposition of `signal`
+    // alone.
+    assert_ne!(unsafe { libc::signal(signal, disposition) }, libc::SIG_ERR);
+}
+
+pub(super) fn thread_mask() -> Vec<bool> {
     let mut mask = MaybeUninit::<libc::sigset_t>::zeroed();
     // SAFETY: With a null new set, `pthread_sigmask` only queries the calling thread's mask. `mask` provides writable
     // storage for one `sigset_t`, and `sigismember` reads it after the query succeeds.
@@ -84,7 +90,7 @@ fn bit(signal: libc::c_int) -> usize {
     usize::try_from(signal - 1).expect("a signal number is positive")
 }
 
-fn thread_blocks(signal: libc::c_int) -> bool {
+pub(super) fn thread_blocks(signal: libc::c_int) -> bool {
     thread_mask()[bit(signal)]
 }
 
@@ -93,7 +99,7 @@ fn with(mut mask: Vec<bool>, signal: libc::c_int, blocked: bool) -> Vec<bool> {
     mask
 }
 
-fn mask_one(how: libc::c_int, signal: libc::c_int) {
+pub(super) fn mask_one(how: libc::c_int, signal: libc::c_int) {
     // SAFETY: `only` returns an initialized set, and a null old mask is valid.
     assert_eq!(
         unsafe { libc::pthread_sigmask(how, &super::serving::only(signal), std::ptr::null_mut()) },
@@ -329,6 +335,8 @@ fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
     use std::os::fd::AsFd;
     crate::exact_child::run(REFUSING, DEADLINE, || {
         reinstall_inherited(libc::SIGTERM);
+        dispose(libc::SIGINT, libc::SIG_DFL);
+        dispose(libc::SIGHUP, libc::SIG_DFL);
         let inherited = sigterm_action();
         let (mut ready_reader, ready_writer) = std::io::pipe().unwrap();
         let (mut refused_reader, refused_writer) = std::io::pipe().unwrap();
@@ -363,7 +371,7 @@ fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
         let mut line = String::new();
         ready_reader.read_to_string(&mut line).unwrap();
         assert_eq!(
-            line, "owner serving until 600s or SIGTERM\n",
+            line, "owner serving until 600s or SIGTERM, SIGINT, SIGHUP\n",
             "the start writes its ready mark to descriptor 2"
         );
         let mut refused_text = String::new();
@@ -612,11 +620,12 @@ fn a_sigterm_pending_under_an_inherited_block_sets_the_request_by_the_install_s_
     });
 }
 
-const REFUSED_EPERM: u32 = libc::SECCOMP_RET_ERRNO | (libc::EPERM as u32 & libc::SECCOMP_RET_DATA);
+pub(super) const REFUSED_EPERM: u32 =
+    libc::SECCOMP_RET_ERRNO | (libc::EPERM as u32 & libc::SECCOMP_RET_DATA);
 
 /// The calling thread's seccomp filter returns `verdict` for each system call `call` whose first
 /// argument is `first` and allows every other system call.
-fn answered(call: libc::c_long, first: libc::c_int, verdict: u32) {
+pub(super) fn answered(call: libc::c_long, first: libc::c_int, verdict: u32) {
     let statement = |code: u32, k: u32| libc::sock_filter {
         code: code as u16,
         jt: 0,

@@ -2908,7 +2908,8 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
 }
 
 #[test]
-fn the_replay_applies_an_earlier_tenures_block_behind_the_tail_under_a_session_given_out_twice() {
+fn the_replay_applies_an_earlier_tenures_block_behind_the_later_tenures_last_block_under_a_session_given_out_twice()
+ {
     use crate::storage::portable::recovery::{absent, malformed};
     const LIVE: &str = "the live entries are not B's insert and A's insert behind B's tail";
     let [p, q, w, x] =

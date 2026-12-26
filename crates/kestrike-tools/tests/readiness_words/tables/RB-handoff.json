@@ -216,7 +216,7 @@
    "count": {"return Err(refuse(confirm(Check::RecordedHolder)));": 1, ".map_err(|refusal| refuse(confirm(Check::NotSole(refusal))))?;": 1}},
   {"case": "a_committed_handoff_releases_a_moved_shard_on_its_targets_lineage_recovery_read_at_its_own_bump",
    "document": "crates/kestrike/src/storage/store/client.rs",
-   "region": [{"after": "fn read_store("}, {"before": "\n    }\n"}],
+   "region": [{"after": "fn available("}, {"before": "\n    }\n"}],
    "count": {"StoreError::Unavailable": 1},
    "out": ["Unknown"]},
   {"case": "a_committed_handoff_releases_a_moved_shard_on_its_targets_lineage_recovery_read_at_its_own_bump",
@@ -890,7 +890,7 @@
   {"case": "a_committed_handoff_holds_a_moved_referral_until_the_gate_reads_held_with_moved",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"row": "Revision"}],
-   "equals": "60"},
+   "equals": "61"},
   {"case": "a_committed_handoff_rebuild_holds_the_bound_of_receipts",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "2", "field": "Deviation"}],
@@ -1069,5 +1069,5 @@
   {"case": "a_committed_moved_exit_reads_ended_for_admission_and_keeps_its_ticket",
    "document": "docs/runbooks/failover/RB-route-deploy.md",
    "region": [{"row": "Revision"}],
-   "equals": "23"}
+   "equals": "26"}
 ]}

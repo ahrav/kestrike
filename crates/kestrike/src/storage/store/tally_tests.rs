@@ -488,12 +488,34 @@ fn a_failed_batch_log_write_counts_each_result_it_turned_into_log() {
     assert_eq!(owner.alarm(), Alarm::Log);
 }
 
-/// A batch whose caller's iterator unwinds after an earlier pair regressed keeps `Regression`, the first cause: the
-/// stale pair's double win commits past the version after its condition's, and the unwind that follows leaves the
-/// earlier cause in place.
+/// If the caller's iterator unwinds before the first batch request, the commit count stays unchanged and the client
+/// withdraws with `Log`. A client that an earlier regression withdrew keeps `Regression` through such an unwind.
 #[test]
-fn a_batch_that_unwinds_after_a_regression_keeps_the_first_cause() {
+fn a_batch_that_unwinds_issues_no_request_and_keeps_an_earlier_cause() {
     let store = seeded();
+    let unwinding = |owner: &mut Client<Shared, MemLog>, read: &Read<CoveragePage>| {
+        let next = read.value().clone();
+        let unwound =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                owner
+                    .replace_all([Some((read, next))].into_iter().chain([None]).map(|pair| {
+                        pair.unwrap_or_else(|| panic!("the caller's iterator unwinds"))
+                    }))
+                    .len()
+            }));
+        let payload = unwound.expect_err("the iterator unwound");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"the caller's iterator unwinds")
+        );
+    };
+    let mut clean = client(&store);
+    let read = clean.read::<CoveragePage>(page(1)).unwrap();
+    let commits = store.0.borrow().commit_count(&page(1));
+    unwinding(&mut clean, &read);
+    assert_eq!(store.0.borrow().commit_count(&page(1)), commits);
+    assert_eq!(clean.alarm(), Alarm::Log);
+
     let mut owner = client(&store);
     let read = owner.read::<CoveragePage>(page(0)).unwrap();
     let next = CoveragePage {
@@ -502,21 +524,11 @@ fn a_batch_that_unwinds_after_a_regression_keeps_the_first_cause() {
     };
     advance(&store, page(0));
     store.schedule(Arm::DoubleWin);
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        owner
-            .replace_all(
-                [Some((&read, next))]
-                    .into_iter()
-                    .chain([None])
-                    .map(|pair| pair.unwrap_or_else(|| panic!("the caller's iterator unwinds"))),
-            )
-            .len()
-    }));
-    let payload = unwound.expect_err("the iterator unwound");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
-        Some(&"the caller's iterator unwinds")
+        owner.replace(&read, next).map(drop),
+        Err(StoreError::Regression(Regression::Value(page(0))))
     );
+    unwinding(&mut owner, &read);
     assert_eq!(owner.alarm(), Alarm::Regression);
     withdrawn(&mut owner);
 }
@@ -564,4 +576,114 @@ fn a_tally_since_a_baseline_counts_only_the_outcomes_after_it() {
             (RecordClass::Shard, Tallied::Unavailable, 1)
         ]
     );
+}
+
+/// A store that records the size of each [`Store::write_all`] call it receives.
+struct Calls(Shared, std::rc::Rc<std::cell::RefCell<Vec<usize>>>);
+
+impl Store for Calls {
+    fn read(&mut self, key: &Key) -> Result<Option<super::Item>, super::Unavailable> {
+        self.0.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &super::Write) -> super::Outcome {
+        self.0.write(key, write)
+    }
+
+    fn write_all(&mut self, writes: &[(Key, super::Write)]) -> Vec<super::Outcome> {
+        self.1.borrow_mut().push(writes.len());
+        self.0.write_all(writes)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.0.namespace()
+    }
+}
+
+/// A batch of two page writes reaches the store as one `write_all` call of two writes. Page 0's write is stale and
+/// the store double commits it past the version after its condition's, which is a regression and withdraws the
+/// client. Page 1's write, issued in the same call, commits at the store; the client reports it `Unknown`, counts
+/// it once, and keeps page 1's mark at the version it read. A client that issues the pairs one `write` at a time
+/// fails the call count, and one that adopts a commit judged behind the withdrawal fails the result and the mark.
+#[test]
+fn a_batch_reaches_the_store_as_one_call_and_adopts_nothing_behind_a_withdrawal() {
+    let store = seeded();
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let counted = Calls(store.clone(), std::rc::Rc::clone(&calls));
+    let mut owner = Client::open(counted, MemLog::default()).unwrap();
+    let reads = [0, 1].map(|at| owner.read::<CoveragePage>(page(at)).unwrap());
+    let next = |read: &Read<CoveragePage>| CoveragePage {
+        fence: 9,
+        ..read.value().clone()
+    };
+    advance(&store, page(0));
+    store.schedule(Arm::DoubleWin);
+    let commits = store.0.borrow().commit_count(&page(1));
+    let results: Vec<Result<(), StoreError>> = owner
+        .replace_all(reads.iter().map(|read| (read, next(read))))
+        .into_iter()
+        .map(|result| result.map(drop))
+        .collect();
+    assert_eq!(*calls.borrow(), [2]);
+    assert_eq!(
+        results,
+        [
+            Err(StoreError::Regression(Regression::Value(page(0)))),
+            Err(StoreError::Unknown)
+        ]
+    );
+    assert_eq!(store.0.borrow().commit_count(&page(1)), commits + 1);
+    assert_eq!(owner.watermark().held(&page(1)), Some(reads[1].version()));
+    assert_eq!(owner.alarm(), Alarm::Regression);
+    assert_eq!(
+        nonzero(owner.outcomes()),
+        [(RecordClass::Page, Tallied::Unknown, 1)]
+    );
+}
+
+struct Short(Shared);
+
+impl Store for Short {
+    fn read(&mut self, key: &Key) -> Result<Option<super::Item>, super::Unavailable> {
+        self.0.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &super::Write) -> super::Outcome {
+        self.0.write(key, write)
+    }
+
+    fn write_all(&mut self, writes: &[(Key, super::Write)]) -> Vec<super::Outcome> {
+        self.0.write_all(writes).split_off(1)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.0.namespace()
+    }
+}
+
+#[test]
+fn a_store_that_returns_fewer_outcomes_than_writes_leaves_every_write_of_the_call_unknown() {
+    let store = seeded();
+    let mut owner = Client::open(Short(store.clone()), MemLog::default()).unwrap();
+    let reads = [0, 1].map(|at| owner.read::<CoveragePage>(page(at)).unwrap());
+    let next = |read: &Read<CoveragePage>| CoveragePage {
+        fence: 9,
+        ..read.value().clone()
+    };
+    let results: Vec<Result<(), StoreError>> = owner
+        .replace_all(reads.iter().map(|read| (read, next(read))))
+        .into_iter()
+        .map(|result| result.map(drop))
+        .collect();
+    assert_eq!(
+        results,
+        [Err(StoreError::Unknown), Err(StoreError::Unknown)]
+    );
+    for (at, read) in reads.iter().enumerate() {
+        assert_eq!(
+            owner.watermark().held(&page(at as u16)),
+            Some(read.version())
+        );
+    }
+    assert_eq!(owner.alarm(), Alarm::Clear);
 }

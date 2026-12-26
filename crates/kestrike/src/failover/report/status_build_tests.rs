@@ -2336,7 +2336,8 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
 fn a_next_lsn_past_the_limit_seals_at_the_limit() {
     use crate::failover::records::{Ancestry, NamedCheckpoint, Suffix};
     use crate::net::ownership::session_of;
-    const LIMIT: u64 = (1 << 32) - 1;
+    const LIMIT: u64 = (1 << 48) - 1;
+    const NARROW: u64 = (1 << 32) - 1;
     let session = session_of(u32::try_from(record().generation.get()).unwrap(), 2);
     let ending_at = |end: u64| {
         let mut records = records(5, v3(), vec![]);
@@ -2360,10 +2361,12 @@ fn a_next_lsn_past_the_limit_seals_at_the_limit() {
         [(row(5, ShardState::Protected, None), Some(records))]
     };
     for (end, used, why) in [
+        (NARROW, NARROW, "a chain that ends at 2^32 - 1"),
+        (NARROW + 1, NARROW + 1, "a chain that ends at 2^32"),
         (LIMIT - 1, LIMIT - 1, "a chain that ends below the limit"),
         (LIMIT, LIMIT, "a chain that ends at the limit"),
         (LIMIT + 1, LIMIT, "a chain that ends one past the limit"),
-        ((1 << 48) - 1, LIMIT, "a chain that ends at 2^48 - 1"),
+        (u64::MAX, LIMIT, "a chain that ends at 2^64 - 1"),
     ] {
         let part = build(&[], &ending_at(end), &mut Memory::default(), &wide(), 5);
         assert_eq!(part.budgets.lsn, known(used, LIMIT), "{why}");

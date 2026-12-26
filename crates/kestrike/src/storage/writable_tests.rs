@@ -123,7 +123,22 @@ pub(crate) fn try_reserve_at<'s, 'a>(
     metadata: usize,
     body: usize,
 ) -> Option<WritableFill<'s, 'a, TestPlatform>> {
-    let version = crate::storage::CacheVersion(0);
+    try_reserve_version(
+        storage,
+        key,
+        crate::storage::CacheVersion(0),
+        metadata,
+        body,
+    )
+}
+
+pub(crate) fn try_reserve_version<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    key: &Key,
+    version: crate::storage::CacheVersion,
+    metadata: usize,
+    body: usize,
+) -> Option<WritableFill<'s, 'a, TestPlatform>> {
     let attempt = storage
         .begin_fill(key, version, TRIES, &mut budget())
         .ok()?;

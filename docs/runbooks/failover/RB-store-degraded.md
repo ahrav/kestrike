@@ -202,7 +202,10 @@
       `date -u` prints on `{reconciler_host}` beside a reference clock's. For
       every other code escalate to
       `{escalation_store}` with the line and the provider's check of this step, and go on to step 2 for the
-      hosts. Issue no start and stop nothing for a unit that ended on such a line.
+      hosts. Issue no start and stop nothing for a unit that ended on such a line. A unit that reads `inactive`
+      behind a line of this branch, of the one above or of the one below has no restart of its own:
+      [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) states its start, once the
+      line's party reports the cause ended.
     - Exit 1 with `stage: Credentials` in a `DescribeTable call failed` line: the service's read of its
       instance role's credentials failed before any request to the store, which no store outage gives
       ([the reconciler guide](../../agents/reconciler.md#credential-read)). Escalate to `{escalation_owner}`

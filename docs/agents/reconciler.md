@@ -38,8 +38,9 @@ version word is answered ahead of the parse.
   entry can be a status file of an earlier run whose watermark was lost, and
   `init` cannot tell that from an entry that was there before the service,
   such as a file system root's `lost+found`. Every open of the state directory, by `init` and by `run`,
-  first removes a `watermark.tmp` of the service's user that holds no bytes or
-  the empty watermark. It removes one that holds marks, in either format the
+  first removes a `watermark.tmp` of the service's user that holds no bytes, or
+  that holds the empty watermark beside a `watermark` that loads, is missing
+  or is refused for what it is or holds. It removes one that holds marks, in either format the
   service reads, where its bytes are the
   table a whole record writes for those marks, the file a crash between the
   record writer's link and its rename leaves, or the marks of the `watermark`
@@ -50,25 +51,49 @@ version word is answered ahead of the parse.
   `watermark`, writes its bytes back and syncs it. The open
   refuses with exit 4 and a line that names the entry and its directory
   where another `watermark.tmp` stands: one that decodes in neither format
-  the service reads, one in another layout, or a whole one
+  the service reads, one in another layout, one that holds the empty
+  watermark beside a `watermark` of a version the build does not read,
+  beside one whose read failed or beside one on another mount than the
+  state directory, or a whole one
   that holds marks beside a `watermark` that is missing, stands on another
   mount than the state directory, fails to load, or
   fails its write-back or its sync. Both commands ignore `SIGXFSZ` before the
   open, so a write-back past the process's file size limit returns `EFBIG`
-  and the open refuses with that line. With the service stopped, the operator
+  and the open refuses with that line. Behind a kept entry the open loads the
+  `watermark` once, and that one load picks the line's step. Where the load
+  returns a watermark, finds no file, or refuses the file for what it is or
+  holds as this build reads it, the step is the move: with the service
+  stopped, the operator
   moves that entry aside by hand and puts no staging entry in the place of
   `watermark`; a missing or damaged `watermark` is restored as
   [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. A
-  line whose cause is the `watermark`'s mount gives no such step
-  ([State directory](#state-directory)). A line that names a format version
-  of the `watermark` names a file whose header another build wrote: run that
-  build and restore nothing ([State directory](#state-directory)). A kept
+  line whose cause is the mount of the `watermark` or of the kept entry
+  itself gives no such step
+  ([State directory](#state-directory)), and a line whose kept entry stands
+  beside a `watermark` that the load finds on another mount ends with that
+  placement text and gives none either. A line that names a format version
+  of the `watermark` names a file whose header states a version that the
+  build does not read: run the build that wrote the file
+  and restore nothing ([State directory](#state-directory)). A kept
   staging entry beside such a `watermark` stays in place for that build, which
-  opens the directory with it, and only an entry that build keeps as well is
-  moved aside.
+  reads the `watermark` or names its damage, and only an entry that build
+  keeps as well is moved aside; the line names the version ahead of that
+  step, also where the entry is kept for its own bytes.
   An entry at `watermark.displaced` beside such a `watermark` stays in place
   for that build as well: this build cannot show what that `watermark` holds,
   so the comparison below is made under the build that wrote it.
+  Where the load fails in any other
+  way, as a failed read, a file that the service's user cannot open or a
+  symbolic link at the name does, the `watermark` is shown neither damaged
+  nor of another version: the step says to keep the `watermark` and each kept
+  staging entry in place and to restore nothing, and the line ends with the
+  read's own error. Move, remove and restore nothing on that line. A run of
+  another build and a move of a kept entry are each a start or a repair of
+  step 3 of
+  [RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service):
+  take that step, behind its read of the evidence of step R1 of
+  RB-store-degraded, ahead of either act, and take neither where that read
+  shows a hold on the unit or cannot be made.
   A crash inside the conversion of a `watermark` of the third format, or a
   file another party put at `watermark` while the conversion ran, can leave
   an entry at `watermark.displaced`. No open reads or removes it, and an open
@@ -692,6 +717,15 @@ detector windows behind its return where the quorum stands, later where
 messages are lost. The owner keeps its attach on every report sealed from
 then on.
 
+For an owner whose suspicion is silent the reading ends sooner, and a new
+witness is refused with it (`Watch::nomination`). From the first healthy
+heartbeat that the agent's detector admits under the suspicion, the detector
+declines the nomination for `dwell` plus `exit_windows` windows of its
+`DetectBounds`, while the owner's newest heartbeat reads healthy and fewer
+than two empty windows stand behind it, or as many as a heartbeat's delivery
+bound spans. Past that span a silent suspicion that still stands nominates
+again.
+
 Two limits stay. An owner that is heard again behind the seal, or so shortly
 ahead of it that the reading still stands, is ended on that report. A
 standby that hears neither the owner nor a prober, while too few hosts are
@@ -941,7 +975,7 @@ shard.
 | 1 | `--version` of a build that recorded no revision, or a version text or a help text that standard output refused. Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
 | 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
-| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
+| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A `watermark.tmp` that the open keeps reads `kept the staging entry "watermark.tmp" in <path>: <cause>` with the step that the open's one load of the `watermark` picks, or with the placement text or the read's own error in the step's place ([Commands](#commands)). A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
 | 6 | `install` found the `flock` of the lock file, or of the directory that holds the configured file, held by another process; the line names which. The configured name holds what it held. |
 | 7 | `install` read candidate bytes whose SHA-256 is not the one `--sha256` names. The configured name holds what it held. |
@@ -1463,17 +1497,22 @@ read is refused and left as it stands. `run` exits 4 with
 ahead of the store table's open, and the same line ends a start whose
 reload meets such a file. The line names a version only where the first 64
 bytes of the file pass their digest and hold the format's magic, the
-header layout that formats 2 and 3 share; a file that fails either check
+header layout that formats 2 and 3 share; a file of at most 134,217,728
+bytes, the longest a watermark file can be, that fails either check
 reads as a damaged one does, as the file `watermark` with the condition
-`does not decode as a watermark`. The line
+`does not decode as a watermark`, and a longer file that fails either check
+reads with the condition
+`is longer than a watermark file can be, or its read ended short of its length`. The line
 rests on that header alone, so it shows no damage in the rest
 of the file and rules none out. Keep the file, restore no copy over it and
 run the build that wrote it, which reads the file or names its damage. A
 marked `watermark.tmp` beside such a file is kept; where it is kept for the
 log beside it, its line names the same version and its step says to keep
 both files in place and to run the build that wrote the `watermark`, which
-opens the directory with the stage in place: only a stage that build keeps
-as well is moved aside.
+reads it or names its damage: only a stage that build keeps
+as well is moved aside. A `watermark.tmp` that the open keeps for its own
+bytes beside such a file gets the same step from the open's one load of the
+`watermark`, and its line names the version behind the entry's bytes.
 
 The `watermark` stands on the state directory's own mount. Each open of
 the file, by the sweep of a `watermark.tmp` that holds marks, by `run`'s
@@ -1483,15 +1522,21 @@ on open descriptors. A `watermark` that a mount covers, as a bind mount of
 another file at that name does, is refused ahead of every read, write and
 sync of the mounted file. Where the cover stands at `run`'s load, `run`
 exits 4 with
-`state directory: the file watermark stands on another mount than its directory`
+`state directory <path>: the file watermark stands on another mount than its directory`
 ahead of the store table's open. Where a `watermark.tmp` that holds marks
 in a layout the sweep proves stands beside the covered file, the open of the
 directory exits 4 with the line that names that kept entry; the line's cause
 holds the same text, and the line gives no step. A `watermark.tmp` that the
-sweep keeps for its layout alone is refused with no look at `watermark`:
-its line names the entry's bytes and the move-aside step and shows nothing
-of where `watermark` stands, so the unit stays stopped until the placement
-of `watermark` is known.
+sweep keeps for its layout alone is kept with no look at `watermark`; the
+open then loads `watermark` once to pick the line's step, and where the
+cover stands at that load the line names the entry's bytes, ends with the
+same placement text and gives no step, so the unit stays stopped with both
+files in place. The sweep holds each staging entry it pins to the mount of
+the directory as well, ahead of every read of the entry's bytes: a
+`watermark.tmp` that a mount covers is kept, the open exits 4 with the line
+that names it, whose cause reads
+`its open failed: the file watermark.tmp stands on another mount than its directory`,
+and the line gives no step.
 A cover placed behind the load fails the store client's reload or the next
 raise, whichever comes first. At the reload, once the table is open, the run
 exits 4 with the same line. At a raise the name holds another file than the
@@ -1511,10 +1556,10 @@ place. A state directory that is itself a
 mount point passes, since its files stand on its mount. The comparison needs
 a kernel that reports a mount ID, Linux 5.8 or later: on an earlier kernel
 `run` exits 4 with
-`state directory: the kernel reports no mount ID for the file watermark or for its directory`.
+`state directory <path>: the kernel reports no mount ID for the file watermark or for its directory`.
 Where a read of a mount ID or the comparison of the opened file with the
 entry it pinned fails, `run` exits 4 with
-`state directory: the mount of the file watermark or of its directory could not be read`
+`state directory <path>: the mount of the file watermark or of its directory could not be read`
 and that failure behind it. The open of the directory gives the same text
 for the file `watermark.tmp` where it reads a staged file. The same step of
 RB-control-plane holds both lines.
