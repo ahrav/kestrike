@@ -111,6 +111,12 @@ impl<'w> Tape<'w> {
         let (seed, population) = (self.seed, self.workload.population_objects());
         (0..population).map(move |i| draw(seed, 3, i) % population)
     }
+
+    pub fn bytes(&self) -> impl Fn(u64) -> u64 + use<'w> {
+        let (seed, sizes) = (self.seed, self.workload.object_bytes());
+        let class_of = classes(self.workload.weights());
+        move |key| sizes[class_of(seed, key)]
+    }
 }
 /// On [`TapeError::Write`], `out` may hold a partial tape.
 pub fn write(workload: &Workload, seed: u64, out: &mut impl Write) -> Result<(), TapeError> {

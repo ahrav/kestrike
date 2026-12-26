@@ -625,19 +625,32 @@ impl std::error::Error for Departure {}
 
 const CUTOFF_SLACK_US: u64 = 1_000_000;
 
-struct Taped {
-    intended_us: u64,
-    start_us: u64,
-    key: u64,
-    line: usize,
+/// `Taped` is an observed row for tape validation. A get of the samples has the `word` `get`, and a row from `beside` keeps the `word` its caller supplies. `line` identifies the row in a refusal.
+pub struct Taped {
+    pub intended_us: u64,
+    pub start_us: u64,
+    pub key: u64,
+    pub line: usize,
+    pub word: &'static str,
 }
 
 impl Samples {
     pub fn taped(&self, workload: &Workload) -> Result<(), Departure> {
+        self.taped_beside(workload, &|_| Vec::new(), &|_, _| "get")
+    }
+
+    /// In `steady` and `restart`, `taped_beside` validates sample gets and rows from `beside` together against the open tape rows. For each open row, `word(index, key)` supplies the expected word. A mismatch returns [`Departure::Untaped`].
+    pub fn taped_beside(
+        &self,
+        workload: &Workload,
+        beside: &dyn Fn(PhaseName) -> Vec<Taped>,
+        word: &dyn Fn(u64, u64) -> &'static str,
+    ) -> Result<(), Departure> {
         let tape = Tape::of(workload, self.header.seed).ok_or(Departure::Seed)?;
         let rate = workload.requests_per_second();
         let mut opening = 2;
         for phase in &self.phases {
+            let name = phase.name;
             let rows = |op: Op| -> Vec<Taped> {
                 let of_op = |(_, row): &(usize, &Row)| row.op == op;
                 let taped = |(at, row): (usize, &Row)| Taped {
@@ -645,12 +658,13 @@ impl Samples {
                     start_us: row.start_us,
                     key: row.key,
                     line: opening + 1 + at,
+                    word: "get",
                 };
-                (phase.rows.iter().enumerate().filter(of_op))
-                    .map(taped)
+                let held = phase.rows.iter().enumerate().filter(of_op).map(taped);
+                let open = matches!(name, PhaseName::Steady | PhaseName::Restart) && op == Op::Get;
+                held.chain(open.then(|| beside(name)).into_iter().flatten())
                     .collect()
             };
-            let name = phase.name;
             let open = (0u64..).zip(tape.open());
             match name {
                 PhaseName::Load => filled(name, rows(Op::Fill), tape.load(), false)?,
@@ -658,7 +672,7 @@ impl Samples {
                 PhaseName::Steady => {
                     let count = rate.saturating_mul(workload.steady_s());
                     let taken = open.take_while(|(row, _)| *row < count);
-                    replayed(name, rows(Op::Get), taken, phase.begin_us, None)?;
+                    replayed(name, rows(Op::Get), taken, phase.begin_us, None, word)?;
                     answered(phase, opening)?;
                 }
                 PhaseName::Saturation => cycled(rows(Op::Get), tape.saturation())?,
@@ -666,7 +680,7 @@ impl Samples {
                     let span_us = workload.restart_span_s().saturating_mul(1_000_000);
                     let origin = phase.command_us.unwrap_or(phase.begin_us);
                     let taken = open.take_while(|(_, (offset, _))| *offset < span_us);
-                    replayed(name, rows(Op::Get), taken, origin, Some(span_us))?;
+                    replayed(name, rows(Op::Get), taken, origin, Some(span_us), word)?;
                 }
             }
             opening += phase.rows.len() + 2;
@@ -733,6 +747,7 @@ fn replayed(
     rows: impl Iterator<Item = (u64, (u64, u64))>,
     origin: u64,
     span_us: Option<u64>,
+    word: &dyn Fn(u64, u64) -> &'static str,
 ) -> Result<(), Departure> {
     gets.sort_by_key(|get| (get.intended_us, get.line));
     let mut at = 0;
@@ -758,7 +773,7 @@ fn replayed(
         if due.is_none_or(|due| get.intended_us > due) {
             return Err(missing);
         }
-        if Some(get.intended_us) != due || get.key != key {
+        if Some(get.intended_us) != due || get.key != key || get.word != word(row, key) {
             return Err(Departure::Untaped { line });
         }
         if let Some(earlier) = before.filter(|earlier| get.start_us < earlier.start_us) {

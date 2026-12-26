@@ -9,11 +9,12 @@ use std::path::{Path, PathBuf};
 
 use super::NAME;
 use super::member::{Member, Split, split};
-use super::tape::{self, Refusal};
-use super::third::{ACKED, Composed, Phase, REFUSED, Row};
+use super::tape::{self, Refusal, mutation};
+use super::third::{ACKED, Composed, Phase, REFUSED, WORDS};
 use crate::json;
 use crate::measure::judge::{self, Line, MEASURES, Unit, Verdict};
-use crate::measure::samples::{LINE_MAX_BYTES, Op, Outcome, PhaseName, Samples};
+use crate::measure::samples::{LINE_MAX_BYTES, Op, Outcome, PhaseName, Samples, Taped};
+use crate::measure::tape::Tape;
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
 use crate::measure::{input, sha256};
@@ -38,19 +39,25 @@ judge reads the samples file cell-samples and the file cell-composed of one run 
 measure. It refuses files that name another digest than the workload file's SHA-256, another kind, run or
 seed than each other, another retired_units or attach_budget_bytes than the member's, a composed file whose
 last line states another SHA-256 than its bytes ahead of that line or the samples file hold, one with
-fewer than five closed phases, a phase whose rows count by word and outcome otherwise than the samples file and
-the composed file hold them, and an invalidate or replace row whose intended time stands ahead of its phase's
-command_us in the samples file, or of its begin_us where the phase holds none, whose end stands behind the
-phase's end_us, or that names a key outside the population or a size that is none of sizes.object_bytes. It
+fewer than five closed phases, and a phase whose rows count by word and outcome otherwise than the samples
+file and the composed file hold them. It
 refuses a phase that issued other counts of rows than it ended, whose refusals by cause and for history sum
 otherwise than its refused rows and its restarted fills, or whose elapsed_us is another span than the samples
 file holds for it, and an invalidate or replace row in load, saturation or refill. It refuses restarted fills
-outside the load, a load that issued another count of fills than the population or ended one unacknowledged,
-more held and absent keys together than acknowledged invalidations, more revoked writes than a phase's refused fills and
-replaces or one outside steady and restart, a refill that ends at or behind refill_cap_s from its
-command, a saturation that ends ahead of saturation_s from its begin, other opens than 0, 0, 0, 1 and 2 for
-the five phases, a row of a word whose share is 0, and a row's size of a class whose weight is 0. It holds
-each row of the samples file to the sizes of the classes with a weight as well, whatever the row's key. It refuses a samples file
+outside the load, a load that ended a fill unacknowledged, a refill of another count of fills than the
+population, more held and absent keys together than acknowledged invalidations, more revoked writes than a
+phase's refused fills and replaces or one outside steady and restart, a refill that ends at or behind
+refill_cap_s from its command, and other opens than 0, 0, 0, 1 and 2 for the five phases. It refuses a phase
+that the samples file ends elsewhere than at the end of the phase's last row in the two files, or for the
+saturation at the later of that end and saturation_s from its begin, and a row of either file of another size
+than that of the class the tape draws for its key. It then holds the rows of the two files to the tape of the
+workload file and the seed, by the rules of measure-judge samples: load and refill hold one fill of each key
+of the population in the tape's order; steady holds each of its open rows once, started in the tape's order,
+as a get of the samples file or as an invalidate or a replace of the composed file by the word the tape gives
+the row, with the tape's key and intended time, and a fill for each miss; the saturation's gets follow its
+section in a cycle; and the restart holds the open rows below restart_span_s as steady holds its rows, and
+none behind them, where the last rows inside the cutoff's slack may be absent. Such a refusal names a row of
+the composed file by its line counted on from the samples file's last. It refuses a samples file
 that holds a line longer than 4096 bytes ahead of its line feed, or a last line with no line feed; it reads
 that bound on the first line ahead of parsing the samples. It
 then prints the MEASURE lines of measure-judge samples for the samples file: each measure that the run's
@@ -141,6 +148,36 @@ fn short_of_full(phases: &[Phase], member: &Member) -> Vec<&'static str> {
     short
 }
 
+/// Tape mismatch diagnostics number rows as if the composed file followed the samples file. Subtract the samples file's line count from a composed row's reported line number to locate it.
+fn on_tape(
+    read: &Workload,
+    member: &Member,
+    sampled: &Samples,
+    third: &Composed,
+) -> Result<(), String> {
+    let lines = (sampled.phases().iter()).fold(1, |lines, phase| lines + phase.rows().len() + 2);
+    let beside = |name: PhaseName| {
+        let of_name = third.phases.iter().filter(|phase| phase.name == name);
+        let taped = of_name.flat_map(|phase| &phase.rows).map(|row| Taped {
+            intended_us: row.intended_us,
+            start_us: row.start_us,
+            key: row.key,
+            line: lines + row.line,
+            word: WORDS[2 + usize::from(row.replace)],
+        });
+        taped.collect()
+    };
+    let word = |at: u64, key: u64| {
+        let drawn = (key < read.population_objects()).then(|| mutation(member, third.run.seed, at));
+        drawn.flatten().map_or(WORDS[0], |(word, _)| word)
+    };
+    sampled.taped_beside(read, &beside, &word).map_err(|departure| {
+        format!(
+            "the files depart from the tape, where a line past {lines} is the composed file's line of that number less {lines}: {departure}"
+        )
+    })
+}
+
 pub fn judged(
     workload: &[u8],
     samples: &mut [u8],
@@ -166,9 +203,10 @@ pub fn judged(
     if run.workload_sha256 != digest {
         return stated("names another workload file's digest");
     }
-    if run.kind != read.kind() || !read.seeds().contains(&run.seed) {
+    let tape = Tape::of(&read, run.seed).filter(|_| run.kind == read.kind());
+    let Some(bytes) = tape.map(|tape| tape.bytes()) else {
         return stated("names another kind, or a seed that is none of the workload's");
-    }
+    };
     let composition = (run.retired_units, run.attach_budget_bytes);
     if composition != (member.retired_units, member.attach_budget_bytes) {
         return stated("states another retired_units or attach_budget_bytes than the workload's");
@@ -257,9 +295,10 @@ pub fn judged(
             ));
         }
         let fills = phase.issued[1];
-        if load && (fills != read.population_objects() || ended[1][ACKED] != fills) {
+        let refilled = phase.name != PhaseName::Refill || fills == read.population_objects();
+        if !refilled || (load && ended[1][ACKED] != fills) {
             return stated(
-                "holds a closed load that issued another count of fills than the population, or that ended one of them unacknowledged",
+                "holds a closed load that ended a fill unacknowledged, or a closed refill of another count of fills than the population",
             );
         }
         let looked = phase.held.checked_add(phase.absent);
@@ -294,52 +333,30 @@ pub fn judged(
                 "holds a closed refill that ends at or behind refill_cap_s from its command, where the run is cut",
             );
         }
-        let short = phase.name == PhaseName::Saturation
-            && held.is_some_and(|phase| {
-                spanned(phase.begin_us(), phase.end_us())
-                    < u128::from(read.saturation_s()) * 1_000_000
-            });
-        if short {
-            return stated(
-                "holds a closed saturation that ends ahead of saturation_s from its begin",
-            );
-        }
         if !replays && !phase.rows.is_empty() {
             return stated(&format!(
                 "holds an invalidate or a replace row in phase {word}, which replays no open row"
             ));
         }
-        let span = held.map(|phase| {
-            let from = phase.command_us().unwrap_or(phase.begin_us());
-            (from, phase.end_us())
-        });
-        let within = |row: &Row| {
-            span.is_some_and(|(from, end)| from <= row.intended_us && row.end_us <= end)
-        };
-        let classed = |bytes: u64| {
-            let classes = read.object_bytes().iter().zip(read.weights());
-            classes
-                .into_iter()
-                .any(|(&size, &weight)| weight > 0 && size == bytes)
-        };
-        if !rows.iter().all(|row| classed(row.bytes())) {
+        let ends = rows.iter().map(|row| row.end_us());
+        let last = ends.chain(phase.rows.iter().map(|row| row.end_us)).max();
+        let saturated = held.filter(|_| phase.name == PhaseName::Saturation);
+        let cutoff = saturated
+            .map(|held| u128::from(held.begin_us()) + u128::from(read.saturation_s()) * 1_000_000);
+        if held.map(|held| u128::from(held.end_us())) != last.map(u128::from).max(cutoff) {
             return Err(format!(
-                "the samples file holds a row of phase {word} of a size of no class with a weight"
+                "the samples file ends phase {word} elsewhere than at the end of the phase's last row in the two files, or for the saturation at the later of that end and saturation_s from its begin"
             ));
         }
-        let loaded = |row: &Row| row.key < read.population_objects() && classed(row.bytes);
-        if !phase.rows.iter().all(|row| within(row) && loaded(row)) {
-            return stated(&format!(
-                "holds a row of phase {word} intended ahead of the phase's command in the samples, or of its begin where it holds none, or ended behind its end, of a key outside the population or of a size of no class with a weight"
-            ));
-        }
-        let shares = [member.invalidate_share.0, member.replace_share.0];
-        if (phase.rows.iter()).any(|row| shares[usize::from(row.replace)] == 0) {
-            return stated(&format!(
-                "holds a row of phase {word} of a word whose share in the workload's composition is 0"
+        let sizes = rows.iter().map(|row| (row.key(), row.bytes()));
+        let mut sizes = sizes.chain(phase.rows.iter().map(|row| (row.key, row.bytes)));
+        if !sizes.all(|(key, size)| bytes(key) == size) {
+            return Err(format!(
+                "the files hold a row of phase {word} of another size than that of the class the tape draws for its key"
             ));
         }
     }
+    on_tape(&read, &member, &sampled, &third)?;
     let verdict =
         judge::judge(&read, &sampled).map_err(|why| format!("the samples file: {why}"))?;
     let restart = third
