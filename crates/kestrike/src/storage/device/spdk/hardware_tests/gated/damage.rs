@@ -26,7 +26,8 @@
 //! - STATED-END: behind a kill the bound is the certified end that the store's shard record holds for the killed
 //!   session, and not the owner's record's: the lane can certify while the owner is parked. A ledger row binds by the
 //!   journal end sampled at its acknowledgment. A key whose every row's end lies at or below the stated end is owed;
-//!   one with a row above it is named, and a miss of it passes. No naming lifts a rule on an invalidated key.
+//!   one with a row above it is named, and a miss of it passes while no later session filled it. No naming lifts a
+//!   rule on an invalidated key.
 //! - ERROR-IS-NO-HIT: behind damage above the stated end the recovery can restore a named key's earlier entry, whose
 //!   extent a later fill took, and the owner then ends each read of the key in an error with no byte served. The
 //!   check takes that answer as a miss of a key that [`Behind::excused`] names and of no other.

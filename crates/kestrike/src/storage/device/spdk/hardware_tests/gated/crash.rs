@@ -22,10 +22,10 @@
 //!   check's own refills, and open it no second time.
 //! - PASS-THROUGH: [`Relay`] and [`Tap`] hand each request to the connection they hold and return its reply
 //!   unchanged, in the order they were asked, but for one: in a cycle whose damage record is of the kind
-//!   `journal-blocks-uncertified`, [`Tap`] returns a miss in the place of an error answer to the read of a key
-//!   that the record names and that has a ledger row above its stated end ([`overwritten`]). An error answer
-//!   serves no byte. One for any other key, one behind the check's own refill and any in another cycle ends the
-//!   standing check with no result.
+//!   `journal-blocks-uncertified`, [`Tap`] returns a miss in the place of an error answer to the first read of a
+//!   key that the record names, that has a ledger row above its stated end and that no later session filled
+//!   ([`overwritten`]). An error answer serves no byte. One for any other key, one behind the check's own refill and
+//!   any in another cycle ends the standing check with no result.
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session. `reuse` and `check`, whose cell's check refills a key
 //!   that missed, each exit 2 ahead of their connection where the session of the last start's open wrote an

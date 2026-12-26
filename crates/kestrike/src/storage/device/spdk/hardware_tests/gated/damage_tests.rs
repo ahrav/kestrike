@@ -215,28 +215,32 @@ fn idle() -> Lingering {
     Lingering::default()
 }
 
-/// A connection that answers each read of `key` as `replied`, whatever the owner answers.
+/// A connection that answers each read of `keys` as `replied`, whatever the owner answers.
 struct Answering<C> {
     call: C,
-    key: u64,
+    keys: Vec<u64>,
     replied: Replied,
 }
 
 impl<C: Call> Call for Answering<C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
         let mut reply = self.call.call(request)?;
-        if (request.op, request.key) == (Op::Get, self.key) {
+        if request.op == Op::Get && self.keys.contains(&request.key) {
             reply.replied = self.replied.clone();
         }
         Ok(reply)
     }
 }
 
-/// `check` over a connection that answers the reads of `key` as `replied`.
-fn check_answering(exercise: &Exercise, key: u64, replied: Replied) -> (i32, String) {
+/// `check` over a connection that answers the reads of `keys` as `replied`.
+fn check_answering(exercise: &Exercise, keys: &[u64], replied: Replied) -> (i32, String) {
     let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-        let call = commands::remote(exercise, acts, opening)?;
-        Ok(Answering { call, key, replied })
+        let (call, keys) = (commands::remote(exercise, acts, opening)?, keys.to_vec());
+        Ok(Answering {
+            call,
+            keys,
+            replied,
+        })
     };
     check_over(exercise, (commands::answering, connect))
 }
@@ -250,7 +254,7 @@ fn check_hitting(exercise: &Exercise, key: u64, bytes: Vec<u8>) -> (i32, String)
         at_us: None,
         judged_error: false,
     };
-    check_answering(exercise, key, hit)
+    check_answering(exercise, &[key], hit)
 }
 
 /// `check` over `seams`: whether an owner listens, and the connection to it.
@@ -424,7 +428,8 @@ fn each_kind_takes_the_unit_at_its_place_and_inside_the_exercise_s_bytes() {
         (9, (4, 8, 12), (13, 24), 33, None),
         (9, (4, 8, 12), (13, 23), 32, None),
         (9, (4, 8, 12), (12, 23), 33, None),
-        // A checkpoint whose cut lies above the stated end.
+        // A checkpoint whose cut lies at the stated end, and one whose cut lies above it.
+        (9, (4, 12, 12), (13, 23), 33, first),
         (9, (4, 13, 12), (14, 15), 33, None),
         (8, (4, 8, 12), (13, 23), 33, None),
     ];
@@ -583,7 +588,7 @@ fn a_damaged_data_unit_gives_a_warm_open_whose_misses_pass_named_and_fail_unname
         ruled(changed, warm(false), "check:1");
         let intact = check_hitting(&exercise, gone, acts.content(gone, acts.issued(gone)));
         ruled(intact, warm(false), "check:2");
-        let error = check_answering(&exercise, record.keys[0], Replied::Error);
+        let error = check_answering(&exercise, &record.keys[..1], Replied::Error);
         assert_eq!(error, none(), "an error answer for a key that is named");
         let mut cut = exercise.clone();
         cut.event = Event::Cut;
@@ -872,12 +877,28 @@ fn damage_behind_a_kill_zeroes_the_blocks_above_the_store_s_end_and_names_the_ke
     let volume = cut.laid.volume(&marker(MARKER));
     let ahead = cut.laid.bytes(&volume);
     let instant = cut.laid.cycle.dir().join(record_name("instant", 1));
-    let mut short = cut.hold.clone();
-    (short.journal.certified, short.journal.persisted) = (stated - 1, stated);
-    std::fs::write(&instant, line(&short)).unwrap();
-    let refused = cut.damage(&volume);
-    assert_eq!(refused, none(), "an end at the record's persisted prefix");
-    assert!(cut.laid.bytes(&volume) == ahead && cut.laid.record(1).is_none());
+    let refusals: [(&str, &dyn Fn(&mut Record)); 3] = [
+        ("an end at the record's persisted prefix", &|hold| {
+            (hold.journal.certified, hold.journal.persisted) = (stated - 1, stated);
+        }),
+        ("a last block that no owner wrote", &|hold| {
+            hold.journal.persisted = head + 1;
+        }),
+        ("a row past the ends", &|hold| {
+            hold.acked -= 1;
+            hold.ends.as_mut().unwrap().pop();
+        }),
+    ];
+    for (why, change) in refusals {
+        let mut hold = cut.hold.clone();
+        change(&mut hold);
+        let written = |end: &&u64| **end <= hold.journal.persisted;
+        hold.owed = hold.ends.iter().flatten().filter(written).count() as u64;
+        std::fs::write(&instant, line(&hold)).unwrap();
+        assert_eq!(cut.damage(&volume), none(), "{why}");
+        let unchanged = cut.laid.bytes(&volume) == ahead;
+        assert!(unchanged && cut.laid.record(1).is_none(), "{why}");
+    }
     std::fs::write(&instant, line(&cut.hold)).unwrap();
     let (exit, out) = cut.damage(&volume);
     let record = cut.laid.record(1).expect("the damage record");
@@ -934,23 +955,35 @@ fn a_check_behind_the_zeroed_tail_passes_a_miss_and_an_error_of_a_named_key_and_
             let book = Book::open(&dir, &exercise.header()).unwrap();
             book.unwrap().0.lines.len()
         };
-        let listed = |member: &str| {
+        let report = || {
             let text = state::read(&dir, &record_name("check", 2))
                 .unwrap()
                 .unwrap();
-            let report: Value = serde_json::from_str(text.trim_end()).unwrap();
-            serde_json::from_value::<Vec<u64>>(report["damage"][member].clone()).unwrap()
+            serde_json::from_str::<Value>(text.trim_end()).unwrap()
         };
+        let listed = |member: &str| {
+            serde_json::from_value::<Vec<u64>>(report()["damage"][member].clone()).unwrap()
+        };
+        let intact = || check_hitting(&exercise, gone, acts.content(gone, acts.issued(gone)));
+        let (miss, error) = (Replied::Miss, Replied::Error);
+        let above: Vec<u64> = filled.intersection(&cut.above).copied().collect();
         let written = rows();
         ruled(check(&exercise), (true, "warm"), "opened warm");
         assert_eq!(rows(), written, "the check refilled nothing");
+        let erred = check_answering(&exercise, &above, error.clone());
+        ruled(erred, (true, "warm"), "opened warm");
+        assert_eq!(listed("unreadable"), above, "in the order read");
+        assert_eq!(report()["missed_fills"], above.len());
         let damage = dir.join(record_name("damage", 1));
         std::fs::remove_file(&damage).unwrap();
-        assert_eq!(check(&exercise), none(), "a hold and no damage record");
+        let unrecorded = check_answering(&exercise, &above, miss.clone());
+        assert_eq!(unrecorded, none(), "a hold and no damage record");
+        let why = report()["no_result"].clone();
+        assert!(why.as_str().unwrap().contains("no damage record"), "{why}");
         std::fs::write(&damage, line(&record)).unwrap();
         // The verdict, and the lists of the report that hold the key.
         let judged = |key, replied, ok, code, lists: &[&str]| {
-            let checked = check_answering(&exercise, key, replied);
+            let checked = check_answering(&exercise, &[key], replied);
             ruled(checked, (ok, "warm"), code);
             let members = ["named", "unnamed", "unreadable"].into_iter();
             let held: Vec<_> = members
@@ -959,16 +992,16 @@ fn a_check_behind_the_zeroed_tail_passes_a_miss_and_an_error_of_a_named_key_and_
             assert_eq!(held, lists, "key {key}");
         };
         let unjudged = |key| {
-            let checked = check_answering(&exercise, key, Replied::Error);
+            let checked = check_answering(&exercise, &[key], Replied::Error);
             assert_eq!(checked, none(), "key {key}");
         };
-        let intact = || check_hitting(&exercise, gone, acts.content(gone, acts.issued(gone)));
-        let (miss, error) = (Replied::Miss, Replied::Error);
         let owes = "check:missed-fill";
         judged(named, miss.clone(), true, "opened warm", &["named"]);
         judged(named, error, true, "opened warm", &["unreadable"]);
-        let mismatched = check_answering(&exercise, named, Replied::Mismatched);
-        assert_eq!(mismatched, none(), "an answer that is no error");
+        for other in [Replied::Refused, Replied::Mismatched] {
+            let checked = check_answering(&exercise, &[named], other);
+            assert_eq!(checked, none(), "an answer that is no error");
+        }
         judged(owed, miss.clone(), false, owes, &["unnamed"]);
         unjudged(owed);
         judged(gone, miss.clone(), true, "opened warm", &[]);
@@ -1116,6 +1149,25 @@ fn a_key_is_owed_by_rows_at_or_below_the_stated_end_and_excused_by_one_above_it_
         ),
         (Kind::BlockHeader, vec![whole()], "damage at rest"),
     ];
+    // The check refills the missed keys of a cold open, and the ledger holds those rows ahead of the judgment: the
+    // keys that were excused ahead of the reads stay so.
+    let behind_tail = behind(tail, &[2]);
+    let ledger = rows_of(&three);
+    let killed = behind_tail.killed(&[whole()], &ledger).unwrap().unwrap();
+    let excused = behind_tail.excused(&killed, &ledger);
+    let refilled = [three[0], three[1], three[2], (fill, 2, 1, SESSION + 2)];
+    let cold = Opening {
+        open: Opened::Cold,
+        ..opening
+    };
+    let mut result = json!({"ok": true, "reason_code": "opened cold"});
+    let missed = (&rows_of(&refilled), &BTreeSet::from([2]));
+    behind_tail.ruled(&cold, missed, Some((&killed, &excused)), &mut result);
+    assert_eq!(result["ok"], true, "{result}");
+    let mut twice = behind(tail, &[2]);
+    twice.damages.extend(behind(tail, &[2]).damages);
+    let killed = twice.killed(&[whole()], &rows_of(&three));
+    assert!(killed.is_err(), "two damage records");
     for (kind, interrupted, why) in unplaced {
         let killed = behind(kind, &[2]).killed(&interrupted, &rows_of(&three));
         assert!(killed.is_err(), "{why}");

@@ -413,15 +413,16 @@ pub(crate) fn same_stream(dir: &Path, base: &Base, given: &Given) -> Result<(), 
     let Some((before, _)) = earlier(dir, base, last.saturating_add(1))? else {
         return Ok(());
     };
-    let armed = Armed::read(dir, base, before)?;
-    let armed = armed.map_or(0, |armed| armed.instant.rounds(armed.rounds.unwrap_or(0)));
-    let given = given.streamed();
-    if armed == given {
+    let armed = Armed::read(dir, base, before)?.map(|armed| (armed.instant, armed.rounds));
+    let sized = |(instant, rounds): (Instant, Option<u64>)| instant.rounds(rounds.unwrap_or(0));
+    let given = (given.instant).map(|instant| (instant, Some(given.rounds)));
+    if armed.map_or(0, sized) == given.map_or(0, sized) {
         return Ok(());
     }
-    let worded = |rounds: u64| match rounds {
-        0 => "no stream".to_owned(),
-        _ => format!("stream rounds {rounds}"),
+    let worded = |of: Option<(Instant, Option<u64>)>| match of.map(|of| (of.0, sized(of))) {
+        None | Some((_, 0)) => "no stream".to_owned(),
+        Some((Instant::Streaming, rounds)) => format!("stream rounds {rounds}"),
+        Some((instant, _)) => format!("the one round of {}", instant.word()),
     };
     Err(format!(
         "{}, {}: start {before} of the cycle was armed with {}, and a start behind it takes the same: it is \

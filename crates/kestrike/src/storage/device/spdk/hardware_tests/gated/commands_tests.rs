@@ -4139,7 +4139,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_gi
     };
     let refused = ahead(&cycle, &round).unwrap_err();
     assert!(
-        refused.ends_with("it is given stream rounds 1"),
+        refused.ends_with("it is given the one round of prefix-uncertified"),
         "{refused}"
     );
     cycle.started(6);
