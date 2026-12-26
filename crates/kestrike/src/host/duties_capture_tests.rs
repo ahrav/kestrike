@@ -2362,6 +2362,139 @@ fn an_unanswered_publish_keeps_its_slot_possibly_named_until_the_next_settling_w
     });
 }
 
+/// LOAD-BEFORE-CHAIN behind a settling Confirm: a cold tenure publishes its checkpoint and opens its log, and its
+/// second Publish, a higher capture in another slot, stays parked at the store with its outcome unknown. The
+/// settling Confirm over the first checkpoint commits, so the parked Publish can no longer commit and the set
+/// quarantines its slot. A step then loses its version to a record that names the parked Publish's exact
+/// checkpoint, and the duties hold no read and no unsettled Publish. The View of that record stops the open: the
+/// duties take no such record for their read, and no certification commits over it.
+#[test]
+fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_open() {
+    staged_fresh(fresh_store(), |mut stage| {
+        let parked = Unanswered::over(&stage.store, Arm::Hold);
+        let armed = Rc::clone(&parked.armed);
+        let client = Client::open(parked, MemLog::default()).unwrap();
+        // Passes start four hundred turns apart, so the third one starts behind the turns this history takes.
+        let mut duties = Duties::new(
+            (
+                &HostGate::qualified(),
+                crate::failover::reconcile::StandbyGate::qualified(),
+            ),
+            Lane::inline(client, stage.storage),
+            records(),
+            None,
+            bounds(),
+            periods(),
+        )
+        .capturing(policy_every(40_000_000), EngineBudget::unlimited())
+        .unwrap();
+        // Each job runs at the end of the turn that submitted it, so the turn sees a job before its store calls.
+        duties.lane.inline_mut().defer();
+        let (storage, store) = (stage.storage, stage.store.clone());
+        let commits = || store.0.borrow().commit_count(&Key::Shard(shard()));
+        let mut filling: Filling<'_> = None;
+        let (mut cold, mut first, mut second) = (None, None, None);
+        let (mut unknown, mut settled, mut filled) = (false, None, None);
+        let (mut planted, mut refused, mut held) = (None, None, None);
+        let ended = Cell::new(false);
+        let (served, _) = crate::host::serve::tests::inline(|| {
+            stage.serve_until(
+                |_, _, stop| {
+                    if ended.get() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    cold.get_or_insert(owner.warm_layout().is_none());
+                    let exit = duties.turn(owner, now);
+                    let refusal = duties.capture.as_ref().unwrap().refusal;
+                    unknown |= refusal == Some(WriteRefused::Store(StoreError::Unknown));
+                    // The settling Confirm committed: the set names the first checkpoint alone.
+                    let here = duties.set_here() && duties.settling.is_none();
+                    if unknown && settled.is_none() && here {
+                        let quarantined = duties.here().quarantined().to_vec();
+                        let state = (duties.wrote.clone(), duties.unsettled.is_some());
+                        settled = Some((state, quarantined, shard_record(&store).checkpoint));
+                    }
+                    if settled.is_some() && filled.is_none() {
+                        filled = fill_step(owner, storage, &mut filling, 9);
+                    }
+                    if planted.is_some()
+                        && refused.is_none()
+                        && let Some(refusal) = duties.step_refusal
+                    {
+                        refused = Some(refusal);
+                        held = Some((
+                            duties.read.is_some(),
+                            duties.unsettled.is_some(),
+                            duties.open,
+                        ));
+                    }
+                    // The second Publish is parked at the store: its request stays unanswered and uncommitted.
+                    let submitted = (duties.lane.inline_mut().deferred().next())
+                        .map(|publish| publish.staged.named());
+                    if let Some(named) = submitted {
+                        match first {
+                            None => first = Some(named),
+                            Some(_) if second.is_none() => {
+                                second = Some(named);
+                                armed.set(true);
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                    // A submitted step whose log holds a durable end above its certified one certifies first; the
+                    // record moves under it, to the parked Publish's exact name, so its write loses its version.
+                    let certifies = storage
+                        .with_suffix(|log| log.durable() > log.recorded().certified)
+                        .unwrap_or(false);
+                    if filled.is_some() && planted.is_none() && duties.stepping && certifies {
+                        let fenced = second.expect("premise: the second Publish ran");
+                        replaced_record(&store, |record| record.checkpoint = Some(fenced));
+                        planted = Some((now, commits()));
+                    }
+                    while duties.lane.inline_mut().release_deferred() {}
+                    ended.set(planted.is_some_and(|(at, _)| now >= at + 6 * VIEW_US));
+                    exit
+                },
+            )
+        });
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(cold, Some(true), "premise: the tenure attached cold");
+        let (own, fenced) = (first.unwrap(), second.expect("premise: a second Publish"));
+        assert!(
+            fenced.capture > own.capture && fenced.slot != own.slot,
+            "premise: the second Publish is a higher capture in another slot"
+        );
+        assert_eq!(
+            settled,
+            Some(((vec![own, fenced], false), vec![fenced.slot], Some(own))),
+            "premise: the settling Confirm of the first checkpoint won, the set quarantined the parked Publish's \
+             slot, and the duties still keep its name"
+        );
+        assert_eq!(
+            filled,
+            Some(Ok(())),
+            "premise: a FILL entered the tenure's suffix"
+        );
+        let (_, planted) = planted.expect("premise: a step's certification was due");
+        assert_eq!(
+            (refused, held),
+            (
+                Some(WriteRefused::Store(StoreError::Refused(Refusal::Condition))),
+                Some((false, false, Open::Opened))
+            ),
+            "premise: the step lost its version, with no read held and no Publish unsettled"
+        );
+        assert_eq!(
+            (duties.open, commits()),
+            (Open::Stopped, planted),
+            "the View that names the Publish the settling Confirm fenced out stops the open, and no certification \
+             commits over it"
+        );
+    });
+}
+
 /// VerifiedBeforePublish control, planted: the Publish carries the owner thread's epoch minus one, as an epoch read
 /// before a load commit would. It is refused `Replaced` before any request, and the stage's slot is quarantined.
 #[test]
