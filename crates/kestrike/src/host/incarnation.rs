@@ -326,8 +326,6 @@ pub enum Parking {
 impl Parking {
     /// The role a park waits in behind an incarnation that ended in `role` ahead of a tenure, where `bumped` is
     /// [`Ended::bumped`]. `None` for a standby role and for an unnamed one.
-    /// For a parked single-reach refusal of a fresh role, `bumped` is true when the refusal's flip target has
-    /// `attempts > 0`.
     fn behind(role: Role, bumped: bool) -> Option<Self> {
         match role {
             Role::Restart => Some(Self::Restart),
@@ -1287,8 +1285,6 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// issue, which is how [`bring_up`] is stopped; a caller with a stop condition of its own withdraws the
     /// storage from its `now_us` in those readings. Behind the call of `lane`, which marks the owner `Live`, the
     /// flag ends the tenure, and a withdrawal would withhold a serving owner's storage.
-    /// If the caller sets `stop` during `records.read` or `write_label`, [`bring_up`] observes it at the next
-    /// turn-clock reading after the call returns.
     pub stop: &'r AtomicBool,
     /// The clock a nomination's expiry is read against while a standby or unnamed role waits: the observer's
     /// `CLOCK_BOOTTIME` in microseconds ([`Waiting::now`]). A takeover's attempt is dated at its reading and
