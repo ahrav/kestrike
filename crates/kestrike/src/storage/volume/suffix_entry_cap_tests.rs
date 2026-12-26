@@ -778,6 +778,16 @@ struct Tenure {
     refused: Vec<(u8, ReadStatus, usize)>,
     removed: bool,
     published: bool,
+    /// The read commands the tenure's device accepted until its load ended, each listed once as its first device
+    /// unit and its count of units.
+    reads: Vec<(u32, u32)>,
+}
+
+impl Tenure {
+    fn reads_of(&self, unit: u32) -> usize {
+        let covers = |(start, units): &&(u32, u32)| *start <= unit && unit - start < *units;
+        self.reads.iter().filter(covers).count()
+    }
 }
 
 /// The device unit of the first block of the first tenure's suffix: the first unit behind the checkpoint slots.
@@ -875,28 +885,39 @@ fn warm_tenure_on(
         .expect("premise: the warm attach");
     let misread: Vec<u32> = (first_block()..first_block() + plan.misread).collect();
     let mut faulted: Vec<u32> = Vec::new();
+    // A read command stands in the ready set from the poll that submits it to the tick that executes it, so the
+    // map, keyed by the device's acceptance ordinal, holds each read command of the load once.
+    let mut reads = std::collections::BTreeMap::new();
     for _ in 0..1024 {
         if !volume.readiness().initializing() {
             break;
         }
-        if !misread.is_empty() {
-            let ready = control.ready(Stage::Execute);
-            for (candidate, token) in control.candidates(Stage::Execute).iter().zip(ready) {
-                // A read command: the opcode, the first unit and the count of 512-byte blocks.
-                let bytes = candidate.0;
-                let units = u32::from(u16::from_be_bytes([bytes[11], bytes[12]])) / 8;
-                let start = u32::from_be_bytes([0, bytes[13], bytes[14], bytes[15]]);
-                let covered = |unit: &u32| start <= *unit && *unit < start + units;
-                if bytes[10] == 0
-                    && misread.iter().any(covered)
-                    && control.try_fault(token, Fault::CorruptSuccess).is_ok()
-                {
-                    faulted.extend(misread.iter().copied().filter(covered));
-                }
+        let ready = control.ready(Stage::Execute);
+        for (candidate, token) in control.candidates(Stage::Execute).iter().zip(ready) {
+            // A candidate's bytes hold the acceptance ordinal, the operation, which is 0 for a read, the count of
+            // 512-byte blocks and the first unit.
+            let bytes = candidate.0;
+            if bytes[10] != 0 {
+                continue;
+            }
+            let ordinal = u64::from_be_bytes(bytes[2..10].try_into().expect("eight bytes"));
+            let units = u32::from(u16::from_be_bytes([bytes[11], bytes[12]])) / 8;
+            let start = u32::from_be_bytes([0, bytes[13], bytes[14], bytes[15]]);
+            reads.insert(ordinal, (start, units));
+            let covered = |unit: &u32| start <= *unit && *unit < start + units;
+            if misread.iter().any(covered)
+                && control.try_fault(token, Fault::CorruptSuccess).is_ok()
+            {
+                faulted.extend(misread.iter().copied().filter(covered));
             }
         }
         tick(&mut volume, &control);
     }
+    assert_eq!(
+        reads.len(),
+        control.accepted(crate::storage::device::Operation::Read),
+        "premise: the ready sets showed every read command the device accepted until the load ended"
+    );
     let issues = |unit: u32| faulted.iter().filter(|held| **held == unit).count();
     assert_eq!(
         misread.iter().map(|unit| issues(*unit)).collect::<Vec<_>>(),
@@ -924,6 +945,7 @@ fn warm_tenure_on(
         refused: Vec::new(),
         removed: false,
         published: false,
+        reads: reads.into_values().collect(),
     };
     if outcome != MetadataOutcome::Open {
         return tenure;
@@ -1467,14 +1489,22 @@ fn every_fill_a_successor_acknowledges_behind_a_misread_suffix_block_is_served_a
         fill: NEW,
         ..Warm::default()
     };
-    let (judged, Tenure { outcome, lost, .. }) = misread_successor(cap - 1, None, plan);
+    let (judged, third) = misread_successor(cap - 1, None, plan);
+    let Tenure { outcome, lost, .. } = &third;
     assert!(
-        outcome == MetadataOutcome::Open && lost.is_empty(),
+        *outcome == MetadataOutcome::Open && lost.is_empty(),
         "a retained entry outside every damage set was lost on host loss: under an entry cap of {cap} the second \
          tenure's load misread the one suffix block of its predecessor and reported no damage; of the {} keys that \
          block does not hold, which a tenure acknowledged and none removed, the third tenure's warm load, with no \
          fault, ended {outcome:?} and keys {lost:?} do not serve their bytes",
         judged.len()
+    );
+    assert_eq!(
+        third.reads_of(first_block()),
+        0,
+        "behind a second tenure that recorded its suffix, the third tenure's load reads the unit of the misread \
+         block: {:?}",
+        third.reads
     );
 }
 
@@ -1490,8 +1520,15 @@ fn a_successor_that_misreads_a_suffix_block_and_fills_nothing_is_served_after_ho
         "premise: {cap} keys less one"
     );
     assert_eq!(
-        (third.outcome, third.lost),
-        (MetadataOutcome::Open, Vec::new())
+        (third.outcome, &third.lost),
+        (MetadataOutcome::Open, &Vec::new())
+    );
+    assert_eq!(
+        third.reads_of(first_block()),
+        1,
+        "behind a second tenure that recorded no suffix, the third tenure's load, which meets no fault, reads the \
+         unit of the misread block once: {:?}",
+        third.reads
     );
 }
 
@@ -1503,15 +1540,26 @@ fn every_fill_a_successor_acknowledges_behind_a_misread_removal_is_served_after_
         fill: NEW,
         ..Warm::default()
     };
-    let (judged, Tenure { outcome, lost, .. }) = misread_successor(cap, Some(1), plan);
+    let (judged, third) = misread_successor(cap, Some(1), plan);
+    let Tenure { outcome, lost, .. } = &third;
     assert!(
-        outcome == MetadataOutcome::Open && lost.is_empty(),
+        *outcome == MetadataOutcome::Open && lost.is_empty(),
         "a retained entry outside every damage set was lost on host loss: under an entry cap of {cap} the second \
          tenure's load misread the two suffix blocks of its predecessor, which hold a removal and an insert, and \
          reported no damage; the tenure removed the key those blocks remove and filled at the count it restored; \
          of the {} keys those blocks do not hold, which a tenure acknowledged and none removed, the third \
          tenure's warm load, with no fault, ended {outcome:?} and keys {lost:?} do not serve their bytes",
         judged.len()
+    );
+    assert_eq!(
+        (
+            third.reads_of(first_block()),
+            third.reads_of(first_block() + 1)
+        ),
+        (0, 0),
+        "behind a second tenure that recorded its suffix, the third tenure's load reads the unit of a misread \
+         block: {:?}",
+        third.reads
     );
 }
 

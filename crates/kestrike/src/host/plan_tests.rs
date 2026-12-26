@@ -39,6 +39,7 @@ use crate::host::renewal::Renewal;
 use crate::host::serve::loop_tests::ROUND_US;
 use crate::host::serve::tests::{Wire, inline, unread};
 use crate::host::serve::{Attachment, Endpoint, Served, bring_up, serve};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
 use crate::index::KeyHasher;
 use crate::native::{Burst, EnaPort, PacketMempool, SOURCE_PORTS, Station, Wire as Addressing};
@@ -1235,7 +1236,7 @@ fn tenure(
     );
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     let recovered = recover(
-        &gate,
+        (&gate, &Source::INITIAL),
         (role, reached_over(&volume.store)),
         (&inputs(), &[]),
         Sources {
@@ -1293,17 +1294,17 @@ fn serving_clock(time: &Rc<Cell<u64>>) -> Box<dyn crate::storage::ServingClock> 
     })
 }
 
-struct Acquired<'a, 'c, D: Disk> {
+struct Acquired<'a, 'r, 'c, D: Disk> {
     tenure: Tenure<'a, TestPlatform, D>,
     control: SimControl,
     time: Rc<Cell<u64>>,
-    renewal: Option<&'c mut Renewal<'c>>,
+    renewal: Option<&'r mut Renewal<'c>>,
 }
 
 fn served<D: Disk>(
     plan: &Plan,
     (storage, volume): (&Storage<TestPlatform>, &Volume),
-    acquired: Acquired<'_, '_, D>,
+    acquired: Acquired<'_, '_, '_, D>,
     (peers, serving): (usize, bool),
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> Exit {
@@ -1378,7 +1379,7 @@ fn served<D: Disk>(
     let unread = unread(&link);
     let owner = inline(|| {
         bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             recovered,
             attachment,
             endpoint,
@@ -1709,14 +1710,18 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
     };
     let (_, smaller) = sized(6, 8_128);
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 13, min_free_slots: 8, retired_units: 6 }) against \
-        Some(VolumeWatermarks { low_units: 21, min_free_slots: 8, retired_units: 10 })";
+        Some(VolumeWatermarks { low_units: 13, min_free_slots: 8, retired_units: 6, apart_units: 27, read_units: 3, \
+        spare_rights: 1 }) against \
+        Some(VolumeWatermarks { low_units: 21, min_free_slots: 8, retired_units: 10, apart_units: 45, read_units: 5, \
+        spare_rights: 1 })";
     assert_eq!(plan.owner(&smaller), Err(words.to_owned()));
     // The free-slot floor alone differs.
     let (_, seven) = sized(7, 16 << 10);
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 21, min_free_slots: 9, retired_units: 10 }) against \
-        Some(VolumeWatermarks { low_units: 21, min_free_slots: 8, retired_units: 10 })";
+        Some(VolumeWatermarks { low_units: 21, min_free_slots: 9, retired_units: 10, apart_units: 45, read_units: 5, \
+        spare_rights: 1 }) against \
+        Some(VolumeWatermarks { low_units: 21, min_free_slots: 8, retired_units: 10, apart_units: 45, read_units: 5, \
+        spare_rights: 1 })";
     assert_eq!(plan.owner(&seven), Err(words.to_owned()));
     // The retired allowance alone differs.
     let (four, _) = sized(4, 16 << 10);
@@ -1725,11 +1730,16 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
             low_units: 21,
             min_free_slots: 6,
             retired_units: 15,
+            apart_units: 45,
+            read_units: 5,
+            spare_rights: 1,
         })
     });
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 21, min_free_slots: 6, retired_units: 15 }) against \
-        Some(VolumeWatermarks { low_units: 21, min_free_slots: 6, retired_units: 10 })";
+        Some(VolumeWatermarks { low_units: 21, min_free_slots: 6, retired_units: 15, apart_units: 45, read_units: 5, \
+        spare_rights: 1 }) against \
+        Some(VolumeWatermarks { low_units: 21, min_free_slots: 6, retired_units: 10, apart_units: 45, read_units: 5, \
+        spare_rights: 1 })";
     assert_eq!(four.owner(&allowance), Err(words.to_owned()));
     // The low-unit mark alone differs.
     let (wide, _) = sized(4, 24 << 10);
@@ -1738,11 +1748,16 @@ fn the_caps_are_refused_over_a_storage_whose_watermarks_are_not_the_plans() {
             low_units: 30,
             min_free_slots: 6,
             retired_units: 14,
+            apart_units: 63,
+            read_units: 7,
+            spare_rights: 1,
         })
     });
     let words = "the storage holds other maintenance watermarks than the plan's: \
-        Some(VolumeWatermarks { low_units: 30, min_free_slots: 6, retired_units: 14 }) against \
-        Some(VolumeWatermarks { low_units: 29, min_free_slots: 6, retired_units: 14 })";
+        Some(VolumeWatermarks { low_units: 30, min_free_slots: 6, retired_units: 14, apart_units: 63, read_units: 7, \
+        spare_rights: 1 }) against \
+        Some(VolumeWatermarks { low_units: 29, min_free_slots: 6, retired_units: 14, apart_units: 63, read_units: 7, \
+        spare_rights: 1 })";
     assert_eq!(wide.owner(&low), Err(words.to_owned()));
 }
 

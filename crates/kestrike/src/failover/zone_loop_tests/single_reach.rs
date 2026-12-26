@@ -414,7 +414,7 @@ fn seed_receipt(cell: &Cell, phase: Phase) -> crate::failover::loss::Receipt {
             shard: id(1),
             generation: crate::net::ownership::ShardGeneration::new(next).unwrap(),
         },
-        layout: cell.bounds.config().replacement,
+        layout: crate::failover::sim::layout(),
         attempt: 1,
         phase,
         held: false,
@@ -431,9 +431,9 @@ fn seed_receipt(cell: &Cell, phase: Phase) -> crate::failover::loss::Receipt {
 
 fn store_created(cell: &mut Cell, phase: Phase) {
     if let Phase::Created(made) = phase {
-        let layout = cell.bounds.config().replacement;
+        let layout = crate::failover::sim::layout();
         let mut reconciler = super::observe::reconciler(cell.store());
-        reconciler.provision(made, layout).unwrap();
+        reconciler.provision(id(1), made, layout).unwrap();
         cell.fixture.world.volume(made, in_use());
     }
 }
@@ -846,8 +846,8 @@ fn a_listed_impaired_active_volume_outside_an_error_run_is_no_unnamed_volume_at_
         cell.fixture.world.volume(volume(1), impaired);
         cell.fixture.world.volume(volume(7), impaired);
         let mut reconciler = super::observe::reconciler(cell.store());
-        let layout = cell.bounds.config().replacement;
-        reconciler.provision(volume(7), layout).unwrap();
+        let layout = crate::failover::sim::layout();
+        reconciler.provision(id(1), volume(7), layout).unwrap();
         let (surveys, _) = run(&mut cell);
         for (tick, survey) in surveys.iter().enumerate() {
             assert_eq!(unnamed(survey), Some(1), "{reach:?} tick {tick}");
@@ -1144,7 +1144,7 @@ fn a_census_entry_at_the_target_of_a_single_reach_shard_holds_no_in_flight_unit(
 fn the_same_census_entry_beside_a_shared_shard_holds_the_in_flight_unit() {
     let mut cell = slot_at_target(Reach::Shared);
     let (surveys, _) = run(&mut cell);
-    assert_eq!(surveys[0].plan().inflight, 1);
+    assert_eq!(surveys[1].plan().inflight, 1);
     let first = surveys.iter().position(|survey| reserves(survey, 2));
     assert!(first.is_some_and(|tick| tick > 3), "{first:?}");
 }
