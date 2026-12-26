@@ -15,7 +15,8 @@ const ROUND_KEYS: usize = 11;
 /// An AES-128 key as its round keys, with the implementation chosen once when the key is built.
 pub(super) struct BlockKey {
     rounds: [[u8; BLOCK]; ROUND_KEYS],
-    /// Whether [`encrypt`](Self::encrypt) runs the rounds in the CPU's AES instructions.
+    /// Whether [`encrypt`](Self::encrypt) runs the rounds in the CPU's AES instructions. A build with no kernel for its CPU holds no choice.
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
     instructions: bool,
 }
 
@@ -24,7 +25,8 @@ impl BlockKey {
     pub(super) fn new(key: [u8; BLOCK]) -> Self {
         Self {
             rounds: expand(key),
-            instructions: detected(),
+            #[cfg(all(target_arch = "aarch64", not(miri)))]
+            instructions: aese::detected(),
         }
     }
 
@@ -33,6 +35,7 @@ impl BlockKey {
     pub(super) fn portable(key: [u8; BLOCK]) -> Self {
         Self {
             rounds: expand(key),
+            #[cfg(all(target_arch = "aarch64", not(miri)))]
             instructions: false,
         }
     }
@@ -46,19 +49,6 @@ impl BlockKey {
             return unsafe { aese::rounds(&self.rounds, block) };
         }
         portable(&self.rounds, block)
-    }
-}
-
-/// Whether the CPU has the AES instructions [`BlockKey::encrypt`] uses.
-fn detected() -> bool {
-    #[cfg(all(target_arch = "aarch64", not(miri)))]
-    {
-        std::arch::is_aarch64_feature_detected!("neon")
-            && std::arch::is_aarch64_feature_detected!("aes")
-    }
-    #[cfg(not(all(target_arch = "aarch64", not(miri))))]
-    {
-        false
     }
 }
 
@@ -147,6 +137,12 @@ mod aese {
     use std::arch::aarch64::{vaeseq_u8, vaesmcq_u8, veorq_u8, vld1q_u8, vst1q_u8};
 
     use super::{BLOCK, ROUND_KEYS};
+
+    /// Whether the CPU has the instructions [`rounds`] enables.
+    pub(super) fn detected() -> bool {
+        std::arch::is_aarch64_feature_detected!("neon")
+            && std::arch::is_aarch64_feature_detected!("aes")
+    }
 
     /// The cipher of `block` under `rounds`. `aese` adds its round key, substitutes and shifts rows, and `aesmc` mixes columns, so the first nine round keys each take one pair, the tenth takes the `aese` of the last round, and the eleventh is added at the end.
     #[inline]
