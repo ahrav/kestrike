@@ -1290,6 +1290,7 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
 fn ended(
     result: Result<String, impl std::fmt::Display>,
     kept: impl IntoIterator<Item = impl std::fmt::Display>,
+    asked: impl IntoIterator<Item = impl std::fmt::Display>,
     shared: impl FnOnce() -> bool + Send + 'static,
 ) -> u8 {
     let status = match result {
@@ -1306,6 +1307,11 @@ fn ended(
         .into_iter()
         .map(|kept| format!("kestrike-bind: owner lock: {kept}\n"))
         .collect();
+    for (count, cause) in (1..).zip(asked) {
+        lines.push_str(&format!(
+            "kestrike-bind: identity: asked again what={cause} count={count}\n"
+        ));
+    }
     if let Err(error) = &result {
         lines.push_str(&format!("kestrike-bind: {error}\n"));
     }
@@ -1333,6 +1339,15 @@ fn ignored(signal: libc::c_int) -> std::io::Result<()> {
     match unsafe { libc::signal(signal, libc::SIG_IGN) } {
         libc::SIG_ERR => Err(std::io::Error::last_os_error()),
         _ => Ok(()),
+    }
+}
+
+/// Ignores `SIGHUP`, `SIGINT` and `SIGTERM` for the rest of the process, so a bind or a release that began ends by
+/// its own outcome, also behind a lost session. A bind ended between its record and its driver write leaves a
+/// record that names a controller still on `nvme`, and the next bind refuses for that record.
+fn outlast_signals() {
+    for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+        let _ = ignored(signal);
     }
 }
 
@@ -1580,8 +1595,10 @@ fn main() -> ExitCode {
     };
     let mut approved = None;
     let mut classes = EniClasses::default();
+    let mut asked = Vec::new();
     let (result, kept) = match &arguments.action {
         Action::Release => {
+            outlast_signals();
             let (released, kept) = binder.release_kept(&arguments.others);
             (released.map(verdict), kept)
         }
@@ -1629,19 +1646,24 @@ fn main() -> ExitCode {
                 wc: manifest,
                 others: &arguments.others,
             };
-            let (bound, kept, read) = binder.bind_listed(&request);
+            outlast_signals();
+            let (bound, kept, read, again) = binder.bind_listed(&request);
             classes = read;
+            asked = again;
             (bound.map(|mappings| format!("bound {mappings:?}")), kept)
         }
     };
     let report = located(&kept, &arguments.state_dir);
     let approved = approved.as_ref();
-    ExitCode::from(reported(result, report, &arguments, approved, &classes))
+    ExitCode::from(reported(
+        result, report, asked, &arguments, approved, &classes,
+    ))
 }
 
 fn reported(
     result: Result<String, BindError>,
     kept: impl IntoIterator<Item = impl std::fmt::Display>,
+    asked: Vec<&'static str>,
     arguments: &Arguments,
     approved: Option<&WcManifest>,
     classes: &EniClasses,
@@ -1653,7 +1675,7 @@ fn reported(
             slip: bind_slip(error, arguments, approved, classes),
         }),
     };
-    ended(outcome, kept, one_pipe)
+    ended(outcome, kept, asked, one_pipe)
 }
 
 fn verdict(released: Released) -> String {
@@ -3960,7 +3982,7 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 25] = [
+    const OWN: [(&str, &str); 26] = [
         (
             "`<slip>; give --wc-manifest <file> ...`",
             "\"kestrike-bind: {message}; give --wc-manifest <file> with",
@@ -4034,6 +4056,10 @@ mod tests {
         (
             "`owner lock: <report>`",
             "format!(\"kestrike-bind: owner lock: {kept}\\n\")",
+        ),
+        (
+            "`identity: asked again what=<cause> count=<n>`",
+            "\"kestrike-bind: identity: asked again what={cause} count={count}\\n\"",
         ),
         ("`kestrike-bind: cause:`", "\"kestrike-bind: cause: {}\""),
         ("`kestrike-bind: remedy:`", "\"kestrike-bind: remedy: {}\""),
@@ -4249,8 +4275,13 @@ mod tests {
         static PROBED: AtomicUsize = AtomicUsize::new(0);
         let scenario = std::env::var(REPORT_CHILD).unwrap_or_default();
         let result = match scenario.as_str() {
-            "failed" => Err("the release refused".to_owned()),
+            "failed" | "asked again and failed" => Err("the release refused".to_owned()),
             _ => Ok("released".to_owned()),
+        };
+        let asked: &[&str] = match scenario.as_str() {
+            "asked again" => &["loops"],
+            "asked again and failed" => &["loops", "rings-listing", "processes-listing"],
+            _ => &[],
         };
         let kept: &[&str] = match scenario.as_str() {
             "bare" => &[],
@@ -4282,7 +4313,7 @@ mod tests {
         let stalls = usize::from(reader.is_some() || holds || scenario == "stalled");
         a_panic_ends_the_child();
         let began = Instant::now();
-        let status = ended(result, kept, probe);
+        let status = ended(result, kept, asked, probe);
         let waited = began.elapsed();
         if PROBED.load(Ordering::SeqCst) != usize::from(both) {
             std::process::exit(6)
@@ -4323,7 +4354,12 @@ mod tests {
             .expect("premise: a fresh directory of this case");
         let id = "tests::each_kept_entry_gets_its_line_on_a_working_standard_error_and_a_failure_its_own";
         let mut seen = Vec::new();
-        for scenario in ["released", "failed"] {
+        for scenario in [
+            "released",
+            "failed",
+            "asked again",
+            "asked again and failed",
+        ] {
             let path = dir.join(scenario);
             let sink = std::fs::OpenOptions::new()
                 .write(true)
@@ -4336,6 +4372,9 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
         let kept = KEPT_LINES;
+        let asked = |cause: &str, count: u32| {
+            format!("kestrike-bind: identity: asked again what={cause} count={count}\n")
+        };
         assert_eq!(
             seen,
             [
@@ -4344,6 +4383,17 @@ mod tests {
                     Some(1),
                     false,
                     format!("{kept}kestrike-bind: the release refused\n")
+                ),
+                (Some(0), true, format!("{kept}{}", asked("loops", 1))),
+                (
+                    Some(1),
+                    false,
+                    format!(
+                        "{kept}{}{}{}kestrike-bind: the release refused\n",
+                        asked("loops", 1),
+                        asked("rings-listing", 2),
+                        asked("processes-listing", 3)
+                    )
                 ),
             ],
             "(the status, the verdict, standard error's lines)"
@@ -4355,13 +4405,20 @@ mod tests {
             Ok("a release over a record of another boot") => {
                 let error = BindError::EarlierBoot(EarlierBoot::BootId);
                 let unread = EniClasses::default();
-                reported(Err(error), KEPT, &release_request(&[]), None, &unread)
+                reported(
+                    Err(error),
+                    KEPT,
+                    vec![],
+                    &release_request(&[]),
+                    None,
+                    &unread,
+                )
             }
             Ok("a bind whose module file differs from its line") => {
                 let manifest = approving("module=vfio_pci:/m/vfio_pci.ko:ab12:CD34\n");
                 let error = BindError::Wc(WcError::Module("vfio_pci".into()));
                 let (bind, unread) = (bind_request(&[]), EniClasses::default());
-                reported(Err(error), [""; 0], &bind, Some(&manifest), &unread)
+                reported(Err(error), [""; 0], vec![], &bind, Some(&manifest), &unread)
             }
             Ok("a bind whose capture read a rule that names the ENI") => {
                 let error = BindError::Eni(EniError::Unverifiable("rules"));
@@ -4369,7 +4426,7 @@ mod tests {
                     rules: class(&["32765: from 10.0.1.5 lookup 10001"], true),
                     ..EniClasses::default()
                 };
-                reported(Err(error), [""; 0], &eni_request(), None, &classes)
+                reported(Err(error), [""; 0], vec![], &eni_request(), None, &classes)
             }
             other => panic!("premise: a scenario of this case: {other:?}"),
         };
@@ -4419,7 +4476,14 @@ mod tests {
             let boot = EARLIER.to_owned();
             let cleared = Ok(verdict(Released::Cleared { boot }));
             let unread = EniClasses::default();
-            let status = reported(cleared, [""; 0], &release_request(&[]), None, &unread);
+            let status = reported(
+                cleared,
+                [""; 0],
+                vec![],
+                &release_request(&[]),
+                None,
+                &unread,
+            );
             std::process::exit(i32::from(status))
         }
         let id =
@@ -4512,6 +4576,7 @@ mod tests {
             std::process::exit(i32::from(ended(
                 result,
                 located(&kept, Path::new(&dir)),
+                [""; 0],
                 one_pipe,
             )))
         }
@@ -4602,7 +4667,7 @@ mod tests {
         let refused = refused.expect_err("premise: the standard stream refuses a write");
         assert_eq!(refused.raw_os_error(), Some(errno), "premise: {scenario}");
         a_panic_ends_the_child();
-        std::process::exit(i32::from(ended(result, [""; 0], one_pipe)))
+        std::process::exit(i32::from(ended(result, [""; 0], [""; 0], one_pipe)))
     }
 
     #[test]
@@ -4697,6 +4762,31 @@ mod tests {
         assert_eq!(status.code(), Some(0), "{OBSERVED}: {status}: {stdout}");
         assert!(stdout.contains("released\n"), "{stdout}");
         assert_eq!(length, LIMIT, "the file at its limit took no byte");
+    }
+
+    /// The child sets each of the three signals to its default disposition, which ends a process, and sends each to
+    /// itself behind [`outlast_signals`] and ahead of its verdict.
+    #[test]
+    fn a_hangup_an_interrupt_and_a_termination_leave_the_verdict_and_the_exit_status() {
+        const SIGNALS: [libc::c_int; 3] = [libc::SIGHUP, libc::SIGINT, libc::SIGTERM];
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            // SAFETY: `SIG_DFL` selects the kernel's default disposition, and each call changes the disposition of one
+            // signal of this process.
+            let ready = (SIGNALS.into_iter())
+                .all(|signal| unsafe { libc::signal(signal, libc::SIG_DFL) } != libc::SIG_ERR);
+            assert!(ready, "premise: each signal at its default disposition");
+            outlast_signals();
+            for signal in SIGNALS {
+                // SAFETY: sends one signal to this process and touches no memory.
+                assert_eq!(unsafe { libc::kill(libc::getpid(), signal) }, 0);
+            }
+            released_in_the_child();
+        }
+        let id =
+            "tests::a_hangup_an_interrupt_and_a_termination_leave_the_verdict_and_the_exit_status";
+        let (status, stdout) = child(id, "signals", std::process::Stdio::null());
+        assert_eq!(status.code(), Some(0), "{OBSERVED}: {status}: {stdout}");
+        assert!(stdout.contains("released\n"), "{stdout}");
     }
 
     /// Keeping `reader` open and idle makes a blocking write to the full pipe wait for space.

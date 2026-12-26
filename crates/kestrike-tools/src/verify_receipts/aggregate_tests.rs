@@ -17,7 +17,7 @@ use crate::json::{self, Object, Text, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
 use crate::verify_receipts::checker::{Checker, Run};
-use crate::verify_receipts::credit::Refused;
+use crate::verify_receipts::credit::{Refused, reply_rows};
 use crate::verify_receipts::domains::{Domain, LaneKey};
 use crate::verify_receipts::fault::Fault;
 use crate::verify_receipts::ingest::{Reading, ingest};
@@ -29,7 +29,9 @@ use crate::verify_receipts::starts::Limit;
 /// Children that read `receipt.json` of an artifact as its document's receipt, and answer a
 /// judgment with `refusals`. Each call advances the clock by `step`, and each reading of the
 /// clock first advances it by the next of `pauses`. An artifact that holds a file `scan` is a
-/// selected barrier lane's: a read that does not judge answers it as a scan.
+/// selected barrier lane's: a read that does not judge answers it as a scan. The children
+/// answer so whatever the event selects, which the ordinary reader does not: under an
+/// unselected barrier lane their scan is a faulty child's reply.
 struct Planted {
     now: Duration,
     step: Duration,
@@ -326,15 +328,21 @@ fn a_refusal_of_credit_or_of_the_artifacts_own_identity_leaves_the_lane_incomple
     );
     let domains = domains(&[("campaigns", None, None, None)]);
     let mut children = Planted::new();
-    children.refusals = r#"[{"code": "unbound-input", "record": null, "reason": "x"},
-        {"code": "missing-result", "record": "R1", "reason": "y"},
-        {"code": "unbound-input", "record": null, "reason": "z"}]"#;
+    children.refusals = r#"[{"code": "unbound-input", "record": null, "reason": "x", "more": 1},
+        {"code": "missing-result", "record": "R1", "reason": "y", "more": 0}]"#;
     let verdict = judged(lanes, &domains, &mut children).unwrap();
     assert_eq!(
         reason(&verdict, "campaigns"),
         "credit refused: ['missing-result', 'unbound-input']"
     );
-    for refusals in ["crash", r#"{"code": "x"}"#, r#"[{"record": null}]"#, "null"] {
+    let twice = r#"[{"code": "missing-result"}, {"code": "missing-result"}]"#;
+    for refusals in [
+        "crash",
+        r#"{"code": "x"}"#,
+        r#"[{"record": null}]"#,
+        "null",
+        twice,
+    ] {
         let mut children = Planted::new();
         children.refusals = refusals;
         let verdict = judged(lanes, &domains, &mut children).unwrap();
@@ -383,8 +391,13 @@ fn a_refusal_of_credit_or_of_the_artifacts_own_identity_leaves_the_lane_incomple
 /// Judges the lanes of `artifacts`, each the job of a lane and the name of its one artifact,
 /// each lane selected over `NAMES`. The children answer an artifact's read with a document
 /// that holds a receipt of that job for run 77 and attempt 2, covering `NAMES`, and `refusals`
-/// as its list, and refuse nothing where the aggregate starts a second judgment. Returns the
-/// verdict and the children, which hold the judgments the aggregate started.
+/// as its list, and refuse nothing where the aggregate starts a second judgment. A barrier
+/// artifact, one of the job `barriers` or one whose name opens with `evidence-barriers-`,
+/// holds a `scan` file as well, so its first read answers a scan and the read that judges
+/// returns its document. The ordinary reader writes an empty list only in the barrier lane's
+/// own receipt, so a receipt of another job with an empty list from that read is the test
+/// children's alone. Returns the verdict and the children, which hold the judgments the
+/// aggregate started.
 fn judged_from_documents(artifacts: &[(&'static str, &str)], refusals: &str) -> (Verdict, Planted) {
     let scratch = Scratch::new("aggregate");
     let lanes = &scratch.0;
@@ -394,6 +407,9 @@ fn judged_from_documents(artifacts: &[(&'static str, &str)], refusals: &str) -> 
             receipt(job, None, NAMES, 2)
         );
         plant(lanes, artifact, &[("document", &document)]);
+        if *job == "barriers" || artifact.starts_with("evidence-barriers-") {
+            plant(lanes, artifact, &[("scan", "")]);
+        }
     }
     let selected: Vec<Selected> = artifacts
         .iter()
@@ -410,10 +426,13 @@ fn judged_from_documents(artifacts: &[(&'static str, &str)], refusals: &str) -> 
 /// code of a judgment that returned no list, and no second judgment starts. A crashed second
 /// judgment gives the same reason, so the case also holds that the aggregate asked for none.
 /// The rule turns on the lane and not on what the event selects: with the barrier lane
-/// selected beside the Quint lane, the barrier lane's empty list stands and the Quint lane's
-/// is refused. It turns on the receipt's lane and not on the artifact's name: the barrier
-/// lane's receipt in an artifact named for the Quint lane is complete, and the Quint lane's
-/// receipt in an artifact named for the barrier lane is refused.
+/// selected beside the Quint lane, the barrier lane's empty list stands, since the helper's
+/// `scan` file makes it the list of the read with `judge` set, and the Quint lane's is
+/// refused. It turns on the receipt's lane and not on the artifact's name: with each artifact
+/// named for the other lane, both hold a `scan` file and both lists come from a read with
+/// `judge` set; the barrier lane's receipt in the artifact named for the Quint lane is
+/// complete, and the Quint lane's receipt in the artifact named for the barrier lane is
+/// refused.
 #[test]
 fn an_empty_list_of_the_read_child_leaves_a_lane_other_than_the_barrier_lane_incomplete() {
     for (job, artifact) in [
@@ -468,8 +487,10 @@ fn a_null_list_of_the_read_child_starts_the_lanes_second_judgment() {
     assert_eq!(children.judged, [("evidence-quint-77-2".to_owned(), 300)]);
 }
 
-/// The read child judges a selected barrier lane's scan while it reads the artifact, so its
-/// empty list is that lane's finished judgment: the lane is complete with no second judgment.
+/// The helper plants a `scan` file in the barrier artifact, so its first read answers a scan
+/// and the test children return its document to the read with `judge` set, the mark of the
+/// read that judges a selected barrier lane's scan. An empty list of that read is the lane's
+/// finished judgment: the lane is complete with no second judgment.
 #[test]
 fn an_empty_list_of_the_read_child_is_the_barrier_lanes_finished_judgment() {
     let (verdict, children) =
@@ -477,6 +498,204 @@ fn an_empty_list_of_the_read_child_is_the_barrier_lanes_finished_judgment() {
     assert_eq!(reason(&verdict, "barriers"), "complete");
     assert!(verdict.complete);
     assert!(children.judged.is_empty());
+}
+
+/// An empty list in a read's document is a lane's judgment only from a read sent with `judge`
+/// set. A barrier artifact with no `scan` file is read once, by the read that judges nothing,
+/// so the empty list of its document is refused as any other lane's is: the selected barrier
+/// lane is incomplete under the code of a judgment that returned no list, and no second
+/// judgment starts.
+#[test]
+fn an_empty_list_of_a_read_that_judged_nothing_leaves_the_barrier_lane_incomplete() {
+    let scratch = Scratch::new("aggregate");
+    let lanes = &scratch.0;
+    let document = format!(
+        r#"{{"receipt": {}, "refusals": []}}"#,
+        receipt("barriers", None, NAMES, 2)
+    );
+    plant(lanes, "evidence-barriers-77-2", &[("document", &document)]);
+    let selected = domains(&[("barriers", None, Some(NAMES), None)]);
+    let mut children = Planted::new();
+    let verdict = judged(lanes, &selected, &mut children).unwrap();
+    assert_eq!(
+        reason(&verdict, "barriers"),
+        "credit refused: ['unbound-input']"
+    );
+    assert!(!verdict.complete);
+    assert!(children.judged.is_empty());
+    let unjudged = Reading {
+        selected: true,
+        judge: false,
+    };
+    assert_eq!(
+        children.readings,
+        [("evidence-barriers-77-2".to_owned(), unjudged)]
+    );
+    // The mark is that of the receipt's own read. A second artifact answers a scan, and the
+    // read with `judge` set returns from it a receipt of another selected lane: the barrier
+    // lane's list is still that of a read with `judge` clear, and is refused as in the state
+    // above.
+    let other = format!(
+        r#"{{"receipt": {}, "refusals": []}}"#,
+        receipt("barriers", Some("ring"), NAMES, 2)
+    );
+    let files = [("scan", ""), ("document", other.as_str())];
+    plant(lanes, "evidence-barriers-ring-77-2", &files);
+    let selected = domains(&[
+        ("barriers", None, Some(NAMES), None),
+        ("barriers", Some("ring"), Some(NAMES), None),
+    ]);
+    let mut children = Planted::new();
+    let verdict = judged(lanes, &selected, &mut children).unwrap();
+    for lane in ["barriers", "barriers ring"] {
+        assert_eq!(
+            reason(&verdict, lane),
+            "credit refused: ['unbound-input']",
+            "{lane}"
+        );
+    }
+    assert!(children.judged.is_empty());
+    let readings: Vec<(&str, bool)> = children
+        .readings
+        .iter()
+        .map(|(name, reading)| (name.as_str(), reading.judge))
+        .collect();
+    assert_eq!(
+        readings,
+        [
+            ("evidence-barriers-77-2", false),
+            ("evidence-barriers-ring-77-2", false),
+            ("evidence-barriers-ring-77-2", true),
+        ]
+    );
+}
+
+/// The barrier lane is the job `barriers` with no module, and the rule compares the lane's
+/// whole key. A receipt of that job with a module is another lane's, so its empty list is
+/// refused from a read sent with `judge` set as well. Both lanes are selected and the artifact
+/// holds a `scan` file: the first read answers a scan, the read that judges returns the
+/// document, and no second judgment starts.
+#[test]
+fn an_empty_list_of_a_judging_read_leaves_a_barrier_job_with_a_module_incomplete() {
+    let scratch = Scratch::new("aggregate");
+    let lanes = &scratch.0;
+    let document = format!(
+        r#"{{"receipt": {}, "refusals": []}}"#,
+        receipt("barriers", Some("ring"), NAMES, 2)
+    );
+    let files = [("scan", ""), ("document", document.as_str())];
+    plant(lanes, "evidence-barriers-77-2", &files);
+    let selected = domains(&[
+        ("barriers", None, None, None),
+        ("barriers", Some("ring"), Some(NAMES), None),
+    ]);
+    let mut children = Planted::new();
+    let verdict = judged(lanes, &selected, &mut children).unwrap();
+    assert_eq!(
+        reason(&verdict, "barriers ring"),
+        "credit refused: ['unbound-input']"
+    );
+    assert!(children.judged.is_empty());
+    let readings: Vec<(bool, bool)> = children
+        .readings
+        .iter()
+        .map(|(_, reading)| (reading.selected, reading.judge))
+        .collect();
+    assert_eq!(readings, [(true, false), (true, true)]);
+}
+
+/// A read sent with `judge` set returns the barrier lane's judgment, and a judgment that
+/// refuses is no pass: a covering barrier receipt whose list holds a refusal leaves the lane
+/// incomplete under that code. The artifact's own `identity` stands ahead of the rule on an
+/// empty list for that read as for any other: an empty list in an artifact named for another
+/// run reads `identity` alone. Neither starts a second judgment.
+#[test]
+fn a_refusal_of_a_judging_read_leaves_the_barrier_lane_incomplete() {
+    let refused = r#"[{"code": "raw-failed", "record": null, "reason": "r"}]"#;
+    let reading = |judge| Reading {
+        selected: true,
+        judge,
+    };
+    for (artifact, refusals, wanted) in [
+        (
+            "evidence-barriers-77-2",
+            refused,
+            "credit refused: ['raw-failed']",
+        ),
+        (
+            "evidence-barriers-78-2",
+            "[]",
+            "credit refused: ['identity']",
+        ),
+    ] {
+        let (verdict, children) = judged_from_documents(&[("barriers", artifact)], refusals);
+        assert_eq!(reason(&verdict, "barriers"), wanted, "{artifact}");
+        assert!(!verdict.complete, "{artifact}");
+        assert!(children.judged.is_empty(), "{artifact}");
+        assert_eq!(
+            children.readings,
+            [
+                (artifact.to_owned(), reading(false)),
+                (artifact.to_owned(), reading(true)),
+            ],
+            "{artifact}"
+        );
+    }
+}
+
+/// A barrier receipt that a read sent with `judge` set returns is held to the rules around
+/// its list as any other receipt is. With an empty list, a receipt of another revision than
+/// the expected one and a receipt whose completion is not `completed` each read that rule's
+/// reason, ahead of the list, and a receipt that leaves the lane's domain uncovered reads the
+/// domain's reason, behind it; none starts a second judgment. Null refusals of that read are
+/// no list: the lane's second judgment starts, and the lane is complete where that judgment
+/// refuses nothing.
+#[test]
+fn the_receipt_of_a_judging_read_is_held_to_the_rules_around_its_list() {
+    const WIDER: &[&str] = &["a::one", "a::three", "a::two"];
+    let name = "evidence-barriers-77-2";
+    let scanned = |saved: &str, refusals: &str, names: &'static [&'static str]| {
+        let scratch = Scratch::new("aggregate");
+        let lanes = &scratch.0;
+        let document = format!(r#"{{"receipt": {saved}, "refusals": {refusals}}}"#);
+        plant(lanes, name, &[("scan", ""), ("document", &document)]);
+        let selected = domains(&[("barriers", None, Some(names), None)]);
+        let mut children = Planted::new();
+        let verdict = judged(lanes, &selected, &mut children).unwrap();
+        let marks: Vec<bool> = children
+            .readings
+            .iter()
+            .map(|(_, reading)| reading.judge)
+            .collect();
+        assert_eq!(marks, [false, true]);
+        (verdict, children.judged)
+    };
+    let saved = receipt("barriers", None, NAMES, 2);
+    for (saved, names, wanted) in [
+        (
+            saved.replace("r1", "r0"),
+            NAMES,
+            "the receipt records revision 'r0', not the expected 'r1'",
+        ),
+        (
+            saved.replace("completed", "timeout"),
+            NAMES,
+            "completion timeout",
+        ),
+        (
+            saved.clone(),
+            WIDER,
+            "executed 2 names, missing ['a::three'], outside the domain []",
+        ),
+    ] {
+        let (verdict, judgments) = scanned(&saved, "[]", names);
+        assert_eq!(reason(&verdict, "barriers"), wanted);
+        assert!(!verdict.complete, "{wanted}");
+        assert!(judgments.is_empty(), "{wanted}");
+    }
+    let (verdict, judgments) = scanned(&saved, "null", NAMES);
+    assert_eq!(reason(&verdict, "barriers"), "complete");
+    assert_eq!(judgments, [(name.to_owned(), 300)]);
 }
 
 #[test]
@@ -1070,6 +1289,49 @@ fn a_selected_barrier_scan_is_read_once_more_with_the_judgment_behind_every_othe
     );
 }
 
+/// A scan reply earns the read asked to judge only where the event selects the barrier lane.
+/// The reader answers no scan under an unselected lane, so the scan that the test children
+/// answer here is a faulty child's: the artifact is refused as no artifact document after its
+/// one read, and the reply makes it the barrier lane's, though its name does not open with
+/// `evidence-barriers-`. With 200 s a child, a second read of it would take the time of the
+/// selected lane's judgment: that judgment runs, and the lane is complete.
+#[test]
+fn a_scan_reply_under_an_unselected_barrier_lane_earns_no_judging_read() {
+    let scratch = Scratch::new("aggregate");
+    let lanes = &scratch.0;
+    plant(
+        lanes,
+        "evidence-campaigns-77-2",
+        &[("receipt.json", &receipt("campaigns", None, NAMES, 2))],
+    );
+    plant(lanes, "evidence-other-77-2", &[("scan", "")]);
+    let unselected = domains(&[("campaigns", None, Some(NAMES), None)]);
+    let mut children = Planted::new();
+    children.step = Duration::from_secs(200);
+    let verdict = judged(lanes, &unselected, &mut children).unwrap();
+    let classified = Reading {
+        selected: false,
+        judge: false,
+    };
+    assert_eq!(
+        children.readings,
+        [
+            ("evidence-campaigns-77-2".to_owned(), classified),
+            ("evidence-other-77-2".to_owned(), classified),
+        ]
+    );
+    assert_eq!(
+        children.judged,
+        [("evidence-campaigns-77-2".to_owned(), 200)]
+    );
+    assert_eq!(reason(&verdict, "campaigns"), "complete");
+    assert_eq!(
+        reason(&verdict, "barriers"),
+        "an artifact for barriers, which the schedule event does not select, is left unread: evidence-other-77-2: reading evidence-other-77-2 returned no artifact document"
+    );
+    assert!(!verdict.complete);
+}
+
 #[test]
 fn a_second_read_shares_the_aggregates_time_and_a_scan_it_answers_is_no_document() {
     let scratch = Scratch::new("aggregate");
@@ -1122,6 +1384,73 @@ fn a_second_read_shares_the_aggregates_time_and_a_scan_it_answers_is_no_document
         reason(&verdict, "barriers"),
         "the lane's artifact evidence-barriers-77-2 is left unread: the aggregate's 600 s ran out before the artifact was read"
     );
+}
+
+/// A read's reply is a scan only where its `scan` member is true, and tells of an artifact
+/// with no receipt only where its `unread` member is true. A `scan` member of false, of null,
+/// of 1 or of the text `true` makes the reply no artifact document whatever else it holds,
+/// ahead of the reply's `refused` member and of its receipt. An `unread` member of each of
+/// those values does so ahead of the receipt, in a reply that holds neither member that
+/// decides ahead of it. Each artifact is refused after its one read, and no read is asked to
+/// judge. A `refused` member decides ahead of an `unread` member that is not true: the
+/// artifact is refused for the reply's own reason. A `scan` member of true earns the one read
+/// asked to judge, and that read's covering receipt with an empty list completes the selected
+/// barrier lane.
+#[test]
+fn a_scan_or_unread_member_other_than_true_is_no_artifact_document() {
+    let selected = domains(&[("barriers", None, Some(NAMES), None)]);
+    let saved = receipt("barriers", None, NAMES, 2);
+    let name = "evidence-barriers-77-2".to_owned();
+    let classified = Reading {
+        selected: true,
+        judge: false,
+    };
+    let judging = Reading {
+        selected: true,
+        judge: true,
+    };
+    let unshaped = "reading evidence-barriers-77-2 returned no artifact document";
+    for (reply, refusal) in [
+        (r#""scan": false, "refused": "another reason""#, unshaped),
+        (r#""scan": null, "refused": "another reason""#, unshaped),
+        (r#""scan": 1, "refused": "another reason""#, unshaped),
+        (r#""scan": "true", "refused": "another reason""#, unshaped),
+        (r#""unread": false"#, unshaped),
+        (r#""unread": null"#, unshaped),
+        (r#""unread": 1"#, unshaped),
+        (r#""unread": "true""#, unshaped),
+        (
+            r#""unread": false, "refused": "another reason""#,
+            "another reason",
+        ),
+    ] {
+        let scratch = Scratch::new("aggregate");
+        let lanes = &scratch.0;
+        let document = format!(r#"{{{reply}, "receipt": {saved}, "refusals": []}}"#);
+        plant(lanes, &name, &[("document", &document)]);
+        let mut children = Planted::new();
+        let verdict = judged(lanes, &selected, &mut children).unwrap();
+        assert_eq!(children.readings, [(name.clone(), classified)], "{reply}");
+        assert_eq!(
+            reason(&verdict, "barriers"),
+            format!("the lane's artifact evidence-barriers-77-2 is left unread: {refusal}"),
+            "{reply}"
+        );
+        assert!(children.judged.is_empty(), "{reply}");
+    }
+    let scratch = Scratch::new("aggregate");
+    let lanes = &scratch.0;
+    let document = format!(r#"{{"receipt": {saved}, "refusals": []}}"#);
+    plant(lanes, &name, &[("scan", ""), ("document", &document)]);
+    let mut children = Planted::new();
+    let verdict = judged(lanes, &selected, &mut children).unwrap();
+    assert_eq!(
+        children.readings,
+        [(name.clone(), classified), (name, judging)]
+    );
+    assert_eq!(reason(&verdict, "barriers"), "complete");
+    assert!(verdict.complete);
+    assert!(children.judged.is_empty());
 }
 
 /// The directories of the two raw shard runs of run 77, attempt 2, under `shards/` of the Quint
@@ -1292,7 +1621,7 @@ impl Children for InProcess<'_> {
             attempt: &attempt,
         };
         recredit(self.judges, &expected, receipt, evidence)
-            .map(|refusals| Value::Array(refusals.iter().map(Refused::row).collect()))
+            .map(|refusals| reply_rows(&refusals))
             .map_err(|fault| Crash::new(Text::from(fault.to_string())))
     }
 }

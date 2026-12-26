@@ -21,13 +21,12 @@ const UNBASED: &str = "selected with no comparison base";
 const UNNAMED: &str =
     "selected by an input of the chaos contract or a remote commit this clone lacks";
 
-pub(super) fn listed(items: &[String], most: usize) -> String {
-    let (named, rest) = items.split_at(items.len().min(most));
+pub(super) fn listed(named: &[String], more: usize) -> String {
     let named = named.join(", ");
-    if rest.is_empty() {
+    if more == 0 {
         named
     } else {
-        format!("{named} and {} more", rest.len())
+        format!("{named} and {more} more")
     }
 }
 
@@ -59,12 +58,13 @@ pub(super) fn clause(plan: &Plan, tip: &Text, check: Check, base: Option<&Text>)
     )
 }
 
-fn worded(read: Result<Vec<String>, Failure>, compared: bool) -> String {
+/// `Some` holds the first selecting path and the number of other selecting paths.
+fn worded(read: Result<Option<(String, usize)>, Failure>, compared: bool) -> String {
     match read {
         Err(error) => format!("its selecting path was not read: {error}"),
-        Ok(paths) if !paths.is_empty() => format!("selected by {}", listed(&paths, 1)),
-        Ok(_) if compared => UNNAMED.to_owned(),
-        Ok(_) => UNBASED.to_owned(),
+        Ok(Some((first, more))) => format!("selected by {}", listed(&[first], more)),
+        Ok(None) if compared => UNNAMED.to_owned(),
+        Ok(None) => UNBASED.to_owned(),
     }
 }
 
@@ -73,7 +73,7 @@ fn selecting<'a>(
     tip: &Text,
     check: Check,
     bases: impl Iterator<Item = &'a Text>,
-) -> Result<Vec<String>, Failure> {
+) -> Result<Option<(String, usize)>, Failure> {
     let environ = plan.environ();
     let holds_marker = match check.row().held {
         Some(marker) if check != Check::LinksSelfTest => {
@@ -106,7 +106,7 @@ fn selecting<'a>(
         cell_starts: holds_marker,
     };
     let none = Members::default();
-    let mut found = Vec::new();
+    let mut first = None;
     let mut seen = HashSet::new();
     for base in bases {
         cancel::check().map_err(Failure::Cancelled)?;
@@ -124,15 +124,13 @@ fn selecting<'a>(
             let one = [path];
             let validator = validator_change(&one, &[])?;
             let rows = checks_for(&one, Some(&none), Some(&none), false, validator, held);
-            if rows.contains(&check) && seen.insert(path.to_owned()) {
-                found.push(path.to_owned());
+            if rows.contains(&check) && !seen.contains(path) {
+                first.get_or_insert_with(|| plain(path));
+                seen.insert(path.to_owned());
             }
         }
     }
-    if let Some(first) = found.first_mut() {
-        *first = plain(first);
-    }
-    Ok(found)
+    Ok(first.map(|first| (first, seen.len() - 1)))
 }
 
 #[cfg(test)]
@@ -146,30 +144,26 @@ mod tests {
     #[test]
     fn a_list_names_its_first_items_and_counts_the_others() {
         let three = paths(&["a", "b", "c"]);
-        assert_eq!(listed(&three, 1), "a and 2 more");
-        assert_eq!(listed(&three, 2), "a, b and 1 more");
-        assert_eq!(listed(&three, 3), "a, b, c");
-        assert_eq!(listed(&three, 4), "a, b, c");
-        assert_eq!(listed(&[], 1), "");
+        assert_eq!(listed(&three[..1], 2), "a and 2 more");
+        assert_eq!(listed(&three[..2], 1), "a, b and 1 more");
+        assert_eq!(listed(&three, 0), "a, b, c");
+        assert_eq!(listed(&[], 0), "");
     }
 
     #[test]
     fn a_clause_names_the_first_path_or_why_no_path_selects_the_row() {
-        let found = |names: &[&str]| Ok(paths(names));
+        let found = |first: &str, more| Ok(Some((first.to_owned(), more)));
         assert_eq!(
-            worded(found(&["tla/Lifecycle.cfg"]), false),
+            worded(found("tla/Lifecycle.cfg", 0), false),
             "selected by tla/Lifecycle.cfg"
         );
         assert_eq!(
-            worded(found(&["tla/Device.cfg", "tla/Device.tla", "x"]), true),
+            worded(found("tla/Device.cfg", 2), true),
             "selected by tla/Device.cfg and 2 more"
         );
+        assert_eq!(worded(Ok(None), false), "selected with no comparison base");
         assert_eq!(
-            worded(found(&[]), false),
-            "selected with no comparison base"
-        );
-        assert_eq!(
-            worded(found(&[]), true),
+            worded(Ok(None), true),
             "selected by an input of the chaos contract or a remote commit this clone lacks"
         );
         assert_eq!(

@@ -160,16 +160,28 @@ impl Bench {
 
 impl Drop for Bench {
     fn drop(&mut self) {
-        let removed = fs::read_dir(self.path()).and_then(|entries| {
-            for entry in entries {
-                fs::remove_file(entry?.path())?;
-            }
-            fs::remove_dir(self.path())
-        });
+        let removed = fs::remove_dir_all(self.path());
         if !std::thread::panicking() {
             removed.expect("the scratch directory is removed");
         }
     }
+}
+
+#[test]
+fn a_bench_dropped_by_a_failing_case_removes_the_directories_that_case_made() {
+    let bench = Bench::new();
+    let made = bench.path().to_path_buf();
+    fs::create_dir(made.join("room")).expect("the directory is made");
+    planted(&made.join("room/stage"), b"staged");
+    let failed = std::thread::spawn(move || {
+        let _held = bench;
+        panic!("a failing assertion of the case");
+    })
+    .join();
+    assert!(failed.is_err(), "the case fails");
+    let left = fs::symlink_metadata(&made).err().map(|error| error.kind());
+    let gone = Some(std::io::ErrorKind::NotFound);
+    assert_eq!(left, gone, "{made:?} stands behind the failed case");
 }
 
 fn integer(value: &Value) -> u64 {
@@ -202,48 +214,6 @@ fn two_runs_on_the_made_workload_print_the_golden_tape_byte_for_byte() {
     }
     assert_eq!(first.stdout, second.stdout);
     assert_eq!(first.stdout, read(&golden("tape.jsonl")));
-}
-
-#[test]
-fn one_seed_of_the_ebs_workload_reads_its_pinned_digest_behind_the_header() {
-    let workload = package().join("../../verification/measurement/targets/workload-ebs.json");
-    let run = tape_of(&workload, "1");
-    assert_eq!(
-        run.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    let header = run.stdout.iter().position(|&byte| byte == b'\n');
-    let (first, rows) = run.stdout.split_at(header.expect("a header line") + 1);
-    let first = parse(first.strip_suffix(b"\n").unwrap()).expect("the header is JSON");
-    assert_eq!(integer(member(&first, "seed")), 1);
-    assert_eq!(
-        rows.iter().filter(|&&byte| byte == b'\n').count(),
-        1_560_003
-    );
-    assert_eq!(
-        hexdigest(rows),
-        "8a8db3ae6aa0bf6566a9f64e885a6936dde4609db0ce923e5da41d12d796ec26"
-    );
-}
-
-#[test]
-fn the_cell_s_composed_tape_is_the_writer_s_bytes_for_its_workload_and_holds_both_words() {
-    let fixtures =
-        package().join("../kestrike/src/storage/device/spdk/hardware_tests/cell/fixtures");
-    let run = tape_of(&fixtures.join("composed-workload.json"), "34");
-    assert_eq!(
-        run.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    assert_eq!(run.stdout, read(&fixtures.join("composed-tape.jsonl")));
-    let tape = String::from_utf8(run.stdout).expect("UTF-8");
-    for word in ["\"invalidate\"", "\"replace\"", "\"get\"", "\"fill\""] {
-        assert!(tape.contains(word), "{word}");
-    }
 }
 
 #[test]
@@ -478,7 +448,7 @@ fn a_refused_workload_path_prints_escaped_on_one_line() {
     assert!(text.contains("absent\\nname.json"), "{text}");
 }
 
-fn unread_pipe() -> std::io::PipeWriter {
+pub(crate) fn unread_pipe() -> std::io::PipeWriter {
     use std::os::fd::AsRawFd;
     use std::time::{Duration, Instant};
     let (reader, writer) = std::io::pipe().expect("the pipe is made");

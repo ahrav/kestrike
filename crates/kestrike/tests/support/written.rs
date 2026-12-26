@@ -240,6 +240,7 @@ pub fn receipt() -> Receipt {
         phase: Phase::Created(volume("vol-0c")),
         held: true,
         released: false,
+        fence: None,
     }
 }
 

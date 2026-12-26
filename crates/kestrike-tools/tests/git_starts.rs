@@ -69,8 +69,9 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/mutants_diff/process.rs", "supervise"),
     ("src/tools/native_install/cleared.rs", "cleared"),
     ("src/tools/pre_push_checks/worktree.rs", "checks_in"),
-    // `ran` starts a fence row's two strings with the tool's environment, unchanged.
-    ("src/tools/probe_fence.rs", "ran"),
+    // `prepared` makes the command of a fence row's string, which `ran` starts with the tool's
+    // environment, unchanged.
+    ("src/tools/probe_fence.rs", "prepared"),
     ("src/tools/reach_measure/hold.rs", "held"),
     ("src/tools/suite_with_selection/runner.rs", "entered"),
     ("src/tools/weaken_orderings/execute.rs", "supervised"),
@@ -109,6 +110,10 @@ const MAKERS: &[(&str, &str)] = &[
         "a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop",
     ),
     ("src/restart/mod.rs", "quiet"),
+    (
+        "src/restart/mod.rs",
+        "red_green_frames_the_outcome_libtest_writes_under_a_padded_reset_and_under_the_8_bit_csi",
+    ),
     (
         "src/restart/mod.rs",
         "red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its_result_line",
@@ -195,9 +200,15 @@ fn ahead(t: &[Token], at: usize) -> Option<&Token> {
     t.get(at.checked_sub(if raw { 3 } else { 1 })?)
 }
 
+/// `process::session` registers a `pre_exec` hook on its command. The test rejects each bare or
+/// path-qualified `session` call in the arguments to `spawned` or `git_spawned`.
+const SESSION: &str = "session";
+
 fn barred(t: &[Token], at: usize) -> bool {
     let method = punct(ahead(t, at), '.') || punct(ahead(t, at), ':');
-    method && argued(t, at) && BARRED.iter().any(|name| ident(t.get(at), name))
+    let named =
+        ident(t.get(at), SESSION) || method && BARRED.iter().any(|name| ident(t.get(at), name));
+    named && argued(t, at)
 }
 
 /// `functions` gives each function of `t` as its name and the range of its tokens, from its `fn`
@@ -386,6 +397,8 @@ fn each_command_stands_in_a_listed_function_and_a_start_s_settings_start_none() 
         "Err(git.exec())",
         "Err(CommandExt::exec(git))",
         "Err(CommandExt::r#exec(git))",
+        "process::session(git); Ok(())",
+        "session(git); Ok(())",
     ] {
         let text = format!("fn started() {{ git::spawned(&e, \"git\", |git| {{ {inside} }}); }}");
         assert_eq!(
@@ -402,6 +415,7 @@ fn each_command_stands_in_a_listed_function_and_a_start_s_settings_start_none() 
         "git.gid(0); Ok(())",
         "Err(git.exec())",
         "Err(CommandExt::exec(git))",
+        "process::session(git); Ok(())",
     ] {
         for start in [
             "git::git_spawned(&e, ",
@@ -420,6 +434,12 @@ fn each_command_stands_in_a_listed_function_and_a_start_s_settings_start_none() 
     assert_eq!(planted("src/planted.rs", wrapped), Vec::<String>::new());
     let settings = "fn started() { crate::process::spawned(p, &e, &mut |git| { git.args(a).env(\"A\", \"1\").current_dir(d); Ok(()) })?.wait_with_output(); }";
     assert_eq!(planted("src/planted.rs", settings), Vec::<String>::new());
+    let hooked = "fn started() { process::spawned_hooked(p, &e, o, &mut |git| { process::session(git); Ok(()) }); }";
+    assert_eq!(
+        planted("src/planted.rs", hooked),
+        Vec::<String>::new(),
+        "the launcher for a command with a hook takes a session"
+    );
     for defined in [
         "fn spawned(set: [u8; a.status()]) {}",
         "fn r#spawned(set: [u8; a.status()]) {}",

@@ -26,5 +26,7 @@ bench = false
 # `load` target links no crate. The `header` target links the cache crate,
 # and through it the native layer, for the four constants of the engine's
 # fetch ladder, which it holds the header's numbers to.
+# The `c_client` target links it for the validator of a buffer arena, which
+# it holds the C program's figure of the arena's backing pages to.
 [dependencies]
 kestrike = { path = "../kestrike" }
