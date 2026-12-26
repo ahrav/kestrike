@@ -311,7 +311,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
     (check 12.12). Under this unit that line runs ahead of the supervisor's start alone, since the
     supervisor starts each child itself: a child's start waits for no record, and an owner whose warm load
     is refused for the clock ends `held` and is started again behind the backoff. The policy's bounds cover
-    an owner that ends. An owner that
+    one restart whose successor reaches its first status. An owner that
     parks is a child that runs: the supervisor starts nothing beside it and waits for the park's life. A park
     that publishes no parked status behind its `Starting` status (`host/incarnation.rs`) leaves that status as
     its last, so this wait passes `RESTART_GRACE_US`: the agent reads the process silent, and the host's
