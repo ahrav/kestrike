@@ -5700,7 +5700,10 @@ fn unwound_turn(plant: bool, close_held: bool) -> Unwound {
     let later_lookups = owner.lookups() - lookups;
     let later_read = last_read(&control) != read;
     let later_get_outcome = client.outcome(later_get);
-    let _ = client.retire(later_get);
+    assert!(
+        client.retire(later_get),
+        "the answered later GET retires, which frees its wire slot for the later PUT"
+    );
     let begun = owner.put_report().begun;
     let later_put = client
         .put(key(3), CacheVersion(0), turn * 100, 30_000_000)
