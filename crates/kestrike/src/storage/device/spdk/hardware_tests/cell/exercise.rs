@@ -55,6 +55,82 @@ successor.
 check publishes its report cell-check.<ordinal> ahead of RESULT: the run, the cycle, the judged ordinal, the
 arm that judged it (event or control), the RESULT object and the count of filled keys that missed behind a
 start with no clean stop on record; a check whose report cannot be published exits 1 and prints no RESULT.
+Under the event replace, a start in the test build changes the generation once for a state directory, where
+the identity record is of this run, cycle and size and names another serial than the device's. The device's
+node name decides nothing, and a device below KESTRIKE_CELL_BYTES and one block is refused as at any start.
+Ahead of its bind, under the lifecycle lock and the owner lock, start exits 2 with no record of the cycle
+added or changed unless each of these holds: no cell-generation record stands, and no entry at the staging
+name of the identity record, of the cell-generation record or of this start's cell-intent record; the probe
+reads no mappings record and no custody mark of this boot; the last start's open record reads warm or cold,
+its end record reads status 0 and its tenure record stands; the device's kind states its volume ahead of
+the bind, as nvme and hdd do; the state directory holds the store directory; and the store's shard record
+states single reach, this host as owner, a committed label, another active volume than the successor's and
+the generation and attempts of that open record's session. The store's client reads that record, and its
+open can seed a missing watermark and sweep staging files of the store. Ahead of the replacement's first
+record start publishes cell-intent.<ordinal>: the run, the cycle, both serials, the successor's volume, and
+the former's generation, owner, attempts, active volume and label. While such a record stands with no
+cell-generation record of its two serials, each fill and check exits 2; stop reads neither record. A later
+start goes on under that intent, with no new record ahead of its bind, where the event is replace, the
+device and the identity record are the intent's successor, the two cache names are the intent's, no start
+from the intent's ordinal on left an open record or a tenure record, as behind a refused bind, and the
+shard record still names the intent's former generation, owner, attempts, active volume and label. Each
+other start under such an intent exits 2, and that cuts the cycle. A start whose bind is refused behind the
+generation record leaves its start record alone, and the next start opens the successor one ordinal later,
+under the intent's successor volume where the kind states a serial.
+A kind with a stated serial, nvme and hdd of a directly attached disk, observes the loss. Each of its starts
+under replace requires KESTRIKE_CELL_SUCCESSOR_VOLUME, the cache's name a new disk takes, and exits 2 without
+it; KESTRIKE_CELL_VOLUME stays the cache's name, which the shard record must name active. Behind the intent
+record start replaces the identity record with the device's and runs a first owner on the device under the
+cache's name, as a start with its own ordinal and OPEN line. That owner's open reads refused BlankDevice
+where the device carries no valid root under the shard record's committed label, a disk of other bytes
+included: it is no reading of zero bytes and no sight of the former disk's absence. A disk that another
+record labelled reads refused OtherDevice. Where the first owner's start exits other than 1, prints no
+refused open or fails its unwind, start ends with that exit. Else start takes both locks again and exits 2
+with the generation unchanged unless the state directory is the one that start held, that start is the
+last and no start from the intent's ordinal to it reached an owner, its intent record stands as written,
+its open record is of that start's launch and reads refused
+BlankDevice, its end record reads status 1, its tenure record stands, no mappings record and no custody
+mark of this boot stands, and the shard record names the intent's generation, active volume and label and
+the attempts of that open record's session. It hands the
+store's successor step the report of that open. The step writes the shard record at the next generation, the
+successor's volume record and its attach event, and start writes none of the three. A step that retains the
+tenure is exit 2. A step that ends in an error is exit 1, and its writes may stand. start then publishes
+cell-generation.<ordinal> under the next ordinal, by a create that keeps an entry at that name: the run, the
+cycle, each device's serial with the generation, owner and attempts the shard record named for it, report
+open, observed true and the open's ordinal, code and elapsed_us, the microseconds from the first owner's
+start record to start's reading behind its end, null where a reading is missing. The first pass's time stands
+in that member alone. A failed publication is exit 1. start then runs a second start under the successor's
+cache name, and its exit is that start's.
+An st1 volume's serial is its volume ID, so no owner opens the new volume under the former's. There start
+exits 2 unless the shard record's active volume is the identity record's serial in its volume form, and
+plays the report behind its intent record: an opened BlankDevice report over the shard record's own tenure
+and label, which no reader of the former device made. Behind the step it publishes cell-generation.<ordinal>
+under its own ordinal with report harness, observed false and open null, and then replaces the identity
+record with the device's; a failure of either write is exit 1. Each replacement of the identity record
+reads it once more, and where it names another serial than the former's, start exits 1 and leaves it.
+Under another event and in the measure binary, start refuses a device of another serial as a state directory
+of another identity, and the measure binary reads no KESTRIKE_CELL_SUCCESSOR_VOLUME. A build of the start
+form refuses the change itself with exit 2.
+A check of a replace reads the open record of the start before the judged one and cell-generation.<ordinal>
+of the judged start, or of the first of the starts ahead of it that left neither an open record nor a
+tenure record, ahead of its connect, and exits 2 where either stands and is refused. It reads the generation
+record's nine members by name and value, and the record may hold further members. In the event arm check
+exits 2 ahead of its first request where cell-check.<ordinal> of the judged start stands, so a start is
+checked once and the first report stays, and where the ledger does not hold the pattern's whole fill or
+leaves no key invalidated or no key live. Each key whose last ledger line is
+an invalidation and whose first read missed is read once more behind the last refill, and rules 1 and 2
+judge a hit there. In the event arm the check reads check:4 where rules 1 to 4 hold and one of these does:
+the generation record is absent; its successor generation is not its former generation and one, its
+successor attempts are not 0, its two owners differ or its two serials are equal; its former generation and
+attempts are not that open record's generation and session; its successor generation is not the judged
+open's, or the judged open's session is not the first of that generation; the identity record names another
+serial than its successor's; under report open that open record is not the start the record names, refused
+BlankDevice, and under report harness it does not read warm or cold; a key's first read answers a hit and
+the ledger holds no fill of that key under the judged open's session, so the new disk did not start empty;
+or a key whose last ledger line is a fill answers no intact hit at that version behind its refill. The
+control arm reads both records and judges none of these. Under the fixture
+owner, which keeps no coverage, a pass shows that the new disk answers no invalidated key; it does not show
+that an invalidation outlives the disk.
 A check of a return judges the last start as the return of an owner behind a later one. The event is the
 caller's statement that a later owner took the volume, and rule 5 rests on that statement: it passes a refused
 open that answers no key with a hit and whose reason code is its owner's code of such a start, and it fails
@@ -613,7 +689,8 @@ pub(crate) const SCAN_ENTRIES: usize = 16_384;
 
 /// `START_RESERVE` budgets 64 state-directory entries for one start and the commands behind it: the identity
 /// record, the start record and its staging name, the mappings file, the owner's `OWNER_RESERVE`, one
-/// `FILL_RESERVE` and one `CHECK_RESERVE`.
+/// `FILL_RESERVE` and one `CHECK_RESERVE`. A start that changes the generation adds five: the intent record,
+/// the generation record, a staging name for each, and the identity record's staging name.
 pub(crate) const START_RESERVE: usize = 64;
 /// `FILL_RESERVE` budgets 8 state-directory entries for `fill`: the ledger, the pattern record and that record's
 /// staging name.
@@ -894,7 +971,12 @@ pub(crate) fn tenure_record(base: &Base, ordinal: u64) -> String {
     format!("{value}\n")
 }
 
-fn held(dir: &Path, kind: &str, ordinal: u64, base: &Base) -> Result<Option<Value>, String> {
+pub(crate) fn held(
+    dir: &Path,
+    kind: &str,
+    ordinal: u64,
+    base: &Base,
+) -> Result<Option<Value>, String> {
     let name = record_name(kind, ordinal);
     let Some(text) =
         state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?
@@ -1561,6 +1643,8 @@ pub(crate) fn judged_under(
     }
     let mut answers = Vec::with_capacity(keys);
     let mut unanswered = 0;
+    let mut unemptied = false;
+    let gone = super::replace::invalidated(scene.event, &ledger, pattern.keys);
     let matched =
         matches!(open.composition, Composition::Cache { .. }).then(|| issued(pattern, &ledger));
     let (mut first_us, mut last_us) = (None::<Option<u64>>, None);
@@ -1612,6 +1696,8 @@ pub(crate) fn judged_under(
         for key in 0..pattern.keys {
             answers.push(read(call, key)?);
         }
+        unemptied = (scene.event, arm) == (Event::Replace, Arm::Event)
+            && super::replace::unemptied(open, &ledger, &answers);
         if !scene.clean {
             let missed = |key: usize| fills[key].is_some() && answers[key] == Answer::Miss;
             unanswered = (0..keys).filter(|&key| missed(key)).count() as u64;
@@ -1640,6 +1726,11 @@ pub(crate) fn judged_under(
         for &(key, _) in &missed {
             answers[key as usize] = read(call, key)?;
         }
+        for key in gone {
+            if answers[key as usize] == Answer::Miss {
+                answers[key as usize] = read(call, key)?;
+            }
+        }
     }
     let case = Case {
         pattern,
@@ -1651,10 +1742,12 @@ pub(crate) fn judged_under(
         peer: scene.peer,
         boundary: None,
     };
-    let failed = case.verdict_under(arm)?;
-    let timed = open.open == Opened::Warm || admitted;
     let refilled = (fills.iter().zip(&answers))
         .all(|(fill, answer)| fill.is_none() || timed_hit(answer, *fill).is_some());
+    let replaced = (scene.event, arm) == (Event::Replace, Arm::Event);
+    let failed = case.verdict_under(arm)?;
+    let failed = failed.or((unemptied || (replaced && !refilled)).then_some("4"));
+    let timed = open.open == Opened::Warm || admitted;
     let since = |at: Option<u64>| {
         at.zip(scene.start_us.filter(|_| timed))
             .and_then(|(at, start)| at.checked_sub(start))
