@@ -9,7 +9,7 @@ use crate::failover::detect::Liveness;
 use crate::failover::detect::beat::{self, BeatError, Header};
 use crate::failover::detect::host::{ProbeRequest, Reading, WatchBounds, WatchRefusal};
 use crate::failover::detect::probe::{self, Message, ProbeError, ProbeKey};
-use crate::failover::detect::tests::{SILENT, bounds, clock, header, key, sealed};
+use crate::failover::detect::tests::{DECLARED, SILENT, bounds, clock, header, key, sealed};
 use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeState as Recorded};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
@@ -1065,6 +1065,86 @@ fn a_kept_nomination_is_sent_once_per_window_while_it_revalidates() {
         },
     );
     assert!(nominations(&out).is_empty(), "the sync stopped listing it");
+}
+
+#[test]
+fn a_caller_that_turns_at_each_deadline_sends_the_nomination_at_the_end_of_its_wait() {
+    let mut one_round = bounds();
+    one_round.arbiter.rounds = 1;
+    one_round.detect.jitter = 3;
+    let records = [record(1, 11, Some(OWN)), record(2, 12, Some(OWN))];
+    let statuses = [status(1, Phase::Standby)];
+    let placement = placement();
+    let mut agent =
+        probing_agent_bounded(OWN, &placement, &[], &records[..1], &statuses, one_round);
+    let unhealthy = |sequence: u64| {
+        let header = Header {
+            healthy: false,
+            io: 0,
+            completions: 0,
+            pending: 0,
+            ..header(11, 7, sequence)
+        };
+        sealed(&header, &[], OWN)
+    };
+    let second = |sequence: u64| sealed(&header(12, 7, sequence), &[], OWN);
+    let beats = [
+        (5, unhealthy(1)),
+        (8, second(1)),
+        (15, unhealthy(2)),
+        (18, second(2)),
+        (25, unhealthy(3)),
+        (28, second(3)),
+        (31, unhealthy(4)),
+        (45, unhealthy(5)),
+    ];
+    let syncs = [(3, &records[..]), (34, &records[..1])];
+    let replies = [33, 50];
+    let inputs = (beats.iter().map(|(at, _)| *at))
+        .chain(syncs.iter().map(|(at, _)| *at))
+        .chain(replies);
+    let mut due = at(&mut agent, 0, &[]).deadline;
+    let mut sent = Vec::new();
+    let mut now = 0;
+    loop {
+        let input = inputs.clone().filter(|&at| at > now).min();
+        let next = [due, input].into_iter().flatten().min();
+        let Some(next) = next.filter(|&next| next <= 60) else {
+            break;
+        };
+        now = next;
+        let received: Vec<_> = (beats.iter())
+            .filter(|(at, _)| *at == now)
+            .map(|(_, bytes)| bytes.clone())
+            .collect();
+        let votes: Vec<_> = (agent.watch().probes())
+            .filter(|_| replies.contains(&now))
+            .flat_map(|r| [21, 22].map(|prober| answer(r, prober, host(OWN), DECLARED)))
+            .collect();
+        let sync = syncs.iter().find(|(at, _)| *at == now);
+        let out = agent.turn(
+            now,
+            Inputs {
+                heartbeats: &slices(&received),
+                probes: &slices(&votes),
+                sync: sync.map(|&(_, records)| Synced {
+                    records,
+                    placement: &placement,
+                }),
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        assert!(out.refused.is_empty(), "{now}: {:?}", out.refused);
+        sent.extend(nominations(&out).into_iter().map(|sent| (now, sent)));
+        due = out.deadline;
+    }
+    let target = Target::of(&records[0]);
+    assert_eq!(
+        sent,
+        [(53, (statuses[0].volume, target, 53 + H))],
+        "published at 33 by the second owner's close, the votes of 40 count through 53"
+    );
 }
 
 #[test]

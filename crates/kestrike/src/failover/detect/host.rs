@@ -1267,13 +1267,26 @@ impl Watch {
     fn confirmed(&self, p: &Watched, published: u64, now: u64) -> bool {
         let since = published.max(peer_of(&self.detector, p.slot).window_at());
         let heard = p.received.is_some_and(|at| at >= since);
-        let waited = p
-            .nominated_at
-            .is_some_and(|first| now >= first.saturating_add(self.horizon()));
+        let waited = self.wait_end_of(p).is_some_and(|end| now >= end);
         let confirmed = !self.declared(p) || heard || waited;
         #[cfg(test)]
         let confirmed = confirmed || super::tests::plant("unconfirmed");
         confirmed
+    }
+
+    fn wait_end_of(&self, p: &Watched) -> Option<u64> {
+        p.nominated_at
+            .map(|first| first.saturating_add(self.horizon()))
+    }
+
+    /// The earliest time after `now` when wait expiry confirms a held quorum's nomination on a declared reading
+    /// (DECLARED-CONFIRMED). The caller revalidates the nomination at the wait end and ticks at
+    /// [`Watch::deadline`].
+    pub(crate) fn wait_end(&self, now: u64) -> Option<u64> {
+        let waiting = |p: &&Watched| matches!(p.phase, Phase::Held(_)) && self.declared(p);
+        let ends = self.peers.iter().filter(waiting);
+        let ends = ends.filter_map(|p| self.wait_end_of(p));
+        ends.filter(|&end| end > now).min()
     }
 
     /// The latest peer read time in the AZ: the greatest send time of an acknowledged observer heartbeat minus a
