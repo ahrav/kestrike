@@ -1598,7 +1598,6 @@ struct Swept {
     lines: Vec<String>,
     rows: Vec<Row>,
     cuts: usize,
-    marked: usize,
 }
 
 impl Swept {
@@ -1820,7 +1819,7 @@ fn sweep(
         Some((_, rounds)) => whole.rounds.min(whole.window + rounds.saturating_sub(1)),
         None => whole.rounds,
     };
-    let (mut cuts, mut marked) = (0, 0);
+    let mut cuts = 0;
     let mut rows = Vec::new();
     for round in whole.window..=last {
         let mut seen = Vec::new();
@@ -1936,7 +1935,6 @@ fn sweep(
             }
             marks.extend(behind);
             if !marks.is_empty() {
-                marked += 1;
                 line.push_str(&format!(" MARKS {marks:?}"));
             }
             lines.push(line);
@@ -1963,12 +1961,7 @@ fn sweep(
             });
         }
     }
-    Ok(Swept {
-        lines,
-        rows,
-        cuts,
-        marked,
-    })
+    Ok(Swept { lines, rows, cuts })
 }
 
 fn waiting_on(
@@ -2133,7 +2126,7 @@ fn sweep_open(
     }
     let mut lines = Vec::new();
     let mut rows = Vec::new();
-    let (mut cuts, mut marked) = (0, 0);
+    let mut cuts = 0;
     for round in 0.. {
         let mut seen = Vec::new();
         let mut ended = false;
@@ -2207,7 +2200,6 @@ fn sweep_open(
                 }
             }
             if !marks.is_empty() {
-                marked += 1;
                 line.push_str(&format!(" MARKS {marks:?}"));
             }
             lines.push(line);
@@ -2230,12 +2222,7 @@ fn sweep_open(
             break;
         }
     }
-    Ok(Swept {
-        lines,
-        rows,
-        cuts,
-        marked,
-    })
+    Ok(Swept { lines, rows, cuts })
 }
 
 fn swept_open(name: &str, base: &(Shared, Media), expected: &Held) -> Swept {
@@ -2255,7 +2242,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
     };
     let mut lines = Vec::new();
     let mut rows = Vec::new();
-    let (mut cuts, mut marked) = (0, 0);
+    let mut cuts = 0;
     for step in 0..depth {
         let round = draws.next(span);
         let cut_seed = draws.next(1 << 16);
@@ -2296,7 +2283,6 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
                 lines.push(format!(
                     "chain seed {seed} step {step} round {round}: MARKS {marks:?}"
                 ));
-                marked += 1;
                 rows.push(Row {
                     round,
                     draw: cut_seed,
@@ -2381,7 +2367,6 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
             }
         }
         if !marks.is_empty() {
-            marked += 1;
             line.push_str(&format!(" MARKS {marks:?}"));
         }
         lines.push(line);
@@ -2403,12 +2388,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
             ..Row::default()
         });
     }
-    Swept {
-        lines,
-        rows,
-        cuts,
-        marked,
-    }
+    Swept { lines, rows, cuts }
 }
 
 fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String> {
@@ -2439,7 +2419,7 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
         .map(|offset| run(Some((offset, offset))))
         .collect::<Result<Vec<Left>, String>>()?;
     let (mut lines, mut rows) = (Vec::new(), Vec::new());
-    let (mut cuts, mut marked) = (0, 0);
+    let mut cuts = 0;
     for (at, newer) in lefts.iter().enumerate() {
         for &gap in gaps.iter().filter(|&&gap| gap <= at) {
             let older = &lefts[at - gap];
@@ -2503,7 +2483,6 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
                 }
             }
             if !marks.is_empty() {
-                marked += 1;
                 line.push_str(&format!(" MARKS {marks:?}"));
             }
             lines.push(line);
@@ -2524,12 +2503,7 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
             });
         }
     }
-    Ok(Swept {
-        lines,
-        rows,
-        cuts,
-        marked,
-    })
+    Ok(Swept { lines, rows, cuts })
 }
 
 fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
@@ -2573,7 +2547,7 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
     };
     let whole = run(None)?;
     let (mut lines, mut rows) = (Vec::new(), Vec::new());
-    let (mut cuts, mut marked) = (0, 0);
+    let mut cuts = 0;
     for offset in 0..=whole.rounds - whole.first {
         let newer = run(Some((offset, offset)))?;
         for (back, image) in images.iter().rev().enumerate() {
@@ -2650,7 +2624,6 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
                 }
             }
             if !marks.is_empty() {
-                marked += 1;
                 line.push_str(&format!(" MARKS {marks:?}"));
             }
             lines.push(line);
@@ -2671,12 +2644,7 @@ fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
             });
         }
     }
-    Ok(Swept {
-        lines,
-        rows,
-        cuts,
-        marked,
-    })
+    Ok(Swept { lines, rows, cuts })
 }
 
 fn swept(seed: u64, prior: usize, draws: u64, shape: Shape, over: Base) -> Swept {
@@ -2685,11 +2653,14 @@ fn swept(seed: u64, prior: usize, draws: u64, shape: Shape, over: Base) -> Swept
 }
 
 fn clean(name: &str, swept: &Swept) -> Result<(), String> {
-    let marked: Vec<&String> = (swept.lines.iter())
+    let lines: Vec<&String> = (swept.lines.iter())
         .filter(|line| line.contains("MARKS") || line.contains("ENDED"))
         .collect();
-    if !marked.is_empty() || swept.marked != 0 {
-        return Err(format!("{name}: {} cuts marked: {marked:#?}", swept.marked));
+    let marked = (swept.rows.iter())
+        .filter(|row| !row.marks.is_empty())
+        .count();
+    if !lines.is_empty() || marked != 0 {
+        return Err(format!("{name}: {marked} cuts marked: {lines:#?}"));
     }
     match swept.cuts {
         0 => Err(format!("{name}: the sweep cut no tenure")),
