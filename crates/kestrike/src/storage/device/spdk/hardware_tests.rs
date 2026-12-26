@@ -95,7 +95,7 @@ use super::disk::SpdkConfig;
 #[cfg(test)]
 use super::disk::{SpdkAttachError, SpdkDisk, StopReport};
 #[cfg(test)]
-use super::disk_tests::{SCRIPT, Scripted, limits};
+use super::disk_tests::{Call, SCRIPT, Scripted, count, limits};
 #[cfg(test)]
 use super::native::{Native, Spdk};
 #[cfg(test)]
@@ -1889,6 +1889,11 @@ fn the_outstanding_stop_schedule_certifies_the_disable_over_scripted_spdk() {
     script_disable(1);
     let mut out = Vec::with_capacity(tokens.len());
     assert_eq!(witness(&mut table, &mut out), Ok(8));
+    assert_eq!(
+        count(Call::Poll),
+        1,
+        "one native completion poll for the witness pick"
+    );
     assert_eq!(census(&table, &arena), (8, 4, 4));
     let stopped = stop_outstanding(&mut table, &arena, &mut out, || true).unwrap();
     check_stopped(&stopped, &tokens);
@@ -2064,6 +2069,146 @@ fn an_early_drain_fails_the_outstanding_witness() {
     );
     drop(out);
     assert_eq!(census(&table, &arena), (0, 0, 0));
+}
+
+/// The rest of a row whose witness pick lacks a condition of a dispatch, over the scripted driver with the
+/// schedule's eight commands accepted and none staged. The pick into `out` makes `polls` native completion
+/// polls, and the witness fails: accepted commands that no healthy native poll stands behind are no dispatch.
+/// The stop of the eight commands is still proven by its register read, and each command ends once as
+/// `Quiesced`.
+#[cfg(test)]
+fn undispatched<'a>(
+    table: &mut SpdkTable<'a, 'a, Scripted>,
+    arena: &'a BufferArena<TestPlatform>,
+    tokens: &[CommandToken],
+    mut out: Vec<Terminal<'a>>,
+    polls: usize,
+) {
+    let held = table.driver_witness();
+    assert_eq!((tokens.len(), held.accepted, held.staged), (8, 8, 0));
+    let witnessed = witness(table, &mut out);
+    assert_eq!(
+        count(Call::Poll),
+        polls,
+        "the native completion polls of the witness pick"
+    );
+    assert!(
+        witnessed.is_err(),
+        "a pick without a healthy native poll witnesses no dispatch: {witnessed:?}"
+    );
+    out.reserve_exact(tokens.len());
+    let stopped = stop_outstanding(table, arena, &mut out, || true).unwrap();
+    check_stopped(&stopped, tokens);
+    let proof = stopped.reports.last().copied();
+    assert_eq!(
+        proof,
+        Some(StopReport {
+            cc: 0,
+            csts: 0,
+            proven: true
+        })
+    );
+    assert_eq!(
+        (
+            stopped.first_outstanding,
+            stopped.completed.len(),
+            stopped.quiesced_reads.len(),
+            stopped.unknown_writes.len()
+        ),
+        (8, 0, 4, 4)
+    );
+    drop(out);
+    assert_eq!(census(table, arena), (0, 0, 0));
+}
+
+/// The eighth submit returns success with the controller's failure flag set behind it: the driver is gone,
+/// the table holds all eight commands, and the witness pick makes no native completion poll, so no doorbell
+/// rang for the batch and the witness fails.
+#[test]
+fn a_submit_lost_behind_its_return_fails_the_outstanding_witness() {
+    let (env, arena) = (
+        Environment::detached(),
+        arena_on(TestPlatform::heap(4096), 16, 5),
+    );
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut table = scripted_table(&arena, &mut registration, "scripted:eighth-submit-lost");
+    // Each submit reads the failure flag once behind its native call; the eighth read finds it set.
+    SCRIPT.with_borrow_mut(|script| {
+        script.failed.extend([false; 7]);
+        script.failed.push_back(true);
+    });
+    let tokens = dispatch_of(&mut table, &arena, READS, WRITES);
+    SCRIPT.with_borrow(|script| {
+        assert!(
+            script.failed.is_empty(),
+            "the eighth submit read the set flag"
+        );
+        assert!(script.submits.iter().all(|submit| submit.rc == 0));
+    });
+    assert!(table.recorded_loss());
+    let out = Vec::with_capacity(tokens.len());
+    undispatched(&mut table, &arena, &tokens, out, 0);
+}
+
+/// The driver is gone ahead of the pick with eight commands accepted. The eight fill the table's share of data
+/// commands, so the ninth submit is a reservation Report from the table's other share, which the native layer
+/// refuses as gone. The witness pick makes no native completion poll and the witness fails.
+#[test]
+fn a_driver_gone_ahead_of_the_pick_fails_the_outstanding_witness() {
+    let (env, arena) = (
+        Environment::detached(),
+        arena_on(TestPlatform::heap(4096), 16, 5),
+    );
+    let mut registration = registration_tests::ready(&env, &arena);
+    let address = "scripted:gone-ahead-of-the-pick";
+    let (mut table, tokens) = scripted(&arena, &mut registration, address);
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+    let report = crate::storage::ReservationCommand::Report { not_before: 0 };
+    let gone = crate::storage::SubmitRefusal {
+        reason: RefusalReason::DeviceGone,
+        code: Some(libc::ENXIO),
+    };
+    assert_eq!(
+        table.submit_reservation(report, 0),
+        Err(Refusal::Device(gone))
+    );
+    assert!(table.recorded_loss());
+    let out = Vec::with_capacity(tokens.len());
+    undispatched(&mut table, &arena, &tokens, out, 0);
+}
+
+/// A pick into an output without room reaches no native completion poll, so the witness fails on a running
+/// driver that holds all eight commands. The stop behind it, into an output with room, finds them
+/// outstanding.
+#[test]
+fn a_pick_without_room_fails_the_outstanding_witness() {
+    let (env, arena) = (
+        Environment::detached(),
+        arena_on(TestPlatform::heap(4096), 16, 5),
+    );
+    let mut registration = registration_tests::ready(&env, &arena);
+    let address = "scripted:witness-without-room";
+    let (mut table, tokens) = scripted(&arena, &mut registration, address);
+    // The first stop call's pick, which has room, polls without a completion.
+    SCRIPT.with_borrow_mut(|script| script.poll.push_back((0, false)));
+    undispatched(&mut table, &arena, &tokens, Vec::new(), 0);
+}
+
+/// A witness pick whose one native completion poll fails leaves the driver gone behind it: the poll was not
+/// healthy, so the witness fails though the pick delivered nothing and all eight commands are still held.
+#[test]
+fn a_failed_poll_in_the_pick_fails_the_outstanding_witness() {
+    let (env, arena) = (
+        Environment::detached(),
+        arena_on(TestPlatform::heap(4096), 16, 5),
+    );
+    let mut registration = registration_tests::ready(&env, &arena);
+    let address = "scripted:witness-poll-failed";
+    let (mut table, tokens) = scripted(&arena, &mut registration, address);
+    SCRIPT.with_borrow_mut(|script| script.poll.push_back((-libc::ENXIO, false)));
+    let out = Vec::with_capacity(tokens.len());
+    undispatched(&mut table, &arena, &tokens, out, 1);
+    assert!(table.recorded_loss());
 }
 
 #[test]
