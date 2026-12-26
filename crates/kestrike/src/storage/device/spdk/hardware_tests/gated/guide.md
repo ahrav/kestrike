@@ -259,6 +259,9 @@ owner exit 2:
 - under `scripted`, over a state directory that holds `cell-clock`;
 - under either word, over an entry at that name that does not read or holds other bytes.
 
+The returned owner's cases `returned_start` and `returned_owner` read no clock word and run under the scripted
+clock, so they exit 2 over a state directory that holds `cell-clock`.
+
 Under `segment` a provider whose segment or marker device does not open ends the tenure with a refused open
 of the reason code `clock-provider`, ahead of every store and device write. The owner builds no other clock
 in its place. The bounded-clock daemon therefore runs ahead of the first `start`.

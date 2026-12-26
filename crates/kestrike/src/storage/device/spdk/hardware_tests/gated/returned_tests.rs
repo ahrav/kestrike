@@ -2101,6 +2101,15 @@ fn an_owner_with_no_earlier_open_exits_2_and_one_that_ends_ahead_of_its_driver_s
         );
         opened_cold(&cycle, 1);
         cycle.started(2);
+        let mark = super::super::cell::rules::Clock::mark();
+        let marked = cycle.state.join(super::super::cell::rules::CLOCK_MARK);
+        std::fs::write(&marked, mark).unwrap();
+        assert_eq!(
+            (owner(&cycle), log.borrow().len()),
+            (2, 0),
+            "a state directory under the shipped clock"
+        );
+        std::fs::remove_file(&marked).unwrap();
         assert_eq!(owner(&cycle), 1, "a tenure that reaches no Report");
         let steps: Vec<String> = log.borrow().iter().map(|step| step.0.clone()).collect();
         assert_eq!(steps, ["admitted", "bound", "release"]);
@@ -2136,6 +2145,15 @@ fn the_start_refuses_ahead_of_its_launch_where_no_earlier_open_stands_or_its_pro
     let none = "the cycle holds no accepted open of an earlier start of this host";
     assert_eq!(read(&cycle, &digest).unwrap_err(), none);
     opened_cold(&cycle, 1);
+    let mark = super::super::cell::rules::Clock::mark();
+    let marked = cycle.state.join(super::super::cell::rules::CLOCK_MARK);
+    std::fs::write(&marked, mark).unwrap();
+    let clocked = read(&cycle, &digest).unwrap_err();
+    assert!(
+        clocked.starts_with("KESTRIKE_CELL_CLOCK: cell-clock stands: "),
+        "a state directory under the shipped clock: {clocked}"
+    );
+    std::fs::remove_file(&marked).unwrap();
     let probed = read(&cycle, &digest).unwrap_err();
     assert_eq!(
         probed, "the block listing: NotFound",
