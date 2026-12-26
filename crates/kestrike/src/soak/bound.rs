@@ -1363,11 +1363,12 @@ fn unread_record(error: &MappingsError) -> String {
                 "mappings: {error:?}\nkestrike-soak: remedy: the record {formats}; this line clears \
                  no release and no bind: run no reset and take no other state directory to get past \
                  it; {CROSSING} states when a host crosses and when it is withheld, a host on which a hosted client ran on this boot and a host whose record \
-                 names a network interface among them; within that step the build that wrote the \
-                 record releases it, as that build's kestrike-bind --release with the --state-dir and \
-                 each --other-state-dir of its bind, and this build binds again behind that release; \
-                 where what wrote the record cannot be confirmed, release nothing and escalate with \
-                 this output to the owner of the host's bindings"
+                 names a network interface among them; this build did not write the record, and that \
+                 step withholds a host whose installed build is not the writer: release nothing, \
+                 install nothing and escalate with this output and a listing of the state directory \
+                 to the owner of the host's bindings; within that step the release is the act of the \
+                 build that wrote the record, and the escalation rules whether that build is \
+                 installed again"
             )
         }
         _ => format!("mappings: {error:?}"),

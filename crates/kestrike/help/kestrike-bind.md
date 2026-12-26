@@ -899,7 +899,9 @@ these codes:
   first digit, where this build reads and writes the format `<m>`; its
   cause names both formats, and its remedy clears no release and no bind
   and names step 9 of RB-wave, in which the build that wrote the record
-  releases it. `Boot`, at a release: a record of an earlier boot of this
+  releases it; at a bind, where the record is another owner's, the
+  remedy withholds the host and escalates, since that step crosses one
+  state directory. `Boot`, at a release: a record of an earlier boot of this
   instance that the release kept, as stated below.
 - `NotRecorded(<device>)`: at a release, the device at a recorded address
   has other PCI IDs than the record's, or sits on a driver other than
