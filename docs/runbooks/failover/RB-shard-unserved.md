@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 5 |
+| Revision | 6 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -86,7 +86,9 @@ shard, and hears nothing of it while its clock stands still.
   `InvocationID`, read ahead of the document and behind it as
   [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) states.
 - **Expected invariant:** at least one row. Take every row through step 2, since one page can stand for more than one
-  shard.
+  shard. A listed row that reads `state` `Unobserved` with `source` `Store` is unread now and keeps its count: find the
+  key as [a record that does not decode](RB-route-store.md#a-record-that-does-not-decode) states first, and take the row
+  through step 2 once a document reads the shard again.
 - **Timeout:** none.
 - **Deviation:** no row reads true. A row whose `unserved_us` is a number is a shard that was down: record it and go to
   step 4. A row that reads `state` `Unobserved` with `source` `Store` has a clock that stands still: find the key as
@@ -101,7 +103,8 @@ shard, and hears nothing of it while its clock stands still.
   owner that withholds keeps the class `Served`. Below format 4 no row prints a class: read every shard row.
 - **Retry or reconcile:** read the next document.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the rows and the document's `tick`.
+- **Evidence:** the rows, the document's fields that the Action records and the unit's `InvocationID`: step 4 compares
+  them with later documents.
 
 ### Step 2: Open the runbook of the cause
 
