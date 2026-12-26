@@ -477,6 +477,7 @@ impl Taking {
             instance: holder.instance,
             unbound: &peers,
             listing: None,
+            stated: &[],
         };
         let (volume, host) = (holder.volume, holder.host);
         let recorded = steps.record_standby(gate, shard, volume, host, ERA, bounds, &binding);
@@ -520,7 +521,7 @@ impl Taking {
             target,
             &candidate,
             |_| None,
-            |_| false,
+            |_, _| false,
         );
         let slot = self.act("reserve", slot)?;
         let designated = steps.designate(gate, &slot, holder.volume);
@@ -544,10 +545,18 @@ impl Taking {
         }
         let (standby, former) = (holder.host, target.owner);
         let shown = &words.listings[0].rows;
-        let ended =
-            (steps.deposition(gate, shard, target, standby, former, &peers)).and_then(|witness| {
-                steps.end_deposed(gate, &witness, Some(words.former), &peers, shown)
-            });
+        let ended = (steps.deposition(gate, shard, target, standby, former, &peers, &[])).and_then(
+            |witness| {
+                steps.end_deposed(
+                    gate,
+                    &witness,
+                    Some(words.former),
+                    &peers,
+                    shown,
+                    (&[], &[]),
+                )
+            },
+        );
         self.act("end", ended)?;
         if self.unmarked.get() {
             return Ok(());
@@ -561,9 +570,9 @@ impl Taking {
             settle: SETTLE_US,
         };
         let newest = || Ok(words.listings[1].rows.clone());
-        let marked =
-            (steps.deposition(gate, shard, target, standby, former, &peers)).and_then(|witness| {
-                steps.mark_deposed(gate, &witness, &peers, &listings, timing, newest)
+        let marked = (steps.deposition(gate, shard, target, standby, former, &peers, &[]))
+            .and_then(|witness| {
+                steps.mark_deposed(gate, &witness, &peers, &listings, &[], timing, newest)
             });
         self.act("mark", marked)
     }
@@ -649,6 +658,7 @@ impl Taking {
                 now: boot_us,
                 window_us: 0,
                 persist,
+                attached: &mut || true,
             },
         );
         match waited {

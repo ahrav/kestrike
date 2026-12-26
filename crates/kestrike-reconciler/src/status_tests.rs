@@ -14,7 +14,7 @@ use kestrike::failover::retire::Target;
 use kestrike::failover::standbys::{Closed, Need, Zone};
 use kestrike::failover::zone_loop::config::{CapBelowShards, Controller, OwnerBounds, ZoneConfig};
 use kestrike::failover::zone_loop::directory::{DirectoryRefusal, SuccessionRefusal};
-use kestrike::failover::zone_loop::observe::{Completeness, Observation, Source};
+use kestrike::failover::zone_loop::observe::{Completeness, Source};
 use kestrike::failover::zone_loop::status::{
     Blocker, EnrollPhase, Holds, ShardState, ShardStatus, Unserved, VerdictCounts, ZoneStatus,
 };
@@ -374,15 +374,7 @@ fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_
         members(&DirectoryRead::Admitted(9)),
         (json!({ "outcome": "admitted", "version": 9 }), json!(9))
     );
-    let observed = |source| {
-        members(&DirectoryRead::observed(&Observation {
-            complete: Completeness::default(),
-            answered: false,
-            zone: Err(source),
-            dropped: 0,
-            refused: Vec::new(),
-        }))
-    };
+    let observed = |source| members(&DirectoryRead::observed(&Err(source)));
     assert_eq!(
         observed(Source::Succession(SuccessionRefusal::Departed(host))),
         (
@@ -489,6 +481,7 @@ fn a_row_of_each_state_prints_the_class_at_its_place_in_the_context() {
         ShardState::Closed,
         ShardState::StandbyUnknown,
         ShardState::StandbySilent,
+        ShardState::StandbyUnhealthy,
         ShardState::OwnerUnknown,
         ShardState::VolumeImpaired,
         ShardState::LossUnconfirmed,
@@ -946,6 +939,7 @@ fn every_state_is_named_by_its_variant() {
         ShardState::Closed,
         ShardState::StandbyUnknown,
         ShardState::StandbySilent,
+        ShardState::StandbyUnhealthy,
         ShardState::OwnerUnknown,
         ShardState::VolumeImpaired,
         ShardState::LossUnconfirmed,

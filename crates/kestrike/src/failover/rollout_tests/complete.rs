@@ -1052,6 +1052,7 @@ fn the_gate_holds_at_most_max_kept_owners_through_a_rebuild_and_a_tick() {
             generation: record.generation,
             attempts: record.attempts,
             marked: true,
+            taken: None,
         }
     };
     let rows = || (100..100 + MAX_KEPT as u32).map(row);
