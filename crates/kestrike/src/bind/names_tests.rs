@@ -220,6 +220,7 @@ fn each_construct_outside_the_closed_form_is_refused_by_its_file_and_its_line() 
         ("rt_protos", "101\t4\r\n", 1, name),
         ("rt_protos", "101\t4\x0c\n", 1, name),
         ("rt_dsfield", "0x05\t0x1f\n", 1, name),
+        ("rt_dsfield", "0x05\t0X1f\n", 1, name),
         ("rt_scopes", "51\t-253\n", 1, name),
         ("rt_realms", "7\t+0x10\n", 1, name),
         ("rt_protos", "4\tstatic\n3\tstatic\n", 2, built_in),
@@ -405,18 +406,25 @@ fn a_bind_that_names_no_interface_reads_no_names_file() {
 }
 
 /// A capture records a type of service as `ip` lists it, under a name or as `0x` and hexadecimal digits, and
-/// the check's table covers those two forms. A release refuses the record that holds one as a number in
-/// another form, ahead of any command and with the record kept, and replays the record that holds either form,
-/// handing `ip` the word as recorded.
+/// the check's table covers those two forms. `ip` reads a word that no line of `rt_dsfield` names as
+/// hexadecimal digits, behind a sign and `0x` or `0X` or neither, so an `EF` is the stock file's name of 184
+/// on a host with that file and the number 239 on a host without it. A release refuses the record that holds a
+/// number in another form than `0x` and its digits, ahead of any command and with the record kept, and
+/// replays the record that holds a name or that form, handing `ip` the word as recorded.
 #[test]
 fn a_release_refuses_a_recorded_type_of_service_that_spells_a_number_in_another_form() {
-    for (tos, refused) in [
-        ("10", true),
-        ("+0x10", true),
-        ("0x10", false),
-        ("EF", false),
+    for (tos, named, refused) in [
+        ("10", false, true),
+        ("+0x10", false, true),
+        ("0X10", false, true),
+        ("EF", false, true),
+        ("0x10", false, false),
+        ("EF", true, false),
     ] {
         let fixture = Fixture::new(4096);
+        if named {
+            fixture.file("etc/iproute2/rt_dsfield", STOCK[3].1);
+        }
         let binder = new_binder(&fixture);
         let routes = format!(
             "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 \n10.9.0.0/16 tos {tos} scope link \n"
