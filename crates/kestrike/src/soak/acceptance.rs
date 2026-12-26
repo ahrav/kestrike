@@ -12,13 +12,15 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, current_cpu, inspection_arena, native_startup, owner_lock, recorded, release,
+    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, started_within,
     startup_notice, torn_down,
 };
 use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
-use crate::native::{ArenaRegistration, Disarm, DmaPolicy, Reserved, Watchdog, pci_address};
+use crate::native::{
+    ArenaRegistration, Disarm, DmaPolicy, EnvConfig, Environment, Reserved, Watchdog, pci_address,
+};
 use crate::net::serving::Serving;
 use crate::storage::device::connect::{
     Inspected, TEARDOWN, TEARDOWN_EXPIRED, Within, attach_or_hold, file_size_signal_blocked,
@@ -104,7 +106,11 @@ pub(super) const CHANGED: &str =
 
 pub(super) const UNREAD: &str = "mappings: the connect read no mappings record";
 
-pub(super) const STOPPED: &str = "SIGTERM: the acceptance mode stopped before it printed a record";
+pub(super) const STOPPED: &str = "the acceptance mode stopped before it printed a record";
+
+fn stopped() -> Unjudged {
+    format!("{}: {STOPPED}", Serving::asked()).into()
+}
 
 pub(super) const UNBLOCKED: &str =
     "SIGXFSZ: the acceptance mode could not block the signal on its owner thread";
@@ -219,7 +225,8 @@ pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
         instance: &instance,
         boot: &boot,
     };
-    let _serving = Serving::try_installed().map_err(|error| format!("SIGTERM: {error}"))?;
+    let _serving =
+        Serving::try_installed().map_err(|error| format!("the stop signals: {error}"))?;
     let taken = InForce::acceptance(allow_no_iommu);
     startup_notice(format_args!("kestrike-soak: {taken}"));
     open(lock, provenance, device, &mut out)
@@ -277,7 +284,15 @@ pub(super) fn opened(
     let core = current_cpu().ok_or("the current CPU")?;
     let limits = limits()?;
     let arena = inspection_arena(LinuxPlatform, limits)?;
-    let env = match native_startup(core, &allowed) {
+    let config = EnvConfig {
+        core,
+        hugepage_dir: Path::new("/dev/hugepages"),
+        allowed: &allowed,
+    };
+    let initialized = started_within(std::io::stderr().as_fd(), SMOKE.patience, |log| {
+        Environment::initialize_reserved(&config, &mut None, Some(log))
+    });
+    let env = match initialized {
         Ok(env) => env,
         Err(error) => {
             return Err(behind(format!("environment: {error:?}"), release(arena)).into());
@@ -461,7 +476,7 @@ pub(super) fn step<N: Native>(
     let teardown = reserve(Deadline::Teardown)?;
     let teardown = move || Ok(teardown.begin());
     if Serving::requested() {
-        return refused(registration, Err(STOPPED.into()), teardown);
+        return refused(registration, Err(stopped()), teardown);
     }
     let phases =
         reserve(Deadline::Attach).and_then(|attaching| Ok((attaching, reserve(Deadline::Stop)?)));
@@ -489,7 +504,7 @@ pub(super) fn step<N: Native>(
         share = None;
     }
     let (judged, printed) = if Serving::requested() {
-        (Judged::Refused, Err(STOPPED.into()))
+        (Judged::Refused, Err(stopped()))
     } else {
         let attached = attached.as_ref().map(|disk| disk.acceptance());
         reported(out, provenance, device, attached)

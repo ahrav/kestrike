@@ -2293,7 +2293,7 @@ fn attach_refuses_a_warm_source_the_prefix_or_the_recovery_limits_cannot_hold() 
         ..layout
     };
     let probe = large(usize::MAX / 2);
-    let guard = super::Planned::of(&probe, (IO_UNIT as u32, BUFFER), &source(spanning))
+    let guard = super::Planned::on(&probe, (IO_UNIT as u32, BUFFER), &source(spanning))
         .unwrap()
         .charges()
         .1;
@@ -2335,11 +2335,8 @@ fn a_warm_load_converts_expiry_under_the_shards_configured_contract() {
             load(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             assert_eq!(resident(storage), entries.len());
-            assert_eq!(
-                volume.recovery_report().warm.omitted,
-                0,
-                "every pair converts"
-            );
+            let warm = volume.recovery_report().warm;
+            assert_eq!((warm.omitted, warm.expired), (0, 0), "every pair converts");
             live(storage, volume);
             let mut reader = storage.register().unwrap();
             let lease = lookup(&mut reader, &key(1), 4).expect("served");
@@ -2388,7 +2385,7 @@ fn every_slot_read_holds_a_window_charge_and_every_destination_job_a_guard_charg
         &fenced(&[]),
     )
     .unwrap();
-    let guard = super::Planned::of(&sourced(), (IO_UNIT as u32, BUFFER), &source)
+    let guard = super::Planned::on(&sourced(), (IO_UNIT as u32, BUFFER), &source)
         .unwrap()
         .charges()
         .1;
@@ -2645,7 +2642,7 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
             )
             .unwrap()
         };
-        let envelope = super::Planned::of(
+        let envelope = super::Planned::on(
             &storage,
             (IO_UNIT as u32, BUFFER),
             &source(&authority(false).session).unwrap(),
@@ -2660,11 +2657,12 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
             envelope + cells * command,
             "the envelope and {cells} more read cells are charged beside the arrays over {maintenance} free buffers of {pool}"
         );
-        let attach = |limit: usize| {
+        let spare = sourced();
+        let attach = |storage, limit: usize| {
             let (disk, control) = sim_attached(config_for(7), Rc::clone(&store), facts(BUFFER));
             let mut budget = EngineBudget::new(limit);
             let attached = Volume::attach(
-                &storage,
+                storage,
                 &buffers,
                 disk,
                 ScriptedClock::trusted(),
@@ -2675,13 +2673,41 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
             );
             (attached.map_err(|(error, _)| error), budget, control)
         };
-        let (refused, budget, _) = attach(expected - 1);
+        let cold = charge(false);
+        let (refused, budget, _) = attach(&spare, cold - 1);
         assert!(
             matches!(refused, Err(super::super::AttachError::Envelope(_))),
-            "a budget one byte short refuses"
+            "a budget one byte short of the cold plan refuses"
         );
         assert_eq!(budget.used(), 0, "a refused attach charges nothing");
-        let (attached, budget, control) = attach(expected);
+        let (held, budget, control) = attach(&spare, expected - 1);
+        let mut volume =
+            held.expect("a budget one byte short of the warm plan holds the cold plan");
+        let reads = super::super::metadata::cells(spare.metadata_commands, None);
+        assert_eq!(
+            (
+                budget.used(),
+                volume.budget.limit(),
+                volume.metadata.commands.len()
+            ),
+            (cold, 0, reads),
+            "the cold plan's charge and cells"
+        );
+        load(&mut volume, &control);
+        let refusal = MetadataOutcome::Unloadable(LoadRefusal::Memory);
+        let warm = volume.recovery_report().warm;
+        assert_eq!(
+            (volume.metadata_outcome(), warm.cause, warm.cold_root),
+            (refusal, Some(LoadCause::Limit), true)
+        );
+        let past = super::tests::past_the_root_gate(&volume, &control);
+        assert_eq!(
+            (past, resident(&spare)),
+            (0, 0),
+            "no read past the root probes"
+        );
+        drop(volume);
+        let (attached, budget, control) = attach(&storage, expected);
         let mut volume = attached.expect("the exact budget attaches");
         assert_eq!(
             volume.metadata.commands.len(),
@@ -2713,7 +2739,7 @@ fn the_warm_envelope_holds_the_tables_of_the_sources_coverage_copy() {
     let keys: Vec<[u8; 32]> = entries.iter().map(|entry| entry.key).collect();
     let planned = |covered: &[[u8; 32]]| {
         let source = WarmSource::new(&record, layout, &session, &fenced(covered)).unwrap();
-        let planned = super::Planned::of(&storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
+        let planned = super::Planned::on(&storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
         (planned.envelope, source.coverage.heap_bytes())
     };
     let ((cold, bare), (held, tables)) = (planned(&[]), planned(&keys));
@@ -2723,6 +2749,64 @@ fn the_warm_envelope_holds_the_tables_of_the_sources_coverage_copy() {
         tables - bare,
         "the envelope grows by the bytes the copy's tables grew"
     );
+}
+
+#[test]
+fn an_attach_over_the_cold_plan_retains_the_source_with_an_empty_coverage() {
+    let (store, entries, named, layout, _, _) = checkpointed(3);
+    let buffers = arena_maintaining(4, 4096);
+    let keys: Vec<[u8; 32]> = entries.iter().map(|entry| entry.key).collect();
+    let covered = fenced(&keys);
+    let (tables, bare) = (covered.heap_bytes(), fenced(&[]).heap_bytes());
+    assert!(
+        tables > bare,
+        "premise: held intervals grow the copy's tables"
+    );
+    let authority = || {
+        let mut authority = crate::storage::ServingAuthority::fixture();
+        let record = manifest(named, 0, &[], authority.session.generation().get());
+        authority.warm =
+            WarmSource::new(&record, layout, &authority.session, &covered).map(Box::new);
+        authority
+    };
+    let attach = |short: usize| {
+        let storage = sourced();
+        let (disk, _) = sim_attached(config_for(7), Rc::clone(&store), facts(BUFFER));
+        let clock = ScriptedClock::trusted();
+        let warm = Volume::attach_charge(
+            &storage,
+            &buffers,
+            &disk,
+            &*clock,
+            &authority(),
+            DEPTH,
+            TICK,
+        )
+        .unwrap();
+        let mut budget = EngineBudget::new(warm - short);
+        let attached = Volume::attach(
+            &storage,
+            &buffers,
+            disk,
+            clock,
+            authority(),
+            DEPTH,
+            TICK,
+            &mut budget,
+        );
+        let volume = attached.map_err(|(error, _)| error).expect("a plan fits");
+        let held = volume.metadata.warm_source.as_ref().expect("a source");
+        let intervals = keys
+            .iter()
+            .map(|key| held.0.coverage.intervals_of(key).len());
+        (
+            volume.budget.limit() > 0,
+            held.0.coverage.heap_bytes(),
+            intervals.sum::<usize>(),
+        )
+    };
+    assert_eq!(attach(0), (true, tables, keys.len()), "the warm plan");
+    assert_eq!(attach(1), (false, bare, 0), "the cold plan");
 }
 
 #[test]
@@ -2775,7 +2859,7 @@ fn the_plan_and_the_reader_count_the_same_bytes_for_a_suffix() {
     let counted = |ancestry: &[Suffix]| {
         let record = manifest(named, 0, ancestry, session.generation().get());
         let source = WarmSource::new(&record, layout, &session, &fenced(&[])).unwrap();
-        let planned = super::Planned::of(&storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
+        let planned = super::Planned::on(&storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
         let reader = super::super::super::checkpoint::SlotReader::with_read_len(
             (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
             &layout,
@@ -2813,7 +2897,7 @@ fn the_warm_envelope_holds_a_chunk_for_every_window_the_slot_touches_and_the_suf
     let record = manifest(named, 0, &[], session.generation().get());
     let source = WarmSource::new(&record, layout, &session, &fenced(&[])).unwrap();
     let read_len = 2 * IO_UNIT as u64;
-    let planned = super::Planned::of(&storage, (read_len as u32, BUFFER), &source).unwrap();
+    let planned = super::Planned::on(&storage, (read_len as u32, BUFFER), &source).unwrap();
     assert_eq!(planned.read_len, read_len);
     let index = storage.index().unwrap();
     let mut reader = super::super::super::checkpoint::SlotReader::with_read_len(
@@ -2840,8 +2924,9 @@ fn the_warm_envelope_holds_a_chunk_for_every_window_the_slot_touches_and_the_suf
     let destinations = planned.destinations;
     let lanes = storage.recovery.helpers.max(1) as usize;
     let payload_units = storage.pool().descriptor().geometry.payload_units();
+    let slots = storage.pool().descriptor().slot_count;
     let load = (
-        layout.entries as usize,
+        (layout.entries as usize).min(slots),
         (reads + 1) * destinations + (reads - 1),
         destinations,
     );
@@ -2917,7 +3002,7 @@ fn split_compact(
     let authority = crate::storage::ServingAuthority::fixture().session;
     let record = manifest(named, 0, &[], authority.generation().get());
     let source = WarmSource::new(&record, layout, &authority, &fenced(&[])).unwrap();
-    let planned = super::Planned::of(storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
+    let planned = super::Planned::on(storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
     assert_eq!(planned.read_len, IO_UNIT as u64);
     let mut slot = super::super::super::checkpoint::SlotReader::with_read_len(
         (Crc32c::detect(), write),
@@ -2958,7 +3043,7 @@ fn split_compact(
         let named = NamedCheckpoint { units, ..named };
         let record = manifest(named, 0, &[], authority.generation().get());
         let source = WarmSource::new(&record, wide, &authority, &fenced(&[])).unwrap();
-        let planned = super::Planned::of(storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
+        let planned = super::Planned::on(storage, (IO_UNIT as u32, BUFFER), &source).unwrap();
         let opened = super::super::super::checkpoint::SlotReader::with_read_len(
             (Crc32c::detect(), write),
             &wide,
@@ -3114,6 +3199,52 @@ fn each_suffix_certifies_to_its_own_first_hole_or_its_end() {
             super::certified(&ancestry, cut, &layout, &report),
             raised,
             "{report:?} from cut {cut}"
+        );
+    }
+}
+
+#[test]
+fn the_lowest_missed_lsn_is_one_a_replay_reads_and_the_end_of_an_overlong_suffix_s_region_is_none()
+{
+    use super::super::super::recovery::delta_replay::SuffixReport;
+    let layout = layout(2);
+    let region = super::super::super::recovery::delta::blocks(&layout);
+    let (first, second) = (
+        crate::net::ownership::session_of(7, 2),
+        crate::net::ownership::session_of(7, 4),
+    );
+    let ancestry = Ancestry::new(&[
+        Suffix {
+            session: first,
+            start: 0,
+            certified: 2,
+            end: region + 2,
+        },
+        Suffix {
+            session: second,
+            start: region + 2,
+            certified: region + 2,
+            end: region + 4,
+        },
+    ])
+    .unwrap();
+    let report = |unread: &[u64], missed| SuffixReport {
+        unread: unread.to_vec(),
+        missed,
+        overlong: 1,
+        ..SuffixReport::default()
+    };
+    for (unread, missed, cut, lowest) in [
+        (&[region][..], 0, 0, None),
+        (&[region, region + 3][..], 1, 0, Some(region + 3)),
+        (&[region, 1, region + 3][..], 2, 0, Some(1)),
+        (&[region, 2, region + 3][..], 2, 0, Some(region + 3)),
+        (&[region, 1, region + 3][..], 2, 2, Some(region + 3)),
+    ] {
+        assert_eq!(
+            super::lowest_missed(&ancestry, cut, &layout, &report(unread, missed)),
+            lowest,
+            "{unread:?} with {missed} missed from cut {cut}"
         );
     }
 }
@@ -5809,24 +5940,37 @@ fn charged_root_reads(
                     armed = true;
                 }
                 super::tests::tick(volume, control);
-                let reads = device_reads(control);
+                let rooted = root_reads(control);
                 assert!(
-                    reads.len() <= charged.len() + 1,
-                    "{label:?}: one poll submits at most one read"
+                    rooted.len() <= charged.len() + 1,
+                    "{label:?}: one poll submits at most one root read"
                 );
-                if let Some(&read) = reads.get(charged.len()) {
+                if let Some(&read) = rooted.get(charged.len()) {
                     charged.push((read, volume.recovery_report().io_peak_bytes));
                 }
             }
             assert!(armed, "{label:?}: the planted refusal met its read");
-            assert!(
-                charged.iter().all(|&((start, _), _)| start < root_area()),
-                "{label:?}: every read starts in the root area"
+            assert_eq!(
+                control.refused(super::super::super::device::sim::Origin::Script),
+                usize::from(refuse.is_some()),
+                "{label:?}: the device refused the one scripted submission, and none without a script"
             );
-            assert_eq!(resident(storage), 0, "{label:?}: nothing restored");
+            assert!(
+                !volume.readiness().initializing(),
+                "{label:?}: the attach ended inside its 512 polls: {charged:?}"
+            );
+            let outcome = volume.metadata_outcome();
+            if outcome != MetadataOutcome::Open {
+                assert_eq!(
+                    charged.len(),
+                    device_reads(control).len(),
+                    "{label:?}: an attach that does not open starts every read in the root area"
+                );
+                assert_eq!(resident(storage), 0, "{label:?}: nothing restored");
+            }
             assert_eq!(writes(control), 0, "{label:?}: no write");
             let peak = volume.recovery_report().io_peak_bytes;
-            (volume.metadata_outcome(), charged, peak)
+            (outcome, charged, peak)
         },
     )
 }
@@ -5866,6 +6010,9 @@ fn a_sealed_warm_attach_under_a_label_charges_each_root_read_past_the_gates_two_
     longer_a.borrow_mut()[..12_288].copy_from_slice(&wide_root(12_288, false, Slot::A));
     let at_b = blank();
     at_b.borrow_mut()[8192..16_384].copy_from_slice(&wide_root(8192, false, Slot::B));
+    let at_both = blank();
+    at_both.borrow_mut()[..8192].copy_from_slice(&wide_root(8192, false, Slot::A));
+    at_both.borrow_mut()[8192..16_384].copy_from_slice(&wide_root(8192, false, Slot::B));
     let unread = |slot| Some(MetadataOutcome::SlotUnreadable { slot });
     type Row<'a> = (
         &'a str,
@@ -5875,7 +6022,7 @@ fn a_sealed_warm_attach_under_a_label_charges_each_root_read_past_the_gates_two_
         &'a [(u64, u64)],
         u64,
     );
-    let rows: [Row<'_>; 7] = [
+    let rows: [Row<'_>; 8] = [
         (
             "a whole 8192-byte root at slot A, whose second block the nominal slot B read holds",
             &at_a,
@@ -5913,6 +6060,14 @@ fn a_sealed_warm_attach_under_a_label_charges_each_root_read_past_the_gates_two_
                 (16_384, 12_288),
             ],
             12_288,
+        ),
+        (
+            "a whole 8192-byte root at slot A and at the slot B it relocates",
+            &at_both,
+            None,
+            Some(refusals(false, Slot::A)),
+            &[(0, 0), (4096, 0), (8192, 4096), (12_288, 8192)],
+            8192,
         ),
         (
             "slot A's continuation refused for good at its submit",
@@ -5982,6 +6137,119 @@ fn an_atomic_warm_scan_at_a_12288_byte_unit_charges_its_whole_later_root_read_to
             ],
             12_288
         )
+    );
+}
+
+#[test]
+fn an_atomic_warm_attach_under_a_committed_label_charges_each_later_root_block_of_a_pair_that_passes_the_gate()
+ {
+    use super::super::super::recovery::Labeled;
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let own = relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, Vec::new()),
+        |_, volume, control| {
+            load(volume, control);
+            volume.format_id().expect("the medium's format")
+        },
+    );
+    let (outcome, charged, peak) =
+        charged_root_reads(&store, Labeled::Committed(own), (named, layout), None);
+    let blocks: ChargedReads = (0..8u64)
+        .map(|block| ((block * 4096, 4096), block.saturating_sub(1) * 4096))
+        .collect();
+    assert_eq!(
+        (outcome, charged),
+        (MetadataOutcome::Open, blocks),
+        "the gate's two probes run outside the share, each of the root area's six later blocks charges its 4096 bytes, and the attach whose own roots pass the gate goes on to open"
+    );
+    assert!(
+        peak > 6 * 4096,
+        "the load's reads charge the share beyond the six root blocks: {peak}"
+    );
+}
+
+#[test]
+fn a_sealed_warm_attach_under_a_label_spaces_its_charged_root_reads_under_a_share_that_binds() {
+    use super::super::super::device::BlockWrite;
+    use super::super::super::recovery::{HostShare, Labeled};
+    use super::super::super::volume_fixture::OneBlock;
+    const INTERVAL: u64 = 10;
+    const DRAIN: u64 = INTERVAL / 2;
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let own = relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, Vec::new()),
+        |_, volume, control| {
+            load(volume, control);
+            volume.format_id().expect("the medium's format")
+        },
+    );
+    store.borrow_mut()[..root_area() as usize].fill(0);
+    let storage = storage_with(|volume| {
+        volume.recovery.jobs = (super::super::super::checkpoint::WINDOWS + 1) as u32;
+        volume.recovery.adopt = volume.recovery.jobs;
+        volume.recovery.io = HostShare {
+            bytes: 2 * IO_UNIT as u64,
+            interval: INTERVAL,
+            owners: 1,
+        };
+    });
+    let (outcome, reads, report) = relaunched_under(
+        storage,
+        (&store, 1, false),
+        Labeled::Committed(own),
+        naming(named, layout, Vec::new()),
+        |_, volume, control| {
+            let mut reads = Vec::new();
+            for now in 1..=512u64 {
+                if !volume.readiness().initializing() {
+                    break;
+                }
+                control.tick(64);
+                let _ = volume.poll_storage(now, &mut Vec::with_capacity(16));
+                let submitted = device_reads(control);
+                assert!(
+                    submitted.len() <= reads.len() + 1,
+                    "one poll submits at most one read"
+                );
+                if let Some(&(start, _)) = submitted.get(reads.len()) {
+                    reads.push((start, now));
+                }
+            }
+            assert!(
+                !volume.readiness().initializing(),
+                "the attach ended inside its 512 polls: {reads:?}"
+            );
+            (volume.metadata_outcome(), reads, volume.recovery_report())
+        },
+    );
+    let starts: Vec<u64> = reads.iter().map(|&(start, _)| start).collect();
+    assert_eq!(
+        (outcome, starts),
+        (
+            MetadataOutcome::BlankDevice,
+            vec![0, 4096, 8192, 12_288, 16_384]
+        ),
+        "premise: the blank root area takes the gate's two probes and the three candidate pieces, as under the ample share: {reads:?}"
+    );
+    let gaps: Vec<u64> = reads.windows(2).map(|pair| pair[1].1 - pair[0].1).collect();
+    assert!(
+        gaps[0] < DRAIN && gaps[1] < DRAIN,
+        "the gate's second probe and the first charged piece wait for no drain: {reads:?}"
+    );
+    assert_eq!(
+        (gaps[2], gaps[3]),
+        (DRAIN, DRAIN),
+        "each later charged piece waits the {DRAIN} ticks one 4096-byte charge takes to drain from a part of two units per {INTERVAL} ticks, and no longer, with one poll a tick and a device that completes each read ahead of the next poll: {reads:?}"
+    );
+    assert_eq!(
+        (report.io_peak_bytes, report.io_saturated_windows > 0),
+        (2 * IO_UNIT as u64, true),
+        "no window charges more than the part's two units, where the ample share's one window holds all three pieces, and a window refused a charge: {report:?}"
     );
 }
 
@@ -7106,15 +7374,13 @@ fn a_suffix_past_its_region_records_saved_and_counts_each_failed_or_short_block_
             let starts = slot_starts(control);
             let read = |lsn: u64| starts.iter().filter(|&&start| start == at(lsn)).count();
             let lies = faults.iter().filter(|(_, fault)| *fault == lied).count();
+            let returned = faults.iter().all(|(start, _)| *start != at(0));
+            let again = |lsn: u64| match lsn {
+                0 => returned,
+                _ => faults.len() == lies,
+            };
             assert!(
-                (0..blocks).all(|lsn| {
-                    let returned = faults.iter().all(|(start, _)| *start != at(0));
-                    let again = match lsn {
-                        0 => returned,
-                        _ => faults.len() == lies,
-                    };
-                    read(lsn) == 1 + usize::from(again)
-                }),
+                (0..blocks).all(|lsn| read(lsn) == 1 + usize::from(again(lsn))),
                 "case {case}: each block is read alone; the block of a first hole that its read returned is read twice, and so is each block behind that tail where no read failed: {starts:?}"
             );
             let refusal = LoadRefusal::Unreadable;
@@ -7138,7 +7404,21 @@ fn a_suffix_past_its_region_records_saved_and_counts_each_failed_or_short_block_
                 Some(cause) => format!("LoadRefusal::{refusal:?} cause={cause:?}"),
                 None => format!("LoadRefusal::{refusal:?}"),
             };
-            assert_eq!(volume.open_reason().to_string(), printed, "case {case}");
+            let lowest = (0..blocks).find(|&lsn| faults.iter().any(|(start, _)| *start == at(lsn)));
+            let second = (0..blocks).filter(|&lsn| again(lsn)).count();
+            let account = match lowest {
+                Some(lsn) => format!(
+                    " unread_units=0 first_unread_unit=- unread_blocks={} first_unread_lsn={lsn} \
+                     disputed_units=0 disputed_blocks={lies} second_reads={second}",
+                    faults.len()
+                ),
+                None => String::new(),
+            };
+            assert_eq!(
+                volume.open_reason().to_string(),
+                format!("{printed}{account}"),
+                "case {case}: the account of the planted failed, short and lying reads"
+            );
             assert_eq!(volume.readiness(), State::Withheld, "case {case}");
             assert_eq!(writes(control), 0, "case {case}");
             assert_eq!(resident(storage), 0, "case {case}: nothing installed");
