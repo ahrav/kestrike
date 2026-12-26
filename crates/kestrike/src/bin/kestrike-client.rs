@@ -566,8 +566,10 @@
 //! as a background job goes to its terminal under the terminal's
 //! `TOSTOP`, so the write of such a line neither ends nor stops the
 //! process. The line of a start that is refused ahead of its guard is
-//! written on the program's main thread, with SIGPIPE and SIGTTOU as the
-//! program was given them. A line whose thread cannot block the three is
+//! written on the program's main thread, with SIGTTOU as the program was
+//! given it and SIGPIPE ignored, as the Rust runtime sets it ahead of
+//! `main`: to a pipe whose reader closed that line fails as a write and
+//! changes no exit status. A line whose thread cannot block the three is
 //! not written, and a `READY` line that is not written leaves ready
 //! unreported. A
 //! `check`, and every step whose words are refused, blocks SIGXFSZ on its
