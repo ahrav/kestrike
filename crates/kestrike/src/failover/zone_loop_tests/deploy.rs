@@ -236,6 +236,7 @@ impl Zone {
             .collect();
         let standby = self.standby_entry();
         let named = self.record().standby.map(|host| host.get());
+        self.fixture.waiting = !self.unlisted;
         for number in 1..=self.fixture.hosts {
             if self.silent.contains(&number) {
                 continue;
@@ -1595,6 +1596,7 @@ fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the
         generation: record.generation,
         attempts: record.attempts,
         marked: true,
+        taken: None,
     };
     assert_eq!(owners(&zone), [baseline]);
     let handed = zone.fixture.zone.handover().unwrap();
