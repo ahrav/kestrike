@@ -652,7 +652,7 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "Exclude",
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Exclusion => \"protected-exclusion\","},
-        {"path": "crates/kestrike/src/net/owner.rs", "quote": "fn hold_invalidation(", "digest": "e4122052d6ea29bc86bb1d15ccf8bc21223ee0154c747bdb3d164a133ef5ac07"},
+        {"path": "crates/kestrike/src/net/owner.rs", "quote": "fn hold_invalidation(", "digest": "fd0d3751fb2d84a75a3c8431f683ecea7c534de03ba96a0c21bef1c1ea86bb7c"},
         {"path": "crates/kestrike/src/storage/remove.rs", "quote": "pub fn invalidate(", "digest": "4c8c0ae1808cec20144b072195f4a1702c3852a14d9f27e91a79a7760bd84d27"},
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "pub fn hold(&mut self, (key, interval): Entry)", "digest": "1d453efc290405c12580730692db1ba72de16959c5e416f43c9e6c9ec5c0a926"},
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "pub fn admits(&self, key: &[u8; 32], version: CacheVersion) -> bool", "digest": "b112583d9284e5db0eb136a114918aba2263f955bf4230b9adc32614c20e7044"},

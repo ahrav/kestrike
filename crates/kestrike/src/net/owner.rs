@@ -4781,7 +4781,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             held.0 == entry
                 && (asker.is_none() || held.1.is_none() || session(held.1) == session(asker))
         };
-        if let Some(held) = self.invalidations.iter_mut().find(|held| joins(held)) {
+        // A wire asker joins the row of its own session ahead of a row under no asker, so no session holds two rows of one entry.
+        let own = |held: &Held| asker.is_some() && joins(held) && held.1.is_some();
+        let at = (self.invalidations.iter().position(own))
+            .or_else(|| self.invalidations.iter().position(joins));
+        if let Some(held) = at.map(|at| &mut self.invalidations[at]) {
             // Datagrams reorder, so the owner answers the same-session INVALIDATE for an entry with the highest session sequence; a wire asker also takes a local row's slot.
             if asker.map(|asker| asker.sequence) > held.1.map(|held| held.sequence) {
                 held.1 = asker;
