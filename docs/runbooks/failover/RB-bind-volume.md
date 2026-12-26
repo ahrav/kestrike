@@ -2525,7 +2525,8 @@ What the read does not see:
   do not show it: where the inspector could not read the record or show each of its devices, step 3 released
   nothing, and neither does this step. The release names a directory and no volume, and it acts on the record
   it finds there. The release is run only where the refusal is `ExtendedReportUnsupported`, or one whose item
-  of step 3's Deviation sends its release here, as the item on `SpdkAttachError::Geometry` does, where step
+  of step 3's Deviation sends its release here, as the item on `SpdkAttachError::Geometry` does in the cases
+  it names, where step
   3's verified result stands, where each read counted, where neither
   read of the owner's lines holds a custody notice, where the second read prints the heading alone and no line
   of a lock's holder, each at status 1, and where the confirmation and the account came within `{bind_wait}`,
@@ -2628,12 +2629,15 @@ What the read does not see:
   that printed `released` and exited 0 within its wait, step 1's Rollback hands the services back, by its two
   proofs; behind every escalation of this step they stay stopped, and their hand-back is
   `{escalation_owner}`'s.
-- **Evidence:** the refusal's line; the owner's lines at each read that was made, with its time, and
+- **Evidence:** the refusal's line and the time of its print, from which the step's waits run; the invocation
+  the owner's operator named, with its PID and its start time; the owner's lines at each read that was made,
+  with its time, and
   `not taken, custody notice` for each read that a notice at the first made needless; the second read's
   commands as run, with their output, their exit statuses and their start and end times; the owner's
   operator's confirmation and account, each with its
   time and who gave it, or that none came, and the report that ended the hold on new starts, with its time;
   each decision of this step with the clause it rests on; and, where a release was run,
-  its command as run with its start time, its output and its exit status. Of a process of another program than
+  its command as run with its start time, its output and its exit status, and, where it did not return within
+  its wait, step 3's Timeout read with the time waited. Of a process of another program than
   `kestrike-bind`, `kestrike-client` and `kestrike-soak` the evidence carries what step 3's Deviation lets an
   escalation carry.
