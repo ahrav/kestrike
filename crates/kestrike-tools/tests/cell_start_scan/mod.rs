@@ -157,6 +157,7 @@ const CREDITED: &[&str] = &[
     "device_tests.rs a_build_scratch_walk_holds_one_descriptor_a_level_of_its_tree run crate::exact_child",
     "device_tests.rs a_writer_through_with_state_whose_root_number_names_another_directory_writes_nothing run crate::exact_child",
     "device_tests.rs a_statx_answer_that_writes_no_record_reads_invalid_data_through_the_real_reader run crate::exact_child",
+    "device_tests.rs a_bind_step_that_refuses_parks_the_start_only_where_it_kept_its_controller run crate::exact_child",
     "device_tests.rs the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_environment_the_arena_and_the_lock run crate::exact_child",
     "owner_tests.rs clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero spawn crate::exact_child",
     "tools_tests.rs in_a_child_this_process_reaps run crate::exact_child",

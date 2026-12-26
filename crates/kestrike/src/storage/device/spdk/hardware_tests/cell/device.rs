@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::super::super::connect::attach_or_hold;
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir};
@@ -760,7 +761,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         bind: impl FnOnce(
             &Host,
             &'l OwnerLock,
-            &mut ArenaRegistration<'a>,
+            &mut ArenaRegistration<'_>,
             SpdkConfig,
             Pair,
             ReservationLimits,
@@ -782,7 +783,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         bind: impl FnOnce(
             &Host,
             &'l OwnerLock,
-            &mut ArenaRegistration<'a>,
+            &mut ArenaRegistration<'_>,
             SpdkConfig,
             Pair,
             ReservationLimits,
@@ -796,14 +797,16 @@ impl<'a, 'l> Spdk<'a, 'l> {
             .inspect_err(|error| noted("register", error))
             .inspect_err(|error| self.unstopped |= error.retained)
             .map_err(|_| Refused::new("registration"))?;
-        let attached = bind(
-            &self.host,
-            self.lock,
-            &mut registration,
-            requested(self.depth),
-            pair,
-            limits,
-        );
+        let attached = attach_or_hold(&mut registration, |registration| {
+            bind(
+                &self.host,
+                self.lock,
+                registration,
+                requested(self.depth),
+                pair,
+                limits,
+            )
+        });
         let mut disk = match attached {
             Ok(disk) => disk,
             Err(error) => {
