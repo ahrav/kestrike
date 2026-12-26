@@ -43,8 +43,9 @@ struct Scene<'s, 'm> {
     turn: u64,
 }
 
-/// An owner started over a volume attached under `authority` through the scoped arena `buffers`, which registers the device's control with its builder's [`Controls`], serving one peer through each link end of `ends`, and its device's control. With `loaded` the volume is formatted and loaded ahead of the owner's start and is not live, so the authority has crossed the fencing boundary and stands `Recovering` until the volume goes live; without it the owner starts ahead of the boundary and its own polls run the attach gate.
+/// An owner started under `config` over a volume attached under `authority` through the scoped arena `buffers`, which registers the device's control with its builder's [`Controls`], serving one peer through each link end of `ends`, and its device's control. With `loaded` the volume is formatted and loaded ahead of the owner's start and is not live, so the authority has crossed the fencing boundary and stands `Recovering` until the volume goes live; without it the owner starts ahead of the boundary and its own polls run the attach gate.
 fn started<'s, 'm>(
+    config: OwnerConfig,
     storage: &'s Storage<TestPlatform>,
     buffers: Scoped<'m>,
     receive: &'m PacketPool<'m>,
@@ -55,7 +56,7 @@ fn started<'s, 'm>(
     if loaded {
         load(&mut device.volume, &device.control);
     }
-    start_on(OWNER, storage, device, receive, Mux::new(ends))
+    start_on(config, storage, device, receive, Mux::new(ends))
 }
 
 /// Formats `volume`'s fresh media and ticks its device and its storage until it is loaded, with no poll of an owner: its authority crosses the fencing boundary and stands `Recovering`, short of live.
@@ -82,7 +83,7 @@ fn scene<R>(authority: ServingAuthority, loaded: bool, body: impl FnOnce(Scene<'
     let (client_end, owner_end, net) = network(64, 8384, 61, [Faults::default(); 2]);
     let stand = (authority, loaded);
     let scoped = controls.scope(&buffers);
-    let (owner, control) = started(&storage, scoped, &receive, stand, vec![owner_end]);
+    let (owner, control) = started(OWNER, &storage, scoped, &receive, stand, vec![owner_end]);
     let client = client(0, &client_pool, &releases, client_end);
     body(Scene {
         owner,
@@ -112,15 +113,24 @@ fn owner_turn_on(
     owner.poll(turn * TURN_US);
 }
 
-/// The kind of each datagram that stands on `net` toward the client, the oldest first; each is a frame of the owner whose checksum is `crc`'s.
-fn toward_client_on(net: &RefCell<Net<'_>>, crc: crate::storage::Crc32c) -> Vec<Kind> {
-    let mut kinds = Vec::new();
+/// What `read` makes of each datagram that stands on `net` toward the client, the oldest first; each is a frame of the owner whose checksum is `crc`'s.
+fn read_toward_client<R>(
+    net: &RefCell<Net<'_>>,
+    crc: crate::storage::Crc32c,
+    read: impl Fn(&crate::net::frame::Frame<'_>) -> R,
+) -> Vec<R> {
+    let mut frames = Vec::new();
     net.borrow_mut().retain(TOWARD_CLIENT, |bytes| {
         let frame = parse(crc, bytes, false).expect("a frame of the owner");
-        kinds.push(frame.header().kind);
+        frames.push(read(&frame));
         true
     });
-    kinds
+    frames
+}
+
+/// The kind of each datagram that stands on `net` toward the client, the oldest first.
+fn toward_client_on(net: &RefCell<Net<'_>>, crc: crate::storage::Crc32c) -> Vec<Kind> {
+    read_toward_client(net, crc, |frame| frame.header().kind)
 }
 
 impl Scene<'_, '_> {
@@ -467,14 +477,14 @@ fn the_challenge_of_the_pending_handshake_stays_in_its_slot_at_the_kept_edge() {
     assert!(left.pending, "the handshake stands for its CONFIRM");
 }
 
-/// At the kept edge a slot stays only while it holds the CHALLENGE of its peer's pending handshake. A CHALLENGE whose handshake ended, or whose epoch, owner nonce, client nonce or caps are not the pending handshake's, is retired with nothing sent: a later epoch than the pending one, the earlier epoch of a CHALLENGE whose handshake a later HELLO replaced, and a difference in either cap alone.
+/// At the kept edge a slot stays only while it holds the CHALLENGE of its peer's pending handshake. A CHALLENGE whose handshake ended, or whose epoch, owner nonce, client nonce or caps are not the pending handshake's, is retired with nothing sent: a later epoch than the pending one, the earlier epoch of a CHALLENGE whose handshake a later HELLO replaced, and a difference in either cap alone, below the pending handshake's cap or above it.
 #[test]
 fn a_challenge_whose_handshake_ended_or_was_replaced_is_retired_at_the_kept_edge() {
     type Plant = fn(&mut Scene<'_, '_>);
     fn slot<'o>(scene: &'o mut Scene<'_, '_>) -> &'o mut Bootstrap {
         scene.owner.replies[0].as_mut().expect("a reply waits")
     }
-    let plants: [(&str, Plant); 7] = [
+    let plants: [(&str, Plant); 9] = [
         ("the handshake ended", |scene| scene.owner.end_sessions()),
         ("another epoch", |scene| slot(scene).epoch += 1),
         ("an earlier handshake's epoch", |scene| {
@@ -499,6 +509,8 @@ fn a_challenge_whose_handshake_ended_or_was_replaced_is_retired_at_the_kept_edge
         }),
         ("other caps", |scene| slot(scene).caps.window -= 1),
         ("another slot cap", |scene| slot(scene).caps.slots -= 1),
+        ("a larger window cap", |scene| slot(scene).caps.window += 1),
+        ("a larger slot cap", |scene| slot(scene).caps.slots += 1),
     ];
     for (case, plant) in plants {
         let left = behind_a_waiting_challenge(ServingAuthority::fixture(), true, |scene| {
@@ -723,7 +735,7 @@ fn a_kept_challenge_that_reaches_a_client_in_its_backoff_yields_one_activation()
     let (end, owner_end, net) = network(64, 8384, 62, [Faults::default(); 2]);
     let stand = (ServingAuthority::fixture(), true);
     let scoped = controls.scope(&buffers);
-    let (mut owner, control) = started(&storage, scoped, &receive, stand, vec![owner_end]);
+    let (mut owner, control) = started(OWNER, &storage, scoped, &receive, stand, vec![owner_end]);
     let open_us = hellos() * client_config(0).bootstrap_retry_us;
     let ceiling_us = 4 * open_us;
     let memory = DriverMemory {
@@ -863,10 +875,31 @@ fn a_turn_of_both_ends_sends_the_client_s_frame_at_its_own_turn() {
     });
 }
 
-/// Two peers of one recovering owner, each with a CHALLENGE waiting for its own pending handshake: the kept edge judges each peer's slot against that peer's handshake. The clients' boot nonces differ and the second negotiates caps below the owner's, so one peer's reply names nothing of the other's handshake. With both slots as they waited, both stay with a count of two and each CHALLENGE leaves on its own peer's link. With one peer's slot naming another epoch, that slot alone is retired, and the other peer's CHALLENGE alone leaves, on its own link.
+/// What a row of the case of two peers plants in one peer's reply slot ahead of the step.
+#[derive(Debug, Clone, Copy)]
+enum Planted {
+    /// Nothing: each slot holds the CHALLENGE of its own peer's pending handshake.
+    Nothing,
+    /// In this peer's slot, an epoch that is pending at neither peer.
+    Epoch(usize),
+    /// In this peer's slot, whose destination stays, the epoch, nonces and caps of the other peer's pending handshake.
+    Other(usize),
+}
+
+/// Two peers of one recovering owner, each with a CHALLENGE waiting for its own pending handshake: the kept edge judges each peer's slot against that peer's handshake. The two handshakes share the owner's nonce and nothing else: the clients' boot nonces differ, the second negotiates caps below the owner's whose two values differ, the owner took an earlier HELLO of the second, and each client replaced an opening it never sent, so the pending epochs are 1 and 2 and the echoes 2 and 3. With both slots as they waited, both stay with a count of two. A slot that names an epoch pending at neither peer, or the other peer's pending epoch, nonces and caps, is retired alone. Each kept CHALLENGE then stands alone on its own peer's link, with that peer's principal, client nonce, negotiated caps, epoch and echo. Under a batch of two a turn has one control credit, so the first serving poll sends one kept CHALLENGE and the next sends the other.
 #[test]
 fn each_peer_s_slot_is_judged_against_its_own_pending_handshake() {
-    for stale in [None, Some(0), Some(1)] {
+    use Planted::{Epoch, Nothing, Other};
+    // A row: what it plants, the owner's batch, and the frames that stand on both links behind the first serving poll.
+    let rows = [
+        (Nothing, 8, 2),
+        (Epoch(0), 8, 1),
+        (Epoch(1), 8, 1),
+        (Other(0), 8, 1),
+        (Other(1), 8, 1),
+        (Nothing, 2, 1),
+    ];
+    for (planted, batch, first_poll) in rows {
         let storage = storage(8);
         let buffers = arena(8);
         let controls = Controls::default();
@@ -879,10 +912,12 @@ fn each_peer_s_slot_is_judged_against_its_own_pending_handshake() {
         let stand = (ServingAuthority::fixture(), true);
         let ends = vec![first_owner_end, second_owner_end];
         let scoped = controls.scope(&buffers);
-        let (mut owner, control) = started(&storage, scoped, &receive, stand, ends);
-        let boot = |byte: u8| {
+        let config = OwnerConfig { batch, ..OWNER };
+        let (mut owner, control) = started(config, &storage, scoped, &receive, stand, ends);
+        let nonces = [[0xC0; 16], [0xC1; 16]];
+        let boot = |boot: [u8; 16]| {
             move |nonce: &mut [u8; 16]| {
-                *nonce = [byte; 16];
+                *nonce = boot;
                 Ok(())
             }
         };
@@ -892,41 +927,72 @@ fn each_peer_s_slot_is_judged_against_its_own_pending_handshake() {
             &releases[0],
             first_end,
             Box::default(),
-            boot(0xC0),
+            boot(nonces[0]),
         );
-        let narrow = crate::net::client::ClientConfig {
-            caps: crate::net::session::Caps {
-                slots: 2,
-                window: 2,
-            },
-            ..client_config(1)
+        let narrow = Caps {
+            slots: 2,
+            window: 3,
         };
         let mut second = configured_client(
             1,
-            narrow,
+            crate::net::client::ClientConfig {
+                caps: narrow,
+                ..client_config(1)
+            },
             &pools[1],
             &releases[1],
             second_end,
             Box::default(),
-            boot(0xC1),
+            boot(nonces[1]),
             crate::net::client_tests::routes(),
         );
-        first.session(0);
+        // The owner's receive step takes an earlier HELLO of the second peer. Each client then replaces an opening it never sent, and the receive step takes the HELLO of the one it sends. Neither client polls again, so no later HELLO replaces a waiting reply.
         second.session(0);
-        let _ = first.poll(0);
         let _ = second.poll(0);
-        // The owner's receive step alone takes both HELLOs; neither client polls again, so no later HELLO replaces a waiting reply.
         owner.receive_batch(0);
+        for client in [&mut first, &mut second] {
+            client.session(0);
+            client.session(0);
+            let _ = client.poll(0);
+        }
+        owner.receive_batch(0);
+        // From the inputs: the HELLOs the owner took of each peer, which number the pending epoch; the openings each client drew, which number its last HELLO's sequence; and each client's caps met with the owner's.
+        let (epochs, echoes) = ([1, 2], [2, 3]);
+        let caps = [client_config(0).caps, narrow].map(|caps| OWNER.caps.meet(caps));
         let waited = [0, 1].map(|peer: usize| owner.replies[peer].expect("a reply waits"));
-        assert!(
-            waited[0].client_nonce != waited[1].client_nonce
-                && waited[0].caps != waited[1].caps
-                && waited.iter().all(|reply| reply.kind == Kind::Challenge)
-                && owner.waiting == 2,
-            "premise: two CHALLENGEs wait for two handshakes that differ: {waited:?}"
-        );
-        if let Some(peer) = stale {
-            owner.replies[peer].as_mut().expect("a reply waits").epoch += 1;
+        for (peer, reply) in waited.iter().enumerate() {
+            let named = (
+                reply.epoch,
+                reply.owner_nonce,
+                reply.client_nonce,
+                reply.caps,
+            );
+            assert_eq!(
+                (reply.kind, named.0, reply.sequence, named.2, named.3),
+                (
+                    Kind::Challenge,
+                    epochs[peer],
+                    echoes[peer],
+                    nonces[peer],
+                    caps[peer]
+                ),
+                "premise, peer {peer}: the CHALLENGE of the handshake the case arranged waits"
+            );
+            assert_eq!(
+                (owner.sessions.pending(PeerId(peer as u16)), owner.waiting),
+                (Some(named), 2),
+                "premise, peer {peer}: it names that peer's pending handshake"
+            );
+        }
+        match planted {
+            Nothing => {}
+            Epoch(peer) => owner.replies[peer].as_mut().expect("a reply waits").epoch += 2,
+            Other(peer) => {
+                let other = waited[1 - peer];
+                let slot = owner.replies[peer].as_mut().expect("a reply waits");
+                (slot.epoch, slot.owner_nonce) = (other.epoch, other.owner_nonce);
+                (slot.client_nonce, slot.caps) = (other.client_nonce, other.caps);
+            }
         }
         let held = owner.authority_seen;
         let feed = storage.feed_contract();
@@ -935,24 +1001,63 @@ fn each_peer_s_slot_is_judged_against_its_own_pending_handshake() {
         assert_eq!(
             (held.0, owner.authority_seen),
             (State::Recovering, (State::Serving, held.1)),
-            "premise, stale {stale:?}: the kept edge"
+            "premise, {planted:?}: the kept edge"
         );
-        let kept = [0, 1].map(|peer| (stale != Some(peer)).then_some(waited[peer]));
-        let count = kept.iter().flatten().count() as u32;
+        let kept = [0, 1].map(|peer| match planted {
+            Epoch(retired) | Other(retired) if retired == peer => None,
+            _ => Some(waited[peer]),
+        });
+        let count = kept.iter().flatten().count();
         assert_eq!(
             (owner.replies[0], owner.replies[1], owner.waiting),
-            (kept[0], kept[1], count),
-            "stale {stale:?}: each peer's slot and the count, behind the observation alone"
+            (kept[0], kept[1], count as u32),
+            "{planted:?}, batch {batch}: each peer's slot and the count, behind the observation alone"
         );
-        for turn in 0..8 {
-            owner_turn_on(&[&*first_net, &*second_net], &control, &mut owner, turn);
-        }
-        let links = [&first_net, &second_net].map(|net| toward_client_on(net, owner.crc));
-        let sent = kept.map(|kept| kept.map_or(Vec::new(), |_| vec![Kind::Challenge]));
+        // What stands on each link: of each frame its kind, principal, client nonce, the caps its body names, its epoch and the sequence it echoes.
+        let nets = [&*first_net, &*second_net];
+        let on_links = |owner: &TestOwner<'_, '_, '_>| {
+            nets.map(|net| {
+                read_toward_client(net, owner.crc, |frame| {
+                    let header = frame.header();
+                    let named = Caps::from_body(frame.bootstrap_body());
+                    let nonce = header.client_nonce;
+                    let numbers = (header.epoch, header.sequence);
+                    (header.kind, header.principal, nonce, named, numbers)
+                })
+            })
+        };
+        // The frame each kept peer's link must hold, from the inputs alone: that link's client and the opening the case arranged.
+        let sent = [0, 1].map(|peer| {
+            let numbers = (epochs[peer], echoes[peer]);
+            let challenge = (
+                Kind::Challenge,
+                PRINCIPALS[peer],
+                nonces[peer],
+                caps[peer],
+                numbers,
+            );
+            kept[peer].map_or(Vec::new(), |_| vec![challenge])
+        });
+        owner_turn_on(&nets, &control, &mut owner, 0);
+        let frames: usize = on_links(&owner).iter().map(Vec::len).sum();
         assert_eq!(
-            (links, owner.waiting),
-            (sent, 0),
-            "stale {stale:?}: each kept CHALLENGE leaves on its own peer's link, and no other frame"
+            (frames, owner.waiting as usize),
+            (first_poll, count - first_poll),
+            "{planted:?}, batch {batch}: the first serving poll sends as many kept CHALLENGEs as it has control credits"
+        );
+        owner_turn_on(&nets, &control, &mut owner, 1);
+        assert_eq!(
+            (on_links(&owner), owner.waiting),
+            (sent.clone(), 0),
+            "{planted:?}, batch {batch}: behind the second serving poll each kept CHALLENGE stands on its own peer's link"
+        );
+        for turn in 2..8 {
+            owner_turn_on(&nets, &control, &mut owner, turn);
+        }
+        assert_eq!(
+            on_links(&owner),
+            sent,
+            "{planted:?}, batch {batch}: and no other frame through eight polls"
         );
     }
 }
@@ -1006,7 +1111,7 @@ fn a_closed_window_leaves_the_kept_challenge_waiting_in_its_slot() {
     });
 }
 
-/// Behind a link that takes no frame of a send the kept CHALLENGE waits in its slot through each serving poll, and it leaves at the first poll whose send the link takes. The link's fault is the one that takes no frame; a send the link ends with an error is a failed send, which frees the slot of any waiting reply unsent, and no case of this file runs it. The client, whose opening failed while the owner recovered, is then active under that handshake with no further HELLO.
+/// Behind a link that takes no frame of a send the kept CHALLENGE waits in its slot through each serving poll, and it leaves at the first poll whose send the link takes. Each of the eight polls offers the frame once: the link's count of sends of which it took no frame rises by one at each, where the slot and the empty link alone would pass an owner that left a poll out. The link's fault is the one that takes no frame; a send the link ends with an error is a failed send, which frees the slot of any waiting reply unsent, and no case of this file runs it. The client, whose opening failed while the owner recovered, is then active under that handshake with no further HELLO.
 #[test]
 fn a_link_that_takes_no_frame_leaves_the_kept_challenge_waiting_until_it_takes_one() {
     recovering(|mut scene| {
@@ -1022,15 +1127,17 @@ fn a_link_that_takes_no_frame_leaves_the_kept_challenge_waiting_until_it_takes_o
         scene.net.borrow_mut().set_faults(TOWARD_CLIENT, takes_none);
         scene.serve();
         for _ in 0..8 {
+            let offered = scene.net.borrow().report(TOWARD_CLIENT).blocked;
             scene.owner_turn();
             assert_eq!(
                 (
                     scene.seen().0,
                     scene.owner.replies[0],
                     scene.owner.waiting,
-                    scene.toward_client()
+                    scene.toward_client(),
+                    scene.net.borrow().report(TOWARD_CLIENT).blocked - offered
                 ),
-                (State::Serving, Some(waiting), 1, Vec::new()),
+                (State::Serving, Some(waiting), 1, Vec::new(), 1),
                 "a send of which the link takes no frame: the reply waits in its slot"
             );
         }
