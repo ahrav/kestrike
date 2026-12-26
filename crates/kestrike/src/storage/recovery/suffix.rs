@@ -9,7 +9,7 @@
 //! - BARRIER-GATED-REUSE: the tenure's LSNs lie below `min(floor, start) + J`, `J` the layout's delta blocks and
 //!   `floor` the lowest LSN a replay of the settled record reads. LSN `L` reuses the unit of `L - J`, below the floor
 //!   and the start: an earlier tenure wrote it and its fence ended that write. A tenure writes at most `J` blocks.
-//! - LSN-WITHIN-LIMIT: a log opens only at a start at or below `LSN_LIMIT`, the highest LSN a position names, and an
+//! - LSN-WITHIN-LIMIT: a log opens only at a start at or below `LSN_LIMIT` (`recovery::durable`), and an
 //!   append is admitted only when its last block lies below the tenure's bound, at most `LSN_LIMIT + 1`. The last
 //!   block is the head plus the record's block offset, computed with a saturating add: when the exact sum exceeds
 //!   `u64::MAX`, the saturated value lies at or above the bound and the append returns `Exhausted`. The head of an
@@ -641,6 +641,13 @@ impl SuffixLog {
     pub(crate) fn queued(&self) -> (usize, usize) {
         let open = self.packer.open.len();
         (self.sealed.len() + usize::from(open > 0), open)
+    }
+
+    /// `last_block` identifies the block containing the latest record's final bytes.
+    #[cfg(test)]
+    pub(crate) fn last_block(&self) -> u64 {
+        self.head
+            .saturating_sub(u64::from(self.packer.open.is_empty()))
     }
 
     #[cfg(test)]
