@@ -1793,7 +1793,7 @@ impl Polling {
         assert_eq!(refused, 0, "the planted stop ends the puts this side holds");
     }
 
-    /// The planted start's wait: turns the driver until its first session is active, and gives up behind 2,000 turns. It reads the driver's count of activations, which rests on the premise that the engine takes no CHALLENGE that echoes a CONFIRM; the control runs it with every owner dark, where no activation exists to miss.
+    /// The planted start's wait: turns the driver until its first session is active, and gives up behind 2,000 turns. It reads the driver's count of activations, which holds each activation the engine accepted; the control runs it with every owner dark, where no session becomes active.
     #[cfg(test)]
     fn await_ready<'m, D: Datagrams<'m>>(
         &mut self,
