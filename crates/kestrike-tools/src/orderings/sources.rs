@@ -2259,7 +2259,7 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
             joined(&parent(module), stem(module))
         };
         let mut first = held.stop;
-        for (line, nested, target) in &held.paths {
+        for (line, nested, target, _) in &held.paths {
             let base = if nested.is_empty() {
                 parent(module)
             } else {
@@ -2387,7 +2387,10 @@ fn spelled(root: &Path, path: &str) -> bool {
 /// places every judged path attribute before any other test of that file, a lone `\r` in its
 /// text among those tests: an attribute at the file's top from the file's own
 /// directory, and one inside inline modules from the directory the file's bare declarations
-/// load from, extended by the modules' names. The lone `\r` stays in the text the tokens are
+/// load from, extended by the modules' names. An inline module that holds a path attribute of
+/// its own gives that attribute's literal, joined to the directory the module stands in, in
+/// its name's place ([`Around`]); where that attribute is no one plain literal, the attributes
+/// below it are not placed and the stop stands. The lone `\r` stays in the text the tokens are
 /// read from, so a line comment runs across it as the compiler's does.
 ///
 /// Each file read holds no construct of [`Held::stop`], no `include!` and no other use of that
@@ -2441,12 +2444,20 @@ fn walked(
             || held.unbound
             || !held.flat;
         let mut loads = Vec::new();
-        for (line, nested, target) in &held.paths {
-            let base = if nested.is_empty() {
-                parent(&file)
-            } else {
-                joined(&home, nested)
+        for (line, _, target, around) in &held.paths {
+            let Some(around) = around else {
+                kept = true;
+                continue;
             };
+            let mut base = parent(&file);
+            let mut bare = Some(&home);
+            for (literal, step) in around {
+                base = match (literal, bare.take()) {
+                    (true, _) => under(&base, step),
+                    (false, Some(home)) => joined(home, step),
+                    (false, None) => joined(&base, step),
+                };
+            }
             let placed = aimed(tree, &file, *line, &base, target).map_err(Outside::into_error)?;
             match placed.filter(|_| name(target).ends_with(".rs")) {
                 Some(place) => loads.push((under(&base, target), parent(&place), place)),
@@ -2556,9 +2567,10 @@ struct Held {
     /// that is no judged path attribute.
     stop: Option<(usize, &'static str)>,
     /// Each judged path attribute, one that [`pairs`] with a declaration the scope rule reads and
-    /// holds no escape: its line, the inline modules around its declaration joined by `/`, and its
-    /// target as written.
-    paths: Vec<(usize, String, String)>,
+    /// holds no escape: its line, the inline modules around its declaration joined by `/`, its
+    /// target as written, and [`Around`] of its declaration, or `None` where an inline module
+    /// around it holds a path attribute that is no one direct cooked literal free of escapes.
+    paths: Vec<(usize, String, String, Option<Around>)>,
     /// Each `include!`: its line, whether it is a splice [`Declarations::splices`] holds, and the
     /// file its argument names where that is one cooked literal with no escape.
     includes: Vec<(usize, bool, Option<String>)>,
@@ -2588,6 +2600,11 @@ struct Held {
     /// `STANDARD`, by which an import can give that name to another macro.
     unbound: bool,
 }
+
+/// The inline modules around a declaration, outermost first: for each its path attribute's
+/// literal with `true`, which the compiler joins to the directory the module stands in, or its
+/// name with `false`.
+type Around = Vec<(bool, String)>;
 
 /// The standard library's macros that load no Rust source. In a file [`walked`] reads, a call
 /// of one by its bare name is the library's macro where [`Held::unbound`] is false.
@@ -2693,7 +2710,21 @@ fn held(text: &str) -> Held {
             if pairs(text, &starts, declaration, index) && !attribute.target.contains('\\') {
                 judged.insert(attribute.hash);
                 let nested = declaration.prefix.join("/");
-                paths.push((attribute.line, nested, attribute.target.clone()));
+                let inside = |item: &&Declaration| {
+                    item.body.is_some()
+                        && item.start < declaration.start
+                        && declaration.end <= item.end
+                };
+                let around = read.items.iter().filter(inside);
+                let around = around.map(|item| match item.paths.as_slice() {
+                    [] => Some((false, item.name.clone())),
+                    [only] if only.direct && only.cooked && !only.target.contains('\\') => {
+                        Some((true, only.target.clone()))
+                    }
+                    _ => None,
+                });
+                let target = attribute.target.clone();
+                paths.push((attribute.line, nested, target, around.collect()));
             }
         }
     }

@@ -639,7 +639,13 @@ reads, a path attribute whose target leaves the checkout ends the check
 with exit 2, as a crate source's attribute does, whatever else that
 file holds, a carriage return with no line feed behind it among it. A
 reached file that the token reader refuses has no attribute placed and
-keeps the root's construct. The check reads the reached files one at a time and ends at
+keeps the root's construct. An attribute inside an inline module is
+placed from the directory the compiler gives it: the inline modules'
+names below the directory the file's bare declarations load from, and,
+for an inline module that holds a path attribute of its own, that
+attribute's text joined to the directory the module stands in. Where
+such a module's attribute is no single plain literal, the attributes
+below it are not placed and the root's construct stands. The check reads the reached files one at a time and ends at
 the first load that keeps the root's construct: it reads no file behind
 that load, so a target that leaves the checkout there is not found and
 the root's construct stands. An ordering in a reached

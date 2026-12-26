@@ -11306,7 +11306,7 @@ fn the_survey_gives_one_result_for_every_count_of_workers() {
         (Some((2, super::MADE)), vec![], vec![], true, None)
     );
     assert_eq!(one.3[23].0, Some((2, super::UNJUDGED)));
-    let judged = (2, String::new(), "m0.rs".to_owned());
+    let judged = (2, String::new(), "m0.rs".to_owned(), Some(vec![]));
     assert_eq!(one.3[0], (None, vec![judged], vec![], true, Some(2)));
     for workers in [2, 8, 64] {
         assert_eq!(survey(workers), one, "{workers} workers");
