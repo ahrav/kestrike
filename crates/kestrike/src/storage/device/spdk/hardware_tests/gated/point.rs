@@ -19,7 +19,7 @@ use super::super::cell::inputs::Base;
 use super::super::cell::owner::Opened;
 use super::super::cell::rules::Opening;
 use super::crash::Reused;
-use super::hold::{TRIP, Trip, WRITES};
+use super::hold::{Removed, TRIP, Trip, WRITES};
 use super::instant::Instant;
 use super::reading::{self, Start};
 
@@ -29,6 +29,7 @@ pub(super) struct Met {
     pub(super) start: u64,
     pub(super) len: u32,
     pub(super) published: u64,
+    pub(super) removed: Vec<Removed>,
 }
 
 /// `Invalidated` identifies the first `Op::Invalidate` in `pattern.steps()`.
@@ -36,7 +37,6 @@ pub(super) struct Met {
 pub(super) struct Invalidated {
     pub(super) key: u64,
     pub(super) version: u64,
-    pub(super) sent: bool,
     pub(super) acknowledged: bool,
     pub(super) answer: Option<&'static str>,
 }
@@ -116,6 +116,7 @@ pub(super) fn met(
         start: trip.start,
         len: trip.len,
         published,
+        removed: trip.removed,
     })
 }
 
@@ -130,7 +131,7 @@ pub(super) fn ruled(
     (interrupted, point, met): (u64, Instant, Result<Met, String>),
     opening: &Opening,
     (reused, refills): (Option<&Reused>, u64),
-    invalidated: Option<Invalidated>,
+    (invalidated, asked): (Option<Invalidated>, Result<(), String>),
     (mut report, verdict): (Value, Result<Value, String>),
 ) -> (Value, Result<Value, String>) {
     let hits = reused.map(|reused| (reused.read, reused.exact, reused.missed.len()));
@@ -169,12 +170,8 @@ pub(super) fn ruled(
         if let Err(why) = &met {
             return Some(why.clone());
         }
-        if let Some(removed) = invalidated.as_ref().filter(|removed| !removed.sent) {
-            return Some(format!(
-                "the ledger lacks an act ahead of the invalidation of key {}: the held block carries \
-                 no record of that invalidation",
-                removed.key
-            ));
+        if let Err(why) = &asked {
+            return Some(why.clone());
         }
         if opening.open != Opened::Warm {
             return Some(format!(

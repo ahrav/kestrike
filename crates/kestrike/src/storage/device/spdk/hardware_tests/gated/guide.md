@@ -1194,11 +1194,20 @@ names among the writes a driver takes behind it:
 | `header-write`, `header-landed` | the first payload write that starts below the payload write before it |
 | `suffix-write`, `suffix-landed` | the first write of one unit inside the delta region behind a payload write |
 | `checkpoint-write`, `checkpoint-landed` | the first write inside the checkpoint slots, where a write inside the slots completed whole ahead of the first publication |
-| `invalidation-write`, `invalidation-landed` | the first write of one unit inside the delta region with no payload write between it and the write into the delta region before it: the block that carries an invalidation's removal |
+| `invalidation-write`, `invalidation-landed` | the first write of one unit inside the delta region whose block carries an invalidation's removal |
 
 The record's `armed` line states such a hold with a fourth member, `"behind":"publication"`. A replay holds
 the hold to this rule by the record's `write` and `completed` lines in their order, and a record whose hold
 has no publication ahead of it does not replay.
+
+An invalidation's point is told by the block and not by the order of the writes. The suffix log has one
+block write outstanding at a time and a fill is acknowledged ahead of its block, so a fill's insert can
+stand in a block that follows no payload write. The wrapper reads the block it has in hand with the
+cache's own decoder and takes it where a record that stands whole in it is a removal whose cause is an
+invalidation. A block of inserts alone, a removal of an eviction or an expiry, and bytes that are no delta
+block pass on. The trip record of such a hold states `removed`: for each such removal of the block its
+`key`, 64 hexadecimal digits, and its `version`. The replay holds this hold to its region and to a
+publication ahead of it; the ranges of the blocks that passed ahead of it do not show what they carried.
 
 A fill of a class no longer than the shape's buffer, 16,384 bytes by default, is one write command, which
 holds its header. Behind the first publication `segment-*` holds that write where the next fill is of such
@@ -1256,7 +1265,9 @@ first of these:
   write's bytes ahead of the hold, so the two ends of the write read alike. A payload's bytes follow from
   the seed, the key, the version and the length, and a placement repeats, so a later cycle on one volume
   takes another seed or a payload range that was cleared;
-- at an invalidation's point, the ledger lacks an act of the pattern ahead of its first invalidation;
+- at an invalidation's point, `cell-trip` states a removal that no INVALIDATE which the ledger shows sent
+  asked for: among the pattern's acts up to the first one the ledger lacks, none invalidates that key at
+  or above that version;
 - the judged open is cold or refused;
 - no reuse record of the judged start stands;
 - the ledger holds another count of rows under the judged start's session than the reuse record's exact

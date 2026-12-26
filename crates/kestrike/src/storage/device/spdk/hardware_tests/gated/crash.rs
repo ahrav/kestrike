@@ -110,14 +110,15 @@ use super::super::cell::exercise::{
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{BOUNDS, Book, LEDGER, Ledger, Line, refusal};
 use super::super::cell::measure::{clock_us, inside, marked, tagged};
-use super::super::cell::ops::{Op, Request};
+use super::super::cell::ops::{Op, Request, key_bytes};
 use super::super::cell::owner::{FORM, Opened};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Opening, follows, unwritten};
 use super::super::cell::state;
-use super::super::cell::tools::{Clock, Printed};
+use super::super::cell::tools::{Clock, Printed, hex};
 use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
 use super::commands::usage;
+use super::hold::Removed;
 use super::instant::Instant as State;
 use super::instants::{self, Armed, Given, Instant, Record};
 
@@ -2620,11 +2621,13 @@ fn judged(
                 let invalidated = (removal.contains(&point))
                     .then(|| invalidated(&pattern, ledger, reads))
                     .flatten();
+                let called = |met: &super::point::Met| called_for(&pattern, ledger, &met.removed);
+                let asked = met.as_ref().map_or(Ok(()), called);
                 super::point::ruled(
                     (latest.ordinal, point, met),
                     &opening,
                     (own.ok().flatten(), refills),
-                    invalidated,
+                    (invalidated, asked),
                     (report, verdict),
                 )
             }
@@ -2656,6 +2659,30 @@ fn judged(
     Ok(Some((report, verdict.map(|result| (result, clock)))))
 }
 
+fn lacking(pattern: &Pattern, ledger: &Ledger) -> Option<usize> {
+    let lacking = unwritten(pattern, ledger)?;
+    pattern.steps().position(|step| step == lacking)
+}
+
+fn called_for(pattern: &Pattern, ledger: &Ledger, removed: &[Removed]) -> Result<(), String> {
+    let lacking = lacking(pattern, ledger);
+    let sent = |at: usize| lacking.is_none_or(|lacking| at <= lacking);
+    for removal in removed {
+        let by = |(at, act): (usize, super::super::cell::pattern::Act)| {
+            let named = act.op == Op::Invalidate && hex(&key_bytes(act.key)) == removal.key;
+            named && removal.version <= act.version && sent(at)
+        };
+        if !pattern.steps().enumerate().any(by) {
+            return Err(format!(
+                "the held block removes version {} of the key {}, which no invalidation that the \
+                 ledger shows sent asked for",
+                removal.version, removal.key
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `invalidated` reads the pattern's first invalidation against `ledger` and the standing check's `reads`.
 fn invalidated(
     pattern: &Pattern,
@@ -2664,8 +2691,7 @@ fn invalidated(
 ) -> Option<super::point::Invalidated> {
     let at = pattern.steps().position(|act| act.op == Op::Invalidate)?;
     let act = pattern.steps().nth(at)?;
-    let lacking = unwritten(pattern, ledger)
-        .and_then(|lacking| pattern.steps().position(|step| step == lacking));
+    let lacking = lacking(pattern, ledger);
     let answer = match (
         reads.missed.contains(&act.key),
         reads.hit.contains(&act.key),
@@ -2677,7 +2703,6 @@ fn invalidated(
     Some(super::point::Invalidated {
         key: act.key,
         version: act.version,
-        sent: lacking.is_none_or(|lacking| lacking >= at),
         acknowledged: lacking.is_none_or(|lacking| lacking > at),
         answer,
     })

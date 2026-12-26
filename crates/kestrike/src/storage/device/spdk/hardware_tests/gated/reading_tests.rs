@@ -8860,6 +8860,7 @@ fn held_beside(dir: &Path, kept: bool, (start, len): (u64, u32)) -> Trip {
         old,
         new,
         prefixes: Vec::new(),
+        removed: Vec::new(),
     }
 }
 

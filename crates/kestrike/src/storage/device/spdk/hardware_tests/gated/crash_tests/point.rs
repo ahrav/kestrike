@@ -662,7 +662,7 @@ fn an_invalidation_s_point_is_no_result_where_the_ledger_lacks_an_act_ahead_of_t
     });
     assert_eq!((second.open, reused), (Opened::Warm, 0));
     assert!(
-        why.contains("the ledger lacks an act ahead of the invalidation"),
+        why.contains("no invalidation that the ledger shows sent asked for"),
         "{why}"
     );
 }
@@ -709,6 +709,7 @@ fn the_fill_s_relay_takes_the_trip_record_of_its_own_start_and_point_alone() {
         old: vec![digest.clone()],
         new: vec![digest],
         prefixes: Vec::new(),
+        removed: Vec::new(),
     };
     state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
     assert_eq!(held(1, point), Ok(Some(trip.line())));
@@ -723,4 +724,49 @@ fn the_fill_s_relay_takes_the_trip_record_of_its_own_start_and_point_alone() {
         held(1, point).is_err(),
         "another start record at the ordinal"
     );
+}
+
+#[test]
+fn an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_sent_asked_for_the_held_removal()
+ {
+    let point = State::InvalidationWrite;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let first = killed(&cycle, &mut rig, point);
+    assert_eq!((first.fill.0, first.parks), (0, 1));
+    let invalidations = (cycle.acts.steps()).filter(|act| act.op == Op::Invalidate);
+    let [gone, later] = invalidations.take(2).collect::<Vec<_>>()[..] else {
+        panic!("the pattern invalidates two keys");
+    };
+    let keyed = |key: u64| format!("63656c6c2d6b6579{}{key:016x}", "0".repeat(32));
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (mut doubled, exercise) = (first.doubled, &cycle.exercise);
+    let dir = exercise.base.state.as_path();
+    let (second, reasons) = recovered(&cycle, &mut rig, (&mut doubled, point), || {
+        assert_eq!(reuse(exercise), 0);
+        let trip = std::fs::read_to_string(dir.join(TRIP)).unwrap();
+        let stated = Trip::parse(&trip).expect("the trip record");
+        let held = [hold::Removed {
+            key: keyed(gone.key),
+            version: gone.version,
+        }];
+        assert_eq!(stated.removed, held, "the removal of the pattern's first");
+        passed(exercise);
+        let plants = [
+            (keyed(u64::MAX), gone.version),
+            (keyed(later.key), later.version),
+            (keyed(gone.key), gone.version + 1),
+        ];
+        plants.map(|(key, version)| {
+            let mut other = stated.clone();
+            other.removed = vec![hold::Removed { key, version }];
+            planted(dir, TRIP, &other.line(), exercise)
+        })
+    });
+    assert_eq!(second.open, Opened::Warm);
+    for why in reasons {
+        assert!(why.contains("asked for"), "{why}");
+    }
 }
