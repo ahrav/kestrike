@@ -267,6 +267,14 @@ fn place(url: &str) -> Option<(&str, &str)> {
     Some((host, path.strip_suffix(".git").unwrap_or(path)))
 }
 
+/// `project_url` matches `url` against [`REPOSITORY`], ignoring ASCII case in the host and comparing
+/// paths byte for byte.
+pub(super) fn project_url(url: &str) -> bool {
+    place(url)
+        .zip(place(REPOSITORY))
+        .is_some_and(|(at, project)| at.0.eq_ignore_ascii_case(project.0) && at.1 == project.1)
+}
+
 /// `project_origin` holds where `git remote get-url origin` prints a URL of [`REPOSITORY`]'s host and
 /// path: the host in any case of its ASCII letters, the path byte for byte. A clone with no remote of
 /// that name, where Git exits nonzero, has no such URL. The answer is this clone's own record of where
@@ -277,10 +285,7 @@ fn place(url: &str) -> Option<(&str, &str)> {
 pub(super) fn project_origin(reads: Reads<'_>) -> Result<bool, Failure> {
     let shown = output(reads, &["remote", "get-url", "origin"])?;
     let url = String::from_utf8_lossy(&shown.stdout);
-    let named = place(strip_str(&url)).zip(place(REPOSITORY));
-    Ok(shown.status.success()
-        && named
-            .is_some_and(|(at, project)| at.0.eq_ignore_ascii_case(project.0) && at.1 == project.1))
+    Ok(shown.status.success() && project_url(strip_str(&url)))
 }
 
 /// `oversized` refuses the line of `local` for a push that sends `count` commits, more than [`SENT_LIMIT`].

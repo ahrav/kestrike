@@ -4486,7 +4486,8 @@ Git's ref lines from its standard input once and holds them in the shell,
 its only copy of them. It runs `bash scripts/tool.sh no-python --pushed`, which
 holds the tree of each pushed tip to
 [the no-Python rule](tools.md#the-no-python-rule), then
-`bash scripts/tool.sh pre-push-checks REMOTE` and then
+`bash scripts/tool.sh pre-push-checks REMOTE URL`, with the two arguments Git
+gives the hook, and then
 the user-wide hook, each with those bytes on its standard input through a
 pipe. An exit status of either tool other than 0 ends the hook with that status
 before the next reader starts, and the user-wide hook's exit status is the
@@ -5978,11 +5979,14 @@ tip reaches and the destination is not known to hold. The destination holds
 the remote commit of the ref line and each commit that a remote-tracking ref
 of REMOTE reaches, as of this clone's last fetch or push. REMOTE is the hook's
 first argument, the name of the remote the push goes to; a URL or a missing
-name selects no remote-tracking ref. In a clone where
-`git remote get-url origin` prints a URL of this repository, the object of
-`refs/remotes/origin/main` bounds the history too, for every destination: the
-project's main branch holds what that ref reaches. Where neither gives a
-bound, the remote commit alone bounds the
+name selects no remote-tracking ref. Where the push's URL, the hook's second
+argument, names this repository and `git remote get-url origin` prints a URL
+of this repository too, the object of `refs/remotes/origin/main` bounds the
+history as well: the project's main branch holds what that ref reaches, and
+the push goes to the project. A push to another repository, by a URL or by a
+remote's name, takes no bound from that ref, so the guard reads a record in a
+commit that the project's main branch holds and that repository may lack.
+Where neither gives a bound, the remote commit alone bounds the
 history. The refs of another remote whose name starts with `REMOTE/` are left
 out, and a REMOTE whose own name starts with another remote's name and `/`
 selects no remote-tracking ref either. A refused record in a commit the

@@ -5,7 +5,7 @@ use std::fs;
 
 use super::chaos_checks::{CONTRACT_CHECK, RUN, contract};
 use super::push::{Fixture, ZERO, finished, top};
-use super::sent::{PROJECT, pushed_to, tracks_an_unrelated_root};
+use super::sent::{PROJECT, pushed_at, tracks_an_unrelated_root};
 
 const REFUSED: &str = "holds what may be an AWS account number";
 const LEAK: &str = r#"{"account": 123456789012}"#;
@@ -218,7 +218,8 @@ fn new_branch_above_a_placed_record_of_main(fx: &Fixture) -> String {
 fn a_new_branch_pushed_by_a_url_passes_over_a_refused_record_that_main_holds() {
     let fx = Fixture::new();
     let head = new_branch_above_a_placed_record_of_main(&fx);
-    let run = pushed_to(&fx, &format!("{PROJECT}.git"), &[(&head, ZERO)]);
+    let url = format!("{PROJECT}.git");
+    let run = pushed_at(&fx, &url, &url, &[(&head, ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     let old = "chaos/runs/old/run.json at";
     assert!(!run.stderr.contains(old), "{}", run.stderr);
@@ -230,7 +231,8 @@ fn a_new_branch_pushed_by_a_url_is_refused_for_a_new_record_with_an_absolute_pat
     new_branch_above_a_placed_record_of_main(&fx);
     let placed = r#"{"commands": {"sweep": ["--root", "/@worker/new"]}}"#;
     let head = fx.commit(&[("chaos/runs/new/run.json", placed)]);
-    let run = pushed_to(&fx, &format!("{PROJECT}.git"), &[(&head, ZERO)]);
+    let url = format!("{PROJECT}.git");
+    let run = pushed_at(&fx, &url, &url, &[(&head, ZERO)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     let line = failed("chaos/runs/new/run.json", &head, HOSTED);
     assert!(run.stderr.contains(&line), "{line}: {}", run.stderr);
@@ -239,7 +241,19 @@ fn a_new_branch_pushed_by_a_url_is_refused_for_a_new_record_with_an_absolute_pat
 }
 
 #[test]
-fn origin_main_bounds_the_guard_s_history_in_a_clone_of_the_project_alone() {
+fn a_clone_of_the_project_that_pushes_to_another_repository_by_url_reads_the_record_main_holds() {
+    let fx = Fixture::new();
+    let head = new_branch_above_a_placed_record_of_main(&fx);
+    let main = fx.git(&["rev-parse", "refs/remotes/origin/main"]);
+    let url = "https://mirror.example/elsewhere.git";
+    let run = pushed_at(&fx, url, url, &[(&head, ZERO)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let line = failed("chaos/runs/old/run.json", &main, HOSTED);
+    assert!(run.stderr.contains(&line), "{line}: {}", run.stderr);
+}
+
+#[test]
+fn origin_main_bounds_the_guard_s_history_where_origin_and_the_push_both_name_the_project() {
     let fx = Fixture::new();
     let start = contract(&fx);
     let record = ("chaos/runs/old/run.json", PLACED);
@@ -253,13 +267,13 @@ fn origin_main_bounds_the_guard_s_history_in_a_clone_of_the_project_alone() {
         "remote.origin.url",
         "https://mirror.example/elsewhere",
     ]);
-    let run = pushed_to(&fx, "fork", &[(&head, &held)]);
+    let run = pushed_at(&fx, "fork", PROJECT, &[(&head, &held)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     let line = failed(record.0, &main, HOSTED);
     assert!(run.stderr.contains(&line), "{line}: {}", run.stderr);
     fx.clear();
     fx.git(&["config", "remote.origin.url", PROJECT]);
-    let run = pushed_to(&fx, "fork", &[(&head, &held)]);
+    let run = pushed_at(&fx, "fork", PROJECT, &[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
 }
 

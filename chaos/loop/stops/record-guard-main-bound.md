@@ -24,11 +24,14 @@ Two files that `frozen_paths` of `chaos/project.yaml` lists change in code:
   `refs/remotes/origin/main`, which `sent_commits` makes for a clone whose `origin` names
   this repository, moves into one function, and `sent_commits` calls it. Its bounds stay
   as they are.
-- `crates/kestrike-tools/src/hook/plan.rs`, in `record_commits`. In a clone whose `origin`
-  names this repository the listing takes that object as one more bound, beside the
-  line's remote commit and the destination's remote-tracking refs. A record in a commit
-  that the project's main branch holds then refuses no push, whatever the destination,
-  and a new record above that branch is read as before.
+- `crates/kestrike-tools/src/hook/plan.rs`, in `record_commits`. Where `origin` names this
+  repository and the push's URL, the hook's second argument, names it too, the listing
+  takes that object as one more bound, beside the line's remote commit and the
+  destination's remote-tracking refs. A record in a commit that the project's main branch
+  holds then refuses no push to the project, and a new record above that branch is read
+  as before. A push to another repository, by a URL or by a remote's name, keeps the
+  bounds it had: that repository may lack a commit the project's main branch holds, so
+  the guard still reads its records.
 
 Where the diff put to the sitting also carries one sentence of the doc comment of
 `spawned` in `crates/kestrike-tools/src/process.rs`, which names `spawned_hooked` as the
@@ -42,7 +45,9 @@ process of its own. The build script leaves a file whose name ends in `_tests.rs
 each digest, so those two edits make no receipt stale.
 
 Outside the frozen paths the change adds cases under
-`crates/kestrike-tools/tests/pre_push_checks/` and edits the hook's paragraph on pushed
+`crates/kestrike-tools/tests/pre_push_checks/`, passes the push's URL from
+`.githooks/pre-push` through `crates/kestrike-tools/src/tools/pre_push_checks/mod.rs` to
+the plan, and edits the hook's paragraph on pushed
 commits in `docs/agents/ci.md`. No chaos tool calls `Plan` or `sent_commits`: of the
 hook's module the files of the chaos tools' digest use `short` alone, in
 `red_green/tree.rs`. No ledger row, scenario row, status, judge rule, harness step, run,
@@ -113,8 +118,9 @@ sitting has approved, and no tip that holds a stale receipt is pushed.
 
 ## Recommendation
 
-Option 1. The guard then reads the records of the commits a push adds above the
-project's main branch, for every destination, and every other line, bound and refusal of
+Option 1. The guard then reads the records of the commits a push to the project adds
+above the project's main branch, a push to another repository keeps its bounds, and every
+other line, bound and refusal of
 the hook stays as it is. The diff is the sitting's to approve, and the fifteen pairs are
 the owner's to name for retirement, or the named delegate's. Filing this note retires no
 pair, starts no run and puts no edit of a hashed frozen path on a pushed tip.

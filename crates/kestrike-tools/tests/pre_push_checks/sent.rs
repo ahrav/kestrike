@@ -108,8 +108,13 @@ fn failed(commit: &str) -> String {
 
 /// `pushed_to` starts the tool with the destination `to`, where [`Fixture::push`] names `origin`.
 pub(crate) fn pushed_to(fx: &Fixture, to: &str, pairs: &[(&str, &str)]) -> Run {
+    pushed_at(fx, to, "url", pairs)
+}
+
+/// Git passes the destination URL (`url`) as the pre-push hook's second argument.
+pub(crate) fn pushed_at(fx: &Fixture, to: &str, url: &str, pairs: &[(&str, &str)]) -> Run {
     let mut command = fx.command(BINARY);
-    command.arg(&fx.top).args(["pre-push-checks", to, "url"]);
+    command.arg(&fx.top).args(["pre-push-checks", to, url]);
     finished(spawn_with_input(&mut command, Fixture::input(pairs)))
 }
 
@@ -971,7 +976,7 @@ fn an_origin_main_at_a_missing_object_ends_a_push_that_holds_its_remote_commit_w
     assert_eq!(swept(&unread), [head[..12].to_owned()], "{}", unread.stderr);
     fx.git(&["config", "remote.origin.url", PROJECT]);
     for to in ["fork", "origin"] {
-        let run = pushed_to(&fx, to, &[(&head, &fx.base)]);
+        let run = pushed_at(&fx, to, PROJECT, &[(&head, &fx.base)]);
         assert_eq!(run.code, Some(2), "{to}: {}", run.stderr);
         let last = run.stderr.lines().last().unwrap_or_default();
         let read = "pre-push: git rev-list --full-history ";
