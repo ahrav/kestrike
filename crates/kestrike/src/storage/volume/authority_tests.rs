@@ -8430,10 +8430,10 @@ fn lapse_records(
     (record, admitting)
 }
 
-/// LAPSE-UNVERIFIED's absence cutoff follows the sightings of the pending pairs. The lapse's Report lists the expired
-/// pair beside a newcomer it anchors. An owner poll sent after a conclusive Report that lists neither, and judged
-/// after a later Report listed the newcomer alone inside its own window, verifies nothing: the later sighting moves
-/// the cutoff past the earlier Report. Without the later sighting the same poll verifies.
+/// LAPSE-UNVERIFIED's absence cutoff follows every sighting of a pending pair, whichever Report anchored the pair.
+/// An owner poll verifies the lapse only if its conclusive Report omits the pending pairs and was submitted after
+/// the cutoff. A later Report of the withdrawn machine that lists a newcomer moves the cutoff past the conclusive
+/// Report, so the poll keeps the lapse open.
 #[test]
 fn a_sighting_of_a_pending_pair_after_the_absence_report_voids_it() {
     use super::gate_fixture::{arena, attach_reserving, limits, own};
@@ -8451,8 +8451,8 @@ fn a_sighting_of_a_pending_pair_after_the_absence_report_voids_it() {
         exhid: crate::failover::identity::Exhid::new([4; 16]).unwrap(),
         key: crate::failover::identity::Key::decode((2 << 32) | 10).unwrap(),
     };
-    for sighted in [true, false] {
-        let row = format!("sighted {sighted}");
+    for (anchored, sighted) in [(true, true), (true, false), (false, true), (false, false)] {
+        let row = format!("anchored {anchored}, sighted {sighted}");
         let bounds = crate::storage::gate_fixture::bounds_with(limits(), WINDOW, 0);
         let session = super::ServingAuthority::fixture().session;
         let mut authority = super::ServingAuthority::new(
@@ -8484,14 +8484,24 @@ fn a_sighting_of_a_pending_pair_after_the_absence_report_voids_it() {
         time.set(1_000);
         super::gate_fixture::ticks(&mut dev, &device, 8);
         let lapsed = 1_000 + WINDOW;
-        listing(&[expired, newcomer]);
+        let listed: &[Pair] = if anchored {
+            &[expired, newcomer]
+        } else {
+            &[expired]
+        };
+        listing(listed);
         time.set(lapsed);
         super::gate_fixture::ticks(&mut dev, &device, 8);
         let report = dev.authority_report();
         assert_eq!(
             (report.withdrawal, report.flip, report.pending),
             (Some(Cause::Unverified), None, true),
-            "{row}: the lapse anchors the newcomer beside the expired pair"
+            "{row}: the lapse withdraws with no flip request"
+        );
+        assert_eq!(
+            dev.authority.pending.len(),
+            listed.len(),
+            "{row}: the lapse anchors each pair it lists"
         );
         let alone = [own_entry];
         let absent = Report {
@@ -8509,6 +8519,11 @@ fn a_sighting_of_a_pending_pair_after_the_absence_report_voids_it() {
                 dev.authority_report().withdrawal,
                 Some(Cause::Unverified),
                 "{row}: the newcomer inside its own window keeps the withdrawal"
+            );
+            assert_eq!(
+                dev.authority.pending.len(),
+                2,
+                "{row}: the newcomer holds a deferral behind its sighting"
             );
         }
         let shard = serving();

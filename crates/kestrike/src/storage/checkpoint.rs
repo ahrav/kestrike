@@ -1089,6 +1089,7 @@ impl SuffixBounds {
 /// `open_suffix` returns, in its result, the first [`WriteRefused`] from [`certify_suffixes`] or [`reserve_suffix`].
 /// Earlier committed writes remain committed.
 /// When `read.value().checkpoint` and `storage.block_write()` are both `Some`, `open_suffix` returns `WriteRefused::Tenure` before any store request if `storage.attached_pair() != Some(possible.tenure)` or `possible.holds(read.value(), own)` is `false`.
+/// `open_suffix` returns `WriteRefused::Tenure` before any store request if `ends` comes from an attach under a tenure other than `possible.tenure` or for a volume other than the active volume in `read`.
 /// It then returns `WriteRefused::Layout` before any store request and any change of the log if `storage.admits_layout(possible.layout())` is `false` or `possible.layout().check_floor()` fails, so the log maps its blocks only by a layout the attached volume admits and that passes its floor.
 /// It then returns `WriteRefused::Manifest` before any store request and any change of the log if the checkpoint `read` names has a slot or a unit count that does not fit `possible.layout()`, so this call reserves and opens a suffix only over a checkpoint whose coordinates fit the layout.
 /// It returns `WriteRefused::Manifest` at the same point if the record's last suffix is of the tenure's session and ends past its start plus the `J` blocks of the layout's delta region: a replay counts such a suffix overlong and a warm load refuses it, so this call reuses a recorded suffix only within the region. A suffix that ends at its start plus `J` is reused.
@@ -1098,7 +1099,7 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
     tenure: (Read<ShardRecord>, Target),
-    storing: (&super::Storage<P>, &[(u64, u64)]),
+    storing: (&super::Storage<P>, &super::LoadedEnds),
     bounds: SuffixBounds,
     lost: &mut LostTries,
 ) -> (Result<(Read<ShardRecord>, bool), WriteRefused>, bool) {
@@ -1111,7 +1112,7 @@ pub(crate) fn open_suffix_under_refused_bounds<S: Store, L: WatermarkLog, P: sup
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
     tenure: (Read<ShardRecord>, Target),
-    storing: (&super::Storage<P>, &[(u64, u64)]),
+    storing: (&super::Storage<P>, &super::LoadedEnds),
     bounds: SuffixBounds,
     lost: &mut LostTries,
 ) -> (Result<(Read<ShardRecord>, bool), WriteRefused>, bool) {
@@ -1122,7 +1123,7 @@ fn open_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
     (read, own): (Read<ShardRecord>, Target),
-    (storage, ends): (&super::Storage<P>, &[(u64, u64)]),
+    (storage, ends): (&super::Storage<P>, &super::LoadedEnds),
     (bounds, bounded): (SuffixBounds, Result<(), BoundsRefusal>),
     lost: &mut LostTries,
 ) -> (Result<(Read<ShardRecord>, bool), WriteRefused>, bool) {
@@ -1132,7 +1133,9 @@ fn open_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
     if storage.block_write().is_none() {
         return (Ok((read, false)), false);
     }
-    if storage.attached_pair() != Some(possible.tenure) || !possible.holds(read.value(), own) {
+    let own_attach = storage.attached_pair() == Some(possible.tenure)
+        && ends.loaded_by(possible.tenure, read.value());
+    if !own_attach || !possible.holds(read.value(), own) {
         return (Err(WriteRefused::Tenure), false);
     }
     // The log maps each block to a prefix unit by the set's layout, so it opens only over a layout the attached
@@ -1163,11 +1166,12 @@ fn open_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
     let spent = suffix_spent(read.value(), session);
     #[cfg(test)]
     let spent = spent && !planted(Plant::Unspent);
+    let owed = ends.owed(read.value());
     let opened = open_checked(
         client,
         possible,
         (read, own),
-        (storage, ends),
+        (storage, &owed),
         (bounds, spent),
         lost,
     );
@@ -1607,6 +1611,23 @@ fn planted_unknown() -> bool {
 /// read's from its issue until the read completes.
 pub const WINDOWS: usize = 2 * READ_DEPTH;
 
+#[derive(Debug)]
+#[must_use]
+pub enum Taken {
+    Job(Work),
+    Parked,
+    Replay,
+}
+
+impl Taken {
+    pub fn job(self) -> Option<Work> {
+        match self {
+            Self::Job(job) => Some(job),
+            Self::Parked | Self::Replay => None,
+        }
+    }
+}
+
 /// The reader of the one slot the store names and of its ancestry's suffix blocks, whose [`decode`](Self::decode) runs
 /// on the recovery helpers.
 pub struct SlotReader {
@@ -1884,10 +1905,7 @@ impl SlotReader {
     /// read's bytes go to the decode's replay, and a slot read's into its window's decode job. A unit the buffer does
     /// not hold whole counts as unread. The buffer holds at most one window, as the reader's estimate counts it; a
     /// caller copies the read into `SlotDecode::spare`'s buffer.
-    /// A slot read returns its window's job; a suffix read returns `None`, and a caller that reserved a helper job for
-    /// the read releases that reservation.
-    #[must_use]
-    pub fn completed(&mut self, range: DeviceRange, bytes: Vec<u8>) -> Option<Work> {
+    pub fn completed(&mut self, range: DeviceRange, bytes: Vec<u8>) -> Taken {
         debug_assert!(
             bytes.capacity() <= self.read_len as usize,
             "a read's buffer exceeds its charge"
@@ -1896,7 +1914,7 @@ impl SlotReader {
         if let Some(at) = self.blocks.iter().position(|(issued, _)| *issued == range) {
             let (_, lsn) = self.blocks.swap_remove(at);
             self.decode.blocks(lsn, u64::from(count), bytes);
-            return None;
+            return Taken::Replay;
         }
         let at = range.start();
         let Some(flight) = self.flight.iter().position(|&read| read == range) else {
@@ -1905,15 +1923,36 @@ impl SlotReader {
         };
         self.flight.swap_remove(flight);
         let first = ((at - self.start) / IO_UNIT as u64) as u32;
-        Some(self.decode.window(first, count, bytes))
+        match self.decode.window(first, count, bytes) {
+            Some(job) => Taken::Job(job),
+            None => Taken::Parked,
+        }
+    }
+
+    pub fn waits(&self) -> bool {
+        self.decode.waits()
+    }
+
+    pub(crate) fn stated_in(
+        &self,
+        range: DeviceRange,
+        bytes: &[u8],
+    ) -> Option<crate::index::KeyPair> {
+        let unsettled = range.start() == self.start && !self.decode.settled();
+        let unit = bytes.get(..IO_UNIT).filter(|_| unsettled)?;
+        self.decode.stated(unit)
+    }
+
+    #[must_use]
+    pub fn resume(&mut self) -> Option<Work> {
+        self.decode.resume()
     }
 
     /// [`completed`](Self::completed) of a read of `range` whose device buffer holds `bytes`. The bytes are copied into
     /// `SlotDecode::spare`'s buffer, an emptied buffer of a landed window or a new one, which `reserve_exact` grows
     /// to the read's length when it is shorter. Every read lies inside one read window, so each buffer's capacity stays
     /// at most one window (BOUNDED).
-    #[must_use]
-    pub fn completed_copy(&mut self, range: DeviceRange, bytes: &[u8]) -> Option<Work> {
+    pub fn completed_copy(&mut self, range: DeviceRange, bytes: &[u8]) -> Taken {
         #[cfg(test)]
         COPIES.with(|copies| copies.set(copies.get() + 1));
         let mut copy = self.decode.spare();
@@ -1924,8 +1963,7 @@ impl SlotReader {
 
     /// [`completed`](Self::completed) of a read of `range` the device failed: each of its units or blocks counts as
     /// unread, and the return and the reservation follow `completed`.
-    #[must_use]
-    pub fn failed(&mut self, range: DeviceRange) -> Option<Work> {
+    pub fn failed(&mut self, range: DeviceRange) -> Taken {
         #[cfg(test)]
         FAILED_READS.with(|failed| failed.set(failed.get() + 1));
         self.completed(range, Vec::new())
@@ -1962,6 +2000,9 @@ impl SlotReader {
     }
 }
 
+#[cfg(test)]
+#[path = "checkpoint_key_pair_tests.rs"]
+mod key_pair_tests;
 #[cfg(test)]
 #[path = "checkpoint_tests.rs"]
 pub(crate) mod tests;

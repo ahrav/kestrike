@@ -44,7 +44,7 @@ use super::eni::{
 use super::group::GroupError;
 use super::held_directory::{HeldDirectory, entry_of, link_target, opened_path, parent_of};
 use super::host::{Host, Kernel, batch, rereads_name_after_number, serial_of, volume_id_of};
-use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
+use super::identity::{Controller, IdentityError, IdentityRow, LINKS_FOLLOWED, Mounts, SerialRule};
 use super::kind::DeviceRequest;
 use super::listing;
 use super::local_fs;
@@ -88,6 +88,14 @@ type Recorded<'m> = (&'m String, &'m String, &'static str, &'m [(u16, u16)]);
 /// the batch of the routes.
 const NETDEV_RETURN: u32 = 50;
 const NETDEV_INTERVAL: Duration = Duration::from_millis(100);
+
+/// A bind with an ENI calls [`Metadata::cover`] with the kernel's clock
+/// plus `SESSION_SPAN` before its first driver write.
+pub const SESSION_SPAN: Duration = Duration::from_secs(300);
+
+/// [`EniError::Metadata`] carries `SESSION_PATH` when [`Metadata::cover`]
+/// returns an error.
+const SESSION_PATH: &str = "api/token";
 
 /// The dataplane ENI a bind moves, the peers whose next hops it records,
 /// and the metadata service that resolves it.
@@ -239,7 +247,9 @@ pub enum BindError {
     /// device is off its kernel driver; when the controller, its driver or
     /// its override differs between the two checks; or when the ENI, its
     /// driver state or its network configuration differs from its first
-    /// check. A release's restore returns `Changed` when the device sits
+    /// check. A bind also returns `Changed` when the device answers the
+    /// count with a logical block size or a size in bytes other than the
+    /// resolved controller's. A release's restore returns `Changed` when the device sits
     /// on a driver outside the set that release may unbind, or when the
     /// driver read fails.
     Changed,
@@ -284,7 +294,10 @@ pub enum BindError {
     /// The `network` step also fails where a replay cannot take the host's
     /// route-step lock (`RouteStepLock` in `lock.rs`), or has waited 180
     /// seconds for it, behind the addresses and ahead of the route read:
-    /// its error names the lock and its directory.
+    /// its error names the lock and its directory. A bind's `network` step
+    /// fails the same way where the bind cannot take that lock, or has
+    /// waited 180 seconds for it, ahead of its last capture of the ENI,
+    /// with the ENI unmoved.
     Step {
         step: &'static str,
         error: Option<io::Error>,
@@ -367,8 +380,10 @@ impl From<GroupError> for BindError {
 #[derive(Clone, Copy)]
 enum VfioUnbind<'g> {
     /// Any: a failed bind restores the devices it moved itself, under the
-    /// device locks it still holds.
-    Moved,
+    /// device locks it still holds. Given a `HeldDirectory` for a device,
+    /// each write of the restore requires that the device's address still
+    /// names that directory, and the restore returns `Changed` otherwise.
+    Moved(&'g HeldDirectory),
     /// The devices whose VFIO group guard release holds.
     Guarded(&'g [&'g String]),
 }
@@ -377,7 +392,7 @@ impl VfioUnbind<'_> {
     fn allows(self, bdf: &str, driver: &str) -> bool {
         driver == VFIO
             && match self {
-                Self::Moved => true,
+                Self::Moved(_) => true,
                 Self::Guarded(guarded) => guarded.iter().any(|held| *held == bdf),
             }
     }
@@ -1044,13 +1059,23 @@ impl<K: Kernel> Binder<K> {
         posture: VfioPosture,
         closing: bool,
         asked: &RefCell<Vec<&'static str>>,
-    ) -> Result<(Controller, DeviceState, File, Box<Path>), BindError> {
+    ) -> Result<(Controller, DeviceState, File, Box<Path>, HeldDirectory), BindError> {
         let controller = self.host.resolve(device).map_err(BindError::Identity)?;
-        let pause = |span| self.kernel.settle(span);
+        let pause = |span| {
+            let ends = self.kernel.now().checked_add(span);
+            self.kernel.settle(span);
+            ends.is_some_and(|ends| self.kernel.now() >= ends)
+        };
         let (claim, node) = self
             .host
             .check_unused_through(&controller.namespace, closing, asked, &pause)
             .map_err(BindError::Identity)?;
+        let function = self
+            .function(&controller.bdf)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => BindError::Identity(IdentityError::NotFound),
+                _ => BindError::Identity(IdentityError::Attribute("device")),
+            })?;
         // A device event can fall inside a granted check, so the request
         // must still resolve to the same controller while the claim is held.
         if self.host.resolve(device).map_err(BindError::Identity)? != controller {
@@ -1065,7 +1090,7 @@ impl<K: Kernel> Binder<K> {
         if original.driver.as_deref() != Some(KERNEL_DRIVER) {
             return Err(BindError::Changed);
         }
-        Ok((controller, original, claim, node))
+        Ok((controller, original, claim, node, function))
     }
 
     /// Callers run ENI checks early and repeat them with the first `Sighting`
@@ -1106,6 +1131,32 @@ impl<K: Kernel> Binder<K> {
     /// read to start its own pair and report any failure from that attempt.
     fn start_ip(&self) -> Option<IpShows<'_>> {
         IpShows::start(&self.kernel).ok()
+    }
+
+    fn function(&self, bdf: &str) -> io::Result<HeldDirectory> {
+        let address = self.host.pci(bdf);
+        self.host.kernel(&address).and_then(HeldDirectory::open)
+    }
+
+    fn names(&self, bdf: &str, function: &HeldDirectory) -> bool {
+        fs::metadata(self.host.pci(bdf)).is_ok_and(|now| function.is(&now).unwrap_or(false))
+    }
+
+    /// # Errors
+    ///
+    /// `Eni(Metadata(SESSION_PATH))` when [`Metadata::cover`] returns an
+    /// error or the clock cannot represent the end of [`SESSION_SPAN`].
+    fn cover_session(&self, eni: Option<&EniRequest<'_>>) -> Result<(), BindError> {
+        let Some(eni) = eni else {
+            return Ok(());
+        };
+        let covered = (self.kernel.now().checked_add(SESSION_SPAN))
+            .is_some_and(|until| eni.metadata.cover(until).is_ok());
+        if covered {
+            Ok(())
+        } else {
+            Err(BindError::Eni(EniError::Metadata(SESSION_PATH.to_owned())))
+        }
     }
 
     /// Reads the version of the host's `ip` through a listing run of
@@ -1170,7 +1221,8 @@ impl<K: Kernel> Binder<K> {
     /// with what that check saw, and refuses with `Changed` when the ENI,
     /// its driver state or its network configuration differs from the
     /// record. The caller holds the ENI's device lock from before this call
-    /// through the move it guards.
+    /// through the move it guards, and the host's route-step lock from ahead
+    /// of this call to the end of that move ([`Self::move_recorded`]).
     fn eni_second_check(
         &self,
         eni: &EniRequest<'_>,
@@ -1207,6 +1259,8 @@ impl<K: Kernel> Binder<K> {
     /// then the ENI's next hops; then the record, and only then the driver
     /// moves, the controller before the ENI, each after its checks and the
     /// loaded modules' identity repeat.
+    /// The ENI's second check and its move run under the host's route-step
+    /// lock ([`Self::move_recorded`]).
     ///
     /// # Errors
     ///
@@ -1260,11 +1314,28 @@ impl<K: Kernel> Binder<K> {
     /// its removal error outranks the refusal, which the next run
     /// reproduces. `Unrestored` keeps the record for `--release`.
     ///
+    /// A bind of an ENI waits up to 180 seconds for the host's
+    /// `RouteStepLock` when another owner's release, rollback or bind of an
+    /// ENI holds the lock. A bind that fails to acquire the lock, including
+    /// on timeout, answers `Step` naming `network`, ahead of the ENI's
+    /// second check and of every driver write for the ENI: it restores a
+    /// controller it moved and removes the record, as behind every refusal
+    /// ahead of a driver write. That cleanup's outcomes are the ones stated
+    /// above. A restore that fails answers `Unrestored` and keeps the
+    /// record. A removal that fails outranks the refusal where the bind
+    /// moved nothing, as a bind of an ENI alone has moved nothing by then,
+    /// and answers `Step` naming `mappings` in the lock's place. The record
+    /// stays where its unlink failed, and the next bind in the directory
+    /// then refuses with `AlreadyBound`; it is gone where the removal failed
+    /// behind the unlink.
+    ///
     /// Each replay of a rollback that restores the ENI waits up to 180
-    /// seconds for the host's `RouteStepLock` when another owner's release
-    /// or rollback holds the lock. If a replay fails to acquire
-    /// `RouteStepLock`, including on timeout, `Unrestored` records the
-    /// `network` step's error regardless of the ENI's device name.
+    /// seconds for the host's `RouteStepLock` when another owner's release,
+    /// rollback or bind of an ENI holds the lock. If a replay fails to
+    /// acquire `RouteStepLock`, including on timeout, `Unrestored` records
+    /// the `network` step's error regardless of the ENI's device name,
+    /// unless the controller's restore failed as well: `Unrestored` then
+    /// records that restore's error in its place.
     pub fn bind(&self, request: &BindRequest<'_>) -> Result<Mappings, BindError> {
         self.bind_kept(request).0
     }
@@ -1373,7 +1444,7 @@ impl<K: Kernel> Binder<K> {
             Err(MappingsError::Boot) => {}
             Err(error) => return Err(BindError::Mappings(error)),
         }
-        if !names(&record, request) {
+        if !names(&record, request, &self.host.identity_rows()) {
             return Err(BindError::EarlierRecord(EarlierRecord::Devices));
         }
         if !(formed_boot_id(&record.boot) && formed_boot_id(&boot)) {
@@ -1420,7 +1491,7 @@ impl<K: Kernel> Binder<K> {
                     .device
                     .map(|device| {
                         self.preflight(&device, request.posture, false, asked).map(
-                            |(controller, original, claim, _)| {
+                            |(controller, original, claim, ..)| {
                                 (device, controller, original, claim)
                             },
                         )
@@ -1584,18 +1655,44 @@ impl<K: Kernel> Binder<K> {
     /// Every bind holds a device's lock from its ownership check through its
     /// move, so of two binds naming one device, the second finds it locked,
     /// recorded or on `vfio-pci` and moves nothing.
+    ///
+    /// ROUTE-STEP: from ahead of a bind's last capture of an ENI to the end
+    /// of that interface's move, no replay of another owner, a release's or
+    /// a failed bind's rollback's, runs its route step. The ENI's second
+    /// check and its move run under the host's route-step lock
+    /// ([`Self::route_step`]), taken behind the controller's move and let
+    /// go by an unlock when the ENI's move has ended or failed, ahead of a
+    /// rollback's own acquisition, which then waits for no copy of this
+    /// hold's open file (`RouteStepHold` in `lock.rs`). The detach takes
+    /// the ENI's addresses off the host, and where no other interface of
+    /// the host holds an address the kernel removes with it each
+    /// main-table route whose preferred source is that address, on
+    /// whatever device the route stands, and refuses such a route from
+    /// then on. A route of another owner's replay that names
+    /// such a source therefore stands at the capture, which refuses the
+    /// bind with the ENI unmoved where its listing shows the route
+    /// ([`HostRoutes`] states what a listing can leave out), or is asked of
+    /// the kernel behind the detach, which refuses it, so that the replay
+    /// fails its `network` step with its record kept. The lock orders the
+    /// replays and the binds that take it and is no snapshot of the host's
+    /// routes: a route that the capture's listing leaves out, and a route
+    /// that another program writes, pass the capture. An acquisition that
+    /// fails, behind a wait of 180 seconds among others, fails the bind's
+    /// `network` step ahead of the capture: the ENI is noted in no `moved`
+    /// and gets no driver write.
     fn move_recorded(
         &self,
         request: &BindRequest<'_>,
         controller: Option<(DeviceRequest<'_>, Controller, DeviceState, File)>,
         eni: Option<(EniRequest<'_>, EniChecked)>,
-        moved: &mut Vec<String>,
+        moved: &mut Vec<(String, HeldDirectory)>,
         read: &Cell<Listings>,
         asked: &RefCell<Vec<&'static str>>,
     ) -> Result<(), BindError> {
+        let session = eni.as_ref().map(|(eni, _)| eni);
         if let Some((device, controller, original, first_claim)) = controller {
             drop(first_claim);
-            let (again, state, claim, node) =
+            let (again, state, claim, node, function) =
                 checkpoint::step("secondCapture", &controller.bdf, || {
                     self.preflight(&device, request.posture, true, asked)
                 })?;
@@ -1605,6 +1702,7 @@ impl<K: Kernel> Binder<K> {
             self.host
                 .check_wc_loaded(request.wc)
                 .map_err(BindError::Wc)?;
+            self.cover_session(session)?;
             // The walk's readings can miss an open file that no table
             // shows as they read it. The kernel's own count misses none
             // that exists from the count's set of the size to the claim's
@@ -1613,21 +1711,39 @@ impl<K: Kernel> Binder<K> {
             // before the device is noted as moved and before its first
             // driver write. The count opens the node the check claimed, by
             // the path the check opened.
-            let claim = recount(&self.kernel, &node, &controller.namespace, claim)
+            let (claim, geometry) = recount(&self.kernel, &node, &controller.namespace, claim)
                 .map_err(BindError::Identity)?;
-            moved.push(controller.bdf.clone());
-            self.move_to_vfio(&controller.bdf, KERNEL_DRIVER, Some(claim))?;
+            if geometry != (controller.sector_size, controller.capacity) {
+                return Err(BindError::Changed);
+            }
+            moved.push((controller.bdf.clone(), function));
+            if let Some((bdf, held)) = moved.last() {
+                self.move_to_vfio(bdf, KERNEL_DRIVER, Some(claim), held)?;
+            }
+        } else {
+            self.cover_session(session)?;
         }
         if let Some((eni, checked)) = eni {
             let bdf = checked.binding.eni.bdf.clone();
+            // ROUTE-STEP: held from here to the end of this block, for the invariant this function's doc states.
+            let _route_step = self.route_step(&bdf)?.unlocked_at_drop();
+            let function = self.function(&bdf).map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => BindError::Eni(EniError::NotFound),
+                _ => BindError::Eni(EniError::Attribute("device")),
+            })?;
             checkpoint::step("secondCapture", &bdf, || {
                 self.eni_second_check(&eni, request.posture, checked, read)
             })?;
             self.host
                 .check_wc_loaded(request.wc)
                 .map_err(BindError::Wc)?;
-            moved.push(bdf.clone());
-            self.move_to_vfio(&bdf, ENA_DRIVER, None)?;
+            moved.push((bdf, function));
+            if let Some((bdf, held)) = moved.last() {
+                self.move_to_vfio(bdf, ENA_DRIVER, None, held)?;
+            }
+        }
+        if moved.iter().any(|(bdf, held)| !self.names(bdf, held)) {
+            return Err(BindError::Changed);
         }
         Ok(())
     }
@@ -1635,6 +1751,29 @@ impl<K: Kernel> Binder<K> {
     fn lock_device(&self, bdf: &str) -> Result<DeviceLock, BindError> {
         DeviceLock::acquire(&self.host.under_root(Path::new(DEVICE_LOCKS)), bdf)
             .map_err(BindError::Lock)
+    }
+
+    /// ROUTE-STEP: takes the host's route-step lock ([`RouteStepLock`]) in
+    /// the device lock directory for a step on the ENI at `bdf`: a replay's
+    /// route step ([`Self::restore_net_at`]), or a bind's last capture of
+    /// the ENI and its move ([`Self::move_recorded`]). The caller holds its
+    /// owner lock and the ENI's device lock by then and acquires no lock
+    /// under this one. The lock waits for its holder, for 180 seconds at
+    /// the most.
+    ///
+    /// # Errors
+    ///
+    /// The `network` step, with the device's state and an error that names
+    /// the lock and its directory and carries a [`RouteStepRefusal`], for
+    /// an acquisition that fails, as on a lock directory that no longer
+    /// passes its checks or behind a wait that reached its bound.
+    fn route_step(&self, bdf: &str) -> Result<RouteStepLock, BindError> {
+        let locks = self.host.under_root(Path::new(DEVICE_LOCKS));
+        RouteStepLock::acquire(&locks).map_err(|error| BindError::Step {
+            step: "network",
+            error: Some(RouteStepRefusal::error(&locks, error)),
+            state: self.state(bdf),
+        })
     }
 
     /// Refuses with `OtherOwner` when a mappings file in one of `others`
@@ -1730,35 +1869,46 @@ impl<K: Kernel> Binder<K> {
     /// own [unbind file](Host::unbind_file), which the kernel refuses with
     /// `ENODEV` when another driver holds the device as the write arrives,
     /// so a device moved before then gets no unbind.
-    fn move_to_vfio(&self, bdf: &str, driver: &str, claim: Option<File>) -> Result<(), BindError> {
-        self.write(
-            "override",
-            bdf,
-            self.host.pci(bdf).join("driver_override"),
-            VFIO,
-        )?;
+    fn move_to_vfio(
+        &self,
+        bdf: &str,
+        driver: &str,
+        claim: Option<File>,
+        function: &HeldDirectory,
+    ) -> Result<(), BindError> {
+        let attribute = function.anchored();
+        self.write("override", bdf, attribute.join("driver_override"), VFIO)?;
         self.write("unbind", bdf, self.host.unbind_file(driver), bdf)?;
         drop(claim);
         self.write("bind", bdf, self.host.bind_file(VFIO), bdf)?;
-        self.expect("bind", bdf, VFIO, Some(VFIO))
+        self.expect("bind", bdf, VFIO, Some(VFIO))?;
+        if self.names(bdf, function) {
+            Ok(())
+        } else {
+            Err(BindError::Changed)
+        }
     }
 
     /// Restores the recorded devices whose address is in `moved`, under the
     /// device locks the bind holds, the ENI with its network state.
-    fn restore_moved(&self, mappings: &Mappings, moved: &[String]) -> Result<(), BindError> {
-        let nvme = mappings
-            .nvme
-            .as_ref()
-            .filter(|n| moved.contains(&n.bdf))
-            .map_or(Ok(()), |n| {
+    fn restore_moved(
+        &self,
+        mappings: &Mappings,
+        moved: &[(String, HeldDirectory)],
+    ) -> Result<(), BindError> {
+        let held = |bdf: &String| {
+            let found = moved.iter().find(|(moved, _)| moved == bdf);
+            found.map(|(_, held)| VfioUnbind::Moved(held))
+        };
+        let nvme = (mappings.nvme.as_ref())
+            .and_then(|n| Some((n, held(&n.bdf)?)))
+            .map_or(Ok(()), |(n, unbind)| {
                 let (driver, original) = (&n.original_driver, n.original_override.as_deref());
-                self.restore(&n.bdf, driver, original, VfioUnbind::Moved)
+                self.restore(&n.bdf, driver, original, unbind)
             });
-        let eni = mappings
-            .eni
-            .as_ref()
-            .filter(|e| moved.contains(&e.eni.bdf))
-            .map_or(Ok(()), |e| self.restore_eni(e, VfioUnbind::Moved));
+        let eni = (mappings.eni.as_ref())
+            .and_then(|e| Some((e, held(&e.eni.bdf)?)))
+            .map_or(Ok(()), |(e, unbind)| self.restore_eni(e, unbind));
         nvme.and(eni)
     }
 
@@ -1994,20 +2144,16 @@ impl<K: Kernel> Binder<K> {
     /// `link/none` line fails the MAC check, whatever its alias reads.
     ///
     /// ROUTE-STEP: behind the addresses the replay takes the host's
-    /// route-step lock ([`RouteStepLock`]) in the device lock directory and
-    /// holds it from ahead of the route read to its return, behind its last
-    /// route command, and starts each route batch holding the lock's open
-    /// file, which that `ip` keeps to its exit. So no replay of another
-    /// owner on the host makes its route read or runs a route command until
-    /// this replay has returned and each `ip` that writes its routes has
-    /// exited. The
-    /// caller holds its owner lock and the ENI's device lock by then, and
-    /// the replay acquires no lock under this one. The lock waits for its
-    /// holder, for 180 seconds at the most. An acquisition that fails, as
-    /// on a lock directory that no longer passes its checks or behind a
-    /// wait that reached its bound, fails the step behind the addresses and
-    /// ahead of the route read, with an error that names the lock and its
-    /// directory and carries a [`RouteStepRefusal`].
+    /// route-step lock ([`Self::route_step`], which states the lock's
+    /// order, its wait and its refusal) and holds it from ahead of the
+    /// route read to its return, behind its last route command, and starts
+    /// each route batch holding the lock's open file, which that `ip`
+    /// keeps to its exit. So no replay of another owner on the host makes
+    /// its route read or runs a route command, and no bind of another
+    /// owner makes its last capture of an ENI or moves it
+    /// ([`Self::move_recorded`]), until this replay has returned and each
+    /// `ip` that writes its routes has exited. An acquisition that fails
+    /// fails the step behind the addresses and ahead of the route read.
     pub(super) fn restore_net_at(&self, binding: &EniBinding, index: u32) -> Result<(), BindError> {
         let failed = |error| self.network_failed(binding, error);
         let device = format!("if{index}");
@@ -2073,13 +2219,10 @@ impl<K: Kernel> Binder<K> {
                 .map_err(failed)
         };
         ahead.iter().try_for_each(run)?;
-        // ROUTE-STEP: held to this function's return. A release or a rollback of another owner waits here
-        // until this replay has returned and each `ip` that writes its routes has exited, and then reads
-        // the routes this replay wrote. Its addresses stand by then: the address batch above runs ahead of
-        // the lock.
-        let locks = self.host.under_root(Path::new(DEVICE_LOCKS));
-        let route_step = RouteStepLock::acquire(&locks)
-            .map_err(|error| failed(RouteStepRefusal::error(&locks, error)))?;
+        // ROUTE-STEP: held to this function's return, for the span this function's doc states. A replay
+        // that waited here then reads the routes this replay wrote. This replay's addresses stand by then:
+        // the address batch above runs ahead of the lock.
+        let route_step = self.route_step(&binding.eni.bdf)?;
         // The read prints every link line beside the routes, so its run captures up to twice one run's bound.
         let shown = self
             .kernel
@@ -2147,15 +2290,27 @@ impl<K: Kernel> Binder<K> {
         original_override: Option<&str>,
         unbind: VfioUnbind<'_>,
     ) -> Result<(), BindError> {
-        let override_file = self.host.pci(bdf).join("driver_override");
+        let held = match unbind {
+            VfioUnbind::Moved(held) => Some(held),
+            VfioUnbind::Guarded(_) => None,
+        };
+        let override_file = held.map_or_else(
+            || self.host.pci(bdf).join("driver_override"),
+            |held| held.anchored().join("driver_override"),
+        );
+        let written = |step, path, value: &str| {
+            if held.is_some_and(|held| !self.names(bdf, held)) {
+                return Err(BindError::Changed);
+            }
+            self.write(step, bdf, path, value)
+        };
         let refuse = || {
             // A failed bind's own `vfio-pci` override goes back to the recorded one before the refusal.
-            if matches!(unbind, VfioUnbind::Moved)
+            if matches!(unbind, VfioUnbind::Moved(_))
                 && self.host.driver_override(bdf).flatten().as_deref() == Some(VFIO)
             {
-                self.write(
+                written(
                     "override",
-                    bdf,
                     override_file.clone(),
                     original_override.unwrap_or("\n"),
                 )?;
@@ -2169,19 +2324,19 @@ impl<K: Kernel> Binder<K> {
             if !unbind.allows(bdf, &driver) {
                 return refuse();
             }
-            self.write("unbind", bdf, self.host.unbind_file(&driver), bdf)?;
+            written("unbind", self.host.unbind_file(&driver), bdf)?;
         }
         match self.host.driver_link(bdf) {
             Some(None) => {
-                self.write("override", bdf, override_file.clone(), original_driver)?;
-                self.write("bind", bdf, self.host.bind_file(original_driver), bdf)?;
+                written("override", override_file.clone(), original_driver)?;
+                written("bind", self.host.bind_file(original_driver), bdf)?;
             }
             Some(Some(driver)) if driver == original_driver => {}
             // Another actor bound the device after the unbind, or its driver cannot be read.
             _ => return refuse(),
         }
         let recorded = original_override.unwrap_or("\n");
-        self.write("override", bdf, override_file, recorded)?;
+        written("override", override_file, recorded)?;
         self.expect("restore", bdf, original_driver, original_override)
     }
 
@@ -2272,9 +2427,11 @@ impl<K: Kernel> Binder<K> {
     /// now.
     ///
     /// Each replay of a release that restores an ENI waits up to 180
-    /// seconds for the host's `RouteStepLock` when another owner's release
-    /// or rollback holds the lock. If a replay fails to acquire the lock,
-    /// the release keeps the mappings file and fails its `network` step.
+    /// seconds for the host's `RouteStepLock` when another owner's release,
+    /// rollback or bind of an ENI holds the lock. If a replay fails to
+    /// acquire the lock, the release keeps the mappings file and fails its
+    /// `network` step, unless the controller's restore failed as well: the
+    /// release then answers that restore's error, with the file kept.
     pub fn release(&self, others: &[PathBuf]) -> Result<(), BindError> {
         self.release_kept(others).0.map(drop)
     }
@@ -2494,14 +2651,22 @@ fn inputs<'w>(commands: impl IntoIterator<Item = Vec<&'w str>>) -> Option<Vec<St
     processes.into_iter().map(batch).collect()
 }
 
-fn names(record: &Mappings, request: &BindRequest<'_>) -> bool {
+fn names(record: &Mappings, request: &BindRequest<'_>, rows: &[IdentityRow]) -> bool {
     let volume = match (&record.nvme, request.device) {
         (None, None) => true,
         (Some(nvme), Some(device)) => {
             let looked_up = (device.serial.map(str::to_owned)).or_else(|| serial_of(device.volume));
+            let source = match device.serial {
+                Some(_) => SerialRule::Stated,
+                None => SerialRule::VolumeId,
+            };
+            let recorded = (rows.iter())
+                .find(|row| row.kind == nvme.kind && row.identity.pci == nvme.pci)
+                .map(|row| row.serial);
             volume_id_of(device.volume).as_deref() == Some(nvme.volume.as_str())
                 && device.kind == nvme.kind
                 && looked_up.as_deref() == Some(nvme.serial.as_str())
+                && recorded == Some(source)
         }
         _ => false,
     };

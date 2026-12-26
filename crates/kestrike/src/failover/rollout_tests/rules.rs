@@ -585,7 +585,7 @@ fn room_refuses_a_flight_already_over_a_cap_or_holding_a_pair_together() {
 #[test]
 fn admission_requires_an_enrolled_reporting_standby_and_owner_entries_at_the_recorded_tenure() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, Reason); 13] = [
+    let cases: [(&str, Spoil, Reason); 14] = [
         (
             "the listing's row of the active volume reads in use with no attachment",
             |world| {
@@ -632,6 +632,11 @@ fn admission_requires_an_enrolled_reporting_standby_and_owner_entries_at_the_rec
         (
             "standby entry with no reading of the record's standby",
             |world| world.unnamed.push((shard(1), None)),
+            Reason::Enrolling,
+        ),
+        (
+            "standby entry that reads its volume detached",
+            |world| world.detached.push(shard(1)),
             Reason::Enrolling,
         ),
         (
@@ -1818,7 +1823,7 @@ fn an_abandoned_canary_admits_no_other_shard_of_its_release_and_another_release_
 
 /// The standby of shard 1 takes it over at the tenure one above the handoff's: owner 3, attempts raised by one, no
 /// standby, serving there with a takeover recovery.
-fn taken_over_by_target(world: &mut World) {
+pub(super) fn taken_over_by_target(world: &mut World) {
     let record = world.records.get_mut(&shard(1)).unwrap();
     record.owner = host(3);
     record.attempts += 1;
@@ -3435,7 +3440,51 @@ fn a_rebuild_adds_no_handoff_receipt_past_the_bound() {
     assert_eq!(
         (added, gate.rebuilt(), gate.unreleased().count()),
         (Err(RebuildError::Length), false, 0),
-        "one below the bound, a log with two handoffs under ids the gate lacks is refused, and neither is kept"
+        "one below the bound, a log with two handoffs under ids the gate lacks is refused, and neither \
+         is left unreleased"
+    );
+    let copies = [MAX_HOSTS, MAX_HOSTS + 1].map(|n| receipt_command(&world, n));
+    let asked = tick(&mut gate, &mut world, copies.to_vec());
+    assert_eq!(
+        asked.decisions,
+        [Decision::Refused(Reason::Rebuilding); 2],
+        "a handoff command under each of the two ids: the gate holds a receipt of neither, so each is \
+         a new handoff, which the rebuild wait refuses"
+    );
+}
+
+#[test]
+fn a_gate_that_holds_one_unreleased_action_a_zone_host_admits_no_further_action() {
+    use crate::failover::zone_loop::directory::MAX_HOSTS;
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    let restart = |n: usize| Action {
+        id: receipt_id(n),
+        kind: ActionKind::Restart {
+            release: n as u64 + 1,
+            digest: NEW,
+        },
+        ..logged(&world, 1, 1)
+    };
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
+    let restored = gate.rebuild((0..MAX_HOSTS).map(restart), [], None, world.now_us);
+    assert_eq!(
+        (restored, gate.unreleased().count()),
+        (Ok(()), MAX_HOSTS),
+        "a rebuild restores one restart of shard 1 on host 1 for each of {MAX_HOSTS} releases, the most \
+         unreleased actions a rebuild takes"
+    );
+    world.later(1);
+    let command = handoff(&world, 2, 8);
+    let asked = gate.tick(&world.observation(), vec![command]);
+    let mut successor = Gate::new(bounds());
+    let log: Vec<Action> = gate.unreleased().copied().collect();
+    let handed = successor.rebuild(log, [], None, world.now_us);
+    assert_eq!(
+        (asked.decisions, gate.unreleased().count(), handed),
+        (vec![Decision::Refused(Reason::HostCap)], MAX_HOSTS, Ok(())),
+        "a handoff of shard 2 from host 2, with the flight at one host under a host cap of two: the gate \
+         admits no action beside {MAX_HOSTS} unreleased ones, so a successor's rebuild takes its log"
     );
 }
 

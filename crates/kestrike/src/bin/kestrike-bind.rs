@@ -23,20 +23,18 @@ use kestrike::bind::{
     BindError, BindRequest, Binder, DeviceKind, DeviceRequest, EarlierBoot, EarlierRecord,
     EniClass, EniClasses, EniError, EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging,
     KernelFault, ManifestStep, MappingsError, ModuleLine, PathFault, Rebound, Released,
-    StateDirFault, StateDirRefusal, SysfsKernel, VFIO_MODULES, VfioPosture, WcError, WcManifest,
-    identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, mappings_path,
+    SESSION_SPAN, StateDirFault, StateDirRefusal, SysfsKernel, VFIO_MODULES, VfioPosture, WcError,
+    WcManifest, identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, mappings_path,
     prepare_state_dir, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::net::MAX_PEERS;
 use kestrike::version::{self, Access, Format};
 
-/// Seconds the metadata session token stays valid. A bind that names a volume and an ENI reads the service
-/// for the ENI a second time behind the volume's second check and its move, and that check is the longest
-/// part of a bind: three readings of the processes that each wait through up to 300 windows of one pass and
-/// 100 ms, 90 seconds of waiting with the time of 900 passes on top. The token outlasts that check while
-/// its passes average under 3.9 seconds.
+/// `TOKEN_TTL` specifies the metadata token lifetime in seconds.
 const TOKEN_TTL: u32 = 3600;
+
+const _: () = assert!(TOKEN_TTL as u64 >= SESSION_SPAN.as_secs());
 
 /// The usage and requirements `--help` prints.
 const HELP: &str = include_str!("../../help/kestrike-bind.md");
@@ -349,6 +347,15 @@ fn manifest_file_slip(path: &Path, step: ManifestStep, kind: io::ErrorKind) -> O
     let file = path.display();
     let named = "give --wc-manifest the path of the manifest's own regular file";
     match (step, kind) {
+        (ManifestStep::Identity, kind) => Slip::of(
+            format!(
+                "the tool opened {file} and could not read the device, the inode or the mount ID of \
+                 the opened file or of its pin, so it could not hold the two to one file; the failed \
+                 read's error is of the kind {kind:?}"
+            ),
+            "run the bind again; where the line stays, escalate with this output to the owner of \
+             the host's bindings",
+        ),
         (_, io::ErrorKind::NotFound) => Slip::of(format!("no file stands at {file}"), named),
         (ManifestStep::Open, kind) if kind == link_loop() => Slip::of(
             format!(
@@ -1023,8 +1030,10 @@ fn earlier_record_slip(unmet: EarlierRecord, arguments: &Arguments) -> Option<Sl
             ),
             format!(
                 "leave the record {record} in place and run no bind and no release on this \
-                 refusal; where the read of the record and its devices that RB-bind-volume gives \
-                 shows each device on vfio-pci, the bind of this boot stands and nothing is due; \
+                 refusal; the bind of this boot stands, and nothing is due, only where no bind of \
+                 this boot over this directory was killed, ended with no line of its own, or \
+                 printed Unrestored or mappings failed, and the read of the record and its \
+                 devices that RB-bind-volume gives shows each device on vfio-pci; \
                  otherwise escalate with this output to the owner of the host's bindings"
             ),
         ),
@@ -1032,13 +1041,15 @@ fn earlier_record_slip(unmet: EarlierRecord, arguments: &Arguments) -> Option<Sl
             format!(
                 "the record {record} is of an earlier boot and names other devices than this \
                  command: another volume or kind, another serial than the one this bind looks up, \
-                 which is the --serial or, with none, the volume ID's vol form, another ENI, or a \
+                 which is the --serial or, with none, the volume ID's vol form, a controller \
+                 whose serial comes from the other of those two sources, another ENI, or a \
                  volume or an ENI that only one of the two names"
             ),
             format!(
                 "where this command gave another --volume, --kind, --serial or --eni than the \
-                 binding of this directory by mistake, or left that binding's --serial out, give \
-                 that binding's; otherwise escalate \
+                 binding of this directory by mistake, left that binding's --serial out, or gave \
+                 a --serial where that binding gave none, give that binding's options and no \
+                 --serial it did not give; otherwise escalate \
                  with this output to the owner of the host's bindings, and leave the record \
                  {record} in place"
             ),
@@ -1750,10 +1761,7 @@ fn main() -> ExitCode {
                 explain(Some(slip));
                 return ExitCode::FAILURE;
             }
-            let metadata = match (arguments.eni.is_some())
-                .then(|| Imds::connect(TOKEN_TTL))
-                .transpose()
-            {
+            let metadata = match session(arguments.eni.as_deref(), || Imds::connect(TOKEN_TTL)) {
                 Ok(metadata) => metadata,
                 Err(error) => {
                     eprintln!("kestrike-bind: instance metadata: {error}");
@@ -1794,6 +1802,10 @@ fn main() -> ExitCode {
     ExitCode::from(reported(
         result, report, asked, &arguments, approved, &classes,
     ))
+}
+
+fn session<S>(eni: Option<&str>, open: impl FnOnce() -> io::Result<S>) -> io::Result<Option<S>> {
+    eni.map(|_| open()).transpose()
 }
 
 fn reported(
@@ -1840,6 +1852,36 @@ mod tests {
     use kestrike::bind::{DeviceState, Mappings};
 
     const VOLUME: &str = "vol-0123456789abcdef0";
+
+    #[test]
+    fn a_bind_that_names_no_eni_opens_no_metadata_session() {
+        let opened = std::cell::Cell::new(0);
+        let open = || {
+            opened.set(opened.get() + 1);
+            Ok::<_, io::Error>("session")
+        };
+        assert_eq!(
+            (session(None, open).unwrap(), opened.get()),
+            (None, 0),
+            "a bind of a volume alone: (its session, sessions opened)"
+        );
+        assert_eq!(
+            (
+                session(Some("eni-0123456789abcdef0"), open).unwrap(),
+                opened.get()
+            ),
+            (Some("session"), 1),
+            "a bind that names an ENI: (its session, sessions opened)"
+        );
+        let refused = session(Some("eni-0123456789abcdef0"), || {
+            Err::<(), _>(io::ErrorKind::TimedOut.into())
+        });
+        assert_eq!(
+            refused.unwrap_err().kind(),
+            io::ErrorKind::TimedOut,
+            "a refused session is the bind's refusal"
+        );
+    }
 
     #[test]
     fn the_parsed_request_carries_the_stated_kind_and_serial() {
@@ -1895,14 +1937,16 @@ mod tests {
     fn unit_settings(unit: &str) -> Result<Vec<(&str, &str, &str)>, String> {
         let mut section = None;
         let mut settings = Vec::new();
-        for line in unit.lines() {
+        for line in unit.lines().map(str::trim_start) {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
             let header = line.strip_prefix('[').and_then(|l| l.strip_suffix(']'));
             match (header, section, line.split_once('=')) {
                 (Some(name), ..) => section = Some(name),
-                (None, Some(section), Some((key, value))) => settings.push((section, key, value)),
+                (None, Some(section), Some((key, value))) => {
+                    settings.push((section, key.trim_end(), value));
+                }
                 _ => return Err(format!("the line {line:?} is no section and no setting")),
             }
         }
@@ -2199,6 +2243,15 @@ mod tests {
                 return Err(format!("{key}=0 sets no bound"));
             }
         }
+        match unit_setting(unit, "Service", "SendSIGKILL") {
+            Ok("yes") => {}
+            Err(absent) if absent == "the unit holds no SendSIGKILL" => {}
+            kill => {
+                return Err(format!(
+                    "SendSIGKILL reads {kill:?}, and a run ends by that kill"
+                ));
+            }
+        }
         seconds(unit, "Service", "RestartSec")?;
         seconds(unit, "Unit", "StartLimitBurst")
     }
@@ -2209,7 +2262,20 @@ mod tests {
         assert_eq!(unit_setting(UNIT, "Service", "Restart"), Ok("on-failure"));
         assert_eq!(
             unit_setting(UNIT, "Service", "RestartPreventExitStatus"),
-            Ok("2")
+            Ok("2 126")
+        );
+        let twice = UNIT.replace(
+            "RestartSec=60\n",
+            "RestartSec=60\n RestartPreventExitStatus = 1\n",
+        );
+        assert_ne!(twice, UNIT);
+        assert_eq!(
+            unit_setting(&twice, "Service", "RestartPreventExitStatus"),
+            Err("the unit holds RestartPreventExitStatus twice".to_owned())
+        );
+        assert_eq!(
+            unit_setting(UNIT, "Service", "SuccessExitStatus"),
+            Err("the unit holds no SuccessExitStatus".to_owned())
         );
         let ending = UNIT.replace(
             "StartLimitIntervalSec=infinity",
@@ -2222,6 +2288,9 @@ mod tests {
             .replace("RestartSec=60\n", "RestartSec=60\nStartLimitBurst=4\n");
         assert_ne!(moved, UNIT);
         assert!(bounded_starts(&moved).is_err());
+        let unkilled = UNIT.replace("TimeoutStopSec=90\n", "TimeoutStopSec=90\nSendSIGKILL=no\n");
+        assert_ne!(unkilled, UNIT);
+        assert!(bounded_starts(&unkilled).is_err());
         for bound in ["TimeoutStartSec=1800", "TimeoutStopSec=90"] {
             let (name, _) = bound.split_once('=').unwrap();
             for unbounded in ["infinity", "0"] {
@@ -2267,7 +2336,14 @@ mod tests {
                 "the record /run/kb/mappings holds the boot ID that /proc/sys/kernel/random/boot_id reads",
                 "--earlier-boot binds only over the record of an earlier boot of this instance",
             ],
-            &[kept, "run no bind and no release on this refusal"],
+            &[
+                kept,
+                "run no bind and no release on this refusal",
+                "the bind of this boot stands, and nothing is due, only where no bind of this boot \
+                 over this directory was killed, ended with no line of its own, or printed \
+                 Unrestored or mappings failed, and the read of the record and its devices that \
+                 RB-bind-volume gives shows each device on vfio-pci; otherwise escalate",
+            ],
         );
         let devices = BindError::EarlierRecord(EarlierRecord::Devices);
         assert_slip(
@@ -2275,9 +2351,27 @@ mod tests {
             "kestrike-bind: EarlierRecord(Devices)",
             &[
                 "the record /run/kb/mappings is of an earlier boot and names other devices than this command",
+                "another serial than the one this bind looks up, which is the --serial or, with \
+                 none, the volume ID's vol form, a controller whose serial comes from the other \
+                 of those two sources, another ENI",
             ],
-            &[kept, "escalate with this output"],
+            &[
+                kept,
+                "escalate with this output",
+                "left that binding's --serial out, or gave a --serial where that binding gave none, \
+                 give that binding's options and no --serial it did not give",
+            ],
         );
+        let help = words(HELP);
+        for stated in [
+            "with the serial the bind looks up, which is the `--serial` or, where the command \
+             gives none, the volume ID's `vol` form",
+            "The recorded controller takes its serial from the command's source as well: a record \
+             of a controller whose serial is stated admits a command with `--serial` alone, and \
+             a record of one that reports the volume ID a command with none",
+        ] {
+            assert!(help.contains(stated), "the help lacks: {stated}");
+        }
     }
 
     #[test]
@@ -2757,12 +2851,31 @@ mod tests {
         let file = |step, kind| WcError::ManifestFile { step, kind };
         let link = io::Error::from_raw_os_error(libc::ELOOP).kind();
         let named = "give --wc-manifest the path";
-        let cases: [(WcError, &str, &[&str], &[&str]); 7] = [
+        let cases: [(WcError, &str, &[&str], &[&str]); 9] = [
             (
                 file(ManifestStep::Open, io::ErrorKind::NotFound),
                 "file",
                 &["no file stands at /etc/kestrike/wc.manifest"],
                 &[named],
+            ),
+            (
+                file(ManifestStep::Identity, io::ErrorKind::NotFound),
+                "file",
+                &[
+                    "the tool opened /etc/kestrike/wc.manifest and could not read the device, the \
+                     inode or the mount ID of the opened file or of its pin",
+                    "the failed read's error is of the kind NotFound",
+                ],
+                &["run the bind again"],
+            ),
+            (
+                file(ManifestStep::Identity, io::ErrorKind::PermissionDenied),
+                "file",
+                &[
+                    "the tool opened /etc/kestrike/wc.manifest and could not read",
+                    "the failed read's error is of the kind PermissionDenied",
+                ],
+                &["run the bind again"],
             ),
             (
                 file(ManifestStep::Open, link),
@@ -2776,7 +2889,10 @@ mod tests {
             (
                 WcManifest::read(Path::new("/")).expect_err("premise: / is a directory"),
                 "file",
-                &["/etc/kestrike/wc.manifest is no regular file, as a directory, a FIFO"],
+                &[
+                    "/etc/kestrike/wc.manifest is no regular file, as a directory, a FIFO",
+                    "or the reopen of its pin through /proc/thread-self/fd reached another file",
+                ],
                 &[named],
             ),
             (
@@ -2808,6 +2924,18 @@ mod tests {
             let first =
                 format!("kestrike-bind: write-combining manifest {MANIFEST}: Manifest(\"{code}\")");
             assert_slip(&manifest_lines(&error), &first, cause, remedy);
+        }
+        let unread = manifest_lines(&file(ManifestStep::Identity, link)).join("\n");
+        for other in [
+            "no regular file",
+            "another file",
+            "symbolic link",
+            "give --wc-manifest",
+        ] {
+            assert!(
+                !unread.contains(other),
+                "a failed identity read names {other:?}: {unread}"
+            );
         }
         let parsed = |text: &str| WcManifest::parse(text).expect_err("premise: a refused manifest");
         let fields = "kernel=k\nconfig_sha256=c\npatch=p\n";

@@ -170,7 +170,6 @@ use crate::failover::rollout::grade::{
     Grade, admitted_entries, entry_of, exiting, exiting_entry, grade, graded, in_progress,
     owner_entry, records, standby_of, target, transfer_entries,
 };
-use crate::failover::serving::State as Serving;
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::{Color, MAX_HOSTS, Placement};
 use crate::failover::zone_loop::sources::ListedVolume;
@@ -845,6 +844,7 @@ pub struct HostFact<'a> {
 /// it on a watched action's shard alone.
 /// `enrolled` holds when the active volume record shows a live attach of the record's named standby with an
 /// enrolled pair.
+/// `capped` holds when the survey's row reads `ShardState::Protected` and carries a bound in `closed`.
 #[derive(Debug, Clone, Copy)]
 pub struct ShardFact<'a> {
     pub shard: Shard,
@@ -852,6 +852,7 @@ pub struct ShardFact<'a> {
     pub state: ShardState,
     pub blocker: Option<Blocker>,
     pub enrolled: bool,
+    pub capped: bool,
 }
 
 /// The survey's zone-wide hold and halt inputs.
@@ -1084,6 +1085,14 @@ impl Latched {
 }
 
 impl Admitted {
+    fn clean(&self) -> bool {
+        !matches!(self.latched, Latched::Taken | Latched::Refused) && self.resumed_us.is_none()
+    }
+
+    fn countered(&self, before: &Self) -> bool {
+        before.clean() && !self.clean()
+    }
+
     fn against(&mut self, observation: &Observation<'_>, bounds: &Bounds) {
         if target(&self.action).is_some() {
             let (grade, _) = graded(&self.action, observation, bounds, false);
@@ -1109,8 +1118,15 @@ impl Admitted {
     /// hold ([`Latched`]), whichever readings set them. A verified restart is graded until it reads full evidence,
     /// which it then keeps. Verification ends grading for a transfer, even when `full` is false. A row that stays
     /// unverified takes `observation.now_us` as its resume time when it holds none and the observation shows it
-    /// resumed in place.
-    fn read(&self, observation: &Observation<'_>, bounds: &Bounds, backed: bool) -> Self {
+    /// resumed in place. `open` is true for a transfer that a rebuild ended, which is read with its observation
+    /// window passed.
+    fn read(
+        &self,
+        observation: &Observation<'_>,
+        bounds: &Bounds,
+        backed: bool,
+        open: bool,
+    ) -> Self {
         let mut row = self.clone();
         let restart = target(&row.action).is_none();
         let settled = match row.progress {
@@ -1124,8 +1140,11 @@ impl Admitted {
         row.rebooted |= rebooted(&row.action, observation);
         let graded = match restart {
             true => grade(&row.action, observation, bounds),
-            false => (row.latched).read(&row.action, observation, bounds, false),
+            false => (row.latched).read(&row.action, observation, bounds, open),
         };
+        if restart && graded == Grade::Unhealthy(Reason::Takeover) {
+            row.latched = Latched::Taken;
+        }
         if let Grade::Healthy { full } = graded
             && (restart || row.latched == Latched::Both)
             && backed
@@ -1308,7 +1327,7 @@ pub struct Gate {
     halt: Option<Reason>,
     held_us: Option<u64>,
     owners: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
-    kept: BTreeSet<Shard>,
+    kept: BTreeMap<Shard, Option<Host>>,
     began: Began,
     dispatched: BTreeSet<[u8; 16]>,
     /// The standing move of each host under a move outside the gate.
@@ -1326,6 +1345,10 @@ pub struct Gate {
     /// that its log leaves out ([`Gate::staged`]).
     unsupplied: bool,
     omitted: BTreeSet<[u8; 16]>,
+    /// A tick refused at the bound graded a takeover on a row of `omitted`. The first fitting tick latches
+    /// [`Reason::Takeover`] for it and clears the flag.
+    ended_taken: bool,
+    last_read: BTreeMap<Shard, Host>,
     /// `changed` marks a takeover detected by [`Gate::note`] during a halt for another reason. After `Resume`,
     /// [`Gate::latch`] raises `Takeover` and clears `changed`. An install also clears `changed`.
     changed: bool,
@@ -1348,6 +1371,7 @@ struct Began {
     watched: Vec<ExitOperation>,
     taken: Option<BTreeSet<Shard>>,
     ended: BTreeSet<[u8; 16]>,
+    against: bool,
 }
 
 /// A `Move` represents a standing move outside the gate.
@@ -1417,6 +1441,7 @@ pub struct Kept {
     pub generation: ShardGeneration,
     pub attempts: u32,
     pub marked: bool,
+    pub taken: Option<Host>,
 }
 
 pub const MAX_KEPT: usize = 2 * MAX_SLOTS;
@@ -1482,7 +1507,7 @@ impl Handover {
             let tenure = (row.owner, row.generation, row.attempts);
             gate.owners.insert(row.shard, tenure);
             if row.marked {
-                gate.kept.insert(row.shard);
+                gate.kept.insert(row.shard, row.taken);
             }
         }
         Self(Some(Box::new(gate)))
@@ -1502,7 +1527,7 @@ impl Gate {
             halt: None,
             held_us: None,
             owners: BTreeMap::new(),
-            kept: BTreeSet::new(),
+            kept: BTreeMap::new(),
             began: Began::default(),
             dispatched: BTreeSet::new(),
             moves: BTreeMap::new(),
@@ -1512,6 +1537,8 @@ impl Gate {
             unkept: false,
             unsupplied: false,
             omitted: BTreeSet::new(),
+            ended_taken: false,
+            last_read: BTreeMap::new(),
             changed: false,
         }
     }
@@ -1600,7 +1627,10 @@ impl Gate {
                 }
                 for (shard, before) in kept {
                     self.owners.insert(shard, before);
-                    self.kept.insert(shard);
+                    let read = self.kept.entry(shard).or_insert(None);
+                    if self.seeded.is_none() {
+                        *read = None;
+                    }
                 }
                 for (host, id) in moves {
                     self.moves.insert(host, Move::lapsed(id));
@@ -1710,10 +1740,13 @@ impl Gate {
     }
 
     fn keep(&mut self, own: Gate) {
+        for (shard, taken) in own.kept {
+            let handed = self.owners.contains_key(&shard);
+            (self.kept.entry(shard)).or_insert(taken.filter(|_| !handed));
+        }
         for (shard, tenure) in own.owners {
             self.owners.entry(shard).or_insert(tenure);
         }
-        self.kept.extend(own.kept);
     }
 
     fn stage(
@@ -1885,7 +1918,7 @@ impl Gate {
                 }
             }
         }
-        if receipts_of(&actions) > MAX_HOSTS.max(self.receipts()) {
+        if receipts_of(&actions) > MAX_HOSTS {
             return Err(RebuildError::Length);
         }
         let (live, ended) = load(&actions);
@@ -2213,16 +2246,32 @@ impl Gate {
 
     /// Marks the recorded owner of each shard the view omits as a kept baseline.
     fn mark(&mut self, observation: &Observation<'_>) {
-        let (owners, kept) = (&self.owners, &mut self.kept);
-        kept.extend((owners.keys()).filter(|shard| observation.shard(**shard).is_none()));
+        for shard in self.owners.keys() {
+            if observation.shard(*shard).is_none() {
+                self.kept.entry(*shard).or_insert(None);
+            }
+        }
     }
 
     fn remember(&mut self, observation: &Observation<'_>) {
         self.mark(observation);
+        let taken = self.began.taken.as_ref();
         for fact in &observation.shards {
-            if let Some(record) = fact.record.filter(|_| !self.kept.contains(&fact.shard)) {
-                let tenure = (record.owner, record.generation, record.attempts);
-                self.owners.insert(fact.shard, tenure);
+            let Some(record) = fact.record else {
+                continue;
+            };
+            let tenure = (record.owner, record.generation, record.attempts);
+            let taken = taken.map(|taken| taken.contains(&fact.shard));
+            match (self.kept.get_mut(&fact.shard), taken) {
+                (Some(read), Some(true)) => *read = Some(record.owner),
+                (Some(_), None) => {}
+                (Some(read), Some(false)) => {
+                    *read = None;
+                    self.owners.insert(fact.shard, tenure);
+                }
+                (None, _) => {
+                    self.owners.insert(fact.shard, tenure);
+                }
             }
         }
     }
@@ -2255,14 +2304,50 @@ impl Gate {
             .unzip();
         self.mark(observation);
         self.follow(observation);
-        for admitted in &mut self.actions {
-            let pending = self.omitted.contains(&admitted.action.id.bytes());
-            if admitted.progress == Progress::Unverified || pending {
+        let owned: Vec<bool> = (self.actions.iter())
+            .map(|admitted| self.sent_to_owner(&admitted.action))
+            .collect();
+        let mut against = false;
+        for (admitted, owned) in self.actions.iter_mut().zip(owned) {
+            if admitted.progress == Progress::Unverified {
+                let before = admitted.clone();
                 admitted.against(observation, &self.bounds);
+                against |= owned && admitted.countered(&before);
             }
+        }
+        if against {
+            self.refute();
+        }
+        let (bounds, omitted) = (&self.bounds, &self.omitted);
+        for admitted in &mut self.actions {
+            let pending = omitted.contains(&admitted.action.id.bytes());
+            let taken = Grade::Unhealthy(Reason::Takeover);
+            if pending && grade(&admitted.action, observation, bounds) == taken {
+                admitted.latched = Latched::Taken;
+                self.ended_taken = true;
+            }
+        }
+        let awaited: Vec<(Shard, Host, bool)> = (observation.shards.iter())
+            .filter(|fact| self.awaited(fact.shard))
+            .filter_map(|fact| {
+                let (record, &before) = (fact.record).zip(self.owners.get(&fact.shard))?;
+                let kept = match self.last_read.get(&fact.shard) {
+                    Some(&last) => last == record.owner,
+                    None => before.0 == record.owner || self.stepped(fact.shard, before, record),
+                };
+                Some((fact.shard, record.owner, kept))
+            })
+            .collect();
+        for (shard, owner, kept) in awaited {
+            self.ended_taken |= !kept;
+            self.last_read.insert(shard, owner);
         }
         if self.seeded.is_some() && self.halt.is_none() {
             self.halt = self.passing(observation);
+            let told = self.halt.is_none_or(|reason| reason == Reason::Takeover);
+            if told && std::mem::take(&mut self.changed) {
+                self.halt = Some(Reason::Takeover);
+            }
         }
         // A refused tick records a watched row's reported takeover so resume can act on it.
         self.note(observation, &BTreeSet::new());
@@ -2446,7 +2531,8 @@ impl Gate {
             owner,
             generation,
             attempts,
-            marked: self.kept.contains(&shard),
+            marked: self.kept.contains_key(&shard),
+            taken: self.kept.get(&shard).copied().flatten(),
         })
     }
 
@@ -2491,26 +2577,47 @@ impl Gate {
         let backed: Vec<bool> = (self.actions.iter())
             .map(|admitted| standby_writes(&admitted.action, observation, held))
             .collect();
+        let owned: Vec<bool> = (self.actions.iter())
+            .map(|admitted| self.sent_to_owner(&admitted.action))
+            .collect();
         let mut verified = Vec::new();
-        for (admitted, backed) in self.actions.iter_mut().zip(backed) {
+        let mut against = false;
+        for ((admitted, backed), owned) in self.actions.iter_mut().zip(backed).zip(owned) {
             if !admitted.action.saved && named_ahead(&admitted.action, observation) {
                 admitted.action.saved = true;
             }
-            let ended = self.began.ended.contains(&admitted.action.id.bytes());
-            if ended && target(&admitted.action).is_some() {
-                let mut latched = admitted.latched;
-                let grade = latched.read(&admitted.action, observation, &self.bounds, true);
-                if matches!(grade, Grade::Healthy { .. }) && latched == Latched::Both && backed {
-                    verified.push(admitted.action);
-                }
+            let transfer = target(&admitted.action).is_some();
+            let dropped = self.began.ended.contains(&admitted.action.id.bytes());
+            if dropped && !transfer {
+                let read = grade(&admitted.action, observation, &self.bounds);
+                against |= read == Grade::Unhealthy(Reason::Takeover) && admitted.clean();
+                continue;
             }
-            let read = admitted.read(observation, &self.bounds, backed);
-            let released = admitted.progress == Progress::Unverified
-                && matches!(read.progress, Progress::Verified { .. });
-            if released && target(&read.action).is_some() {
+            let ended = transfer && dropped;
+            let unverified = ended || admitted.progress == Progress::Unverified;
+            let read = match ended {
+                true => Admitted {
+                    progress: Progress::Unverified,
+                    ..admitted.clone()
+                }
+                .read(observation, &self.bounds, backed, true),
+                false => admitted.read(observation, &self.bounds, backed, false),
+            };
+            let released = unverified && matches!(read.progress, Progress::Verified { .. });
+            if released && transfer {
                 verified.push(read.action);
             }
+            if ended && !released {
+                against |= owned && admitted.clean();
+                continue;
+            }
+            against |= owned && unverified && !ended && read.countered(admitted);
             *admitted = read;
+        }
+        against |= std::mem::take(&mut self.ended_taken);
+        against |= self.strayed(observation);
+        if against {
+            self.refute();
         }
         for action in verified {
             let (shard, generation, attempts) = action.shard;
@@ -2567,11 +2674,26 @@ impl Gate {
             }
         }
         let raised = observation.shards.get(consumed).filter(|_| taken);
-        raised.map(|fact| fact.shard)
+        let graded = || {
+            let taken_over = |admitted: &&Admitted| {
+                let read = grade(&admitted.action, observation, &self.bounds);
+                read == Grade::Unhealthy(Reason::Takeover)
+            };
+            let row = self.watched(observation).find(taken_over)?;
+            Some(row.action.shard.0)
+        };
+        match (compared, reason) {
+            (0, Some(Reason::Takeover)) => {
+                let shard = graded();
+                self.began.against |= shard.is_some();
+                shard
+            }
+            _ => raised.map(|fact| fact.shard),
+        }
     }
 
     fn consume(&mut self, shard: Shard) -> bool {
-        self.kept.remove(&shard)
+        self.kept.remove(&shard).is_some()
     }
 
     /// `Gate::note` sets `changed` on the first qualifying takeover reading during a halt for a reason other than
@@ -2591,23 +2713,10 @@ impl Gate {
         self.changed = match self.engaged() {
             true => {
                 let shown = self.watched(observation).any(graded);
-                !taken.is_empty() || shown || self.ended_taken(observation)
+                !taken.is_empty() || shown
             }
-            false => taken.iter().any(|shard| self.kept.contains(shard)),
+            false => taken.iter().any(|shard| self.kept.contains_key(shard)),
         };
-    }
-
-    fn ended_taken(&self, observation: &Observation<'_>) -> bool {
-        let ended = match self.refused {
-            true => &self.omitted,
-            false => &self.began.ended,
-        };
-        (self.actions.iter())
-            .filter(|admitted| ended.contains(&admitted.action.id.bytes()))
-            .any(|admitted| {
-                let read = grade(&admitted.action, observation, &self.bounds);
-                matches!(read, Grade::Unhealthy(Reason::Takeover))
-            })
     }
 
     fn changes(&self, observation: &Observation<'_>) -> BTreeSet<Shard> {
@@ -2620,7 +2729,7 @@ impl Gate {
         observation: &Observation<'_>,
         taken: &BTreeSet<Shard>,
     ) -> (usize, Option<Reason>) {
-        let marked = |fact: &ShardFact<'_>| self.kept.contains(&fact.shard);
+        let marked = |fact: &ShardFact<'_>| self.kept.contains_key(&fact.shard);
         let taken = (observation.shards.iter())
             .position(|fact| marked(fact) && taken.contains(&fact.shard));
         match taken {
@@ -2630,10 +2739,38 @@ impl Gate {
     }
 
     fn taken(&self, fact: &ShardFact<'_>) -> bool {
+        if self.refused && self.awaited(fact.shard) {
+            return false;
+        }
         let read = (fact.record).zip(self.owners.get(&fact.shard));
         read.is_some_and(|(record, &before)| {
             before.0 != record.owner && !self.explains(fact.shard, before, record)
         })
+    }
+
+    /// A handoff of `shard` that a rebuild ended waits for the first tick that fits the bound of the kept baselines.
+    /// Through each refused tick the gate keeps the owner it recorded ahead of the handoff, and the fitting tick
+    /// judges the handoff against that owner.
+    fn awaited(&self, shard: Shard) -> bool {
+        (self.actions.iter()).any(|admitted| {
+            let action = &admitted.action;
+            action.shard.0 == shard
+                && target(action).is_some()
+                && self.omitted.contains(&action.id.bytes())
+        })
+    }
+
+    fn sent_to_owner(&self, action: &Action) -> bool {
+        let (shard, generation, attempts) = action.shard;
+        self.dispatched.contains(&action.id.bytes())
+            && (self.owners.get(&shard)).is_some_and(|&(owner, at, count)| {
+                Some(owner) == target(action) && at == generation && count > attempts
+            })
+    }
+
+    fn refute(&mut self) {
+        self.began.against = true;
+        self.changed |= self.halt != Some(Reason::Takeover);
     }
 
     fn engaged(&self) -> bool {
@@ -2647,11 +2784,6 @@ impl Gate {
             true => BTreeSet::new(),
             false => std::mem::take(&mut self.omitted),
         };
-        for admitted in &mut self.actions {
-            if ended.contains(&admitted.action.id.bytes()) {
-                admitted.against(observation, &self.bounds);
-            }
-        }
         let engaged = self.engaged() || !ended.is_empty() || !self.omitted.is_empty();
         let watched = (self.watched(observation))
             .map(|admitted| admitted.action.id)
@@ -2661,6 +2793,7 @@ impl Gate {
             watched,
             taken: None,
             ended,
+            against: false,
         };
     }
 
@@ -2745,7 +2878,7 @@ impl Gate {
                 }
             }
         }
-        (self.ended_taken(observation)).then_some(Reason::Takeover)
+        None
     }
 
     /// The first zone-wide halt input of the tick: a held replacement, an owner change no transfer of the gate
@@ -2785,8 +2918,8 @@ impl Gate {
         let (compared, reason) = self.scan(observation);
         for fact in &observation.shards[..compared] {
             let Some(record) = fact.record else { continue };
-            let read = engaged || self.kept.contains(&fact.shard);
-            if read && self.owners.contains_key(&fact.shard) {
+            let read = engaged || self.kept.contains_key(&fact.shard);
+            if read && self.owners.contains_key(&fact.shard) && !self.awaited(fact.shard) {
                 self.consume(fact.shard);
                 let tenure = (record.owner, record.generation, record.attempts);
                 self.owners.insert(fact.shard, tenure);
@@ -2807,7 +2940,6 @@ impl Gate {
             };
         match self.watched(observation).find_map(unhealthy) {
             Some(reason) => (0, Some(reason)),
-            None if self.ended_taken(observation) => (0, Some(Reason::Takeover)),
             None => self.halt_input(observation, None),
         }
     }
@@ -2852,28 +2984,52 @@ impl Gate {
     fn explains(
         &self,
         shard: Shard,
+        before: (Host, ShardGeneration, u32),
+        record: &ShardRecord,
+    ) -> bool {
+        (self.actions.iter()).any(|admitted| {
+            admitted.progress == Progress::Unverified
+                && admitted.clean()
+                && self.step(&admitted.action, shard, before, record)
+        })
+    }
+
+    /// The admission tenure limits each transfer to explaining one owner change.
+    fn step(
+        &self,
+        action: &Action,
+        shard: Shard,
         (from, generation, attempts): (Host, ShardGeneration, u32),
         record: &ShardRecord,
     ) -> bool {
-        let written = record.attempts > attempts;
-        let ended = match self.refused {
-            true => &self.omitted,
-            false => &self.began.ended,
-        };
+        self.dispatched.contains(&action.id.bytes())
+            && action.host == from
+            && action.shard == (shard, generation, attempts)
+            && record.generation == generation
+            && record.attempts > attempts
+            && target(action) == Some(record.owner)
+    }
+
+    fn stepped(
+        &self,
+        shard: Shard,
+        before: (Host, ShardGeneration, u32),
+        record: &ShardRecord,
+    ) -> bool {
         (self.actions.iter()).any(|admitted| {
             let action = &admitted.action;
-            let standing =
-                admitted.progress == Progress::Unverified || ended.contains(&action.id.bytes());
-            standing
-                && !matches!(admitted.latched, Latched::Taken | Latched::Refused)
-                && self.dispatched.contains(&action.id.bytes())
-                && admitted.resumed_us.is_none()
-                && action.host == from
-                && action.shard == (shard, generation, attempts)
-                && record.generation == generation
-                && written
-                && target(action) == Some(record.owner)
+            self.omitted.contains(&action.id.bytes()) && self.step(action, shard, before, record)
         })
+    }
+
+    fn strayed(&mut self, observation: &Observation<'_>) -> bool {
+        let mut strayed = false;
+        self.last_read.retain(|&shard, last| {
+            let record = observation.shard(shard).and_then(|fact| fact.record);
+            strayed |= record.is_some_and(|record| record.owner != *last);
+            record.is_none()
+        });
+        strayed
     }
 
     /// The first zone hold input that stands determines the reason the gate reports.
@@ -2934,6 +3090,7 @@ impl Gate {
                     return (Decision::Refused(Reason::Rebuilding), None);
                 }
                 self.halt = None;
+                self.changed |= self.began.against;
                 Decision::Accepted
             }
             Command::Abandon { id } => {
@@ -3086,9 +3243,12 @@ impl Gate {
         };
         let read =
             |shard: &Shard| (observation.shard(*shard)).is_some_and(|fact| fact.record.is_some());
-        let mut members: BTreeMap<Shard, Host> = (self.owners.iter())
-            .filter(|&(shard, &(owner, ..))| of(owner) && !read(shard))
-            .map(|(&shard, &(owner, ..))| (shard, owner))
+        let held = |(&shard, &(owner, ..)): (&Shard, &(Host, ShardGeneration, u32))| {
+            let taken = self.kept.get(&shard).copied().flatten();
+            (shard, taken.unwrap_or(owner))
+        };
+        let mut members: BTreeMap<Shard, Host> = (self.owners.iter().map(held))
+            .filter(|(shard, owner)| of(*owner) && !read(shard))
             .collect();
         for record in observation.records().filter(|record| of(record.owner)) {
             members.insert(record.shard, record.owner);
@@ -3213,6 +3373,7 @@ impl Gate {
     fn standing_halt(&self, observation: &Observation<'_>) -> Option<Reason> {
         self.action_halt(observation, self.rebuilt)
             .or_else(|| self.halt_input(observation, self.began.taken.as_ref()).1)
+            .or_else(|| self.changed.then_some(Reason::Takeover))
     }
 
     /// The part of a `Start` or `Rollback` decision that changes no state, shared by [`Gate::start`] and
@@ -3372,6 +3533,7 @@ impl Gate {
             self.halt = None;
         }
         self.changed = false;
+        self.began.against = false;
         if (self.wave.as_ref()).is_none_or(|started| started.release.id != release.id) {
             self.forget(release.id, observation.now_us);
         }
@@ -3541,7 +3703,7 @@ impl Gate {
     fn graded(&self, observation: &Observation<'_>) -> Cow<'_, Self> {
         let read = |row: &Admitted| {
             let backed = standby_writes(&row.action, observation, self.bound());
-            row.read(observation, &self.bounds, backed) == *row
+            row.read(observation, &self.bounds, backed, false) == *row
         };
         if self.omitted.is_empty() && self.actions.iter().all(read) {
             return Cow::Borrowed(self);
@@ -4406,6 +4568,9 @@ fn standby_ready(
     }) {
         return Ok(());
     }
+    if fact.capped && fact.state == ShardState::Protected {
+        return Err(Reason::NoStandby);
+    }
     let (standby, report) = standby_of(fact, record, observation)?;
     if !writes(release, report.host.build.digest, record) {
         return Err(Reason::Incompatible);
@@ -4487,9 +4652,9 @@ fn shard_halt(fact: &ShardFact<'_>, acted: &dyn Fn(Shard) -> bool) -> Option<Rea
     (refused && acted(fact.shard)).then_some(Reason::RestartRefused)
 }
 
-/// A serving owner entry with nothing withheld and no refusal.
+/// An owner entry in present service ([`VolumeEntry::in_service`]) with nothing withheld and no refusal.
 fn usable(entry: &VolumeEntry) -> bool {
-    entry.serving == Some(Serving::Serving) && !entry.withheld && entry.refusal.is_none()
+    entry.in_service() && !entry.withheld && entry.refusal.is_none()
 }
 
 /// `entry`'s volume may hold either role in its shard's pair when `volume_state` is `None`, `Provisioning`,
@@ -4697,12 +4862,11 @@ fn refused(action: &Action, observation: &Observation<'_>) -> bool {
     let Some(report) = observation.report(action.host) else {
         return false;
     };
-    (report.entries.iter()).any(|entry| {
-        entry.shard == action.shard.0
-            && entry.exit.is_some_and(|exit| {
-                exit.operation == action.id
-                    && exit.status == ExitStatus::Restarting(Restart::TransferRefused)
-            })
+    admitted_entries(report, action).any(|entry| {
+        entry.exit.is_some_and(|exit| {
+            exit.operation == action.id
+                && exit.status == ExitStatus::Restarting(Restart::TransferRefused)
+        })
     })
 }
 

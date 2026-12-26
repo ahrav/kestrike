@@ -22,19 +22,19 @@ const LANDED: &[Row] = &[
     ("VolumeRecord", (2, 4), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
-    ("Receipt", (1, 2), (1, 1)),
+    ("Receipt", (1, 3), (1, 1)),
     ("HostRecord", (2, 2), (2, 2)),
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
     ("RecoveryBlock", (32772, 32773), (32772, 32773)),
-    ("CheckpointUnit", (0, 1), (0, 0)),
+    ("CheckpointUnit", (0, 2), (0, 2)),
     ("Watermark", (2, 3), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (7, 7), (7, 7)),
-    ("Report", (6, 6), (6, 6)),
+    ("Link", (9, 9), (9, 9)),
+    ("Report", (8, 8), (8, 8)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -50,19 +50,19 @@ const TABLE: &[Row] = &[
     ("VolumeRecord", (2, 4), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
-    ("Receipt", (1, 2), (1, 1)),
+    ("Receipt", (1, 3), (1, 1)),
     ("HostRecord", (2, 2), (2, 2)),
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
     ("RecoveryBlock", (32772, 32773), (32772, 32773)),
-    ("CheckpointUnit", (0, 1), (0, 0)),
+    ("CheckpointUnit", (0, 2), (2, 2)),
     ("Watermark", (2, 3), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (8, 8), (8, 8)),
-    ("Report", (7, 7), (7, 7)),
+    ("Link", (9, 9), (9, 9)),
+    ("Report", (8, 8), (8, 8)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -105,8 +105,8 @@ impl Break {
 }
 
 const STATUS_ROAD: &str = "\
-ahead of the first start of a reconciler executable in a zone, the operator's evaluator takes a reader for the \
-schema that executable seals, built from the status contract of its build, \
+ahead of each install of a reconciler executable at the path its unit starts, the operator's evaluator takes a \
+reader for the schema that executable seals, built from the status contract of its build, \
 with the alarm catalog of that build, which pins that contract, beside its reader for the schema the \
 running reconciler seals, a check waived only where both schemas are read and equal, the executable's read from \
 that executable, in a waiver that covers the reader and reads no catalog, and \
@@ -115,7 +115,7 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 18] = [
+const BREAKS: [Break; 21] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -269,6 +269,39 @@ const BREAKS: [Break; 18] = [
         migration: Migration::Owed {
             before: Versions::one(6),
             after: Versions::one(7),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Link",
+        change: "host-states-its-instance",
+        migration: Migration::Owed {
+            before: Versions::one(8),
+            after: Versions::one(9),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "host-states-its-instance",
+        migration: Migration::Owed {
+            before: Versions::one(7),
+            after: Versions::one(8),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "CheckpointUnit",
+        change: "index-key-pair-in-the-checkpoint",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (0, 1),
+                writes: (0, 0),
+            },
+            after: Versions {
+                reads: (0, 2),
+                writes: (0, 2),
+            },
             work: "format-step-migrations",
         },
     },
@@ -471,6 +504,32 @@ fn an_owed_break_excuses_a_refusal_between_its_two_rows_alone() {
         unrecorded(&with_rows("Mappings", (2, 3), (3, 3)), &BREAKS),
         ["Mappings 3 to 4 is refused with no break that holds its two rows"]
     );
+}
+
+#[test]
+fn the_checkpoint_unit_s_break_ends_at_the_landed_row_and_this_build_stands_beside_that_row() {
+    let name = "CheckpointUnit";
+    let landed = (LANDED.iter()).find(|row| row.0 == name).map(versions);
+    let current = FormatSet::current().versions(Family::CheckpointUnit);
+    let ends: Vec<Versions> = (BREAKS.iter())
+        .filter(|each| each.family == name)
+        .filter_map(|each| match each.migration {
+            Migration::Owed { after, .. } => Some(after),
+            Migration::Telemetry { .. } => None,
+        })
+        .collect();
+    assert_eq!(landed.map(|landed| vec![landed]), Some(ends));
+    assert_eq!((current.reads, current.writes), ((0, 2), (2, 2)));
+    let without: Vec<Break> = (BREAKS.into_iter())
+        .filter(|each| each.family != name)
+        .collect();
+    assert_eq!(unrecorded(LANDED, &without), [""; 0]);
+    for reads in [(0, 1), (0, 0)] {
+        assert_eq!(
+            unrecorded(&with_rows(name, reads, (0, 0)), &BREAKS),
+            ["CheckpointUnit 0 to 2 is refused with no break that holds its two rows"]
+        );
+    }
 }
 
 #[test]

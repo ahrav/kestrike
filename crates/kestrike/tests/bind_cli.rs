@@ -16,6 +16,9 @@ mod scratch;
 #[path = "../src/bind/local_fs.rs"]
 mod local_fs;
 
+#[path = "support/bus_fault.rs"]
+mod bus_fault;
+
 #[path = "support/file_size_limit.rs"]
 mod file_size_limit;
 
@@ -109,7 +112,8 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "`local-ipv4s` also stands for a metadata address that is not the interface's one address inside its subnet or that the device does not carry, and `addr_assign_type` for a MAC that is not the device's permanent one.",
         "A bare kind or operating system error names none: `Lock(Kind(PermissionDenied))` stands, among others, for a device lock directory that its group or other users can reach.",
         "A remedy that gives a release command names `--other-state-dir` for each other owner's state directory beside the binding's own `--state-dir`",
-        "a symbolic link or behind more links than the kernel follows, a directory, a FIFO, a socket or a device, below an entry that is no directory or named with a trailing separator,",
+        "a symbolic link or behind more links than the kernel follows, a directory, a FIFO, a socket or a device, below an entry that is no directory or named with a trailing separator, opened with a device, an inode or a mount ID that the tool could not read, denied permission at its open, file system type read, `fstat` or read,",
+        "`write-combining manifest <file>: Manifest(\"<what>\")`: the manifest could not be opened or read (`file`), stands on a file system type outside the list above (`file system`), grants its group or other users write permission (`mode`), has another owner than root (`owner`), holds a line with no `=` (`line`) or a key other than the four (`key`), holds a `kernel`, `config_sha256` or `patch` line that is absent, repeated, empty or holds a `=`, or holds a `module=` line the parser refuses (`module`).",
         "RB-bind-volume step 3 routes the line of a kept entry, which names the step unless its cause is that the mount of the entry or of its directory could not be read: that line ends at its cause. The line of a failed sweep names no entry and no step.",
         "Behind a bind or a release that took the state directory's lock, the tool prints `owner lock: <report>` on standard error",
         "The lines stand ahead of a refusal's line and also beside a `bound` or `released` line or the line of a release that cleared the record of an earlier boot, and the exit status is the bind's or the release's with them or without.",
@@ -137,7 +141,8 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "The record of the earlier boot stands until the bind's own record takes its name at the bind's `mappings` step, ahead of the first driver write, so a bind that refuses ahead of that step leaves it byte for byte.",
         "Each record write of a bind with the option replaces the entry at the record's name by one rename, under the state directory's lock, so the directory holds a record at every moment of the run.",
         "A bind that refuses behind that step with its devices on their kernel drivers, and a bind whose `mappings` step fails, writes in the place of its own record a record of the earlier boot's ID that names the devices this run resolved, at the addresses whose locks the run holds, so the next run with the option binds over it.",
-        "Where that write failed ahead of its rename, the bind's own record stands, of this boot and over devices on their kernel drivers, and each later run of this boot with the option refuses with `EarlierRecord(ThisBoot)`.",
+        "Where that write failed ahead of its rename, the record that stood at the record's name ahead of it stands. That is the bind's own record, of this boot and over devices on their kernel drivers, where the `mappings` step had put it there, and each later run of this boot with the option refuses with `EarlierRecord(ThisBoot)`. It is the record of the earlier boot where the `mappings` step had failed ahead of its own rename, and the next run with the option binds over it.",
+        "One command line takes neither answer: where the first word is `--earlier-boot`, each of `--help`, `-h`, `--version` and `-V`, at any place, exits 2 with the usage line and no answer.",
         "The same holds behind a power cut on XFS and on ext4 with its journal and its write barriers, where a rename replaces an entry whole; on another file system the tool states nothing for a power cut.",
         "The cases behind these sentences end a run by an unwind in the test's process on a running host, and no run cut a host's power.",
         "A bind that completes prints `cleared the record of the earlier boot <boot>` and then its `bound` line on standard output.",
@@ -833,6 +838,16 @@ fn a_usage_refusal_exits_2_over_a_stream_that_refuses_every_write() {
 }
 
 #[test]
+fn a_bus_fault_outside_every_mapped_bar_ends_the_program_by_sigbus() {
+    let dir = scratch("bus-fault");
+    bus_fault::a_bus_fault_at_exit_ends_the_program_by_sigbus(
+        &dir,
+        env!("CARGO_BIN_EXE_kestrike-bind"),
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_stream_closed_at_the_start_leaves_help_at_0_and_a_usage_refusal_at_2() {
     use std::os::unix::process::CommandExt;
     let text = fs::read(concat!(
@@ -1319,16 +1334,24 @@ fn the_bind_unit_takes_no_restart_behind_the_exit_status_of_a_refused_command_li
         "/kestrike-bind.service"
     ))
     .unwrap();
-    let kept: Vec<&str> = (unit.lines())
-        .filter_map(|line| line.strip_prefix("RestartPreventExitStatus="))
+    let settings = || unit.lines().filter_map(|line| line.split_once('='));
+    let kept: Vec<&str> = settings()
+        .filter(|(key, _)| key.trim() == "RestartPreventExitStatus")
+        .map(|(_, value)| value)
         .collect();
+    assert!(
+        !settings().any(|(key, _)| key.trim() == "SuccessExitStatus"),
+        "the unit names an exit status of a refusal a success"
+    );
     let [kept] = kept[..] else {
         panic!(
             "the unit holds {} RestartPreventExitStatus= lines",
             kept.len()
         );
     };
-    let kept: i32 = kept.parse().expect("one exit status");
+    let kept: Vec<i32> = (kept.split_whitespace())
+        .map(|status| status.parse().expect("an exit status"))
+        .collect();
     let dir = scratch("unit-exit");
     let state = dir.join("state");
     let manifest = dir.join("absent-manifest");
@@ -1364,7 +1387,8 @@ fn the_bind_unit_takes_no_restart_behind_the_exit_status_of_a_refused_command_li
     for (at, slip) in slips.into_iter().enumerate() {
         let unset = bind(&words(Some(at)));
         let stderr = String::from_utf8_lossy(&unset.stderr);
-        assert_eq!(unset.status.code(), Some(kept), "{slip}: {stderr}");
+        assert_eq!(unset.status.code(), Some(2), "{slip}: {stderr}");
+        assert!(kept.contains(&2), "{kept:?}");
         assert!(
             stderr.starts_with(&format!("kestrike-bind: {slip}; give --wc-manifest")),
             "{slip}: {stderr}"
@@ -1377,7 +1401,7 @@ fn the_bind_unit_takes_no_restart_behind_the_exit_status_of_a_refused_command_li
     let refused = bind(&words(None));
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert_eq!(refused.status.code(), Some(1), "{stderr}");
-    assert_ne!(kept, 1);
+    assert!(!kept.contains(&1), "{kept:?}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1386,8 +1410,12 @@ fn a_help_or_version_word_behind_a_leading_earlier_boot_exits_2_with_no_answer_a
     let dir = scratch("unit-answers");
     let state = dir.join("state");
     let manifest = dir.join("absent-manifest");
-    for answer in ["--help", "-h", "--version", "-V"] {
-        let words: Vec<&OsStr> = vec![
+    let behind = [None, Some("--allow-no-iommu")];
+    for (answer, behind) in ["--help", "-h", "--version", "-V"]
+        .into_iter()
+        .flat_map(|answer| behind.map(|behind| (answer, behind)))
+    {
+        let mut words: Vec<&OsStr> = vec![
             "--earlier-boot".as_ref(),
             "--wc-manifest".as_ref(),
             manifest.as_os_str(),
@@ -1399,9 +1427,14 @@ fn a_help_or_version_word_behind_a_leading_earlier_boot_exits_2_with_no_answer_a
             "ebs".as_ref(),
             answer.as_ref(),
         ];
+        words.extend(behind.map(OsStr::new));
         let output = bind(&words);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(2), "{answer}: {stderr}");
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{answer} ahead of {behind:?}: {stderr}"
+        );
         assert!(output.stdout.is_empty(), "{answer} printed an answer");
         assert!(
             stderr.starts_with(
@@ -1410,8 +1443,7 @@ fn a_help_or_version_word_behind_a_leading_earlier_boot_exits_2_with_no_answer_a
             "{answer}: {stderr}"
         );
         assert!(!state.exists(), "{answer} created the state directory");
-        let behind: Vec<&OsStr> = words[1..].to_vec();
-        let answered = bind(&behind);
+        let answered = bind(&words[1..]);
         assert!(
             !answered.stdout.is_empty(),
             "{answer}: premise: the same words with no leading --earlier-boot answer"

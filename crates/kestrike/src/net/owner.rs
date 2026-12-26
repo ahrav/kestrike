@@ -39,9 +39,9 @@ use crate::storage::page_coverage::{
 };
 use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AHEAD, Cache, ControlRefusal, Disk, EngineBudget, EngineBudgetExceeded, Grant, JoinError,
-    JoinedReadError, JoinedRefusal, KeyRead, KeyReadError, LookupError, Platform, Preparation,
-    PreparedLookup, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Refusal, Registration,
+    AHEAD, Cache, ControlRefusal, Disk, EngineBudget, EngineBudgetExceeded, Grant, Holder,
+    JoinError, JoinedReadError, JoinedRefusal, KeyRead, KeyReadError, LookupError, Platform,
+    Preparation, PreparedLookup, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Refusal, Registration,
     ValidatedChunk, Volume, WorkBudget,
 };
 use crate::storage::{
@@ -89,7 +89,9 @@ pub struct OwnerConfig {
     pub batch: u32,
     /// Retries one GET's lookup may make.
     pub lookup_retries: usize,
-    /// `lookup_work` limits each GET lookup, including a join after a proved miss, and each PUT reservation call: the BEGIN grant, the PREPARE claim and revalidation, and each multi-extent placement call (one during PREPARE and one per progress turn until all extents are placed). A GET retains `Missing` when the join exhausts the remaining steps.
+    /// `lookup_work` limits each GET lookup, including a join after a proved miss, and each PUT reservation call: the BEGIN grant, the PREPARE claim and revalidation, and each multi-extent placement call (one during PREPARE and one per progress turn until all extents are placed). A GET retains `Missing` when the join exhausts the remaining steps, which [`ParkedReport::work_exhausted`] counts.
+    ///
+    /// With joins on (`follow.followers` above zero) and an indexed storage whose largest fill table holds a record, start refuses a `lookup_work` below `F + 14 + 15 (1 + D)` by [`OwnerError::LookupWork`], whose documentation gives the terms: `F` is the records of the largest fill table of a shard ([`IndexConfig::fills`](crate::index::IndexConfig::fills)) and `D` the index's depth. Below that bound no join over the largest table succeeds. At or above it a join can still end on its budget: behind a dearer miss (a retried attempt pays its scan bound again, and each candidate of the key's chain two comparisons), behind a busy gate's further tries, over further records of the key's fingerprint, each one comparison, or through the mapping walk that a departed publication newer than every live upload asks.
     pub lookup_work: usize,
     /// Table slots shared by the owner's operation records.
     pub request_slots: u32,
@@ -99,8 +101,10 @@ pub struct OwnerConfig {
     pub get_reserve: u32,
     /// A peer's live PUTs leave at least `peer_get_reserve` slots of its share available to its GETs: `put.peer_puts` must be at most `peer_requests - peer_get_reserve`. `peer_get_reserve` must be positive and at most `peer_requests`. Each reserve bounds its own PUT cap, so `get_reserve` may be below the sum of the peers' reserves, and the peers' GETs share the table as every peer's operations do. Their GET records share the owner's read-backed count too: a peer's reserve stays read-backed while `(peers - 1) * peer_requests + peer_get_reserve` is at most that count, which start leaves unchecked; past it, other peers' GETs can leave a peer fewer GETs than its reserve.
     pub peer_get_reserve: u32,
-    /// Work steps a maintenance call may spend on the storage; zero leaves maintenance to the caller. A storage configured without maintenance watermarks refuses every call, which the report counts.
+    /// The owner's maintenance stage spends up to `maintain_work` work steps in each storage maintenance call; at zero the stage makes no call. When `put.puts > 0`, start requires maintenance watermarks on the storage's volume ([`NoWatermarks`](OwnerError::NoWatermarks)) and either a positive `maintain_work` or [`caller_maintains`](Self::caller_maintains) set ([`NoMaintainer`](OwnerError::NoMaintainer)). At any `put.puts`, start returns [`Maintenance`](OwnerError::Maintenance) for a positive `maintain_work` below the storage's maintenance minimum.
     pub maintain_work: usize,
+    /// Setting `caller_maintains` commits the caller to invoking [`Storage::maintain`](crate::storage::Storage::maintain), or the certification and slot service calls that return retired slots, throughout the tenure. The owner checks the flag only at start and requires it when `put.puts > 0` and `maintain_work == 0`.
+    pub caller_maintains: bool,
     pub put: PutConfig,
     /// Caps on GETs parked behind a fill in progress and the wake pass's per-turn visits.
     pub follow: FollowConfig,
@@ -172,6 +176,7 @@ mod verification {
             get_reserve,
             peer_get_reserve,
             maintain_work: 0,
+            caller_maintains: false,
             put: PutConfig {
                 puts,
                 peer_puts,
@@ -228,6 +233,10 @@ pub enum OwnerError {
     Maintenance {
         minimum: usize,
     },
+    /// With `put.puts > 0`, start requires maintenance watermarks on the storage's volume. Without watermarks, [`Storage::maintain`](crate::storage::Storage::maintain) returns [`NotConfigured`](crate::storage::MaintainError::NotConfigured), so the owner's maintenance stage returns no retired slot.
+    NoWatermarks,
+    /// With `put.puts > 0` and `maintain_work == 0`, start requires `caller_maintains` because the caller must make the calls that return retired slots.
+    NoMaintainer,
     /// The batch is below two, which bootstrap replies and the transfer core share, or the batch and the transport's posted receive ring together exceed the receive pool's control reserve.
     Batch,
     /// The peers number zero or more than `u16::MAX`, the request slots are zero or above the table's maximum, the per-peer share is zero, the peers' shares exceed the slots, the serve slots fall below the caps' slot count, or `config.serve.replies` is zero, above `2^31`, or above `u32::MAX` entries over the peers, the bounds of the reply rings' arithmetic.
@@ -270,6 +279,14 @@ pub enum OwnerError {
     ParkedAnswers {
         replies: u32,
         peer_followers: u32,
+    },
+    /// Joins are on and `lookup_work` lies below `minimum`, the least work under which a GET's lookup proves its key missing and its join over the storage's largest fill table succeeds. Under less no GET joins a fill of that table's shard: the join of a joinable fill there runs out of the work unless a busy or poisoned gate, a malformed table or a reached cap ends it first, and the GET then ends `Missing` behind its proved miss. With `F` the records of that table and `D` the index's depth, `minimum` is `F + 14 + 15 (1 + D)`, the least proved miss and the least join over the table:
+    /// - the miss's guard bundle (6) and hash pass (1), one attempt's scan bound of `1 + D` visits and `14 (1 + D) + 2` comparisons, and the two comparisons of the bracket that confirms absence: `11 + 15 (1 + D)`;
+    /// - the join's one gate try, one visit for each record of the table, one comparison for the key's own upload and one update of the fill's observer count: `F + 3`.
+    ///
+    /// `F` is a shard's own figure, and the largest sets the bound for every shard, one with a smaller table included; the miss's term is one figure for the whole index and grows with the depth alone. A storage without an index, or one whose fill tables hold no record, joins nothing and is refused nothing here.
+    LookupWork {
+        minimum: usize,
     },
     Keys(KeyError),
     /// The PUT grant names a principal outside the peers, or one principal twice.
@@ -1425,7 +1442,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// `start` refuses at the first failing check, in this order: `Foreign`, `Caps`, `Requests`, `Puts`, `RunWaiters`,
-    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `ParkedAnswers`, `Geometry`, `Capacity`, `Borrowed`, `Maintenance`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
+    /// `FillCapacity`, `WatermarkFloor`, `GetReserve`, `Followers`, `ParkedAnswers`, `LookupWork`, `Geometry`, `Capacity`, `ReplyRing`, `Borrowed`, `Maintenance`, `NoWatermarks`, `NoMaintainer`, `Batch`, `Entropy`, `Keys`, `Permits`, then `Budget`.
     /// Each refusal returns `bundle` and `transport` with `budget` unchanged.
     /// `Keys` and `Permits` can also wrap budget failures during their own loads.
     pub fn start(
@@ -1544,6 +1561,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 transport,
             );
         }
+        if config.follow.followers > 0
+            && let Some(minimum) = storage.join_minimum()
+            && config.lookup_work < minimum
+        {
+            return refuse(OwnerError::LookupWork { minimum }, bundle, transport);
+        }
         if let Err(error) = FragmentGeometry::new(inputs(&shape)) {
             return refuse(OwnerError::Geometry(error), bundle, transport);
         }
@@ -1593,6 +1616,24 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 bundle,
                 transport,
             );
+        }
+        // Object replacement, INVALIDATE that removes an object, and FILL refusal at publication each retire a slot. With `puts > 0`, start requires maintenance watermarks and either `maintain_work != 0` or `caller_maintains` so maintenance can reclaim retired slots. The `FillCapacity` check rejects zero fill capacity when `puts > 0`, so `floor_terms` reads live storage here.
+        if puts > 0 {
+            let watermarked = (storage.floor_terms()).is_some_and(|terms| terms.marks.is_some());
+            let maintained = config.maintain_work != 0 || config.caller_maintains;
+            #[cfg(test)]
+            let (watermarked, maintained) =
+                if super::parked::planted(super::parked::Plant::MaintenanceUnchecked) {
+                    (true, true)
+                } else {
+                    (watermarked, maintained)
+                };
+            if !watermarked {
+                return refuse(OwnerError::NoWatermarks, bundle, transport);
+            }
+            if !maintained {
+                return refuse(OwnerError::NoMaintainer, bundle, transport);
+            }
         }
         // The Batch check reads the transport's ring and the nonce fill runs behind it: both are the caller's code,
         // called with the bundle in this frame, whose volume holds the serving authority. An unwind of either is
@@ -2126,6 +2167,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(test)]
     pub(crate) fn set_deferral_window(&mut self, window: u64) {
         self.volume.set_deferral_window(window);
+    }
+
+    /// Sets the work each later GET's lookup and join spend, below what start admits when a case needs it. The same member funds each later check and visit of the wake pass and gates a lone GET's lookahead. Start read the configured value: the receive window keeps the width start gave it, and the PUT core the copy start gave it.
+    #[cfg(test)]
+    pub(crate) fn set_lookup_work(&mut self, work: usize) {
+        self.config.lookup_work = work;
     }
 
     #[cfg(test)]
@@ -3746,6 +3793,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
         };
         let (max_observers, cap) = self.parked.limit(peer);
+        let holder = Holder::new(peer.0);
         let mut work = WorkBudget::new(self.config.lookup_work);
         let (retries, registration) = (self.config.lookup_retries, &mut self.registration);
         // With joins off a miss ends at the lookup, as a GET's lookup alone answers it.
@@ -3753,14 +3801,21 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.volume.read_or_join_prepared(
                 registration,
                 prepared,
-                max_observers,
+                (holder, max_observers),
                 retries,
                 &mut work,
                 deadline_us,
             )
         } else {
             self.volume
-                .read_key_prepared(registration, prepared, retries, &mut work, deadline_us)
+                .read_key_prepared(
+                    registration,
+                    prepared,
+                    holder,
+                    retries,
+                    &mut work,
+                    deadline_us,
+                )
                 .map(KeyRead::Started)
         };
         let status = match started {
@@ -3780,8 +3835,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 Status::RequestPressure
             }
             Err(KeyReadError::Join(JoinError::Contended)) => Status::Contended,
-            // The lookup proves the key missing before the join exhausts `lookup_work`, so the GET retains `Missing`.
-            Err(KeyReadError::Join(JoinError::BudgetExhausted)) => Status::Missing,
+            // The lookup proves the key missing before the join exhausts `lookup_work`, so the GET retains `Missing`, and the report counts the join that no cap refused.
+            Err(KeyReadError::Join(JoinError::BudgetExhausted)) => {
+                self.parked.exhausted();
+                Status::Missing
+            }
             // `seek` answers `NoFill` as `Missing`, and the lookup routed the key, so the index is live; `Corrupt` means a malformed table poisoned its gate.
             Err(KeyReadError::Join(
                 JoinError::NoIndex | JoinError::NoFill | JoinError::Corrupt,
@@ -3955,10 +4013,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         peer,
                         follower,
                     } = self.parked.take(slot);
-                    match self
-                        .volume
-                        .read_joined(follower, retries, &mut work, deadline_us)
-                    {
+                    match self.volume.read_joined(
+                        follower,
+                        Holder::new(peer.0),
+                        retries,
+                        &mut work,
+                        deadline_us,
+                    ) {
                         Ok(op) => {
                             self.parked.woke(id);
                             self.serve.restart_progress(&mut self.requests, id, now_us);
@@ -4650,7 +4711,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.storage()
     }
 
-    pub(crate) fn certified(&mut self) -> Option<Vec<(u64, u64)>> {
+    pub(crate) fn certified(&self) -> Option<crate::storage::LoadedEnds> {
         self.volume.certified()
     }
 
@@ -5883,6 +5944,7 @@ pub(super) fn refusal_status(refusal: ReadRefusal) -> (Status, bool) {
         ReadRefusal::Closed => Status::Closed,
         ReadRefusal::Lost => Status::OwnerUnavailable,
         ReadRefusal::ForeignLease => return (Status::OwnerUnavailable, true),
+        ReadRefusal::HolderRights => Status::ObjectPressure,
     };
     (status, false)
 }

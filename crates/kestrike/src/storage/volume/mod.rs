@@ -132,6 +132,8 @@ mod helpers_tests;
 mod journal_tests;
 #[cfg(test)]
 mod lifecycle_tests;
+mod loaded_ends;
+pub use loaded_ends::LoadedEnds;
 #[cfg(test)]
 mod loss_grant_tests;
 #[cfg(test)]
@@ -316,7 +318,7 @@ pub use read::{
     ControlRefusal, Grant, KeyReadError, MAX_READ_AHEAD, ReadEvent, ReadOp, ReadRefusal,
     ReadRefused, ReadStatus, ValidatedChunk, VerifiedReadInfo,
 };
-pub(crate) use read::{JoinedRefusal, KeyRead};
+pub(crate) use read::{Holder, JoinedRefusal, KeyRead};
 pub use report::{
     PhaseReport, RECOVERY_PHASES, RECOVERY_TRANSITIONS, RecoveryPhase, RecoveryReport, Transition,
 };

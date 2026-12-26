@@ -649,6 +649,7 @@ pub(crate) fn initialize<P: Platform>(
         image,
         geometry,
         hasher: KeyHasher::seeded(),
+        stated: std::sync::OnceLock::new(),
     });
 
     let mut tx = Transaction {

@@ -99,6 +99,7 @@ pub(crate) struct ExpiryReport {
     pub budget_exhausted: bool,
     /// The clock gave no sample; the stage was skipped.
     pub clock_unavailable: bool,
+    pub at_bound: bool,
 }
 
 impl<P: Platform> Storage<P> {
@@ -160,6 +161,10 @@ impl<P: Platform> Storage<P> {
                     }
                     most = owed;
                 }
+            }
+            if !tables.apart_fits(live.image.largest_units, live.image.apart_limit) {
+                report.at_bound = true;
+                return None;
             }
             let visits = funded_visits(budget, reserve).min(most);
             let chosen = sweep(tables, live, sample, visits, &mut report, &mut next);

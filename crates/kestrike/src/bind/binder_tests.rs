@@ -28,6 +28,7 @@ use super::lock::{DeviceLock, OwnerLock};
 use super::mappings::{MAPPINGS_BYTES, Mappings, MappingsError};
 use super::mappings_tests::replaced_once;
 use super::record_step::{RecordStep, SCRIPT, Script};
+use super::unused_again_tests::{Step, under};
 use super::wc::{KernelFault, ManifestStep, ModuleLine, WcError};
 
 pub(super) const ALLOWLISTED: VfioPosture = VfioPosture {
@@ -8238,4 +8239,292 @@ fn a_patch_that_ends_in_a_carriage_return_fails_the_bind_at_its_record_before_an
             "{name}"
         );
     }
+}
+
+type Device = (&'static str, &'static str, &'static str);
+const CONTROLLER: Device = (BDF, "0x8061", "nvme");
+const ENA: Device = (ENI_BDF, "0xec20", "ena");
+
+fn exchanged(root: &Path, host: &Host, (bdf, device, _): Device, (driver, stated): (&str, &str)) {
+    let address = host.pci(bdf);
+    fs::rename(&address, root.join("left")).unwrap();
+    fs::create_dir(&address).unwrap();
+    fs::write(address.join("vendor"), "0x1d0f\n").unwrap();
+    fs::write(address.join("device"), format!("{device}\n")).unwrap();
+    fs::write(address.join("driver_override"), format!("{stated}\n")).unwrap();
+    symlink(
+        host.sys.join("bus/pci/drivers").join(driver),
+        address.join("driver"),
+    )
+    .unwrap();
+}
+
+type Exchange = fn(&Binder<FakeKernel>, Box<dyn FnOnce()>);
+type Replacement = (&'static str, &'static str);
+type Row = (
+    &'static str,
+    Device,
+    Option<(Exchange, Replacement)>,
+    BindEnd,
+);
+
+#[derive(Debug, PartialEq)]
+enum BindEnd {
+    Bound,
+    OverrideFailed,
+    Changed,
+}
+
+fn bind_end(bound: Result<Mappings, BindError>) -> Result<BindEnd, String> {
+    let unrestored = match bound {
+        Ok(_) => return Ok(BindEnd::Bound),
+        Err(BindError::Unrestored(pair)) => *pair,
+        Err(other) => return Err(format!("{other}")),
+    };
+    match unrestored {
+        (
+            BindError::Step {
+                step: "override",
+                error: Some(error),
+                ..
+            },
+            BindError::Changed,
+        ) if error.kind() == io::ErrorKind::NotFound => Ok(BindEnd::OverrideFailed),
+        (BindError::Changed, BindError::Changed) => Ok(BindEnd::Changed),
+        (first, second) => Err(format!("Unrestored(({first}, {second}))")),
+    }
+}
+
+#[test]
+fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no_write_of_the_rollback()
+ {
+    const AT_THE_COUNT: Exchange = |binder, act| {
+        binder.kernel.disk.before_call.replace(Some((0, act)));
+    };
+    let rows: [Row; 9] = [
+        (
+            "the controller, no exchange",
+            CONTROLLER,
+            None,
+            BindEnd::Bound,
+        ),
+        (
+            "the controller, ahead of the count",
+            CONTROLLER,
+            Some((AT_THE_COUNT, ("nvme", "(null)"))),
+            BindEnd::OverrideFailed,
+        ),
+        (
+            "the controller, ahead of the override write",
+            CONTROLLER,
+            Some((
+                |binder, act| {
+                    let at = "0000:00:1f.0/driver_override";
+                    binder.kernel.before_write.replace(Some((at, act)));
+                },
+                ("nvme", "(null)"),
+            )),
+            BindEnd::OverrideFailed,
+        ),
+        (
+            "the controller, between the override write and the unbind, by a function whose \
+             override names vfio-pci",
+            CONTROLLER,
+            Some((
+                |binder, act| {
+                    binder
+                        .kernel
+                        .before_write
+                        .replace(Some(("nvme/unbind", act)));
+                },
+                ("nvme", "vfio-pci"),
+            )),
+            BindEnd::Changed,
+        ),
+        (
+            "the controller, behind the bind write, by a function that stands on vfio-pci with \
+             its own user",
+            CONTROLLER,
+            Some((
+                |binder, act| {
+                    binder
+                        .kernel
+                        .after_write
+                        .replace(Some(("vfio-pci/bind", act)));
+                },
+                ("vfio-pci", "vfio-pci"),
+            )),
+            BindEnd::Changed,
+        ),
+        ("the ENI, no exchange", ENA, None, BindEnd::Bound),
+        (
+            "the ENI, ahead of the override write",
+            ENA,
+            Some((
+                |binder, act| {
+                    let at = "0000:00:06.0/driver_override";
+                    binder.kernel.before_write.replace(Some((at, act)));
+                },
+                ("ena", "(null)"),
+            )),
+            BindEnd::OverrideFailed,
+        ),
+        (
+            "the ENI, between the override write and the unbind, by a function whose override \
+             names vfio-pci",
+            ENA,
+            Some((
+                |binder, act| {
+                    binder
+                        .kernel
+                        .before_write
+                        .replace(Some(("ena/unbind", act)));
+                },
+                ("ena", "vfio-pci"),
+            )),
+            BindEnd::Changed,
+        ),
+        (
+            "the ENI, behind the bind write, by a function that stands on vfio-pci with its own \
+             user",
+            ENA,
+            Some((
+                |binder, act| {
+                    binder
+                        .kernel
+                        .after_write
+                        .replace(Some(("vfio-pci/bind", act)));
+                },
+                ("vfio-pci", "vfio-pci"),
+            )),
+            BindEnd::Changed,
+        ),
+    ];
+    let (mut seen, mut expected) = (Vec::new(), Vec::new());
+    for (name, device, exchange, end) in rows {
+        let (bdf, _, driver) = device;
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        let left = fixture.root.join("left");
+        let node = (fixture.host.dev.join("vfio")).join(format!("noiommu-{}", group_of(bdf)));
+        if let Some((at, replacement)) = exchange {
+            let (root, host, node) = (fixture.root.clone(), fixture.host.clone(), node.clone());
+            let act = move || {
+                exchanged(&root, &host, device, replacement);
+                if replacement.0 == "vfio-pci" {
+                    fs::remove_file(&node).unwrap();
+                    fs::create_dir(&node).unwrap();
+                }
+            };
+            at(&binder, Box::new(act));
+        }
+        let bound = bind_end(match driver {
+            "nvme" => bind_volume(&binder, VOLUME, ALLOWLISTED),
+            _ => bind_eni(&binder, None, &FakeMetadata::new()),
+        });
+        let writes = binder.kernel.writes.borrow().clone();
+        let moves: Vec<&str> = (writes.iter())
+            .filter(|(file, _)| file.ends_with("/unbind") || file.ends_with("/bind"))
+            .map(|(file, _)| file.rsplit_once("drivers/").unwrap().1)
+            .collect();
+        let behind_the_override = (writes.iter().skip(1))
+            .filter(|(file, _)| file.ends_with("/driver_override"))
+            .count();
+        let recorded = mappings_path(&fixture.state_dir()).exists();
+        let marked = fs::read_to_string(left.join("driver_override")).ok();
+        let standing = observed(&fixture, bdf);
+        let vfio = Some("vfio-pci".to_owned());
+        let kernel_unbind = format!("{driver}/unbind");
+        let (moved, record, mark, stands) = match (exchange, &end) {
+            (None, _) => (
+                vec![kernel_unbind.as_str(), "vfio-pci/bind"],
+                true,
+                None,
+                (vfio.clone(), vfio.clone()),
+            ),
+            (Some(_), BindEnd::OverrideFailed) => (
+                Vec::new(),
+                true,
+                Some("(null)\n"),
+                (Some(driver.to_owned()), None),
+            ),
+            (Some(_), _) => (
+                vec![kernel_unbind.as_str(), "vfio-pci/bind"],
+                true,
+                Some("vfio-pci\n"),
+                (vfio.clone(), vfio.clone()),
+            ),
+        };
+        let moves: Vec<String> = moves.into_iter().map(str::to_owned).collect();
+        let moved: Vec<String> = moved.into_iter().map(str::to_owned).collect();
+        let unbound = binder.kernel.guarded_unbinds.borrow().len();
+        seen.push((
+            name,
+            bound,
+            moves,
+            behind_the_override,
+            recorded,
+            marked,
+            standing,
+            unbound,
+        ));
+        expected.push((
+            name,
+            Ok(end),
+            moved,
+            0,
+            record,
+            mark.map(str::to_owned),
+            stands,
+            0,
+        ));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the row, the bind, its unbind and bind writes, override writes behind the first, the \
+         record, the override of the function that left, the function at the address, unbinds \
+         from vfio-pci)"
+    );
+}
+
+#[test]
+fn a_controller_that_leaves_while_the_eni_s_second_check_runs_ends_the_bind_as_changed() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let (root, host) = (fixture.root.clone(), fixture.host.clone());
+    let replacement = ("vfio-pci", "vfio-pci");
+    let steps: [Step; 2] = [
+        ("secondCapture", Box::new(|| ())),
+        (
+            "secondCapture",
+            Box::new(move || exchanged(&root, &host, CONTROLLER, replacement)),
+        ),
+    ];
+    let bound = under(steps.into(), || {
+        bind_eni(&binder, Some(VOLUME), &FakeMetadata::new())
+    });
+    let writes = binder.kernel.writes.borrow().clone();
+    let to_the_controller: Vec<&str> = (writes.iter())
+        .filter(|(file, value)| value == BDF || file.contains(BDF))
+        .map(|(file, _)| file.rsplit_once('/').unwrap().1)
+        .collect();
+    let vfio = Some("vfio-pci".to_owned());
+    assert_eq!(
+        (
+            bind_end(bound),
+            to_the_controller,
+            observed(&fixture, BDF),
+            observed(&fixture, ENI_BDF),
+            mappings_path(&fixture.state_dir()).exists(),
+        ),
+        (
+            Ok(BindEnd::Changed),
+            vec!["driver_override", "unbind", "bind"],
+            (vfio.clone(), vfio),
+            (Some("ena".to_owned()), None),
+            true,
+        ),
+        "(the bind, the writes that name the controller's address, the function at that address, \
+         the ENI, the record)"
+    );
 }
