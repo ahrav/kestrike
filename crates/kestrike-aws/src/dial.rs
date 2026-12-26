@@ -105,25 +105,31 @@ pub(crate) fn unsent_step(error: &io::Error) -> Option<Step> {
     Some(unsent.0)
 }
 
-fn unknown_issuer(error: &io::Error) -> bool {
-    let refusal = error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<rustls::Error>());
-    matches!(
-        refusal,
-        Some(rustls::Error::InvalidCertificate(
-            rustls::CertificateError::UnknownIssuer
-        ))
-    )
+/// `mark` uses the returned `Step` to preserve the TLS refusal cause in
+/// `Unsent`.
+fn refused(error: &io::Error) -> Option<Step> {
+    use rustls::CertificateError as Fault;
+    use rustls::Error::{AlertReceived, InvalidCertificate};
+    let refusal = error.get_ref()?.downcast_ref::<rustls::Error>()?;
+    Some(match refusal {
+        InvalidCertificate(Fault::UnknownIssuer) => Step::UnknownIssuer,
+        InvalidCertificate(Fault::Expired | Fault::ExpiredContext { .. }) => Step::Expired,
+        InvalidCertificate(Fault::NotValidYet | Fault::NotValidYetContext { .. }) => {
+            Step::NotValidYet
+        }
+        InvalidCertificate(Fault::NotValidForName | Fault::NotValidForNameContext { .. }) => {
+            Step::NotValidForName
+        }
+        InvalidCertificate(_) => Step::BadCertificate,
+        AlertReceived(alert) => Step::Alert(u8::from(*alert)),
+        _ => return None,
+    })
 }
 
 fn mark(step: Step, error: ureq::Error) -> ureq::Error {
     match error {
         ureq::Error::Timeout(_) => unsent(step, io::ErrorKind::TimedOut),
-        ureq::Error::Io(error) if unknown_issuer(&error) => {
-            unsent(Step::UnknownIssuer, error.kind())
-        }
-        ureq::Error::Io(error) => unsent(step, error.kind()),
+        ureq::Error::Io(error) => unsent(refused(&error).unwrap_or(step), error.kind()),
         error => error,
     }
 }
