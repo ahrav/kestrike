@@ -632,7 +632,7 @@ fn an_install_links_the_file_it_wrote_whatever_arrives_at_the_staging_name() {
         };
         PLACING.set(Some(Box::new(arrive)));
         let installed = match held {
-            true => lodged_held(dir, "record", b"one\n"),
+            true => lodged_held(dir, "record", b"one\n").map_err(|unlodged| unlodged.error),
             false => lodged(dir, "record", b"one\n"),
         };
         assert!(PLACING.take().is_none(), "premise: the file arrived");
@@ -1249,4 +1249,47 @@ fn a_file_rewritten_in_place_between_a_removal_s_read_and_its_take_stays_at_the_
     assert_eq!(names(dir), ["record"]);
     assert!(remove_read(dir, "record", 16, |held| held == b"two\ntail\n").unwrap());
     assert_eq!(names(dir), [""; 0]);
+}
+
+#[test]
+fn a_held_install_that_fails_ahead_of_its_link_says_so_and_the_first_one_s_file_stays() {
+    use super::state::{REFUSED, lodged_held, own, remove_own};
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    assert!(lodged_held(dir, "record", b"one\n").unwrap());
+    let first = inode(&dir.join("record"));
+
+    REFUSED.set(Some(libc::ENOSPC));
+    let second = lodged_held(dir, "record", b"two\n").unwrap_err();
+    assert!(
+        REFUSED.take().is_none(),
+        "premise: the second install was refused"
+    );
+    assert_eq!(
+        (second.linked, second.error.raw_os_error()),
+        (false, Some(libc::ENOSPC)),
+        "the call made no link"
+    );
+    assert!(
+        own(dir, "record").unwrap(),
+        "the first install is still held"
+    );
+    assert_eq!(read(dir, "record").unwrap().as_deref(), Some("one\n"));
+    assert_eq!(inode(&dir.join("record")), first, "by its inode");
+
+    use super::binding::{RecordStep, Scripted};
+    let other = Scratch::new();
+    let dir = other.path();
+    let unsynced = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let install = || lodged_held(dir, "record", b"one\n");
+    let (linked, _) = super::owner_tests::scripted(unsynced, Box::new(|_| {}), install);
+    let linked = linked.unwrap_err();
+    assert_eq!(
+        (linked.linked, linked.error.raw_os_error()),
+        (true, Some(libc::EIO)),
+        "the call linked its file ahead of the failed sync"
+    );
+    assert!(own(dir, "record").unwrap(), "and holds it for its removal");
+    remove_own(dir, "record").unwrap();
+    assert_eq!(names(dir), Vec::<String>::new());
 }

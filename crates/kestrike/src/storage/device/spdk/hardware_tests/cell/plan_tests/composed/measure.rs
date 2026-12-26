@@ -433,8 +433,10 @@ pub(super) fn published(held: &Path, text: &str) -> Result<Pinned, String> {
     match state::lodged_held(held, COMPOSED, text.as_bytes()) {
         Ok(true) => Ok(copy),
         Ok(false) => Err(unpublished(state::another(held, COMPOSED))),
-        Err(error) => {
-            let _ = state::remove_own(held, COMPOSED);
+        Err(state::Unlodged { linked, error }) => {
+            if linked {
+                let _ = state::remove_own(held, COMPOSED);
+            }
             Err(unpublished(error))
         }
     }

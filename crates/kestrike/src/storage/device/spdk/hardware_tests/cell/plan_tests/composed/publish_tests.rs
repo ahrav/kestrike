@@ -83,6 +83,36 @@ fn publication_installs_at_a_vacant_name_and_leaves_each_entry_that_stands_or_ar
 }
 
 #[test]
+fn a_publication_refused_ahead_of_its_link_leaves_the_one_this_process_made_before_it() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let copy = published(dir, TEXT).unwrap();
+    let first = inode(&dir.join(COMPOSED));
+    state::REFUSED.set(Some(libc::ENOSPC));
+    let refused = published(dir, "a second text\n").map(drop).unwrap_err();
+    assert!(
+        state::REFUSED.take().is_none(),
+        "premise: the link was refused"
+    );
+    assert_eq!(
+        refused,
+        format!("{COMPOSED} was not published: StorageFull")
+    );
+    let stands = std::fs::read_to_string(dir.join(COMPOSED)).ok();
+    assert_eq!(
+        stands.as_deref(),
+        Some(TEXT),
+        "the first publication's bytes"
+    );
+    assert_eq!(inode(&dir.join(COMPOSED)), first, "by its inode");
+    assert!(
+        state::own(dir, COMPOSED).unwrap(),
+        "and this process still holds it"
+    );
+    drop(copy);
+}
+
+#[test]
 fn retirement_removes_the_regular_file_it_opened_and_leaves_every_other_entry() {
     let scratch = Scratch::new();
     let dir = scratch.path();

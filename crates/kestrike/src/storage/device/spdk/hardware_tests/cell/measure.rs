@@ -272,7 +272,7 @@ pub(crate) fn mark(state: &Path, boot: &str) -> io::Result<()> {
         return state::sync_directory(state);
     }
     unstale(state, boot)?;
-    match state::lodged_held(state, UNSTOPPED, bytes)? {
+    match state::lodged_held(state, UNSTOPPED, bytes).map_err(|unlodged| unlodged.error)? {
         true => Ok(()),
         false if holds()? => Ok(()),
         false => Err(state::another(state, UNSTOPPED)),
@@ -1413,17 +1413,22 @@ pub(crate) fn custody_begun(state: &Path, boot: &str, early: bool) -> Result<(),
     if !early {
         return Ok(());
     }
+    let unlinked = |error| state::Unlodged {
+        linked: false,
+        error,
+    };
     let lodged = unstale(state, boot)
+        .map_err(unlinked)
         .and_then(|()| state::lodged_held(state, UNSTOPPED, boot.as_bytes()))
         .and_then(|own| match own {
             true => Ok(()),
-            false => Err(state::another(state, UNSTOPPED)),
+            false => Err(unlinked(state::another(state, UNSTOPPED))),
         });
-    lodged.map_err(|error| {
+    lodged.map_err(|state::Unlodged { linked, error }| {
         let unwritten = format!("{UNSTOPPED}: {:?}", error.kind());
-        let cleaned = match state::replaced(&error) {
-            true => Ok(()),
-            false => state::remove_own(state, UNSTOPPED),
+        let cleaned = match linked && !state::replaced(&error) {
+            true => state::remove_own(state, UNSTOPPED),
+            false => Ok(()),
         };
         Untenured::refused(match cleaned {
             Ok(()) => unwritten,

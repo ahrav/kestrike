@@ -1045,7 +1045,7 @@ fn marked(dir: &Path, of: &Header) -> bool {
             ));
             false
         }
-        Err(error) => {
+        Err(state::Unlodged { error, .. }) => {
             told(format_args!(
                 "{TRIP} is not published: {PENDING}, which marks its publish as pending, is not \
                  proven durable: {:?}; the owner does not park",

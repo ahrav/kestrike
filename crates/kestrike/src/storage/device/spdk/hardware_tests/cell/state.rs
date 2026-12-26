@@ -249,16 +249,30 @@ pub(crate) fn lodged_first(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<(
 /// `lodged_held` installs as [`lodged`] does and, where it links its file to `dir/name`, keeps the file open in
 /// this process. [`own`] reads the entry at `dir/name` as this writer's while it is that file. The file stays held
 /// behind an error that leaves it at `dir/name`, so [`remove_own`] removes it.
-pub(crate) fn lodged_held(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<bool> {
-    let key = key(dir, name)?;
-    let Some(file) = linked(dir, name, bytes)? else {
+pub(crate) fn lodged_held(dir: &Path, name: &str, bytes: &[u8]) -> Result<bool, Unlodged> {
+    let unlinked = |error| Unlodged {
+        linked: false,
+        error,
+    };
+    let key = key(dir, name).map_err(unlinked)?;
+    let Some(file) = linked(dir, name, bytes).map_err(unlinked)? else {
         return Ok(false);
     };
     let settled = settled(dir, name, &file);
     if !settled.as_ref().is_err_and(gone) {
         hold(key, file);
     }
-    settled.map(|()| true)
+    let linked = true;
+    settled
+        .map(|()| true)
+        .map_err(|error| Unlodged { linked, error })
+}
+
+/// `linked` is true when the failed [`lodged_held`] call linked its own file at the name before `error`. A caller removes the entry through [`remove_own`] only then, since the held file under that name can belong to an earlier call.
+#[derive(Debug)]
+pub(crate) struct Unlodged {
+    pub(crate) linked: bool,
+    pub(crate) error: io::Error,
 }
 
 /// `gone` reads true for the two errors of [`installed`] that say the name no longer holds the file.
