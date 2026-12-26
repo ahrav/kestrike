@@ -676,12 +676,15 @@ fn two_declarations_whose_inner_cfgs_one_build_compiles_are_two_scopes_and_a_fau
     }
 }
 
+/// An include inside a scope that the build leaves out stays as written whatever its file:
+/// each module here also includes a file that does not stand, which a strict splice refuses
+/// where it takes the include, and the left-out module's is neither opened nor refused.
 #[test]
 fn the_sibling_file_of_a_last_scope_is_opened_by_the_build_that_compiles_the_scope_alone() {
     let scratch = Scratch::new("lane-sibling-left-out");
     let source = scratch.0.join("src");
     std::fs::create_dir(&source).unwrap();
-    let text = "mod wide {\n    #![cfg(target_arch = \"x86_64\")]\n    include!(\"wide_part.rs\");\n}\nmod narrow {\n    #![cfg(target_arch = \"aarch64\")]\n    include!(\"narrow_part.rs\");\n}\n";
+    let text = "mod wide {\n    #![cfg(target_arch = \"x86_64\")]\n    include!(\"wide_part.rs\");\n    include!(\"absent.rs\");\n}\nmod narrow {\n    #![cfg(target_arch = \"aarch64\")]\n    include!(\"narrow_part.rs\");\n    include!(\"absent.rs\");\n}\n";
     let returned: &[u8] = b"// note\r#[test]\nfn held() {}\n";
     written(
         &scratch,
