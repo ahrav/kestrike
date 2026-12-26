@@ -23,10 +23,14 @@
 //! Under the lab cfg the binary also answers the two words of its lab module (`lab`), `init` and `reset`, behind
 //! its lab line. The two construct no gate, serve no volume and open no device; each loads the configuration its
 //! command line names and works on the files and the store records that the lab module's documentation lists.
-//! The third word, `run` of the module `run`, judges the command line of one incarnation of an owner, the
-//! configuration that line names and that configuration's key file, and ends there: it builds no start value,
-//! takes no lock, constructs no gate and opens no device, store or port, so no build of this binary starts an
-//! owner.
+//! The third word, `run` of the module `run`, runs one incarnation of an owner. It judges its command line,
+//! the configuration that line names, that configuration's key file and the values its start is planned from,
+//! reads the mark of the boot under the state directory's owner lock, constructs both gates from the
+//! qualification of the state directory's verified assignment, and serves the volume of its mappings through
+//! the incarnation function, behind the bound claim of the mapped device entry. The mappings file's format
+//! holds no mark of the instance a bind bound, so that claim is refused for an entry read from the file: no
+//! `run` passes it on any host, and one that reaches it ends behind its gates and ahead of the dataplane's
+//! first acquisition.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -59,11 +63,14 @@ const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the
 ///
 /// The three signals a write to a descriptor can be answered with are set ignored first, ahead of the lab line
 /// and of all three words (`ignore_write_signals`). `init` writes its provisioning files while it holds the
-/// owner lock, and every word writes its lines with no lock held, `init` and `reset` behind the lock's
-/// release; each such write can meet a file at its size limit, a pipe whose reader closed, or a terminal that
+/// owner lock. `init` and `reset` write their lines behind the lock's release, and so does `run` its last
+/// line, but for a run whose release was held, which keeps the lock to its end. Under the lock `run` writes
+/// the lines its incarnation hands to its two handoffs, whose drain threads write them, the one line of a
+/// process it keeps, and the native environment its own log. Each such write can meet a
+/// file at its size limit, a pipe whose reader closed, or a terminal that
 /// stops a background writer. With the three ignored, a write at the limit or to the closed pipe fails as a
 /// write and one to the terminal goes through, the lab line's among them: none of the three signals ends or
-/// stops `init` under the lock, and a word's status stands behind a line its stream refused.
+/// stops `init` or `run` under the lock, and a word's status stands behind a line its stream refused.
 ///
 /// Where a signal's action cannot be set, the lab line is still written first and no word is tried: the line
 /// that says so goes to standard error behind the lab line and the status is the lab module's for a command

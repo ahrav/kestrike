@@ -195,6 +195,20 @@ pub(crate) fn marked_set(volume: VolumeRecord) -> VolumeRecord {
     marked_for(marked(volume), b_host())
 }
 
+pub(crate) fn standby_rows(store: &Shared, shard: crate::net::ownership::Shard) -> Vec<String> {
+    let record = restart_tests::shard_now_of(store, shard);
+    let held = crate::storage::store_tests::client(store)
+        .read::<VolumeRecord>(Key::Volume(record.active))
+        .unwrap()
+        .into_value();
+    let live = record.standby.and_then(|standby| held.live(standby));
+    let bound = live.and_then(|seq| held.event(seq)?.instance);
+    bound
+        .iter()
+        .map(|bound| bound.as_str().to_owned())
+        .collect()
+}
+
 /// The fixture uses the production takeover fence.
 pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
     fence_among(store, shard, |_| true);
@@ -251,13 +265,16 @@ pub(crate) fn fence_among(
             .deposition(&gate, shard, target, standby, host, &[])
             .unwrap();
         if witness.ended().is_some() {
+            let newest = || Ok(standby_rows(store, shard));
             steps
-                .mark_deposed(&gate, &witness, &[], &listings, timing)
+                .mark_deposed(&gate, &witness, &[], &listings, timing, newest)
                 .unwrap();
         } else {
             let ended = steps.detachable(&record, record.active, host, &[]).unwrap();
             steps
-                .release_attach(&gate, &record, &ended, &listings, timing, &[])
+                .release_attach(&gate, &record, &ended, &listings, timing, &[], || {
+                    Ok(Vec::new())
+                })
                 .unwrap();
         }
     }
@@ -304,8 +321,9 @@ pub(crate) fn mark_of(store: &Shared, shard: crate::net::ownership::Shard) {
         requested: 0,
         settle: 1,
     };
+    let newest = || Ok(standby_rows(store, shard));
     steps
-        .mark_deposed(&gate, &witness, &[], &listings, timing)
+        .mark_deposed(&gate, &witness, &[], &listings, timing, newest)
         .unwrap();
 }
 
@@ -1412,8 +1430,9 @@ fn a_fence_whose_write_back_got_no_reply_holds_the_takeover_until_a_later_write_
             requested: 0,
             settle: 1,
         };
+        let newest = || Ok(standby_rows(&store, shard()));
         steps
-            .mark_deposed(&gate, &fence, &[], &listings, timing)
+            .mark_deposed(&gate, &fence, &[], &listings, timing, newest)
             .unwrap();
         let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
         takeover_of(&store, c_host())
@@ -1541,7 +1560,8 @@ fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_refuse
             requested: 0,
             settle: 1,
         };
-        (steps.mark_deposed(&gate, &fence, &[], &listings, timing)).unwrap();
+        let newest = || Ok(standby_rows(&st, shard()));
+        (steps.mark_deposed(&gate, &fence, &[], &listings, timing, newest)).unwrap();
         let writes = st.0.borrow().commit_count(&Key::Shard(shard()));
         assert_eq!(writes, 1, "no write-back of the shard record commits");
         bump()
@@ -5816,7 +5836,15 @@ fn a_late_register_under_a_dropped_key_does_not_strand_the_takeover() {
                 settle: 300,
             };
             reconciler
-                .release_attach(&gate, &shard_now(&store), &witness, &listings, settle, &[])
+                .release_attach(
+                    &gate,
+                    &shard_now(&store),
+                    &witness,
+                    &listings,
+                    settle,
+                    &[],
+                    || Ok(Vec::new()),
+                )
                 .unwrap();
             fence_owner(&store);
         }
