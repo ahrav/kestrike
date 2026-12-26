@@ -2001,7 +2001,14 @@ fn an_issued_receipt_s_recorded_volume_with_no_status_value_leaves_its_own_shard
 
 fn name_shard_2(store: &Shared, volume: VolumeId, state: VolumeState) {
     let mut reconciler = reconciler(store);
-    reconciler.provision(id(2), volume, layout()).unwrap();
+    reconciler
+        .provision(
+            id(2),
+            volume,
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
+        .unwrap();
     let mut client = owner(store);
     let read = client.read::<VolumeRecord>(Key::Volume(volume)).unwrap();
     let next = VolumeRecord {
@@ -2024,7 +2031,14 @@ fn every_other_volume_counts_beside_an_issued_receipt_s_recorded_volume() {
             "a record that names another shard",
             |store| {
                 let mut reconciler = reconciler(store);
-                reconciler.provision(id(1), orphan(), layout()).unwrap();
+                reconciler
+                    .provision(
+                        id(1),
+                        orphan(),
+                        layout(),
+                        crate::failover::records::Reach::Shared,
+                    )
+                    .unwrap();
             },
             1,
         ),

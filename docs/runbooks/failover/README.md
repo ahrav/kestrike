@@ -1313,6 +1313,12 @@ which can quote a key, go nowhere. The `sh -c` takes `{directory_file}` as `"$1"
 `$new` as `"$3"`. Where the part prints no `prepared`, the name that this edit made is the one that `echo "$new"`
 prints: stop.
 
+An edit of `disks` keeps two rules that no check of the file holds. A disk's `units`, of 4,096 bytes each, come to no
+less than the `volume_bytes` that the owner of a shard on it is configured with. Each volume of reach `instance` or
+`attached` in the zone, in service or free, stays in the list until its volume record reads `Retired`, since a disk
+that a create left for a shard is found among the listed disks alone. Step 3 of RB-control-plane still takes entries
+out to repair a refused file, and a later edit lists them again.
+
 Go on from part 4 only behind exit 0 and a first line that holds both of these:
 
 - It names `{directory_file}` as the file last admitted, behind the words `a loop that last admitted directory file`.

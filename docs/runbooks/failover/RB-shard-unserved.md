@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 8 |
+| Revision | 9 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -155,7 +155,7 @@ shard, and hears nothing of it while its clock stands still.
 | Class `Fresh`, attempts 0 | The first owner of this generation never served | [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request) |
 | Class `Served` with `unserved_past` true, or with a number in `unserved_us` on the first document behind a start's warm-up, and the owner's entry reads `entries.withheld` true | The owner withholds and answers every read as a miss | [RB-store-degraded](RB-store-degraded.md#step-1-confirm-the-outage) |
 | Class `Served` on either of those two readings, and the owner's entry reads `entries.serving` `serving`, `entries.withheld` false and `entries.refusal` null | Nothing by this report: the class is of a fresh report, and the flag or the count can be of an outage that ended ahead of it | [Step 4](#step-4-confirm-service) |
-| Class `Silent` | The owner's report is stale or holds no entry of the shard | The rows `shard-silent` and `producer-missing` of [RB-route-telemetry](RB-route-telemetry.md#decision-table) |
+| Class `Silent` | The owner's report is stale or holds no entry of the shard at the record's tenure; where it holds a parked entry of the shard with a null tenure, go to [RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields) | The rows `shard-silent` and `producer-missing` of [RB-route-telemetry](RB-route-telemetry.md#decision-table) |
 
 ### Step 3: Read a volume record that names another shard
 
@@ -166,25 +166,25 @@ shard, and hears nothing of it while its clock stands still.
 - **Action:** decode three records ([reading a store record](README.md#reading-a-store-record)): the shard record
   (`kestrike-record 'shard#<shard>'`), its active volume's record (`kestrike-record 'volume#<volume id>'`) and the
   record of the shard that the volume record names. Compare the third record's `active:` and `spare:` lines with the
-  volume id. The owner parks on this pair with no entry in its report, the loop plans no enrollment, no fence and no
+  volume id. The owner parks on this pair with no entry in its report, or, on a shard of single reach whose sequence met the
+  name, with an entry of check `volume`; the loop plans no enrollment, no fence and no
   takeover over the volume, and no flip takes it as a spare. Where the volume reads lost, the row reads `Replacing` and
   no replacement goes on: each tick's step ends in `Step(ForeignVolume)`, which `zones.events.errors.foreign-volume`
   counts, and it writes no receipt and creates no volume. A receipt that stood before stays as it is, and the row's
   `phase` prints it. At `Issued` its create may have made a volume that no record names yet. At `Created` the row's
   `volume` names one. Record either volume with the evidence: the loop neither uses nor retires it until the name is
   corrected, and goes on from the receipt then.
-- **Expected invariant:** the pair stands. No create and no flip of this tree makes it: a create names the
-  shard of its own receipt or, for a shard's first volume, the shard whose record the same flow then creates, a flip
-  names its own shard on the volume it displaces, and a volume record keeps the name
-  it was given (SHARD-FROM-RECORDS in `failover/reconcile.rs`). The generation change of a single-reach shard can leave
-  it: `Reconciler::supersede` names the successor volume in the shard record ahead of that volume's create, and where
-  another shard's create stored the volume's record first, the change ends `Conflict` behind its own write. No shipped
-  binary calls it. So the state is no move under way, and waiting ends nothing.
+- **Expected invariant:** the pair stands. No create, no flip and no generation change of this tree makes it: a create
+  names the shard of its own receipt or, for a shard's first volume, the shard whose record the same flow then creates, a flip
+  names its own shard on the volume it displaces, `Reconciler::supersede`
+  moves a single-reach shard only to a created volume whose record names that shard, and a volume record keeps the name
+  it was given (SHARD-FROM-RECORDS in `failover/reconcile.rs`). So the state is no move under way, and waiting ends
+  nothing.
   - The named shard's record names the volume active or spare: two shards claim one volume.
   - It names the volume in neither place: a writer outside this tree's steps created the shard record over a
     volume that the named shard had left (`Reconciler::create_shard` creates a shard record only under the
     witness of `Reconciler::provision_first`, whose create stored that volume's record naming the same shard),
-    a generation change of this shard met the named shard's create as above, or one of the two records is damaged.
+    or one of the two records is damaged.
 - **Timeout:** none.
 - **Deviation:** the `shard:` line names this shard or none: the pair is gone, and the row changes with the next
   survey. A record cannot be read or decoded: take nothing from it.

@@ -242,12 +242,20 @@ fn other_device_refused(held: Option<Label>) {
     let other = other_device();
     let run = unchanged(&other, || bring_up_over(&other, held, &[]));
     assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{held:?}");
-    assert!(held_short(&run), "{held:?}: {run:?}");
+    assert!(device_refused(&run), "{held:?}: {run:?}");
     assert_eq!(run.label, held, "a refusal writes no label");
 }
 
 pub(super) fn held_short(run: &Run) -> bool {
     held(run) && run.readiness != Readiness::Live
+}
+
+pub(super) fn device_refused(run: &Run) -> bool {
+    let Rising::Short(Exit::Refused(crate::host::Refusal::Device { outcome, .. })) = &run.rising
+    else {
+        return false;
+    };
+    *outcome == run.outcome && run.readiness != Readiness::Live
 }
 
 #[test]
@@ -1088,7 +1096,7 @@ fn each_device_at_the_cut(own: &Media, held: Option<Label>, own_ends: impl Fn(&R
                 blank.writes, 0,
                 "a blank device under a committed label is refused unwritten"
             );
-            assert!(held_short(&blank), "{blank:?}");
+            assert!(device_refused(&blank), "{blank:?}");
         }
         _ => {
             let id = enrolled(&blank);
@@ -1098,7 +1106,7 @@ fn each_device_at_the_cut(own: &Media, held: Option<Label>, own_ends: impl Fn(&R
     let other = cut_with(own, Some(other_device()));
     let run = unchanged(&other, || bring_up_after(&other, (held, 1), &[]));
     assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{held:?}");
-    assert!(held_short(&run), "{run:?}");
+    assert!(device_refused(&run), "{run:?}");
     assert_eq!(run.label, held, "a refusal writes no label");
 }
 
@@ -1306,7 +1314,9 @@ fn a_root_at_another_layout_s_position_holds_the_bring_up_short_of_live_with_no_
     ] {
         let run = unchanged(&device, || bring_up_over(&device, held, &[]));
         assert_eq!(run.outcome, ended, "{held:?}");
-        assert!(held_short(&run), "{held:?}: {run:?}");
+        let (holds, parks) = (held_short(&run), device_refused(&run));
+        let other = ended == MetadataOutcome::OtherDevice;
+        assert_eq!((holds, parks), (!other, other), "{held:?}: {run:?}");
         assert_eq!(run.label, held, "the label stays as it stood");
         assert_eq!(run.write_requests, 0, "{held:?}: no label write is issued");
     }
@@ -1334,6 +1344,20 @@ fn live_then<T>(
     store: &crate::storage::store::sim::Shared,
     held: impl FnOnce(&Run) -> T,
 ) -> (Run, T) {
+    live_moving(tenure, control, store, false, held)
+}
+
+fn live_moving<T>(
+    tenure: Tenure<
+        '_,
+        crate::storage::test_platform::TestPlatform,
+        crate::storage::device::sim::SimDisk,
+    >,
+    control: &SimControl,
+    store: &crate::storage::store::sim::Shared,
+    moved: bool,
+    held: impl FnOnce(&Run) -> T,
+) -> (Run, T) {
     let world = World::over(store.clone());
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
@@ -1352,7 +1376,8 @@ fn live_then<T>(
     );
     let mut owner =
         started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
-    let run = inline(|| rise_to_end(&mut owner, control, &gate, &mut renewal, &world));
+    let moving = (&world, 0, moved);
+    let run = inline(|| rise_moving(&mut owner, control, &gate, &mut renewal, moving));
     let then = held(&run);
     drop(owner);
     (run, then)
@@ -1682,10 +1707,8 @@ fn a_warm_open_beside_a_root_at_another_layout_s_position_is_refused_with_nothin
         clean.label, stored,
         "premise: the shard record stores the committed label"
     );
-    for (format, ended) in [
-        (FormatId([0x5c; 16]), MetadataOutcome::OtherDevice),
-        (own, MetadataOutcome::FormatMismatch),
-    ] {
+    let ended = MetadataOutcome::FormatMismatch;
+    for format in [FormatId([0x5c; 16]), own] {
         let (run, restored, kept) = warm_run_over(Labeled::Committed(own), |bytes| {
             let root = root_of_unit(16_384, format, 3, crate::storage::Slot::B);
             bytes[16_384..32_768].copy_from_slice(&root);
@@ -1724,7 +1747,7 @@ fn a_warm_open_under_a_committed_label_loads_its_entries_and_a_device_of_another
     assert_eq!(refused.outcome, MetadataOutcome::OtherDevice, "{refused:?}");
     assert_eq!(refused.writes, 0);
     assert_eq!(resident, 0, "a refused device loads nothing");
-    assert!(held_short(&refused));
+    assert!(device_refused(&refused));
     for label in [Labeled::Unlabeled, Labeled::Pending(own)] {
         let (run, resident) = warm_run(label);
         assert_eq!(
@@ -2481,7 +2504,7 @@ fn an_unanswered_label_write_is_rerun_on_the_same_store_as_its_cut_states() {
         let other = other_device();
         let run = unchanged(&other, || rerun(&store, &other));
         assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{commit}");
-        assert!(held_short(&run), "{commit}: {run:?}");
+        assert!(device_refused(&run), "{commit}: {run:?}");
     }
     for commit in [true, false] {
         let store = single_store();
@@ -2506,14 +2529,14 @@ fn an_unanswered_label_write_is_rerun_on_the_same_store_as_its_cut_states() {
         if commit {
             let run = unchanged(&blank, || rerun(&store, &blank));
             assert_eq!(run.outcome, MetadataOutcome::BlankDevice, "{run:?}");
-            assert!(held_short(&run), "{run:?}");
+            assert!(device_refused(&run), "{run:?}");
         } else {
             assert_ne!(enrolled(&rerun(&store, &blank)), label.id);
         }
         let other = other_device();
         let run = unchanged(&other, || rerun(&store, &other));
         assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{commit}");
-        assert!(held_short(&run), "{commit}: {run:?}");
+        assert!(device_refused(&run), "{commit}: {run:?}");
     }
     for write in [1, 2] {
         use crate::host::recover_reach_tests::{recovered, tenure};

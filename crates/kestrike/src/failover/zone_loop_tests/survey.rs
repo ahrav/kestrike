@@ -70,16 +70,16 @@ fn hosts() -> Vec<HostEntry> {
 }
 
 pub(super) struct Scene {
-    listing: Listing,
-    verdicts: BTreeMap<u64, HostEvidence>,
-    reports: BTreeMap<u64, HostReport>,
+    pub(super) listing: Listing,
+    pub(super) verdicts: BTreeMap<u64, HostEvidence>,
+    pub(super) reports: BTreeMap<u64, HostReport>,
     /// The loop time of a host's last report advance; a host absent from the map stamps its advance in the survey
     /// that plans.
     advanced: BTreeMap<u64, Option<u64>>,
     /// The loop time of a host's last answered report read ahead of that advance; a host absent from the map
     /// answered in the survey that plans.
     preceded: BTreeMap<u64, Option<u64>>,
-    shards: Vec<ShardRecords>,
+    pub(super) shards: Vec<ShardRecords>,
     census: Census,
     volumes: Vec<ListedVolume>,
 }
@@ -240,6 +240,7 @@ impl Scene {
                 .map(|records| shard_entry(records.record.shard.get()))
                 .collect(),
             hosts,
+            disks: Vec::new(),
         };
         let numbers = listing.hosts.iter().map(|entry| entry.host.get());
         Self {
@@ -270,7 +271,7 @@ impl Scene {
         )
     }
 
-    fn observation(&self) -> Observation {
+    pub(super) fn observation(&self) -> Observation {
         // `plan` reads each shard's `active` as the volume record of its record's active volume.
         for ShardRecords { record, active, .. } in &self.shards {
             assert_eq!(active.volume, record.active, "shard {}", record.shard.get());
@@ -315,6 +316,7 @@ impl Scene {
             zone: Ok(ZoneView {
                 directory,
                 hosts,
+                terminated: Vec::new(),
                 volumes: Ok(self.volumes.clone()),
                 sighted: Vec::new(),
                 census: Ok(self.census.clone()),
@@ -6926,7 +6928,14 @@ fn an_initial_read_removes_the_clock_its_impaired_volume_opened() {
         .unwrap();
     let open = Client::open(AsReconciler(fixture.store.clone()), MemLog::default());
     let mut reconciler = Reconciler::new(open.unwrap());
-    reconciler.provision(shard(2), volume(2), layout()).unwrap();
+    reconciler
+        .provision(
+            shard(2),
+            volume(2),
+            layout(),
+            crate::failover::records::Reach::Shared,
+        )
+        .unwrap();
     reconciler.record_attach(volume(2), owner, ERA).unwrap();
     let impaired = VolumeCondition {
         state: ListedVolumeState::InUse,

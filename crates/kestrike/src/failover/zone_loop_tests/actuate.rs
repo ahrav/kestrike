@@ -2120,6 +2120,7 @@ fn a_fresh_host_the_loop_designates_takes_the_retained_volume_over() {
             store_record().shard,
             spare.0,
             crate::failover::sim::layout(),
+            crate::failover::records::Reach::Shared,
         )
         .unwrap();
     provisioner

@@ -1552,6 +1552,16 @@ pub(super) fn unheld_status(
     })
 }
 
+pub(super) fn device_status(key: (&Holder, Shard, Run), exit: &Exit) -> Option<Status> {
+    let Exit::Refused(Refusal::Device { outcome, tenure }) = exit else {
+        return None;
+    };
+    let read = (Some(Metadata::from(outcome)), RecoveryPart::UNAVAILABLE);
+    let mut status = early_end(key, (Phase::Parked, exit), Some(*tenure), read);
+    status.entry.as_mut()?.tenure = Some(held_tenure(*tenure)?);
+    Some(status)
+}
+
 /// The final status of an incarnation whose bring-up ended on a setup fault, ahead of its first turn (EARLY-END):
 /// `exit` is the [`Exit::Fault`] of a setup step that refused. The status has the phase `Starting` and no target,
 /// whichever sequence acquired the tenure: a restart, a fresh first acquisition or a standby's takeover, behind

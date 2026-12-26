@@ -823,7 +823,7 @@ earlier (`Outranks`).
 `RefuseOther` ends the open held with `OtherDevice` for a valid root under no
 label, a valid root of another ID under a pending label, or roots that do
 not carry a committed label, and `RefuseBlank` ends it held with
-`BlankDevice` for two invalid roots under a committed label. `Stop` ends the
+`BlankDevice` for two blank slots under a committed label. `Stop` ends the
 process at any step, so every cut of the enrollment is a state the next open
 decides from. A stop ahead of an enrollment's first root may leave that
 write with the device, and `LateFormat` lands it in the first slot at any
@@ -909,15 +909,18 @@ the root slots have no step, so a device enrolls at most once. `LateFormat`
 lands an enrollment's first root alone: a second root that lands late
 carries the ID its first root left, which a resumed enrollment writes
 again. No measurement shows that a device lands a write behind a later
-attach; the step states what the open decides where one does. A process that
+attach; the step states what the open decides where one does. A damaged slot has
+no state: under a committed label and beside no valid root of its ID, a blank slot
+of the model stands for a slot of zeros, and the code ends an open
+`SlotUnreadable` at a slot of other bytes that holds no root. A process that
 resumes with no open is left out: every tenure starts at `Attach`. The
-step's write-back behind a successor write whose reply is unknown
-(`settle_successor` in `failover/reconcile.rs`) has no step: it writes the
-read record back at the read's version, which raises the store's version
-and changes no field, and each step of the model that raises the version
-(`Draw`, `Commit` and `Succeed`) also changes the label or the generation, so
-the model check covers no interleaving of that write with a decider, an
-owner's label write or a parked successor write.
+write-back of the shard record ahead of a retirement (`retire_single` in
+`failover/reconcile.rs`) has no step: it raises the store's version and
+changes no field, and each step of the model that raises the version
+(`Draw`, `Commit` and `Succeed`) also changes the label or the generation.
+The model check therefore covers no interleaving of that write with a
+decider, an owner's label write or a parked successor write; `A1` of
+`quint/succession.qnt` is that write.
 
 The invariants are over served state, apart from `EnrollsOneDevice` and
 `RecordNotBelowEnrolled`, which read the record and `home` and can fail
@@ -937,8 +940,9 @@ that performs it, or to a declared abstraction, in one row of
 of what a pass shows. Nine actions are anchored: `Draw`, `Resume`, `Admit`,
 `RefuseOther` and `RefuseBlank` to the label compare of the cold decision
 (`decide_under`), the last three also to the compare ahead of a warm load
-(`warm_gate_under`), and `Admit` and `RefuseOther` to the pair both compares
-read (`under`); `Draw` and `Commit` to the two label writers; and
+(`warm_gate_under`), `Admit` and `RefuseOther` to the pair both compares
+read (`under`), and the two refusals to the rule both take under a
+committed label (`unowned`); `Draw` and `Commit` to the two label writers; and
 `Decide`, `Succeed` and `Lose` to the successor step, its rule and its
 writer. The other twelve are abstractions, each with its reason in its row.
 The
