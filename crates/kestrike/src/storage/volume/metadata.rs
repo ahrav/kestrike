@@ -844,7 +844,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 if target == Target::Slot {
                     // A read the device refused for good counts as unread; the reader decides the load.
-                    self.slot_read(range, None);
+                    self.slot_read(range, super::warm::SlotEnd::Failed);
                     return 0;
                 }
                 if let Target::Probe { slot, .. } = target {
@@ -1011,7 +1011,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             (Terminal::Read { done, .. }, Target::Slot) => {
                 metadata.commands[cell] = None;
                 let len = recorded.range.byte_len() as usize;
-                self.slot_read(recorded.range, Some(&done.bytes()[..len]));
+                let end = super::warm::SlotEnd::Read(&done.bytes()[..len]);
+                self.slot_read(recorded.range, end);
             }
             (ended, Target::Slot) => {
                 metadata.commands[cell] = None;
@@ -1021,10 +1022,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         if status.unrecovered_read()
                 );
                 drop(ended);
-                match unreadable {
-                    true => self.slot_unreadable(recorded.range),
-                    false => self.slot_read(recorded.range, None),
-                }
+                let end = match unreadable {
+                    true => super::warm::SlotEnd::Unreadable,
+                    false => super::warm::SlotEnd::Failed,
+                };
+                self.slot_read(recorded.range, end);
             }
             (terminal @ Terminal::Written { .. }, _) => {
                 let persisted = Persisted::of(&terminal, &recorded, &metadata.area);

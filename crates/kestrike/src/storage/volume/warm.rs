@@ -302,6 +302,12 @@ pub(super) fn read_len(buffer_len: u32, max_transfer: u32) -> u64 {
     1 << room.ilog2()
 }
 
+pub(super) enum SlotEnd<'b> {
+    Read(&'b [u8]),
+    Failed,
+    Unreadable,
+}
+
 /// The warm bootstrap's read: the reader over the named slot and the suffix blocks, the window charge each read
 /// holds, and the source, whose coverage the stage takes.
 pub(super) struct Read {
@@ -1514,33 +1520,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Takes the bytes of a completed slot read of `range`, or counts it unread for a failed one, and dispatches the
     /// window job under the read's charge; a suffix read releases the charge. A terminal after the attempt ended
     /// changes nothing, its charge released by the cancel.
-    pub(super) fn slot_read(
-        &mut self,
-        range: super::super::device::DeviceRange,
-        bytes: Option<&[u8]>,
-    ) {
-        self.slot_ended(range, bytes, false);
-    }
-
-    pub(super) fn slot_unreadable(&mut self, range: super::super::device::DeviceRange) {
-        self.slot_ended(range, None, true);
-    }
-
-    fn slot_ended(
-        &mut self,
-        range: super::super::device::DeviceRange,
-        bytes: Option<&[u8]>,
-        unreadable: bool,
-    ) {
+    pub(super) fn slot_read(&mut self, range: super::super::device::DeviceRange, end: SlotEnd<'_>) {
         // The cancel released the read's charge, so a terminal after it copies and replays nothing.
         let helpers = (self.metadata.helpers.as_mut()).filter(|helpers| helpers.accepting());
         let (Some(reading), Some(helpers)) = (self.metadata.reading.as_mut(), helpers) else {
             return;
         };
-        let work = match bytes {
-            Some(bytes) => reading.reader.completed_copy(range, bytes),
-            None if unreadable => reading.reader.unreadable(range),
-            None => reading.reader.failed(range),
+        let work = match end {
+            SlotEnd::Read(bytes) => reading.reader.completed_copy(range, bytes),
+            SlotEnd::Unreadable => reading.reader.unreadable(range),
+            SlotEnd::Failed => reading.reader.failed(range),
         };
         match work {
             Some(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
