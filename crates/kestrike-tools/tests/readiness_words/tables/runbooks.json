@@ -2167,7 +2167,7 @@
           "A run whose Acquire the controller refused leaves its registration alone",
           "An Acquire still pending at `T_PA` ends in the same `CommandFailed(Acquire)` with its outcome unknown",
           "SIGTERM asks a run to stop in order once the run has printed `owner serving until`",
-          "where one fails, the run exits 2 behind the same receipt line, and it takes the rule of an abrupt end",
+          "Where one of the three fails, the run exits 2 behind the same receipt line, and it takes the rule of an abrupt end",
           "Where the teardown succeeds, the receipt's last line, where the receipt takes it, reads `concluded: failed` and the run exits 1",
           "a stop between the two attaches of a start writes no line, since it comes ahead of the run line",
           "where the stop, the unregistration or the detach is refused, the last line, where the receipt takes it, reads `concluded: error` and the run exits 2",

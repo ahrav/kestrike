@@ -266,8 +266,9 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   and so does a partial receipt beside the receipt:
   start no run, release, bind or zeroing on the volume, and escalate to `{escalation_owner}` with the three
   lines, the receipt and that partial receipt. A partial receipt that the run made holds the run's lines, and
-  the receipt's name then holds what stood before the run: a line `kestrike-soak: this run's receipt is not
-  confirmed as its whole receipt`, ahead of the three lines of such a failure or of an error, says that the
+  the receipt's name then holds what stood before the run: a line
+  `kestrike-soak: this run's receipt is not confirmed as its whole receipt`,
+  ahead of the three lines of such a failure or of an error, says that the
   run's last receipt line or an earlier one did not reach the receipt. An operation refused behind a withdrawal on a volume that served reads `Withdrawn`
   with the withdrawal's cause.
 - A second failure inside the close: the first failure a run records is the run's, with one rule for its
