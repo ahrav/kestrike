@@ -380,7 +380,7 @@ enum VfioUnbind<'g> {
     /// device locks it still holds. Given a `HeldDirectory` for a device,
     /// each write of the restore requires that the device's address still
     /// names that directory, and the restore returns `Changed` otherwise.
-    Moved(Option<&'g HeldDirectory>),
+    Moved(&'g HeldDirectory),
     /// The devices whose VFIO group guard release holds.
     Guarded(&'g [&'g String]),
 }
@@ -1067,9 +1067,8 @@ impl<K: Kernel> Binder<K> {
             .host
             .check_unused_through(&controller.namespace, closing, asked, &pause)
             .map_err(BindError::Identity)?;
-        let function = self.host.pci(&controller.bdf);
-        let function = (self.host.kernel(&function))
-            .and_then(HeldDirectory::open)
+        let function = self
+            .function(&controller.bdf)
             .map_err(|error| match error.kind() {
                 io::ErrorKind::NotFound => BindError::Identity(IdentityError::NotFound),
                 _ => BindError::Identity(IdentityError::Attribute("device")),
@@ -1129,6 +1128,11 @@ impl<K: Kernel> Binder<K> {
     /// read to start its own pair and report any failure from that attempt.
     fn start_ip(&self) -> Option<IpShows<'_>> {
         IpShows::start(&self.kernel).ok()
+    }
+
+    fn function(&self, bdf: &str) -> io::Result<HeldDirectory> {
+        let address = self.host.pci(bdf);
+        self.host.kernel(&address).and_then(HeldDirectory::open)
     }
 
     fn names(&self, bdf: &str, function: &HeldDirectory) -> bool {
@@ -1633,7 +1637,7 @@ impl<K: Kernel> Binder<K> {
         request: &BindRequest<'_>,
         controller: Option<(DeviceRequest<'_>, Controller, DeviceState, File)>,
         eni: Option<(EniRequest<'_>, EniChecked)>,
-        moved: &mut Vec<(String, Option<HeldDirectory>)>,
+        moved: &mut Vec<(String, HeldDirectory)>,
         read: &Cell<Listings>,
         asked: &RefCell<Vec<&'static str>>,
     ) -> Result<(), BindError> {
@@ -1664,27 +1668,31 @@ impl<K: Kernel> Binder<K> {
             if geometry != (controller.sector_size, controller.capacity) {
                 return Err(BindError::Changed);
             }
-            moved.push((controller.bdf.clone(), Some(function)));
-            let held = moved.last().and_then(|(_, held)| held.as_ref());
-            self.move_to_vfio(&controller.bdf, KERNEL_DRIVER, Some(claim), held)?;
+            moved.push((controller.bdf.clone(), function));
+            if let Some((bdf, held)) = moved.last() {
+                self.move_to_vfio(bdf, KERNEL_DRIVER, Some(claim), held)?;
+            }
         } else {
             self.cover_session(session)?;
         }
         if let Some((eni, checked)) = eni {
             let bdf = checked.binding.eni.bdf.clone();
+            let function = self.function(&bdf).map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => BindError::Eni(EniError::NotFound),
+                _ => BindError::Eni(EniError::Attribute("device")),
+            })?;
             checkpoint::step("secondCapture", &bdf, || {
                 self.eni_second_check(&eni, request.posture, checked, read)
             })?;
             self.host
                 .check_wc_loaded(request.wc)
                 .map_err(BindError::Wc)?;
-            moved.push((bdf.clone(), None));
-            self.move_to_vfio(&bdf, ENA_DRIVER, None, None)?;
+            moved.push((bdf, function));
+            if let Some((bdf, held)) = moved.last() {
+                self.move_to_vfio(bdf, ENA_DRIVER, None, held)?;
+            }
         }
-        let left = |(bdf, held): &(String, Option<HeldDirectory>)| {
-            (held.as_ref()).is_some_and(|held| !self.names(bdf, held))
-        };
-        if moved.iter().any(left) {
+        if moved.iter().any(|(bdf, held)| !self.names(bdf, held)) {
             return Err(BindError::Changed);
         }
         Ok(())
@@ -1793,19 +1801,18 @@ impl<K: Kernel> Binder<K> {
         bdf: &str,
         driver: &str,
         claim: Option<File>,
-        function: Option<&HeldDirectory>,
+        function: &HeldDirectory,
     ) -> Result<(), BindError> {
-        let address = self.host.pci(bdf);
-        let directory = function.map(HeldDirectory::anchored);
-        let attribute = directory.as_deref().unwrap_or(&address);
+        let attribute = function.anchored();
         self.write("override", bdf, attribute.join("driver_override"), VFIO)?;
         self.write("unbind", bdf, self.host.unbind_file(driver), bdf)?;
         drop(claim);
         self.write("bind", bdf, self.host.bind_file(VFIO), bdf)?;
         self.expect("bind", bdf, VFIO, Some(VFIO))?;
-        match function {
-            Some(function) if !self.names(bdf, function) => Err(BindError::Changed),
-            _ => Ok(()),
+        if self.names(bdf, function) {
+            Ok(())
+        } else {
+            Err(BindError::Changed)
         }
     }
 
@@ -1814,11 +1821,11 @@ impl<K: Kernel> Binder<K> {
     fn restore_moved(
         &self,
         mappings: &Mappings,
-        moved: &[(String, Option<HeldDirectory>)],
+        moved: &[(String, HeldDirectory)],
     ) -> Result<(), BindError> {
         let held = |bdf: &String| {
             let found = moved.iter().find(|(moved, _)| moved == bdf);
-            found.map(|(_, held)| VfioUnbind::Moved(held.as_ref()))
+            found.map(|(_, held)| VfioUnbind::Moved(held))
         };
         let nvme = (mappings.nvme.as_ref())
             .and_then(|n| Some((n, held(&n.bdf)?)))
@@ -2218,7 +2225,7 @@ impl<K: Kernel> Binder<K> {
         unbind: VfioUnbind<'_>,
     ) -> Result<(), BindError> {
         let held = match unbind {
-            VfioUnbind::Moved(held) => held,
+            VfioUnbind::Moved(held) => Some(held),
             VfioUnbind::Guarded(_) => None,
         };
         let override_file = held.map_or_else(

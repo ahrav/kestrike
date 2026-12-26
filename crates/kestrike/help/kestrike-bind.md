@@ -495,23 +495,25 @@ read is recorded as the count read it, and an attach under that record
 refuses it.
 
 From ahead of the second check's last resolution a bind holds the
-directory of the controller's PCI function open. It writes the
-function's driver override through that directory, so the write
+directory of the controller's PCI function open, and from ahead of the
+ENI's second check the directory of the ENI's function. It writes each
+function's driver override through its directory, so the write
 reaches the function that was resolved or fails with
-`override failed`. Behind its `bind` step, and once more ahead of its
-return, it refuses with `Changed` unless the controller's address still
-names that directory. The rollback of a bind writes to the controller
-only while its address names that directory. Where the address names
-another function or none, the rollback writes nothing there, the bind
-answers `Unrestored` with `Changed` as its second code, and the record
-stays for a release. One limit stands. A driver's `unbind` and `bind`
-files take an address, so a function that takes the controller's
+`override failed`. Behind a device's `bind` step, and once more ahead
+of its return, the bind refuses with `Changed` unless the device's
+address still names that directory. The rollback of a bind writes to a
+device only while its address names that directory. Where the address
+names another function or none, the rollback writes nothing there, the
+bind answers `Unrestored` with `Changed` as its second code, and the
+record stays for a release. One limit stands. A driver's `unbind` and
+`bind` files take an address, so a function that takes a device's
 address between the bind's write of the override and its write of the
-unbind, two calls that follow each other, and that `nvme` holds by
-then, loses that driver to the bind's unbind. The bind then fails at
-its `bind` step, or answers `Changed` where that function's own
-override names `vfio-pci`. Its rollback writes nothing to that
-function, which stays off `nvme` until it is bound again.
+unbind, two calls that follow each other, and that the device's kernel
+driver holds by then, loses that driver to the bind's unbind. The bind
+then fails at its `bind` step, or answers `Changed` where that
+function's own override names `vfio-pci`. Its rollback writes nothing
+to that function, which stays off its kernel driver until it is bound
+again.
 
 A bind admits the ENI's network state only inside the domain release
 restores: its MTU, link state, global IPv4 addresses and main-table IPv4
@@ -914,8 +916,9 @@ these codes:
   names. A kernel count of an open file prints
   `Identity(OpenFile("<namespace>"))` with its words.
 - `Eni(<code>)`. `Management` is stated above. `NotFound`: the instance
-  metadata lists no interface of that ID, or no network device of this
-  host carries its MAC. `Primary`: the ENI is the instance's primary
+  metadata lists no interface of that ID, no network device of this
+  host carries its MAC, or the ENI's PCI function is gone from its
+  address ahead of the ENI's second check. `Primary`: the ENI is the instance's primary
   interface. `NextHop(<ip>)`: that next hop toward a peer stayed
   unresolved through the bind's rounds of solicitation.
   `Metadata("<path>")`: the instance metadata service
@@ -939,17 +942,17 @@ these codes:
   the bind refuses and leaves in place. `Limit("<what>")`: the metadata
   lists more interfaces than the bind reads (`listing`), or its requests
   ended past their bound (`deadline`).
-- `Changed`: at a bind, as the second code of `Unrestored`, the
-  controller's address names another function than the one the bind
+- `Changed`: at a bind, as the second code of `Unrestored`, a
+  device's address names another function than the one the bind
   held, or none, and the rollback wrote nothing there. At a bind, the
   request named another controller once a
   check of the volume's use had passed, in either of the bind's two
   checks; the device is off its kernel driver; the controller, its
   driver or its override differs between the two checks; the count
   behind the second check read another logical block size or another
-  size of the namespace than that check resolved; the controller's
+  size of the namespace than that check resolved; a device's
   address named another function behind the bind's driver writes, or
-  ahead of the bind's return, than the one the second check resolved;
+  ahead of the bind's return, than the one its second check resolved;
   or the ENI,
   its driver or its network configuration differs from its first check.
   At a release, the device sits on a driver that a release does not

@@ -8243,6 +8243,7 @@ fn a_patch_that_ends_in_a_carriage_return_fails_the_bind_at_its_record_before_an
 
 type Device = (&'static str, &'static str, &'static str);
 const CONTROLLER: Device = (BDF, "0x8061", "nvme");
+const ENA: Device = (ENI_BDF, "0xec20", "ena");
 
 fn exchanged(root: &Path, host: &Host, (bdf, device, _): Device, (driver, stated): (&str, &str)) {
     let address = host.pci(bdf);
@@ -8300,7 +8301,7 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
     const AT_THE_COUNT: Exchange = |binder, act| {
         binder.kernel.disk.before_call.replace(Some((0, act)));
     };
-    let rows: [Row; 5] = [
+    let rows: [Row; 9] = [
         (
             "the controller, no exchange",
             CONTROLLER,
@@ -8355,6 +8356,49 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
             )),
             BindEnd::Changed,
         ),
+        ("the ENI, no exchange", ENA, None, BindEnd::Bound),
+        (
+            "the ENI, ahead of the override write",
+            ENA,
+            Some((
+                |binder, act| {
+                    let at = "0000:00:06.0/driver_override";
+                    binder.kernel.before_write.replace(Some((at, act)));
+                },
+                ("ena", "(null)"),
+            )),
+            BindEnd::OverrideFailed,
+        ),
+        (
+            "the ENI, between the override write and the unbind, by a function whose override \
+             names vfio-pci",
+            ENA,
+            Some((
+                |binder, act| {
+                    binder
+                        .kernel
+                        .before_write
+                        .replace(Some(("ena/unbind", act)));
+                },
+                ("ena", "vfio-pci"),
+            )),
+            BindEnd::Changed,
+        ),
+        (
+            "the ENI, behind the bind write, by a function that stands on vfio-pci with its own \
+             user",
+            ENA,
+            Some((
+                |binder, act| {
+                    binder
+                        .kernel
+                        .after_write
+                        .replace(Some(("vfio-pci/bind", act)));
+                },
+                ("vfio-pci", "vfio-pci"),
+            )),
+            BindEnd::Changed,
+        ),
     ];
     let (mut seen, mut expected) = (Vec::new(), Vec::new());
     for (name, device, exchange, end) in rows {
@@ -8374,7 +8418,10 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
             };
             at(&binder, Box::new(act));
         }
-        let bound = bind_end(bind_volume(&binder, VOLUME, ALLOWLISTED));
+        let bound = bind_end(match driver {
+            "nvme" => bind_volume(&binder, VOLUME, ALLOWLISTED),
+            _ => bind_eni(&binder, None, &FakeMetadata::new()),
+        });
         let writes = binder.kernel.writes.borrow().clone();
         let moves: Vec<&str> = (writes.iter())
             .filter(|(file, _)| file.ends_with("/unbind") || file.ends_with("/bind"))
@@ -8387,9 +8434,10 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
         let marked = fs::read_to_string(left.join("driver_override")).ok();
         let standing = observed(&fixture, bdf);
         let vfio = Some("vfio-pci".to_owned());
+        let kernel_unbind = format!("{driver}/unbind");
         let (moved, record, mark, stands) = match (exchange, &end) {
             (None, _) => (
-                vec!["nvme/unbind", "vfio-pci/bind"],
+                vec![kernel_unbind.as_str(), "vfio-pci/bind"],
                 true,
                 None,
                 (vfio.clone(), vfio.clone()),
@@ -8401,7 +8449,7 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
                 (Some(driver.to_owned()), None),
             ),
             (Some(_), _) => (
-                vec!["nvme/unbind", "vfio-pci/bind"],
+                vec![kernel_unbind.as_str(), "vfio-pci/bind"],
                 true,
                 Some("vfio-pci\n"),
                 (vfio.clone(), vfio.clone()),
