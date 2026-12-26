@@ -578,6 +578,41 @@ fn a_read_that_the_image_refuses_ends_the_scan_with_exit_2_and_names_its_length_
     );
 }
 
+/// The front page shows the scan of the fixture `body.rec` from the repository's root: the command, and
+/// behind it the first four lines of the report, each behind `# `. The case runs that command there and
+/// holds the report's first four lines to the page's, so a change of a line's form that leaves the page as
+/// it was fails here. The report's other lines are the three the page names, and the scan exits 0.
+#[test]
+fn the_front_page_s_scan_of_a_fixture_shows_the_lines_the_scan_prints() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let page = fs::read_to_string(top.join("README.md")).unwrap();
+    let fixture = "crates/kestrike/src/storage/record/fixtures/body.rec";
+    let command = format!("\ntarget/release/kestrike-inspect --image {fixture}\n");
+    let (_, behind) = page
+        .split_once(&command)
+        .expect("the page shows the command on a line of its own");
+    let shown: Vec<&str> = behind
+        .lines()
+        .map_while(|line| line.strip_prefix("# "))
+        .collect();
+    assert_eq!(shown.len(), 4, "the page shows four lines: {shown:?}");
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+        .env_clear()
+        .current_dir(&top)
+        .args(["--image", fixture])
+        .output()
+        .unwrap();
+    assert_eq!(status(&output), Some(0), "{output:?}");
+    let report = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = report.lines().collect();
+    assert_eq!(lines[..4], shown[..]);
+    let rest: Vec<&str> = lines[4..]
+        .iter()
+        .map(|line| line.split_once(' ').map_or(*line, |(word, _)| word))
+        .collect();
+    assert_eq!(rest, ["unseen:", "authority:", "mapper:"]);
+}
+
 /// Image V represents the start of a volume: root blocks at 0 and 4,096, zeros to 32,768, then three
 /// checkpoint units, two delta blocks and three objects, each padded to whole units. The first object
 /// states a chunk length of 8,192 bytes and every other record 4,096.

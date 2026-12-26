@@ -138,6 +138,25 @@ directory's records: ahead of a first `check` of a directory that an earlier
 build wrote, read the entry conditions of
 [the runbook of the bind](docs/runbooks/failover/RB-bind-volume.md).
 
+`kestrike-inspect --image PATH` scans the image of a volume, a block device or
+a file, for records and prints one line for each. The tree holds a record to
+scan, the fixture of one object with a body of 3,000 bytes. Run from the
+repository's root, the scan prints the four lines below and three more, which
+open `unseen:`, `authority:` and `mapper:`, and exits 0:
+
+```sh
+target/release/kestrike-inspect --image crates/kestrike/src/storage/record/fixtures/body.rec
+# image "crates/kestrike/src/storage/record/fixtures/body.rec" (3116 bytes)
+# record at 0 metadata 0 body 3000 chunk-len 4096 len 3116 kind object key 090000000000000000000000000000000000000000000000000000000000003f slot 4 incarnation 1 session 4294991446 version 7 header-crc 6f69857a chunk-crcs [f1aaf908] valid
+# scanned [0, 3116) read-only: 1 units, 1 records found, 1 valid, 0 failed
+# roots: not read: the window leaves out bytes of [0, 32768)
+```
+
+The usage that the program prints for a command line it does not take states
+what each exit status of a scan shows. Step G3 of
+[the guide of the device route](docs/runbooks/failover/RB-route-device.md) is
+the scan of a volume's image.
+
 ## What needs a device
 
 A start of the hosted client needs a device. `kestrike-client serve` runs as
