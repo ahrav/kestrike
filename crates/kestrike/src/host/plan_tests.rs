@@ -979,11 +979,13 @@ fn tenure(
 struct Stepping {
     view_us: u64,
     period_only: bool,
+    store_us: u64,
 }
 
 const LAB: Stepping = Stepping {
     view_us: 50_000,
     period_only: false,
+    store_us: 0,
 };
 
 fn tenure_under(
@@ -1176,6 +1178,9 @@ fn tenure_under(
         let gates = (&gate, StandbyGate::qualified());
         let mut duties = Duties::new(gates, lane, records, plane, bounds, periods);
         duties.period_only = stepping.period_only;
+        if stepping.store_us > 0 {
+            duties.inline_lane().defer();
+        }
         if let Some((config, headroom)) = capture {
             let policy = CapturePolicy::new(config, live * ROUND_US * 1_000, &mut budget);
             let policy = policy.expect("the start's budget holds the policy's side list");
@@ -1187,6 +1192,9 @@ fn tenure_under(
         duties
     });
     let stop = AtomicBool::new(false);
+    let store_us = serving.map_or(0, |stepping| stepping.store_us);
+    let mut submits = std::collections::VecDeque::<u64>::new();
+    let mut free_at = 0_u64;
     let served = inline(|| {
         serve(
             &gate,
@@ -1213,7 +1221,25 @@ fn tenure_under(
                 control.tick(64);
                 now
             },
-            |owner, now| duties.as_mut().and_then(|duties| duties.turn(owner, now)),
+            |owner, now| {
+                let duties = duties.as_mut()?;
+                if store_us == 0 {
+                    return duties.turn(owner, now);
+                }
+                if let Some(&submit) = submits.front()
+                    && now >= submit.max(free_at) + 2 * store_us
+                {
+                    duties.inline_lane().release_deferred();
+                    submits.pop_front();
+                    free_at = now;
+                }
+                let exit = duties.turn(owner, now);
+                let waiting = duties.inline_lane().deferred_len();
+                while submits.len() < waiting {
+                    submits.push_back(now);
+                }
+                exit
+            },
             &mut std::io::sink(),
             u64::MAX,
         )
@@ -1770,18 +1796,18 @@ fn put_each(
     (published, refused)
 }
 
-fn loaded(config: &Config, peers: usize, stepping: Stepping) -> (u64, u64) {
+fn loaded(config: &Config, peers: usize, stepping: Stepping) -> (u64, u64, Option<u64>) {
     let plan = planned(config).expect("the configuration plans");
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let object = vec![0x5A_u8; 8192];
     let keys = config.keys_max as u64 / 2;
     let (mut uploads, mut sent) = (vec![None; peers], vec![0_u64; peers]);
     let (mut published, mut refused, mut rounds) = (0_u64, 0_u64, 0_u64);
-    let mut began = None::<u64>;
+    let (mut began, mut ahead) = (None::<u64>, None::<u64>);
     let script = &mut |round: &mut Round<'_, '_>| {
         rounds += 1;
         if !opened(&volume) {
-            if rounds == CEILING_ROUNDS + 1_000 {
+            if rounds == CEILING_ROUNDS + 5_000 {
                 round.stop.store(true, Ordering::Relaxed);
             }
             return;
@@ -1796,18 +1822,21 @@ fn loaded(config: &Config, peers: usize, stepping: Stepping) -> (u64, u64) {
         let began = *began.get_or_insert(rounds);
         let each = (&object[..], keys.min(8), rounds - began);
         let (more, fewer) = put_each(round, &mut uploads, &mut sent, each);
+        if fewer > 0 && ahead.is_none() {
+            ahead = Some(published + more);
+        }
         (published, refused) = (published + more, refused + fewer);
     };
     let fresh = (Role::Fresh, &volume);
     let serving = (peers, Some(stepping));
     let (exit, _) = tenure_under(&plan, config.volume_bytes, fresh, serving, script);
     assert_eq!(exit, Exit::Stopped);
-    (published, refused)
+    (published, refused, ahead)
 }
 
 #[test]
 fn two_clients_puts_below_the_journals_bound_are_each_published_at_the_lab_s_view_period() {
-    let (published, refused) = loaded(&six_keys(), 2, LAB);
+    let (published, refused, _) = loaded(&six_keys(), 2, LAB);
     assert_eq!(refused, 0, "{published} published");
     assert!(published >= 100, "{published} published");
 }
@@ -1818,7 +1847,7 @@ fn duties_that_step_at_the_period_alone_refuse_two_clients_puts_below_the_journa
         period_only: true,
         ..LAB
     };
-    let (published, refused) = loaded(&six_keys(), 2, stepping);
+    let (published, refused, _) = loaded(&six_keys(), 2, stepping);
     assert!(
         refused >= 10,
         "{refused} refused beside {published} published"
@@ -1832,7 +1861,7 @@ fn one_client_s_puts_below_the_journals_bound_are_each_published_at_a_view_perio
         view_us: 500_000,
         ..LAB
     };
-    let (published, refused) = loaded(&lab().0, 1, stepping);
+    let (published, refused, _) = loaded(&lab().0, 1, stepping);
     assert_eq!(refused, 0, "{published} published");
     assert!(published >= 800, "{published} published");
 }
@@ -1843,10 +1872,39 @@ fn duties_that_step_at_the_period_alone_refuse_a_client_s_puts_past_sixty_four_b
     let stepping = Stepping {
         view_us: 500_000,
         period_only: true,
+        ..LAB
     };
-    let (published, refused) = loaded(&lab().0, 1, stepping);
+    let (published, refused, _) = loaded(&lab().0, 1, stepping);
     assert!(
         refused >= 300,
+        "{refused} refused beside {published} published"
+    );
+}
+
+#[test]
+fn under_a_store_of_ten_milliseconds_a_client_s_puts_are_each_published_at_a_view_period_of_half_a_second()
+ {
+    let stepping = Stepping {
+        view_us: 500_000,
+        store_us: 10_000,
+        ..LAB
+    };
+    let (published, refused, _) = loaded(&lab().0, 1, stepping);
+    assert_eq!(refused, 0, "{published} published");
+    assert!(published >= 800, "{published} published");
+}
+
+#[test]
+fn under_a_store_of_ten_milliseconds_at_the_lab_s_view_period_the_first_refusal_stands_behind_64_puts()
+ {
+    let stepping = Stepping {
+        store_us: 10_000,
+        ..LAB
+    };
+    let (published, refused, ahead) = loaded(&lab().0, 1, stepping);
+    assert_eq!(ahead, Some(SUFFIX.step), "{refused} refused");
+    assert!(
+        refused >= 1 && refused * 20 <= published,
         "{refused} refused beside {published} published"
     );
 }
@@ -1923,6 +1981,7 @@ fn burst_behind_an_idle_ceiling(period_only: bool) -> (u64, u64) {
     let stepping = Stepping {
         view_us: 1_000_000,
         period_only,
+        ..LAB
     };
     let restart = (Role::Restart, &cut);
     let serving = (1, Some(stepping));
