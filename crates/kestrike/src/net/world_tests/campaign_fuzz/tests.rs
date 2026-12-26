@@ -1023,7 +1023,9 @@ pub(crate) fn a_merge_enters_the_driver_in_its_inner_process() -> Result<(), Str
 /// nonzero through the driver's crash path; the first failure's input,
 /// bundle and claim stay in the artifact directory, and the bundle replays
 /// and reduces through the worker's replay forms in further fresh
-/// processes.
+/// processes. A second worker whose artifact directory holds a directory
+/// at the bundle's name fails its bundle write and keeps the input and a
+/// claim whose contents match the first worker's claim.
 pub(crate) fn a_wrong_byte_input_audits_tears_down_then_aborts() -> Result<(), String> {
     let dir = scratch("sim-fuzz-crash")?;
     let checked = (|| {
@@ -1056,6 +1058,32 @@ pub(crate) fn a_wrong_byte_input_audits_tears_down_then_aborts() -> Result<(), S
             if !artifacts.join(name).is_file() {
                 return Err(format!("no {name} retained"));
             }
+        }
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(blocked.join("first-failure.bundle"))
+            .map_err(|error| error.to_string())?;
+        let cut = worker(&[
+            "--fuzz".as_ref(),
+            "planted".as_ref(),
+            "--artifacts".as_ref(),
+            blocked.as_ref(),
+            "--".as_ref(),
+            path.as_ref(),
+        ])?;
+        let said = String::from_utf8_lossy(&cut.stderr).into_owned();
+        let claim = |artifacts: &std::path::Path| {
+            std::fs::read_to_string(artifacts.join("first-failure.claim"))
+                .map_err(|error| format!("{}: no claim: {error}", artifacts.display()))
+        };
+        let refused = said.contains("; retained kept the earlier failure: ");
+        if cut.status.success() || !refused || claim(&blocked)? != claim(&artifacts)? {
+            return Err(format!(
+                "a worker whose bundle write fails exited {}: {said}",
+                cut.status
+            ));
+        }
+        if !blocked.join("first-failure.input").is_file() {
+            return Err("a worker whose bundle write fails kept no input".into());
         }
         let replayed = worker(&[
             "--replay".as_ref(),

@@ -281,11 +281,11 @@ fn retain(input: &[u8], claim: &str, bundle: &[u8]) -> String {
         "first-failure.bundle"
     };
     let written = write("first-failure.input", input)
+        .and_then(|()| write("first-failure.claim", format!("{claim}\n").as_bytes()))
         .and_then(|()| match bundle.is_empty() {
             true => Ok(()),
             false => write("first-failure.bundle", bundle),
-        })
-        .and_then(|()| write("first-failure.claim", format!("{claim}\n").as_bytes()));
+        });
     match written {
         Ok(()) => dir.join(kept).display().to_string(),
         Err(error) => format!("kept the earlier failure: {error}"),
