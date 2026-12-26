@@ -4765,6 +4765,31 @@ fn a_sigterm_guard_that_cannot_install_ends_the_mode_with_status_2_ahead_of_its_
 }
 
 #[test]
+fn a_disposition_of_sigxfsz_that_cannot_be_installed_is_the_selection_s_error_ahead_of_every_word()
+{
+    use super::acceptance::selected_behind;
+    let rows: [&[&str]; 4] = [&[], &["--version"], &["--help"], &["word"]];
+    for words in rows {
+        for selector in [None, Some(std::ffi::OsStr::new("1"))] {
+            let mut ran = (false, false);
+            let refused = selected_behind(
+                || Err(std::io::Error::from_raw_os_error(libc::EINVAL)),
+                words.iter().map(std::ffi::OsString::from),
+                selector,
+                || ran.0 = true,
+                |_| ran.1 = true,
+            );
+            assert_eq!(
+                refused.map_err(|error| error.raw_os_error()),
+                Err(Some(libc::EINVAL)),
+                "the selection of {words:?} under {selector:?}"
+            );
+            assert_eq!(ran, (false, false), "a mode ran behind the failed install");
+        }
+    }
+}
+
+#[test]
 fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
     child(
         "each_run_starts_with_sigxfsz_ignored_by_the_process",
