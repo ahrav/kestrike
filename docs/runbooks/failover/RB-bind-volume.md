@@ -1011,7 +1011,9 @@ What the read does not see:
     it, ahead of every read. Each other line is a read's, and the word exits 0 behind them. `record: refused:` with
     a path: the state directory is no absolute path, or it or a directory above it fails the check the tool holds
     its own state directory to, of owner, mode and file system; the word read no record, since the second shell's
-    working directory can differ from the tool's and another user could have written the entry. `record: none:`: the
+    working directory can differ from the tool's and another user could have written the entry. A
+    `record: refused:` line that ends in `could not be examined:` and an error names a path that a call of that
+    check failed to read, as a state directory that does not exist. `record: none:`: the
     directory held no record at that read, and the read shows no device's state: a bind refused behind its count
     removes its record, and a block size it set can stand behind such a refusal ([What the code does](#what-the-code-does)).
     `record: unread:` with the reader's refusal: the word reads the record through the tool's own reader, and that

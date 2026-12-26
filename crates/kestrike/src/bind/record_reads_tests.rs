@@ -230,6 +230,19 @@ fn a_state_directory_outside_the_owner_s_alone_is_refused_ahead_of_the_record() 
 }
 
 #[test]
+fn a_state_directory_with_no_entry_is_refused_with_the_error_of_the_call_that_failed() {
+    let fixture = planted(&sample(None));
+    let dir = fixture.state_dir();
+    fs::remove_dir_all(&dir).expect("the directory is removed");
+    assert_eq!(
+        lines(&fixture, &asked(&fixture, VOLUME, BDF, None), unread),
+        [format!(
+            "record: refused: {dir:?} could not be examined: No such file or directory (os error 2)"
+        )]
+    );
+}
+
+#[test]
 fn a_device_read_past_its_bound_is_a_line_and_the_word_goes_on() {
     let mut record = sample(None);
     record.eni = Some(eni(0));
