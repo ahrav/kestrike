@@ -360,7 +360,7 @@ mod verification {
             known_us: kani::any(),
             dwell_us: kani::any(),
             terminated: &[ended],
-            error_views: kani::any(),
+            error_views: kani::any::<bool>().then(kani::any),
             loss_ticks: kani::any(),
         };
         let (opened, instance) = (Evidence::opened(&rows), Evidence::instance(&rows));
@@ -368,10 +368,11 @@ mod verification {
         let (host, own) = &held.entries[0];
         let event = &held.active.events[0];
         let committed = matches!(record.label, Some(label) if label.state == LabelState::Committed);
+        let views = rows.error_views.unwrap_or(0);
         let run = held.judgement.streak >= rows.loss_ticks
-            && rows.error_views >= rows.loss_ticks
+            && views >= rows.loss_ticks
             && held.judgement.streak >= 2
-            && rows.error_views >= 2;
+            && views >= 2;
         let failed = record.reach == Reach::Attached && held.judgement.complete && run;
         let at_tenure = own.tenure.is_some_and(|(generation, epoch)| {
             record.attempts > 0
@@ -383,7 +384,10 @@ mod verification {
             || own.metadata == Some(Metadata::BlankDevice);
         let of_owner = *host == record.owner && own.role == Some(RecordedRole::Owner);
         let of_shard = own.volume == record.active && own.shard == record.shard;
-        let parked = record.reach != Reach::Shared
+        let unfailed = rows.error_views.is_some() && views == 0;
+        let judged = record.reach == Reach::Instance
+            || (record.reach == Reach::Attached && (unfailed || failed));
+        let parked = judged
             && of_owner
             && of_shard
             && at_tenure
@@ -417,6 +421,8 @@ mod verification {
         kani::cover!(instance.is_some() && record.reach == Reach::Attached);
         kani::cover!(instance.is_none() && bound == Some(ended) && record.reach == Reach::Attached);
         kani::cover!(opened.is_none() && instance.is_none() && failed);
+        kani::cover!(opened.is_some() && failed);
+        kani::cover!(opened.is_none() && views == 1 && record.reach == Reach::Attached);
 
         let Some(evidence) = opened.or(instance) else {
             return;

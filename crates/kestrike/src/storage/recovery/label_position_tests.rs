@@ -59,7 +59,7 @@ fn sealed_root(format: FormatId, slot: Slot) -> Vec<u8> {
     sealed_block(format, &reset(), slot)
 }
 
-fn sealed_block(format: FormatId, root: &Root, slot: Slot) -> Vec<u8> {
+pub(super) fn sealed_block(format: FormatId, root: &Root, slot: Slot) -> Vec<u8> {
     let mut block = vec![0; 4096];
     let area = sealed_area();
     encode_in(Crc32c::detect(), &area, format, root, slot, &mut block);

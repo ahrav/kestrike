@@ -6479,7 +6479,7 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod grids {
     use super::super::super::super::recovery::label_tests::grids::{
-        Grid, Held, WARM_COMMITTED, WARM_REFUSED, cell, outcome, pairs, slot,
+        Grid, Held, WARM_COMMITTED, WARM_REFUSED, cell, outcome, pairs, root, slot,
     };
     use super::super::super::super::recovery::{FormatId, Labeled, Slot};
     use super::*;
@@ -6523,6 +6523,21 @@ mod grids {
                 assert!(
                     *store.borrow() == before,
                     "{label:?}: {held_a:?} in slot A, {held_b:?} in slot B: the medium is unchanged"
+                );
+                if (label, ended) != (Labeled::Committed(own), MetadataOutcome::OtherDevice) {
+                    continue;
+                }
+                assert_eq!(
+                    labeled_attach(&store, label, (named, layout), Some((16_384, 0))).0,
+                    MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                    "{held_a:?} in slot A, {held_b:?} in slot B, another position unread"
+                );
+                let far = root(own, 3, layout.units, Slot::B, 16_384);
+                store.borrow_mut()[16_384..32_768].copy_from_slice(&far);
+                assert_eq!(
+                    labeled_attach(&store, label, (named, layout), None).0,
+                    MetadataOutcome::FormatMismatch,
+                    "{held_a:?} in slot A, {held_b:?} in slot B, the label's own root at byte 16,384"
                 );
             }
         }

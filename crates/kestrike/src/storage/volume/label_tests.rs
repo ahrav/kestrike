@@ -152,24 +152,44 @@ fn a_blank_device_under_a_committed_label_ends_blank_device_with_no_write() {
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod grids {
-    use super::super::super::device::BlockWrite;
+    use super::super::super::device::{BlockWrite, Operation};
     use super::super::super::recovery::label_tests::grids::{
-        COLD_COMMITTED, COLD_PENDING, COLD_UNLABELED, Grid, Held, cell, handed_out, outcome, pairs,
-        slot,
+        COLD_COMMITTED, COLD_PENDING, COLD_UNLABELED, Grid, Held, cell, handed_out, held_over,
+        outcome, pairs, root, slot,
     };
     use super::super::super::volume_fixture::OneBlock;
+    use super::super::sealed_sim_tests::sectored;
     use super::*;
 
     const UNIT: usize = LAYOUT.unit as usize;
 
+    fn image(held: Held, generation: u64, at: Slot, write: BlockWrite) -> Option<Vec<u8>> {
+        let formats = (FORMAT, OTHER);
+        match write {
+            BlockWrite::Atomic => slot(held, formats, generation, LAYOUT.metadata_units, at, UNIT),
+            BlockWrite::Sealed => {
+                let (clock, feed) = (crate::storage::TEST_CLOCK, crate::storage::TEST_FEED);
+                let reset = Root::reset(generation, clock.encode(), feed.encode());
+                let of = |format| sectored(format, &reset, at);
+                held_over(held, of(FORMAT), of(OTHER))
+            }
+        }
+    }
+
     fn holds(label: Labeled, grid: &Grid) {
+        for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+            let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(write));
+            holds_on(write, label, grid);
+        }
+    }
+
+    fn holds_on(write: BlockWrite, label: Labeled, grid: &Grid) {
         for (held_a, held_b) in pairs() {
             let store = media(MEDIA);
             let mut fault = None;
             for (at, held) in [(Slot::B, held_b), (Slot::A, held_a)] {
                 let start = at.block() as usize * UNIT;
-                let formats = (FORMAT, OTHER);
-                match slot(held, formats, below(), LAYOUT.metadata_units, at, UNIT) {
+                match image(held, below(), at, write) {
                     Some(bytes) => store.borrow_mut()[start..start + UNIT].copy_from_slice(&bytes),
                     None => fault = Some(start as u64),
                 }
@@ -188,13 +208,53 @@ mod grids {
             assert_eq!(
                 opened_at(&store, label, fault),
                 (ended, writes),
-                "{label:?}: {held_a:?} in slot A, {held_b:?} in slot B"
+                "{write:?}, {label:?}: {held_a:?} in slot A, {held_b:?} in slot B"
             );
             assert_eq!(
                 *store.borrow() == before,
                 writes == 0,
-                "{label:?}: {held_a:?} in slot A, {held_b:?} in slot B: the medium"
+                "{write:?}, {label:?}: {held_a:?} in slot A, {held_b:?} in slot B: the medium"
             );
+        }
+    }
+
+    #[test]
+    fn a_cold_attach_over_another_device_s_root_pair_reads_the_own_root_at_another_position() {
+        let label = Labeled::Committed(FORMAT);
+        let stale = crate::storage::session_at(1, 7).get();
+        let far = root(FORMAT, below(), LAYOUT.metadata_units, Slot::B, 16_384);
+        for (held_a, held_b) in [
+            (Held::Other, Held::Zero),
+            (Held::Zero, Held::Other),
+            (Held::Other, Held::Other),
+        ] {
+            for generation in [below(), stale] {
+                let store = media(MEDIA);
+                for (at, held) in [(Slot::A, held_a), (Slot::B, held_b)] {
+                    let start = at.block() as usize * UNIT;
+                    let bytes = image(held, generation, at, BlockWrite::Atomic).expect("bytes");
+                    store.borrow_mut()[start..start + UNIT].copy_from_slice(&bytes);
+                }
+                let row = format!("{held_a:?} in A, {held_b:?} in B at {generation}");
+                assert_eq!(
+                    opened(&store, label),
+                    (MetadataOutcome::OtherDevice, 0),
+                    "{row}: no root of the label at another position"
+                );
+                assert_eq!(
+                    opened_at(&store, label, Some(16_384)),
+                    (MetadataOutcome::SlotUnreadable { slot: Slot::B }, 0),
+                    "{row}: another position unread"
+                );
+                store.borrow_mut()[16_384..32_768].copy_from_slice(&far);
+                let before = store.borrow().clone();
+                assert_eq!(
+                    opened(&store, label),
+                    (MetadataOutcome::FormatMismatch, 0),
+                    "{row}: the label's own root at byte 16,384"
+                );
+                assert!(*store.borrow() == before, "{row}: the medium");
+            }
         }
     }
 
@@ -204,13 +264,19 @@ mod grids {
     }
 
     #[test]
-    fn a_cold_attach_over_a_disk_whose_first_4_or_16_kib_alone_read_zero_writes_nothing_until_its_root_area_is_zeroed()
+    fn a_cold_attach_over_a_disk_whose_first_4_or_16_kib_alone_read_zero_writes_nothing_and_its_zeroed_root_area_reads_blank()
      {
         let label = Labeled::Committed(FORMAT);
         let unread_b = MetadataOutcome::SlotUnreadable { slot: Slot::B };
         for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
             let sealed = write == BlockWrite::Sealed;
             let _facts = sealed.then(|| OneBlock::hold(write));
+            let every_position = attached(&media(MEDIA), label, None).1;
+            assert_eq!(
+                every_position.contains(&(Operation::Read, 20_480)),
+                !sealed,
+                "{write:?}: premise: an atomic area reads the slots of every layout"
+            );
             for (zeros, ended) in [(4096, unread_b), (16_384, MetadataOutcome::BlankDevice)] {
                 let store = media(MEDIA);
                 let len = store.borrow().len();

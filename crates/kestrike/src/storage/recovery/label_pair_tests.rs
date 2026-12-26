@@ -5,8 +5,8 @@
 
 use super::super::super::record::fuzz_tests::crc32c;
 use super::super::unwritten_tests::probed;
-use super::super::{FormatId, MetadataOutcome, Slot};
-use super::positions::{PREFIX, UNITS, atomic_area, sealed_area};
+use super::super::{FormatId, MetadataOutcome, Root, Slot};
+use super::positions::{PREFIX, UNITS, atomic_area, sealed_area, sealed_block};
 use super::{Decision, Labeled, OTHER, OWN, Probed, decide_under, session, warm_gate_under};
 use crate::storage::seeded::SplitMix64;
 
@@ -87,7 +87,13 @@ pub(crate) fn pairs() -> impl Iterator<Item = (Held, Held)> {
     HELD.into_iter().flat_map(|a| HELD.map(|b| (a, b)))
 }
 
-fn root(format: FormatId, generation: u64, units: u64, slot: Slot, unit: usize) -> Vec<u8> {
+pub(crate) fn root(
+    format: FormatId,
+    generation: u64,
+    units: u64,
+    slot: Slot,
+    unit: usize,
+) -> Vec<u8> {
     let mut block = vec![0xA5; unit];
     let recorded = u32::try_from(unit).expect("a unit of 32 bits");
     let index = match slot {
@@ -120,12 +126,17 @@ pub(crate) fn slot(
     slot: Slot,
     unit: usize,
 ) -> Option<Vec<u8>> {
-    let mut own = root(own, generation, units, slot, unit);
+    let of = |format| root(format, generation, units, slot, unit);
+    held_over(held, of(own), of(other))
+}
+
+pub(crate) fn held_over(held: Held, mut own: Vec<u8>, other: Vec<u8>) -> Option<Vec<u8>> {
+    let middle = own.len() / 2;
     match held {
         Held::Own => {}
-        Held::Other => own = root(other, generation, units, slot, unit),
+        Held::Other => own = other,
         Held::Zero => own.fill(0),
-        Held::Bit => own[unit / 2] ^= 0x10,
+        Held::Bit => own[middle] ^= 0x10,
         Held::Tail => own[64..].fill(0),
         Held::Unread => return None,
     }
@@ -171,12 +182,20 @@ fn decided(a: &Probed, b: &Probed, label: Labeled) -> (Decision, Option<Metadata
 }
 
 fn holds(label: Labeled, cold_grid: &Grid, warm_grid: &Grid) {
-    for unit in UNITS {
-        let area = atomic_area(unit);
+    let below = session().get() - 1;
+    let (clock, feed) = (crate::storage::TEST_CLOCK, crate::storage::TEST_FEED);
+    let reset = Root::reset(below, clock.encode(), feed.encode());
+    let atomic = UNITS.map(|unit| (atomic_area(unit), Some(unit)));
+    for (area, unit) in atomic.into_iter().chain([(sealed_area(), None)]) {
         let read = |held, at| {
-            let below = session().get() - 1;
-            let bytes = slot(held, (OWN, OTHER), below, PREFIX, at, unit as usize)?;
-            probed(&area, &bytes, at)
+            let bytes = match unit {
+                Some(unit) => slot(held, (OWN, OTHER), below, PREFIX, at, unit as usize),
+                None => {
+                    let of = |format| sealed_block(format, &reset, at);
+                    held_over(held, of(OWN), of(OTHER))
+                }
+            };
+            probed(&area, &bytes?, at)
         };
         for (held_a, held_b) in pairs() {
             let (a, b) = (read(held_a, Slot::A), read(held_b, Slot::B));
@@ -184,7 +203,7 @@ fn holds(label: Labeled, cold_grid: &Grid, warm_grid: &Grid) {
             assert_eq!(
                 decided(&a, &b, label),
                 (cold(words[0]), warm(words[1])),
-                "unit {unit}, {label:?}: {held_a:?} in slot A, {held_b:?} in slot B, cold and warm"
+                "atomic unit {unit:?}, {label:?}: {held_a:?} in slot A, {held_b:?} in slot B, cold and warm"
             );
         }
     }

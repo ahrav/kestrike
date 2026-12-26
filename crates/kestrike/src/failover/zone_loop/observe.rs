@@ -993,7 +993,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let needed = read().any(|records| {
             let record = &records.record;
             self.volumes.erring(record.active, tick)
-                || (record.reach == Reach::Attached && self.volumes.failed(record.active, tick) > 0)
+                || (record.reach == Reach::Attached
+                    && self.volumes.error_views(record.active, tick) > Some(0))
                 || created_generation(record, records.receipt.as_ref())
         });
         let (lookup, unnamed) = match needed {

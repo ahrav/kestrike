@@ -536,7 +536,7 @@ pub(crate) mod single_reach {
         owner: Option<HostEvidence>,
         known_us: u64,
         terminated: Vec<InstanceId>,
-        error_views: u32,
+        error_views: Option<u32>,
         loss_ticks: u32,
     }
 
@@ -567,7 +567,7 @@ pub(crate) mod single_reach {
                 owner: Some(HostEvidence::Live),
                 known_us: DWELL_US,
                 terminated: Vec::new(),
-                error_views: 0,
+                error_views: Some(0),
                 loss_ticks: 2,
             }
         }
@@ -613,7 +613,7 @@ pub(crate) mod single_reach {
 
         fn failed(self) -> Self {
             Self {
-                error_views: 2,
+                error_views: Some(2),
                 ..self
             }
         }
@@ -643,15 +643,24 @@ pub(crate) mod single_reach {
         tick.evidence().unwrap()
     }
 
-    pub(crate) fn no_evidence_beside_a_failed_volume(
+    pub(crate) fn evidence_of_an_entry(
         record: &ShardRecord,
         entry: VolumeEntry,
-    ) -> bool {
+    ) -> Option<Evidence> {
+        let tick = Tick::of(*record);
+        let read = (record.owner, entry);
+        (tick.with(|tick| tick.records.entries.push(read))).evidence()
+    }
+
+    pub(crate) fn evidence_beside_a_failed_volume(
+        record: &ShardRecord,
+        entry: VolumeEntry,
+    ) -> Option<Evidence> {
         let tick = Tick::of(*record).failed();
-        let owner = record.owner;
-        let tick = tick.with(|tick| tick.records.entries.push((owner, entry)));
+        let read = (record.owner, entry);
+        let tick = tick.with(|tick| tick.records.entries.push(read));
         assert!(tick.rows().failed(), "premise: the volume's run is whole");
-        tick.evidence().is_none()
+        tick.evidence()
     }
 
     fn first(attempts: u32) -> Tick {
@@ -751,6 +760,40 @@ pub(crate) mod single_reach {
                 Nothing,
             ),
             (
+                "an entry with no tenure of a record at attempt 0",
+                blank(instance)
+                    .entry(|entry| entry.tenure = None)
+                    .with(|tick| tick.records.record.attempts = 0),
+                Nothing,
+            ),
+            (
+                "an entry of the generation ahead",
+                blank(instance).entry(|entry| {
+                    let epoch = ActivatedEpoch::new(2 * instance.attempts).unwrap();
+                    let ahead = ShardGeneration::new(instance.generation.get() - 1).unwrap();
+                    entry.tenure = Some((ahead, epoch));
+                }),
+                Nothing,
+            ),
+            (
+                "an entry of another shard",
+                blank(instance).entry(|entry| entry.shard = Shard::new(77).unwrap()),
+                Nothing,
+            ),
+            (
+                "an entry of another volume",
+                blank(instance)
+                    .entry(|entry| entry.volume = VolumeId::new("vol-0fedcba9876543210").unwrap()),
+                Nothing,
+            ),
+            (
+                "a refused end that has not parked",
+                blank(instance).entry(|entry| {
+                    entry.phase = Some(crate::failover::report::Phase::Recovering);
+                }),
+                Nothing,
+            ),
+            (
                 "an entry of another host",
                 blank(instance).with(|tick| tick.records.entries[0].0 = elsewhere),
                 Nothing,
@@ -832,6 +875,16 @@ pub(crate) mod single_reach {
                 Nothing,
             ),
             (
+                "a first attach at attempt 0 behind which the owner attached at another instance",
+                first(0).with(|tick| {
+                    let owner = tick.records.record.owner;
+                    tick.records.active.push(EventKind::Ended, owner, 3);
+                    tick.records.active.push(EventKind::Attach, owner, 4);
+                    tick.records.active.events[2].instance = Some(another);
+                }),
+                Nothing,
+            ),
+            (
                 "a first attach that names no instance",
                 first(0).with(|tick| tick.records.active.events[0].instance = None),
                 Nothing,
@@ -875,8 +928,33 @@ pub(crate) mod single_reach {
                 "a failed volume one view short",
                 Tick::ended(attached)
                     .failed()
-                    .with(|tick| tick.error_views = 1),
+                    .with(|tick| tick.error_views = Some(1)),
                 Nothing,
+            ),
+            (
+                "the parked entry beside a failed volume one view short",
+                blank(attached).with(|tick| tick.error_views = Some(1)),
+                Nothing,
+            ),
+            (
+                "the parked entry beside a failed volume on an incomplete view",
+                blank(attached)
+                    .failed()
+                    .with(|tick| tick.records.judgement.complete = false),
+                Nothing,
+            ),
+            (
+                "the parked entry of an attached volume on an unread listing",
+                blank(attached).with(|tick| tick.error_views = None),
+                Nothing,
+            ),
+            (
+                "the parked entry of an instance disk on an unread listing",
+                blank(instance).with(|tick| {
+                    tick.error_views = None;
+                    tick.records.judgement.complete = false;
+                }),
+                Lost,
             ),
             (
                 "a failed volume on an incomplete view",
@@ -896,7 +974,7 @@ pub(crate) mod single_reach {
                 "a failed volume one view short of a longer run",
                 Tick::ended(attached).with(|tick| {
                     tick.loss_ticks = 5;
-                    tick.error_views = 4;
+                    tick.error_views = Some(4);
                 }),
                 Nothing,
             ),
@@ -904,7 +982,7 @@ pub(crate) mod single_reach {
                 "a run below the floor of two views",
                 Tick::ended(attached).with(|tick| {
                     tick.loss_ticks = 0;
-                    tick.error_views = 1;
+                    tick.error_views = Some(1);
                 }),
                 Nothing,
             ),
@@ -953,6 +1031,39 @@ pub(crate) mod single_reach {
                 Reads::Held => Decision::Hold(next(&record)),
             };
             assert_eq!(single_reach(&record, &evidence), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_parked_entry_is_evidence_under_two_of_the_metadata_words() {
+        use Metadata::*;
+        let instance = single(Reach::Instance);
+        for word in [
+            Bootstrapping,
+            Unformatted,
+            Open,
+            SlotUnreadable,
+            Unsupported,
+            FormatMismatch,
+            TiedRoots,
+            StaleSession,
+            Unfenced,
+            EntropyUnavailable,
+            MetadataFailed,
+            Collided,
+            Unloadable,
+            ForeignFormat,
+            OtherDevice,
+            BlankDevice,
+        ] {
+            let lost = match word {
+                OtherDevice | BlankDevice => true,
+                Bootstrapping | Unformatted | Open | SlotUnreadable | Unsupported
+                | FormatMismatch | TiedRoots | StaleSession | Unfenced | EntropyUnavailable
+                | MetadataFailed | Collided | Unloadable | ForeignFormat => false,
+            };
+            let made = Tick::parked(instance, word).evidence();
+            assert_eq!(made.is_some(), lost, "{word:?}");
         }
     }
 

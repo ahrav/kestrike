@@ -833,20 +833,20 @@ impl InstanceMemory {
 }
 
 pub(crate) fn terminated(rows: &[Instance]) -> Vec<InstanceId> {
-    let over = |row: &&Instance| {
+    let over = |row: &Instance| {
+        let ended = row.state == InstanceState::Terminated;
         #[cfg(test)]
-        if crate::failover::loss::tests::planted(
-            crate::failover::loss::tests::Plant::ReadsStoppedAsEnded,
-        ) && row.state == InstanceState::Stopped
-        {
-            return true;
-        }
-        row.state == InstanceState::Terminated
+        let ended = ended
+            || (crate::failover::loss::tests::planted(
+                crate::failover::loss::tests::Plant::ReadsStoppedAsEnded,
+            ) && row.state == InstanceState::Stopped);
+        ended
     };
-    let (ended, standing): (Vec<&Instance>, Vec<&Instance>) = rows.iter().partition(over);
-    let standing: BTreeSet<InstanceId> = standing.iter().map(|row| row.instance).collect();
-    let ended: BTreeSet<InstanceId> = ended.iter().map(|row| row.instance).collect();
-    ended.difference(&standing).copied().collect()
+    let ids = |ended: bool| -> BTreeSet<InstanceId> {
+        let rows = rows.iter().filter(|row| over(row) == ended);
+        rows.map(|row| row.instance).collect()
+    };
+    ids(true).difference(&ids(false)).copied().collect()
 }
 
 fn tracked_rows<P>(
@@ -1038,7 +1038,8 @@ impl VolumeMemory {
             .filter(|(_, (condition, _))| condition.state == ListedVolumeState::Error)
             .map(|(volume, _)| {
                 let before = failed.get(volume).copied().unwrap_or(0);
-                (*volume, before.saturating_add(u32::from(!repeat)))
+                let views = before.saturating_add(u32::from(!repeat));
+                (*volume, views.max(1))
             })
             .collect();
         self.volumes = next;
@@ -1074,9 +1075,9 @@ impl VolumeMemory {
         entry.is_some_and(|&(_, errors)| errors > 0)
     }
 
-    pub(crate) fn failed(&self, volume: VolumeId, tick: u64) -> u32 {
-        let run = self.current(tick).and_then(|_| self.failed.get(&volume));
-        run.copied().unwrap_or(0)
+    pub(crate) fn error_views(&self, volume: VolumeId, tick: u64) -> Option<u32> {
+        self.current(tick)?;
+        Some(self.failed.get(&volume).copied().unwrap_or(0))
     }
 
     /// `errored` yields IDs from the complete listing for `tick` when `state` is `ListedVolumeState::Error`, for

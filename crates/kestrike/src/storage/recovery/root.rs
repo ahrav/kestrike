@@ -551,11 +551,8 @@ pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<
         }
         Labeled::Committed(id) => id,
     };
-    let mut formats = [a, b]
-        .into_iter()
-        .filter_map(|probed| valid(probed).map(|(format, _)| *format))
-        .peekable();
-    if formats.peek().is_some() && formats.all(|format| format == id) {
+    let own = [a, b].map(|probed| valid(probed).map(|(format, _)| *format == id));
+    if own.contains(&Some(true)) && !own.contains(&Some(false)) {
         return None;
     }
     Some(match validate(a, b) {

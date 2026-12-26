@@ -69,16 +69,15 @@ fn sealed_area() -> Area {
     Area::new(profile, LAYOUT.metadata_units, BlockWrite::Sealed).expect("sealed")
 }
 
-pub(super) fn place_sectored(store: &Media, format: FormatId, root: &Root, slot: Slot) {
+pub(super) fn sectored(format: FormatId, root: &Root, slot: Slot) -> Vec<u8> {
     let mut block = vec![0; 4096];
-    encode_in(
-        Crc32c::detect(),
-        &sealed_area(),
-        format,
-        root,
-        slot,
-        &mut block,
-    );
+    let area = sealed_area();
+    encode_in(Crc32c::detect(), &area, format, root, slot, &mut block);
+    block
+}
+
+pub(super) fn place_sectored(store: &Media, format: FormatId, root: &Root, slot: Slot) {
+    let block = sectored(format, root, slot);
     let at = slot.block() as usize * 4096;
     store.borrow_mut()[at..at + 4096].copy_from_slice(&block);
 }

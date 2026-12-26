@@ -15,7 +15,10 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::Refusals;
 use crate::failover::fresh::tests as fresh_tests;
-use crate::failover::loss::tests::single_reach::no_evidence_beside_a_failed_volume;
+use crate::failover::loss::tests::single_reach::{
+    evidence_beside_a_failed_volume, evidence_of_an_entry,
+};
+use crate::failover::loss::{Decision, single_reach};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
     Label, LabelState, NamedCheckpoint, Reach, ShardRecord, VolumeRecord,
@@ -101,6 +104,7 @@ struct Ran {
     served: Option<VolumeEntry>,
     writes_at_fetch: usize,
     custody: Option<&'static str>,
+    told_ahead: bool,
     healthy: Vec<bool>,
     took: Vec<Vec<Status>>,
     reported: Vec<Vec<VolumeEntry>>,
@@ -347,7 +351,9 @@ fn incarnation_over<C: Connect<SimDisk>>(
         let since = first.get().unwrap_or(now);
         first.set(Some(since));
         let Some(&n) = gets.get(fetched.borrow().len()) else {
-            served.set(link.status.take().and_then(|status| status.entry));
+            if failing.get() {
+                served.set(link.status.take().and_then(|status| status.entry));
+            }
             let told = !failing.get() || served.get().is_some();
             stop.store(told, Ordering::Release);
             return None;
@@ -395,6 +401,7 @@ fn incarnation_over<C: Connect<SimDisk>>(
         Ok(Lane::inline(client.take().expect("the client"), &volume))
     };
     let custody = Cell::new(None);
+    let told_ahead = Cell::new(false);
     let stopped = |held: Held<'_, '_, '_, TestPlatform, SimDisk, Mux<'_>>| {
         let (name, proven) = match held {
             Held::Driver { .. } => ("driver", true),
@@ -405,6 +412,8 @@ fn incarnation_over<C: Connect<SimDisk>>(
             Held::Unwound(_) => ("unwound", false),
         };
         custody.set(Some(name));
+        let status = *link.status.hold();
+        told_ahead.set(status.is_some_and(|status| status.phase == Phase::Parked));
         proven.then_some(()).ok_or(())
     };
     let mut parks = 0;
@@ -442,6 +451,7 @@ fn incarnation_over<C: Connect<SimDisk>>(
         served: served.get(),
         writes_at_fetch: writes_at_fetch.get(),
         custody: custody.get(),
+        told_ahead: told_ahead.get(),
         healthy,
         reported: sealed(&turns),
         fired: fired(&turns),
@@ -1349,7 +1359,7 @@ fn an_owner_beside_a_failed_volume_still_answers_so_the_volume_s_error_alone_is_
     let served_at = ActivatedEpoch::new(2 * record.attempts).unwrap();
     assert_eq!(entry.tenure, Some((record.generation, served_at)));
     assert!(
-        no_evidence_beside_a_failed_volume(&record, entry),
+        evidence_beside_a_failed_volume(&record, entry).is_none(),
         "the volume's whole run in error beside the owner that answered"
     );
 }
@@ -1394,9 +1404,9 @@ fn parks_on_the_device(
     assert_eq!(ran.exit, Exit::Refused(refusal), "{arm}");
     assert_eq!(ran.left, Some(Exit::Stopped), "{arm}: the stop ends it");
     assert_eq!(
-        (ran.connects, ran.custody),
-        (1, Some("driver")),
-        "{arm}: the park holds no device"
+        (ran.connects, ran.custody, ran.told_ahead),
+        (1, Some("driver"), false),
+        "{arm}: the park holds no device, and its entry stands behind the release"
     );
     assert!(
         *device.borrow() == untouched,
@@ -1415,6 +1425,13 @@ fn parks_on_the_device(
         "{arm}: each report"
     );
     assert_eq!(ran.healthy, [true; LONG_PARK], "{arm}: the host's health");
+    let evidence = evidence_of_an_entry(&after, ran.reported[0][0]).expect(arm);
+    let decision = single_reach(&after, &evidence);
+    let next = after.generation.get() + 1;
+    assert!(
+        matches!(decision, Decision::Provision(request) if request.generation.get() == next),
+        "{arm}: the reported entry proves the tenure lost: {decision:?}"
+    );
 }
 
 #[test]

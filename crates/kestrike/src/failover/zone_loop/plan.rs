@@ -4157,10 +4157,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub fn evidence(&self, survey: &Survey, shard: Shard) -> Option<Evidence> {
         let zone =
             (survey.observation.zone.as_ref().ok()).filter(|_| self.survey.issued(survey))?;
-        let at = (zone.shards)
-            .binary_search_by_key(&shard, |held| held.shard)
-            .ok()?;
-        let records = zone.shards[at].records.as_ref().ok()?.as_ref()?;
+        let records = super::actuate::records(zone, shard)?;
         let (record, now_us) = (&records.record, self.survey.last_us?);
         let since_us = (self.survey.exposure).owned_us(shard, Target::of(record), now_us);
         let host = (zone.hosts.iter()).find(|view| view.entry.host == record.owner);
@@ -4171,7 +4168,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             known_us: now_us.saturating_sub(since_us),
             dwell_us: config.stopped_dwell_us,
             terminated: &zone.terminated,
-            error_views: self.volumes.failed(record.active, self.ticks),
+            error_views: self.volumes.error_views(record.active, self.ticks),
             loss_ticks: config.loss_ticks,
         };
         Evidence::opened(&rows).or_else(|| Evidence::instance(&rows))

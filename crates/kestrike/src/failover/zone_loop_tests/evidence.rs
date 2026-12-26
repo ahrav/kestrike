@@ -1395,7 +1395,9 @@ fn a_second_listing_in_one_tick_extends_no_error_run() {
     memory.observe(Ok(&error), 0, at(0)).unwrap();
     memory.observe(Ok(&error), 0, at(0) + S).unwrap();
     assert_eq!(memory.health(volume(1), 0), Some(Health::Impaired));
+    assert_eq!(memory.error_views(volume(1), 0), Some(1));
     observe(&mut memory, &error, 1);
+    assert_eq!(memory.error_views(volume(1), 1), Some(2));
     assert_eq!(memory.health(volume(1), 1), Some(Health::Lost));
     let serving = [(
         volume(1),
@@ -1405,11 +1407,51 @@ fn a_second_listing_in_one_tick_extends_no_error_run() {
     memory.observe(Ok(&serving), 1, at(1) + S).unwrap();
     assert_eq!(memory.health(volume(1), 1), Some(Health::Available));
     assert!(!memory.erring(volume(1), 1));
+    assert_eq!(memory.error_views(volume(1), 1), Some(0));
     memory.observe(Ok(&error), 1, at(1) + 2 * S).unwrap();
     assert_eq!(memory.health(volume(1), 1), Some(Health::Impaired));
     assert!(!memory.erring(volume(1), 1));
+    assert_eq!(memory.error_views(volume(1), 1), Some(1));
     observe(&mut memory, &error, 2);
     assert!(memory.erring(volume(1), 2));
+}
+
+#[test]
+fn a_failed_listing_and_a_gap_each_start_the_run_of_error_views_again_whatever_the_status_reads() {
+    for status in [
+        VolumeStatus::Ok,
+        VolumeStatus::Impaired,
+        VolumeStatus::InsufficientData,
+    ] {
+        let mut memory = VolumeMemory::new(&bounds());
+        let error = [(volume(1), condition(ListedVolumeState::Error, status))];
+        observe(&mut memory, &error, 0);
+        observe(&mut memory, &error, 1);
+        assert_eq!(
+            memory.error_views(volume(1), 1),
+            Some(2),
+            "{status:?}: two ticks"
+        );
+        assert_eq!(memory.observe(Err(Unlisted), 2, at(2)), Err(Unlisted));
+        assert_eq!(
+            memory.error_views(volume(1), 2),
+            None,
+            "{status:?}: a failed listing"
+        );
+        observe(&mut memory, &error, 3);
+        assert_eq!(
+            memory.error_views(volume(1), 3),
+            Some(1),
+            "{status:?}: behind the failed listing"
+        );
+        let far = 4 + LISTING_GAP_TICKS;
+        observe(&mut memory, &error, far);
+        assert_eq!(
+            memory.error_views(volume(1), far),
+            Some(1),
+            "{status:?}: behind a gap"
+        );
+    }
 }
 
 #[test]

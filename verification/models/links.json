@@ -828,7 +828,7 @@
       "model": "tla/Device.tla", "kind": "action", "name": "Admit",
       "anchors": [
         {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "daf8b92d27e81d654bcfc2aad4f312053b9a6a23de4783e0e9a59a575b34e705"},
-        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "53f35319e42e5912de340fb80ae93df0cb0540ba5c878dd5895128cff1d16b5f"}
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "5f57d0532be91e0efd1577b33556a136e5e347054d90cbd015fd95994312298f"}
       ],
       "note": "`decide_under` hands a committed label whose every valid root carries the label's ID to the root decision, today's path; on a cold open that decision resets and serves no saved state where root validation and the session check pass, and refuses with their own codes (`StaleSession` among them) where they do not. `warm_gate_under` is the compare ahead of a warm load: past the refusals of `warm_gate`, which it returns first, it admits the load only under a committed label that every valid root carries, with at least one valid root."
     },
@@ -836,7 +836,7 @@
       "model": "tla/Device.tla", "kind": "action", "name": "RefuseOther",
       "anchors": [
         {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "daf8b92d27e81d654bcfc2aad4f312053b9a6a23de4783e0e9a59a575b34e705"},
-        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "53f35319e42e5912de340fb80ae93df0cb0540ba5c878dd5895128cff1d16b5f"},
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "5f57d0532be91e0efd1577b33556a136e5e347054d90cbd015fd95994312298f"},
         {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn unowned(a: &Probed, b: &Probed, id: FormatId) -> MetadataOutcome", "digest": "c38a5c54b111b91356927064a75e7abaac621257f383369f1ae1a7d4a048fe4c"}
       ],
       "note": "`decide_under` returns `OtherDevice` for a valid root under no label and for a valid root of another ID under a pending label. Under a committed label `unowned` returns it where one slot holds a valid root of another ID and the other holds such a root as well or reads zero in every byte; a damaged slot there ends `SlotUnreadable`, an end the model has no step for, since its slots are blank or carry an ID. A refusal of root validation, such as `FormatMismatch`, comes first on the cold path and keeps its own code. `warm_gate_under`, the compare ahead of a warm load, first returns the refusals of `warm_gate` with their own codes (`ForeignFormat`, and `SlotUnreadable` for an unreadable slot beside a whole root of another version); past that gate it ends under no label or a pending one with root validation's refusal where validation has one (`SlotUnreadable`, `Unsupported` and `FormatMismatch` among them) and `OtherDevice` otherwise. Under a committed label that no valid root carries, or that one carries beside a valid root of another ID, it ends with root validation's refusal, the one of tied roots apart, and else with that of `unowned`."
@@ -845,7 +845,7 @@
       "model": "tla/Device.tla", "kind": "action", "name": "RefuseBlank",
       "anchors": [
         {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "daf8b92d27e81d654bcfc2aad4f312053b9a6a23de4783e0e9a59a575b34e705"},
-        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "53f35319e42e5912de340fb80ae93df0cb0540ba5c878dd5895128cff1d16b5f"},
+        {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<MetadataOutcome>", "digest": "5f57d0532be91e0efd1577b33556a136e5e347054d90cbd015fd95994312298f"},
         {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn unowned(a: &Probed, b: &Probed, id: FormatId) -> MetadataOutcome", "digest": "c38a5c54b111b91356927064a75e7abaac621257f383369f1ae1a7d4a048fe4c"}
       ],
       "note": "`decide_under` returns `BlankDevice` under a committed label for two root slots whose every byte is zero (`unowned`), the blank slots of the model. Two slots with no valid root of which one is damaged end `SlotUnreadable`, which the model has no step for. `warm_gate_under`, the compare ahead of a warm load, first returns the refusals of `warm_gate` with their own codes (`ForeignFormat` for a slot of another format beside no valid root among them); past that gate, under a committed label with no valid root, it ends with root validation's refusal where validation has one (`SlotUnreadable` for an unreadable slot among them) and else with that of `unowned`."
@@ -893,9 +893,9 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Decide",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn claim(", "digest": "f7a1c1a0aafa8a6a1d09f08be1c0ee2d06570334e9475930c7aa55de2e4c0711"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn claim(", "digest": "a1daf016e8415540b4cea12727c51e90f434328edf876216e55f353cc8f9afeb"},
         {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "ede8ae93027bb8204db4b177a7137cc8b5e123d5664cb797cca909f677c430cb"},
-        {"path": "crates/kestrike/src/failover/loss.rs", "quote": "pub fn single_reach(", "digest": "65d09b788d32c7fe9c313c82d973c103b35aac69ebcd61aa7c9bab6977ba98e7"},
+        {"path": "crates/kestrike/src/failover/loss.rs", "quote": "pub fn single_reach(", "digest": "bad9da56786ca8475585554e4a05e4e4f3e4c8c4b0e6c5b4e71814e735e3e2f1"},
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn next_generation(", "digest": "1150d9393f93790e0c227abe1cc1cfb42c5a0710c2294e9e923d5016aa08e5c8"},
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn follows(", "digest": "04d537da50b47d52bd9d6fa0817695e60a82282776c376348b2ab344c489c88a"}
       ],
