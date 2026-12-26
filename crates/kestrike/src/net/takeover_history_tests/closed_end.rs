@@ -595,6 +595,9 @@ fn each(arms: &[(Behind, u64, State, u32)], judge: impl Fn(Arm) -> Result<(), St
 /// D's own suffix ends in one block it never wrote, so each load counts that tail beside C's closed suffix.
 #[test]
 fn a_later_start_serves_nothing_at_or_above_the_end_another_session_closed() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "each arm's later start installs the entries of tenures that reused no slot",
+    );
     let mut arms = Vec::new();
     for state in [State::Unreadable, State::Whole, State::Disputed] {
         for (behind, at) in [
@@ -630,6 +633,9 @@ fn a_start_holds_on_an_unreadable_block_at_an_end_no_other_session_closed() {
 #[test]
 fn a_start_over_the_last_suffix_takes_an_unwritten_block_for_the_tail_and_holds_on_a_disputed_one()
 {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "each arm's later start installs the entries of tenures that reused no slot",
+    );
     let unwritten = (Behind::Nothing, END, State::Unwritten, 0);
     each(&[unwritten], |arm| arm.opens_without_them((1, 0)));
     let disputed = (Behind::Nothing, END, State::Disputed, 0);
