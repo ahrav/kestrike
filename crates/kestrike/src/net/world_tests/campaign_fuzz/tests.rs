@@ -16,8 +16,11 @@ use super::super::super::frame::Status;
 use super::super::super::observe::teardowns;
 use super::super::super::owner_tests::key;
 use super::super::super::witness::Witness;
+use super::super::branch::hex;
 use super::super::bundle::named;
-use super::super::bundle::{ACT, Breach, ENTROPY, Stops, admit, breach, run_into, run_stopping};
+use super::super::bundle::{
+    ACT, Breach, ENTROPY, IDENTITY, STOP, STOPS, Stops, admit, breach, run_into, run_stopping,
+};
 use super::super::replay::{Refused, replay};
 use super::super::scratch;
 use super::super::{
@@ -356,6 +359,114 @@ fn ib_entropy_exhaustion_a_cut_after_a_violation_stays_a_failure() {
     };
     assert!(claim.contains("at the feed's end, violating"), "{claim}");
     assert!(load(&bundle, u64::MAX).unwrap().violation.is_some());
+}
+
+fn claimed(name: &str, end: End, closed: Closed<Vec<u8>>) -> String {
+    match class_of(name, end, closed, Ok(Vec::new())) {
+        Class::Failure { claim, .. } => claim,
+        class => panic!("{name}: {class:?}"),
+    }
+}
+
+fn recorded_identity(bundle: &[u8]) -> String {
+    let loaded = load(bundle, u64::MAX).unwrap();
+    let identity = loaded
+        .events
+        .iter()
+        .rev()
+        .find(|event| event.kind == IDENTITY);
+    hex(&identity.expect("an identity event").payload)
+}
+
+#[test]
+fn two_violations_of_one_scenario_have_two_claims() {
+    let (bytes_end, bytes) = ran_over("corrupted", &input(0, 0)[2..]);
+    let (progress_end, progress) = ran_over("rekey-stalled", &input(4, 4)[2..]);
+    assert_eq!(bytes.terminal, progress.terminal, "one terminal");
+    let obligation = |closed: &Closed<Vec<u8>>| {
+        let loaded = load(&closed.sink, u64::MAX).unwrap();
+        breach(&loaded.violation.expect("a violation record"))
+    };
+    assert_eq!(
+        [obligation(&bytes), obligation(&progress)],
+        [
+            Some(Breach::Obligation(crate::oracle::Obligation::Bytes)),
+            Some(Breach::Obligation(crate::oracle::Obligation::Progress)),
+        ]
+    );
+    let identities = [&bytes, &progress].map(|closed| recorded_identity(&closed.sink));
+    assert_ne!(identities[0], identities[1]);
+    let again = Closed {
+        sink: bytes.sink.clone(),
+        ..bytes
+    };
+    let first = claimed("faulted", bytes_end, bytes);
+    let second = claimed("faulted", progress_end, progress);
+    assert_ne!(first, second, "two obligations, one claim");
+    for (claim, identity) in [&first, &second].into_iter().zip(&identities) {
+        let expected =
+            format!("faulted: complete violation fired=03 required=03, identity {identity}");
+        assert_eq!(*claim, expected);
+    }
+    assert_eq!(claimed("faulted", bytes_end, again), first);
+}
+
+#[test]
+fn two_violations_cut_at_the_feed_s_end_have_two_claims() {
+    let end = short(nonce_site(ACTORS[0]), 1);
+    let claims = ["corrupted", "misread"].map(|scenario| {
+        let (_, closed) = ran_over(scenario, &input(0, 0)[2..]);
+        let loaded = load(&closed.sink, u64::MAX).unwrap();
+        let code = loaded.violation.expect("a violation record");
+        assert_eq!(
+            breach(&code),
+            Some(Breach::Obligation(crate::oracle::Obligation::Bytes))
+        );
+        let identity = recorded_identity(&closed.sink);
+        let claim = claimed("faulted", end, closed);
+        let named = format!("at the feed's end, violating Obligation(Bytes), identity {identity}");
+        assert!(claim.ends_with(&named), "{claim}");
+        claim
+    });
+    assert_ne!(claims[0], claims[1], "two identities, one claim");
+}
+
+#[test]
+fn two_defects_of_one_scenario_have_two_claims() {
+    let end = End::Defect(Defect::Due { now: 1, due: 1 });
+    let defect = |scenario: &str| {
+        let (_, closed) = ran_over(scenario, &input(0, 0)[2..]);
+        Closed {
+            terminal: Terminal::Infrastructure(Infrastructure::Defect),
+            ..closed
+        }
+    };
+    let claims = ["corrupted", "misread"].map(|scenario| {
+        let closed = defect(scenario);
+        let identity = recorded_identity(&closed.sink);
+        let claim = claimed("faulted", end, closed);
+        assert!(
+            claim.starts_with("faulted: infrastructure defect, stop "),
+            "{claim}"
+        );
+        assert!(
+            claim.ends_with(&format!(", identity {identity}")),
+            "{claim}"
+        );
+        claim
+    });
+    assert_ne!(claims[0], claims[1], "two identities, one claim");
+    let passed = defect("upload");
+    let events = load(&passed.sink, u64::MAX).unwrap().events;
+    assert!(events.iter().all(|event| event.kind != IDENTITY));
+    let stop = events.iter().find(|event| event.kind == STOP);
+    let stop = stop.expect("a stop event").payload;
+    let stopped = STOPS.iter().find(|(code, _)| *code == (stop[0], stop[1]));
+    let (_, stopped) = stopped.expect("a named stop");
+    assert_eq!(
+        claimed("faulted", end, passed),
+        format!("faulted: infrastructure defect, stop {stopped}")
+    );
 }
 
 /// A chooser error other than `Short`, at an entropy draw or another
