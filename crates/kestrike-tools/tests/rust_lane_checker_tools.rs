@@ -297,10 +297,8 @@ struct Install {
 enum JavaDigest {
     Whole,
     Cut,
-    Leaving,
+    Leaving(&'static str, &'static str),
 }
-
-const LEAVING: &str = "../../../victim/";
 
 fn tool_of<'a>(declared: &'a mut Object, tool: &str) -> &'a mut Object {
     match declared.get_mut(tool) {
@@ -421,8 +419,10 @@ fn tlc_lane(
         if tool == "java" && matches!(java, JavaDigest::Cut) {
             digest.truncate(63);
         }
-        if tool == "java" && matches!(java, JavaDigest::Leaving) {
-            digest.replace_range(..16, LEAVING);
+        if let JavaDigest::Leaving(leaves, name) = java
+            && leaves == tool
+        {
+            digest.replace_range(..16, name);
         }
         if let Some(planted) = planted.filter(|_| tool == "jar") {
             digest.clone_from(&planted.sha256);
@@ -446,8 +446,13 @@ fn tlc_lane(
         executable(&entry.join("jdk/bin/java"), JAVA);
         fs::write(entry.join("tla2tools.jar"), planted.jar).expect("the cached jar is written");
     }
-    if matches!(java, JavaDigest::Leaving) {
-        for made in [lane.path("home/.cache/kestrike-tlc"), entry.clone()] {
+    if let JavaDigest::Leaving(tool, _) = java {
+        let cache = lane.path("home/.cache/kestrike-tlc");
+        let ahead = match tool {
+            "jar" => cache.join(format!("{}-", prefixes[0])),
+            _ => cache,
+        };
+        for made in [ahead, entry.clone()] {
             fs::create_dir_all(&made).expect("a directory of the case is made");
         }
         fs::write(entry.join("kept"), "outside the cache\n").expect("the outside file");
@@ -691,25 +696,27 @@ fn a_malformed_tlc_digest_refuses_the_install() {
 
 #[test]
 fn a_declared_digest_that_names_a_path_outside_the_cache_removes_nothing_and_fetches_nothing() {
-    let lane = Lane::new();
-    let Install {
-        step, entry, calls, ..
-    } = tlc_install(&lane, JavaDigest::Leaving, Some(TOKEN), &[]);
-    let outside = lane.path("victim");
-    assert_eq!(
-        fs::canonicalize(&entry)
-            .ok()
-            .and_then(|entry| entry.parent().map(Path::to_owned)),
-        fs::canonicalize(&outside).ok(),
-        "the entry that the declared name leads to, outside the cache directory, stands behind the lane"
-    );
-    assert_eq!(step.code, Some(1), "{}", shown(&lane, &step));
-    let failure = lane.read("evidence/failure.txt");
-    let reason = "the TLC tool cache entry is not 16 hexadecimal digits of each declared digest under ../home/.cache/kestrike-tlc: ../home/.cache/kestrike-tlc/../../../victim/-";
-    assert!(failure.contains(reason), "{failure}");
-    assert_eq!(read(&entry.join("kept")), "outside the cache\n");
-    assert_eq!(listed(&outside).len(), 1, "{}", shown(&lane, &step));
-    assert_eq!(calls.len(), 0);
+    for (tool, planted, outside) in [
+        ("java", "../../../victim/", "victim"),
+        ("jar", "/../../../victim", "home/victim"),
+    ] {
+        let lane = Lane::new();
+        let Install {
+            step, entry, calls, ..
+        } = tlc_install(&lane, JavaDigest::Leaving(tool, planted), Some(TOKEN), &[]);
+        let resolved = fs::canonicalize(&entry)
+            .expect("the entry that the declared name leads to stands behind the lane");
+        let outside = fs::canonicalize(lane.path(outside)).expect("the outside directory stands");
+        assert!(resolved.starts_with(&outside), "{tool}: {resolved:?}");
+        assert_eq!(step.code, Some(1), "{tool}: {}", shown(&lane, &step));
+        let failure = lane.read("evidence/failure.txt");
+        let reason = "the TLC tool cache entry is not 16 hexadecimal digits of each declared digest under ../home/.cache/kestrike-tlc: ../home/.cache/kestrike-tlc/";
+        assert!(failure.starts_with(reason), "{tool}: {failure}");
+        assert!(failure.contains(planted), "{tool}: {failure}");
+        assert_eq!(read(&entry.join("kept")), "outside the cache\n", "{tool}");
+        assert_eq!(listed(&outside).len(), 1, "{tool}: {}", shown(&lane, &step));
+        assert_eq!(calls.len(), 0, "{tool}");
+    }
 }
 
 const JAVA: &str = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$STUB_STARTS\"\nprintf 'openjdk version \"21\"\\n' >&2\n";

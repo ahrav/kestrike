@@ -1673,6 +1673,10 @@ pub(super) fn ran(case: &Case) -> Ran {
         let saved = Path::new(&receipt).is_file();
         assert!(saved, "{}: the lane's receipt is saved", case.name);
     }
+    if case.standin == "rewritten-record" {
+        let record = Value::String(format!("{head}\n").as_str().into());
+        planted(&work, "e/commit.txt", record);
+    }
     edited(&top, case.change);
     // A work tree apart from the checkout, with the judged commit's files as the index records
     // them: named in the tool's environment, it shows Git no change of the checkout's files.
@@ -2361,6 +2365,10 @@ const CASES: &[Case] = &[
         shows: "one full commit: the commit that the lane recorded and its receipt names is not the head",
         revision: Some(OTHER_REVISION),
         said: "the stored lane run is held to no commit that its tests ran on: its commit.txt holds \"0123456789abcdef0123456789abcdef01234567\\n\", and the judged commit is {head}", ..REFUSED },
+    Case { name: "a commit record rewritten to the head behind a receipt of another revision",
+        shows: "one full commit: the record names the head, and the receipt that the lane saved names another commit, so the comparison of the saved receipt with the derived one refuses the run",
+        revision: Some(OTHER_REVISION), standin: "rewritten-record",
+        said: "unit-one: workspace unbound-input: the imported receipt differs from the receipt derived from the evidence", ..REFUSED },
     Case { name: "a checkout that moved between the lane and the receipt step",
         shows: "one full commit: the lane ran on one commit and the receipt step read a later one; the receipt step saves no receipt, and the row is refused by the commit the lane recorded",
         standin: "moved-checkout",

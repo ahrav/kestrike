@@ -577,7 +577,7 @@ fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
         module: Some(module),
         selection: Selection::Record("a-record"),
     };
-    let judged_on = |judge: &Judge<'_>, stored: &Path| {
+    let judged_on = |arm: &dyn Arm, judge: &Judge<'_>, stored: &Path| {
         let run = Run {
             top: &top,
             environ: &environ,
@@ -593,13 +593,17 @@ fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
             },
             reported: None,
         };
-        live(&run, &Workspace, Some(stored), &[], false)
+        live(&run, arm, Some(stored), &[], false)
     };
     let absent = evidence.join("absent");
-    assert!(judged_on(&judge(MODEL), &absent).is_err());
+    let accepting = Between(|_, _| Ok(None));
+    let unread = judged_on(&accepting, &judge(MODEL), &absent);
+    let unread = unread.err().expect("an absent run is no judged one");
+    let unread = unread.reason().to_string();
+    assert!(!unread.contains("commit.txt"), "{unread}");
     assert!(!absent.exists(), "the judgment made its evidence directory");
     let verdict = |judge: &Judge<'_>| {
-        let verdict = judged_on(judge, evidence).expect("the run is judged");
+        let verdict = judged_on(&Workspace, judge, evidence).expect("the run is judged");
         assert!(verdict.outcome == Outcome::Failure, "{}", verdict.detail);
         format!("{}: {}", verdict.detail, verdict.said)
     };

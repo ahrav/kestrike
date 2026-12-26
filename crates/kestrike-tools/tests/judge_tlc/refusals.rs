@@ -588,7 +588,12 @@ fn a_commit_record_is_bound_by_its_digest_and_one_of_another_commit_credits_no_c
         "3ef4d655ed1629fe130e2db4fc2f8c81db29f4d724bcb84859139844e76e0df2",
     );
     let ran = "0123456789abcdef0123456789abcdef01234567";
-    for moved in [format!("{ran}\n"), REVISION.to_owned(), String::new()] {
+    for moved in [
+        format!("{ran}\n"),
+        REVISION.to_owned(),
+        String::new(),
+        format!("{REVISION}\n\n"),
+    ] {
         fs::write(&record, &moved).expect("another record");
         let judged = fixture.judged();
         let reason = format!(
@@ -601,6 +606,17 @@ fn a_commit_record_is_bound_by_its_digest_and_one_of_another_commit_credits_no_c
         assert_eq!(member(&judged.receipt, "completion"), &text("tool failure"));
         bound(&judged, &hexdigest(moved.as_bytes()));
     }
+    let elsewhere = fixture.scratch("record");
+    fs::write(&elsewhere, format!("{REVISION}\n")).expect("the link's target");
+    fs::remove_file(&record).expect("the record leaves");
+    symlink(&elsewhere, &record).expect("the record is a link");
+    let judged = fixture.judged();
+    judged.refused(
+        2,
+        "a receipt input is unreadable: commit.txt is a symbolic link",
+    );
+    let inputs = member(&judged.receipt, "inputs");
+    assert!(matches!(inputs, Value::Object(inputs) if inputs.get("commit.txt").is_none()));
 }
 
 /// `planted` replaces the evidence file `below` with a link to a copy of its bytes, a directory, or a

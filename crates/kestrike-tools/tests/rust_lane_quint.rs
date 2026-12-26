@@ -705,6 +705,27 @@ fn a_quint_install_is_compared_behind_its_fetch_and_takes_the_place_of_an_entry_
 #[test]
 fn a_declared_digest_that_names_a_path_outside_the_quint_cache_removes_nothing_and_fetches_nothing()
 {
+    for (part, planted) in [
+        ("aaaaaaaaaaaa", "../../victim"),
+        ("bbbbbbbbbbbb", "/../../../b/"),
+        ("cccccccccccc", "/../../../c/"),
+        ("dddddddddddd", "/../../../d/"),
+        ("eeeeeeeeeeee", "/../../../e/"),
+        ("eeeeeeeeeeee", "EEEEEEEEEEEE"),
+    ] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let declared = DECLARATION.replace(part, planted);
+        fs::write(root.join("verification/quint/expected.json"), declared)
+            .expect("the declaration is written");
+        let step = lane.run(quint(&lane, &root, &["quinttools"]));
+        assert_eq!(step.code, Some(1), "{planted}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{planted}");
+        let failure = lane.read("evidence/failure.txt");
+        let reason = "the Quint tool cache entry is not 12 hexadecimal digits of each declared digest under ";
+        assert!(failure.starts_with(reason), "{planted}: {failure}");
+        assert!(failure.contains(planted), "{planted}: {failure}");
+    }
     for word in ["quinttools", "quint"] {
         let lane = Lane::new();
         let root = rooted(&lane, false);
