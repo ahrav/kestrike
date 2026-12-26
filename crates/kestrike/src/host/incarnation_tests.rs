@@ -89,6 +89,9 @@ mod early_end;
 #[path = "incarnation_unheld_park_tests.rs"]
 mod unheld_park;
 
+#[path = "incarnation_drop_record_tests.rs"]
+mod drop_record;
+
 #[path = "incarnation_held_sequence_tests.rs"]
 mod held_sequence;
 
@@ -384,6 +387,8 @@ struct Drive<'d> {
     opens_refuse: Option<Refusing>,
     /// The run the incarnation is announced with.
     run: Run,
+    /// The volume's recovery status that the caller hands the incarnation ([`Composition::recovery`]).
+    recovery: RecoveryStatus,
     /// The holder of the incarnation's inputs, whose volume the open line names.
     holder: Holder,
     /// Gives the open writer one whole line of another tag ahead of the incarnation, so the stream holds a
@@ -472,6 +477,7 @@ impl Drive<'_> {
             twice: false,
             opens_refuse: None,
             run: run(2),
+            recovery: RecoveryStatus::NO_ATTEMPT,
             holder: *inputs().holder(),
             beside: false,
             vet: Box::new(admitted),
@@ -736,6 +742,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         twice,
         opens_refuse,
         run: announced,
+        recovery,
         holder,
         beside,
         vet,
@@ -8677,6 +8684,7 @@ fn a_gate_reads_no_handled_exit_from_a_tenure_withdrawn_to_a_no_holder_hold_unde
             seen: Some((admission.writer.boot, admission.sequence)),
             admitted_us: zone.now_us,
             retry: 0,
+            saved: record.checkpoint.is_some(),
         };
         let mut gate = Gate::new(fixture::bounds());
         gate.rebuild([action], [], None, zone.now_us).unwrap();

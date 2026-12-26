@@ -959,12 +959,28 @@ fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_
     ] {
         let _assumed = crate::storage::device::assume_supplies(assumed);
         let (state, mut lock) = scratch(name);
-        let super::store::Opened {
-            mut client, read, ..
-        } = super::store::open(&mut lock, &bound).unwrap();
+        let held = super::store::Hold::take(&lock);
+        let prepared = super::store::open_held(&mut lock, held, &bound).unwrap();
         assert_eq!(super::store::reach(&bound), reach, "{name}");
-        let bumped = read.read().clone();
-        let (records, kept) = super::bound::composed(reach, &mut client, read, Some(limits));
+        let mut client = None;
+        let line = |session| format!("session {session}");
+        let super::bound::Activated {
+            session,
+            records,
+            line,
+        } = super::bound::activated(prepared, &mut client, line).unwrap();
+        let persisted = super::store::tests::shard_record(&state);
+        assert_eq!(
+            (persisted.generation.get(), persisted.attempts),
+            (1, 1),
+            "{name}: the persisted bump"
+        );
+        assert_eq!(
+            (session.get(), line.as_str()),
+            ((1 << 32) | 2, "session 4294967298"),
+            "{name}: the session g * 2^32 + 2E of generation 1 and E = 1, and the line built from it"
+        );
+        let kept = super::bound::reserved(reach, Some(limits));
         match reach {
             Reach::Shared => {
                 assert!(records.is_none(), "{name}: a shared run holds no handle");
@@ -972,9 +988,10 @@ fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_
             }
             Reach::Instance | Reach::Attached => {
                 let records = records.expect("a single-reach run holds a handle");
+                let enrolled = records.enrolled().map(|read| *read.value());
                 assert!(
-                    records.enrolled() == Some(&bumped),
-                    "{name}: the handle's enrolled read is the bump's"
+                    enrolled == Some(persisted),
+                    "{name}: the handle's enrolled read is the persisted bump"
                 );
                 assert_eq!(kept, None, "{name}");
             }
