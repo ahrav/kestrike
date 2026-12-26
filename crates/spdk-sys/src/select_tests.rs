@@ -4205,57 +4205,77 @@ fn a_hangup_that_reaches_the_cleanup_leaves_no_scratch_tree() {
     assert!(left.is_empty(), "the scratch root holds {left:?}");
 }
 
-/// The shell that runs `build` starts with HUP, INT and TERM at their default action. The stand-in `make`
-/// of the `ignoring` row ignores TERM so the test can check that the build takes at least 5 seconds.
+/// The shell that runs `build` starts with HUP, INT and TERM at their default action. `probes` counts attempted
+/// `sleep 0.1` calls, including the failed call in `failing`, and the stand-in `make` of each row with a count
+/// ignores TERM.
 #[test]
 fn a_signal_of_the_shell_that_runs_the_build_ends_the_job_and_installs_nothing() {
     let tree = Tree::new("install-term");
     let root = &tree.0;
-    let stub = root.join("stub");
+    let (stub, startup) = (root.join("stub"), root.join("startup.sh"));
     std::fs::create_dir(&stub).unwrap();
+    std::fs::write(&startup, "set +B\ndeclare -i stopped\n").unwrap();
     let make = std::format!(
         "printf '%s\\n' \"${{1:-}}\" >> \"$TMPDIR/words/steps\"\n\
          [ \"${{1:-}}\" != \"$(cat \"$TMPDIR/words/at\")\" ] || . \"$TMPDIR/words/kill\"\n\
          {HONORING_MAKE}"
     );
     build_stubs(&stub, HONORING_CONFIGURE, &make);
+    executable(
+        &stub,
+        "sleep",
+        "printf '%s\\n' \"$1\" >> \"$TMPDIR/words/sleeps\"\n\
+         [ \"$1\" != 0.1 ] || [ ! -e \"$TMPDIR/words/failing\" ] || exit 1\n\
+         PATH=${PATH#*:} exec sleep \"$@\"\n",
+    );
     let kill = "up() { sed -n 's/^PPid:[[:space:]]*//p' \"/proc/$1/status\"; }\n\
                 shell=$PPID\n\
                 while [ \"$(cat \"/proc/$(up \"$shell\")/comm\")\" = bash ]; do shell=$(up \"$shell\"); done\n\
-                echo $$ > \"$TMPDIR/words/make-pid\"\n\
                 kill -s \"$(cat \"$TMPDIR/words/signal\")\" \"$shell\"\n\
-                for _ in $(seq 200); do [ -d \"/proc/$shell\" ] || break; sleep 0.05; done\n\
-                echo > \"$TMPDIR/words/outlived\"\n";
-    for (case, signal, code, at, steps) in [
-        ("compile", "TERM", 143, "-j1", "-j1\n"),
-        ("install", "TERM", 143, "install", "-j1\ninstall\n"),
-        ("hangup", "HUP", 129, "-j1", "-j1\n"),
-        ("interrupt", "INT", 130, "install", "-j1\ninstall\n"),
-        ("ignoring", "TERM", 143, "-j1", "-j1\n"),
+                for _ in $(seq 2400); do\n  \
+                case $(sed -n 's/^State:[[:space:]]*//p' \"/proc/$shell/status\" 2>/dev/null) in\n    \
+                ''|Z*) echo > \"$TMPDIR/words/outlived\"; break ;;\n  esac\n  \
+                sleep 0.05\ndone\n";
+    let under = [("BASH_ENV", startup.as_os_str())];
+    for (case, signal, code, at, steps, probes) in [
+        ("compile", "TERM", 143, "-j1", "-j1\n", None),
+        ("install", "TERM", 143, "install", "-j1\ninstall\n", None),
+        ("hangup", "HUP", 129, "-j1", "-j1\n", None),
+        ("interrupt", "INT", 130, "install", "-j1\ninstall\n", None),
+        ("ignoring", "TERM", 143, "-j1", "-j1\n", Some(50)),
+        ("failing", "TERM", 143, "-j1", "-j1\n", Some(1)),
+        ("startup", "TERM", 143, "-j1", "-j1\n", Some(50)),
     ] {
         let dir = root.join(case);
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("at"), at).unwrap();
         std::fs::write(dir.join("signal"), signal).unwrap();
-        let ignoring = case == "ignoring";
-        let kill = match ignoring {
-            true => std::format!("trap '' TERM\n{kill}"),
-            false => kill.to_string(),
+        if case == "failing" {
+            std::fs::write(dir.join("failing"), "").unwrap();
+        }
+        let kill = match probes {
+            Some(_) => std::format!("trap '' TERM\n{kill}"),
+            None => kill.to_string(),
         };
         std::fs::write(dir.join("kill"), kill).unwrap();
-        let (prefix, start) = (dir.join("prefix"), Start::plain());
-        let began = std::time::Instant::now();
+        let start = Start {
+            variables: &under[..usize::from(case == "startup")],
+            ..Start::plain()
+        };
+        let prefix = dir.join("prefix");
         let built = built_under(root, &dir, &prefix, None, &start, "HUP,INT,TERM");
-        let took = began.elapsed();
         if unlisted(root, &built.stderr) {
             return;
         }
         let line = std::format!("install.sh: the signal {signal} stops the build");
         assert_eq!(built.code, Some(code), "{case}: {}", built.stderr);
         assert!(built.stderr.contains(&line), "{case}: {}", built.stderr);
+        let sleeps = read_if_present(&dir.join("sleeps")).unwrap_or_default();
+        let slept = sleeps.lines().filter(|operand| *operand == "0.1").count();
         assert!(
-            !ignoring || took >= std::time::Duration::from_secs(5),
-            "{case}: the build ended {took:?} behind its start, ahead of 50 probes 0.1 seconds apart"
+            probes.is_none_or(|probes| probes == slept),
+            "{case}: the stop slept {slept} times for 0.1 seconds: {}",
+            built.stderr
         );
         assert_eq!(
             read_if_present(&dir.join("steps")).as_deref(),
@@ -4263,14 +4283,10 @@ fn a_signal_of_the_shell_that_runs_the_build_ends_the_job_and_installs_nothing()
             "{case}: {}",
             built.stderr
         );
-        let make = read_if_present(&dir.join("make-pid")).unwrap_or_default();
-        let make = make.trim();
-        let stat = read_if_present(&Path::new("/proc").join(make).join("stat"));
-        let state = stat.as_deref().and_then(|stat| stat.rsplit_once(") "));
-        let ended = state.is_none_or(|(_, state)| state.starts_with('Z'));
-        assert!(
-            !make.is_empty() && ended && read_if_present(&dir.join("outlived")).is_none(),
-            "{case}: the stand-in make `{make}` runs behind the build's exit"
+        assert_eq!(
+            read_if_present(&dir.join("outlived")),
+            None,
+            "{case}: the stand-in make runs behind the exit of the shell that runs the build"
         );
         assert!(
             !built.prefix.exists() || entries(&built.prefix).is_empty(),

@@ -135,7 +135,7 @@ unset GLOBIGNORE || { echo "install.sh: GLOBIGNORE does not unset, so a glob can
 unset GLOBSORT || { echo "install.sh: GLOBSORT does not unset, so a glob can leave the order of the names" >&2; exit 1; }
 # The stop assigns and reads these names as plain text. A caller's startup file can give one an attribute or make it
 # a reference to another name: `unset -n` clears a reference itself, and `unset -v` a variable with its attributes.
-{ unset -n group stopped starting earlier tree work && unset -v group stopped starting earlier tree work; } \
+{ unset -n group stopped starting earlier tree work probes && unset -v group stopped starting earlier tree work probes; } \
   || { echo "install.sh: a name of the stop does not unset, so the stop cannot hold its job's process group" >&2; exit 1; }
 # A relative TMPDIR, RUSTUP_HOME or CARGO_HOME resolves against the caller's working directory. The script
 # changes directory before it starts the launcher and `mktemp`.
@@ -387,11 +387,11 @@ stop_traps() {
     if [[ $group =~ ^[123456789][0123456789]*$ ]]; then
       kill -s TERM -- "-$group" 2>/dev/null || :
       kill -s CONT -- "-$group" 2>/dev/null || :
-      for _ in {1..50}; do
-        kill -s 0 -- "-$group" 2>/dev/null || break
-        sleep 0.1
+      probes=0
+      while kill -s 0 -- "-$group" 2>/dev/null; do
+        [ "$probes" -lt 50 ] || { kill -s KILL -- "-$group" 2>/dev/null || :; break; }
+        sleep 0.1 && probes=$((probes + 1)) || probes=50
       done
-      ! kill -s 0 -- "-$group" 2>/dev/null || kill -s KILL -- "-$group" 2>/dev/null || :
       wait "$group" 2>/dev/null || :
     fi
     [ -z "$tree" ] || rm -rf "$tree" || :
