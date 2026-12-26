@@ -1800,7 +1800,7 @@ fn loaded(config: &Config, peers: usize, stepping: Stepping) -> (u64, u64, Optio
     let plan = planned(config).expect("the configuration plans");
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let object = vec![0x5A_u8; 8192];
-    let keys = config.keys_max as u64 / 2;
+    let keys = config.keys_max / 2;
     let (mut uploads, mut sent) = (vec![None; peers], vec![0_u64; peers]);
     let (mut published, mut refused, mut rounds) = (0_u64, 0_u64, 0_u64);
     let (mut began, mut ahead) = (None::<u64>, None::<u64>);

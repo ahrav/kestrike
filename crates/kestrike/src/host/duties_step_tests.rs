@@ -561,6 +561,38 @@ fn a_step_by_need_whose_sample_lost_the_capture_mutex_goes_again_on_the_turn_tha
 }
 
 #[test]
+fn an_idle_tenure_sends_a_step_each_period_and_writes_its_shard_record_no_more() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties(&stage, None);
+        let shared = stage.store.clone();
+        let commits = || shared.0.borrow().commit_count(&Key::Shard(shard()));
+        let (mut steps, mut sooner, mut settled) = (0_u32, 0_u32, None);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let at = duties.step_at;
+                let exit = duties.turn(owner, now);
+                if duties.open == Open::Opened && duties.step_at != at {
+                    steps += 1;
+                    sooner += u32::from(now < at);
+                    if steps == 2 {
+                        settled = Some(commits());
+                    }
+                }
+                exit.or((steps >= 40).then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(sooner, 0, "an idle log sent a step ahead of its period");
+        assert_eq!(
+            Some(commits()),
+            settled,
+            "an idle tenure wrote its shard record"
+        );
+    });
+}
+
+#[test]
 fn a_step_by_need_that_the_store_left_unanswered_holds_the_next_for_one_step_period() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let store = Unanswered::over(&stage.store, Arm::Timeout { commit: false });
