@@ -939,9 +939,12 @@
       file's shard count, so the line names a directory file that lists no shard, and no change of `{config}`
       repairs it. Every other name states a relation between two or more values, such as `Tick` (`tick_us`
       above `report_period_us`), `DetachSettle` (`detach_settle_us` at or below 120 s plus `tick_us`),
+      `Bounds(WindowTooShort { ... })` (the owners' `window` at or below the line's `needed_above`, which is
+      the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`; a
+      `window` that an earlier executable admitted can read so),
       `Calls`, `Backoff`, `Silence`, `SilentPeriods`, `AttachStuck`, `Dwell(...)`,
-      `Overflow`, `Bounds(...)` and `Layout(...)`. The line states the relation, or the nested refusal, and
-      neither it nor this host
+      `Overflow`, every other `Bounds(...)` and `Layout(...)`. The line states the relation, or the nested
+      refusal, and neither it nor this host
       says which
       of the values is the wrong one. A line of that kind, and a `Zero(PopulationCap)` beside a `{config}` with
       no `population_cap`, have no repair in this step: keep the unit stopped and escalate to
