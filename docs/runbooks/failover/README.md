@@ -1028,6 +1028,8 @@ The rules below state what each part shows and where the edit stops:
   the read of the value and the first reading of the start. Where `{config}`
   changed since the start, or the
   change or the resolution of its path cannot be shown as that step asks, stop.
+  Take the readings of that comparison ahead of part 3, whose candidate moves
+  the change time of the directory that holds it.
   Part 2 prints the file's `zone` and `version`
   only where each is a number, and `"not a number"` in the place of any other
   value, a missing member among them: the file holds every host's keys, and a

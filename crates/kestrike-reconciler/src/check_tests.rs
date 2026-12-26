@@ -700,6 +700,22 @@ fn a_configured_file_placed_in_the_state_directory_is_refused_by_the_start_s_own
         check(&config, &first, None),
         Err(Refused::Config(crate::config::ConfigError::InState(..)))
     ));
+    fs::create_dir(state.join("sub")).unwrap();
+    fs::create_dir(scratch.path().join("outside")).unwrap();
+    std::os::unix::fs::symlink(scratch.path().join("outside"), state.join("link")).unwrap();
+    for through in [state.join("sub"), state.join("link")] {
+        let config = scratch.config(|config| {
+            config["directory"] = json!(through.join("directory.json"));
+        });
+        assert!(
+            matches!(
+                check(&config, &first, None),
+                Err(Refused::Config(crate::config::ConfigError::InState(..)))
+            ),
+            "{}",
+            through.display()
+        );
+    }
     let config = scratch.config(|_| {});
     fs::remove_file(scratch.path().join("directory.json")).unwrap();
     assert!(check(&config, &first, None).is_ok());
