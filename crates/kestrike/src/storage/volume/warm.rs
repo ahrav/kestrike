@@ -30,8 +30,7 @@
 //!   coverage hold while the readiness reads `Detached` or `Loading`. A record naming suffixes and no checkpoint mints no source: restart and takeover refuse it `SuffixOnly` at step 1, before any device command.
 //!   The write gives the tenure its session. A takeover and the restart's lineage arm read the record again behind
 //!   that write, and their source names what their last shard read returned at the tenure the write made, a
-//!   record they hold to the one the write committed: step 1's checks of a record judge it again, the suffix-only
-//!   check among them, and it passes the store client's successor rule against the committed record
+//!   record they hold to the one the write committed, with the suffix-only check made again
 //!   (LAST-READ-JUDGED in `failover::takeover` and `failover::restart`).
 //! - ONE-CONTRACT: a checkpoint carries no clock contract; its portable expiry pairs convert under the shard's
 //!   configured [`ClockContract`], which the writer and the recovering host share and whose scale the attach checks the

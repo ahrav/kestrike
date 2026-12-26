@@ -92,21 +92,15 @@
 //!   so an activation record, of any tenure, changes nothing it decides.
 //! - LAST-READ-JUDGED: in the lineage arm step 9 fences the pages and reads the warm source of the record the shard
 //!   read behind Report #2 returned, so the arm completes only over the record its own bump committed or a record
-//!   the store client's writers could leave behind it ([`judge_last_read`]). Step 1's checks of the journal's bound
-//!   and of a suffix-only record judge that read's record again ahead of step 9, and behind them step 2's two last
-//!   checks, of the named checkpoint and of the page cap (`completable`): a cut or a suffix end past the bound and
-//!   suffixes with no checkpoint refuse as the arm's confirmation ([`Lineage::Confirm`] of [`Check::PastLimit`] and
-//!   of [`Check::SuffixOnly`]), and so does a checkpoint the volume record's layout cannot hold ([`Check::Named`]),
-//!   since none of the three carries a recovery hint alone; a page cap below the encoded empty page refuses
-//!   [`Check::Coverage`] as step 9's fencing would. Behind them the record is held to the successor rule against
-//!   the committed record ([`Record::succeeds`]): another page count, page cap or reach, a checkpoint or a cut the
-//!   rule does not admit behind the committed ones, and suffixes that do not extend the committed ones refuse as
-//!   the arm's failed reread
-//!   ([`Lineage::Reread`] of `StoreError::Successor` with the rule broken), and so does a suffix of the arm's own
-//!   session, which the rule admits and no writer of the tree records ahead of that read, as the rule's
-//!   `Ancestry`. The standby is set aside, since the
-//!   reconciler's designation names one at the bumped tenure, and the rule reads no spare. A record with several
-//!   defects refuses by the first check in that order. Each refusal holds with the bumped target
+//!   the store client's writers could leave behind it. [`judge_last_read`] states the rule that read's record is
+//!   held to and the order of its checks; a record with several defects refuses by the first of them. The arm
+//!   gives each ground its own form: a cut or a suffix end past the journal's bound, a suffix-only record and a
+//!   checkpoint the volume record's layout cannot hold refuse as the arm's confirmation ([`Lineage::Confirm`] of
+//!   [`Check::PastLimit`], [`Check::SuffixOnly`] and [`Check::Named`]), since none of the three carries a recovery
+//!   hint alone; a page cap below the encoded empty page refuses [`Check::Coverage`] as step 9's fencing would;
+//!   and a record that breaks the successor rule against the committed one, or names a suffix of the arm's own
+//!   session, refuses as the arm's failed reread ([`Lineage::Reread`] of `StoreError::Successor`). Each refusal
+//!   holds with the bumped target
 //!   (DEVICE-FAILURE-HOLD), no page fenced and no warm source, and issues no further device command, so it does
 //!   not release the reservation Report #2 showed the own pair holding. A rerun over the record as that read
 //!   returned it refuses a single-reach record, a record past the bound and a suffix-only record in its step 1

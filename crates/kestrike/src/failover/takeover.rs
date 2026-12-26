@@ -135,20 +135,12 @@
 //!   record naming this host as standby, so a predecessor's activation record changes nothing it decides.
 //! - LAST-READ-JUDGED: step 9 fences the pages and reads the warm source of the record the final shard read
 //!   returned, so the sequence completes only over the record its own compare-and-swap committed or a record the
-//!   store client's writers could leave behind it (`restart::judge_last_read`). Step 1's checks of a record judge
-//!   the final read's record again ahead of step 9, in step 1's order: a cut or a suffix end past the journal's
-//!   bound refuses `PastLimit`, suffixes with no checkpoint refuse `SuffixOnly`, and the two checks of
-//!   `completable` refuse `Named` for a checkpoint the volume record's layout cannot hold and `Coverage` for a
-//!   page cap below the encoded empty page. Behind them the record is held to the successor rule against the
-//!   committed record ([`Record::succeeds`](crate::failover::records::Record::succeeds)): another page count,
-//!   page cap or reach, a checkpoint or a cut the rule does not admit behind the committed ones, and suffixes that
-//!   do not extend the committed
-//!   ones refuse `Records` with `StoreError::Successor` and the rule broken, and so does a suffix of the
-//!   takeover's own session, which the rule admits and no writer of the tree records ahead of that read, as the
-//!   rule's `Ancestry`. The standby is set aside, since the
-//!   reconciler's designation names one at this tenure behind the compare-and-swap (STANDBY-WRITERS), and the
-//!   rule reads no spare. Each refusal names the own tenure as the recovery hint, with no page fenced and no warm
-//!   source; a record with several defects refuses by the first check in that order. The refusal issues no further
+//!   store client's writers could leave behind it. `restart::judge_last_read` states the rule that read's record
+//!   is held to and the order of its checks; a record with several defects refuses by the first of them. The
+//!   takeover gives each ground its own check: `PastLimit`, `SuffixOnly`, `Named` and `Coverage` as its step 1
+//!   gives them, and `Records` with `StoreError::Successor` for a record that breaks the successor rule against
+//!   the committed one or names a suffix of the takeover's own session. Each refusal names the own tenure as the
+//!   recovery hint, with no page fenced and no warm source. The refusal issues no further
 //!   device command, so it does not release the reservation Report #2 showed this host's pair holding. The
 //!   same-host restart that follows refuses a single-reach record, a record past the bound and a suffix-only
 //!   record in its step 1, and, where it passes its step 1 and the local record's step, a checkpoint the layout
