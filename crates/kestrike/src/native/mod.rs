@@ -136,7 +136,7 @@
 //!   reads the clear back where a port of its environment shows it to
 //!   control the function, and it reads the function's command register,
 //!   writing nothing, where none does. Where
-//!   that does not show bus mastering off, the start does not return
+//!   that is not shown, the start does not return
 //!   ([`hosted`]). A caller of [`bring_up`] claims nothing: behind a refused
 //!   registration, caller's attach or port's attach its release stops the
 //!   allowed functions itself, or is held there, and behind a failed
