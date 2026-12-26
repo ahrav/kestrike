@@ -5070,7 +5070,18 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
                     )));
                 assert_eq!(outcome, MetadataOutcome::Unloadable(refusal), "{name}");
                 assert_eq!(recorded, (cause, clocked), "{name}");
-                assert_eq!(open, shown(refusal, cause, clocked), "{name}");
+                let account = match counts.1 {
+                    0 => String::new(),
+                    missed => format!(
+                        " unread_units=0 first_unread_unit=- unread_blocks={missed} first_unread_lsn=- \
+                         disputed_units=0 disputed_blocks=0 second_reads=0"
+                    ),
+                };
+                assert_eq!(
+                    open,
+                    format!("{}{account}", shown(refusal, cause, clocked)),
+                    "{name}: an assumed load reads no suffix, so its account names no LSN and no second read"
+                );
                 assert_eq!(counted, counts, "{name}: unread, missed and overlong");
             }
         }

@@ -3206,6 +3206,52 @@ fn each_suffix_certifies_to_its_own_first_hole_or_its_end() {
     }
 }
 
+#[test]
+fn the_lowest_missed_lsn_is_one_a_replay_reads_and_the_end_of_an_overlong_suffix_s_region_is_none()
+{
+    use super::super::super::recovery::delta_replay::SuffixReport;
+    let layout = layout(2);
+    let region = super::super::super::recovery::delta::blocks(&layout);
+    let (first, second) = (
+        crate::net::ownership::session_of(7, 2),
+        crate::net::ownership::session_of(7, 4),
+    );
+    let ancestry = Ancestry::new(&[
+        Suffix {
+            session: first,
+            start: 0,
+            certified: 2,
+            end: region + 2,
+        },
+        Suffix {
+            session: second,
+            start: region + 2,
+            certified: region + 2,
+            end: region + 4,
+        },
+    ])
+    .unwrap();
+    let report = |unread: &[u64], missed| SuffixReport {
+        unread: unread.to_vec(),
+        missed,
+        overlong: 1,
+        ..SuffixReport::default()
+    };
+    for (unread, missed, cut, lowest) in [
+        (&[region][..], 0, 0, None),
+        (&[region, region + 3][..], 1, 0, Some(region + 3)),
+        (&[region, 1, region + 3][..], 2, 0, Some(1)),
+        (&[region, 2, region + 3][..], 2, 0, Some(region + 3)),
+        (&[region, 1, region + 3][..], 2, 2, Some(region + 3)),
+    ] {
+        assert_eq!(
+            super::lowest_missed(&ancestry, cut, &layout, &report(unread, missed)),
+            lowest,
+            "{unread:?} with {missed} missed from cut {cut}"
+        );
+    }
+}
+
 /// A slot read still at the device when the attempt ends lands on a cancelled pool: its late terminal copies no byte
 /// into the abandoned reader, and the ended attempt writes nothing.
 #[test]
@@ -7123,15 +7169,13 @@ fn a_suffix_past_its_region_records_saved_and_counts_each_failed_or_short_block_
             let starts = slot_starts(control);
             let read = |lsn: u64| starts.iter().filter(|&&start| start == at(lsn)).count();
             let lies = faults.iter().filter(|(_, fault)| *fault == lied).count();
+            let returned = faults.iter().all(|(start, _)| *start != at(0));
+            let again = |lsn: u64| match lsn {
+                0 => returned,
+                _ => faults.len() == lies,
+            };
             assert!(
-                (0..blocks).all(|lsn| {
-                    let returned = faults.iter().all(|(start, _)| *start != at(0));
-                    let again = match lsn {
-                        0 => returned,
-                        _ => faults.len() == lies,
-                    };
-                    read(lsn) == 1 + usize::from(again)
-                }),
+                (0..blocks).all(|lsn| read(lsn) == 1 + usize::from(again(lsn))),
                 "case {case}: each block is read alone; the block of a first hole that its read returned is read twice, and so is each block behind that tail where no read failed: {starts:?}"
             );
             let refusal = LoadRefusal::Unreadable;
@@ -7155,7 +7199,21 @@ fn a_suffix_past_its_region_records_saved_and_counts_each_failed_or_short_block_
                 Some(cause) => format!("LoadRefusal::{refusal:?} cause={cause:?}"),
                 None => format!("LoadRefusal::{refusal:?}"),
             };
-            assert_eq!(volume.open_reason().to_string(), printed, "case {case}");
+            let lowest = (0..blocks).find(|&lsn| faults.iter().any(|(start, _)| *start == at(lsn)));
+            let second = (0..blocks).filter(|&lsn| again(lsn)).count();
+            let account = match lowest {
+                Some(lsn) => format!(
+                    " unread_units=0 first_unread_unit=- unread_blocks={} first_unread_lsn={lsn} \
+                     disputed_units=0 disputed_blocks={lies} second_reads={second}",
+                    faults.len()
+                ),
+                None => String::new(),
+            };
+            assert_eq!(
+                volume.open_reason().to_string(),
+                format!("{printed}{account}"),
+                "case {case}: the account of the planted failed, short and lying reads"
+            );
             assert_eq!(volume.readiness(), State::Withheld, "case {case}");
             assert_eq!(writes(control), 0, "case {case}");
             assert_eq!(resident(storage), 0, "case {case}: nothing installed");

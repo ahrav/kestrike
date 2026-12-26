@@ -388,7 +388,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
     load.damage = Some(Damage {
         first,
         failed: vec![0; 1],
-        unread: vec![0; 2],
+        unread: vec![4, 3],
         other: false,
     });
     load.suffix.damage = vec![hole; 3];
@@ -403,8 +403,10 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
     (load.slot_superseded, load.slot_withheld) = (9, 10);
     load.suffix.disputed = vec![0; 2];
     load.disputed_units = 17;
+    load.second_reads = 18;
     let mut recorder = Recorder::default();
     recorder.warm_load(&load);
+    recorder.warm_missed(Some(19));
     recorder.warm_converted(11);
     recorder.warm_installed(12);
     recorder.record_peaks((13, 14, 15));
@@ -443,6 +445,9 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 suffix_missed: 7,
                 disputed_blocks: 2,
                 disputed_units: 17,
+                second_reads: 18,
+                first_unread_unit: Some(3),
+                first_unread_lsn: Some(19),
                 suffix_overlong: 8,
                 slot_superseded: 9,
                 slot_withheld: 10,

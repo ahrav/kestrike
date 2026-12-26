@@ -978,6 +978,100 @@ fn a_standby_s_takeover_held_on_a_refused_warm_load_is_followed_by_exactly_one_f
     );
 }
 
+#[test]
+fn a_read_that_fails_or_lies_once_in_a_takeover_s_own_load_holds_it_named_and_c_s_restart_opens_warm()
+ {
+    use crate::storage::IO_UNIT;
+    use crate::storage::device::sim::{Captured, Fault};
+    use crate::storage::device::{DeviceStatus, Operation};
+    let slot_from = crate::failover::records::FIRST_SLOT_UNIT * IO_UNIT as u64;
+    for (fault, issues) in [
+        (Fault::Status(DeviceStatus::Kernel(-5)), 1),
+        (Fault::CorruptSuccess, 2),
+    ] {
+        let what = format!("{fault:?}");
+        let world = World::fenced();
+        let link = Link::default();
+        let seeded = shard_now(&world.store);
+        assert!(seeded.checkpoint.is_some(), "premise: a named checkpoint");
+        let witness = witness_of(&world.store);
+        let mut deliver = || {
+            let _ = link.inbox.deliver(Inbound::Nominate(witness));
+        };
+        // `faulted` tracks the faulted read's starting offset and the number of reads submitted at that offset,
+        // including the faulted read.
+        let faulted = Rc::new(Cell::new((None, 0)));
+        let seen = Rc::clone(&faulted);
+        let faulting = move |_, control: &SimControl, _: &AtomicBool| {
+            let (mut hit, mut reads) = (seen.get().0, 0);
+            for event in control.capture().events {
+                let Captured::Submitted {
+                    token,
+                    operation: Operation::Read,
+                    device,
+                    ..
+                } = event
+                else {
+                    continue;
+                };
+                let start = device.start();
+                if hit.is_none() && start >= slot_from && control.try_fault(token, fault).is_ok() {
+                    hit = Some(start);
+                }
+                reads += usize::from(hit == Some(start));
+            }
+            seen.set((hit, reads));
+        };
+        let drive = Drive {
+            reading: Box::new(faulting),
+            ..nominated(&mut deliver)
+        };
+        let ran = incarnation(&world, &link, drive);
+        let (hit, reads) = faulted.get();
+        assert!(hit.is_some(), "{what}: a read of the load takes the fault");
+        assert_eq!(reads, issues, "{what}: the issues of the faulted read");
+        let lines = open_lines(&ran);
+        assert!(
+            lines.len() == 1 && lines[0].contains("refused LoadRefusal::Unreadable"),
+            "{what}: {lines:?}"
+        );
+        let ending = ran.ending.expect("a takeover's tenure ends at the stop");
+        assert!(
+            matches!(ending.exit, Exit::Held { recovery } if recovery.attempts == 5),
+            "{what}: {:?}",
+            ending.exit
+        );
+        assert!(
+            matches!(
+                ending.fallback,
+                Some(Fell::Back(Fallback::Held(
+                    crate::host::fallback::Held::Cause
+                )))
+            ),
+            "{what}: {:?}",
+            ending.fallback
+        );
+        let commits = (world.store.0.borrow()).commit_count(&Key::Shard(shard()));
+        assert_eq!(
+            (commits, shard_now(&world.store)),
+            (3, taken(&seeded, c_host())),
+            "{what}: the seed, the fence's write-back and the takeover's write, which keeps the checkpoint named"
+        );
+        let restart = Drive {
+            holder: c_holder(),
+            run: run(3),
+            ..Drive::plain()
+        };
+        let again = incarnation(&world, &Link::default(), restart);
+        let ending = again.ending.expect("C's restart ends at the stop");
+        assert!(
+            matches!(ending.open, Opening::Warm(..)),
+            "{what}: C's restart opens {:?}",
+            ending.open
+        );
+    }
+}
+
 /// The driver lends the wait the caller's witness clock. The nomination of the case above, read at its expiry
 /// on that clock where the case above reads it one microsecond ahead, starts no takeover: the wait goes on to
 /// its stop with no write, no attempt on the recovery status and no device command.

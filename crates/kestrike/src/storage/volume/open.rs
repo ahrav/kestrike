@@ -38,9 +38,56 @@ pub enum OpenReason {
     /// `Clocked` formats a warm load's refusal code followed by ` cause=Clock {reason}`.
     Clocked(LoadRefusal, ClockReason),
     Unfit,
+    /// `Unread` formats a warm load's refusal code, then ` cause={cause:?}` for a recorded cause, then the fields
+    /// of [`Unread`].
+    Unread(LoadRefusal, Option<LoadCause>, Unread),
     OpenedWarm,
     OpenedCold,
     OpenedFresh,
+}
+
+/// `Unread` summarizes unread slot units and suffix blocks for a refused warm load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unread {
+    pub units: u32,
+    pub first_unit: Option<u32>,
+    pub blocks: u64,
+    pub first_lsn: Option<u64>,
+    pub disputed_units: u32,
+    pub disputed_blocks: u64,
+    pub second_reads: u32,
+}
+
+impl Unread {
+    pub(super) fn of(warm: &super::report::WarmReport) -> Option<Self> {
+        (warm.unread_units > 0 || warm.suffix_missed > 0).then_some(Self {
+            units: warm.unread_units,
+            first_unit: warm.first_unread_unit,
+            blocks: warm.suffix_missed,
+            first_lsn: warm.first_unread_lsn,
+            disputed_units: warm.disputed_units,
+            disputed_blocks: warm.disputed_blocks,
+            second_reads: warm.second_reads,
+        })
+    }
+}
+
+impl fmt::Display for Unread {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let first = |first: Option<u64>| first.map_or_else(|| "-".to_owned(), |at| at.to_string());
+        write!(
+            f,
+            "unread_units={} first_unread_unit={} unread_blocks={} first_unread_lsn={} disputed_units={} \
+             disputed_blocks={} second_reads={}",
+            self.units,
+            first(self.first_unit.map(u64::from)),
+            self.blocks,
+            first(self.first_lsn),
+            self.disputed_units,
+            self.disputed_blocks,
+            self.second_reads
+        )
+    }
 }
 
 /// `coded!` lists variant names in invocation order.
@@ -275,6 +322,13 @@ impl fmt::Display for OpenReason {
             Self::Unfit => f.write_str(
                 "OpenReason::Unfit warm plan past the engine budget, cold plan attached",
             ),
+            Self::Unread(refusal, cause, unread) => {
+                refusal.write_code(f)?;
+                if let Some(cause) = cause {
+                    write!(f, " cause={cause:?}")?;
+                }
+                write!(f, " {unread}")
+            }
             Self::OpenedWarm => f.write_str("opened warm"),
             Self::OpenedCold => f.write_str("opened cold"),
             Self::OpenedFresh => f.write_str("opened fresh"),
