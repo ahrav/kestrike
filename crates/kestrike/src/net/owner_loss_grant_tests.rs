@@ -12,7 +12,7 @@ use crate::net::composed_tests::{Composed, PAIR, PEER, SECOND, composed_among};
 use crate::net::composed_uncertain_reply_tests::{
     Offers, arm, open, recovered, second_hello, sent_to, set_aside, watch_offers,
 };
-use crate::net::owner_tests::{PRINCIPALS, key};
+use crate::net::owner_tests::{PRINCIPALS, entries, key};
 use crate::net::owner_view::tenure_of;
 use crate::net::put_tests::{Scene, scene};
 use crate::storage::gate_fixture::Latching;
@@ -2467,5 +2467,172 @@ fn a_first_call_refused_as_recovery_due_gives_its_sequences_back_and_a_retry_so_
         )),
         "behind a failed call the COMPLETE keeps the sequence that call offered it under, so the next poll's \
          staging finds none and ends the session: (first poll, second poll)"
+    );
+}
+
+/// A PROBE of the client's active session about the owner's shard, sealed under the client's key and numbered
+/// by the client's own session, which names no tenure above the owner's: the question a bound WRONG OWNER
+/// answers.
+fn probe_of_the_client(c: &mut Composed<'_>) -> Vec<u8> {
+    let peer = PeerId(0);
+    let token = (c.owner.volume.serving_token()).expect("premise: the owner serves");
+    let body = query_body(Kind::Probe, token.shard, None);
+    let session = c
+        .owner
+        .sessions
+        .active(peer)
+        .zip(c.owner.sessions.nonces(peer));
+    let (admitted, (owner_nonce, client_nonce)) =
+        session.expect("premise: the client's session is active at the owner");
+    let sequence = c.client.sessions_mut().next_sequence(peer);
+    let question = Header {
+        datagram_len: body.len() as u32,
+        principal: PRINCIPALS[0],
+        key_epoch: c.owner.ring.epoch(),
+        owner_nonce,
+        client_nonce,
+        sequence: sequence.expect("premise: the client's session has a send sequence"),
+        epoch: admitted.epoch,
+        ..header(Kind::Probe, 0, [0; 32])
+    };
+    let mut encoded = [0; HEADER_LEN];
+    encode(c.owner.crc, &question, [&body, &[]], &mut encoded).unwrap();
+    let budget = &mut EngineBudget::new(1 << 20);
+    let ring = KeyRing::load(&PRINCIPALS[..1], &entries()[..1], 1, budget).unwrap();
+    let outbound = (c.owner.config.endpoint, Direction::ClientToOwner);
+    let mut digest = [0; 16];
+    let input = ring.mac_input(peer, &encoded, [&body, &[]], outbound, &mut digest);
+    let tag = ring.tag(peer, &input.unwrap()).unwrap();
+    seal(&mut encoded, tag);
+    let mut datagram = encoded.to_vec();
+    datagram.extend_from_slice(&body);
+    datagram
+}
+
+/// How the transport leaves a bound claim reply with its owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Untaken {
+    /// The transport refuses the reply as recovery due, behind the uncertain post of a second peer's CHALLENGE.
+    RecoveryDue,
+    /// The port takes no chain, so the transport takes none of the send and reports no error.
+    NoRoom,
+}
+
+/// What a bound claim reply at its session's last send sequence comes to.
+#[derive(Debug, PartialEq, Eq)]
+struct Reclaimed {
+    /// Whether the turn of the untaken reply visited the bootstrap replies ahead of the ownership replies, the
+    /// station and the kind of the chain the uncertain post set aside, and whether the bound WRONG OWNER stands
+    /// queued again behind that turn.
+    premises: (bool, Option<([u8; 4], Kind)>, bool),
+    /// Behind that turn: the session's next send sequence, and the sends the owner counted failed and sent in it.
+    untaken: (Result<u64, SessionReject>, u64, u64),
+    /// The send sequence of each WRONG OWNER that left toward the client in the two polls behind that turn.
+    left: Vec<u64>,
+    /// Behind those polls: whether the session is active, the sessions ended by exhaustion, the sends counted
+    /// failed and whether an ownership reply still waits.
+    after: (bool, u64, u64, bool),
+}
+
+/// The client's PROBE reaches the owner in a turn that visits the bootstrap replies first, with the client's
+/// session at its last send sequence, and the transport leaves the bound WRONG OWNER that answers it with the
+/// owner as `untaken` says. Two further polls follow with the port open.
+fn bound_reply_untaken_at_the_last_sequence(untaken: Untaken) -> Reclaimed {
+    let storage = storage(8);
+    let mut c = composed_among(&storage, &[], |_| {}, &PAIR);
+    let peer = PeerId(0);
+    // A batch gives the ownership replies the first visit every other turn.
+    if !c.owner.ownership_leads {
+        c.turn();
+    }
+    let probe = probe_of_the_client(&mut c);
+    let second = second_hello();
+    let before = (
+        c.owner.report(),
+        c.owner.sessions.report().exhausted_sessions,
+    );
+    c.owner.sessions.set_send(peer, LAST);
+    c.arrive_from(&PEER, &probe);
+    match untaken {
+        Untaken::RecoveryDue => {
+            c.arrive_from(&SECOND, &second);
+            arm(&mut c);
+        }
+        Untaken::NoRoom => c.port().accept = 0,
+    }
+    c.turn();
+    let aside = (untaken == Untaken::RecoveryDue).then(|| {
+        let (station, kept) = set_aside(&mut c);
+        (station, kept.kind)
+    });
+    let queued = matches!(
+        c.owner.ownership[0],
+        Some((reply, Some(_))) if reply.kind == Kind::WrongOwner
+    );
+    let premises = (!c.owner.ownership_leads, aside, queued);
+    let report = c.owner.report();
+    let untaken = (
+        next_send(&mut c, peer),
+        report.failed - before.0.failed,
+        report.sent - before.0.sent,
+    );
+    open(&mut c);
+    c.tap();
+    c.turns(2);
+    let left = sequences_toward_the_client(&c.tapped_chains(), Kind::WrongOwner);
+    let after = (
+        c.owner.sessions.active(peer).is_some(),
+        c.owner.sessions.report().exhausted_sessions - before.1,
+        c.owner.report().failed - before.0.failed,
+        c.owner.ownership[0].is_some(),
+    );
+    drop(c);
+    drop(storage);
+    Reclaimed {
+        premises,
+        untaken,
+        left,
+        after,
+    }
+}
+
+/// A bound claim reply takes its send sequence ahead of its send. Where the transport refuses that send as
+/// recovery due, which it did not post, the reply returns to its queue and its sequence to its session: behind
+/// the recovery the WRONG OWNER leaves once, under the session's last send sequence, and the session is still
+/// active. The case reads what left two polls behind the refusal, so it holds whether the poll whose reclaim ran
+/// the recovery sends or the one behind it does. It rejects an owner that queues the refused reply again with
+/// its sequence spent: the retry then finds none and retires the peer with the reply unsent.
+#[test]
+fn a_bound_claim_reply_refused_as_recovery_due_at_the_last_send_sequence_leaves_under_it_behind_the_recovery()
+ {
+    assert_eq!(
+        bound_reply_untaken_at_the_last_sequence(Untaken::RecoveryDue),
+        Reclaimed {
+            premises: (true, Some((SECOND.ip, Kind::Challenge)), true),
+            untaken: (Ok(LAST), 0, 1),
+            left: vec![LAST],
+            after: (true, 0, 0, false),
+        },
+        "the CHALLENGE alone counts sent in the turn of the refusal, the reply's sequence is the session's next \
+         one again, and behind the recovery the reply leaves once under it with the session active"
+    );
+}
+
+/// The control of the case above, the standing rule: a bound claim reply of which the transport takes none and
+/// reports no error returns to its queue with its send sequence spent, so at the session's last sequence the
+/// retry finds none and retires the peer with the reply unsent. It rejects an owner that gives the sequence back
+/// behind every send the transport did not take.
+#[test]
+fn a_bound_claim_reply_the_transport_takes_none_of_at_the_last_send_sequence_keeps_it_spent() {
+    assert_eq!(
+        bound_reply_untaken_at_the_last_sequence(Untaken::NoRoom),
+        Reclaimed {
+            premises: (true, None, true),
+            untaken: (Err(SessionReject::Exhausted), 0, 0),
+            left: Vec::new(),
+            after: (false, 1, 0, false),
+        },
+        "the reply's sequence stays spent behind the send, and the retry ends the session by exhaustion with \
+         no WRONG OWNER sent"
     );
 }
