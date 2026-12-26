@@ -488,7 +488,14 @@ fn a_log_opens_at_the_lsn_limit_and_stays_closed_at_a_start_above_it() {
     let mut log = opened((five, 5), (LSN_LIMIT, LSN_LIMIT + 1), LSN_LIMIT);
     assert!(log.is_open(), "the last LSN a journal issues opens the log");
     refused(&mut log, 0, &widest(), SuffixRefusal::Exhausted);
-    assert_eq!(log.append(0, &insert(0, 0)), Ok(position(LSN_LIMIT, 0)));
+    let at = log.append(0, &insert(0, 0));
+    assert_eq!(
+        at.map(|at| (at, at >> LSN_SHIFT, at > LSN_LIMIT)),
+        Ok((0xFFFF_FFFE_0000, LSN_LIMIT, true)),
+        "(the position the append at the limit returns, the LSN it names, whether its word lies above \
+         `LSN_LIMIT`): a position packs its LSN above sixteen index bits, so the limit holds the LSN a \
+         position names and not the position's word"
+    );
     assert_eq!(log.seal_cut(), LSN_LIMIT + 1);
     refused(&mut log, 0, &widest(), SuffixRefusal::Exhausted);
     refused(&mut log, 0, &insert(1, 8), SuffixRefusal::Exhausted);
