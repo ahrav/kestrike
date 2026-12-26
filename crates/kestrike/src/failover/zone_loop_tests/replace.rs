@@ -8514,3 +8514,31 @@ mod barrier;
 pub(super) mod fence;
 #[path = "replace_stage.rs"]
 mod stage;
+
+#[test]
+fn outside_a_replacement_takes_the_zones_layout_where_the_directory_states_another() {
+    let mut config = super::config::config_of(8);
+    config.replacement = Layout {
+        units: 128,
+        ..config.replacement
+    };
+    let zone = config.validate().expect("the zone admits the layout");
+    let mut cell = Cell::with(4, 2, true, zone);
+    cell.run_until(80, Cell::designated);
+    let lost = cell.shard(1);
+    let before = record_of(&cell, lost.active).layout;
+    let listing = cell.fixture.listing.clone().expect("the directory");
+    let stated: Vec<_> = listing
+        .shards
+        .iter()
+        .map(|entry| (entry.shard.get(), entry.layout))
+        .collect();
+    cell.fixture.world.volume(volume(1), error());
+    cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    let now = cell.shard(1);
+    let after = record_of(&cell, now.active).layout;
+    println!("LAYOUT stated={stated:?}");
+    println!("LAYOUT before={before:?}");
+    println!("LAYOUT after={after:?} generation {} to {}", lost.generation.get(), now.generation.get());
+    assert_eq!(after, before, "the replacement holds the shard's layout");
+}
