@@ -19465,3 +19465,27 @@ fn a_stray_attachment_at_a_crashed_owner_s_loss_fires_fence_foreign_and_a_crash_
     let silent = super::alarms::rows(&fired_over(&clean));
     assert!(!silent.contains("fence-foreign"), "{silent:?}");
 }
+
+/// On `small` H0 serves shards 1 to 3. The stall of shard 2's volume ends in round 114, the round in which H0
+/// returns from its crash. The standbys took H0's three shards meanwhile, so each of H0's three processes
+/// restarts at an ended attach and parks once.
+#[test]
+fn a_stall_that_ends_as_its_holder_returns_parks_each_process_of_the_host_once() {
+    let stall = Episode {
+        trigger: Trigger::AtTime(59),
+        scope: Vec::new(),
+        action: Action::Stall(1),
+        heal: Some(55),
+    };
+    let crash = Episode {
+        trigger: Trigger::AtTime(93),
+        scope: vec![0],
+        action: Action::Crash,
+        heal: Some(21),
+    };
+    let report = scripted(&Config::settle(1), vec![stall, crash]);
+    let parks = report.hosts.parks.iter();
+    let mut parked: Vec<(u64, u32)> = parks.map(|park| (park.host, park.shard)).collect();
+    parked.sort_unstable();
+    assert_eq!(parked, [(H0, 1), (H0, 2), (H0, 3)]);
+}
