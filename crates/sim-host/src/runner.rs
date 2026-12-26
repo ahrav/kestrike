@@ -1678,6 +1678,9 @@ impl Runner {
 
     fn unread(&mut self, root: &Root) -> Option<bool> {
         let dir = self.root_dir(root);
+        let Ok(cursor) = snapshot::cursor(&dir) else {
+            return None;
+        };
         let lines = self.lines.entry(root.campaign()).or_default();
         // A list that cannot be read starts a confirm, so `campaign` names
         // the fault. `campaign` reads a symlink at the list's path without
@@ -1687,9 +1690,6 @@ impl Runner {
             Ok(count) => count,
             Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return None,
             Err(_) => return Some(true),
-        };
-        let Ok(cursor) = snapshot::cursor(&dir) else {
-            return None;
         };
         let Ok(confirmed) = snapshot::count(&dir, cursor) else {
             return Some(true);
@@ -2436,6 +2436,34 @@ mod tests {
             (std::fs::read(&cursor).expect("the cursor"), mode & 0o7777),
             (b"0".to_vec(), 0o620),
             "the cursor changed"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_list_behind_a_refused_root_leaves_the_roots_line_count_as_it_was() {
+        let dir = crate::file::scratch("refused-root-scan");
+        let mut runner = runner(&dir);
+        let campaign = unconfirmed_root(&mut runner, "00");
+        let root = crate::state::roots(&dir).join(&campaign);
+        let other = dir.join("other");
+        for (tree, list) in [(&root, "{}\n{}\n"), (&other, "{\"a\"}\n")] {
+            crate::file::private_dir(&tree.join("confirm")).expect("the confirm directory");
+            std::fs::write(tree.join("suspects.jsonl"), list).expect("six bytes of lines");
+            crate::file::replace(&tree.join("confirm/confirmed"), b"1").expect("the cursor");
+        }
+        let kept = dir.join("kept");
+        std::fs::rename(&root, &kept).expect("the root moves aside");
+        std::os::unix::fs::symlink(&other, &root).expect("a link at the root");
+        assert!(
+            !runner.wants_confirm(&campaign),
+            "a root behind a link, whose cursor is refused"
+        );
+        std::fs::remove_file(&root).expect("the link");
+        std::fs::rename(&kept, &root).expect("the root returns");
+        assert!(
+            runner.wants_confirm(&campaign),
+            "the one line counted through the link stands for the root's two lines"
         );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
