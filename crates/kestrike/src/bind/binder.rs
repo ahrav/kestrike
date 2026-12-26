@@ -1329,12 +1329,14 @@ impl<K: Kernel> Binder<K> {
     /// a failed bind's rollback's, runs its route step. The ENI's second
     /// check and its move run under the host's route-step lock
     /// ([`Self::route_step`]), taken behind the controller's move and let
-    /// go when the ENI's move has ended or failed, ahead of a rollback's
-    /// own acquisition. The detach takes the ENI's addresses off the host,
-    /// and where no other interface of the host holds an address the kernel
-    /// removes with it each main-table route whose preferred source is that
-    /// address, on whatever device the route stands, and refuses such a
-    /// route from then on. A route of another owner's replay that names
+    /// go by an unlock when the ENI's move has ended or failed, ahead of a
+    /// rollback's own acquisition, which then waits for no copy of this
+    /// hold's open file (`RouteStepHold` in `lock.rs`). The detach takes
+    /// the ENI's addresses off the host, and where no other interface of
+    /// the host holds an address the kernel removes with it each
+    /// main-table route whose preferred source is that address, on
+    /// whatever device the route stands, and refuses such a route from
+    /// then on. A route of another owner's replay that names
     /// such a source therefore stands at the capture, which refuses the
     /// bind with the ENI unmoved where its listing shows the route
     /// ([`HostRoutes`] states what a listing can leave out), or is asked of
@@ -1383,7 +1385,7 @@ impl<K: Kernel> Binder<K> {
         if let Some((eni, checked)) = eni {
             let bdf = checked.binding.eni.bdf.clone();
             // ROUTE-STEP: held from here to the end of this block, for the invariant this function's doc states.
-            let _route_step = self.route_step(&bdf)?;
+            let _route_step = self.route_step(&bdf)?.unlocked_at_drop();
             checkpoint::step("secondCapture", &bdf, || {
                 self.eni_second_check(&eni, request.posture, checked, read)
             })?;

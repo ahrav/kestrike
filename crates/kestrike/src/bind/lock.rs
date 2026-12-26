@@ -175,11 +175,16 @@
 //!   `ip` up unreaped: no other replay makes its route read, and no bind
 //!   its last capture of an ENI, while one of them can still write. An
 //!   `ip` that does not exit keeps the lock, and
-//!   each waiter then ends at its bound. The guard ends its hold by
-//!   closing its descriptor, and no path of the lock unlocks: an unlock
-//!   through one descriptor of the open file would end the lock for the
-//!   `ip` that holds another. The kernel frees the lock when the last
-//!   descriptor of that open file closes. The acquisition holds the directory
+//!   each waiter then ends at its bound. A replay's guard ends its hold by
+//!   closing its descriptor and never unlocks: an unlock through one
+//!   descriptor of the open file would end the lock for the `ip` that
+//!   holds another. The kernel frees the lock when the last descriptor of
+//!   that open file closes. A bind's hold ([`RouteStepHold`]) hands its
+//!   file to no program and unlocks as it drops, so a copy of its open
+//!   file in another process, as a child that an embedding process forks
+//!   holds one until its exec, keeps no lock behind the hold: the bind's
+//!   own rollback takes the lock on another open file and would wait for
+//!   such a copy. The acquisition holds the directory
 //!   to the device locks' checks and opens its entry through the checked
 //!   descriptor, as [`DeviceLock::acquire`] does: an entry that stands is
 //!   pinned, its type is read on the pin and a regular file is opened for
@@ -948,7 +953,8 @@ impl RouteStepLock {
     /// wait on it.
     ///
     /// The guard ends its hold by closing its descriptor and by no unlock: an unlock through one descriptor of the
-    /// open file would end the lock for a program that holds another.
+    /// open file would end the lock for a program that holds another. A bind, which hands the file to no program,
+    /// turns the guard into a hold that unlocks ([`unlocked_at_drop`](Self::unlocked_at_drop)).
     ///
     /// # Errors
     ///
@@ -960,6 +966,27 @@ impl RouteStepLock {
         let owner = fs::metadata("/proc/thread-self")?.uid();
         let file = waited(lock_directory_entry(dir, ROUTE_STEP_LOCK, owner)?, bound)?;
         Ok(Self { _file: file })
+    }
+
+    /// ROUTE-STEP: turns the guard into a bind's hold of the lock, which unlocks as it drops ([`RouteStepHold`]).
+    pub(super) fn unlocked_at_drop(self) -> RouteStepHold {
+        RouteStepHold(self)
+    }
+}
+
+/// ROUTE-STEP: a bind's hold of the route-step lock, from ahead of its last capture of an ENI to the end of that
+/// ENI's move. It unlocks as it drops, ahead of the close of its descriptor. A bind hands the lock's file to no
+/// program, so no other descriptor of that open file is meant to keep the lock: the unlock ends the lock for each
+/// of them, as for the copy a child forked from an embedding process holds until its exec. The bind's own
+/// rollback then takes the lock on another open file with no wait for such a copy. A replay's guard
+/// ([`RouteStepLock`]) never unlocks, since the `ip` that writes its routes holds a copy to its exit.
+#[derive(Debug)]
+pub(super) struct RouteStepHold(RouteStepLock);
+
+impl Drop for RouteStepHold {
+    fn drop(&mut self) {
+        // An unlock that fails leaves the lock to the close that follows, which ends it once no copy stands.
+        let _ = self.0._file.unlock();
     }
 }
 

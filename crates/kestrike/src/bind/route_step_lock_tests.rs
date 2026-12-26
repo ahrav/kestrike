@@ -8,7 +8,9 @@
 //! under it. A replay that cannot take it runs no route read. A bind of an
 //! ENI takes it behind the same two locks, ahead of its last capture of
 //! the interface, and holds it through the interface's detach; a bind that
-//! cannot take it makes neither that capture nor a driver write. A second
+//! cannot take it makes neither that capture nor a driver write. A bind's
+//! hold unlocks as it drops, so the bind's own rollback waits for no copy
+//! of the open file the hold was taken on. A second
 //! holder waits and goes on once the first lets go. An entry that is a
 //! second name of another file is refused ahead of the wait.
 //! A failed acquisition ends the release's restore under any device name.
@@ -26,8 +28,9 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread;
@@ -679,5 +682,67 @@ fn a_bind_that_cannot_take_the_route_step_lock_fails_its_network_step_with_the_e
         "(the directory made at the lock's entry, the bind's line names the network step, the lock and its \
          directory ahead of the refusal, the reads of the ENI's addresses, the driver writes, the ENI's \
          driver, a record left): {answer:?} behind {runs:?}"
+    );
+}
+
+/// A second descriptor of the one open file that this process holds on
+/// `entry`, which shares that file's lock, as the copy does that a child
+/// forked from the process holds until its exec. `None` where the process
+/// holds another count of descriptors on the entry than one, or where the
+/// copy cannot be made.
+fn second_descriptor_of(entry: &Path) -> Option<OwnedFd> {
+    let file = fs::metadata(entry).ok()?;
+    let held: Vec<RawFd> = (fs::read_dir("/proc/self/fd").ok()?.flatten())
+        .filter_map(|listed| {
+            let number = listed.file_name().to_str()?.parse().ok()?;
+            let open = fs::metadata(listed.path()).ok()?;
+            (open.dev() == file.dev() && open.ino() == file.ino()).then_some(number)
+        })
+        .collect();
+    let [number] = held[..] else {
+        return None;
+    };
+    // SAFETY: `number` is a descriptor that the bind on this thread holds open on the entry, and that bind
+    // stands in the hook that calls this function, so the descriptor stays open for the borrow.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(number) };
+    borrowed.try_clone_to_owned().ok()
+}
+
+/// A bind lets the route-step lock go by an unlock, so its own rollback
+/// waits for no copy of the lock's open file that outlives the bind's
+/// hold. The case makes such a copy at the bind's unbind of the ENI from
+/// `ena`, as a child forked there holds one until its exec, and fails the
+/// bind's write to `vfio-pci`: the rollback takes the lock, returns the ENI
+/// to `ena` and removes the record, and the bind answers its `bind` step.
+///
+/// The wrong build this rejects is a bind whose hold only closes its
+/// descriptor. There the copy keeps the lock, the rollback's replay waits
+/// its 180 seconds for it, and the bind answers `Unrestored` with its
+/// record kept.
+#[test]
+fn a_bind_s_rollback_waits_for_no_copy_of_the_open_file_its_hold_was_taken_on() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let copy = Rc::new(RefCell::new(None));
+    let at_the_detach = {
+        let entry = fixture.device_locks().join(ROUTE_STEP_LOCK);
+        let copy = Rc::clone(&copy);
+        move || *copy.borrow_mut() = second_descriptor_of(&entry)
+    };
+    let armed = ("ena/unbind", Box::new(at_the_detach) as Action);
+    binder.kernel.before_write.replace(Some(armed));
+    binder.kernel.fail.replace(Some("vfio-pci/bind"));
+    let answer = bind_eni(&binder, None, &FakeMetadata::new());
+    let failed_at_its_bind = matches!(answer, Err(BindError::Step { step: "bind", .. }));
+    assert_eq!(
+        (
+            copy.borrow().is_some(),
+            failed_at_its_bind,
+            fixture.host.driver(ENI_BDF).as_deref(),
+            mappings_path(&fixture.state_dir()).exists(),
+        ),
+        (true, true, Some("ena"), false),
+        "(premise: a copy of the lock's open file made at the ENI's unbind, the bind fails at its bind \
+         step, the ENI's driver behind the rollback, a record left): {answer:?}"
     );
 }
