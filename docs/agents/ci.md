@@ -4550,9 +4550,10 @@ repository at a commit where Git's status shows no tracked change and the
 index marks each entry as a plain tracked file. It reads `HEAD`, the status
 and the marks again behind the suite and ahead of the selection's judgment
 for the `workspace` and the `loom` lane, ahead of its judge for the `tlc`
-lane, and at the script's end for all three, and it fails, and removes the
-record, where `HEAD` names another commit or the status or a mark shows a
-change. The record rests on what Git's status shows, read with
+lane, and at the script's end for all three. Where `HEAD` names another
+commit, the status or a mark shows a change, or Git cannot read them, it
+fails, and it first unlinks the record where the evidence directory allows
+that. The record rests on what Git's status shows, read with
 `core.fileMode` on and with replace refs off: a difference that a clean
 filter hides from the status, or a change that is made and undone between
 two readings, is not seen. A lane
@@ -7004,8 +7005,9 @@ pull request that cites a mutation report, follow
 - Six lanes record their own end behind their judge, which saves the receipt
   inside the lane: `rc11`, `genmc`, `verus`, `kani`, `tlc` and `quint`. A full
   run writes `exit.txt`: `0` in the script's last line, behind the closing
-  checks of the lock and the checkout, or the judge's code for a refusal. A
-  caught stop writes 143. A step or a check that fails writes `failure.txt` and
+  checks of the lock and the checkout, or the judge's code for a refusal. The
+  second set of `rc11` has a directory of its own, whose `exit.txt` its judgment
+  writes ahead of those checks. A caught stop writes 143. A step or a check that fails writes `failure.txt` and
   can leave no `exit.txt`, and a lane that the system kills can leave neither. A
   Quint shard and a `genmc` run of named cases start no judge and leave no such
   end. The lane's start removes an earlier `exit.txt` ahead of its judge.
@@ -7075,6 +7077,7 @@ pull request that cites a mutation report, follow
   Each lane that `rust-lane.sh summary` prints, less `rust-lane.sh tlc` and
   `rust-lane.sh quint`, which refuse such a path by checks and lines of
   their own,
+  `rust-lane.sh kani-compare`, the two tag comparison lanes,
   `rust-lane.sh toolchains` and `rust-lane.sh herdtools`, which a job runs
   ahead of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
   word or none behind it end with exit 2 and one line on
