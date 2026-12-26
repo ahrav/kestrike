@@ -759,7 +759,10 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   its last, so an `as` that opens one renames the words that its pieces leave as well.
 ///   Where a repetition that may stand no time stands ahead of that `as` inside the
 ///   repetition, as `$(::$m)?` in `$($(::$m)? $(as TOOL, $x)?, P)+`, the reader does not
-///   take the `as` for one that opens the turn, and a start by its name passes.
+///   take the `as` for one that opens the turn, and a start by its name passes. So it is
+///   with the second of two such repetitions that each open with an `as`, as the `as` of
+///   `B` in `$($(as A, $x)? $(as B, $y)?, P)+`: a start by `B` passes, and one by `A`
+///   draws its line.
 ///   The reader expands no macro: it reads which spelled words may stand last.
 ///   The walk of a `use` ends at a `$(` of any other form, a separator of two other pieces
 ///   as `=>` among them, and a rename behind it passes unless a word `use` that is no

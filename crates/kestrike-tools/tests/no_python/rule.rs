@@ -1940,6 +1940,34 @@ fn an_as_that_opens_a_repetition_renames_the_last_words_of_the_turn_before_it() 
     }
 }
 
+/// An `as` that opens a repetition behind one that may stand no time, inside a repetition
+/// that may stand more than once with no separator, can open a turn of that outer
+/// repetition: in a turn where the repetition ahead of it stands no time, it stands
+/// directly behind the last piece of the turn before. The reader does not take it for one
+/// that opens the turn. In the first import `$(::$m)?` stands ahead of `$(as TOOL, $x)?`,
+/// so two turns can spell `P as TOOL`; in the second the `as` of `B` stands behind
+/// `$(as A, $x)?`, so two turns can spell `P as B`. The constant `P` names the
+/// interpreter, and neither start draws a line. The case pins a limit and no goal: a
+/// reader that takes such an `as` for one that opens the turn draws both lines, and the
+/// sentence that names the form as passing then goes with its row. The last row is the
+/// control, the start by the first name of the second import, whose `as` opens the outer
+/// repetition by its own first piece: it draws its line, which a reader that renames
+/// nothing through a repetition that holds two such repetitions passes.
+#[test]
+fn an_as_behind_a_repetition_that_may_stand_no_time_is_not_taken_to_open_the_turn() {
+    let ahead = "use crate::{G $($(::$m)? $(as TOOL, $x)?, P)+};";
+    let siblings = "use crate::{G $($(as A, $x)? $(as B, $y)?, P)+};";
+    for (import, name, drawn) in [
+        (ahead, "TOOL", false),
+        (siblings, "B", false),
+        (siblings, "A", true),
+    ] {
+        let (source, start) = started("P", ["python3", "git"], import, name);
+        let expected: Vec<String> = drawn.then_some(start).into_iter().collect();
+        assert_eq!(launched(&source), expected, "{import}: {name}");
+    }
+}
+
 /// A word `use` opens an import only where it is the keyword. A constant may be named
 /// `r#use` and a macro's parameter `$use`, and in the path of a `use` each is a piece of that
 /// import as any other name and parameter. In the first source the constant `r#use` stands
