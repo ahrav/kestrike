@@ -2083,7 +2083,7 @@ What the read does not see:
     `watermark` that loads, is missing or is refused for what it is or holds, with nothing written back; a record's table beside a `watermark`
     that loads, and a conversion's table beside a `watermark` that holds its marks in its slot count, each once
     the `watermark` is written back and synced. A table with no mark beside a `watermark` of a version the
-    binary does not read, or beside one whose read failed, is kept with the first cause. Every
+    binary does not read is kept with the first cause. Beside a `watermark` whose read failed it is kept with the cause `its read failed: the log "watermark" beside it was not read: <error>`, and beside one that the binary did not hold to its directory's mount with `its read failed:` and the mount's text, as `the file watermark stands on another mount than its directory`. Every
     other cause or read (a file of another user or of two names, a symbolic link, a directory, a FIFO, a socket,
     a special file, another spelling of a staging name) is an entry that no write of the tool leaves: send the
     evidence to `{escalation_owner}` as well, and go on. `kestrike-soak` prints the same line behind

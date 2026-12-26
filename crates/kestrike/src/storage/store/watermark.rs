@@ -955,7 +955,11 @@ impl FileLog {
                 return match self.load().map_err(|error| (LogReading::of(&error), error)) {
                     Ok(_) | Err((LogReading::Known, _)) => Ok(Some(None)),
                     Err((LogReading::Misplaced, error)) => Err(error),
-                    Err((LogReading::Unread(_) | LogReading::Failed, _)) => Ok(None),
+                    Err((LogReading::Unread(_), _)) => Ok(None),
+                    Err((LogReading::Failed, error)) => Err(io::Error::new(
+                        error.kind(),
+                        format!("the log {:?} beside it was not read: {error}", self.name),
+                    )),
                 };
             }
             Staged::Recorded => None,

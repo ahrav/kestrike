@@ -3489,11 +3489,20 @@ fn the_sweep_keeps_an_unmarked_stage_beside_a_log_of_an_unread_version_or_one_wh
 
     let unmarked = Watermark::default().encode().unwrap();
     let unread = header(4, 64)[..SLOT].to_vec();
-    let rows: [(&str, Option<&[u8]>, bool, bool); 4] = [
-        ("a log this build reads", Some(V2), false, false),
-        ("no log", None, false, false),
-        ("a log of version 4", Some(&unread), false, true),
-        ("a log whose read fails with EIO", Some(V2), true, true),
+    let unproved = "bytes its record's proof refuses";
+    let failed =
+        "its read failed: the log \"mark\" beside it was not read: Input/output error (os error 5)";
+    type Row<'a> = (&'a str, Option<&'a [u8]>, bool, Option<&'a str>);
+    let rows: [Row<'_>; 4] = [
+        ("a log this build reads", Some(V2), false, None),
+        ("no log", None, false, None),
+        ("a log of version 4", Some(&unread), false, Some(unproved)),
+        (
+            "a log whose read fails with EIO",
+            Some(V2),
+            true,
+            Some(failed),
+        ),
     ];
     for (case, file, fault, kept) in rows {
         let directory = crate::scratch::own_dir(&temp_base(), "watermark-unmarked-stage", 0o700);
@@ -3516,10 +3525,12 @@ fn the_sweep_keeps_an_unmarked_stage_beside_a_log_of_an_unread_version_or_one_wh
             std::fs::read(&staged).ok(),
         );
         std::fs::remove_dir_all(&directory).unwrap();
-        let report = "kept the staging entry \"mark.tmp\": bytes its record's proof refuses";
         let expected = match kept {
-            true => (vec![report.to_owned()], (true, Some(unmarked.clone()))),
-            false => (Vec::new(), (true, None)),
+            Some(cause) => (
+                vec![format!("kept the staging entry \"mark.tmp\": {cause}")],
+                (true, Some(unmarked.clone())),
+            ),
+            None => (Vec::new(), (true, None)),
         };
         assert_eq!(
             (reports, stands, took),

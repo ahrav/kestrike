@@ -44,8 +44,9 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   refuses with exit 4 and a line that names the entry and its directory
   where another `watermark.tmp` stands: one that decodes in neither format
   the service reads, one in another layout, one that holds the empty
-  watermark beside a `watermark` of a version the build does not read or
-  beside one whose read failed, or a whole one
+  watermark beside a `watermark` of a version the build does not read,
+  beside one whose read failed or beside one on another mount than the
+  state directory, or a whole one
   that holds marks beside a `watermark` that is missing, stands on another
   mount than the state directory, fails to load, or
   fails its write-back or its sync. Both commands ignore `SIGXFSZ` before the
