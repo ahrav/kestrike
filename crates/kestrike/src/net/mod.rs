@@ -151,6 +151,8 @@ mod composed_tests;
 #[cfg(test)]
 mod confirm_repeat_tests;
 #[cfg(test)]
+mod coverage_room_tests;
+#[cfg(test)]
 mod coverage_tests;
 #[cfg(test)]
 mod covered_body_length_tests;

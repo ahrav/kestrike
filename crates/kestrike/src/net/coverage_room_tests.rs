@@ -1,0 +1,161 @@
+use std::num::{NonZeroU16, NonZeroU32};
+
+use super::owner_entry_tests::{active, entry, viewed};
+use super::put_tests::{Scene, scene, versions};
+use crate::failover::records::ShardRecord;
+use crate::failover::report::alarm_tests::controls::{self, NEAR_CAP_BYTES, NEAR_CAP_ENTRIES};
+use crate::failover::report::alarm_tests::fired_on_entries;
+use crate::failover::report::{Gauge, Observed, VolumeEntry};
+use crate::storage::page_coverage::{Fencing, Progress, page_of};
+use crate::storage::store::Client;
+use crate::storage::store::sim::{MemLog, Shared};
+use crate::storage::{WorkBudget, store_tests};
+
+const NEAR: &str = "coverage-page-near-cap";
+const SATURATED: &str = "coverage-saturated";
+
+fn fenced(scene: &mut Scene<'_, '_>, pages: NonZeroU16) -> Client<Shared, MemLog> {
+    let record = ShardRecord {
+        pages,
+        page_cap: NonZeroU32::new(NEAR_CAP_BYTES).unwrap(),
+        ..store_tests::record_under(scene.owner.tenure())
+    };
+    let mut client = store_tests::client(&Shared::new());
+    client.create_shard(record).unwrap();
+    let mut fencing = Fencing::new(&record, scene.owner.tenure(), 4).unwrap();
+    for page in 0..pages.get() {
+        let fence = fencing.fence(&mut client, page);
+        assert_eq!(fence, Ok(Progress::Done), "page {page}");
+    }
+    scene.owner.install_coverage(fencing).unwrap();
+    client
+}
+
+fn invalidated(
+    scene: &mut Scene<'_, '_>,
+    client: &mut Client<Shared, MemLog>,
+    pages: NonZeroU16,
+    (page, n): (u16, u64),
+    now: u64,
+) -> VolumeEntry {
+    let mut key = [0; 32];
+    let head = u64::from(page) + u64::from(pages.get()) * n;
+    key[..8].copy_from_slice(&head.to_le_bytes());
+    assert_eq!(page_of(&key, pages), page, "key {n} lies on page {page}");
+    let mut budget = WorkBudget::new(1 << 12);
+    let held = (scene.owner).invalidate_interval(&key, versions(1, 1), 4, &mut budget);
+    assert!(matches!(held, Ok(Some(_))), "key {n} of page {page}");
+    let mut acknowledged = Vec::new();
+    let covered = scene.owner.cover_pending(client, &mut acknowledged, 0);
+    assert_eq!(
+        (covered, acknowledged),
+        (Ok(()), vec![(key, versions(1, 1))]),
+        "key {n} of page {page}"
+    );
+    entry(scene, now, &Observed::UNAVAILABLE)
+}
+
+#[test]
+fn a_page_of_thirty_six_entries_reads_the_near_cap_control_s_fault_gauge() {
+    let pages = NonZeroU16::new(2).unwrap();
+    scene(&[], |mut scene| {
+        let now = viewed(&mut scene, active());
+        let mut client = fenced(&mut scene, pages);
+        let largest: Vec<Gauge> = (1..=36)
+            .map(|n| invalidated(&mut scene, &mut client, pages, (1, n), now))
+            .map(|entry| entry.coverage.largest)
+            .collect();
+        assert_eq!((NEAR_CAP_ENTRIES, NEAR_CAP_BYTES), (36, 1_941));
+        let twin = controls::coverage_page_near_cap();
+        assert_eq!(
+            (largest[35], twin.fault),
+            (Gauge::known(1_747, 1_941), Gauge::known(1_747, 1_941)),
+            "19 bytes and 36 entries of 48 bytes"
+        );
+        assert_eq!(
+            (largest[34], twin.clean),
+            (Gauge::known(1_699, 1_941), Gauge::known(1_746, 1_941)),
+            "35 entries, and one byte below the fault gauge, which no page length equals"
+        );
+    });
+}
+
+#[test]
+fn a_stream_of_new_keys_fires_the_near_cap_row_ahead_of_each_saturated_page_and_coverage_saturated_at_half_the_pages()
+ {
+    let pages = NonZeroU16::new(8).unwrap();
+    scene(&[], |mut scene| {
+        let now = viewed(&mut scene, active());
+        let mut client = fenced(&mut scene, pages);
+        let rounds = (1..=10).flat_map(|n| (0..8).map(move |page| (page, n)));
+        let filled = (0..4).flat_map(|page| (11..=41).map(move |n| (page, n)));
+        let stream: Vec<(u16, u64)> = rounds.chain(filled).chain([(4, 11), (4, 12)]).collect();
+        let entries: Vec<VolumeEntry> = (stream.iter())
+            .map(|&key| invalidated(&mut scene, &mut client, pages, key, now))
+            .collect();
+        let read = |at: usize| {
+            let coverage = entries[at].coverage;
+            (coverage.saturated, coverage.largest)
+        };
+        let saturated = |pages: u64| Gauge::known(pages, 8);
+        let page_of_entries = |entries: u64| Gauge::known(19 + 48 * entries, 1_941);
+        assert_eq!(
+            read(79),
+            (saturated(0), page_of_entries(10)),
+            "ten keys a page"
+        );
+        assert_eq!(
+            read(105),
+            (saturated(0), page_of_entries(36)),
+            "page 0 at 36 entries"
+        );
+        assert_eq!(
+            read(109),
+            (saturated(0), page_of_entries(40)),
+            "page 0 full"
+        );
+        assert_eq!(
+            read(110),
+            (saturated(1), page_of_entries(10)),
+            "the 41st key saturates page 0, which holds no entry, so the largest page is one of the other seven"
+        );
+        assert_eq!(
+            read(172),
+            (saturated(3), page_of_entries(10)),
+            "pages 0 to 2"
+        );
+        assert_eq!(
+            read(205),
+            (saturated(4), page_of_entries(12)),
+            "pages 0 to 3"
+        );
+        let fired = |id: &str, reports: usize| fired_on_entries(id, &entries[..reports]);
+        assert_eq!(fired(NEAR, 107), 0, "two reports at nine tenths");
+        assert_eq!(
+            fired(NEAR, 108),
+            1,
+            "the third, with 38 of page 0's 40 entries"
+        );
+        assert_eq!(
+            fired(NEAR, 110),
+            1,
+            "every report ahead of the first saturated page"
+        );
+        assert_eq!(
+            fired(NEAR, 173),
+            3,
+            "once ahead of each of the three saturated pages"
+        );
+        assert_eq!(fired(NEAR, 206), 4, "and of the fourth");
+        assert_eq!(
+            fired(SATURATED, 205),
+            0,
+            "one to three of eight pages saturated, and two reports at four"
+        );
+        assert_eq!(
+            fired(SATURATED, 206),
+            1,
+            "the third report at four of eight"
+        );
+    });
+}

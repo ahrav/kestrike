@@ -44,6 +44,7 @@ mod first_reading;
 mod flat;
 mod late;
 mod matched;
+mod near_cap;
 mod owner_states;
 
 pub(crate) const CATALOG: &str = include_str!("../alarms.json");
@@ -1870,7 +1871,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 78);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 79);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }

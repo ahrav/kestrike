@@ -2585,9 +2585,20 @@
      "path": "crates/kestrike/src/host/exit.rs",
      "symbol": "pub enum Rerun",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub fn create_shard",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/cache/coverage.rs",
+     "symbol": "pub(crate) fn excludes",
+     "sha256": null
     }
    ],
    "alarms": [
+    "coverage-page-near-cap",
     "coverage-saturated",
     "store-instance-change",
     "store-instance-change-reconciler",
