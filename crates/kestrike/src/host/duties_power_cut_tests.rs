@@ -175,6 +175,10 @@ fn damage(left: &Left) {
                 value: dropped.encode(),
             };
             let _ = left.store.clone().write(&key, &write);
+            assert!(
+                stored_record(&left.store).checkpoint.is_some(),
+                "the delayed drop committed ahead of the restart"
+            );
         }
         Some(Planted::Pages) => first_pages(&left.store),
         Some(
