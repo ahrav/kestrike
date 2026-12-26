@@ -676,8 +676,10 @@ on a refusal with no age. The reading (`Watch::stands` in
 `crates/kestrike/src/failover/detect/host.rs`) asks what a new witness asks,
 with one difference: where the quorum of the probers has lapsed, the
 nomination stands while the probe cycle that reached the quorum holds, the
-host reads itself healthy, its clock is trusted, neither the agent's own
-suspicion of the owner nor a vote that still counts needs a second observer
+host reads itself healthy or its suspicion of the owner reads declared, its
+clock is trusted, each vote that still counts confirms the agent's own
+suspicion of the owner (a vote that reads declared confirms no silent
+suspicion), neither that suspicion nor such a vote needs a second observer
 class, and no healthy heartbeat of the owner reached the agent within about
 one detector window (`Watch::hears`). It is a reading alone: it mints no
 witness and starts no takeover. A vote that reads the owner alive, a

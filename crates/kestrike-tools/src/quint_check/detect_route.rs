@@ -317,7 +317,38 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     cases.extend(temporal()?);
     cases.extend(mutants()?);
     cases.extend(after_prefixes()?);
+    cases.extend(unhealthy_observer()?);
     Ok(cases)
+}
+
+const UNHEALTHY_RULE: &str =
+    r#"else if (not(e.healthy) and p.kind != "Declared") "ObserverUnhealthy""#;
+
+fn unhealthy_observer() -> Result<Vec<Case>, Refusal> {
+    let declared = [&DECLARED[..], &[r#"probe("a")"#, r#"probe("b")"#]].concat();
+    let votes = nominate("healthy: false, declaredVotes: true, second: false");
+    let recipe = [owned(&declared), vec![votes]].concat();
+    let mut reach = forms::reach("detect", "witnessUnhealthyDeclaredNominate")?
+        .fields()
+        .clone();
+    let len = recipe.len();
+    reach.recipe = recipe;
+    let silent = [owned(&PROBED), vec![nominate("healthy: false")]].concat();
+    let bound = silent.len() + 1;
+    let mutant = CaseFields {
+        invariant: Some("UnhealthyNominationIsDeclared".into()),
+        expected: Expected::Violation,
+        recipe: silent,
+        mutations: pairs(&[(UNHEALTHY_RULE, r#"else if (false) "ObserverUnhealthy""#)]),
+        ..fields(
+            "detect",
+            "detect-mutant-unhealthy-observer-nominates-silent".into(),
+        )
+    };
+    [bounded(reach, len + 1), bounded(mutant, bound)]
+        .into_iter()
+        .map(Case::try_from)
+        .collect()
 }
 
 fn temporal() -> Result<Vec<Case>, Refusal> {

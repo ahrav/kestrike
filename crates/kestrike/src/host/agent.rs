@@ -36,7 +36,7 @@
 //!   rotating with each request about that suspect and with this host's number. Heartbeats go to every placed host,
 //!   which includes every host the records name, so a prober that tracks the suspect hears it. After the turn's tick
 //!   the agent answers an authenticated request about a host its detector tracks with the reading
-//!   [`Watch::liveness`] holds, echoing the request's boot nonce; while it suspects itself or reads itself unhealthy
+//!   [`Watch::liveness`] gives. While the agent suspects itself or distrusts its clock,
 //!   a DEAD reading answers UNKNOWN. It suspects itself from a tick that returns a repair demand until a tick that
 //!   returns none, which is a tick at or after the demand's deadline. An ALIVE reading answers UNKNOWN unless
 //!   [`Watch::hears`] holds at the turn's time: the newest heartbeat the detector admitted from the suspect reported
@@ -91,13 +91,13 @@ use super::duties::STATUS_US;
 use super::gate::HostGate;
 use super::link::{Inbound, Incarnation, Status};
 use crate::failover::arbiter::{Clock, ObserverClass, Partition};
-use crate::failover::detect::Liveness;
 use crate::failover::detect::beat::{self, BeatKey, Entry, Header};
 use crate::failover::detect::host::{
     MAX_PROBERS, Nominated, ProbeReply, ProbeRequest, Reading, RepairDemand, Watch, WatchBounds,
     WatchRefusal,
 };
 use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey};
+use crate::failover::detect::{Failure, Liveness};
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, Detector, Ended, Gauge, Headroom, Health, HeldShape, HostState, MAX_ENTRIES,
@@ -491,7 +491,13 @@ impl Agent {
             }
         }
         for (requester, boot, request) in asked {
-            self.answer((requester, boot), request, now, healthy, &mut out);
+            self.answer(
+                (requester, boot),
+                request,
+                now,
+                (inputs.clock, healthy),
+                &mut out,
+            );
         }
         self.nominate(now, inputs.clock, healthy, &mut out.messages);
         if now >= self.beat_at {
@@ -567,24 +573,22 @@ impl Agent {
     }
 
     /// Answers `requester`'s request, echoing the boot nonce it carried, with the detector's reading of its suspect.
-    /// While this host suspects itself or reads itself unhealthy a DEAD reading answers UNKNOWN, so a degraded
-    /// observer lends no DEAD vote and still relays an ALIVE one. It suspects itself from a tick that returns a
-    /// repair demand until a tick that returns none. An ALIVE reading that rests on no recent healthy heartbeat at
-    /// `now` ([`Watch::hears`]) answers UNKNOWN.
     fn answer(
         &mut self,
         (requester, boot): (Host, [u8; 16]),
         request: ProbeRequest,
         now: u64,
-        healthy: bool,
+        (clock, healthy): (Clock, bool),
         out: &mut Outputs,
     ) {
         let Some(liveness) = self.watch.liveness(request.suspect) else {
             return out.probes_refused.push(ProbeError::Untracked);
         };
-        let degraded = !healthy || self.suspecting;
+        let barred = self.suspecting || !self.watch.trusts(clock, now);
         let reading = match reading(liveness) {
-            Reading::Dead(_) if degraded => Reading::Unknown,
+            Reading::Dead(failure) if barred || (!healthy && failure != Failure::Declared) => {
+                Reading::Unknown
+            }
             Reading::Alive if !self.watch.hears(request.suspect, now) => Reading::Unknown,
             reading => reading,
         };
@@ -1277,9 +1281,16 @@ impl Agent {
         let mut bytes = [0; beat::MAX_LEN];
         let own = self.own;
         // The placement holds every host the records name, since a sync refuses a named peer without a placement.
-        let placement = self.watch.placement();
-        out.heartbeats.reserve(placement.len());
-        for &(peer, _) in placement.iter().filter(|(host, _)| *host != own) {
+        let synced = self.synced.is_some();
+        let placed = (self.watch.placement().iter()).filter(|_| synced);
+        let keyed = (self.keys.peers.iter()).filter(|_| !synced);
+        let peers = placed.map(|&(host, _)| host);
+        let peers = peers.chain(keyed.map(|&(host, _)| host));
+        out.heartbeats.reserve(match synced {
+            true => self.watch.placement().len(),
+            false => self.keys.peers.len(),
+        });
+        for peer in peers.filter(|host| *host != own) {
             let acked = self.acked.binary_search_by_key(&peer, |acked| acked.host);
             let acked = acked.ok().map(|at| &self.acked[at]);
             let header = Header {

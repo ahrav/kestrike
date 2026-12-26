@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-declared-suspect-passes-an-unhealthy-observer",
+  "kind": "contract-change",
+  "changed": "Three invariants of verification/obligations.json, with the arbiter's order of refusals in crates/kestrike/src/failover/arbiter.rs, the host detector in crates/kestrike/src/failover/detect/host.rs, the host agent in crates/kestrike/src/host/agent.rs and quint/detect.qnt. declared-hold-nominates-on-the-ordinary-quorum states that an observer whose own health bit is false nominates a declared owner at the tick, the revalidation and the seal and no silent or gray one, that its own declaration counts as one toward the brake, that a DEAD vote that reads declared counts toward no quorum beside a silent suspicion, that a target is kept from the owner's first unhealthy heartbeat that lists its tenure with a Report at most the restart grace old, and that an agent with no accepted sync sends its heartbeats to the peers whose keys it holds. agent-probe-reply-bound-to-its-request states that a prober answers UNKNOWN for a DEAD reading while it suspects itself or its clock is untrusted, and for a silent or gray DEAD reading while it reads itself unhealthy. detect-declared-finite-models states UnhealthyNominationIsDeclared: an observer whose own health bit is false nominates only a peer whose last close read declared.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "declared-hold-nominates-on-the-ordinary-quorum",
+    "reason": "The record states the rule for an observer that reads itself unhealthy beside a declared and beside a silent owner, the brake's count of the observer's own declaration, the vote that confirms no silent suspicion, the kept target and the heartbeats of an agent with no sync, and lists the detector, agent and fleet cases that hold each; the probe record states the prober's answer and lists its two cases, and the model record states the model's property with its witness and its control."
+  }
+}

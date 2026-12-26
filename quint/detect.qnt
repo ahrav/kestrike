@@ -3,6 +3,7 @@
 /// sender's health bit: three observed windows that admitted a heartbeat, with every heartbeat admitted since the last
 /// healthy one reporting the sender unhealthy, read as a declared failure, which nominates on one observer class,
 /// while an observed stall reads gray and needs two. A window with no heartbeat keeps the declared count.
+/// An observer whose own health bit is false nominates a peer that reads declared and no other.
 /// A silent suspicion ends after two windows with a healthy heartbeat; a window whose every heartbeat reports the
 /// sender unhealthy keeps that count, and a window with no heartbeat restarts it.
 module detect {
@@ -25,7 +26,7 @@ module detect {
   pure def verdict(e: Evidence, p: Peer): str = {
     if (not(e.dwellValid)) "Dwell"
     else if (not(e.boundsValid)) "Bounds"
-    else if (not(e.healthy)) "ObserverUnhealthy"
+    else if (not(e.healthy) and p.kind != "Declared") "ObserverUnhealthy"
     else if (not(e.suspicionFresh) or p.generation != e.observation) "StaleSuspicion"
     else if (p.kind == "Alive" or p.kind == "Unknown") "NotSuspect"
     else if (e.age < 0) "Time"
@@ -124,7 +125,8 @@ module detect {
     nondet grayVotes = Set(true, false).oneOf()
     nondet declaredVotes = (if (votes.size() >= 2) Set(true, false) else Set(false)).oneOf()
     nondet second = Set(true, false).oneOf()
-    nominate("a", { ...ready, dead: votes.size(), answers: votes.size(), grayVotes: grayVotes, declaredVotes: declaredVotes, second: second }),
+    nondet observer = Set(true, false).oneOf()
+    nominate("a", { ...ready, dead: votes.size(), answers: votes.size(), grayVotes: grayVotes, declaredVotes: declaredVotes, second: second, healthy: observer }),
     retrack,
   }
   action fixedStep = any {
@@ -159,9 +161,11 @@ module detect {
     implies (peer.kind == "Silent" and peer.exit == prior.exit) or (peer.kind == "Declared" and peer.declared >= 3)
   /// A nomination under a gray local kind or a counted gray vote has votes of a second observer class.
   val GrayNominationHasSecondClass = ev.act == "nominate" and ev.res == "Nominate" and (reported == "Gray" or ev.evidence.grayVotes) implies ev.evidence.second
+  /// An unhealthy observer nominates a peer whose last close read declared.
+  val UnhealthyNominationIsDeclared = ev.act == "nominate" and ev.res == "Nominate" and not(ev.evidence.healthy) implies reported == "Declared"
   val safety = GrayExitNeedsProgress and GrayPreserved and DuplicateChangesNothing and GapUnobserved and HealthyWindowNeverDeclares
     and DeclaredNeedsOnsetCount and DeclaredReadingIsFresh and GrayNominationHasSecondClass and UnhealthyWindowKeepsSilentExit
-    and DeclaredCountFollowsWindows
+    and DeclaredCountFollowsWindows and UnhealthyNominationIsDeclared
   /// Under `fixedStep`, which schedules only observed windows, both probes and nomination, a peer that sends no
   /// heartbeat is eventually nominated given weak fairness of each of those actions.
   temporal progress = and {
@@ -201,4 +205,5 @@ module detect {
   val witnessDeclaredNominate = ev.res == "Nominate" and reported == "Declared" and not(ev.evidence.second)
   val witnessGrayKindDeclaredVotes = ev.res == "GrayNeedsSecondClass" and reported == "Gray" and ev.evidence.declaredVotes and not(ev.evidence.grayVotes)
   val witnessDeclaredKindGrayVotes = ev.res == "GrayNeedsSecondClass" and reported == "Declared" and ev.evidence.grayVotes and ev.evidence.declaredVotes
+  val witnessUnhealthyDeclaredNominate = ev.res == "Nominate" and reported == "Declared" and not(ev.evidence.healthy)
 }

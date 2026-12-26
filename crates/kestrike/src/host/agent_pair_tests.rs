@@ -1,0 +1,365 @@
+//! Each case exchanges heartbeats between two production host agents. Probers 21 and 22 answer every open probe
+//! request with the reading the case names.
+
+use super::{
+    Agent, Inputs, OWN, REPORT_US, Synced, answer, boot_of, keys, placement, record, reporting,
+    slices, status,
+};
+use crate::failover::detect::host::Reading;
+use crate::failover::detect::tests::{DECLARED, SILENT, bounds, clock};
+use crate::failover::records::{Host, VolumeId};
+use crate::failover::report::Phase;
+use crate::failover::sim::host;
+use crate::host::HostGate;
+use crate::host::link::Inbound;
+
+const PEER: u64 = 11;
+const WINDOWS: u64 = 120;
+
+fn agent_of(own: u64, boot: [u8; 16], booted_at_us: u64) -> Agent {
+    let all = [OWN, 11, 12, 13, 14, 21, 22, 31];
+    let peers: Vec<Host> = (all.into_iter())
+        .filter(|peer| *peer != own)
+        .map(host)
+        .collect();
+    Agent::new(
+        &HostGate::qualified(),
+        (host(own), boot, booted_at_us),
+        bounds(),
+        keys(host(own), &peers),
+        reporting(host(own), REPORT_US),
+    )
+    .unwrap()
+}
+
+fn nominations(messages: &[(VolumeId, Inbound)]) -> usize {
+    (messages.iter())
+        .filter(|(_, message)| matches!(message, Inbound::Nominate(_)))
+        .count()
+}
+
+fn votes(agent: &Agent, own: u64, reading: Reading) -> Vec<Vec<u8>> {
+    let requests: Vec<_> = agent.watch().probes().collect();
+    (requests.into_iter())
+        .flat_map(|request| [21, 22].map(|prober| answer(request, prober, host(own), reading)))
+        .collect()
+}
+
+/// Host 1 owns shard 2 and stands by for shard 1. Host 11 owns shard 1 and stands by for shard 2. `crossed` returns
+/// each agent's outgoing nomination count over [`WINDOWS`] windows, in host order (1, 11).
+fn crossed(first_holds: bool, second_holds: bool) -> (usize, usize) {
+    let records = [record(1, PEER, Some(OWN)), record(2, OWN, Some(PEER))];
+    let placement = placement();
+    let mut agents = [
+        agent_of(OWN, boot_of(host(OWN)), 500),
+        agent_of(PEER, boot_of(host(PEER)), 500),
+    ];
+    let roles = [(OWN, 2, 1, first_holds), (PEER, 1, 2, second_holds)];
+    let mut inbound: [Vec<Vec<u8>>; 2] = [Vec::new(), Vec::new()];
+    let mut sent = [0, 0];
+    for now in (0..=WINDOWS * 10).step_by(10) {
+        for (at, &(own, owned, waits, holds)) in roles.iter().enumerate() {
+            let phase = if holds { Phase::Held } else { Phase::Serving };
+            let statuses = [status(owned, phase), status(waits, Phase::Standby)];
+            let replies = votes(&agents[at], own, DECLARED);
+            let beats = std::mem::take(&mut inbound[at]);
+            let out = agents[at].turn(
+                now,
+                Inputs {
+                    statuses: &statuses,
+                    heartbeats: &slices(&beats),
+                    probes: &slices(&replies),
+                    sync: (now == 0).then_some(Synced {
+                        records: &records,
+                        placement: &placement,
+                    }),
+                    clock: clock(now),
+                    ..Inputs::NONE
+                },
+            );
+            let other = roles[1 - at].0;
+            let to_other = (out.heartbeats.into_iter()).filter(|(to, _)| *to == host(other));
+            inbound[1 - at].extend(to_other.map(|(_, bytes)| bytes));
+            sent[at] += nominations(&out.messages);
+        }
+    }
+    (sent[0], sent[1])
+}
+
+/// With `DECLARED` probe replies, each standby nominates the other host's shard when that host reports
+/// `Phase::Held`.
+#[test]
+fn two_held_owners_that_stand_by_for_each_other_are_each_nominated() {
+    let (first, second) = crossed(false, true);
+    assert!(first > 0 && second == 0, "host 11 holds: {first} {second}");
+    let (first, second) = crossed(true, false);
+    assert!(first == 0 && second > 0, "host 1 holds: {first} {second}");
+    let (first, second) = crossed(true, true);
+    assert!(first > 0 && second > 0, "both hold: {first} {second}");
+}
+
+fn restarted(syncs_again: bool) -> (usize, usize) {
+    let records = [record(1, PEER, Some(OWN))];
+    let placement = placement();
+    let synced = Synced {
+        records: &records,
+        placement: &placement,
+    };
+    let mut standby = agent_of(OWN, boot_of(host(OWN)), 500);
+    let mut owner = agent_of(PEER, boot_of(host(PEER)), 500);
+    let mut inbound: [Vec<Vec<u8>>; 2] = [Vec::new(), Vec::new()];
+    let (mut sent, mut beats_after) = (0, 0);
+    for now in (0..=WINDOWS * 10).step_by(10) {
+        let restarts = now == 300;
+        if restarts {
+            owner = agent_of(PEER, [0xEE; 16], 900);
+        }
+        let replies = votes(&standby, OWN, SILENT);
+        let beats = std::mem::take(&mut inbound[0]);
+        let out = standby.turn(
+            now,
+            Inputs {
+                statuses: &[status(1, Phase::Standby)],
+                heartbeats: &slices(&beats),
+                probes: &slices(&replies),
+                sync: (now == 0).then_some(synced),
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        sent += nominations(&out.messages);
+        let to_owner = (out.heartbeats.into_iter()).filter(|(to, _)| *to == host(PEER));
+        inbound[1].extend(to_owner.map(|(_, bytes)| bytes));
+        let beats = std::mem::take(&mut inbound[1]);
+        let out = owner.turn(
+            now,
+            Inputs {
+                statuses: &[status(1, Phase::Serving)],
+                heartbeats: &slices(&beats),
+                sync: (now == 0 || (restarts && syncs_again)).then_some(synced),
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        beats_after += if now >= 300 { out.heartbeats.len() } else { 0 };
+        let to_standby = (out.heartbeats.into_iter()).filter(|(to, _)| *to == host(OWN));
+        inbound[0].extend(to_standby.map(|(_, bytes)| bytes));
+    }
+    (sent, beats_after)
+}
+
+#[test]
+fn an_owner_whose_agent_starts_again_without_a_sync_keeps_its_serving_shard() {
+    let (sent, beats) = restarted(true);
+    assert!(sent == 0 && beats > 0, "a start that syncs: {sent} {beats}");
+    let (sent, beats) = restarted(false);
+    assert!(
+        sent == 0 && beats > 0,
+        "a start with no sync: {sent} {beats}"
+    );
+}
+
+fn cut_off(first_holds: bool, cut: std::ops::Range<u64>) -> (usize, usize) {
+    let records = [record(1, PEER, Some(OWN)), record(2, PEER, Some(OWN))];
+    let placement = placement();
+    let synced = Synced {
+        records: &records,
+        placement: &placement,
+    };
+    let mut standby = agent_of(OWN, boot_of(host(OWN)), 500);
+    let mut owner = agent_of(PEER, boot_of(host(PEER)), 500);
+    let mut inbound: [Vec<Vec<u8>>; 2] = [Vec::new(), Vec::new()];
+    let mut sent = [0, 0];
+    for now in (0..=WINDOWS * 10).step_by(10) {
+        let reading = if first_holds {
+            DECLARED
+        } else {
+            Reading::Alive
+        };
+        let replies = votes(&standby, OWN, reading);
+        let beats = std::mem::take(&mut inbound[0]);
+        let out = standby.turn(
+            now,
+            Inputs {
+                statuses: &[status(1, Phase::Standby), status(2, Phase::Standby)],
+                heartbeats: &slices(&beats),
+                probes: &slices(&replies),
+                sync: (now == 0).then_some(synced),
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        for (volume, message) in &out.messages {
+            if matches!(message, Inbound::Nominate(_)) {
+                sent[usize::from(*volume == records[1].active)] += 1;
+            }
+        }
+        let to_owner = (out.heartbeats.into_iter()).filter(|(to, _)| *to == host(PEER));
+        inbound[1].extend(to_owner.map(|(_, bytes)| bytes));
+        let first = if first_holds {
+            Phase::Held
+        } else {
+            Phase::Serving
+        };
+        let beats = std::mem::take(&mut inbound[1]);
+        let out = owner.turn(
+            now,
+            Inputs {
+                statuses: &[status(1, first), status(2, Phase::Serving)],
+                heartbeats: &slices(&beats),
+                sync: (now == 0).then_some(synced),
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        let heard = !cut.contains(&now);
+        let to_standby = (out.heartbeats.into_iter()).filter(|(to, _)| heard && *to == host(OWN));
+        inbound[0].extend(to_standby.map(|(_, bytes)| bytes));
+    }
+    (sent[0], sent[1])
+}
+
+#[test]
+fn a_standby_cut_off_from_a_declared_host_nominates_no_shard_the_host_lists() {
+    let (failed, listed) = cut_off(true, 0..0);
+    assert!(failed > 0 && listed == 0, "no cut: {failed} {listed}");
+    let (failed, listed) = cut_off(false, 400..600);
+    assert!(
+        failed == 0 && listed == 0,
+        "a healthy owner behind the cut: {failed} {listed}"
+    );
+    let (failed, listed) = cut_off(true, 400..600);
+    assert!(
+        failed > 0 && listed == 0,
+        "a declared owner behind the cut: {failed} {listed}"
+    );
+    let (failed, listed) = cut_off(true, 400..430);
+    assert!(
+        failed > 0 && listed == 0,
+        "a cut of three windows: {failed} {listed}"
+    );
+}
+
+const MATE: u64 = 21;
+
+struct Chain {
+    holds_from: u64,
+    cut: std::ops::Range<u64>,
+    mate_holds: bool,
+}
+
+fn chained(chain: &Chain) -> (usize, usize) {
+    let records = [
+        record(1, PEER, Some(OWN)),
+        record(2, PEER, Some(OWN)),
+        record(3, MATE, Some(PEER)),
+    ];
+    let placement = placement();
+    let hosts = [OWN, PEER, MATE];
+    let mut agents = hosts.map(|own| agent_of(own, boot_of(host(own)), 500));
+    let mut beats: [Vec<Vec<u8>>; 3] = Default::default();
+    let mut probes: [Vec<Vec<u8>>; 3] = Default::default();
+    let mut sent = [0, 0];
+    for now in (0..=WINDOWS * 10).step_by(10) {
+        let holds = now >= chain.holds_from;
+        let owned = if holds { Phase::Held } else { Phase::Serving };
+        let mate = if chain.mate_holds {
+            Phase::Held
+        } else {
+            Phase::Serving
+        };
+        let statuses = [
+            vec![status(1, Phase::Standby), status(2, Phase::Standby)],
+            vec![
+                status(1, owned),
+                status(2, Phase::Serving),
+                status(3, Phase::Standby),
+            ],
+            vec![status(3, mate)],
+        ];
+        let third = if now < chain.holds_from {
+            Reading::Alive
+        } else if now < chain.holds_from + 40 {
+            Reading::Unknown
+        } else {
+            DECLARED
+        };
+        let requests: Vec<_> = agents[0].watch().probes().collect();
+        let stood_in = (requests.into_iter())
+            .filter(|request| request.suspect == host(PEER))
+            .map(|request| answer(request, 22, host(OWN), third));
+        probes[0].extend(stood_in);
+        for at in 0..hosts.len() {
+            let (heard, asked) = (
+                std::mem::take(&mut beats[at]),
+                std::mem::take(&mut probes[at]),
+            );
+            let out = agents[at].turn(
+                now,
+                Inputs {
+                    statuses: &statuses[at],
+                    heartbeats: &slices(&heard),
+                    probes: &slices(&asked),
+                    sync: (now == 0).then_some(Synced {
+                        records: &records,
+                        placement: &placement,
+                    }),
+                    clock: clock(now),
+                    ..Inputs::NONE
+                },
+            );
+            for (volume, message) in &out.messages {
+                if at == 0 && matches!(message, Inbound::Nominate(_)) {
+                    sent[usize::from(*volume == records[1].active)] += 1;
+                }
+            }
+            for (to, bytes) in out.heartbeats {
+                let cut = (at, to) == (1, host(OWN)) && chain.cut.contains(&now);
+                if let Some(peer) = hosts.iter().position(|peer| host(*peer) == to)
+                    && !cut
+                {
+                    beats[peer].push(bytes);
+                }
+            }
+            for (to, bytes) in out.probes {
+                let between = [(0, host(MATE)), (2, host(OWN))].contains(&(at, to));
+                if let Some(peer) =
+                    (hosts.iter().position(|peer| host(*peer) == to)).filter(|_| between)
+                {
+                    probes[peer].push(bytes.to_vec());
+                }
+            }
+        }
+    }
+    (sent[0], sent[1])
+}
+
+#[test]
+fn a_prober_that_holds_a_shard_of_its_own_gives_the_standby_its_second_partition() {
+    for mate_holds in [false, true] {
+        let (failed, listed) = chained(&Chain {
+            holds_from: 0,
+            cut: 0..0,
+            mate_holds,
+        });
+        assert!(
+            failed > 0 && listed == 0,
+            "the prober holds {mate_holds}: {failed} {listed}"
+        );
+    }
+}
+
+#[test]
+fn a_standby_back_from_a_cut_that_began_ahead_of_the_owner_s_hold_nominates_no_listed_shard() {
+    for mate_holds in [false, true] {
+        let (failed, listed) = chained(&Chain {
+            holds_from: 300,
+            cut: 250..600,
+            mate_holds,
+        });
+        assert!(
+            failed > 0 && listed == 0,
+            "the prober holds {mate_holds}: {failed} {listed}"
+        );
+    }
+}

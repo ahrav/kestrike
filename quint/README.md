@@ -252,7 +252,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,815 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,817 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -670,7 +670,15 @@ suspicion gray, and a window with no heartbeat or an unobserved close reads
 it gray. The free scheduler varies the local kind, the counted gray vote and a
 second observer class independently, and a counted declared vote where two
 votes stand, the count the verdict's quorum rule passes before it reads vote
-kinds. `HealthyWindowNeverDeclares`,
+kinds. It also varies the observer's own health bit.
+`UnhealthyNominationIsDeclared` holds: an observer whose own health bit is
+false nominates only a peer whose last close read declared, and its silent,
+gray or unsuspected peer declines `ObserverUnhealthy`. The witness
+`witnessUnhealthyDeclaredNominate` reaches that nomination on DEAD votes of one
+observer class, and a control breaks the property by letting the unhealthy
+observer nominate a silent peer. The detector's rule that a declared vote
+counts toward no quorum beside a silent suspicion lies outside the model, with
+the rules named below. `HealthyWindowNeverDeclares`,
 `DeclaredNeedsOnsetCount` and `GrayNominationHasSecondClass` hold: a gray kind
 or a counted gray vote nominates only with a second class, and declared or
 silent evidence nominates on one. Controls break the first by counting a

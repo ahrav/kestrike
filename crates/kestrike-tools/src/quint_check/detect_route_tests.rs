@@ -388,7 +388,73 @@ fn every_case_gives_its_texts_and_argv_on_the_tree() {
             _ => assert_eq!(step, None),
         }
     }
-    assert_eq!(counts, [56, 36]);
+    assert_eq!(counts, [58, 36]);
+}
+
+#[test]
+fn the_unhealthy_observer_s_witness_and_control_give_their_fields_texts_and_argv() {
+    let reach = case("detect-reach-witnessUnhealthyDeclaredNominate");
+    let f = reach.fields();
+    assert_eq!(f.expected, Expected::Violation);
+    assert_eq!(f.invariant.as_deref(), Some("unreached"));
+    assert_eq!(
+        f.extra,
+        "  val unreached = not(witnessUnhealthyDeclaredNominate)\n"
+    );
+    assert_eq!(f.settings.entries(), [("BOUND".into(), "10".into())]);
+    assert!(f.mutations.is_empty());
+    let unhealthy =
+        r#"nominate("a", { ...ready, healthy: false, declaredVotes: true, second: false })"#;
+    let declared = [
+        "beat(1, 1, false)",
+        "closeWindow(true, false)",
+        "beat(2, 1, false)",
+        "closeWindow(true, false)",
+        "beat(3, 1, false)",
+        "closeWindow(true, false)",
+        r#"probe("a")"#,
+        r#"probe("b")"#,
+        unhealthy,
+    ];
+    assert_eq!(f.recipe, declared);
+    let texts = DISPATCH.inputs(&reach, &source()).unwrap();
+    assert!(texts[1].1.contains(&format!(
+        "    all {{ Set(8).contains(turn), {unhealthy} }},\n"
+    )));
+    let passed = |case: &Case| {
+        let argv = argv(case).unwrap();
+        let after = |flag: &str| {
+            let at = argv.iter().position(|a| a == flag).unwrap();
+            argv[at + 1].to_str().unwrap().to_owned()
+        };
+        (after("--invariant"), after("--step"))
+    };
+    assert_eq!(passed(&reach), ("unreached".into(), "recipe".into()));
+
+    let control = case("detect-mutant-unhealthy-observer-nominates-silent");
+    let f = control.fields();
+    assert_eq!(f.expected, Expected::Violation);
+    assert_eq!(f.settings.entries(), [("BOUND".into(), "7".into())]);
+    let silent = [
+        "closeWindow(true, false)",
+        "closeWindow(true, false)",
+        "closeWindow(true, false)",
+        r#"probe("a")"#,
+        r#"probe("b")"#,
+        r#"nominate("a", { ...ready, healthy: false })"#,
+    ];
+    assert_eq!(f.recipe, silent);
+    let rule = r#"else if (not(e.healthy) and p.kind != "Declared") "ObserverUnhealthy""#;
+    let planted = r#"else if (false) "ObserverUnhealthy""#;
+    assert_eq!(f.mutations, [(rule.to_owned(), planted.to_owned())]);
+    let texts = DISPATCH.inputs(&control, &source()).unwrap();
+    let model = crate::quint_check::sweep_tests::source_text(&source(), &texts[0].0);
+    assert_eq!(model.matches(rule).count(), 1);
+    assert_eq!(texts[0].1, model.replacen(rule, planted, 1));
+    assert_eq!(
+        passed(&control),
+        ("UnhealthyNominationIsDeclared".into(), "recipe".into())
+    );
 }
 
 #[test]

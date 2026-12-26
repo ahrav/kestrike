@@ -2326,6 +2326,93 @@ fn each_liveness_reading_answers_its_reply_reading() {
     }
 }
 
+fn reply_under(prober: &mut Agent, now: u64, asked: &[Vec<u8>], clock: Clock) -> Reading {
+    let answered = prober.turn(
+        now,
+        Inputs {
+            probes: &slices(asked),
+            clock,
+            ..Inputs::NONE
+        },
+    );
+    let [(_, reply)] = answered.probes[..] else {
+        panic!("one reply: {:?}", answered.probes);
+    };
+    match probe::decode(&reply, host(OWN), |h| Some(probe_key(h))).unwrap() {
+        (_, _, Message::Reply { reading, .. }) => reading,
+        decoded => panic!("a reply: {decoded:?}"),
+    }
+}
+
+fn prober_beside(held: &[Status], declares: bool) -> (Agent, Vec<Vec<u8>>) {
+    let records = [record(1, 11, Some(OWN)), record(2, 50, Some(11))];
+    let mut prober = probing_agent_over(50, &probing_placement(), &[], &records, held);
+    for t in 1..=30 {
+        if declares && t % H == 8 {
+            let beat = Header {
+                healthy: false,
+                ..header(11, 1, t / H + 1)
+            };
+            let out = prober.turn(
+                t,
+                Inputs {
+                    heartbeats: &[&sealed(&beat, &[], 50)],
+                    clock: clock(t),
+                    ..Inputs::NONE
+                },
+            );
+            assert!(out.refused.is_empty(), "{:?}", out.refused);
+        }
+        if t % H == 0 {
+            at(&mut prober, t, &[]);
+        }
+    }
+    let (_, out) = probing();
+    let asked = (out.probes.iter())
+        .filter(|(to, _)| *to == host(50))
+        .map(|(_, bytes)| bytes.to_vec())
+        .collect();
+    (prober, asked)
+}
+
+#[test]
+fn an_unhealthy_prober_answers_dead_for_a_suspect_whose_heartbeats_declare_it_failed() {
+    use crate::failover::detect::Failure;
+    let held = [status(2, Phase::Held)];
+    let (mut prober, asked) = prober_beside(&held, true);
+    assert!(!prober.healthy(30));
+    assert_eq!(
+        reply_under(&mut prober, 31, &asked, clock(31)),
+        Reading::Dead(Failure::Declared)
+    );
+    let (mut prober, asked) = prober_beside(&held, false);
+    assert_eq!(
+        reply_under(&mut prober, 31, &asked, clock(31)),
+        Reading::Unknown,
+        "a silent suspect"
+    );
+}
+
+#[test]
+fn a_prober_whose_clock_is_untrusted_answers_unknown_for_a_dead_reading() {
+    use crate::failover::detect::Failure;
+    let serving = [status(2, Phase::Serving)];
+    for (declares, failure) in [(true, Failure::Declared), (false, Failure::Silent)] {
+        let (mut prober, asked) = prober_beside(&serving, declares);
+        assert!(prober.healthy(30));
+        assert_eq!(
+            reply_under(&mut prober, 31, &asked, clock(31)),
+            Reading::Dead(failure)
+        );
+        let (mut prober, asked) = prober_beside(&serving, declares);
+        assert_eq!(
+            reply_under(&mut prober, 31, &asked, Clock::Untrusted),
+            Reading::Unknown,
+            "{failure:?}"
+        );
+    }
+}
+
 #[test]
 fn a_prober_that_hears_the_suspect_answers_alive() {
     let mut prober = probing_agent(50);
@@ -6899,3 +6986,5 @@ fn an_unhealthy_heartbeat_leaves_out_a_tenure_whose_last_report_is_older_than_th
     assert_eq!(listed, [4], "the withdrawn tenure's label alone declares");
     assert_eq!(nominated, [volume(1), volume(2), volume(3)]);
 }
+#[path = "agent_pair_tests.rs"]
+mod pair;

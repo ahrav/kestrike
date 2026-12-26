@@ -745,3 +745,56 @@ fn the_control_that_reads_stale_votes_refuses_on_a_stale_gray_vote() {
         "the control counts the stale gray vote"
     );
 }
+
+fn unhealthy(failure: Failure, votes: &[Vote]) -> Nomination<'_> {
+    Nomination {
+        observer_healthy: false,
+        suspicion: suspicion_of(failure),
+        votes,
+        ..nomination(&[])
+    }
+}
+
+#[test]
+fn an_unhealthy_observer_nominates_on_a_declared_suspicion_and_declines_a_silent_or_gray_one() {
+    let two_classes = |failure| {
+        let mut votes = [one_class(1, failure), one_class(2, failure)];
+        votes[1].class = ObserverClass(2);
+        votes
+    };
+    let declared = [
+        one_class(1, Failure::Declared),
+        one_class(2, Failure::Declared),
+    ];
+    let b = bounds();
+    assert_eq!(
+        nominate(&b, &unhealthy(Failure::Declared, &declared)),
+        Ok(FlipNomination { target: target() })
+    );
+    for failure in [Failure::Silent, Failure::Gray] {
+        let votes = two_classes(failure);
+        assert_eq!(
+            nominate(&b, &unhealthy(failure, &votes)),
+            Err(Decline::ObserverUnhealthy),
+            "{failure:?}"
+        );
+    }
+    let superseded = Nomination {
+        suspicion: Suspicion {
+            generation: ObservationGeneration(2),
+            ..suspicion_of(Failure::Declared)
+        },
+        ..unhealthy(Failure::Declared, &declared)
+    };
+    assert_eq!(nominate(&b, &superseded), Err(Decline::StaleSuspicion));
+    let untrusted = Nomination {
+        clock: Clock::Untrusted,
+        ..unhealthy(Failure::Declared, &declared)
+    };
+    assert_eq!(nominate(&b, &untrusted), Err(Decline::ClockUntrusted));
+    let one_partition = [declared[0]];
+    assert_eq!(
+        nominate(&b, &unhealthy(Failure::Declared, &one_partition)),
+        Err(Decline::Quorum)
+    );
+}

@@ -40,6 +40,8 @@
 {"family": "watchdog", "name": "watchdog-run-latch-at-deadline-reached", "after": "watchdog-run-latch-at-deadline", "outcome": "violation runWitness", "shard": 0},
 {"family": "watchdog", "name": "watchdog-run-disarm-at-deadline", "after": "watchdog-run-latch-at-deadline-reached", "outcome": "ok runSafety", "shard": 0},
 {"family": "watchdog", "name": "watchdog-run-disarm-at-deadline-reached", "after": "watchdog-run-disarm-at-deadline", "outcome": "violation runWitness", "shard": 0},
-{"family": "watchdog", "name": "watchdog-mutant-disarm-reads-past-the-deadline", "after": "watchdog-mutant-WorkerOutlivesDisarm", "outcome": "violation runSafety", "shard": 1}
+{"family": "watchdog", "name": "watchdog-mutant-disarm-reads-past-the-deadline", "after": "watchdog-mutant-WorkerOutlivesDisarm", "outcome": "violation runSafety", "shard": 1},
+{"family": "detect", "name": "detect-reach-witnessUnhealthyDeclaredNominate", "after": "detect-mutant-declared-kept-on-healthy", "outcome": "violation unreached", "shard": 0},
+{"family": "detect", "name": "detect-mutant-unhealthy-observer-nominates-silent", "after": "detect-reach-witnessUnhealthyDeclaredNominate", "outcome": "violation UnhealthyNominationIsDeclared", "shard": 1}
 ]
 }
