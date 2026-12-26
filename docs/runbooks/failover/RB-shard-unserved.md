@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record of the shard (`store-unread`), a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -87,7 +87,9 @@ tick raise one page together. A monitor that starts behind a page hears that sha
   has no standby: take the class for what holds the owner, and
   [RB-route-standby-capacity](RB-route-standby-capacity.md) for the standby. Where such a blocker is `LossUnconfirmed` or
   `ControlPlaneUnavailable`, decode the active volume's record first (`kestrike-record 'volume#<volume id>'`) and take
-  step 3 where its `shard:` line names another shard: the row keeps these two blockers ahead of `ForeignVolume`.
+  step 3 where its `shard:` line names another shard: the row keeps these two blockers ahead of `ForeignVolume`. Do the
+  same where the blocker is `CorrelatedHold` and `replacement#<shard>` shows no held receipt of the next generation: the
+  row keeps that blocker as well, and the loop writes no hold while the other name stands.
 - **Expected invariant:** one line fits.
 - **Timeout:** none.
 - **Deviation:** no line fits, or the runbook it names ends at its own escalation or at an act marked
@@ -98,7 +100,7 @@ tick raise one page together. A monitor that starts behind a page hears that sha
 
 | The row reads | What holds the shard | Open |
 | --- | --- | --- |
-| Blocker `ForeignVolume` | The active volume's record names another shard | [Step 3](#step-3-read-a-volume-record-that-names-another-shard) |
+| Blocker `ForeignVolume` | The active volume's record names another shard. No replacement is issued while that name stands, also where the row reads `Replacing` | [Step 3](#step-3-read-a-volume-record-that-names-another-shard) |
 | Blocker `RetirementRequested` | The owner asked for a retirement | [RB-retirement](RB-retirement.md#step-1-confirm-the-request) |
 | Blocker `CorrelatedHold` | A replacement waits for an operator's release | [RB-correlated-hold](RB-correlated-hold.md#step-1-list-the-zones-impaired-and-lost-volumes) |
 | Blocker `ReplacementExhausted` | No generation is left for a replacement | [RB-correlated-hold](RB-correlated-hold.md#an-exhausted-generation) |
@@ -129,7 +131,12 @@ tick raise one page together. A monitor that starts behind a page hears that sha
   (`kestrike-record 'shard#<shard>'`), its active volume's record (`kestrike-record 'volume#<volume id>'`) and the
   record of the shard that the volume record names. Compare the third record's `active:` and `spare:` lines with the
   volume id. The owner parks on this pair with no entry in its report, the loop plans no enrollment, no fence and no
-  takeover over the volume, and no flip takes it as a spare.
+  takeover over the volume, and no flip takes it as a spare. Where the volume reads lost, the row reads `Replacing` and
+  no replacement goes on: each tick's step ends in `Step(ForeignVolume)`, which `zones.events.errors.foreign-volume`
+  counts, and it writes no receipt and creates no volume. A receipt that stood before stays as it is, and the row's
+  `phase` prints it. At `Issued` its create may have made a volume that no record names yet. At `Created` the row's
+  `volume` names one. Record either volume with the evidence: the loop neither uses nor retires it until the name is
+  corrected, and goes on from the receipt then.
 - **Expected invariant:** the pair stands. No write of this tree makes it while it moves a volume: a create names the
   shard of its own receipt, a flip names its own shard on the volume it displaces, and a volume record keeps the name
   it was given (SHARD-FROM-RECORDS in `failover/reconcile.rs`). So the state is no move under way, and waiting ends

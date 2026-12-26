@@ -8428,5 +8428,7 @@ mod attach_host;
 mod barrier;
 #[path = "replace_fence.rs"]
 pub(super) mod fence;
+#[path = "replace_foreign.rs"]
+mod foreign;
 #[path = "replace_stage.rs"]
 mod stage;

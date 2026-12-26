@@ -2382,11 +2382,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 /// record that changed behind the survey.
 fn disowned(held: &ShardRecords) -> bool {
     let shard = held.record.shard;
+    if nameable(&held.active, shard).is_err() {
+        return true;
+    }
     let Some(Phase::Created(made)) = pending(held).map(|receipt| receipt.phase) else {
         return false;
     };
     let named = held.record.spare.is_some_and(|(spare, _)| spare == made);
     let spare = (held.spare.as_ref()).filter(|spare| spare.volume == made);
-    let unowned = spare.is_some_and(|spare| belongs(spare, shard).is_err());
-    named && (unowned || nameable(&held.active, shard).is_err())
+    named && spare.is_some_and(|spare| belongs(spare, shard).is_err())
 }

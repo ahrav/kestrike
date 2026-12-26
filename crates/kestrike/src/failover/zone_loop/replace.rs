@@ -213,7 +213,7 @@ use crate::failover::loss::{
 };
 use crate::failover::reconcile::{
     DisplacedListing, Displacement, Fence, Flip, Listing, ReconcileError, Retired, StandbyGate,
-    Unflipped, Unwitnessed, unused,
+    Unflipped, Unwitnessed, nameable, unused,
 };
 use crate::failover::records::{
     EventKind, Host, Layout, LayoutRefusal, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
@@ -491,6 +491,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let record = records.record;
         if Target::of(&record) != target {
             return (Verdict::Wait(Reason::Moved), None);
+        }
+        // NAME-UNDER-NAMED-SHARD
+        if let Err(refused) = nameable(&records.active, shard) {
+            return (self.failed(refused), None);
         }
         let judged = records.judgement;
         let others = judged.others;

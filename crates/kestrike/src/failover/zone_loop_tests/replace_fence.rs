@@ -2600,6 +2600,31 @@ fn a_named_spare_whose_record_names_no_shard_keeps_no_call_and_alarms_on_a_spent
     }
     let (spare, _) = cell.shard(3).spare.expect("a spare named within 20 ticks");
     plant_record(&cell, spare, |held| held.shard = None);
+    refuses_and_keeps_no_call(&mut cell);
+}
+
+#[test]
+fn a_lost_volume_under_another_shard_s_name_keeps_no_call_and_alarms_on_a_spent_tick() {
+    use super::super::observe::error;
+    use super::super::turns::two_attaches_requesting;
+    use crate::failover::zone_loop::plan::Step;
+    for issued in [false, true] {
+        let (mut cell, before, _) = two_attaches_requesting();
+        cell.fixture.world.volume(before.active, error());
+        plant_record(&cell, before.active, |held| held.shard = Some(shard(1)));
+        if issued {
+            let layout = cell.bounds.config().replacement;
+            super::issued_at(&mut cell, &before, layout, true);
+        }
+        cell.planned(|step| matches!(step, Step::Replace { .. }));
+        refuses_and_keeps_no_call(&mut cell);
+        let phase = receipt(&cell, 3).map(|held| held.phase);
+        assert_eq!(phase, issued.then_some(Phase::Issued));
+        assert_eq!(cell.fixture.world.provider.calls, 0);
+    }
+}
+
+fn refuses_and_keeps_no_call(cell: &mut Cell) {
     let foreign = Some(Verdict::Alarm(Reason::Step(ReconcileError::ForeignVolume)));
     let others = [1, 2].map(|number| cell.shard(number).active);
     let bounds = cell.bounds.clone();
@@ -2612,7 +2637,7 @@ fn a_named_spare_whose_record_names_no_shard_keeps_no_call_and_alarms_on_a_spent
         let (_, outcomes) = cell.tick();
         let step = replace_of(&outcomes, 3).map(|step| step.verdict);
         assert_eq!(step, foreign, "spent {spent}");
-        let requests = attach_requests(&cell, from);
+        let requests = attach_requests(cell, from);
         let to_others = requests
             .iter()
             .filter(|(volume, _)| others.contains(volume));

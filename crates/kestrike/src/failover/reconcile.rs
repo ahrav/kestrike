@@ -1183,6 +1183,7 @@ pub enum ReconcileError {
     /// [`Reconciler::relisted`] and [`Reconciler::release_attach`]) refuse a record that names another shard
     /// (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)), but for the entry of the shard's own candidate,
     /// which the four of them that take a zone prove by `Reconciler::entry_exits` and act on.
+    /// The `Step::Replace` of the zone loop refuses an active volume whose record names another shard.
     /// The step wrote nothing; for [`Reconciler::flip_for`], nothing in the round that refused.
     ForeignVolume,
     /// `Unlisted` indicates that [`Provider::read_volume`] returned incomplete information about the volume's
