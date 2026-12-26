@@ -6500,7 +6500,7 @@ fn a_label_record_reads_in_its_one_form_and_a_format_beside_no_shard_record_refu
     drop(lock);
     remove(&state);
     let state = self::state("label-no-shard");
-    let lock = self::lock(&state);
+    let mut lock = self::lock(&state);
     let store = state.join(STORE_DIR);
     DirBuilder::new().mode(0o700).create(&store).unwrap();
     let label = store.join("label");
@@ -6519,6 +6519,18 @@ fn a_label_record_reads_in_its_one_form_and_a_format_beside_no_shard_record_refu
         !store.join("shard-1").exists(),
         "the refused open made a shard record"
     );
+    let refused = emptied(&mut lock, &[]).unwrap_err();
+    assert!(
+        refused.contains("the next open refuses this store for its label record")
+            && refused.contains("nothing is removed")
+            && refused.ends_with(RESTORE),
+        "{refused}"
+    );
+    assert_eq!(fs::read_to_string(&label).unwrap(), whole);
+    let none = format!("kestrike-soak-label 1\nnone {}\n", "0".repeat(32));
+    Mappings::write_private(&label, none.as_bytes()).unwrap();
+    assert!(emptied(&mut lock, &[]).is_ok());
+    assert!(names(&store).is_empty(), "the reset removed the label");
     drop(lock);
     remove(&state);
 }
