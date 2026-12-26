@@ -157,9 +157,10 @@ fn a_retirement_that_fails_ends_the_beginning_with_the_admitted_step_s_standing(
     assert!(dir.join(COMPOSED).is_dir());
     let left = Some("its sync".to_owned());
     let (unsynced, standing) = begun_composed(dir, &device(Binding::Reuse), left).unwrap_err();
-    assert!(
-        unsynced.starts_with("identity-unsynced: its sync"),
-        "{unsynced}"
+    assert_eq!(
+        unsynced,
+        format!("identity-unsynced: its sync; {why}"),
+        "both reasons"
     );
     assert_eq!(standing, Standing::Unrestored);
 }

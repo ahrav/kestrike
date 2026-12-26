@@ -359,7 +359,10 @@ pub(super) fn begun_composed(
         Binding::RemoveThenBind | Binding::Refuse => Standing::Stale,
     };
     let own = retired(held).map_err(|why| (format!("KESTRIKE_CELL_STATE: {why}"), standing));
-    began.and(own)
+    match (began, own) {
+        (Err((first, standing)), Err((second, _))) => Err((format!("{first}; {second}"), standing)),
+        (began, own) => began.and(own),
+    }
 }
 
 pub(super) fn tenured(composed: &Composed, plan: &Plan, tape: &Taped) -> Result<Plan, String> {
