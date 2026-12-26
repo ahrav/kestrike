@@ -103,6 +103,10 @@ two.
   states.
 - A re-key is one step for every endpoint; each `Sessions` re-keys on its own
   call. The owner keeps one boot, so its nonce is fixed within a key epoch.
+- The client takes a CHALLENGE by its nonce and its echoed sequence alone, and
+  the owner answers no CONFIRM with one: the session table's check that the
+  client's last bootstrap frame is a HELLO is the implementation's own test,
+  which the cases of `crates/kestrike/src/net/client_echo_tests.rs` hold.
 
 These are finite checks at the stated constants, and their guarantees cover
 this instance.
