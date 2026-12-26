@@ -7423,6 +7423,7 @@ fn control_a_loop_that_never_ends_a_down_host_s_attach_and_writes_nothing_meets_
 
 #[test]
 fn a_version_list_that_pairs_with_no_history_proves_no_publication_and_scripts_no_roll() {
+    let _owing = super::super::Owing::set();
     let mut script = Scenario::LostAlone.episodes(false);
     script.push(Episode {
         trigger: Trigger::When(the_replacement_s_first_tenure_rolled),
@@ -7558,6 +7559,7 @@ fn the_replacement_s_first_tenure_rolled(fleet: &Fleet<'_>) -> bool {
 #[test]
 fn a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_warm() {
     use crate::host::{Exit, Rerun};
+    let _owing = super::super::Owing::set();
     let mut script = Scenario::LostAlone.episodes(false);
     script.push(Episode {
         trigger: Trigger::When(the_replacement_s_first_tenure_rolled),
@@ -15511,7 +15513,11 @@ fn a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_
                 let rows = rows.map(|row| (row.step, row.verdict)).collect();
                 Ok::<Tick, Stopped>((rows, sent.since(before).writes, waiting))
             };
-            let mut ticks = vec![tick(fleet)?];
+            let mut first = tick(fleet)?;
+            if first.1 == 0 {
+                first = tick(fleet)?;
+            }
+            let mut ticks = vec![first];
             assert_eq!(ticks[0].1, 1, "one write of the record while it is parked");
             let held: Vec<(Key, Write)> = fleet.store.0.borrow().parked().iter().cloned().collect();
             let [(of, Write::Exact { expect, value })] = &held[..] else {

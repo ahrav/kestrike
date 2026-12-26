@@ -286,7 +286,7 @@ Beside the section, three rules hold:
   and read [the cell start scan](docs/agents/ci.md#the-cell-start-scan)
   before you add a process start and when a case fails.
   The pre-push hook runs those cases on Linux for the cell's directory, the
-  cases' and the spawner alone. Where it skips them, run the command on the
+  cases' and the spawner. Where it skips them, run the command on the
   same tree on Linux before pushing.
 - Before pushing a change to the tool `suite-with-selection`, its cases or a
   file they read through the selection judge
@@ -317,8 +317,8 @@ Beside the section, three rules hold:
   states what each reading holds and how a record is brought to a changed
   line. The case `record_places::the_checkout_s_two_records_pass_pinned` of
   the test target `tools` runs `pinned` on the checkout and is compiled on
-  Linux alone: on another host, `bash scripts/tool.sh record-places pinned`
-  is the check. The `workspace` job's suite holds the case once that job's
+  Linux alone: on another host, run both readings on a Linux host on the
+  same tree. The `workspace` job's suite holds the case once that job's
   workflow is enabled. No hook row starts either reading.
 - Run Miri only where a change touches `unsafe` code in a way the test suite
   cannot otherwise check, or where you judge its evidence worth its cost and

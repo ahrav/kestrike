@@ -836,10 +836,13 @@ mod survey {
             report: report.map(std::sync::Arc::new),
             advanced_us: None,
             preceded_us: None,
+            unhealthy: 0,
             down: verdict == HostEvidence::Lost,
             held_us: 0,
             gap_us: None,
             over_us: 0,
+            stated: None,
+            last_stated: None,
         }
     }
 
@@ -1399,8 +1402,8 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
     assert_eq!(
         past.budgets.lsn,
         crate::failover::report::Members::Known {
-            used: (1 << 32) - 1,
-            limit: (1 << 32) - 1
+            used: (1 << 48) - 1,
+            limit: (1 << 48) - 1
         },
         "a chain that ends past the limit reads the limit"
     );
@@ -1408,6 +1411,21 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
         fired(std::slice::from_ref(&past)),
         1,
         "a chain that ends past the limit raises the row"
+    );
+    let (row, read) = shard_at(1, (1 << 32) + 8);
+    let crossed = built(true, vec![(row, read)]);
+    assert_eq!(
+        crossed.budgets.lsn,
+        crate::failover::report::Members::Known {
+            used: (1 << 32) + 8,
+            limit: (1 << 48) - 1
+        },
+        "a chain that ends past 2^32 - 1 reads its own next LSN"
+    );
+    assert_eq!(
+        fired(std::slice::from_ref(&crossed)),
+        0,
+        "a chain that ends just past 2^32 - 1 stands below nine tenths of the limit"
     );
 }
 

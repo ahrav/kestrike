@@ -1,9 +1,11 @@
 //! Only device failures and short writes set `WRITE_FAILED` on every live member's slot word in a joined write.
 
+use super::super::super::budget::WorkBudget;
 use super::super::super::extent::ExtentLocator;
+use super::super::super::gate::GateError;
 use super::super::super::owner_fixture::held_units;
 use super::super::super::volume_fixture::settle;
-use super::super::super::word::{WRITE_FAILED, WRITE_MARKS};
+use super::super::super::word::{RANGE_DROPPED, WRITE_FAILED, WRITE_MARKS, refs};
 use super::super::volume_tests::last_submitted;
 use super::*;
 use crate::failover::evidence::RESERVATION_CONFLICT;
@@ -196,7 +198,10 @@ fn a_device_or_short_failure_marks_every_member_and_each_other_ending_marks_none
 fn a_failed_joined_command_records_the_own_span_of_each_member_of_several_extents_or_sets_the_dropped_range_bit()
  {
     use super::super::super::failed_writes::FAILED_WRITE_LIMIT;
-    for full in [false, true] {
+    for (full, order) in [false, true]
+        .into_iter()
+        .flat_map(|full| [[1, 0], [0, 1]].map(|order| (full, order)))
+    {
         let storage = joined_storage(JOIN);
         let arena = arena_with(4, 8);
         let (mut volume, control, sets) = joined_pair(&storage, &arena);
@@ -220,7 +225,7 @@ fn a_failed_joined_command_records_the_own_span_of_each_member_of_several_extent
         control.fault(token, Fault::Status(EIO));
         settle(&mut volume, &control);
         every_member_failed(&storage, &volume, &sets, &format!("premise: full {full}"));
-        let found = [1, 0].map(|index| {
+        let found = order.map(|index| {
             let member = &sets[index].0;
             let marks = pool.word(member.id().slot_index()) & WRITE_MARKS;
             (index, marks, recorded(&storage, member))
@@ -232,8 +237,8 @@ fn a_failed_joined_command_records_the_own_span_of_each_member_of_several_extent
         };
         assert_eq!(
             found,
-            [(1, marks, range), (0, marks, range)],
-            "full {full}: each member's slot word and the range on its own extent, the second member's taken first"
+            order.map(|index| (index, marks, range)),
+            "full {full}: each member's slot word and the range on its own extent, the members' ranges taken in the order {order:?}"
         );
     }
 }
@@ -309,4 +314,62 @@ fn a_failed_terminal_under_a_token_the_volume_no_longer_maps_is_stale_and_marks_
             "join {join}: the terminal is counted stale"
         );
     }
+}
+
+fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+    (payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned()))
+    .or_else(|| payload.downcast_ref::<String>().cloned())
+    .expect("a panic with a text")
+}
+
+/// The terminal of a failed command panics on a slot word that holds `RANGE_DROPPED` with no `WRITE_FAILED`, and
+/// preserves the word and the set's write right. `service` then panics on the same word and poisons the pool gate.
+#[test]
+fn a_failed_terminal_over_a_lone_dropped_range_bit_keeps_the_word_and_the_right_and_service_poisons_the_gate()
+ {
+    const MALFORMED: &str = "a slot word with the dropped-range bit and no failed-write mark";
+    let storage = joined_storage(0);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (reservation, set) = write_set(&storage, &mut volume, 1);
+    assert_eq!(segment(&mut volume, &arena, set, 0, 1), Ok(()));
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    let token = last_submitted(&control);
+    let pool = storage.live_pool().expect("live");
+    let slot = reservation.id().slot_index();
+    drop(reservation);
+    assert_eq!(
+        (refs(pool.word(slot)), pool.word(slot) & WRITE_MARKS),
+        (1, 0),
+        "premise: the parked slot holds the set's write right and no write mark"
+    );
+    pool.edit_word(slot, |word| word | RANGE_DROPPED);
+    control.fault(token, Fault::Status(EIO));
+    control.tick(64);
+    let ended = catch_unwind(AssertUnwindSafe(|| volume.poll_storage(0, &mut out)));
+    assert_eq!(
+        ended.err().map(panic_text).as_deref(),
+        Some(MALFORMED),
+        "the failed command's terminal panics on the word it would mark"
+    );
+    assert_eq!(
+        (refs(pool.word(slot)), pool.word(slot) & WRITE_MARKS),
+        (1, RANGE_DROPPED),
+        "the terminal keeps the write right and leaves the lone bit"
+    );
+    let served = catch_unwind(AssertUnwindSafe(|| {
+        storage.service(&mut WorkBudget::new(1 << 12)).map(|_| ())
+    }));
+    assert_eq!(
+        served.err().map(panic_text).as_deref(),
+        Some(MALFORMED),
+        "service panics on the word"
+    );
+    assert!(
+        matches!(pool.try_lock_quiet().err(), Some(GateError::Poisoned)),
+        "the panic poisons the pool gate"
+    );
 }

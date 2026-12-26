@@ -154,6 +154,7 @@ pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::hdd_on_ebs;
 pub(crate) use acceptance::mechanism;
+pub(crate) use acceptance::serves_kind;
 pub use acceptance::{
     AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
     LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,
@@ -163,6 +164,7 @@ pub use acceptance::{
 pub(crate) use acceptance::{Assumed, assume_label};
 pub use acceptance::{Exclusion, exclusion};
 pub(crate) use acceptance::{Named, OpenReport, Unreported};
+pub(crate) use arena::charged as arena_charged;
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };
@@ -207,6 +209,7 @@ pub use reservation::{
     ReservationLimits, ReservationLimitsError, SelfPreempt, check_own_record,
     parse_extended_report, report_exhid,
 };
+pub(crate) use shape::ShapeHeld;
 pub use shape::{AttachShape, ShapeMember, ShapeRefusal};
 #[cfg(any(test, kestrike_lab))]
 pub use spdk::BoundClaim;
@@ -238,5 +241,7 @@ pub use table::{
     Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,
     Refusal, Rejected, Stale, TableError, TableReport, Terminal,
 };
-pub(crate) use table::{BorrowUntilDrop, slot_of};
+pub(crate) use table::{
+    BorrowUntilDrop, check_geometry, check_reserve, reservation_slot_bytes, slot_of,
+};
 pub use torn_write::TornWriteFields;

@@ -51,3 +51,7 @@ pub fn table(service: &Service) -> Result<(StoreTable, Faults), String> {
     let faults = table.faults();
     Ok((table, faults))
 }
+
+#[cfg(test)]
+#[path = "aws_tests.rs"]
+mod tests;
