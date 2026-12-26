@@ -1267,3 +1267,23 @@ fn a_watch_records_the_blob_id_of_each_read_that_returns_bytes_from_below_its_di
     drop(watch);
     assert_eq!(Watch::over(&top).seen(), []);
 }
+
+#[test]
+fn each_watch_over_one_directory_keeps_its_own_record_until_its_own_drop() {
+    const HELLO: &str = "ce013625030ba8dba906f756967f9e9ca394464a";
+    let scratch = Scratch::new("hit-gate-watches");
+    let path = scratch.0.join("a");
+    fs::write(&path, b"hello\n").expect("the file is written");
+    let read = || read_file(&path, Form::Path, &file(), None);
+    let once = [(PathBuf::from("a"), HELLO.to_owned())];
+    let first = Watch::over(&scratch.0);
+    assert!(read().is_ok());
+    let second = Watch::over(&scratch.0);
+    assert_eq!((first.seen(), second.seen()), (once.to_vec(), Vec::new()));
+    assert!(read().is_ok());
+    assert_eq!(second.seen(), once);
+    drop(second);
+    assert_eq!(first.seen(), [once.clone(), once.clone()].concat());
+    assert!(read().is_ok());
+    assert_eq!(first.seen().len(), 3);
+}

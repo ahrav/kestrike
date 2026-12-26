@@ -340,17 +340,16 @@ fn read_open_with(
 /// the read returned, SHA-1 in 40 hexadecimal digits.
 pub type Seen = (PathBuf, String);
 
-/// The recorded reads of each watched directory, by the directory's path.
-static WATCHED: Mutex<BTreeMap<PathBuf, Vec<Seen>>> = Mutex::new(BTreeMap::new());
+/// `WATCHED` maps each live [`Watch`]'s number to its directory and its own read record.
+static WATCHED: Mutex<BTreeMap<u64, (PathBuf, Vec<Seen>)>> = Mutex::new(BTreeMap::new());
 
-fn watched() -> MutexGuard<'static, BTreeMap<PathBuf, Vec<Seen>>> {
+fn watched() -> MutexGuard<'static, BTreeMap<u64, (PathBuf, Vec<Seen>)>> {
     WATCHED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A `Watch` names a directory whose reads [`noted`] records, from any thread. Values over one
-/// directory share one record, and the drop of any of them removes it.
+/// A `Watch` names a directory whose reads [`noted`] records, from any thread.
 #[derive(Debug)]
-pub struct Watch(PathBuf);
+pub struct Watch(u64);
 
 impl Watch {
     /// `over` registers `top`, an absolute path, as a watched directory. A read is below `top`
@@ -358,13 +357,20 @@ impl Watch {
     /// working directory and empty and `.` components dropped, as [`std::path::absolute`] gives
     /// it. A `..` component and a link's name stay as spelled.
     pub fn over(top: &Path) -> Self {
-        watched().entry(top.to_path_buf()).or_default();
-        Self(top.to_path_buf())
+        let mut watched = watched();
+        let number = watched.keys().next_back().map_or(0, |last| {
+            last.checked_add(1)
+                .expect("a watch's number is below u64::MAX")
+        });
+        watched.insert(number, (top.to_path_buf(), Vec::new()));
+        Self(number)
     }
 
     /// `seen` returns the recorded reads in the order [`noted`] recorded them.
     pub fn seen(&self) -> Vec<Seen> {
-        watched().get(&self.0).cloned().unwrap_or_default()
+        let watched = watched();
+        let (_, reads) = watched.get(&self.0).expect("a live watch has its record");
+        reads.clone()
     }
 }
 
@@ -384,18 +390,12 @@ pub fn noted(path: &Path, data: &[u8]) {
     let Ok(place) = std::path::absolute(path) else {
         return;
     };
-    let tops: Vec<PathBuf> = watched()
-        .keys()
-        .filter(|top| place.starts_with(top))
-        .cloned()
-        .collect();
-    if tops.is_empty() {
+    if !watched().values().any(|(top, _)| place.starts_with(top)) {
         return;
     }
     let blob = blob_id::<Sha1>(data);
-    let mut watched = watched();
-    for top in tops {
-        if let (Some(reads), Ok(name)) = (watched.get_mut(&top), place.strip_prefix(&top)) {
+    for (top, reads) in watched().values_mut() {
+        if let Ok(name) = place.strip_prefix(&*top) {
             reads.push((name.to_path_buf(), blob.clone()));
         }
     }
