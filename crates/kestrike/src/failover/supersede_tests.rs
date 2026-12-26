@@ -2009,47 +2009,48 @@ fn a_shard_that_loses_a_disk_to_another_shard_or_to_an_unnamed_record_takes_anot
 #[test]
 fn a_created_volume_whose_record_reads_otherwise_than_the_receipt_ends_in_conflict() {
     let disk = successor("vol-0c");
-    let blank = made(disk, VolumeState::Provisioning);
     let wider = Layout {
         entries: layout().entries + 1,
         ..layout()
     };
     let gate = StandbyGate::qualified();
-    for (case, held) in [
-        (
-            "another shard",
-            VolumeRecord {
-                shard: Shard::new(8),
-                ..blank.clone()
-            },
-        ),
-        (
-            "no shard",
-            VolumeRecord {
-                shard: None,
-                ..blank.clone()
-            },
-        ),
-        (
-            "another layout",
-            VolumeRecord {
-                layout: wider,
-                ..blank.clone()
-            },
-        ),
-    ] {
-        let store = world(Reach::Instance);
-        put_volume(&store, held.clone());
-        put_receipt(&store, receipt_of(1, layout(), Phase::Created(disk.volume)));
-        let before = all_commits(&store);
-        let mut pick = Pick(&zone(&store, std::slice::from_ref(&disk)));
-        let mut steps = reconciler(&store);
-        let made = steps.create_replacement(&gate, shard(), 0, &mut pick);
-        assert_eq!(made.map(drop), Err(ReconcileError::Conflict), "{case}");
-        let moved = steps.supersede(&gate, shard());
-        assert_eq!(moved, Err(ReconcileError::Conflict), "{case}");
-        assert_eq!(all_commits(&store), before, "{case}");
-        assert_eq!(volume_now(&store, disk.volume), held, "{case}");
+    for blank in [VolumeState::Provisioning, VolumeState::Fresh].map(|state| made(disk, state)) {
+        for (case, held) in [
+            (
+                "another shard",
+                VolumeRecord {
+                    shard: Shard::new(8),
+                    ..blank.clone()
+                },
+            ),
+            (
+                "no shard",
+                VolumeRecord {
+                    shard: None,
+                    ..blank.clone()
+                },
+            ),
+            (
+                "another layout",
+                VolumeRecord {
+                    layout: wider,
+                    ..blank.clone()
+                },
+            ),
+        ] {
+            let store = world(Reach::Instance);
+            put_volume(&store, held.clone());
+            put_receipt(&store, receipt_of(1, layout(), Phase::Created(disk.volume)));
+            let before = all_commits(&store);
+            let mut pick = Pick(&zone(&store, std::slice::from_ref(&disk)));
+            let mut steps = reconciler(&store);
+            let made = steps.create_replacement(&gate, shard(), 0, &mut pick);
+            assert_eq!(made.map(drop), Err(ReconcileError::Conflict), "{case}");
+            let moved = steps.supersede(&gate, shard());
+            assert_eq!(moved, Err(ReconcileError::Conflict), "{case}");
+            assert_eq!(all_commits(&store), before, "{case}");
+            assert_eq!(volume_now(&store, disk.volume), held, "{case}");
+        }
     }
 }
 
@@ -2404,7 +2405,8 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_re
         (disk.host, super::records::MIN_ERA - 1),
         disk.instance,
     );
-    assert!(early.is_err(), "{early:?}");
+    let field = StoreError::Codec(super::records::CodecError::Field);
+    assert_eq!(early, Err(field.into()));
     assert!(requests(&recorder).iter().all(|(writes, _)| !writes));
     assert_eq!(all_commits(&store), before);
 }
