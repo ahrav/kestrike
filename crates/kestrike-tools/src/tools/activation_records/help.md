@@ -3,10 +3,11 @@ Check a step record of RB-activation against the runbook at a commit.
 The marked step is the one step of `docs/runbooks/failover/RB-activation.md` whose Effect item
 holds `TWO-PERSON-REQUIRED`: the runbook's two-person decision, which no agent runs and no agent
 signs. A record that passes the strict check holds evidence for each step ahead of the marked step
-and carries no signature but one of a person the marked step names. The tool reads a record's
-form, its completeness and its signers. It resolves no run, no decision and no commit that the
-record cites, and it credits no signature: a pass says that a signer's name is one the marked step
-names as a person, and nothing of who wrote it.
+and carries no signature but one of a person the operator file lists for a role slot of the marked
+step. The tool reads a record's form, its completeness and its signers. It resolves no run, no
+decision and no commit that the record cites, and it credits no signature: a pass shows that each
+signer's name stands in that file's list for a role slot, and proves neither who wrote the name
+nor that a reread took place.
 
 The runbook is read from Git's object store at REV, in the repository that Git selects from the
 working directory and the caller's Git environment: the stored objects, whatever the repository
@@ -26,10 +27,22 @@ line ends, and nowhere inside a longer word. The header row `Highest effect and 
 the word for the whole runbook and marks no step; it must hold the word once and whole, at its
 start or behind a comma, with ` (step N,` or ` (step N)` behind it for the marked step's number.
 
-The names of the marked step are the backticked names of its Action item: a name in braces is a
-role slot and binds no person, and every other name is a person. A name repeated counts once. A
-name padded with one space (U+0020) at each end is read without the two, and a name is of visible
-ASCII characters alone, so that no handle stands in two spellings that the page shows alike.
+The role slots of the marked step are the backticked names in braces of its Action item. A slot
+repeated counts once. A slot padded with one space (U+0020) at each end is read without the two,
+and a slot is of visible ASCII characters alone, so that no slot stands in two spellings that the
+page shows alike. Every other backticked span of the item, a command word or the blocking phrase
+`TBD - BLOCKS EXECUTION` among them, is text of the item: the tool reads no word of the runbook as
+a person.
+
+`--operator FILE` names the operator file, which stays outside the repository and binds each role
+slot to persons. FILE names a regular file, behind any symbolic link, that holds one JSON object of
+at most 16777216 bytes in which no object repeats a key. For each role slot of the marked step's
+Action item the object holds a member under the slot's name: a list of one or more persons, by the
+names they sign with, each a text of visible ASCII characters, with no blank and no brace, and
+each once, a letter's case set aside. A pager's name, a group's name or any other value in the
+list's place binds no signer. Two slots' lists may hold the same person, and the lists hold two persons or more
+between them. Every other member of the object is not read. Without `--operator` every signer is
+refused.
 
 The tool cuts raw lines and reads no Markdown beside them, so it takes no runbook under which the
 rendered page shows other words than the raw lines hold: one that holds `<!--`, a `<` that opens
@@ -67,8 +80,10 @@ refused.
 
 Exit 0 prints one line on standard output:
 - `handed over`: the strict check passed and `signed_by` is empty.
-- `two-person`: the strict check passed and `signed_by` holds two different names that the marked
-  step's Action item names as persons.
+- `two-person`: the strict check passed, no step ahead of the marked step reads `blocked`, and
+  `signed_by` holds two names that differ by more than a letter's case, each in the operator
+  file's list for a role slot of the marked step's Action item, with one of the two in each
+  slot's list.
 - `partial: closed A; in part B; open C`, with `--partial` alone: every step's member present
   passed, and the member `step11` is present and passed. The lists hold the numbers of the steps
   ahead of the marked step, `none` for an empty list; a step with no member counts as open. With
@@ -93,17 +108,27 @@ its signer:
   with several such entries gets one line that counts them;
 - a `handed_to` that holds other than each role slot of the marked step's Action item once, with
   or without its braces, so a person's name among them;
-- a signer that is no person the marked step's Action item names outside braces, so every agent
-  and, at a runbook whose Action item names role slots alone, every signer; and signers other
-  than two different persons, a single signer among them. The first eight signers that are no
-  persons are named and one line counts the rest; past eight signers the line on their count
-  gives the count in place of their names;
+- a signer that is no person the operator file lists for a role slot of the marked step's Action
+  item, so every agent and, without `--operator`, every signer; signers other than two different
+  persons, a single signer and two names that differ by a letter's case alone among them; two
+  listed signers where a slot's list holds neither, which gets one line for that slot; and two
+  listed signers at a runbook whose marked step's Action item names other than two role slots.
+  The first eight signers that are no persons are named and one line counts the rest; past eight
+  signers the line on their count gives the count in place of their names;
+- a `signed_by` that holds a name while a step ahead of the marked step reads `blocked`, in both
+  modes, with the steps named: the runbook keeps the gate shut at a blocked step;
 - a `signed_by` that holds a name while a step ahead of the marked step is absent or reads `part`
   or `open`, in both modes: the two persons sign behind the steps ahead;
 - a record with no member `step11`, in both modes;
 - without `--partial`: a step ahead of the marked step that is absent or reads `part` or `open`.
 
-Exit 2 prints one line on standard error where the record or the runbook gives no reading:
+Exit 2 prints one line on standard error where the record, the runbook or the operator file gives
+no reading:
+- an operator file that is absent, is no regular file, cannot be read, holds more than 16777216
+  bytes, is no UTF-8 text or no JSON object, repeats a key, holds no member for a role slot of the
+  marked step's Action item or one that is no list of the form above, or whose lists hold one
+  person between them. The line names the file's path, the role and the form, and prints no value
+  of the file;
 - a FILE that is absent, is no regular file (a directory, a FIFO, a device), cannot be read, holds
   more than 16777216 bytes, is no UTF-8 text, is no JSON object as the crate's reader takes one
   (nesting up to 1000 levels, an integer of up to 4300 digits, none of the constants `NaN`,
@@ -128,9 +153,9 @@ Exit 2 prints one line on standard error where the record or the runbook gives n
   word, with no marked step or more than one, whose header row names another step than the marked
   one or holds the word twice or inside a longer word, or whose marked step has no single Action
   item, a link in that item, two backticks in a row, a brace beside a backtick outside a name or
-  a line of it at the margin, a backtick that opens no name, a name that is empty, holds a
-  character that is no visible ASCII one or holds a brace beside a role slot's pair, no name at
-  all, or two names that are one handle, case set aside.
+  a line of it at the margin, a backtick that opens no name, a name in braces that is empty, holds
+  a character that is no visible ASCII one or holds a brace beside a role slot's pair, no role
+  slot at all, or two role slots that are one handle, case set aside.
 
 A refused command line prints the usage and the refusal with the same status. A line of standard
 error holds at most 1024 characters of its sentence and the count of those left out, so a long
@@ -142,4 +167,5 @@ optional arguments:
   -h, --help     show this help message and exit
   --record FILE  the step record
   --commit REV   the commit whose runbook the record is held to; HEAD where none is given
+  --operator FILE  the operator file that lists the persons of each role slot
   --partial      check the steps the record holds so far, and print `partial` for a pass
