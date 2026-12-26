@@ -505,8 +505,11 @@ impl Wires {
         let Some((at, word, bit)) = self.place(left.peer, slot) else {
             return;
         };
-        self.lower(left.operation, word, bit);
-        self.left[at][of(left.operation)] = Some(left);
+        let unanswered = left.operation == Operation::Put && left.serial == 0;
+        if !(unanswered && self.left[at][of(Operation::Put)].is_some()) {
+            self.lower(left.operation, word, bit);
+            self.left[at][of(left.operation)] = Some(left);
+        }
         if left.operation == Operation::Put {
             self.armed[word] |= bit;
             self.uploads[word] |= bit;

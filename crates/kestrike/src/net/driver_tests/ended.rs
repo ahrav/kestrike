@@ -535,3 +535,68 @@ fn a_get_the_caller_cancels_during_the_outage_leaves_the_ended_upload_its_put_ca
         assert_eq!(put_cancels(&scene), 1, "one PUT CANCEL reached the owner");
     });
 }
+
+#[test]
+fn a_second_upload_the_owner_never_answered_leaves_the_first_ended_upload_its_put_cancel() {
+    let stored = payload(200_000, 0xB0B);
+    let other = payload(1_000, 0xB0D);
+    scene_with(
+        0x1055,
+        slot_zero,
+        &[(key(1), 40, &stored[..])],
+        |mut scene| {
+            scene.open(1);
+            let get = scene.submit(key(1), Request::Get, &[], WAIT_US);
+            let fresh = payload(200_000, 0xB0C);
+            let first = scene.submit(key(3), put_of(7, &fresh), &fresh, WAIT_US);
+            for _ in 0..5 {
+                scene.round();
+            }
+            install(&scene, vec![Rule::new(Selector::Toward(1), Effect::Drop)]);
+            let dark_from = scene.turn;
+            assert_eq!(
+                scene.end(first, 700).outcome,
+                Outcome::Unknown,
+                "the outage outlasts the first upload's resends"
+            );
+            let second = scene.submit(key(5), put_of(9, &other), &other, WAIT_US);
+            assert_eq!(
+                scene.end(second, 700).outcome,
+                Outcome::Unknown,
+                "no frame of the second upload reached the owner"
+            );
+            while scene.turn < dark_from + 2_000 {
+                scene.round();
+            }
+            install(&scene, Vec::new());
+            let lit = scene.turn;
+            let terminal = scene.end(get, 500);
+            assert_eq!(
+                (terminal.outcome, terminal.status),
+                (Outcome::Complete, None),
+                "the get the owner kept sending outlasts the outage"
+            );
+            let (refused, published_us) = puts_until_published(&mut scene, &other, lit);
+            assert_eq!(
+                refused,
+                vec![Some(Status::RequestPressure)],
+                "the one put the owner refused drew the first upload's PUT CANCEL"
+            );
+            assert!(
+                published_us <= 100_000,
+                "the put is published {published_us} us behind the link's return"
+            );
+            let puts = scene.owner.as_ref().expect("an owner stands").put_report();
+            assert_eq!(
+                (puts.begun, puts.cancelled, puts.published),
+                (2, 1, 1),
+                "the owner began the first upload and the published put, and the PUT CANCEL ended the first"
+            );
+            assert_eq!(
+                scene.driver.session_generation(0),
+                1,
+                "the session of the two ended uploads stands"
+            );
+        },
+    );
+}

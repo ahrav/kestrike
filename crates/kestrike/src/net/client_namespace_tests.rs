@@ -631,6 +631,53 @@ fn an_upload_s_identity_is_due_once_for_an_accepted_datagram_and_for_each_refuse
 }
 
 #[test]
+fn an_upload_the_owner_never_answered_leaves_the_earlier_ended_upload_of_its_wire_slot_in_place() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut requests = namespace(&releases, RequestTable::new(4, 2, 4));
+    let held = Left {
+        serial: 5,
+        ..left(0, 1 << 48 | 6, Operation::Put)
+    };
+    let unanswered = left(0, 1 << 48 | 7, Operation::Put);
+    requests.leave(held);
+    requests.heard();
+    requests.leave(unanswered);
+    assert_eq!(
+        (requests.take_left(), requests.take_left()),
+        (Some(held), None),
+        "an upload with no fill serial leaves the earlier upload's identity and its due PUT CANCEL"
+    );
+    requests.heard();
+    assert_eq!(
+        (requests.take_left(), requests.take_left()),
+        (Some(held), None),
+        "the unanswered upload's end makes the earlier upload's PUT CANCEL due at the next datagram"
+    );
+    let answered = Left {
+        serial: 9,
+        ..left(0, 1 << 48 | 8, Operation::Put)
+    };
+    requests.leave(answered);
+    requests.refused(PeerId(0));
+    assert_eq!(
+        (requests.take_left(), requests.take_left()),
+        (Some(answered), None),
+        "an upload the owner answered takes the place of the earlier one"
+    );
+    requests.settle(
+        SESSION,
+        &header(Kind::PutError, answered.wire, answered.key),
+    );
+    requests.leave(unanswered);
+    requests.heard();
+    assert_eq!(
+        (requests.take_left(), requests.take_left()),
+        (Some(unanswered), None),
+        "an unanswered upload on a wire slot with no ended upload leaves its own identity"
+    );
+}
+
+#[test]
 fn the_namespace_charges_two_identities_of_64_bytes_for_each_wire_slot() {
     let table = RequestTable::<Record>::new(8, 2, 4);
     let wire_slot = size_of::<u16>() + 2 * 64;
