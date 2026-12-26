@@ -206,11 +206,12 @@ of the start form holds no line and writes its banner at once. The case
 holds the rule.
 
 The binding file also holds the macro `refusal_cases!`, which `cell/measure_tests.rs` puts around the case
-of a flush whose key reservation the test allocator refuses. That case arms the one-shot refusal of the
+of a flush whose key reservation the test allocator refuses, and `cell/phases_tests.rs` around the case of
+a gate whose read buffer the test allocator refuses. Each case arms the one-shot refusal of the
 crate's test allocator, a test helper the start commit's tree does not hold. The crate compiles that refusal
-in a test build with debug assertions on. In `cell/binding.rs` the macro expands the case under
-`cfg(debug_assertions)`, and in `cell/binding_start.rs` it expands to nothing. So the case runs in the head
-form's lane pass alone, and the head form's release pass runs one cell case fewer than its lane pass.
+in a test build with debug assertions on. In `cell/binding.rs` the macro expands each case under
+`cfg(debug_assertions)`, and in `cell/binding_start.rs` it expands to nothing. So the two cases run in the head
+form's lane pass alone, and the head form's release pass runs two cell cases fewer than its lane pass.
 
 The binding file also holds the functions `seal` and `area`, which `cell/owner.rs` calls for a clean stop's
 checkpoint and for a zeroing's metadata area. In `cell/binding.rs` the seal is the CRC kernel with the
