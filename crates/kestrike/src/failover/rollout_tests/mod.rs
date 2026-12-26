@@ -32,8 +32,10 @@ mod handover;
 mod host_move;
 mod landed;
 mod moves;
+mod operator_hold;
 mod presumed;
 mod refused;
+mod release;
 mod reopen;
 mod rules;
 mod send;
@@ -456,7 +458,7 @@ impl World {
 }
 
 pub(crate) fn bounds() -> Bounds {
-    Bounds::new(1, 1, 10, 10_000, 5_000, 100, 0).unwrap()
+    Bounds::new(1, 1, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap()
 }
 
 pub(crate) fn release(id: u64, target: [u8; 32]) -> Release {

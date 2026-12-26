@@ -97,7 +97,7 @@ fn a_resume_ahead_of_the_first_rebuild_leaves_the_presumed_halt_over_a_restored_
 #[test]
 fn a_reopen_over_a_presumed_gate_with_no_rebuild_gives_a_new_gate_that_holds_the_halt() {
     let mut world = World::new();
-    let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap();
+    let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap();
     let mut first = Gate::new(wide);
     first.presume();
     tick(&mut first, &mut world, Vec::new());

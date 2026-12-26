@@ -347,6 +347,7 @@ fn a_new_receipt_has_the_mode_of_a_create_under_the_calling_thread_s_umask_read_
     use std::os::unix::fs::MetadataExt;
     let id = "soak::receipt::tests::a_new_receipt_has_the_mode_of_a_create_under_the_calling_thread_s_umask_read_ahead_of_its_create";
     in_child(id, || {
+        crate::exact_child::child_only();
         // SAFETY: `umask` swaps the file mode creation mask of this one-case child alone.
         let _earlier = unsafe { libc::umask(0o022) };
         // SAFETY: `unshare` takes its flags by value. With `CLONE_FS` the calling thread gets a copy of the
@@ -3912,6 +3913,7 @@ fn a_child_spawned_beside_an_open_is_cloned_behind_it_and_holds_no_copy_of_the_o
         "soak::receipt::tests::a_child_spawned_beside_an_open_is_cloned_behind_it_and_holds_no_copy_of_the_owner_lock",
         || {
             use std::os::unix::process::CommandExt;
+            crate::exact_child::child_only();
             let state = state("receipt-beside-a-spawn");
             let (notes, note) = std::io::pipe().unwrap();
             let (gate, mut go) = std::io::pipe().unwrap();
