@@ -1588,11 +1588,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         let owner = tenure.value().owner;
         let (next, removed) = standby_successor(held, host, era, binding, owner)?;
-        let peers = binding.unbound;
-        let listing = binding.listing.unwrap_or(UNREAD);
-        let leaves = |gone| omits(listing, Some(gone)) && !admits(&next, peers, gone);
         let unowned = held.live(owner).is_none();
-        if unowned && !attach_fits(&next, tenure.value(), host, leaves) {
+        let (rows, listing) = (binding.unbound, binding.listing);
+        if unowned && !mark_kept(&next, tenure.value(), host, rows, listing) {
             return Err(ReconcileError::Conflict);
         }
         // BIND-AT-ATTACH: the successor rule judges each instance this write gives an entry, so the write that
@@ -4170,15 +4168,33 @@ fn standby_successor(
     }
     let filled = bind_stated(held, host, binding)?;
     let entry = (host, binding.instance);
-    let shed = shed_of(
-        &filled,
-        entry,
-        (owner, binding.unbound),
-        binding.listing,
-        binding.stated,
-    )?;
-    let next = successor(&filled, &shed.gone, entry, era).ok_or(CONFLICT)?;
+    let fence = (owner, binding.unbound);
+    first_successor(&filled, entry, era, fence, binding.listing, binding.stated)
+}
+
+pub(crate) fn first_successor(
+    filled: &VolumeRecord,
+    entry: (Host, InstanceId),
+    era: u32,
+    fence: (Host, &[Peer]),
+    listing: Option<&[String]>,
+    stated: &[Peer],
+) -> Result<(VolumeRecord, usize), ReconcileError> {
+    let shed = shed_of(filled, entry, fence, listing, stated)?;
+    let next = successor(filled, &shed.gone, entry, era).ok_or(CONFLICT)?;
     Ok((next, shed.gone.len()))
+}
+
+pub(crate) fn mark_kept(
+    next: &VolumeRecord,
+    tenure: &ShardRecord,
+    host: Host,
+    rows: &[Peer],
+    listing: Option<&[String]>,
+) -> bool {
+    let shown = listing.unwrap_or(UNREAD);
+    let leaves = |gone| omits(shown, Some(gone)) && !admits(next, rows, gone);
+    attach_fits(next, tenure, host, leaves)
 }
 
 fn successor(

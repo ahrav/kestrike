@@ -11341,6 +11341,42 @@ fn a_bare_slot_on_a_full_record_takes_its_record_where_the_filled_record_has_an_
 }
 
 #[test]
+fn a_slot_s_first_record_is_parked_while_a_listed_gone_entry_holds_the_row_of_the_ended_owner_s_mark()
+ {
+    use crate::failover::records::MAX_EVENTS;
+    let scene = |shown: &[u64]| {
+        let mut held = volume_record();
+        (held.events[0].kind, held.events[0].instance) = (EventKind::Ended, Some(instance(OWNER)));
+        gone_entry(&mut held, 300, Some(300));
+        while held.events.len() < MAX_EVENTS - 1 {
+            held.push(EventKind::Detach, host(301), ERA).unwrap();
+        }
+        assert!(held.pinned(host(OWNER), held.events[0].seq).is_some());
+        crowded_slot(held, shown)
+    };
+    let record = |scene: &Scene| Step::RecordAttach {
+        shard: shard(1),
+        host: host(12),
+        target: Target::of(&scene.shards[0].record),
+    };
+    let reserved = ShardState::Enrolling {
+        need: Need::Fresh,
+        phase: EnrollPhase::Reserved,
+        host: host(12),
+    };
+    let omitted = scene(&[]);
+    let plan = omitted.plan();
+    assert!(plan.steps.contains(&record(&omitted)), "{:?}", plan.steps);
+    assert_eq!(plan.parked, []);
+    assert_eq!(state_of(&plan, 1), (reserved, None));
+    let showing = scene(&[300]);
+    let plan = showing.plan();
+    assert!(!plan.steps.contains(&record(&showing)), "{:?}", plan.steps);
+    assert_eq!(plan.parked, [record(&showing)]);
+    assert_eq!(state_of(&plan, 1), (reserved, None));
+}
+
+#[test]
 fn a_plan_copies_no_record_to_learn_that_a_full_record_has_an_entry_to_remove() {
     use crate::failover::records::MAX_EVENTS;
     let allocations = |len: usize| {

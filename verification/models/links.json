@@ -1089,21 +1089,21 @@
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "BRead",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "7e5cf47eea1a65c5ca4cc06865b92cd2341bd394b578162d562185cf4932a915"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "b5a97a157c478dac810bdce69d75c3c155c5e28024216526328dca41ec48e233"}
       ],
       "note": "`Reconciler::record_standby` reads the displaced (active) volume's record and then the shard record, whose tenure (`standing`) must still name the volume."
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "BWrite",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "7e5cf47eea1a65c5ca4cc06865b92cd2341bd394b578162d562185cf4932a915"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "b5a97a157c478dac810bdce69d75c3c155c5e28024216526328dca41ec48e233"}
       ],
-      "note": "`record_standby`'s exact-version write of the volume record appends the standby's attach entry bound to its instance; a refused write returns the store's refusal and sends no attach request. Where the owner has no live entry and the marks that the record owes would not all fit behind the new entry, with the named enrolled standby as the successor or with the attaching host as it (`attach_fits`), `record_standby` refuses `Conflict` ahead of the write: a run of the model whose binder ends behind its reads."
+      "note": "`record_standby`'s exact-version write of the volume record appends the standby's attach entry bound to its instance; a refused write returns the store's refusal and sends no attach request. Where the owner has no live entry and the marks that the record owes would not all fit behind the new entry, with the named enrolled standby as the successor or with the attaching host as it (`mark_kept`, which asks `attach_fits`), `record_standby` refuses `Conflict` ahead of the write: a run of the model whose binder ends behind its reads."
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "BBack",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "7e5cf47eea1a65c5ca4cc06865b92cd2341bd394b578162d562185cf4932a915"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "b5a97a157c478dac810bdce69d75c3c155c5e28024216526328dca41ec48e233"}
       ],
       "note": "`record_standby` writes the shard record back unchanged at the version of its first read behind its volume write; a refused write-back returns `Conflict` and the caller sends no attach request. The admission and the request are the plan's `Attach` step (`BAdmit`). A binder's retry over its recorded entry, and an enrollment's over its enrolled pair, make the same write-back at the version they read (`Reconciler::confirm_standby`), which the model's one binder pass stands for."
     },

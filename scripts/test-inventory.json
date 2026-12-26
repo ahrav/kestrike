@@ -2052,6 +2052,7 @@
             "failover::reconcile_tests::a_full_record_keeps_the_gone_entry_whose_instance_only_a_contradicted_row_holds",
             "failover::reconcile_tests::a_first_record_reads_an_unread_listing_as_showing_every_instance",
             "failover::zone_loop::tests::survey::a_bare_slot_on_a_full_record_takes_its_record_where_the_filled_record_has_an_entry_to_remove",
+            "failover::zone_loop::tests::survey::a_slot_s_first_record_is_parked_while_a_listed_gone_entry_holds_the_row_of_the_ended_owner_s_mark",
             "failover::zone_loop::tests::survey::a_plan_copies_no_record_to_learn_that_a_full_record_has_an_entry_to_remove",
             "failover::reconcile_tests::a_full_record_keeps_the_one_gone_entry_that_admits_a_relisted_instance_s_detach",
             "failover::zone_loop::tests::takeover_fence::a_returning_standby_s_record_keeps_the_row_of_the_owner_s_mark_and_the_standby_takes_over",

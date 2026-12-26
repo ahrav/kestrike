@@ -320,8 +320,8 @@ use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
     self, Binding, ReconcileError, bind_listed, bind_misstated, bind_stated, bindings_hold, bound,
-    detach_ready, end_binds, end_misstated, end_ready, end_refused, flip_pends, foreign,
-    relist_ready, reservable, shed_of, sheds,
+    detach_ready, end_binds, end_misstated, end_ready, end_refused, first_successor, flip_pends,
+    foreign, mark_kept, relist_ready, reservable, shed_of, sheds,
 };
 use crate::failover::records::{
     AttachmentEvent, EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair,
@@ -1349,7 +1349,16 @@ impl<'a> Zone<'a> {
         listing: &[String],
     ) -> Option<Parked> {
         let taken = |filled: &VolumeRecord| {
-            let taken = bound(filled, row.instance) || !sheds(filled, row.host, listing);
+            let (entry, peers, shown) = ((row.host, row.instance), &self.peers[..], Some(listing));
+            let marked = || {
+                let fence = (record.owner, peers);
+                let next =
+                    first_successor(filled, entry, MIN_ERA, fence, shown, self.stated.rows());
+                next.is_ok_and(|(next, _)| mark_kept(&next, record, row.host, peers, shown))
+            };
+            let unmarked = filled.live(record.owner).is_none() && !marked();
+            let taken =
+                bound(filled, row.instance) || !sheds(filled, row.host, listing) || unmarked;
             taken.then_some(Parked::Listed)
         };
         let stated = || {
