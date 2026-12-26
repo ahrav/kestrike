@@ -375,9 +375,27 @@ fn the_failure_group_detail_quotes_the_state_path_and_names_the_cgroup_root() {
         detail.contains(r"campaign dispose --state '/a b/it'\''s' --finding"),
         "{detail}"
     );
-    // `campaign dispose` records the words of `--evidence` as text, and a
-    // `resolved` disposition refuses `<path>` there as a placeholder.
+    // `campaign dispose` records the words of `--evidence` as text.
     assert!(detail.ends_with("--evidence <text>`."), "{detail}");
+}
+
+/// A replay and a dispose take an unresolved finding, and the text of
+/// `check` names a signal's first six subjects: a group that lists its
+/// findings in the snapshot's order alone can name six resolved ones.
+#[test]
+fn a_failure_group_s_subjects_name_its_unresolved_findings_first() {
+    let mut mixed = group(Some("02aa"));
+    mixed["findings"] = json!(["r1-0001", "a-0001", "r2-0001", "b-0001"]);
+    let shown = snapshot(json!({
+        "failure_groups": [mixed],
+        "findings": [{"id": "r1-0001", "resolved": true}, {"id": "a-0001"},
+                     {"id": "r2-0001", "resolved": true}],
+    }));
+    let signals = detect(&shown, &[]);
+    assert_eq!(
+        of(&signals, "failure-group")[0].subjects,
+        vec!["a-0001", "b-0001", "r1-0001", "r2-0001"]
+    );
 }
 
 #[test]

@@ -33,13 +33,14 @@ impl Severity {
 /// `held-record`, `triage`, `seed-sensitive`, `undersized-counts`,
 /// `outcome`, `stuck-attempt`, `idle-queue`, `space`, `throttling` or
 /// `probes`. `subjects` holds identifiers only, by detector: finding ids
-/// for `failure-group` and `triage`; `space`, `config.json`,
-/// `probes/<entry>`, `jobs/<id>` and finding ids for `held-record`; a JSON
-/// array of campaign, profile, build and variant for `seed-sensitive`; job
-/// ids for `undersized-counts` and `outcome`; attempt ids, or the job id of
-/// an unnamed attempt, for `stuck-attempt`; none for `idle-queue`, `space`,
-/// `throttling` and `probes`. Title, detail and subjects carry snapshot
-/// text unfiltered, so a renderer filters control characters.
+/// for `failure-group`, the unresolved ones first, and for `triage`;
+/// `space`, `config.json`, `probes/<entry>`, `jobs/<id>` and finding ids
+/// for `held-record`; a JSON array of campaign, profile, build and variant
+/// for `seed-sensitive`; job ids for `undersized-counts` and `outcome`;
+/// attempt ids, or the job id of an unnamed attempt, for `stuck-attempt`;
+/// none for `idle-queue`, `space`, `throttling` and `probes`. Title, detail
+/// and subjects carry snapshot text unfiltered, so a renderer filters
+/// control characters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signal {
     pub severity: Severity,
@@ -244,10 +245,17 @@ fn kind_domain(kind: &str) -> Option<Domain> {
 
 /// `failure_groups` emits one critical signal per unresolved failure group
 /// with a recognized kind. A group is NEW when an older history sample
-/// exists and the newest such sample lacks the group's key.
+/// exists and the newest such sample lacks the group's key. The signal's
+/// subjects are the group's findings, those with no resolved row first in
+/// the group's order: a replay and a dispose take an unresolved finding,
+/// and a renderer that names the first subjects names those.
 fn failure_groups(context: &Context) -> Vec<Signal> {
     let previous = context.previous();
     let state = shell_quote(&context.snapshot.state);
+    let resolved: BTreeSet<&str> = (context.snapshot.findings.iter())
+        .filter(|row| row.resolved)
+        .map(|row| row.id.as_str())
+        .collect();
     context
         .snapshot
         .failure_groups
@@ -298,7 +306,14 @@ fn failure_groups(context: &Context) -> Vec<Signal> {
                     if runs.len() == 1 { "run" } else { "runs" },
                     list(&runs),
                 ),
-                group.findings.clone(),
+                {
+                    let (mut subjects, closed): (Vec<String>, Vec<String>) = (group.findings)
+                        .iter()
+                        .cloned()
+                        .partition(|id| !resolved.contains(id.as_str()));
+                    subjects.extend(closed);
+                    subjects
+                },
             ))
         })
         .collect()
