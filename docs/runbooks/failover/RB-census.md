@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 36 |
+| Revision | 37 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -293,39 +293,26 @@
 - **Target proof:** the service's configuration `{config}` for `{zone_name}`. The unit runs:
   `systemctl status kestrike-reconciler` reads active and new documents keep arriving; a `status.json` alone
   does not show it, since the file stays after the service stops. The directory on disk is the one the loop
-  admitted: under `{directory_lock}`, held until the first document after the restart, the latest `status.json`
-  comes from a tick whose `observed_at_us` is later than the last modification of `{directory_file}`, its
-  `directory_version` is non-null and equals the file's `version`, `{directory_file}` is the path that the
-  running unit loaded, and no shard reads `Unobserved` with source
-  `Succession` or `Directory`. Hold the times as counts of whole seconds since the Unix epoch, which read the
-  same in every time zone. `observed_at_us` counts microseconds since that epoch, and
-  `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'` prints a document's `tick`, its whole seconds
-  and its time in UTC, a line each. Take those lines from the read of the document that gives the proof's
-  other parts, since a second read can meet a later tick's document. `stat -c '%F %Y' -- {directory_file}` and
-  `stat -L -c %Y -- {directory_file}` print the last modification of the name and of the file it resolves
-  to. The tick is later only where its whole seconds read above both counts. The three counts are readings
-  of one clock, the wall clock of `{reconciler_host}`, where that host's kernel stamped each file time at a
-  write: a time that a tool set or a file server stamped is no such reading and shows no order. Neither do counts
-  between which the wall clock stepped: where a step cannot be ruled out, this proof is unmet until the rule
-  for that case in [editing the directory file](README.md#editing-the-directory-file) is met. Record each
-  count with its time in UTC, which `date -u -d @<seconds>` prints for a count of `stat`. The version
-  comparison binds the document to the file. Without it the two other
-  checks pass on a file written before a tick and renamed into place after it, since a rename keeps the write's
-  modification time and that tick read the file it replaced, and on the document of a run that has admitted no
-  directory, which prints a null `directory_version` and no shard row. A restart starts the directory succession
+  admitted: under `{directory_lock}`, held until the first document after the restart, the target proof of
+  [editing the directory file](README.md#editing-the-directory-file) holds, by four words of a document and no
+  file time. `run.invocation` equals the unit's `InvocationID` in a reply read ahead of the document and in one
+  read behind it, both `active`. `run.directory` reads `{directory_file}`. `directory_read` reads `admitted`
+  with a `version` equal to the file's `version`. The document's `tick` reads two or more above the `tick` of
+  the first document read under the lock. The version comparison binds the document to the file: the document
+  of a run that has admitted no directory prints no `admitted` under `directory_read`, a null
+  `directory_version` and no shard row. A restart starts the directory succession
   chain again from the file on disk ([the reconciler guide](../../agents/reconciler.md#commands)), so it admits a
-  file the running loop refuses. The path is shown where `{directory_file}` is the `directory` that `{config}`
-  names and `{config}` has not changed since the unit's start, by the comparison that
+  file the running loop refuses. Where `run.directory` reads another path than `{directory_file}`, or `null`,
+  the running unit rereads a file that this proof did not read: stop, and attribute no refusal to
+  `{directory_file}`. The document shows what the running process loaded and nothing of what the restart
+  loads, which is `{config}` as it stands. So ahead of this step's edit, between the two replies that bracket
+  the document, show that `{config}` is unchanged since the unit's start, by the comparison that
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
-  makes: each tick rereads the directory file at the path that the unit loaded at its start
-  ([the reconciler guide](../../agents/reconciler.md#commands)), and `status.json` prints no path. Take the
-  unit's state, `InvocationID` and start in one reply first, as that step takes them, read the `directory` of
-  `{config}` behind it, the two change times of `{config}` behind the value, and the same reply again last,
-  behind the read of the document that gives the proof's other parts, and take no earlier reading of the
-  value or of the times: a change of `{config}` between a reading of the times and the read of the value
-  passes the comparison, and so does a change with a restart between the read of the value and the first
-  reading of the start. Where `{config}` changed since
-  the start, or the change or the resolution of its path cannot be shown as that step asks, stop.
+  makes, and that its `directory` reads `{directory_file}`, and keep a copy of the file as checked. Ahead of
+  the restart show that the edited file differs from that copy in `population_cap` alone; a restart that
+  returns the previous value, and a start behind an exit 2, load that copy. Where one of these is not shown,
+  stop ahead of the edit or of the restart, release `{directory_lock}` and resume the deploy dispatch from
+  the stop that this step set.
 - **Action:** set `population_cap` in the configuration file to the new value, or remove it so the service takes
   the directory's shard count at its start; then `sudo systemctl restart kestrike-reconciler`. The service reads
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).
@@ -402,32 +389,30 @@
   stopped unit, and [RB-control-plane](RB-control-plane.md) step 3 decides by its exit status whether it may start.
   The directory proof fails: stop. Every stop of this step ahead of the restart resumes the deploy dispatch
   from the stop that this step set. With `{directory_lock}` held, and behind a rename of the file where the
-  operator made one, read the baseline first: the unit's `InvocationID`, which
-  `systemctl show -p InvocationID --value kestrike-reconciler` prints, and the `tick` of the document in place.
+  operator made one, read the baseline first, as part 5 of
+  [editing the directory file](README.md#editing-the-directory-file) does: the unit's reply, and the `tick`
+  and the `run.invocation` of the document in place.
   `tick` is the loop's count of its ticks in one run, from 1, so it orders two documents of one run on no
-  clock. The document's whole seconds and the two counts that the target proof takes from `stat` are readings
-  of the wall clock, which can step: record them, and order no refusal by them. Where a document's `tick`
+  clock. Where a document's `tick`
   reads less than two above the baseline `tick`, it says nothing of the file on disk, whatever its
-  `directory_version` and its shard rows read: change nothing, and read the proof again on the next tick's
-  document. One whose `tick` reads below the baseline's shows that an earlier run wrote the baseline's
-  document: take that lower `tick` as the baseline. Read the `InvocationID` and the document together at each
-  reading. Under another `InvocationID`
+  `directory_read` reads: change nothing, and read the proof again on the next tick's
+  document. Under another `InvocationID`
   the unit has started again and counts its ticks from 1: take a new baseline under that run and read the
-  proof again from it. A refusal is one of this file only on a document whose `tick` reads two or more above
-  the baseline `tick`, read under the baseline `InvocationID`, since no rename follows the baseline under the
+  proof again from it. A refusal is one of this file only on a document that counts, whose `run.directory`
+  reads `{directory_file}` and whose `tick` reads two or more above
+  the baseline `tick`, since no rename follows the baseline under the
   lock, the tick one above it can have read the file ahead of the baseline, and each later tick reads the
-  file behind the document of the tick before it. Where such a document reads `directory_version` null, or a shard
-  `Unobserved` with source `Succession` or `Directory`, read the journal's line for that tick, which names
-  the cause, since the document reads the same for a file that the loop could not read: where the line names
-  a failed read, or cannot be read, keep the file as it is and escalate to `{escalation_owner}`. The line
-  counts for that document only where the three things that
-  [editing the directory file](README.md#editing-the-directory-file) asks are shown: the unit reads `active`
-  under one `InvocationID` ahead of the journal's read and ahead of the restore, the line's path is
-  `{directory_file}`, and the line stands at the place of the document's tick in the journal read by that ID. Where one of them is not shown, change
-  nothing and escalate to `{escalation_owner}`, with the line where one was read. Follow that rule for a
-  refused file only where a line that meets the three names a check that this file failed. The wait for a later document ends three
-  tick periods behind the baseline: then release `{directory_lock}`, change nothing, and escalate to `{escalation_owner}` with the baseline, the counts and
-  the last document. Where a document
+  file behind the document of the tick before it. On such a document act on `directory_read` alone, as that
+  section's rule for a refused file has it. `unread`: keep the file as it is and escalate to
+  `{escalation_owner}`. `refused`, where this step's operator wrote the file: follow that rule's restore.
+  `refused`, where the operator wrote no directory file: no edit's previous content stands to restore, so
+  change nothing and escalate to `{escalation_owner}` with the document and its `check` or `succession`.
+  Under a `run.directory` that reads another path than `{directory_file}`, or `null`, attribute no refusal to
+  `{directory_file}`: change nothing and escalate to `{escalation_owner}` with the path printed. The journal's
+  line `tick <n>: directory file <path>: ...` whose `<n>` is the document's `tick` is evidence of the cause
+  and decides nothing. One deadline holds for the wait for a document that counts and for each reread for
+  another `directory_version`: three tick periods behind the baseline. Then release `{directory_lock}`, change
+  nothing, and escalate to `{escalation_owner}` with the baseline and the last document. Where a document
   two or more above the baseline reads another `directory_version` than the file's `version`, the
   next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: read
   the program's line ahead of that exit in the journal, which stands behind the path of `{config}`, and make
@@ -475,7 +460,9 @@
   [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1 holds the
   unit, read as that step's Rollback reads it, this undo restores the file and starts nothing. A restart resets
   the service's process memory: follow [RB-control-plane](RB-control-plane.md) step 4 after it.
-- **Evidence:** both configuration values.
+- **Evidence:** both configuration values; the readings of the target proof and of the baseline, each as read:
+  the unit's replies, and for each document its `tick`, its `run` and `directory_read` members and its whole
+  seconds with their time in UTC ([the recipe](README.md#reading-the-reconciler-status)).
 
 ### Step 4: A cap below the shard count by choice
 

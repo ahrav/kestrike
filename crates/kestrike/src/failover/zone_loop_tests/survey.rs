@@ -8167,6 +8167,7 @@ fn replacements_take_inflight_units_for_provider_work_alone() {
 
 #[test]
 fn a_wide_shard_s_issued_receipt_keeps_its_replacement_unit_and_takes_no_step() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     use crate::failover::loss::{Phase, Receipt};
     use crate::storage::store_tests::ending_at;
     const NARROW_END: u64 = 0xFFFF_FFFF;
