@@ -120,7 +120,8 @@
 //!   what an earlier start left of its bind there goes, and any other entry
 //!   under that name refuses the start, unchanged. A whole end record
 //!   whose release held is the one durable word of a stop that is
-//!   unresolved, which a start that parked publishes with no `END` line:
+//!   unresolved, which a start that parks behind its end record publishes
+//!   with no `END` line:
 //!   a start that finds one is refused under its locks, ahead of the sweep
 //!   and the removal, and leaves every entry as it is. A start
 //!   waits up to `LOCK_WAIT` for the state directory's lock, which a
@@ -2311,7 +2312,7 @@ pub(crate) fn admitted_on(
         Err(error) => return Err(format!("the state directory: {error}")),
     };
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
-    // RECORDS: a whole end record whose release held is the one durable word of a stop that is unresolved, and a start that parked publishes it with no `END` line. The removal below would take it, so a start that finds it is refused here, under its locks and ahead of the sweep, with every entry as it stands.
+    // RECORDS: a whole end record whose release held is the one durable word of a stop that is unresolved, and a start that parks behind its end record publishes it with no `END` line. The removal below would take it, so a start that finds it is refused here, under its locks and ahead of the sweep, with every entry as it stands.
     if let Ok(end) = End::read(state, trusted)
         && end.held != "none"
     {
