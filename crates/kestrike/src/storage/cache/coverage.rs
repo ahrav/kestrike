@@ -2123,7 +2123,8 @@ impl Fencing {
     /// A latched withdrawal returns before requests begin. Otherwise, [`Fencing`] latches and returns the first
     /// withdrawal in page order: [`Fencing::checked`]'s errors and, behind them, [`Withdraw::Malformed`] for a read
     /// page whose fence is neither zero nor an activated session, before any write is issued, then
-    /// [`Withdraw::Store`] for any other write error. No page is read behind one whose check withdraws. Where the
+    /// [`Withdraw::Store`] for any other write error. The reads go out a group of pages at a time, and no group is
+    /// read behind the one that held a page whose check withdraws. Where the
     /// client's log write for the marks the reads raised fails, [`Withdraw::Store`] answers for the first page whose
     /// mark rose, ahead of the withdrawal of the check that ended the reads, and no page write is issued.
     pub fn fence_all<S: Store, L: WatermarkLog>(
@@ -2140,7 +2141,8 @@ impl Fencing {
     /// Each page in `pages` must index `self.known`. Reads the unfenced ones in page order and checks each as its
     /// read returns: [`Fencing::checked`] first, and then the fence of a page that passed, which must be zero or an
     /// activated session ([`Session::is_activated`]); any other fence refuses the page as [`Withdraw::Malformed`].
-    /// The first page that withdraws ends the reads and no later page is read; then writes each read page back with
+    /// The first page that withdraws ends the reads: [`Client::read_until`] reads a group of pages at a time, and no
+    /// group is read behind the one that held that page. The step then writes each read page back with
     /// the tenure's session as its fence by an exact-version compare-and-swap on its read version. Returns
     /// [`Progress::Done`] when every page in `pages` is fenced.
     ///

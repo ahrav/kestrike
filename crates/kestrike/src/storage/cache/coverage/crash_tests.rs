@@ -5,7 +5,8 @@ use std::num::{NonZeroU16, NonZeroU32};
 
 use super::super::super::store::sim::{Arm, AsReconciler, Counting, MemLog, Requests, Shared};
 use super::super::super::store::{
-    Client, Key, Outcome, RecordClass, Refusal, Regression, Store, StoreError, Tallied, Write,
+    AT_ONCE, Client, Key, Outcome, RecordClass, Refusal, Regression, Store, StoreError, Tallied,
+    Write,
 };
 use super::super::super::store_tests::{page, record, seeded, shard};
 use super::{
@@ -675,8 +676,9 @@ fn fence_cover_waits_for_every_page() {
 /// and under an even epoch, and the tenure's generation with epoch 1, which is odd. Every row holds the malformed
 /// refusal of page 0, no known value of the page, the coverage of a fresh fencing, the stored page at its planted
 /// value and version with no further commit, and the same refusal for page 1, latched. Behind each row a fresh
-/// fencing of the later tenure fences every page in one call over a store that counts its requests: it answers the
-/// same refusal on page 0's read alone, so the store serves one read and no write.
+/// fencing of the later tenure fences every page in one call over a store that counts its requests, under a record
+/// of one page more than the `AT_ONCE` reads of one group: it answers the same refusal, and the store serves the
+/// reads of the one group that held page 0 and no write, so a fence step that reads on behind that group fails.
 #[test]
 fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
     let misplaced = entry(1, 1, 1);
@@ -734,6 +736,17 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
         assert_eq!(stored, Some(version));
         assert_eq!(commits(&store, 0), before);
         assert_eq!(fencing.fence(&mut successor, 1), malformed, "latched");
+        // The reads of a fence of every page go out a group of `AT_ONCE` pages at a time. The record below holds one
+        // page more than a group, so page 0 stands in the first group and the last page in a group behind it.
+        let wide = ShardRecord {
+            pages: NonZeroU16::new(AT_ONCE as u16 + 1).unwrap(),
+            ..capped
+        };
+        for at in capped.pages.get()..wide.pages.get() {
+            let empty = Write::Create(CoveragePage::default().encode());
+            let created = store.clone().write(&Key::Page(shard(), at), &empty);
+            assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+        }
         let requests = Requests::default();
         let counting = Counting {
             store: store.clone(),
@@ -741,7 +754,7 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
         };
         let mut batch = Client::open(counting, MemLog::default()).unwrap();
         let opened = requests.seen();
-        let mut every = Fencing::new(&capped, &later(), INTERVALS).unwrap();
+        let mut every = Fencing::new(&wide, &later(), INTERVALS).unwrap();
         assert_eq!(
             every.fence_all(&mut batch),
             malformed,
@@ -750,8 +763,9 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
         let seen = requests.seen();
         assert_eq!(
             (seen.0 - opened.0, seen.1 - opened.1),
-            (1, 0),
-            "the page reads and writes the store served for the fence of every page"
+            (AT_ONCE, 0),
+            "the page reads and writes the store served for the fence of every page: the reads of the one group \
+             that held page 0, and no write"
         );
     }
 }
