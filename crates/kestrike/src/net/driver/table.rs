@@ -120,7 +120,7 @@ pub enum Work {
 pub struct Counters {
     /// Entries that hold something: a loan, a request, its terminal, or what a request left to return. An entry that retired at its last generation is neither counted here nor free, so the table's entries less this count can pass the entries a lend can take.
     pub entries_in_use: u32,
-    /// Calls refused `Busy`.
+    /// Calls refused `Busy`. The count stands at its largest value once it reaches it, and so does the late count.
     pub busy: u64,
     /// Results the polling side published behind a terminal or a cancel, which were dropped, where a reply of the owner decided them. Three kinds of dropped result are not counted. One that reads `Expired`, `Cancelled`, `Stopped`, `NotStarted` or `OwnerUnavailable` is an ending that no reply of the owner decided: a deadline, a cancel, the runtime's stop, or an ending the driver wrote with no send call that reported a frame of the request taken. An `Unknown` put ended with no reply that told its outcome. A `Failed` get whose terminal names no deciding endpoint ended in the engine, by its wait, a cancel, its session's end, a route that stopped admitting its session, or its refusal of an object above the caps. Every other dropped result counts. A `Failed` sent invalidate is one of them, though its terminal names no endpoint: the activation of a later session decided it. For a sent invalidate the count tells a `Failed` publication from an `Expired` or a `Cancelled` one under the premise the module states, and says of none whether the invalidate applied.
     pub late_results: u64,
@@ -371,7 +371,7 @@ impl Table {
             return Err(Refusal::Stopped);
         }
         let Some(at) = self.free.pop(&mut self.entries) else {
-            self.busy += 1;
+            self.busy = self.busy.saturating_add(1);
             return Err(Refusal::Busy);
         };
         self.in_use += 1;
@@ -485,10 +485,8 @@ impl Table {
             self.end(at, outcome, now_us);
         }
         let entry = &mut self.entries[at as usize];
-        // ONE TERMINAL: an ended request holds its terminal until this take or a cancel removes it.
-        let Some(terminal) = entry.terminal.take() else {
-            return Taken::Gone;
-        };
+        // ONE TERMINAL: an ended request holds its terminal until this take or a cancel removes it, and each of them leaves the request idle, which no ticket names.
+        let terminal = (entry.terminal.take()).expect("an ended request holds its terminal");
         (entry.phase, entry.hold) = (Phase::Idle, Hold::Taken);
         Taken::Done(Done {
             entry: at,
@@ -538,7 +536,8 @@ impl Table {
                     entry.buffer = Some(terminal.into_buffer());
                 }
             }
-            Phase::Idle => {}
+            // A ticket names its entry only while the entry's request is queued, driven or ended.
+            Phase::Idle => unreachable!("a ticket names no idle entry"),
         }
         self.settle(at);
         true
@@ -633,7 +632,11 @@ impl Table {
             entry.terminal = Some(terminal);
             return Ok(true);
         }
-        // The result is dropped, and it counts as late only where a reply of the owner decided it. `Expired` and `Cancelled` are a deadline's and a cancel's ending; `Stopped` is the runtime's own ending; `NotStarted` and `OwnerUnavailable` are endings the driver wrote with no send call that reported a frame of the request taken; an `Unknown` put ended with no reply that told its outcome; and a `Failed` get with no deciding endpoint ended in the engine. A `Failed` invalidate names no endpoint and counts: a later session's activation decided it.
+        // The result is dropped, and it counts as late only where a reply of the owner decided it. `Expired` and `Cancelled` are a deadline's and a cancel's ending; `Stopped` is the runtime's own ending; `NotStarted` and `OwnerUnavailable` are endings the driver wrote with no send call that reported a frame of the request taken; an `Unknown` put ended with no reply that told its outcome; and a `Failed` get with no deciding endpoint ended in the engine. A `Failed` invalidate names no endpoint and counts: a later session's activation decided it. Each outcome is named, so an outcome the driver gains is classed here before it builds.
+        #[deny(
+            clippy::wildcard_enum_match_arm,
+            reason = "an outcome that falls to a wildcard is counted or left out unread"
+        )]
         let undecided = match terminal.outcome {
             Outcome::Expired
             | Outcome::Cancelled
@@ -642,14 +645,19 @@ impl Table {
             | Outcome::OwnerUnavailable
             | Outcome::Unknown => true,
             Outcome::Failed => entry.request == Request::Get && terminal.endpoint.is_none(),
-            _ => false,
+            Outcome::Complete
+            | Outcome::Missing
+            | Outcome::Published
+            | Outcome::Acknowledged
+            | Outcome::Pressure => false,
         };
         entry.buffer = Some(terminal.into_buffer());
-        self.late_results += u64::from(!undecided);
+        self.late_results = (self.late_results).saturating_add(u64::from(!undecided));
         Ok(false)
     }
 
     /// Records that the engine's request behind the terminal published under `started` retired; the entry is free again once its terminal was taken and returned, or discarded. Returns whether it applied: false, with nothing changed, for a key that names no start its entry holds and for an entry that owes no retirement, as one whose terminal is not published or whose retirement was reported before.
+    #[must_use = "a retirement the table refused freed no entry"]
     pub fn retired(&mut self, started: Started) -> bool {
         let Some(entry) = self.started(started, Owed::Retirement) else {
             return false;
@@ -912,5 +920,41 @@ mod tests {
             panic!("the turn wrote the request's terminal");
         };
         assert_eq!(done.terminal().outcome, Outcome::Expired);
+    }
+
+    /// The two counts add with saturation. With each at its largest value, one more refused lend and one more dropped result that an owner's reply decided leave both there, where a plain addition overflows.
+    #[test]
+    fn the_busy_count_and_the_late_count_stand_at_their_largest_value() {
+        let limits = Limits {
+            metadata_cap: 0,
+            body_cap: 0,
+        };
+        let mut table = Table::new(1, limits);
+        (table.busy, table.late_results) = (u64::MAX, u64::MAX);
+        let ticket = (table.submit([7; 32], Request::Get, 1, 100, 10)).unwrap();
+        assert_eq!(table.lend(11).unwrap_err(), Refusal::Busy);
+        let Some(Work::Start { started, submit }) = table.next(12) else {
+            panic!("the queued get starts");
+        };
+        assert!(table.cancel(ticket));
+        let late = Terminal::of(submit, Outcome::Complete, 13);
+        assert_eq!(table.publish(started, late, 13), Ok(false));
+        let counters = table.counters();
+        assert_eq!((counters.busy, counters.late_results), (u64::MAX, u64::MAX));
+    }
+
+    /// An ended request holds its terminal until a take or a cancel removes it, and no call sequence leaves one without. With the terminal of an ended entry taken out by hand, a take of its ticket panics by the invariant's name in place of answering `Gone`.
+    #[test]
+    #[should_panic(expected = "an ended request holds its terminal")]
+    fn negative_control_a_take_of_an_ended_request_with_no_terminal_panics_by_name() {
+        let limits = Limits {
+            metadata_cap: 0,
+            body_cap: 0,
+        };
+        let mut table = Table::new(1, limits);
+        let ticket = (table.submit([7; 32], Request::Get, 1, 100, 10)).unwrap();
+        assert!(matches!(table.next(100), Some(Work::Expired { entry: 0 })));
+        table.entries[0].terminal = None;
+        let _ = table.take(ticket, 101);
     }
 }
