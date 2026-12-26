@@ -2893,7 +2893,10 @@ fn fio_run_takes_one_device_or_a_shape_with_its_devices() {
 
 fn shape_template(stamp: u64) -> String {
     let recorded = String::from_utf8(read(&golden("fio-shape.json"))).expect("UTF-8");
-    let names = ["\"filename\" : \"stand-in-0\"", "\"filename\" : \"stand-in\\\\:1\""];
+    let names = [
+        "\"filename\" : \"stand-in-0\"",
+        "\"filename\" : \"stand-in\\\\:1\"",
+    ];
     let stamped = "\"timestamp\" : 1796297792,";
     assert_eq!(recorded.matches(stamped).count(), 1);
     let mut template = recorded.replacen(stamped, &format!("\"timestamp\" : {stamp},"), 1);
@@ -2946,7 +2949,10 @@ fn fio_shape_judges_an_output_under_the_receipt_of_its_run_and_refuses_each_othe
     };
     let (devices, other_devices) = (ran("one", 1_796_297_792), ran("two", 1_796_297_793));
     let (output, receipt) = (at("one", "json"), at("one", "receipt"));
-    assert_ne!(read(Path::new(&output)), read(Path::new(&at("two", "json"))));
+    assert_ne!(
+        read(Path::new(&output)),
+        read(Path::new(&at("two", "json")))
+    );
 
     let run = shape_judged(&devices, &output, Some(&receipt), &shape);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
@@ -2962,7 +2968,8 @@ fn fio_shape_judges_an_output_under_the_receipt_of_its_run_and_refuses_each_othe
 
     let bare = shape_judged(&devices, &output, None, &shape);
     assert_eq!(bare.status.code(), Some(1), "{}", stderr(&bare));
-    let unnamed = format!("measure-judge: {output:?}: job prefill-0: its options are not the job file's\n");
+    let unnamed =
+        format!("measure-judge: {output:?}: job prefill-0: its options are not the job file's\n");
     assert_eq!(stderr(&bare), unnamed);
 
     let text = String::from_utf8(read(Path::new(&receipt))).expect("UTF-8");
@@ -2972,7 +2979,10 @@ fn fio_shape_judges_an_output_under_the_receipt_of_its_run_and_refuses_each_othe
         assert_ne!(changed, recorded);
         scratch.file("changed.json", changed.as_bytes())
     };
-    let form_1 = scratch.file("form-1.receipt", text.replacen("\"form\": 2", "\"form\": 1", 1).as_bytes());
+    let form_1 = scratch.file(
+        "form-1.receipt",
+        text.replacen("\"form\": 2", "\"form\": 1", 1).as_bytes(),
+    );
     let by_name = {
         let word = text.split("\"word\": \"").nth(1).expect("a word");
         let word = word.split('"').next().expect("the word's end");
@@ -4116,7 +4126,10 @@ fn fio_run_names_the_one_flag_whose_path_is_of_the_wrong_form() {
             "measure-judge: fio-run: --fio \"fio\" stands as no absolute path\n".to_owned(),
         ),
         (["/fio", "one.fio", &output], unanchored("--job", "one.fio")),
-        (["/fio", &job, "one.json"], unanchored("--output", "one.json")),
+        (
+            ["/fio", &job, "one.json"],
+            unanchored("--output", "one.json"),
+        ),
         (["/fio", "j", "o"], unanchored("--job", "j")),
     ];
     for ([fio, job, output], said) in cases {
