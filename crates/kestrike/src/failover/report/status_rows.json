@@ -30,6 +30,12 @@
     "first_act": "RB-correlated-hold step 1: list the zone's impaired and lost volumes"
   },
   {
+    "id": "replacement-issued",
+    "earlier_ticks": null,
+    "names": "no shard: the count is the zone's, and naming the counted shards takes each shard's receipt from the store",
+    "first_act": "decision table of RB-route-recovery: record the count with the document's tick, then read each shard's receipt twice, `create_settle_us` apart"
+  },
+  {
     "id": "replacement-exhausted",
     "earlier_ticks": null,
     "names": "`.shards[] | select(.blocker == \"ReplacementExhausted\") | .shard`",
@@ -130,6 +136,12 @@
     "earlier_ticks": null,
     "names": "none: the document prints the count and no shard",
     "first_act": "RB-retirement step F1: find the attachment that stops the fence"
+  },
+  {
+    "id": "shard-unserved",
+    "earlier_ticks": null,
+    "names": "`.shards[] | select(.unserved_past) | .shard`; a shard that serves again prints `unserved_past` false and keeps its counted time in `unserved_us`",
+    "first_act": "RB-shard-unserved step 1: name the shards"
   },
   {
     "id": "self-suspect-zone",
@@ -244,5 +256,11 @@
     "earlier_ticks": null,
     "names": "`.shards[] | select(.blocker == \"StandbySilent\") | .shard`",
     "first_act": "decision table of RB-route-standby-capacity: read the shard rows whose blocker reads StandbySilent, each shard record's standby and active volume, then the last report of that standby's host; an observation"
+  },
+  {
+    "id": "owner-lost-unfenced",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and `.part.owners_lost_unfenced_replaced`, and no shard",
+    "first_act": "decision table of RB-route-ownership: record both counts with the tick, then step U1 (record the reading and escalate); an observation"
   }
 ]
