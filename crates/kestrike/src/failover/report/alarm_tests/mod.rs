@@ -21,9 +21,12 @@
 //! `missing` when a writer's record omits an entry or zone part. A `guard` filter on a hold flag
 //! (`zones.flags.warm-up`, `zones.flags.zone-host`, `zones.flags.operator`) holds every record it matches. Among the
 //! records a guard filter on a source-completeness flag (`zones.flags.reports`, `zones.flags.instances`,
-//! `zones.flags.volumes`, `zones.flags.store`) matches, the evaluator holds those that fail the row's condition and
-//! evaluates those that meet it as any other record. A held record leaves its series unchanged. A record outside the
-//! row's `where` filter ends the run. The evaluator caps severity at `ticket` for rows with an assumed number. A
+//! `zones.flags.volumes`, `zones.flags.store`) matches, the evaluator holds those that fail the row's condition,
+//! holds under `again` 0 those whose count is at most the run's last one (`Rule::above_last`), and evaluates the
+//! rest as any other record. A held record leaves its series unchanged. A record outside the
+//! row's `where` filter ends the run. A `positive` row that states `again` 0 also fires inside a run, on a record
+//! whose count exceeds the last count the run read (`Rule::counted`). The evaluator caps severity at `ticket` for
+//! rows with an assumed number. A
 //! counter forms deltas within the reset identity its contract names, as `rise` states. A `flat` row reads a
 //! counter of the report contract the other way: its run counts the consecutive records of one reset identity that
 //! show no rise over the identity's highest reading, and the first reading of a run is its baseline, which counts
@@ -45,6 +48,7 @@ mod flat;
 mod late;
 mod matched;
 mod owner_states;
+mod rises;
 
 pub(crate) const CATALOG: &str = include_str!("../alarms.json");
 const REPORT_CONTRACT: &str = include_str!("../contract.json");
@@ -553,6 +557,9 @@ fn structural(row: &Value, name: &str) -> bool {
     match (name, condition["op"].as_str()) {
         ("window.reports", _) => row["window"]["reports"] == 1,
         ("again.reports", Some("delta")) => row[AGAIN]["reports"] == 0,
+        ("again.reports", Some("positive")) => {
+            row[AGAIN]["reports"] == 0 || row[AGAIN]["reports"] == 1
+        }
         ("again.reports", _) => row[AGAIN]["reports"] == 1,
         ("condition.at_least", Some("delta")) => condition["at_least"] == 1,
         ("condition.above", Some("ratio")) => condition["above"].as_f64() == Some(0.0),
@@ -741,7 +748,8 @@ fn validate_again(
     let again = row.get(AGAIN)?;
     let clear =
         (again["reports"].as_u64()).filter(|_| keys_of(again) == BTreeSet::from(["reports"]));
-    if op == Some("delta") && clear == Some(0) {
+    let rises = op == Some("delta") || (op == Some("positive") && !signal.starts_with(RETENTION));
+    if rises && clear == Some(0) {
         if row["window"]["reports"] != 1 {
             refuse(out, id, "again 0 reads the rise of one report".into());
         }
@@ -941,6 +949,8 @@ struct Series {
     clear: u64,
     /// The tenures an `above` row fired on.
     tenures: BTreeSet<String>,
+    /// The count of the last record the run read, kept for a `positive` row that states [`AGAIN`] 0.
+    count: Option<u64>,
     /// A counter's reading within each reset identity: the last one for a `delta` row, the highest for a `flat`
     /// row, which keeps it across its runs.
     held: BTreeMap<String, Held>,
@@ -974,6 +984,7 @@ impl Series {
         self.run = 0;
         self.fired = false;
         self.clear = 0;
+        self.count = None;
         self.flat = None;
         self.based = false;
     }
@@ -1252,6 +1263,21 @@ impl<'r> Rule<'r> {
         let starts = met && !state.fired;
         state.fired |= met;
         starts
+    }
+
+    /// Whether `count` exceeds the last count of the series' run, true for a series that holds none.
+    fn above_last(state: &Series, count: Option<u64>) -> bool {
+        state.count.is_none_or(|last| count > Some(last))
+    }
+
+    /// Under [`AGAIN`] 0, the row also fires when a matching record's `count` exceeds the run's previous reading.
+    fn counted(&self, state: &mut Series, holds: bool, count: Option<u64>) -> bool {
+        let rose = holds && state.count.is_some() && Self::above_last(state, count);
+        let starts = self.run(state, holds);
+        if holds && self.again == 0 {
+            state.count = count;
+        }
+        starts || rose
     }
 
     /// The reset identity a record names for a `flat` row's counter, `None` where it names none: an entry with no
@@ -1535,13 +1561,14 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
                 _ => {
                     let value = rule.value(state, record, scope);
                     let holds = rule.holds(value.as_ref());
-                    if partial && !holds {
+                    let count = value.as_ref().and_then(Value::as_u64);
+                    if partial && !(holds && Rule::above_last(state, count)) {
                         continue;
                     }
                     read = value;
                     match rule.retention() {
                         true => rule.damaged(state, scope, holds),
-                        false => rule.run(state, holds),
+                        false => rule.counted(state, holds, count),
                     }
                 }
             };
@@ -2913,9 +2940,11 @@ fn each_planted_row_fails_validation() {
             "contracts {\"extra\", \"report\", \"status\"}",
             &|c| c["contracts"]["extra"] = json!({}),
         ),
-        ("shard-blocked", "again", &|c| {
-            set(c, "shard-blocked", "again", json!({"reports": 0}))
-        }),
+        (
+            "shard-blocked",
+            "again 0 reads the rise of one report",
+            &|c| set(c, "shard-blocked", "again", json!({"reports": 0})),
+        ),
         ("shard-blocked", "again", &|c| {
             set(c, "shard-blocked", "again", json!({"us": 30}))
         }),
@@ -4311,7 +4340,7 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
             0,
             "{signal}: a clean tick whose store flag reads false leaves a quiet row silent"
         );
-        let again = row[AGAIN]["reports"].as_u64().unwrap_or(1);
+        let again = row[AGAIN]["reports"].as_u64().unwrap_or(1).max(1);
         let clean = vec![whole; usize::try_from(again).unwrap()].concat();
         let ended = [control.clone(), clean, control.clone()].concat();
         assert_eq!(
@@ -4572,18 +4601,12 @@ fn a_healthy_waiting_standby_fires_no_report_row() {
 
 #[test]
 fn an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports() {
-    use crate::failover::loss::Health;
-    use crate::failover::report::status::health_at;
     use crate::failover::zone_loop::status::Blocker;
     type Set = fn(&mut ZonePart);
-    let lost: Set = |part| part.volumes[health_at(Some(Health::Lost))] = 1;
     let blocked: Set = |part| part.classes[controls::slot(CLASSES, Class::Blocked)] = 1;
     let unread: Set = |part| part.blockers[Blocker::StoreUnavailable.position()] = 1;
-    let rows: [(&str, u64, Set); 3] = [
-        ("volume-lost", 1, lost),
-        ("shard-blocked", 30, blocked),
-        ("store-unread", 30, unread),
-    ];
+    let rows: [(&str, u64, Set); 2] =
+        [("shard-blocked", 30, blocked), ("store-unread", 30, unread)];
     let catalog = catalog();
     for (id, again, set) in rows {
         let row = row(&catalog, id);
@@ -4617,11 +4640,10 @@ fn an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports() {
             resumed,
             "{id}: a held record counts no clear report"
         );
-        if again > 1 {
-            let mut at_once = row.clone();
-            at_once.as_object_mut().unwrap().remove(AGAIN);
-            assert_eq!(fired(&at_once, &history(again - 1, false)).len(), 2, "{id}");
-        }
+        let mut at_once = row.clone();
+        at_once.as_object_mut().unwrap().remove(AGAIN);
+        assert_eq!(fired(&at_once, &history(0, false)).len(), 1, "{id}");
+        assert_eq!(fired(&at_once, &history(1, false)).len(), 2, "{id}");
     }
 }
 

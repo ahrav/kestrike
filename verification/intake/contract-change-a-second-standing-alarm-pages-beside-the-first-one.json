@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-second-standing-alarm-pages-beside-the-first-one",
+  "kind": "contract-change",
+  "changed": "The invariant of one obligation record changes, and five rows of the alarm catalog with it. alarm-catalog-controls-and-reference-evaluator: a positive row over one report may state again 0, by which the row fires on each rise of its count inside a run beside the run's start, where the validator refused 0 on every row but a delta row; quorum-unreachable, replacement-exhausted, replacement-held, stale-serving and volume-lost state 0, where volume-lost stated 1 and the other four stated none, so a second shard's alarm of one of them fires beside the first one's, where the row fired once for an unbroken run over the whole zone; and a record that a completeness guard matches takes part in such a run only with a count above the last one read.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "alarm-catalog-controls-and-reference-evaluator",
+    "reason": "The record states the rule and its limits: each rise of a standing count fires, a level count and a fall fire nothing, and a dip that outlasts its source flag fires again. The cases of failover::report::alarm_tests::rises pin the rule over whole and partial counts and the validator's refusals, and those of failover::zone_loop::tests::rising_counts pin it over the parts the zone loop builds, with the two limits and the measured dips as cases of their own."
+  }
+}
