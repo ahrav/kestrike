@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{
     Announce, Begun, Composition, Device, Ending, Fell, Held, Incarnated, OPEN, OpenLine, Opening,
-    Point, Serving, Stopped, UNANNOUNCED, UNVETTED, UNWINDOWED, Waiting, begin, dutied, incarnate,
-    settle, written,
+    Point, Serving, Stopped, UNANNOUNCED, UNCOMPOSED, UNVETTED, UNWINDOWED, Waiting, begin, dutied,
+    incarnate, settle, unserved, written,
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::arbiter::Partition;
@@ -82,6 +82,9 @@ use crate::storage::{
 
 #[path = "incarnation_standby_tests.rs"]
 mod standby;
+
+#[path = "incarnation_envelope_tests.rs"]
+mod envelope;
 
 #[path = "incarnation_early_end_tests.rs"]
 mod early_end;
@@ -200,6 +203,7 @@ fn linked() -> Serving {
         roll: None,
         requests: None,
         status_us: Some(STATUS_US),
+        next_start: None,
     }
 }
 
@@ -347,6 +351,7 @@ struct Drive<'d> {
     /// the stop flag.
     reading: Reading,
     serving: Serving,
+    budget: usize,
     log: MemLog,
     /// Makes the caller's stop refuse every custody it is handed, the driver and a transport alone among them,
     /// as a stop that is not proven.
@@ -458,6 +463,7 @@ impl Drive<'_> {
             drain: Box::new(|_, _| {}),
             reading: Box::new(|_, _, _| {}),
             serving: linked(),
+            budget: 1 << 26,
             log: MemLog::default(),
             unproven: false,
             short: Box::new(|| {}),
@@ -722,6 +728,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         mut drain,
         mut reading,
         serving,
+        budget,
         log,
         unproven,
         mut short,
@@ -772,7 +779,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     };
     let wire = Wire::new();
     let receive = wire.pool();
-    let mut budget = EngineBudget::new(1 << 26);
+    let mut budget = EngineBudget::new(budget);
     let stop = AtomicBool::new(false);
     let events = Rc::new(RefCell::new(Vec::new()));
     let order = Rc::new(RefCell::new(Vec::new()));
@@ -1327,7 +1334,7 @@ fn suffix_bounds_that_the_volume_s_delta_region_refuses_leave_a_restart_role_to_
     }
 }
 
-fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 10] {
+fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 11] {
     let plain: Stored = || storage(1);
     let captured = |change: fn(&mut CaptureConfig, &mut EngineBudget)| {
         let mut serving = capturing();
@@ -1391,6 +1398,17 @@ fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 10] {
                 plain,
             ),
             capturing(),
+        ),
+        (
+            "next start: a request intake with no composition",
+            (
+                Serving {
+                    next_start: None,
+                    ..builder([false, false, true, true])
+                },
+                plain,
+            ),
+            builder([false, false, true, true]),
         ),
     ]
 }
@@ -2970,11 +2988,16 @@ fn builder(mask: [bool; 4]) -> Serving {
         extent_words: 1 << 12,
     };
     let cap = Deadline::new(1 << 50).unwrap();
+    let composed = (mask[1] || mask[2]).then(|| {
+        let composition = crate::storage::next_start_fixture::Composition::fixture((4, 9), 1 << 25);
+        Box::new(Fixed(composition)) as Box<dyn crate::host::duties::Composes>
+    });
     Serving {
         capture: mask[0].then(|| (capture, EngineBudget::unlimited())),
-        roll: mask[1].then_some(cap),
+        roll: mask[1].then_some((cap, 0)),
         requests: mask[2].then(|| (RequestKey::derive(&[0x42; 32]), cap)),
         status_us: mask[3].then_some(STATUS_US),
+        next_start: composed,
         ..linked()
     }
 }
@@ -3022,6 +3045,16 @@ fn build_at<R>(
 fn build_on<R>(
     volume: crate::storage::Storage<TestPlatform>,
     serving: Serving,
+    budgeted: (&mut EngineBudget, u64),
+    read: impl FnOnce(&Duties<'_, Shared, MemLog, TestPlatform>) -> R,
+) -> Result<R, Exit> {
+    build_under(&HostGate::qualified(), volume, serving, budgeted, read)
+}
+
+fn build_under<R>(
+    gate: &HostGate,
+    volume: crate::storage::Storage<TestPlatform>,
+    serving: Serving,
     (budget, now_us): (&mut EngineBudget, u64),
     read: impl FnOnce(&Duties<'_, Shared, MemLog, TestPlatform>) -> R,
 ) -> Result<R, Exit> {
@@ -3031,7 +3064,7 @@ fn build_on<R>(
         holder: *inputs().holder(),
         instance: &|_| None,
     };
-    let gates = (&HostGate::qualified(), StandbyGate::qualified());
+    let gates = (gate, StandbyGate::qualified());
     let linking = (&link, run(2), RecoveryStatus::NO_ATTEMPT, None);
     let (mut started, mut built) = (Some(Lane::inline(client, &volume)), None);
     let building = (&mut started, &mut built);
@@ -3141,6 +3174,71 @@ fn the_capture_policy_s_time_ceiling_starts_at_the_reading_the_duties_were_built
 fn the_duties_hold_each_of_the_four_builders_whose_inputs_the_caller_gave() {
     assert_eq!(four_builders(built), Ok(()));
     assert_eq!(built(linked()), [false, false, false, true]);
+}
+
+struct Fixed(crate::storage::next_start_fixture::Composition);
+
+impl crate::host::duties::Composes for Fixed {
+    fn next_start(&mut self) -> crate::storage::NextStart<'_> {
+        self.0.start()
+    }
+}
+
+#[test]
+fn the_duties_take_the_next_start_s_composition_only_where_the_caller_gave_one() {
+    let composes = |serving: Serving| {
+        build_at(serving, &mut EngineBudget::unlimited(), 0, |duties| {
+            duties.composes()
+        })
+    };
+    let composition = crate::storage::next_start_fixture::Composition::fixture((4, 9), 1 << 25);
+    let given = Serving {
+        next_start: Some(Box::new(Fixed(composition))),
+        ..linked()
+    };
+    assert_eq!(composes(given), Ok(true));
+    assert_eq!(composes(linked()), Ok(false));
+    assert_eq!(composes(builder([true; 4])), Ok(true));
+}
+
+#[test]
+fn the_duties_keep_whether_their_host_gate_requires_the_granted_shape() {
+    let shaped = |gate: &HostGate| {
+        let budget = &mut EngineBudget::unlimited();
+        build_under(gate, storage(1), linked(), (budget, 0), |duties| {
+            duties.shaped()
+        })
+    };
+    assert_eq!(shaped(&HostGate::serving()), Ok(true));
+    assert_eq!(shaped(&HostGate::qualified()), Ok(false));
+}
+
+#[test]
+fn a_request_intake_with_no_composition_of_the_next_start_is_refused_from_the_serving_inputs() {
+    let judged = |serving: &Serving| {
+        let unlimited = EngineBudget::unlimited();
+        unserved(serving, &inputs().bounds(), unlimited, false)
+    };
+    for mask in [[false, false, true, false], [true; 4]] {
+        let uncomposed = Serving {
+            next_start: None,
+            ..builder(mask)
+        };
+        let fault = Exit::Fault(UNCOMPOSED.to_owned());
+        assert_eq!(judged(&uncomposed), Err(fault), "{mask:?}");
+        assert!(judged(&builder(mask)).is_ok(), "{mask:?}");
+    }
+    for mask in [[true, false, false, true], [true, true, false, true]] {
+        let unplanned = Serving {
+            next_start: None,
+            ..builder(mask)
+        };
+        assert!(judged(&unplanned).is_ok(), "{mask:?}");
+        let composes = build_at(unplanned, &mut EngineBudget::unlimited(), 0, |duties| {
+            (duties.builders()[1], duties.composes())
+        });
+        assert_eq!(composes, Ok((mask[1], false)), "{mask:?}");
+    }
 }
 
 /// Control of [`four_builders`]: duties built with the roll cap dropped fail the rule on the roll cap's row.

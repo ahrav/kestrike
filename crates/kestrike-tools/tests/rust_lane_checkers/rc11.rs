@@ -267,6 +267,7 @@ fn summarized(lane: &Lane, words: &[&str]) -> String {
 fn planted(lane: &Lane) -> PathBuf {
     let root = lane.path("root");
     made(&root);
+    crate::rust_lane::tool::evidenced(&root);
     written(&root.join("Cargo.lock"), "# tracked\n");
     made(&lane.path("evidence"));
     for name in JUDGED {
@@ -525,6 +526,16 @@ fn a_stop_ahead_of_the_rc11_lane_s_function_writes_143_through_no_entry_left_at_
 }
 
 #[test]
+fn a_stop_in_a_lane_that_started_without_noclobber_writes_143_through_no_entry_left_at_exit_txt() {
+    for kind in Left::ALL {
+        let lane = Lane::new();
+        let root = planted(&lane);
+        let command = lane.lane(&root, &checkout(SCRIPT), &["verus"]);
+        assert_stopped_in_the_lock_digest(&lane, &lane.path("evidence"), command, kind);
+    }
+}
+
+#[test]
 fn an_rc11_run_ends_with_one_sentence_at_a_set_directory_it_cannot_list() {
     let lane = Lane::new();
     built(&lane);
@@ -742,7 +753,7 @@ fn credited_top(lane: &Lane) -> (PathBuf, Vec<(&'static str, OsString)>) {
 }
 
 const HELD_GIT: &str = r#"#!/usr/bin/env bash
-if [ ! -e "$STUB_REACHED" ]; then
+if [[ "$*" == *'HEAD^{commit}' ]] && [ ! -e "$STUB_REACHED" ]; then
   : > "$STUB_REACHED"
   for ((look = 0; look < 6000; look++)); do
     [ ! -e "$STUB_SENT" ] || break
@@ -837,7 +848,7 @@ fn an_rc11_run_stopped_ahead_of_its_first_set_s_judgment_leaves_no_report_and_a_
 }
 
 const LOCK_GIT: &str = r#"#!/usr/bin/env bash
-if [ ! -e "$STUB_REACHED" ]; then
+if [[ "$*" == *'HEAD^{commit}' ]] && [ ! -e "$STUB_REACHED" ]; then
   : > "$STUB_REACHED"
   printf '# resolved\n' >> "$LOCK_FILE"
 fi
@@ -1004,12 +1015,13 @@ fn a_run_stopped_in_its_first_lock_digest_is_summarized_red_behind_a_run_its_sum
             let lane = Lane::new();
             let root = lane.path("root");
             made(&root);
+            crate::rust_lane::tool::evidenced(&root);
             written(&root.join("Cargo.lock"), "# tracked\n");
             let evidence = lane.path("evidence");
             made(&evidence);
             written(&evidence.join(record), text);
             if words.contains(&"join") {
-                made(&evidence.join("shards"));
+                made(&evidence.join("shards/one"));
             }
             let credited = format!("### {title}: {verdict}\n");
             let earlier = summarized(&lane, summary);
