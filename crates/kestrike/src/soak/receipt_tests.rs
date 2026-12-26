@@ -3698,6 +3698,7 @@ fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_fi
         let opened = open(named, &state).map(|file| {
             // SAFETY: `file` owns its descriptor for the call; `F_GETFL` reads its status flags.
             let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            let lock = file.try_clone().unwrap();
             let mut file = Receipt::over(file, None, String::new(), Duration::from_secs(20));
             let behind_open = fs::read(&receipt).ok();
             let empty = file.write(b"").map_err(|error| error.kind());
@@ -3705,6 +3706,11 @@ fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_fi
             let first = put(&mut file, b"a line\n").is_ok();
             let behind_first = fs::read(&receipt).ok();
             let second = put(&mut file, b"another\n").is_ok();
+            // A forked child can keep the receipt's open file description alive after the writer closes its
+            // descriptor. Once both writes complete, release the lock before opening the same inode again.
+            if first && second {
+                lock.unlock().unwrap();
+            }
             (
                 flags,
                 (behind_open, empty, behind_empty),
