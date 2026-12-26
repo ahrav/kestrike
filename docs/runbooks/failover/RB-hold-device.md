@@ -62,8 +62,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   from two reads (`host_side` and `holds_device` in `failover/zone_loop/plan.rs`). For the owner it reads the owner's
   entry for the active volume at the record's tenure, `entries.tenure` `(g, 2E)`, and no other entry of the owner's
   report. That entry raises the blocker only where it is a device hold (`device_hold`): it reads `entries.phase` held
-  and is not a recorded holder's entry, a `recorded-holder` withdrawal or a held check `recorded-holder` of another
-  kind than `lineage` (`recorded_holder`), which raises `RecordedHolderHold` in its place, while a held check
+  and is not a recorded holder's entry, a `recorded-holder` withdrawal or a held check `recorded-holder` or
+  `unfenced` of another kind than `lineage` (`recorded_holder`), which raises `RecordedHolderHold` in its place, while a held check
   `recorded-holder` of kind `lineage` is a device hold and raises this blocker, not one of an `unheld` or
   `unverified` withdrawal or of a recovery check `unheld`, which raises none, and not the diagnostic entry of an
   unknown bump, which reads `RestartHeld` while its host reads live. For every other host the planner reads any entry
