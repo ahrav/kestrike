@@ -290,7 +290,8 @@ pub(super) enum Change {
     /// request left it: a PUT handed over as refused or failed is published there, and a later
     /// GET of its key hits.
     To(Decision),
-    /// Hands the decision over this many turns late.
+    /// Hands the decision over this many of the rig's turns late. A turn the rig makes long is
+    /// one turn.
     Hold(u64),
     /// Reports this reading of the rig's clock as the instant of the engine's admission.
     Engine(u64),
@@ -320,7 +321,9 @@ pub(super) const CALLS: usize = 100_000;
 
 /// The stand-in with planted faults. The rig's records, its busy span and its long turn are on the
 /// stand-in's clock, which is the sample clock of a driver that takes its zero from the client and
-/// writes to a writer that moves no clock.
+/// writes to a writer that moves no clock. [`Rig::flying_in`] and [`Rig::gets_in`] read those
+/// records against a span of a file's stamps, and refuse a rig whose clock a writer or a read of
+/// its counters moved.
 #[derive(Default)]
 pub(super) struct Rig {
     inner: StandIn,
@@ -366,7 +369,8 @@ pub(super) struct Rig {
     /// at its admission.
     named: HashMap<u64, (Named, u64)>,
     places: HashMap<(Call, u64), usize>,
-    /// The decisions the rig holds back, each with the clock that hands it over.
+    /// The decisions the rig holds back, each with the count of the rig's later turns that hold
+    /// it still.
     held: Vec<(u64, Decided)>,
     /// The count of the driver's offers and turns.
     calls: usize,
@@ -400,11 +404,33 @@ impl Rig {
         self
     }
 
-    /// The count of requests in flight at the start of each turn that starts inside `span_us`.
+    /// Refuses to read the rig's records against a file's stamps where the two stand on two
+    /// clocks: the records stand on the stand-in's clock, which is a run's sample clock only
+    /// where neither a [`Slow`] writer nor a read of the rig's counters moved the rig's clock.
+    fn on_the_sample_clock(&self) {
+        let moved_us = self.written_us.get() + self.read_us;
+        assert_eq!(
+            moved_us, 0,
+            "the rig's records stand on the stand-in's clock, which a writer or a read of the counters left {moved_us} us behind the sample clock"
+        );
+    }
+
+    /// The count of requests in flight at the start of each turn that starts inside `span_us`,
+    /// a span of a file's stamps.
     pub(super) fn flying_in(&self, span_us: &Range<u64>) -> Vec<usize> {
+        self.on_the_sample_clock();
         let turns = self.turns.iter();
         let turns = turns.filter(|(at_us, _)| span_us.contains(at_us));
         turns.map(|(_, flying)| *flying).collect()
+    }
+
+    /// The keys of the GETs the rig admitted inside `span_us`, a span of a file's stamps, in
+    /// the order of their admission.
+    pub(super) fn gets_in(&self, span_us: &Range<u64>) -> Vec<u64> {
+        self.on_the_sample_clock();
+        let gets = self.gets.iter();
+        let gets = gets.filter(|(at_us, _)| span_us.contains(at_us));
+        gets.map(|(_, key)| *key).collect()
     }
 
     /// A samples writer that moves this rig's clock at each write it takes.
@@ -452,8 +478,12 @@ impl Rig {
             place: *place,
         };
         *place += 1;
+        // A token names one request among those the stand-in has yet to decide and those whose
+        // decisions the rig holds back.
+        let held = self.held.iter().any(|(_, one)| one.token == token);
         let shared = self.named.insert(token, (named, self.clock_us()));
-        assert_eq!(shared, None, "two requests in flight share token {token}");
+        let shared = shared.is_some() || held;
+        assert!(!shared, "two requests in flight share token {token}");
         let held = self.named.len() + self.held.len();
         self.admissions.push((call, key, held));
         Admission::Admitted
@@ -539,7 +569,7 @@ impl Client for Rig {
                 (Some(Change::To(to)), decision) => *decision = to.clone(),
                 (Some(Change::Engine(at_us)), _) => one.engine_us = Some(*at_us),
                 (Some(Change::Hold(turns)), _) => {
-                    self.held.push((now_us + turns * TURN_US, one));
+                    self.held.push((*turns, one));
                     continue;
                 }
                 (Some(Change::Flip(at)), Decision::Hit { metadata, body }) => {
@@ -564,11 +594,13 @@ impl Client for Rig {
             }
             decided.push(one);
         }
-        let (due, held) = std::mem::take(&mut self.held)
+        // A decision the rig holds back is handed over where its count of turns has passed.
+        let (due, held): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held)
             .into_iter()
-            .partition(|(at_us, _)| *at_us <= now_us);
-        self.held = held;
-        decided.extend(due.into_iter().map(|(_, one): (u64, Decided)| one));
+            .partition(|(turns, _)| *turns == 0);
+        let held = held.into_iter().map(|(turns, one)| (turns - 1, one));
+        self.held = held.collect();
+        decided.extend(due.into_iter().map(|(_, one)| one));
     }
 
     fn members(&self) -> BTreeMap<String, u64> {

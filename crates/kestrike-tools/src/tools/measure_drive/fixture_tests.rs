@@ -1,9 +1,13 @@
 //! The fixtures of the driver's cases refuse what would let a case hang or pass for the wrong
-//! reason. Each control here calls a fixture the way a driver or a case calls it and shows the
-//! refusal fire: the rig's bound on a driver's offers, turns and clock reads.
+//! reason. Each case here calls a fixture the way a driver or a case calls it: the rig's bound on
+//! a driver's offers, turns and clock reads, its refusal of a token that names two requests, the
+//! turns it holds a decision back for, and its refusal to read its records against the stamps of
+//! a file that stands on another clock.
 
-use super::Client;
-use super::support_tests::{CALLS, Rig};
+use std::io::Write;
+
+use super::support_tests::{CALLS, Change, Rig};
+use super::{Admission, Bound, Client, Phase, TURN_US};
 
 /// A driver that waits on the clock makes no offer and takes no turn. The rig's bound holds a
 /// driver's reads of its clock as well, so the case of such a driver ends where its reads alone
@@ -15,4 +19,58 @@ fn control_a_clock_read_past_the_rig_s_bound_with_no_offer_and_no_turn_fails_the
     for _ in 0..=CALLS {
         rig.now_us();
     }
+}
+
+/// One turn of the rig, and the count of decisions it handed over.
+fn turn(rig: &mut Rig) -> usize {
+    let mut decided = Vec::new();
+    rig.poll(&mut decided);
+    decided.len()
+}
+
+/// A token names one request in flight, also while the rig holds that request's decision back:
+/// the stand-in has decided the request, and the driver has not been handed the decision. A
+/// driver that gives the token to a second call there is refused.
+#[test]
+#[should_panic(expected = "two requests in flight share token 0")]
+fn control_a_token_whose_decision_the_rig_holds_back_is_refused_at_a_second_admission() {
+    let mut rig = Rig::get(1, 0, Change::Hold(2));
+    assert_eq!(Client::get(&mut rig, 0, 1), Admission::Admitted);
+    assert_eq!(turn(&mut rig), 0, "the rig holds the decision back");
+    let _ = Client::get(&mut rig, 0, 2);
+}
+
+/// A hold lasts its count of the rig's turns, whatever time a turn takes. The first turn decides
+/// the GET, the second is long and takes the stand-in's clock eight turns on, and the third
+/// hands the decision over: a hold kept as a reading of the clock would end inside the long turn.
+#[test]
+fn a_decision_the_rig_holds_back_is_handed_over_its_count_of_turns_later_though_a_turn_is_long() {
+    let mut rig = Rig::get(1, 0, Change::Hold(2));
+    rig.long_us = 2 * TURN_US..10 * TURN_US;
+    assert_eq!(Client::get(&mut rig, 0, 1), Admission::Admitted);
+    let handed = [(); 3].map(|()| turn(&mut rig));
+    assert_eq!(handed, [0, 0, 1]);
+    assert_eq!(rig.turns.len(), 3, "the long turn is one turn");
+}
+
+/// The rig's records stand on the stand-in's clock. A writer that takes time moves the sample
+/// clock past it, so the count of requests in flight in a span of the file's stamps is refused.
+#[test]
+#[should_panic(expected = "the rig's records stand on the stand-in's clock")]
+fn control_the_rig_s_turns_are_not_read_in_a_span_of_a_file_whose_writer_moved_the_clock() {
+    let rig = Rig::default();
+    let mut slow = rig.slow_writer();
+    slow.write_all(b"a line\n").expect("the writer takes it");
+    rig.flying_in(&(0..TURN_US));
+}
+
+/// A read of the rig's counters that takes time moves the sample clock past the stand-in's as a
+/// slow writer does, so the GETs admitted in a span of the file's stamps are refused.
+#[test]
+#[should_panic(expected = "the rig's records stand on the stand-in's clock")]
+fn control_the_rig_s_gets_are_not_read_in_a_span_of_a_file_whose_bounds_moved_the_clock() {
+    let mut rig = Rig::default();
+    rig.bound_us = 7;
+    rig.bound(Phase::Load, Bound::Begin);
+    rig.gets_in(&(0..TURN_US));
 }

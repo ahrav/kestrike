@@ -22,9 +22,7 @@ fn misses(case: &Case) -> Vec<Asked> {
 fn read_backs(rig: &Rig, file: &File) -> Vec<u64> {
     let (steady, saturation) = (file.span("steady"), file.span("saturation"));
     let behind_steady = steady.end_us.expect("the phase closed")..saturation.begin_us;
-    let read_back = rig.gets.iter();
-    let read_back = read_back.filter(|(at_us, _)| behind_steady.contains(at_us));
-    read_back.map(|(_, key)| *key).collect()
+    rig.gets_in(&behind_steady)
 }
 
 #[test]
