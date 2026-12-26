@@ -4,7 +4,11 @@
 //! On Linux with the GNU C library, `pthread_detach` below is the test
 //! executable's own definition, which the linker binds every call of the
 //! executable to in place of the C library's: it counts the call for the
-//! calling thread and for the process and passes it to the C library. On
+//! calling thread and for the process and passes it to the C library. The
+//! name is hidden: an object that links this module binds its own calls to
+//! the definition and exports the name to no other object, so a shared
+//! object built with this module gives the process that loads it no
+//! `pthread_detach`. On
 //! other systems nothing is counted and both counts read zero.
 //!
 //! An executable whose calls reached the C library directly would read
@@ -56,6 +60,10 @@ mod counted {
     /// glibc's `RTLD_NEXT`: `dlsym` searches the objects loaded behind the
     /// executable, where the C library's definition is the first.
     const NEXT: *mut c_void = usize::MAX as *mut c_void;
+
+    // Gives `pthread_detach` hidden visibility in the object that holds the
+    // definition below.
+    core::arch::global_asm!(".hidden pthread_detach");
 
     /// Counts the call for the calling thread and for the process, then
     /// detaches `thread` through the C library.

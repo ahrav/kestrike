@@ -1,7 +1,11 @@
 //! Tests hold a thread start of their own thread, and make one fail.
 //! `pthread_create` below is the test executable's own definition, which
 //! the linker binds every call of the executable to in place of the C
-//! library's. It first runs what the calling thread armed with
+//! library's. The name is hidden: an object that links this module binds
+//! its own calls to the definition and exports the name to no other
+//! object, so a shared object built with this module gives the process
+//! that loads it no `pthread_create`. It first runs what the calling
+//! thread armed with
 //! `before_next_start`. It then counts down what the calling thread armed
 //! with `refuse_start_after` and refuses the armed start with `EAGAIN`, as
 //! an operating system at its thread limit does. Every other call it
@@ -60,6 +64,10 @@ unsafe extern "C" {
 /// glibc's `RTLD_NEXT`: `dlsym` searches the objects loaded behind the
 /// executable, where the C library's definition is the first.
 const NEXT: *mut c_void = usize::MAX as *mut c_void;
+
+// Gives `pthread_create` hidden visibility in the object that holds the
+// definition below.
+core::arch::global_asm!(".hidden pthread_create");
 
 /// Runs what the calling thread armed to run first, refuses the start the
 /// calling thread armed a refusal for, and starts every other thread
@@ -200,4 +208,34 @@ fn an_armed_act_runs_once_before_the_arming_threads_next_start() {
 #[test]
 fn an_armed_refusal_refuses_one_start_of_the_arming_thread() {
     assert_refuses_a_start();
+}
+
+/// The two names this crate defines for the C library's calls,
+/// `pthread_create` here and `pthread_detach` of `detaches`, are local
+/// symbols of this executable, which `nm` lists with a `t`: a hidden name
+/// is local to the object that links it, so a shared object built with the
+/// two modules exports neither. A definition of default visibility is
+/// listed with a `T`.
+#[test]
+fn the_names_defined_for_the_c_library_s_calls_are_local_to_this_executable() {
+    let executable = std::env::current_exe().expect("the test executable has a path");
+    let listed = std::process::Command::new("nm")
+        .arg(&executable)
+        .env("LC_ALL", "C")
+        .output()
+        .expect("nm starts");
+    let failure = String::from_utf8_lossy(&listed.stderr);
+    assert!(listed.status.success(), "nm ended with {failure}");
+    let symbols = String::from_utf8(listed.stdout).expect("nm prints UTF-8");
+    for defined in ["pthread_create", "pthread_detach"] {
+        let kinds: Vec<&str> = symbols
+            .lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                let (_, kind, name) = (words.next()?, words.next()?, words.next()?);
+                (name == defined).then_some(kind)
+            })
+            .collect();
+        assert_eq!(kinds, ["t"], "the symbols named {defined}");
+    }
 }
