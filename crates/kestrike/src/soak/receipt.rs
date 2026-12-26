@@ -52,11 +52,15 @@ impl Locked<'_> {
     /// - `receipt: the soak-store name resolves otherwise at the alias scan than at this run's first open of it`
     ///   when the scanned and held store directories differ in device, inode, or mount, or only one exists.
     /// - `receipt: the soak-store directory: <error>` when the run's first open of [`STORE_DIR`] failed.
+    /// - `receipt: the state directory: the listing holds more than <limit> entries` when the state directory
+    ///   lists more than [`LISTED`] names. If a scanned store directory exceeds [`LISTED`] names, its name
+    ///   replaces `state` in the error.
     /// - `KESTRIKE_SOAK_RECEIPT names no path` when `path` is empty.
     /// - `receipt: the path holds <n> bytes, and a path holds at most <limit> bytes` when `path` is at least
     ///   `PATH_MAX` bytes long; `<limit>` is `PATH_MAX - 1`.
     /// - `<path> cannot be created: <cause>` when [`Entry::of`] fails, when creating the unnamed file fails with
     ///   an error other than `EOPNOTSUPP` or `EISDIR`, or when the link at the receipt name fails with `EEXIST`.
+    /// - `<path> cannot be created: <cause>` with `EEXIST` when the receipt path names a dangling symbolic link.
     /// - `KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: <path> is <kind>` when the first open of an
     ///   existing entry fails with `ENXIO` at a FIFO or a socket; `<kind>` is `a FIFO with no reader` or `a socket`.
     /// - `receipt: <path>: <error>` when the first open of an existing entry fails with any other error, as with
@@ -68,6 +72,7 @@ impl Locked<'_> {
     /// - `receipt: <path>: a receipt that does not exist yet needs a directory whose file system makes a file with
     ///   no name (O_TMPFILE): <error>; create the file first, which the run then opens and empties, or name a
     ///   directory of another file system` when creating the unnamed file fails with `EOPNOTSUPP` or `EISDIR`.
+    /// - `<path> has no room for a first line: <error>` when [`room`] returns an error for a regular file.
     /// - `receipt: publishing <path>: <error>` when the link at the receipt name fails with an error other than
     ///   `EEXIST`.
     pub fn open_receipt(&self, path: &Path, inputs: &InForce) -> Result<Receipt, String> {
@@ -222,6 +227,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
             }
             still_named(state)?;
             entry.still_parent()?;
+            entry.vacant().map_err(|held| cannot(&held))?;
             let mask = umask().map_err(|error| format!("receipt: {UMASK_SOURCE}: {error}"))?;
             #[cfg(test)]
             if let Some(change) = BEHIND_UMASK.take() {
@@ -352,6 +358,15 @@ impl<'p> Entry<'p> {
 
     fn open(&self, flags: libc::c_int) -> io::Result<File> {
         self.directory.entry(self.name, flags, 0o666)
+    }
+
+    /// `vacant` returns `EEXIST` even when a dangling symbolic link occupies the receipt name.
+    fn vacant(&self) -> io::Result<()> {
+        match self.directory.link_metadata(self.name) {
+            Ok(_) => Err(io::Error::from_raw_os_error(libc::EEXIST)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     /// `stream` follows a final symbolic link and names the kind of stream there, [`FIFO`] or [`SOCKET`], and
@@ -701,7 +716,11 @@ fn spelled(
     shown: &str,
     beside: bool,
 ) -> Result<Option<String>, String> {
-    let names = state.names().map_err(state_lookup)?;
+    let names = state
+        .names_within(LISTED, |name| {
+            name.eq_ignore_ascii_case(STORE_DIR.as_bytes())
+        })
+        .map_err(state_lookup)?;
     for opened in spellings(state, &names, beside) {
         let (spelling, directory) = opened?;
         if directory
@@ -792,8 +811,8 @@ enum Listed {
     Spelled(Vec<(OsString, HeldDirectory)>),
 }
 
-/// `listed` contains the names from the `state` listing that match [`STORE_DIR`] under ASCII case folding. Where
-/// [`STORE_DIR`] names no entry, `listed_store` opens each listed name as a directory without following a link. A
+/// `listed` is the `state` listing. Where [`STORE_DIR`] names no entry, `listed_store` opens each listed name that
+/// matches [`STORE_DIR`] under ASCII case folding as a directory without following a link. A
 /// case-folding directory resolves each such spelling to the store, so the alias scan checks each directory opened.
 ///
 /// # Errors
@@ -839,18 +858,19 @@ fn listed_store(state: &HeldDirectory, listed: &[OsString]) -> Result<Listed, St
 /// error, including `NotFound`, for listed state records and listed entries in scanned directories.
 fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, String> {
     let shown = state.state_dir();
-    let same = |directory: &HeldDirectory, mount: u64, shown: &Path, name: &OsStr, listed: bool| {
-        match scanned_entry(directory, mount, name) {
+    let state = state.directory();
+    let above = state.place().map_err(state_lookup)?.mount;
+    let same = |directory: &HeldDirectory, shown: &Path, name: &OsStr, listed: bool| {
+        let scanned = scanned_entry(directory, above, name);
+        match scanned {
             Ok(record) => Ok((record.dev(), record.ino()) == (own.dev(), own.ino())),
             Err(error) if !listed && error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(format!("receipt: {}: {error}", shown.join(name).display())),
         }
     };
-    let state = state.directory();
-    let above = state.place().map_err(state_lookup)?.mount;
     for name in FIXED {
         for staged in [name.to_owned(), format!("{name}{STAGING_SUFFIX}")] {
-            if same(state, above, shown, OsStr::new(&staged), false)? {
+            if same(state, shown, OsStr::new(&staged), false)? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {staged} record"));
             }
         }
@@ -863,18 +883,13 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
     if let Some(pause) = BEHIND_FIXED.take() {
         pause();
     }
-    let names = state.names().map_err(state_lookup)?;
+    let names = state.names_within(LISTED, reserved).map_err(state_lookup)?;
     #[cfg(test)]
     if let Some(pause) = BEHIND_STATE_LISTING.take() {
         pause();
     }
-    let listed: Vec<OsString> = names
-        .iter()
-        .filter(|name| name.as_bytes().eq_ignore_ascii_case(STORE_DIR.as_bytes()))
-        .cloned()
-        .collect();
-    for name in names {
-        if listed_record(name.as_bytes()) && same(state, above, shown, &name, true)? {
+    for name in &names {
+        if listed_record(name.as_bytes()) && same(state, shown, name, true)? {
             return Err(format!(
                 "KESTRIKE_SOAK_RECEIPT names the {} record",
                 name.to_string_lossy()
@@ -891,13 +906,14 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
                 shown.join(spelling).display()
             ));
         }
-        let names = (directory.names()).map_err(|error| unlisted(directory, spelling, error))?;
+        let names = (directory.names_within(LISTED, |_| true))
+            .map_err(|error| unlisted(directory, spelling, error))?;
         #[cfg(test)]
         if let Some(pause) = BEHIND_STORE_LISTING.take() {
             pause();
         }
         for name in names {
-            if same(directory, above, &shown.join(spelling), &name, true)? {
+            if same(directory, &shown.join(spelling), &name, true)? {
                 return Err(format!(
                     "KESTRIKE_SOAK_RECEIPT names the {}/{} record",
                     spelling.to_string_lossy(),
@@ -907,7 +923,7 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
         }
         Ok(())
     };
-    let store = match listed_store(state, &listed)? {
+    let store = match listed_store(state, &names)? {
         Listed::Store(store) => store,
         Listed::Spelled(spelled) => {
             for (spelling, directory) in &spelled {
@@ -921,6 +937,10 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
 }
 
 const MOUNTED: &str = "a mount point stands at this entry";
+
+/// The receipt's open refuses a state directory or a scanned store directory whose listing holds more than
+/// `LISTED` names.
+const LISTED: usize = 1 << 14;
 
 /// `scanned_entry` opens the directory entry `name` itself and returns the metadata the alias scan compares: the
 /// entry's own, or its target's when the entry is a symbolic link. `mount` is the mount ID of `directory`.
