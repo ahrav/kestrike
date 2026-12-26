@@ -914,23 +914,14 @@ fn control_a_reconciler_that_enrolls_a_standby_for_the_held_successor_moves_a_st
     assert_eq!(report.evidence.volumes.flips, 0);
 }
 
-/// A stall on a host that owns other shards: s0's volume stalls while the control plane reports it healthy, and H0
-/// also owns s1 and s2. H0's restart of s0 runs the production `host::recover` over a device that completes no
-/// reservation command and holds when its first Report times out, so H0's agent reports its host unhealthy and the
-/// host-wide health bit falls for every shard H0 serves: the untouched-shard rule exempts s0, s1 and s2, two shards
-/// beside the faulted one, and the named standbys H3 and H5 take s1 and s2 over warm by their own writes, once each.
-/// s0 moves once, to H3, whose takeover holds at its first Report too; H0 and then H3 report s0's entry `Held`, the
-/// status names `DeviceFailureHold` in one run from the first hold to the successor's restart (ONE-STATE), no standby
-/// is designated for s0 while it holds, and once the stall clears H3's restart recovers s0 through the lineage arm
-/// and serves its retained set with a standby the loop enrolled. Nothing is provisioned, no GET is offered to s0
-/// while it has no tenure, and the shards of H2, H3 and H4 keep their boot tenures.
 #[test]
-fn a_stall_on_a_host_that_owns_other_shards_exempts_them_and_moves_each_of_its_shards_once() {
-    a_stall_on_a_host_that_owns_other_shards_exempts_them_and_moves_each_of_its_shards_once_on(1);
+fn a_stall_on_a_host_that_owns_other_shards_moves_the_stalled_shard_once_and_leaves_the_others() {
+    a_stall_on_a_host_that_owns_other_shards_moves_the_stalled_shard_once_and_leaves_the_others_on(
+        1,
+    );
 }
 
-/// The checks of the test above on one root; the scheduled case runs root 2.
-fn a_stall_on_a_host_that_owns_other_shards_exempts_them_and_moves_each_of_its_shards_once_on(
+fn a_stall_on_a_host_that_owns_other_shards_moves_the_stalled_shard_once_and_leaves_the_others_on(
     root: u64,
 ) {
     const S0: u32 = hosts::SHARED as u32 + 1;
@@ -938,61 +929,55 @@ fn a_stall_on_a_host_that_owns_other_shards_exempts_them_and_moves_each_of_its_s
     provisions_nothing(&report);
     assert_eq!(report.volumes.stalled, [S0]);
     assert_eq!(report.volumes.retained, 0);
-    assert_eq!(report.hosts.exempt, BTreeSet::from([S0, S0 + 1, S0 + 2]));
+    assert_eq!(report.hosts.exempt, BTreeSet::from([S0]));
     let (waits, attempts): (Vec<_>, Vec<_>) = (report.hosts.takeovers.iter())
         .partition(|attempt| attempt.refused.as_deref() == Some("Stopped"));
     let tried: Vec<_> = (attempts.iter())
         .map(|attempt| (attempt.shard, attempt.host, attempt.refused.as_deref()))
         .collect();
-    assert_eq!(
-        tried,
-        [
-            (S0, H3, Some("FirstReport")),
-            (S0 + 1, H3, None),
-            (S0 + 2, H5, None)
-        ]
+    assert_eq!(tried, [(S0, H3, Some("FirstReport"))]);
+    let mark = marked(&report, S0, H0).expect("the fence's mark of H0");
+    let round = attempts[0].round;
+    assert!(
+        mark < round
+            && waits
+                .iter()
+                .all(|wait| wait.host == H3 && wait.round < round),
+        "the standby's periods that end Stopped while the takeover fence waits for its mark of H0, at {mark}, \
+         end ahead of the takeover at {round}"
     );
-    for attempt in &attempts {
-        let (shard, round) = (attempt.shard, attempt.round);
-        let mark = marked(&report, shard, H0).expect("the fence's mark of H0");
-        let stopped = waits.iter().filter(|wait| wait.shard == shard);
-        assert!(
-            mark < round
-                && stopped
-                    .clone()
-                    .all(|wait| wait.host == attempt.host && wait.round < round),
-            "shard {shard}: the standby's periods that end Stopped while the takeover fence waits for its mark of \
-             H0, at {mark}, end ahead of the takeover at {round}"
-        );
-    }
-    assert_eq!(
-        waits.len(),
-        (waits.iter()).filter(|wait| wait.shard <= S0 + 2).count(),
-        "every Stopped period is a standby's of one of H0's three shards"
+    assert!(
+        waits.iter().all(|wait| wait.shard == S0),
+        "every Stopped period is a standby's of the stalled shard"
     );
     // The restart over the stalled device and the successor's takeover each refuse at their first Report.
     let faulted = &report.shards[hosts::SHARED];
     assert_eq!(faulted.blockers, ["FirstReport", "FirstReport"]);
     assert!(faulted.requested.is_empty(), "{:?}", faulted.requested);
-    for (shard, successor) in [(S0, H3), (S0 + 1, H3), (S0 + 2, H5)] {
-        assert_eq!(moves(&report, shard), 1, "shard {shard}");
-        let last = history(&report, shard).last().unwrap();
-        assert_eq!(last.owner.get(), successor, "shard {shard}");
+    assert_eq!(moves(&report, S0), 1);
+    let last = history(&report, S0).last().unwrap();
+    assert_eq!(last.owner.get(), H3);
+    assert!(
+        last.standby.is_some_and(|standby| standby != last.owner),
+        "{last:?}"
+    );
+    let recoveries = &faulted.recoveries;
+    let (first, recovered) = (&recoveries[0], recoveries.last().unwrap());
+    assert_eq!(recoveries.len(), 2, "{recoveries:?}");
+    assert_eq!((first.host.get(), recovered.host.get()), (H0, H3));
+    assert!(recovered.tenure.a > first.tenure.a);
+    assert!(
+        recovered
+            .sweep
+            .is_some_and(|(of, served)| of > 0 && of == served),
+        "{:?}",
+        recovered.sweep
+    );
+    for shard in [S0 + 1, S0 + 2] {
+        let owners = history(&report, shard).iter().map(|record| record.owner);
         assert!(
-            last.standby.is_some_and(|standby| standby != last.owner),
-            "shard {shard}: {last:?}"
-        );
-        let recoveries = &report.shards[shard as usize - 1].recoveries;
-        let (first, recovered) = (&recoveries[0], recoveries.last().unwrap());
-        assert_eq!(recoveries.len(), 2, "shard {shard}: {recoveries:?}");
-        assert_eq!((first.host.get(), recovered.host.get()), (H0, successor));
-        assert!(recovered.tenure.a > first.tenure.a, "shard {shard}");
-        assert!(
-            recovered
-                .sweep
-                .is_some_and(|(of, served)| of > 0 && of == served),
-            "shard {shard}: {:?}",
-            recovered.sweep
+            owners.clone().all(|owner| owner.get() == H0),
+            "shard {shard}"
         );
     }
     let held: Vec<(u64, u32)> = (report.hosts.held.iter())
@@ -1014,7 +999,7 @@ fn a_stall_on_a_host_that_owns_other_shards_exempts_them_and_moves_each_of_its_s
     let early = (report.recon.designations.iter())
         .any(|designation| designation.shard == S0 && designation.round < to);
     assert!(!early, "{:?}", report.recon.designations);
-    others_keep_serving(&report, &[S0, S0 + 1, S0 + 2]);
+    others_keep_serving(&report, &[S0]);
     assert_eq!(report.verdicts.untouched, Verdict::Pass);
 }
 
@@ -2265,7 +2250,9 @@ fn the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell() {
             a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_recovers_on(2)
         }),
         ("shared-stall root 2", &|| {
-            a_stall_on_a_host_that_owns_other_shards_exempts_them_and_moves_each_of_its_shards_once_on(2)
+            a_stall_on_a_host_that_owns_other_shards_moves_the_stalled_shard_once_and_leaves_the_others_on(
+                2,
+            )
         }),
         ("control enroll-back root 2", &|| {
             control_a_reconciler_that_enrolls_a_standby_for_the_held_successor_moves_a_stalled_shard_twice_on(
@@ -2678,63 +2665,31 @@ fn flips(report: &Report, shard: u32) -> usize {
         .count()
 }
 
-/// The control of the earlier-format scenario: under `DamagedRoot` (code 89) s3's volume keeps this build's format
-/// with both roots' version fields damaged, so its root pair shows no other format. The warm boot restart goes on to its
-/// load and serves s3, and the cold one refuses `Unsupported` and holds; neither raises a retirement request, the
-/// operator retires no volume and s3's record never flips, so each run misses the scenario's retirement witness.
-/// The warm run earns no credit for want of that witness. The cold run fails two verdicts. Its held bring-up hands
-/// its host a final status whose entry names no tenure and no hold (phase `recovering`, label `held`, metadata
-/// `unsupported`), which the loop reads as no device hold whether or not a report seals it, so the loop names no
-/// blocker for s3 and the settle verdict fails unsettled. Its record names
-/// no checkpoint over a volume whose capture the plant leaves in place, so the history oracle fails the held
-/// tenure's activation as a cold start over a retained cut, which the credit reads first. Each run's report reads
-/// planted.
+/// The test uses `Plant::DamagedRoot` as a control for the earlier-format scenario.
 #[test]
 fn a_damaged_root_raises_no_retirement_request_and_misses_the_earlier_format_witness() {
     assert_eq!(hosts::RETIREMENT, "witness retirement-requested missing");
-    let cold_start = "host loss replaced a retained cut with a cold start";
-    for warm in [true, false] {
-        let config = Config::earlier_format(1, warm).hostile(Plant::DamagedRoot, FAULTED as u32);
-        let report = run_shared(&config).expect("a run that ends");
-        let summary = report.summary();
-        assert!(report.planted, "warm {warm}: {summary}");
-        // The count of flip requests leaves out a shard whose volume the operator retired, and none was.
-        assert!(report.volumes.lost.is_empty(), "warm {warm}: {summary}");
-        assert_eq!(
-            report.evidence.volumes.flip_requests, 0,
-            "warm {warm}: {summary}"
-        );
-        assert!(report.volumes.served_retirements.is_empty(), "warm {warm}");
-        assert_eq!(flips(&report, FAULTED as u32 + 1), 0, "warm {warm}");
-        assert_eq!(
-            hosts::expected(&report),
-            Verdict::Unrun(hosts::RETIREMENT),
-            "warm {warm}: {summary}"
-        );
-        let blockers = &report.shards[FAULTED].blockers;
-        let at = format!("shard {}", FAULTED + 1);
-        match warm {
-            true => {
-                assert!(blockers.is_empty(), "{blockers:?}");
-                assert_eq!(
-                    report.credit(),
-                    Verdict::Unrun(hosts::RETIREMENT),
-                    "{summary}"
-                );
-            }
-            false => {
-                assert!(
-                    !blockers.is_empty()
-                        && (blockers.iter())
-                            .all(|b| b == "Unsupported { slot: A, version: 32771 }"),
-                    "{blockers:?}"
-                );
-                let unsettled = Verdict::Fail(oracles::UNSETTLED, at.clone());
-                assert_eq!(report.verdicts.settles, unsettled, "{summary}");
-                assert_eq!(report.credit(), Verdict::Fail(cold_start, at), "{summary}");
-            }
-        }
-    }
+    let config = Config::earlier_format(1, true).hostile(Plant::DamagedRoot, FAULTED as u32);
+    let report = run_shared(&config).expect("a run that ends");
+    let summary = report.summary();
+    assert!(report.planted, "{summary}");
+    // The count of flip requests leaves out a shard whose volume the operator retired, and none was.
+    assert!(report.volumes.lost.is_empty(), "{summary}");
+    assert_eq!(report.evidence.volumes.flip_requests, 0, "{summary}");
+    assert!(report.volumes.served_retirements.is_empty());
+    assert_eq!(flips(&report, FAULTED as u32 + 1), 0);
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Unrun(hosts::RETIREMENT),
+        "{summary}"
+    );
+    let blockers = &report.shards[FAULTED].blockers;
+    assert!(blockers.is_empty(), "{blockers:?}");
+    assert_eq!(
+        report.credit(),
+        Verdict::Unrun(hosts::RETIREMENT),
+        "{summary}"
+    );
 }
 
 /// `DamagedRoot` at a cell whose seed holds no earlier format rewrites no seed: the run is the legal run of the

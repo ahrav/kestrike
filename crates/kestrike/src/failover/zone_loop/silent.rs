@@ -25,8 +25,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::evidence::Pair;
 use crate::failover::records::{Host, Reach, VolumeId};
-use crate::failover::report::Health;
+use crate::failover::report::{Health, Phase, held_tenure};
+use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
+use crate::failover::zone_loop::config::OWNER_REPORT_US;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::Observation;
 use crate::net::ownership::Shard;
@@ -89,13 +91,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Some(&view.hosts[at])
         };
         let verdict = |host: Host| seen(host).map(|seen| seen.verdict);
-        let owner_of = |host: Host| {
+        let owner_of = |host: Host, serves: bool| {
             if owner_unread {
                 return Some(HostEvidence::Live);
             }
             let seen = seen(host)?;
             let health = seen.report.as_ref().and_then(|report| report.host.health);
-            (health != Some(Health::Unhealthy)).then_some(seen.verdict)
+            (serves || health != Some(Health::Unhealthy)).then_some(seen.verdict)
         };
         let stands = |(verdict, host): (Option<HostEvidence>, Host)| match verdict {
             Some(HostEvidence::Live) => true,
@@ -105,7 +107,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         for held in &view.shards {
             let Ok(records) = &held.records else {
                 let kept = runs.get(&held.shard).is_some_and(|run| {
-                    stands((owner_of(run.owner), run.owner))
+                    stands((owner_of(run.owner, false), run.owner))
                         && stands((verdict(run.standby), run.standby))
                 });
                 if !kept {
@@ -129,7 +131,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let (holder, volume) = (records.record.owner, records.record.active);
             let named = (holder, standby, volume, enrolled);
             let run = run.filter(|run| (run.owner, run.standby, run.volume, run.enrolled) == named);
-            let owner = owner_of(holder);
+            let tenure = held_tenure(Target::of(&records.record));
+            let serves = records.entries.iter().any(|(host, entry)| {
+                *host == holder
+                    && entry.volume == volume
+                    && entry.phase == Some(Phase::Serving)
+                    && tenure.is_some()
+                    && entry.tenure == tenure
+                    && (entry.report_age_us).is_some_and(|age| age <= OWNER_REPORT_US)
+            });
+            let owner = owner_of(holder, serves);
             match (owner, verdict(standby)) {
                 (Some(HostEvidence::Live), Some(HostEvidence::Live)) => {}
                 (owner, named)
