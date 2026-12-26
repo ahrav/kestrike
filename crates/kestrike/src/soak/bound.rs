@@ -298,9 +298,8 @@ const _: () = assert!(OBJECT_RIGHTS > SMOKE.pressure + SHAPE.read_ops as usize);
 /// its first step, a zero patience parks the stop at the first quiesce that
 /// reports the controller still stopping, a pressure at or past the ledger
 /// capacity holds leases the ledger refuses and loops that long over keys
-/// it cannot acquire.
-///
-/// `pressure` leases, `SHAPE.read_ops` live reads, and one open fill occupy `held` ledger entries. `Soak::read` needs one spare entry to pass `room` before calling `Volume::read`.
+/// it cannot acquire. The checks read no attach shape, so they stand ahead of the first build; [`admit_reads`]
+/// holds the bounds that count a shape's read operations.
 ///
 /// # Errors
 ///
@@ -318,7 +317,30 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
             config.pressure, config.capacity
         ));
     }
-    let read_ops = SHAPE.read_ops as usize;
+    let reachable = bound
+        .slots
+        .checked_mul(OBJECT_RIGHTS)
+        .ok_or("slots: past the address space")?;
+    if config.capacity > reachable {
+        return Err(format!(
+            "capacity: {} past the {reachable} leases and reads the volume can hold",
+            config.capacity
+        ));
+    }
+    Ok(())
+}
+
+/// The bounds that count the read operations of `shape`, the shape the run serves under. `pressure` leases,
+/// `shape.read_ops` live reads, and one open fill occupy `held` ledger entries. `Soak::read` needs one spare entry
+/// to pass `room` before calling `Volume::read`. [`attach_and_drive`] evaluates them behind the attach whose
+/// grant selects the shape and ahead of the attempt's bump, so a first build under another shape refuses nothing
+/// of them.
+///
+/// # Errors
+///
+/// The refused field.
+pub(super) fn admit_reads(config: &SoakConfig, shape: &AttachShape) -> Result<(), String> {
+    let read_ops = shape.read_ops as usize;
     let held = config
         .pressure
         .checked_add(read_ops + 1)
@@ -333,16 +355,6 @@ pub(super) fn admit(config: &SoakConfig, bound: &BoundConfig) -> Result<(), Stri
         return Err(format!(
             "capacity: {} at or below the {held} entries that {} leases, the attach shape's {read_ops} read operations and one fill hold at once",
             config.capacity, config.pressure
-        ));
-    }
-    let reachable = bound
-        .slots
-        .checked_mul(OBJECT_RIGHTS)
-        .ok_or("slots: past the address space")?;
-    if config.capacity > reachable {
-        return Err(format!(
-            "capacity: {} past the {reachable} leases and reads the volume can hold",
-            config.capacity
         ));
     }
     Ok(())
@@ -640,7 +652,7 @@ pub(super) fn storage_indexed<P: Platform>(
 ///
 /// Before `storage.register()`, `shape_admitted` checks the attach with `AttachShape::admit_granted`.
 /// The `nvme` kind expects a table depth of 24 and 131,072-byte buffers. The `ebs` and `hdd` kinds expect [`AttachShape::EBS`].
-/// After `receipted` succeeds, the run calls `admit`, and `storage` calls it again for each build; `admit` requires `config.capacity > config.pressure + AttachShape::EBS.read_ops + 1`, whatever shape the device's grant selects.
+/// The run calls `admit` once `receipted` succeeds, and `storage` calls it again for each build; behind the attach `attach_and_drive` holds the run to `admit_reads` under the shape it serves under, which requires `config.capacity > config.pressure + shape.read_ops + 1`.
 /// `arena_with` maps 2 MiB hugepages on NUMA node 0. With a reservation pool of two 4 KiB buffers, its pools take 23,093,248 bytes under `AttachShape::EBS`, which rounds up to twelve hugepages, and 3,170,304 bytes under the shape a grant of 131,072 bytes selects, which rounds up to two.
 ///
 /// ```compile_fail,E0308
@@ -970,7 +982,7 @@ pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
     let selected = match AttachShape::granted(&disk, CHUNK) {
         Ok(selected) if selected != first_shape => selected,
         _ => {
-            let first = (first_shape, Ok(()));
+            let first = (first_shape, admit_reads(&config, &first_shape));
             let (outcome, watchdog) = drive_under(
                 &mut storage,
                 &arena,
@@ -1012,7 +1024,10 @@ pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
         &arena,
         registration,
         disk,
-        (selected, same),
+        (
+            selected,
+            same.and_then(|()| admit_reads(&config, &selected)),
+        ),
         config,
         under,
         bound,

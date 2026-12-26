@@ -187,7 +187,8 @@ pub struct SoakConfig {
     /// The largest body a fill draws; every fill carries no metadata.
     pub body_cap: usize,
     /// Ledger capacity: held leases, live reads and the open fill at once.
-    /// `bound::admit` requires `capacity > pressure + SHAPE.read_ops + 1`.
+    /// `bound::admit_reads` requires `capacity > pressure + read_ops + 1` for the read operations of the shape
+    /// the run serves under.
     pub capacity: usize,
     /// Leases the soak holds at most, below `capacity`.
     pub pressure: usize,

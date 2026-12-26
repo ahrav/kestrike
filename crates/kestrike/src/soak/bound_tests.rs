@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::bound::{
-    Attaching, BoundConfig, CHUNK, OBJECT_RIGHTS, SMOKE_BOUND, SPDK, admit, arena_with, attach,
-    attach_and_drive, conclude, drain, drive, early_exit, inspection_arena, recovery, release,
-    shape_admitted, storage, storage_config, storage_indexed,
+    Attaching, BoundConfig, CHUNK, OBJECT_RIGHTS, SMOKE_BOUND, SPDK, admit, admit_reads,
+    arena_with, attach, attach_and_drive, conclude, drain, drive, early_exit, inspection_arena,
+    recovery, release, shape_admitted, storage, storage_config, storage_indexed,
 };
 use super::stepped::{Stepped, Trace};
 use super::store::session;
@@ -1075,7 +1075,7 @@ fn a_ledger_capacity_the_workload_s_held_entries_fill_is_a_configuration_error()
         capacity: held,
         ..SMOKE
     };
-    let error = admit(&filled, &QUICK_BOUND).expect_err("a capacity the held entries fill");
+    let error = admit_reads(&filled, &EBS).expect_err("a capacity the held entries fill");
     assert_eq!(
         error,
         format!(
@@ -1096,7 +1096,7 @@ fn a_ledger_capacity_the_workload_s_held_entries_fill_is_a_configuration_error()
                 capacity,
                 ..SMOKE
             };
-            let refused = admit(&config, &QUICK_BOUND).err().map(|error| {
+            let refused = admit_reads(&config, &EBS).err().map(|error| {
                 error.starts_with(&format!(
                     "capacity: {capacity} at or below the {held} entries"
                 ))
@@ -1114,7 +1114,7 @@ fn a_ledger_capacity_the_workload_s_held_entries_fill_is_a_configuration_error()
         ..SMOKE
     };
     assert_eq!(
-        admit(&wide, &QUICK_BOUND),
+        admit_reads(&wide, &EBS),
         Err("pressure: past the address space".to_owned())
     );
 }
@@ -1343,7 +1343,7 @@ fn a_pressure_burst_on_one_key_reaches_the_volume_s_refusal_with_a_read_on_every
             pressure,
             ..PATIENT
         };
-        let admitted = admit(&config, &SMOKE_BOUND);
+        let admitted = admit_reads(&config, &EBS);
         if reaches {
             assert_eq!(admitted, Ok(()), "pressure {pressure}");
         } else {
@@ -1733,14 +1733,7 @@ fn the_smoke_workload_over_a_reserving_driver_reaches_the_smoke_profile_s_witnes
     let mut storage = smoke_storage();
     let arena = sim_arena();
     {
-        // The smoke's workload with a window cut at 40 settled operations where the smoke cuts at 64. Under the
-        // shape's 40 read operations the first cut at 64 settled operations is over a live read, so no cut with no
-        // read live runs ahead of it, which the premise below asks for.
-        let config = SoakConfig {
-            cut_every: 40,
-            ..SMOKE
-        };
-        let (mut soak, control, registry) = reserved_soak(&storage, &arena, config);
+        let (mut soak, control, registry) = reserved_soak(&storage, &arena, SMOKE);
         assert_eq!(
             soak.volume.write_share(),
             5,
@@ -1751,19 +1744,12 @@ fn the_smoke_workload_over_a_reserving_driver_reaches_the_smoke_profile_s_witnes
             Some(&gate_log()[..]),
             "the gate registered, acquired and read its Report"
         );
-        let (mut healed_at, mut held_at, mut quiet_at) = (None, None, None);
+        let (mut healed_at, mut held_at) = (None, None);
         for step in 0..2_000 {
             let (before, cuts) = (soak.witnesses(), soak.windows());
             let _ = soak.step();
             let after = soak.witnesses();
             let (cut, live) = (soak.windows() > cuts, soak.reads.len());
-            if cut && live == 0 && !before.held_read {
-                assert!(
-                    !after.held_read,
-                    "step {step}: a cut with no read live leaves the witness unset"
-                );
-                quiet_at = quiet_at.or(Some(step));
-            }
             if after.healed && !before.healed {
                 let read = soak.heal.expect("a heal read was issued");
                 assert!(
@@ -1781,10 +1767,6 @@ fn the_smoke_workload_over_a_reserving_driver_reaches_the_smoke_profile_s_witnes
                 held_at = Some(step);
             }
         }
-        assert!(
-            matches!((quiet_at, held_at), (Some(quiet), Some(held)) if quiet < held),
-            "premise: a cut with no read live, at step {quiet_at:?}, ran ahead of the first cut over a live read, at step {held_at:?}"
-        );
         assert_eq!(soak.failure(), None);
         let reached = soak.witnesses();
         assert!(
@@ -1868,6 +1850,41 @@ fn the_smoke_workload_over_a_reserving_driver_reaches_the_smoke_profile_s_witnes
     }
     assert_eq!(drain(&mut storage), Ok(()));
     assert_eq!(storage.phase(), Phase::Drained);
+}
+
+/// A cut with no read live leaves the `held_read` witness unset. The smoke's workload runs here with a window cut
+/// at 40 settled operations where `SMOKE` cuts at 64: under the shape's 40 read operations the first cut at 64
+/// is over a live read, so no cut with no read live runs ahead of it, and at 40 one does.
+#[test]
+fn a_cut_of_the_smoke_workload_with_no_read_live_leaves_the_held_read_witness_unset() {
+    let (storage, arena) = (smoke_storage(), sim_arena());
+    let config = SoakConfig {
+        cut_every: 40,
+        ..SMOKE
+    };
+    let (mut soak, _control, _registry) = reserved_soak(&storage, &arena, config);
+    let (mut held_at, mut quiet_at) = (None, None);
+    for step in 0..2_000 {
+        let (before, cuts) = (soak.witnesses(), soak.windows());
+        let _ = soak.step();
+        let after = soak.witnesses();
+        let (cut, live) = (soak.windows() > cuts, soak.reads.len());
+        if cut && live == 0 && !before.held_read {
+            assert!(
+                !after.held_read,
+                "step {step}: a cut with no read live leaves the witness unset"
+            );
+            quiet_at = quiet_at.or(Some(step));
+        }
+        if after.held_read && !before.held_read {
+            held_at = Some(step);
+        }
+    }
+    assert!(
+        matches!((quiet_at, held_at), (Some(quiet), Some(held)) if quiet < held),
+        "premise: a cut with no read live, at step {quiet_at:?}, ran ahead of the first cut over a live read, at step {held_at:?}"
+    );
+    assert_eq!(soak.failure(), None);
 }
 
 #[test]
@@ -4291,6 +4308,7 @@ struct Steps {
     builds: Vec<(AttachShape, Log)>,
     first: Log,
     first_shape: AttachShape,
+    config: SoakConfig,
     receipt: Vec<u8>,
     served_buffer: Option<u32>,
     seen_at_second: Option<(usize, bool)>,
@@ -4332,6 +4350,7 @@ impl Steps {
             builds: Vec::new(),
             first: first.clone(),
             first_shape: EBS,
+            config: PATIENT,
             receipt: Vec::new(),
             served_buffer: None,
             seen_at_second: None,
@@ -4455,11 +4474,12 @@ fn attached_with<'c>(
 ) -> Result<Result<Option<SoakFailure>, String>, String> {
     let env = Environment::detached();
     let mut receipt = Vec::new();
+    let config = steps.config;
     let ended = attach_and_drive(
         &env,
         built,
         steps,
-        PATIENT,
+        config,
         (serving(), begin),
         &QUICK_BOUND,
         &mut receipt,
@@ -4684,6 +4704,56 @@ fn a_run_of_the_ebs_kind_over_a_262_144_grant_attaches_once_at_40() {
         || {
             let first = AttachShape::expected(DeviceKind::Ebs, CHUNK);
             attaches_once("scripted:soak-one-attach", first, 262_144, 40, 262_144);
+        },
+    );
+}
+
+/// The rights of a key and the ledger's capacity are held to the read operations of the shape the run serves
+/// under. A ledger of 16 entries at a pressure of 4 holds the 13 entries of the shape a 131,072 grant selects
+/// and not the 45 of the `ebs` shape. The checks ahead of the first build read no shape and pass it, so a first
+/// build under the `ebs` shape refuses no ledger of the shape the grant then selects.
+#[test]
+fn a_ledger_of_16_entries_at_a_pressure_of_4_is_admitted_under_the_shape_a_131_072_grant_selects_and_refused_under_the_ebs_shape()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_ledger_of_16_entries_at_a_pressure_of_4_is_admitted_under_the_shape_a_131_072_grant_selects_and_refused_under_the_ebs_shape",
+        Duration::from_secs(120),
+        || {
+            let config = SoakConfig {
+                capacity: 16,
+                ..PATIENT
+            };
+            assert_eq!(config.pressure, 4, "premise: the smoke's pressure");
+            assert_eq!(
+                admit(&config, &QUICK_BOUND),
+                Ok(()),
+                "the checks ahead of the first build read no shape"
+            );
+            let grant = (QUEUE_ENTRIES, 131_072);
+            let (storage, mut steps) =
+                first_steps("scripted:soak-ledger-smaller-shape", &[grant, grant]);
+            steps.config = config;
+            let outcome = attached_over(&mut steps, storage)
+                .expect("the controller stopped, so the run hands its outcome back");
+            assert_eq!(
+                (outcome, steps.served_buffer),
+                (Ok(Some(SoakFailure::NeverServing)), Some(131_072)),
+                "under the shape a 131,072 grant selects the soak ran its workload and closed its volume"
+            );
+            assert_eq!(steps.requests, [40, 24]);
+            let grant = (QUEUE_ENTRIES, 262_144);
+            let (storage, mut steps) = first_steps("scripted:soak-ledger-ebs-shape", &[grant]);
+            steps.config = config;
+            let outcome = attached_over(&mut steps, storage)
+                .expect("the controller stopped, so the run hands its outcome back");
+            assert_eq!(
+                outcome,
+                Err("capacity: 16 at or below the 45 entries that 4 leases, the attach shape's 40 read \
+                     operations and one fill hold at once"
+                    .to_owned())
+            );
+            assert_eq!(steps.requests, [40], "no second attach");
+            assert_no_run_line(&steps);
         },
     );
 }

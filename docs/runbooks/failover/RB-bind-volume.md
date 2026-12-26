@@ -250,7 +250,7 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   receipt with its room unread, and so
   does a pipe, a terminal or another character device that stands as the receipt.
   The receipt grows by one cut line a window with no cap and no rotation: a test build over the simulated
-  device wrote about 22 kB a second (79 MB an hour), and no run on a device has measured the rate there.
+  device wrote 22.2 to 22.5 kB a second (80 to 81 MB an hour), and no run on a device has measured the rate there.
 - A failed run prints three lines on standard error: the failure, `kestrike-soak: cause:` with the sentence
   that states why the run failed, and `kestrike-soak: remedy:` with the one act the failure asks for. The act
   is one of three. The run proves nothing and runs again (`Inconclusive`, `Interrupted`, `NeverServing`),
@@ -308,11 +308,15 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   it for a write that a power loss cuts, and neither the file system's type nor the acceptance mode's capture
   of the cache volume shows it. Where no such statement stands: `TBD - BLOCKS EXECUTION`, and escalate to
   `{escalation_owner}` ahead of the first soak.
-- The pages: at every `KESTRIKE_N_REG` the run admits the soak's arena maps twelve 2 MiB hugepages on NUMA node 0;
-  in IOMMU mode its registration needs a memlock limit of at least the arena's extent, 24 MiB, with room beside
+- The pages: at every `KESTRIKE_N_REG` the run admits, the soak's arena built under the `ebs` attach shape maps
+  twelve 2 MiB hugepages on NUMA node 0; in IOMMU mode its registration needs a memlock limit of at least the
+  arena's extent, 24 MiB, with room beside
   it for the memory DPDK itself locks for the device. That limit is the soft `RLIMIT_MEMLOCK` of the running
   thread, and a thread that holds `CAP_IPC_LOCK` effective in the initial user namespace has none; the
-  capability in a child user namespace keeps the soft limit. DPDK's own allocations draw from the same
+  capability in a child user namespace keeps the soft limit. The build under the `ebs` shape is every run's first
+  over this runbook's volume. Where the device's grant then selects a smaller shape, the run releases that arena
+  before it maps the next one, so the two do not add: for buffers of 131,072 bytes and two reservation buffers of
+  4 KiB it maps two hugepages. DPDK's own allocations draw from the same
   hugepage pool; no run on a device has measured either. An `arena:` line whose `Map` failed for lack of memory, or whose
   `Populate` failed with a bad address, names the pages asked for, their size, the nodes and the error, and,
   unless it holds the words `arena rollback retained`, the act: reserve that many free pages of that
