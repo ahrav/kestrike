@@ -42,6 +42,7 @@ struct Script {
     options: Option<Options>,
     /// Each native log the coordinator had these steps replay.
     replayed: Vec<String>,
+    captures: bool,
 }
 
 impl Script {
@@ -55,6 +56,7 @@ impl Script {
             steps: Vec::new(),
             options: None,
             replayed: Vec::new(),
+            captures: true,
         }
     }
 
@@ -113,6 +115,10 @@ impl EnvSteps for Script {
         };
         self.options = Some(options);
         (self.init, "probe report\n".into())
+    }
+
+    fn captures(&mut self) -> bool {
+        self.captures
     }
 
     fn replay(&mut self, log: &str) {
@@ -582,4 +588,50 @@ fn an_initialization_replays_its_native_log_unless_its_caller_keeps_it() {
         assert_eq!(keeping.replayed, [""; 0], "init {init}: no replay");
         assert_eq!(kept, "ahead\nprobe report\n", "init {init}: the kept log");
     }
+}
+
+#[test]
+fn a_kept_log_with_no_capture_stream_refuses_ahead_of_the_reservation_s_spend_and_of_every_step() {
+    let uncaptured = || Script {
+        captures: false,
+        ..Script::healthy(CORE)
+    };
+    let mut script = uncaptured();
+    let latch = Arc::clone(&script.latch);
+    let mut reserved = Reservation::of(&latch);
+    let mut kept = String::from("ahead\n");
+    let refused = Environment::initialize_with(
+        &config(&[]),
+        &mut script,
+        Some(&mut reserved),
+        Some(&mut kept),
+    );
+    assert_eq!(refused.err(), Some(EnvError::Capture));
+    assert!(!EnvError::Capture.probed());
+    assert_eq!(script.steps, [], "the refusal precedes every native step");
+    assert_eq!(
+        (script.replayed.len(), kept.as_str()),
+        (0, "ahead\n"),
+        "the refusal writes no log"
+    );
+    assert!(
+        reserved.is_some(),
+        "the refusal leaves the caller's reservation in its slot"
+    );
+    drop(reserved);
+    assert!(
+        !latch.load(Ordering::Acquire),
+        "the reservation dropped unspent clears the latch"
+    );
+    let mut kept = String::new();
+    let unreserved =
+        Environment::initialize_with(&config(&[]), &mut uncaptured(), None, Some(&mut kept));
+    assert_eq!(unreserved.err(), Some(EnvError::Capture));
+    let mut replaying = uncaptured();
+    let came_up = Environment::initialize_with(&config(&[]), &mut replaying, None, None);
+    assert!(
+        came_up.is_ok(),
+        "a caller that keeps no log starts as before"
+    );
+    assert_eq!(replaying.replayed, ["probe report\n"]);
 }

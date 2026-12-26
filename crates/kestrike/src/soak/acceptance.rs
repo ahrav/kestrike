@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, startup_notice,
-    torn_down,
+    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, started_within,
+    startup_notice, torn_down,
 };
 use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
@@ -161,7 +161,18 @@ pub fn selected<T>(
     soak: impl FnOnce() -> T,
     acceptance: impl FnOnce(&std::ffi::OsStr) -> T,
 ) -> std::io::Result<Selected<T>> {
-    limits_as_errors()?;
+    selected_behind(limits_as_errors, words, selector, soak, acceptance)
+}
+
+/// `selected_behind` returns the error of `install` before it reads `words`.
+pub(super) fn selected_behind<T>(
+    install: impl FnOnce() -> std::io::Result<()>,
+    words: impl IntoIterator<Item = std::ffi::OsString>,
+    selector: Option<&std::ffi::OsStr>,
+    soak: impl FnOnce() -> T,
+    acceptance: impl FnOnce(&std::ffi::OsStr) -> T,
+) -> std::io::Result<Selected<T>> {
+    install()?;
     let words: Vec<std::ffi::OsString> = words.into_iter().collect();
     if crate::version::asked(&words) {
         return Ok(Selected::Version);
@@ -273,11 +284,15 @@ pub(super) fn opened(
     let core = current_cpu().ok_or("the current CPU")?;
     let limits = limits()?;
     let arena = inspection_arena(LinuxPlatform, limits)?;
-    let env = match Environment::initialize(&EnvConfig {
+    let config = EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
         allowed: &allowed,
-    }) {
+    };
+    let initialized = started_within(std::io::stderr().as_fd(), SMOKE.patience, |log| {
+        Environment::initialize_reserved(&config, &mut None, Some(log))
+    });
+    let env = match initialized {
         Ok(env) => env,
         Err(error) => {
             return Err(behind(format!("environment: {error:?}"), release(arena)).into());

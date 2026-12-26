@@ -381,12 +381,22 @@ pub fn startup_notice(line: impl std::fmt::Display) {
 pub(super) fn started(
     initialize: impl FnOnce(&mut String) -> Result<Environment, EnvError>,
 ) -> Result<Environment, EnvError> {
+    use std::os::fd::AsFd;
+    started_within(std::io::stderr().as_fd(), STARTUP_PATIENCE, initialize)
+}
+
+pub(super) fn started_within<T, E>(
+    stream: std::os::fd::BorrowedFd<'_>,
+    patience: Duration,
+    initialize: impl FnOnce(&mut String) -> Result<T, E>,
+) -> Result<T, E> {
     let mut log = String::new();
-    let env = initialize(&mut log);
+    let initialized = initialize(&mut log);
     if !log.is_empty() {
-        startup_notice(log.trim_end_matches('\n'));
+        let lines = log.strip_suffix('\n').unwrap_or(&log);
+        let _ = said(stream, &lines, patience);
     }
-    env
+    initialized
 }
 
 /// Writes `line` and its newline to `stream` as [`complain`] writes a line to standard error, within `patience`.
