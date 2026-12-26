@@ -831,6 +831,10 @@ fn management_over_a_route_to_0_0_0_0_that_is_no_default_route_lists_no_default(
 
 #[test]
 fn ipv6_routes_in_a_namespace_with_no_ipv6_address_need_their_table_witness() {
+    // The entry the kernel lists at the root of an IPv6 table. A namespace with no IPv6 route lists
+    // one for the main table and one for the local table, and nothing else.
+    const ROOT6: &str = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 \
+                         00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n";
     let default6 = "default via fe80::1 metric 5 pref medium";
     for (routes6, expected) in [
         (format!("{default6}\n"), short(&[])),
@@ -839,6 +843,7 @@ fn ipv6_routes_in_a_namespace_with_no_ipv6_address_need_their_table_witness() {
         let fixture = Fixture::new(512);
         let kernel = FakeKernel::new(&fixture.host);
         fixture.file("proc/thread-self/net/if_inet6", "");
+        fixture.file("proc/thread-self/net/ipv6_route", &ROOT6.repeat(2));
         let refusal = match routes6.is_empty() {
             true => Ok(()),
             false => Err(EniError::Unverifiable("routes")),

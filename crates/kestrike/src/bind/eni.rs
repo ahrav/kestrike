@@ -77,15 +77,27 @@
 //! listing of every table prints with its `table` word, the capture judges
 //! the IPv6 listings by a witness of their own, and refuses with
 //! `"tables"` where no route of either, with no `encap` block, lists a
-//! `table`. A namespace with no IPv6 address may hold no IPv6 route at
-//! all, and there the IPv6 listings refuse nothing: an IPv6 route of the
-//! device that such a namespace holds in a table the listing left out is
-//! not seen. The capture drops what the kernel derives: the `secondary` and `dynamic`
+//! `table`. A namespace with no IPv6 address can hold an IPv6 route all
+//! the same: a device that is up with IPv6 enabled takes one, and holds
+//! the kernel's `multicast ff00::/8` in the local table. On a host with
+//! IPv6, where the IPv6 listings hold no witness and the namespace no
+//! address, the capture therefore reads, behind both programs' end, the
+//! kernel's own listing of the routes of every IPv6 table, `ipv6_route`
+//! (see `settled_table`), which no table's name narrows and which rests
+//! on the state of no one device. Where that listing holds a route, or
+//! cannot be read, the capture refuses with `"tables"`, as beside an
+//! address; where it holds nothing but the entry the kernel keeps at each
+//! table's root (see `null_entry6`), no listing left an IPv6 route out,
+//! and the IPv6 listings refuse nothing. A namespace with no IPv6 address
+//! that holds an IPv6 route and none outside the main table therefore
+//! refuses beside listings of every table, as a namespace does whose only
+//! IPv6 addresses hold no local-table entry. The capture drops what the kernel derives: the `secondary` and `dynamic`
 //! flags, the `valid_lft` and `preferred_lft` lifetimes, which replay renews
 //! to forever, the `linkdown` and `dead` route flags, the local table's
 //! `proto kernel` entries of the device's local and broadcast addresses, and
-//! the kernel's IPv6 entries of its one link-local address: `fe80::/64`, its
-//! `local` entry and `multicast ff00::/8`. It refuses every other address
+//! the kernel's own IPv6 entries: `fe80::/64` and the `local` entry of its
+//! one link-local address, and `multicast ff00::/8`, which a device that is
+//! up holds with or without an address. It refuses every other address
 //! word, including another scope, any label other than the device's name,
 //! `peer` and `deprecated`, any other route of the device in either family,
 //! an IPv4 rule naming the device by its name or an altname, or one of its
@@ -249,6 +261,21 @@ fn settled_table(net: &Path, table: &str) -> io::Result<String> {
     Err(io::Error::other(
         "no two listings of the table under a still census agreed",
     ))
+}
+
+/// Whether `line` of `ipv6_route` under `proc/thread-self/net` reads as the entry the kernel keeps at the root of
+/// each IPv6 table and lists with the table's routes: the destination `::/0` at the metric `ffffffff` with the
+/// flags `00200200`, those of a reject route with no next hop. Beside that entry the kernel gives those flags to
+/// a route it holds as a reject route, whose next hop it puts on the loopback device, so a route a caller wrote
+/// that lists in the same words is no route of an ENI, and a bind leaves it where it stands.
+fn null_entry6(line: &str) -> bool {
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    fields.len() == 10
+        && fields[0].len() == 32
+        && fields[0].bytes().all(|digit| digit == b'0')
+        && fields[1] == "00"
+        && fields[5] == "ffffffff"
+        && fields[8] == "00200200"
 }
 
 /// The `if_inet6` scope bits of host, link and site addresses. An address
@@ -598,13 +625,17 @@ pub enum EniError {
     /// the complete listing that names no device, a route line with
     /// whitespace outside ASCII, or an IPv6 route of the device other than
     /// the kernel's
-    /// link-local entries (`"routes"`), a line behind the first address or
+    /// own entries (`"routes"`), a line behind the first address or
     /// rule, or behind the first IPv6 rule or the link line, that no index
     /// leads, as the words behind a newline of an address's label, of the
     /// device name a rule selects by or of a
     /// link's alias print (`"text"`), IPv4 route listings in which no
     /// route without an `encap` block lists a `table`, as `ip` prints the
-    /// one table a host names `all` (`"tables"`), an IPv4 rule naming the device, one of its
+    /// one table a host names `all`, or such IPv6 route listings in a
+    /// network namespace that holds an IPv6 address, or, on a host with
+    /// IPv6, that holds none while the kernel's own listing of its IPv6
+    /// routes holds a route or
+    /// cannot be read (`"tables"`), an IPv4 rule naming the device, one of its
     /// altnames or one of its IPv4 addresses, or an IPv6 rule naming the
     /// device, one of its altnames or its link-local address (`"rules"`),
     /// an IPv6 address beyond one link-local address (`"ipv6"`), a master
@@ -1207,7 +1238,9 @@ impl Host {
     /// with the detail [`EniError::Unverifiable`] names, no route of the
     /// IPv4 route listings shows them to be of every table, or none of the
     /// IPv6 route listings in a network namespace that holds an IPv6
-    /// address (`"tables"`), or the host's uevent
+    /// address, or, on a host with IPv6, that holds none and whose IPv6
+    /// route table the kernel lists a route in or cannot be read
+    /// (`"tables"`), or the host's uevent
     /// counter is unreadable, is not a number or moved while the state was
     /// read (`"name"`).
     pub fn net_state(&self, kernel: &dyn Kernel, netdev: &str) -> Result<NetState, EniError> {
@@ -1276,7 +1309,10 @@ impl Host {
 
     /// The one pass of [`net_state_from`](Self::net_state_from): the
     /// device's sysfs entries, the IPv6 address table and the `ip`
-    /// listings, each read by the name `netdev`.
+    /// listings, each read by the name `netdev`, and behind them, where
+    /// the IPv6 listings hold no witness of their tables in a network
+    /// namespace with no IPv6 address, the kernel's IPv6 route table,
+    /// which decides whether that witness is asked.
     fn net_state_pass(
         &self,
         shows: IpShows<'_>,
@@ -1393,8 +1429,10 @@ impl Host {
         // cleanup bound. The two finishes follow one another, so the pair
         // ends within the later program's deadline and one cleanup bound for
         // each of the two. The IPv6
-        // run's failure is judged where its listing is read, behind every
-        // judgment of the IPv4 listing. Each answer of the capture waits for
+        // run's failure is judged where its listing is read: behind the
+        // judgment of each address and each route of the IPv4 listing, and
+        // ahead of the judgment of the IPv4 rules, of the words `ip -batch`
+        // takes and of the tables. Each answer of the capture waits for
         // both programs to end: a refusal of the IPv4 listing is answered
         // behind the IPv6 program's end, and a resolution of the ENI that
         // counts the capture inside its deadline answers `deadline` ahead of
@@ -1621,8 +1659,19 @@ impl Host {
         // own, in names files it reads on its own, so its listings are judged by a witness of their own:
         // each address of the namespace has an entry in the local table, so where the namespace holds an
         // IPv6 address a listing of every table holds a route that lists its table. A namespace with no
-        // IPv6 address may hold no IPv6 route, and its listings refuse nothing.
-        if !witnessed || (addressed6 && !witnessed6) {
+        // IPv6 address can hold an IPv6 route all the same, of this device among them. The kernel's own
+        // listing of the routes of every IPv6 table takes no table's name, so on a host with IPv6, where
+        // no witness stands and the namespace holds no address, that listing decides, read here, behind
+        // both programs' end: with a route in it, or unread, the witness is asked; with nothing but the
+        // entries the kernel keeps at its tables' roots, no listing left a route out, and the IPv6
+        // listings refuse nothing.
+        let routed6 = || {
+            ipv6 && match self.shown_table("ipv6_route") {
+                Ok(table) => table.lines().any(|line| !null_entry6(line)),
+                Err(_) => true,
+            }
+        };
+        if !witnessed || (!witnessed6 && (addressed6 || routed6())) {
             return Err(EniError::Unverifiable("tables"));
         }
         Ok(NetState {
@@ -2009,10 +2058,11 @@ fn spaced(line: &str) -> bool {
 /// address is `link_local`, and returns the device's names: `netdev` and
 /// every `altname` its link line lists. Each IPv6 route of the device must
 /// read, apart from the `linkdown` and `dead` flags, exactly as the kernel
-/// prints its own entry of that link-local address: the main table's
-/// `fe80::/64 proto kernel metric 256 pref medium`, the local table's `local`
-/// entry of the address at metric 0 and its `multicast ff00::/8` at metric
-/// 256. A route a user labels `proto kernel` with a gateway, next hops or
+/// prints one of its own entries: the main table's
+/// `fe80::/64 proto kernel metric 256 pref medium` and the local table's `local`
+/// entry of that link-local address at metric 0, and the local table's
+/// `multicast ff00::/8` at metric 256, which a device holds with or without
+/// an address. A route a user labels `proto kernel` with a gateway, next hops or
 /// another metric causes the check to fail, because the kernel regenerates
 /// only its own entries when the device returns. The check also fails if an
 /// IPv6 rule names the device by any of its names or its link-local address.
@@ -2122,9 +2172,10 @@ fn ipv6_state<'o>(
 
 /// Whether `listed`, the words of a line of the IPv6 listing by device,
 /// read, apart from the `linkdown` and `dead` flags, as the kernel prints
-/// an entry it derives from the device's one link-local address
-/// `link_local`: the main table's `fe80::/64` route, the local table's
-/// `local` entry of the address, and its `multicast ff00::/8`.
+/// an entry of its own for the device: the main table's `fe80::/64` route
+/// and the local table's `local` entry of the device's one link-local
+/// address `link_local`, and the local table's `multicast ff00::/8`, which
+/// a device holds with or without an address.
 fn derived_entry6(listed: &[&str], link_local: Option<Ipv6Addr>) -> bool {
     let words: Vec<&str> = (listed.iter().copied())
         .filter(|word| !matches!(*word, "linkdown" | "dead"))

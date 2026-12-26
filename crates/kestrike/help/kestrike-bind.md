@@ -236,8 +236,12 @@ that names a table `all`, and in a network namespace whose route
 listings hold no route outside the main table. A bind's second `ip`
 program lists the IPv6 routes and looks the word up on its own, so a
 bind judges its IPv6 listings by a route of their own that lists a
-`table`, where the network namespace holds an IPv6 address; in a
-namespace with no IPv6 address it asks nothing of them.
+`table`, where the network namespace holds an IPv6 address, and, on a
+host with IPv6, where it holds none and the kernel's own listing of its
+IPv6 routes, `/proc/net/ipv6_route`, holds a route or cannot be read: a
+namespace with no IPv6 address that holds an IPv6 route and none outside
+the main table binds no ENI. In a namespace with no IPv6 address and no
+IPv6 route, and on a host without IPv6, it asks nothing of them.
 
 What a release reads and cannot check stays with the host and the
 deployment. Each line states what a release does where it does not
@@ -530,9 +534,11 @@ with a tunnel encapsulation shows no listing of every table, whatever
 `table` it lists. Two
 interfaces in one subnet hold prefix routes under one destination, so
 give the ENI's addresses a `metric` of their own. Any other IPv6 route
-of the ENI than its default route and the kernel's entries of its
-link-local address also
-refuses with `routes`; an IPv4 or IPv6 rule
+of the ENI than its default route and the kernel's own entries, those
+of its link-local address and the local table's `multicast ff00::/8`,
+which an ENI that is up with no IPv6 address holds as well, also
+refuses with `routes`, and with `tables` where the IPv6 listings are
+those of a table named `all` and leave it out; an IPv4 or IPv6 rule
 naming the ENI, one of its altnames or one of its addresses refuses with
 `rules`. Behind the first line of `Eni(Management)`, `routes` and `rules`
 a bind prints three classes of the ENI's entries as the `ip` listings of
