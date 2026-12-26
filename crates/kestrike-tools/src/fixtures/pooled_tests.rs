@@ -819,11 +819,13 @@ fn grouped(token: &str, rest: &str) -> String {
     )
 }
 
-/// The wait for the marker of a member. It begins at the return of the stand-in's start and spans
-/// the start of the member by the stand-in's shell, which beside other cases can outlast a job's
-/// limit, so it runs far past any such start. A marker that stands ends the wait at once.
+/// The wait for the marker of a member. It spans the start of the member by the stand-in's shell
+/// and, for a case that pins from a thread beside the job's start, the stand-in's own start; beside
+/// other cases either can outlast a job's limit, so the wait runs far past any such start. It stays
+/// under the 300 seconds after which `rerun` ends a case's child, so that the case itself reports a
+/// marker that stays away. A marker that stands ends the wait at once.
 #[cfg(target_os = "linux")]
-const STARTED: Duration = Duration::from_secs(600);
+const STARTED: Duration = Duration::from_secs(240);
 
 /// `member` waits up to [`STARTED`] for `marker` and pins the one process it names through a
 /// process descriptor. The pin holds where the process carries `token`, runs, and still has the
