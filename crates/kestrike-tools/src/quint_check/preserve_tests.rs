@@ -130,8 +130,8 @@ fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_dec
 
 /// The actions of the committed trace `name`, as Quint recorded them behind the initial state.
 fn taken(name: &str) -> Vec<String> {
-    let file = source().join("..").join(FIXTURES);
-    let written = std::fs::read_to_string(file.join(format!("{name}.itf.json"))).unwrap();
+    let path = format!("{FIXTURES}/{name}.itf.json");
+    let written = crate::quint_check::sweep_tests::source_text(&source().join(".."), &path);
     let trace = crate::json::parse(&written).unwrap();
     let states = array(object(&trace).get("states").unwrap());
     let action = |state: &Value| text(object(state).get("mbt::actionTaken").unwrap()).to_owned();

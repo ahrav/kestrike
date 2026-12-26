@@ -1088,7 +1088,8 @@ fn cases_with(runs: &[Run]) -> Result<Vec<Case>, Refusal> {
     Ok(cases)
 }
 
-/// Each replayed run's name and recipe, in the order of [`REPLAYED`].
+/// Each replayed run's name and recipe, in the order of [`REPLAYED`], whose names are all names of [`runs`]. It panics
+/// on another name, which no input gives.
 fn replayed() -> Vec<(&'static str, Vec<String>)> {
     let runs = runs();
     let recipe = |name: &'static str| {
