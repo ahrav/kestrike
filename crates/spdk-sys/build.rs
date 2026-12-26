@@ -334,7 +334,7 @@ fn main() {
     // exchanged, whatever the entry's time, and the next build reruns the script. A file that is
     // rewritten in place under its old time moves no named time and reruns nothing.
     println!("cargo::rerun-if-changed={}", libdir.display());
-    // When `stated` is false and the record directory has a parent, Cargo watches that parent
+    // When `stated` is false and the record directory stands, Cargo watches its parent
     // (`share`) to detect replacement of the record directory.
     if !stated {
         let share = directory.and_then(|standing| Path::new(standing).parent());

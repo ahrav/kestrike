@@ -6814,8 +6814,8 @@ fn an_archive_of_a_bare_name_that_appears_in_the_libdir_reruns_the_script_with_n
     let (seventh, absent) = built();
     assert_ne!(absent, nowhere, "the link that was removed ran no script");
     assert!(handed(&seventh, APPLIED), "{seventh}");
-    // The build's user may then search the prefix and not list it: Cargo reads such a prefix by
-    // its own time, which an entry made in `lib` does not move, and the library directory by its
+    // The build's user may then search the prefix and not list it: Cargo would read a named prefix by
+    // its own time, which an entry made in `lib` does not move, and reads the library directory by its
     // own line. The mode is put back ahead of a
     // failure's report, so a failed run leaves a prefix that its owner can remove.
     let prefix = warm.lib.parent().unwrap();
@@ -6860,12 +6860,16 @@ fn an_exchange_inside_share_and_a_share_switched_to_a_link_each_rerun_the_script
         );
         inode(&out.join("link-plan.txt"))
     };
+    std::fs::create_dir(&share).unwrap();
+    let none = built("");
+    assert_eq!(built(""), none, "an unchanged build ran the script");
     for (tree, patches) in [(&share, APPLIED), (&foreign, FOREIGN)] {
         std::fs::create_dir_all(tree.join("spdk-sys")).unwrap();
         let record = tree.join("spdk-sys/build.txt");
         std::fs::write(record, std::format!("Patches: {patches}\n")).unwrap();
     }
     let first = built(APPLIED);
+    assert_ne!(first, none, "the record made in `share` ran no script");
     assert_eq!(built(APPLIED), first, "an unchanged build ran the script");
     let (own, other) = (share.join("spdk-sys"), foreign.join("spdk-sys"));
     let aside = warm.tree.0.join("aside");
@@ -6879,6 +6883,23 @@ fn an_exchange_inside_share_and_a_share_switched_to_a_link_each_rerun_the_script
     std::os::unix::fs::symlink(&foreign, &share).unwrap();
     let switched = built("");
     assert_ne!(switched, exchanged, "the switched `share` ran no script");
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_second_build_over_an_install_with_no_share_reuses_the_script_s_run() {
+    let warm = Warm::new("no-share");
+    let built = || {
+        let built = warm.cargo(&["build"], None::<&str>, None);
+        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+        let out = built.script.unwrap().out;
+        let lines = std::fs::read_to_string(out.with_file_name("output")).unwrap();
+        let line = "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=";
+        assert!(lines.lines().any(|held| held == line), "{lines}");
+        inode(&out.join("link-plan.txt"))
+    };
+    let first = built();
+    assert_eq!(built(), first, "an unchanged build ran the script");
 }
 
 /// With no measure stated, a linked archive of the prefix's own `lib` that is exchanged between

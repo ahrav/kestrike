@@ -7866,22 +7866,45 @@ ended. The second run read a byte copy of the install's `lib`, `include` and
 `share` under a prefix of its own, whose pkg-config files name the copy,
 given as `SPDK_PKG_CONFIG_PATH`, and found each target built.
 
-The script now names the directories it reads under the prefix and not the
-prefix: the library directory and the include directory under either state
-of the lane's measure, the metadata directories, the record's directory and
-the record, and with no measure stated `share` beside them. An entry beside
-those directories under a shared prefix reruns nothing, so the lane runs on
-an install under `/usr/local` as it stands. Each named directory is scanned
-with all it holds, so software that writes into the install's `lib`,
-`include` or `share` still reruns the script. The limit, with no measure
-stated: `lib`, `include` or `share` exchanged by a rename for a directory
-whose entries are all older than the script's last run moves the prefix's
-time alone, and so does a `share` made under a prefix that held none.
-Neither reruns the script, and the build links the copies that its last run
-checked and hands on the digest that run read until another input reruns
-it. A lane that binds its build to the install as it stands states its
-measure, as the lanes that measure the install do. The entry of 2026-12-26
-under "Install records" in `docs/DECISIONS.md` gives the reason.
+The script now names the paths it reads under the prefix and not the
+prefix. Under either state of the lane's measure it names the library
+directory, the include directory, each directory of `SPDK_PKG_CONFIG_PATH`,
+the record's directory and the record where they stand, and `share` where it
+stands and holds no record's directory; with no measure stated it names
+`share` beside a record's directory that stands as well. Cargo scans each
+named directory with all it holds and follows the links in it. So an entry
+under a shared prefix reruns nothing where no named path reaches it, and one
+reruns the script where software writes into the install's `lib`, `include`
+or `share`, where a link inside a named directory leads to it, or where a
+directory of `SPDK_PKG_CONFIG_PATH` holds it; a prefix that holds the
+install alone is the remedy for such a host. On 2026-12-26, at that script,
+a run of the lane to its suite's first line read an install under
+`/usr/local`, where a directory beside the install took a new time every
+five minutes, in the frame above, beside a second such run and other builds
+on the host. Six of the seven build steps behind the first printed no
+`Compiling spdk-sys`. The seventh, `build`, printed it for the crate's own
+test target, which it compiles first, found the six whole-tree targets
+built and read 5,148 MiB, and the first listing took 12 s. The run beside
+it at `main`'s commit `a6a75facf3`, on the same install, printed the line
+in each of the seven, compiled the six targets again in `build` at 9,485
+MiB and ended at the first listing's minute.
+
+The limit, with no measure stated, is each change that moves no time Cargo
+reads from a named path: `lib`, `include` or `share` exchanged by a rename
+for a directory that is itself, with all it holds, no newer than the
+script's last run and in which each named path still stands; a `share` made
+under a prefix that held none; a prefix that is a link and is turned to
+another install; and a file exchanged by a rename in a directory outside
+the named ones that a link inside them leads to. None reruns the script,
+and the build links the copies that its last run checked and hands on the
+digest that run read until another input reruns it. A stated measure binds
+the archives alone: a changed archive row reruns the script, and an
+exchange of headers, metadata or the record that leaves the rows as they
+were and moves no named time reruns nothing there either. A target
+directory and a build directory that hold no earlier run of the script read
+such an install again. The entry of 2026-12-26 under "Install records" in
+`docs/DECISIONS.md` that opens "With `SPDK_SYS_ARCHIVES` unset" gives the
+reason and what the limit costs.
 
 The worker's target compiles the module tree under `cfg(test)` and keeps no
 unit test, so its compiler holds what every whole-tree target holds ahead of
