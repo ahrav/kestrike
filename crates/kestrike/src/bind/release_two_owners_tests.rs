@@ -19,6 +19,14 @@
 //! route read's answer back until the other release's read stands as well
 //! or cannot be made. The control releases the same two records with the
 //! second owner's device lock directory in a tree of its own.
+//!
+//! The scripted host answers by two more rules of the kernel, each stated
+//! here apart from the binder's code. An address that leaves the host, as
+//! each address of an interface does when the interface leaves its kernel
+//! driver, takes with it each main-table route whose preferred source,
+//! `src`, is that address, on whatever device the route stands. And the
+//! kernel refuses a route whose preferred source is no address of the
+//! host, with `EINVAL`.
 
 use std::fs::{self, File};
 use std::io;
@@ -84,6 +92,13 @@ fn key(words: &str) -> (&str, &str) {
     (destination, metric.unwrap_or("0"))
 }
 
+/// A route's preferred source: the address behind its `src` word.
+fn source(words: &str) -> Option<&str> {
+    let mut words = words.split_whitespace();
+    words.find(|word| *word == "src")?;
+    words.next()
+}
+
 /// What the scripted host holds for the two releases.
 #[derive(Default)]
 struct Held {
@@ -133,12 +148,18 @@ impl Held {
     }
 
     /// Writes the route `words` on the device at `index` as the kernel
-    /// answers `ip route replace` and `ip route append`: a replace whose
-    /// exact match stands first under its key changes nothing, a replace
-    /// with no exact match writes over the first route of the key or adds
-    /// the key's first route, an append with no exact match adds its route
-    /// behind the key's routes, and every other write is refused.
+    /// answers `ip route replace` and `ip route append`: a route whose
+    /// preferred source is no address of the host is refused with
+    /// `EINVAL`, a replace whose exact match stands first under its key
+    /// changes nothing, a replace with no exact match writes over the first
+    /// route of the key or adds the key's first route, an append with no
+    /// exact match adds its route behind the key's routes, and every other
+    /// write is refused.
     fn write(&mut self, verb: &str, words: &str, index: u32) -> io::Result<()> {
+        let local = |address: &str| self.addressed.iter().any(|held| held.address == address);
+        if source(words).is_some_and(|address| !local(address)) {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
         let under = |(held, _): &(String, u32)| key(held) == key(words);
         let first = self.routes.iter().position(under);
         let exact = (self.routes.iter()).position(|(held, of)| held == words && *of == index);
@@ -153,6 +174,17 @@ impl Held {
         }
         Ok(())
     }
+
+    /// Takes `interface` off the host's routes as the kernel answers its
+    /// unbind from its kernel driver: its address leaves the host, and
+    /// with the address each route of the interface and each route of
+    /// another device whose preferred source is that address.
+    fn left(&mut self, interface: Interface) {
+        self.addressed.retain(|held| held.index != interface.index);
+        self.routes.retain(|(words, index)| {
+            *index != interface.index && source(words) != Some(interface.address)
+        });
+    }
 }
 
 /// The scripted host the two releases share: the routes it holds, and the
@@ -161,6 +193,9 @@ struct Routes {
     held: Mutex<Held>,
     changed: Condvar,
     locks: PathBuf,
+    /// How many route reads the host holds back for one another: a read's
+    /// answer waits until that many reads stand.
+    readers: usize,
 }
 
 impl Routes {
@@ -176,11 +211,11 @@ impl Routes {
         }
     }
 
-    /// Answers the route read of `interface`, made at this call, once the
-    /// other release's read stands as well, that release has ended, or a
-    /// release waits on the route-step lock of the device locks'
-    /// directory: a release that waits there makes no read until the lock's
-    /// holder lets go.
+    /// Answers the route read of `interface`, made at this call, once as
+    /// many reads stand as the host holds back for one another, a release
+    /// has ended, or a release waits on the route-step lock of the device
+    /// locks' directory: a release that waits there makes no read until
+    /// the lock's holder lets go.
     fn read(&self, interface: Interface, links: &str) -> String {
         let mut held = self.held();
         let listed = held.listed(interface, links);
@@ -188,7 +223,7 @@ impl Routes {
         self.changed.notify_all();
         let until = Instant::now() + HELD;
         let waits = || lock_requests(&self.locks).contains(&(ROUTE_STEP_LOCK.to_owned(), true));
-        while held.reads < 2 && held.ended == 0 && !waits() {
+        while held.reads < self.readers && held.ended == 0 && !waits() {
             assert!(
                 Instant::now() < until,
                 "the other release neither read its routes, nor ended, nor waited on the route-step lock"
@@ -219,9 +254,10 @@ impl Routes {
 
 /// The fake kernel of one release over the scripted host: it takes the
 /// release's route commands to the host's routes and answers the release's
-/// route read from them, and leaves every other run and write to the fake
-/// kernel. It holds the release's record to its place at each route
-/// command it takes.
+/// route read from them, takes its interface off the host's routes where a
+/// write unbinds it from `ena`, and leaves every other run and write to
+/// the fake kernel. It holds the release's record to its place at each
+/// route command it takes.
 struct Hosted<'r> {
     inner: FakeKernel,
     routes: &'r Routes,
@@ -278,7 +314,11 @@ impl Hosted<'_> {
 
 impl Kernel for Hosted<'_> {
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
-        self.inner.write(path, value)
+        self.inner.write(path, value)?;
+        if path.ends_with("drivers/ena/unbind") {
+            self.routes.held().left(self.interface);
+        }
+        Ok(())
     }
 
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
@@ -438,6 +478,7 @@ fn released_at_once(first: &Tree, second: &Tree) -> Left {
         held: Mutex::default(),
         changed: Condvar::new(),
         locks: first.0.device_locks(),
+        readers: 2,
     };
     let first_dir = first.0.state_dir();
     let hosts = [&first.0.host, &fixture.host];
