@@ -1540,7 +1540,10 @@ when the step's test selection or the nightly pin changes.
   reads the other four files. The
   lane writes `kani-run.json` as the batches run, and
   the tool `judge-kani` credits the profile only when every batch credits
-  on its own against that record. A change that adds a Kani harness
+  on its own against that record. A harness that runs a write into an inner
+  array, or a copy whose length is no constant, follows
+  [The writes that the pinned CBMC loses](#the-writes-that-the-pinned-cbmc-loses).
+  A change that adds a Kani harness
   measures its profile against that figure; for a `pr` harness that is
   three runs of `pr` under the runner's limits, each peak stated. It also runs `bash scripts/rust-lane.sh
   kani-compare HARNESS`, which runs the new harness once with the CBMC
@@ -2336,6 +2339,34 @@ differs from its value written in the form. A string that holds more than a
 path, or a path spelt other than the form spells it, is no harness file or no
 tracked file. The faults hold the list's structure and form, not each row's
 reading.
+
+### The writes that the pinned CBMC loses
+
+CBMC 6.11.0, which Kani 0.68.0 brings, drops three forms of write before its
+solver starts. The harness then reads the old value behind the write, so a
+false assertion passes, and an `assume` of the new value removes each execution
+that lost the write. In the table a free index or length is one that CBMC
+does not hold as a constant, such as a `kani::any()` value, and `a` is a local
+array. A harness writes the form of the third column.
+
+| Form | What is lost | Sound form | Upstream state on 2026-12-26 |
+| --- | --- | --- | --- |
+| A slice of a fixed row above row 0, written at a free index, where the elements are one byte wide: `let r = &mut a[1][..]; r[i] = 1;`, or `&mut a[1]` passed to a function that takes `&mut [u8]` | The write | The row written by index and sliced nowhere: `let r = &mut a[1]; r[i] = 1;`. The rows in a `Box`, a `Vec` or a struct's field | Open: the report "Unsound optimization of pointer dereferencing" names the function at fault on another case. No repair is known |
+| An inner array at a free outer index plus a fixed offset above 0, borrowed, then written at index 0, or at a free index through a slice: `let r = &mut a[o].b; r[0] = 1;` where `b` does not start its struct, `&mut a[o][1][..]` or `&mut a[1][o][..]` | The write, where the free outer index is above 0 | The outer element borrowed and the inner array written by index: `let r = &mut a[o]; r.b[0] = 1;`. The outer array in a `Box` or a `Vec` | Open: the report "Write through a pointer into a member array of a symbolically indexed struct element is lost (unsound)", with a draft repair |
+| `copy_from_slice`, `copy_within` or a `fill` of bytes over a free length, `a[..n]` and `a[i..i + 2]` among them, where the elements of `a` are wider than a byte, as a row or a struct is | The write to the last element of `a` that it reaches: all of it where it reaches one | A fixed length: `a[i..][..2].copy_from_slice(&v)`. A loop over the elements. The array in a `Box`, a `Vec` or a field of a struct that is no array element | Repaired on the development branch by commit `d3af488efe80` of 2026-12-14, in no release |
+
+A change that puts a harness over a new write of one of these forms plants,
+once, directly behind the write, the false assertion that the last element
+written keeps its old value, at a free outer index above 0 where the write has
+one, and names the run that fails on it in its commit. Where the planted
+assertion passes, the write is lost and the harness is no proof. At commit
+`ee71f3e827a326ee03dd28fe56799a175106bfc0` none of the 252 harnesses loses a
+write this way: a CBMC 6.11.0 built to report each arrival at the three faulty
+places read the goto binary of every harness from the lane's build, and 0
+harnesses arrived at the first place, 2 at the second and 29 at the third,
+all of them with writes outside the table's forms. The entry of 2026-12-26 on
+the pin of Kani 0.68.0, under "Judges and receipts" in `docs/DECISIONS.md`,
+states why the pin stays and what moves it.
 
 ### The ThreadSanitizer step
 
