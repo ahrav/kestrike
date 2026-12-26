@@ -17,7 +17,7 @@
 //! The name rule matches identifiers outside comments and string literals. The name rule permits references to
 //! `ServingAuthority::new` and `Client::bump`.
 //!
-//! The guard enforces the visibility and naming rules for the entry points in [`ENTRIES`].
+//! The name rule checks references in the listed forms; the visibility rule checks declared visibility.
 //!
 //! Each later entry point in an owner sequence requires `pub(crate)` visibility and a row in [`ENTRIES`].
 
@@ -430,6 +430,70 @@ fn a_source_that_names_an_entry_point_fails_the_name_rule_by_its_row() {
             }
         }
     }
+}
+
+#[test]
+fn a_sequence_row_named_through_a_renamed_module_fails_the_name_rule_by_its_type_and_name() {
+    let renamed: [(&str, &str, &[&str]); 7] = [
+        (
+            "kestrike::failover::fresh",
+            "Fresh::run",
+            &["failover/fresh.rs", "failover/single_reach.rs"],
+        ),
+        (
+            "kestrike::failover::restart",
+            "Restart::run",
+            &["failover/restart.rs", "failover/single_reach.rs"],
+        ),
+        (
+            "kestrike::failover::takeover",
+            "Takeover::nominated",
+            &["failover/takeover.rs"],
+        ),
+        (
+            "kestrike::failover::takeover",
+            "Takeover::at_mark",
+            &["failover/takeover.rs"],
+        ),
+        (
+            "kestrike::failover::takeover",
+            "Takeover::run",
+            &["failover/takeover.rs"],
+        ),
+        (
+            "kestrike::failover::single_reach",
+            "Restart::run",
+            &["failover/restart.rs", "failover/single_reach.rs"],
+        ),
+        (
+            "kestrike::failover::single_reach",
+            "Fresh::run",
+            &["failover/fresh.rs", "failover/single_reach.rs"],
+        ),
+    ];
+    let sequences: Vec<(String, String)> = (ENTRIES.iter())
+        .filter(|entry| matches!(entry.form, Form::Sequence(_)))
+        .map(|entry| (home(entry), format!("{}::{}", entry.owner, entry.name)))
+        .collect();
+    let planted: Vec<(String, String)> = (renamed.iter())
+        .map(|(module, row, _)| ((*module).to_owned(), (*row).to_owned()))
+        .collect();
+    assert_eq!(planted, sequences);
+    let mut wrong = Vec::new();
+    for (module, row, files) in renamed {
+        let text =
+            format!("use {module} as renamed;\nfn planted() {{\n    let _ = renamed::{row};\n}}\n");
+        for place in OUTSIDE {
+            let expected: Vec<String> = (files.iter())
+                .map(|file| format!("{place} names {row} of {file}"))
+                .collect();
+            let found = named(place, &text);
+            if found != expected {
+                wrong.push(format!("{place}: {module}: {row}: {found:?}"));
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
 }
 
 #[test]
