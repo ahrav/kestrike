@@ -2523,11 +2523,16 @@ role with no document; `InvalidData` (`invalid data`) for another status,
 a response outside the client's HTTP framing, a listing with no role, with
 more than one or with a name that is no single path segment, or a document
 without `Code` `Success`, its three key fields and an `Expiration` still
-ahead; `ConnectionRefused` or `NetworkUnreachable` where nothing listens
+ahead of the host's wall clock; `ConnectionRefused` or `NetworkUnreachable` where nothing listens
 at the address in the service's network namespace; `FileTooLarge` for an
 answer above 64 KiB; and `WouldBlock` (`operation would block`) where no
 refresh thread of the client can take the read. A state of the instance in this list stands until someone changes
-the instance, and each restart ends the same way until then.
+the instance, and each restart ends the same way until then. One reading
+of `InvalidData` is no state of the instance: the read holds a document's
+`Expiration` to the host's wall clock, so a host whose clock runs ahead of
+it reads a sound document so, at each call of each client, and the call
+ends ahead of any handshake that could read `expired`. Beside a line of
+that kind, read `date -u` on the host against a trusted source.
 
 ## Deployment
 
@@ -2924,7 +2929,10 @@ What a failure of the name service or of the path reads as:
     Its `kind` reads `InvalidData`, as does that of each cause below.
   - `expired`, `not-valid-yet`: the TLS handshake ended at a certificate
     whose dates do not hold the host's wall clock. A host whose clock is
-    wrong reads a sound certificate so.
+    wrong reads a sound certificate so: `not-valid-yet` under a clock that
+    runs behind. A clock that runs ahead of the credentials' `Expiration`
+    ends the call at its credential read first, with `InvalidData`
+    ([Credential read](#credential-read)).
   - `not-valid-for-name`: the certificate names another host than the
     endpoint. `bad-certificate`: it fails another check.
   - `alert-<code>`: the peer ended the handshake with the fatal alert of
