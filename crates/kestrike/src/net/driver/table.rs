@@ -15,7 +15,7 @@
 //!
 //! # What the late count rests on
 //!
-//! [`Counters::late_results`] counts a dropped publication of a sent invalidate that reads `Failed` and none that reads `Expired` or `Cancelled`, so it tells the first ending from the other two. Which of the three the request driver publishes rests on EVERY ACTIVATION IS SEEN of the driver's invariants: the engine's session table refuses a CHALLENGE that echoes a CONFIRM, so the driver misses no activation, and an invalidate sent before one, where it is still pending, is published `Failed` in the turn that takes that activation's READY. None of the three endings says whether the invalidate applied, and neither does the count.
+//! [`Counters::late_results`] counts a dropped publication of a sent invalidate that reads `Failed` and none that reads `Expired` or `Cancelled`, so it tells the first ending from the other two. Which of the three the request driver publishes rests on EVERY ACTIVATION IS SEEN of the driver's invariants: the engine's session table refuses a CHALLENGE that echoes a CONFIRM, so the driver misses no activation, and an invalidate sent to an endpoint before an activation of that endpoint's client, where it is still pending, is published `Failed` in the turn that takes that activation's READY. None of the three endings says whether the invalidate applied, and neither does the count.
 
 use std::mem::replace;
 
