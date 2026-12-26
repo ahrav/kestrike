@@ -2512,14 +2512,18 @@ fn a_fenced_end_takes_the_standby_s_stated_instance_where_its_row_names_an_unlis
     let (own, stated, named) = (instance_of(owner), instance_of(c), instance_of(b_host()));
     let gate = StandbyGate::qualified();
     let rows = [row(owner, own), row(c, named)];
-    let listing = rows_of(&[own, stated]);
     let report = [row(c, stated)];
     let scenes = [
-        (c, false, true),
-        (d_host(), false, false),
-        (d_host(), true, false),
+        (c, false, false, true),
+        (d_host(), false, false, false),
+        (d_host(), true, false, false),
+        (d_host(), true, true, false),
     ];
-    for (binder, marked, commits_end) in scenes {
+    for (binder, marked, bound, commits_end) in scenes {
+        let listing = match bound {
+            true => rows_of(&[own, named, stated]),
+            false => rows_of(&[own, stated]),
+        };
         let (store, mut steps, read) = first_witness();
         rewrite_volume(&store, |volume| {
             let seq = volume.live(c).unwrap();
@@ -2531,7 +2535,7 @@ fn a_fenced_end_takes_the_standby_s_stated_instance_where_its_row_names_an_unlis
                 let pair = volume.pairs.iter_mut().find(|pair| pair.host == c);
                 pair.unwrap().attach = live;
             } else {
-                entry.instance = None;
+                entry.instance = bound.then_some(named);
                 volume.push(EventKind::Ended, binder, ERA).unwrap();
                 volume.events.last_mut().unwrap().instance = Some(stated);
                 if marked {
@@ -2545,17 +2549,18 @@ fn a_fenced_end_takes_the_standby_s_stated_instance_where_its_row_names_an_unlis
             let own = Some(own);
             crate::failover::reconcile::standby_listed(&held, c, own, &rows, &listing, report)
         };
-        assert!(proves(&report) && !proves(&[]), "{binder:?} {marked}");
+        assert!(proves(&report), "{binder:?} {marked} {bound}");
+        assert_eq!(proves(&[]), bound, "{binder:?} {marked} {bound}");
         let said = (&report[..], &report[..]);
         let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &listing, said);
         let expected = commits_end.then_some(()).ok_or(ReconcileError::Conflict);
-        assert_eq!(ended, expected, "{binder:?} {marked}");
+        assert_eq!(ended, expected, "{binder:?} {marked} {bound}");
         let after = written.map(|commits| commits + usize::from(commits_end));
-        assert_eq!(commits(&store), after, "{binder:?} {marked}");
+        assert_eq!(commits(&store), after, "{binder:?} {marked} {bound}");
         assert_eq!(
             volume_now(&store).live(owner).is_none(),
             commits_end,
-            "{binder:?} {marked}"
+            "{binder:?} {marked} {bound}"
         );
     }
 }

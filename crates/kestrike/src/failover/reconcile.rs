@@ -5025,11 +5025,7 @@ pub(crate) fn set_barred(
     listing: &[String],
     said: (&[Peer], &[Peer]),
 ) -> bool {
-    let unbound = (held.live(standby)).is_some_and(|seq| {
-        held.event(seq)
-            .is_some_and(|event| event.instance.is_none())
-    });
-    let proof = states(said.0, standby).filter(|_| unbound);
+    let proof = states(said.0, standby);
     let shown = |proof: InstanceId| listing.iter().filter(move |id| *id == proof.as_str());
     if proof.is_some_and(|proof| shows_marked(held, shown(proof))) {
         return true;
