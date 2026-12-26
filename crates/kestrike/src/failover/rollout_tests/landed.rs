@@ -30,7 +30,7 @@ const LANDED: &[Row] = &[
     ("CheckpointUnit", (0, 1), (0, 0)),
     ("Watermark", (2, 3), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
-    ("Frame", (3, 3), (3, 3)),
+    ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
     ("Link", (6, 6), (6, 6)),
