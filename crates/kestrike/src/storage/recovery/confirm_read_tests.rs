@@ -7,7 +7,7 @@ use super::checkpoint_tests::{
 };
 use super::delta::{BlockHole, Cause, Record, identity_of};
 use super::delta_replay::Hole;
-use super::delta_tests::{block, packed_at, packed_sectored_at};
+use super::delta_tests::{block, packed, packed_at, packed_sectored_at, wide};
 use super::{GuardedLoad, LoadCause, LoadRefusal};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
 use crate::storage::device::BlockWrite;
@@ -48,35 +48,74 @@ pub(super) fn header_torn(unit: &Unit) -> Unit {
     torn_at(unit, 0)
 }
 
+fn hundred() -> (Vec<super::CaptureEntry>, Vec<Unit>) {
+    let entries = entries(100);
+    let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+    (entries, units)
+}
+
+fn unit_2_read_twice(units: &[Unit], first: Unit, second: &[Unit]) -> SlotLoad {
+    let mut decode = decode_over(units.len(), no_suffix(), &[]);
+    land(&mut decode, 0, &units[..2]);
+    land(&mut decode, 3, &units[3..]);
+    land(&mut decode, 2, &[first]);
+    let again = Reread::Units { first: 2, count: 1 };
+    assert_eq!(decode.pending_reread(), Some(again));
+    assert!(
+        !decode.done(),
+        "the unit's window waits for its second read"
+    );
+    assert_eq!(decode.take_reread(|_, _| true), Some(again));
+    let bytes = second.iter().flat_map(|unit| unit.iter().copied());
+    let job = decode.window(2, 1, bytes.collect());
+    settle(&mut decode, Some(job));
+    assert_eq!(decode.pending_reread(), None, "one second read a window");
+    assert!(decode.done());
+    decode.finish().expect("no helper failed")
+}
+
+fn unit_2_opened_by_its_second_read_alone() -> Result<(), String> {
+    let (entries, units) = hundred();
+    let load = unit_2_read_twice(&units, chunk_torn(&units[2]), &units[2..3]);
+    if load.installable() {
+        assert_eq!(
+            whole(load),
+            GuardedLoad::Warm(canonical(entries)),
+            "the installable load holds every entry, those of unit 2 among them"
+        );
+        return Err(
+            "the load installs unit 2, which failed its first read and opened on its second"
+                .to_string(),
+        );
+    }
+    let (damage, load) = damaged(load);
+    assert_eq!(damage.alarm(), LoadRefusal::Unreadable);
+    assert_eq!(
+        (&damage.failed[..], &damage.unread[..]),
+        (&[][..], &[2][..])
+    );
+    assert_eq!(load, GuardedLoad::Warm(canonical(outside(&entries, 2))));
+    Ok(())
+}
+
+#[test]
+fn control_a_decode_that_keeps_a_unit_its_two_reads_dispute_installs_the_unit_its_first_read_failed()
+ {
+    KEEP_DISPUTED_UNITS.with(|plant| plant.set(true));
+    let refused = unit_2_opened_by_its_second_read_alone();
+    KEEP_DISPUTED_UNITS.with(|plant| plant.set(false));
+    assert_eq!(
+        refused.expect_err("the planted decode installs"),
+        "the load installs unit 2, which failed its first read and opened on its second"
+    );
+}
+
 #[test]
 fn a_unit_that_fails_its_check_waits_for_a_second_read_and_takes_its_class_from_equal_bytes_alone()
 {
-    let entries = entries(100);
-    let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+    let (entries, units) = hundred();
     assert!(units.len() >= 4, "a slot of several data units");
-    let read_from = |first: Unit, second: &[Unit]| {
-        let mut decode = decode_over(units.len(), no_suffix(), &[]);
-        land(&mut decode, 0, &units[..2]);
-        land(&mut decode, 3, &units[3..]);
-        land(&mut decode, 2, &[first]);
-        let again = Reread::Units { first: 2, count: 1 };
-        assert_eq!(decode.pending_reread(), Some(again));
-        assert!(
-            !decode.done(),
-            "the unit's window waits for its second read"
-        );
-        assert_eq!(decode.take_reread(|_, _| true), Some(again));
-        let bytes = second
-            .iter()
-            .flat_map(|unit| unit.iter().copied())
-            .collect();
-        let job = decode.window(2, 1, bytes);
-        settle(&mut decode, Some(job));
-        assert_eq!(decode.pending_reread(), None, "one second read a window");
-        assert!(decode.done());
-        decode.finish().expect("no helper failed")
-    };
-    let read = |second: &[Unit]| read_from(chunk_torn(&units[2]), second);
+    let read = |second: &[Unit]| unit_2_read_twice(&units, chunk_torn(&units[2]), second);
     let alike = read(&[chunk_torn(&units[2])]);
     let (damage, load) = damaged(alike);
     assert_eq!(damage.first, UnitDamage::Chunk { unit: 2 });
@@ -87,15 +126,16 @@ fn a_unit_that_fails_its_check_waits_for_a_second_read_and_takes_its_class_from_
     assert_eq!(load, GuardedLoad::Warm(canonical(outside(&entries, 2))));
 
     let other = torn_at(&units[2], UNIT_LEN - 2);
-    let (damage, _) = damaged(read_from(other.clone(), std::slice::from_ref(&other)));
+    let twice = unit_2_read_twice(&units, other.clone(), std::slice::from_ref(&other));
+    let (damage, _) = damaged(twice);
     assert_eq!(
         (damage.first, &damage.failed[..], &damage.unread[..]),
         (UnitDamage::Chunk { unit: 2 }, &[2][..], &[][..]),
         "control: the other torn copy fails the chunk check as the first does"
     );
 
+    assert_eq!(unit_2_opened_by_its_second_read_alone(), Ok(()));
     for (what, second) in [
-        ("the whole unit", vec![units[2].clone()]),
         ("another check", vec![header_torn(&units[2])]),
         ("the same check on other bytes", vec![other]),
         ("a short read", Vec::new()),
@@ -731,6 +771,135 @@ fn a_block_of_the_other_encoding_that_its_later_reads_dispute_is_unread() {
         );
         assert!(!load.installable(), "{what}");
     }
+}
+
+#[test]
+fn a_block_of_the_other_encoding_behind_an_earlier_hole_in_a_read_of_its_own_takes_its_own_second_read()
+ {
+    let (entries, units, written) = removals(2);
+    let hole = chunk_torn(&written[0]);
+    let record = Record::Remove {
+        identity: identity_of(&entries[1]),
+        cause: Cause::Evict,
+    };
+    let sealed = packed_sectored_at(block(1), 1, std::slice::from_ref(&record))[0].to_vec();
+    let mut torn = sealed.clone();
+    torn[UNIT_LEN / 2] ^= 1;
+    let ahead: [&[u8]; 2] = [&hole[..], &hole[..]];
+    for (what, second, other, unread) in [
+        ("alike", &sealed, &[1][..], &[][..]),
+        ("torn on its second read", &torn, &[][..], &[1][..]),
+    ] {
+        let behind: [&[u8]; 2] = [&sealed, second];
+        let reads: [(u64, &[&[u8]]); 2] = [(0, &ahead), (1, &behind)];
+        let (load, issues) = read_by_read(&units, (1, 2), &reads);
+        assert_eq!(issues, [2, 2], "{what}: each read is issued twice");
+        assert_eq!(
+            (&load.suffix.other[..], &load.suffix.unread[..]),
+            (other, unread),
+            "{what}"
+        );
+        assert!(!load.installable(), "{what}");
+    }
+}
+
+#[test]
+fn a_record_of_three_blocks_whose_first_block_stands_in_a_read_of_its_own_has_each_of_its_reads_issued_twice()
+ {
+    let (_, units) = hundred();
+    let past = wide(limits().slot_count, 8, 1400);
+    let record = packed(0, &[Record::Insert(past)]);
+    assert_eq!(record.len(), 3, "the insert spans three blocks");
+    let first = record[0].to_vec();
+    let rest: Vec<u8> = record[1..].iter().flat_map(|unit| unit.to_vec()).collect();
+    let content = Hole {
+        lsn: 2,
+        cause: BlockHole::Content,
+    };
+    let other = chunk_torn(&record[0]).to_vec();
+    for (what, again, unread) in [
+        ("alike", &first, &[][..]),
+        ("the first block differs", &other, &[0][..]),
+    ] {
+        let ahead: [&[u8]; 2] = [&first, again];
+        let behind: [&[u8]; 2] = [&rest, &rest];
+        let reads: [(u64, &[&[u8]]); 2] = [(0, &ahead), (1, &behind)];
+        let (load, issues) = read_by_read(&units, (0, 3), &reads);
+        assert_eq!(
+            issues,
+            [2, 2],
+            "{what}: the read of each block the record check read"
+        );
+        assert_eq!(
+            (&load.suffix.damage[..], &load.suffix.unread[..]),
+            (&[content][..], unread),
+            "{what}: the check fails in block 2, whose two reads agree"
+        );
+        assert!(!load.installable(), "{what}");
+    }
+}
+
+#[test]
+fn a_failed_record_check_in_one_read_and_a_block_behind_it_in_a_read_issued_twice_keep_their_own_classes()
+ {
+    let (entries, units) = hundred();
+    let past = wide(limits().slot_count, 8, 1);
+    let failing = packed(0, &[Record::Insert(past)]);
+    assert_eq!(failing.len(), 1, "the insert fills one block");
+    let record = Record::Remove {
+        identity: identity_of(&entries[1]),
+        cause: Cause::Evict,
+    };
+    let sealed = packed_sectored_at(block(1), 1, std::slice::from_ref(&record))[0].to_vec();
+    let mut torn = sealed.clone();
+    torn[UNIT_LEN / 2] ^= 1;
+    let content = Hole {
+        lsn: 0,
+        cause: BlockHole::Content,
+    };
+    let ahead: [&[u8]; 2] = [&failing[0][..], &failing[0][..]];
+    for (what, second, other, unread) in [
+        ("alike", &sealed, &[1][..], &[][..]),
+        ("the block behind differs", &torn, &[][..], &[1][..]),
+    ] {
+        let behind: [&[u8]; 2] = [&sealed, second];
+        let reads: [(u64, &[&[u8]]); 2] = [(0, &ahead), (1, &behind)];
+        let (load, issues) = read_by_read(&units, (0, 2), &reads);
+        assert_eq!(issues, [2, 2], "{what}");
+        assert_eq!(&load.suffix.damage[..], &[content][..], "{what}");
+        assert_eq!(
+            (&load.suffix.other[..], &load.suffix.unread[..]),
+            (other, unread),
+            "{what}"
+        );
+        assert!(!load.installable(), "{what}");
+    }
+}
+
+#[test]
+fn unit_0_whose_second_read_fails_another_check_than_its_first_is_unread_and_raises_unreadable() {
+    let (entries, units) = hundred();
+    let mut decode = decode_over(units.len(), no_suffix(), &[]);
+    land(&mut decode, 1, &units[1..]);
+    land(&mut decode, 0, &[chunk_torn(&units[0])]);
+    let again = Reread::Units { first: 0, count: 1 };
+    assert_eq!(decode.take_reread(|_, _| true), Some(again));
+    land(&mut decode, 0, &[header_torn(&units[0])]);
+    assert_eq!(decode.take_reread(|_, _| true), None);
+    assert!(decode.done());
+    let load = decode.finish().expect("no helper failed");
+    assert!(!load.installable());
+    let (damage, load) = damaged(load);
+    assert_eq!(damage.alarm(), LoadRefusal::Unreadable);
+    assert_eq!(
+        (&damage.failed[..], &damage.unread[..]),
+        (&[][..], &[0][..])
+    );
+    assert_eq!(
+        load,
+        GuardedLoad::Warm(canonical(entries)),
+        "unit 0 holds the counts and no row"
+    );
 }
 
 #[test]

@@ -120,7 +120,7 @@ impl Device for Script {
         self.built
     }
 
-    fn admit(&mut self, _: Reach) -> Result<(), Start> {
+    fn admit(&mut self, _: Pair, _: Reach) -> Result<(), Start> {
         self.fire("admit");
         self.admission
             .clone()
@@ -1789,8 +1789,8 @@ impl Device for Unmapped<'_> {
         self.0.built()
     }
 
-    fn admit(&mut self, reach: Reach) -> Result<(), Start> {
-        self.0.admit(reach)
+    fn admit(&mut self, own: Pair, reach: Reach) -> Result<(), Start> {
+        self.0.admit(own, reach)
     }
 
     fn start(&mut self, reach: Reach) -> Result<(), Start> {
@@ -2411,7 +2411,7 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
         "the refusal precedes the attach's admission"
     );
     script
-        .admit(instance())
+        .admit(own, instance())
         .expect("the double's admission passes");
     assert!(
         admitted.get(),
@@ -2530,8 +2530,8 @@ impl Device for Moved<'_> {
         self.0.built()
     }
 
-    fn admit(&mut self, reach: Reach) -> Result<(), Start> {
-        self.0.admit(reach)
+    fn admit(&mut self, own: Pair, reach: Reach) -> Result<(), Start> {
+        self.0.admit(own, reach)
     }
 
     fn start(&mut self, reach: Reach) -> Result<(), Start> {
@@ -4196,8 +4196,11 @@ fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_an
  {
     use crate::failover::records::LabelState;
     use crate::host::{Exit, Role};
-    use crate::storage::store_tests::{ending_at, plant_chain};
-    use crate::storage::{FormatId, LSN_LIMIT};
+    use crate::storage::FormatId;
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
+    let narrow = narrow_writer();
     let parks = |refused: &Refused, role| {
         crate::host::recover::single_exit(refused, role).0
             == Exit::Refused(crate::host::Refusal::SingleReach(refused.check.clone()))
@@ -4213,6 +4216,7 @@ fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_an
     };
     let store = restart_store(restart);
     let past = ending_at(restart, LSN_LIMIT + 9);
+    let wide_restart = past;
     plant_chain(&store, &past);
     let unwritten = restart_fixture::writes(&store);
     let mut script = restart_script();
@@ -4306,15 +4310,44 @@ fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_an
         SingleReachCheck::Named,
         "fresh, a cut at the last LSN's successor: the limit check passes and the named checkpoint refuses"
     );
+
+    drop(narrow);
+    let store = restart_store(restart);
+    plant_chain(&store, &wide_restart);
+    let mut script = restart_script();
+    let outcome = restarted(&store, &mut script).map(drop);
+    let bumped = shard_now(&store);
+    assert_eq!(
+        (
+            bumped.attempts,
+            bumped.version(),
+            bumped.cut,
+            bumped.ancestry
+        ),
+        (4, 7, wide_restart.cut, wide_restart.ancestry),
+        "this build's restart bumps the same chain in the wide version of its length: {outcome:?}"
+    );
+    let store = fresh_store(fresh);
+    plant_chain(&store, &past);
+    let (mut local, mut script) = (Locals::default(), fresh_script());
+    let refused = fresh_refuses(&store, &mut local, &mut script);
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Named,
+        "this build's fresh acquisition passes the same cut through the limit check"
+    );
 }
 
 #[test]
 fn negative_control_a_single_reach_restart_without_the_limit_check_calls_the_device_and_holds_on_its_bump()
  {
     use crate::failover::records::{CodecError, LabelState, UNLIMITED};
+    use crate::storage::FormatId;
     use crate::storage::store::StoreError;
-    use crate::storage::store_tests::{ending_at, plant_chain};
-    use crate::storage::{FormatId, LSN_LIMIT};
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
+    let _narrow = narrow_writer();
     let committed = Label {
         state: LabelState::Committed,
         id: FormatId([0x5a; 16]),

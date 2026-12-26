@@ -9,6 +9,7 @@ use crate::bind::authority_tests::{Placement, hold_files, owner_records};
 use crate::bind::identity_reach;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::records::{LabelState, Reach, VolumeRecord};
+use crate::failover::report::{Phase, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome};
 use crate::failover::restart::LocalSource;
 use crate::failover::restart::tests::shard_now;
 use crate::failover::single_reach::tests::{created, single};
@@ -347,8 +348,28 @@ fn refused_twice_then_cold(wrong: Wrong, kind: (usize, DeviceKind), bdf: &str) {
         restart.took.is_empty(),
         "{arm}: a held restart parks nowhere"
     );
-    let entry_of = restart.last.expect("the Starting status").entry;
-    assert_eq!(entry_of, None, "{arm}: a held restart has no parked entry");
+    let last = restart.last.expect("the held restart's final status");
+    assert_eq!(
+        last.phase,
+        Phase::Held,
+        "{arm}: a held restart is not parked"
+    );
+    let recovery = last.entry.expect("the held restart's entry").recovery;
+    assert_eq!(
+        (
+            recovery.kind,
+            recovery.outcome,
+            recovery.check,
+            recovery.next
+        ),
+        (
+            Some(RecoveryKind::Restart),
+            Some(RecoveryOutcome::Refused),
+            Some(RecoveryCheck::Driver),
+            Some(RecoveryNext::Hold)
+        ),
+        "{arm}: the entry holds and does not stop"
+    );
     assert_eq!(
         device_commands(&calls()),
         0,

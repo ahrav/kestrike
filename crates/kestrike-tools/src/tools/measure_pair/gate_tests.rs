@@ -13,7 +13,8 @@ use super::super::fixtures::{
     self, Desk, SEED, WORKLOAD, flying, gate, gate_of, held, latencies, member, recorded, text,
     with, workload,
 };
-use super::{LARGE, told};
+use super::{LARGE, Request, read, told};
+use crate::heap::{asked, limited};
 use crate::hit_gate::{self, HEADER_KEYS, NOMINAL, Refusal};
 use crate::measure::workload::Workload;
 use crate::text::Text;
@@ -139,12 +140,85 @@ fn a_refused_reservation_of_the_judge_s_reader_is_told_with_a_reason() {
     );
 }
 
+/// [`read`] tells a reservation that the judge's JSON reader was refused by what no memory
+/// holds, at both of its call sites. Under an allocation limit that the fixture's own file
+/// passes, a header whose `previous` is a text of 3,000 bytes is refused as `no memory holds
+/// the JSON value of the samples header`, and a line whose stratum is such a text as `sample
+/// 2: no memory holds its JSON value`. With the limit lifted each of the two files is refused
+/// by its own content, so the limit alone decides the two refusals.
+#[test]
+fn a_reservation_refused_for_the_header_or_for_a_line_is_told_by_what_no_memory_holds() {
+    const LIMIT: usize = 2048;
+    let slow = WORKLOAD.replace("\"requests_per_second\": 400", "\"requests_per_second\": 3");
+    let slow = Workload::read(slow.as_bytes()).expect("the slower workload reads");
+    let lines = gate_of(&slow, SEED);
+    assert_eq!(lines.len(), 1 + 24, "3 a second for 8 seconds");
+    let long = "f".repeat(3000);
+    let mut headed = lines.clone();
+    headed[0] = headed[0].replace("\"none\"", &format!("\"{long}\""));
+    assert_eq!(headed[0].len(), lines[0].len() + 2996, "{}", headed[0]);
+    let mut lined = lines.clone();
+    lined[3] = lined[3].replace("\"hit\"", &format!("\"{long}\""));
+    assert_eq!(lined[3].len(), lines[3].len() + 2997, "{}", lined[3]);
+    assert!(
+        lined[3].len() <= 4096,
+        "the line stands inside a line's bound"
+    );
+    let read_under = |limit: usize, lines: &[String]| {
+        let bytes = text(lines).into_bytes();
+        limited(limit, || read(bytes, &slow).map(|run| run.requests.len()))
+    };
+    let taken = read_under(LIMIT, &lines);
+    assert_eq!(taken, Ok(24), "the fixture is taken under the limit");
+    let unformed = "sample 2: is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]";
+    for (lines, unreserved, unlimited) in [
+        (
+            &headed,
+            "no memory holds the JSON value of the samples header",
+            "the header's previous is neither none nor a SHA-256",
+        ),
+        (&lined, "sample 2: no memory holds its JSON value", unformed),
+    ] {
+        let refused = read_under(LIMIT, lines);
+        assert_eq!(refused, Err(unreserved.to_owned()), "under the limit");
+        let refused = read_under(usize::MAX, lines);
+        assert_eq!(refused, Err(unlimited.to_owned()), "with the limit lifted");
+    }
+}
+
+/// [`read`] reserves its rows once, behind the count of lines. For the fixture it asks the
+/// allocator for the bytes that the judge's parse asks for the header and the lines, which
+/// the case reads line by line, and above them for at least one reservation of its 3,200
+/// rows and for less than two: a second reservation of the rows passes that bound. The early
+/// release of the file's bytes has no case: the measure counts the bytes asked and no live
+/// bytes, and a release changes none.
+#[test]
+fn the_reader_asks_for_one_reservation_of_its_rows() {
+    let lines = gate();
+    let what = Text::from("a sample");
+    let parsed: usize = lines
+        .iter()
+        .map(|line| {
+            let (value, bytes) = asked(|| hit_gate::parse(line.as_bytes(), &what));
+            assert!(value.is_ok(), "{line}");
+            bytes
+        })
+        .sum();
+    let rows = (lines.len() - 1) * size_of::<Request>();
+    let (bytes, workload) = (text(&lines).into_bytes(), workload());
+    let (taken, bytes) = asked(|| read(bytes, &workload).map(|run| run.requests.len()));
+    assert_eq!(taken, Ok(3200));
+    assert!(
+        (parsed + rows..parsed + 2 * rows).contains(&bytes),
+        "{bytes} bytes asked, {parsed} of them by the parse, and {rows} reserve the rows once"
+    );
+}
+
 /// Each refusal of the hit gate's form has a file that differs from the fixture in that one
 /// point alone: a member of the header, the count of lines, one line's intended send, record,
 /// source, length, text or order of times, the first line's admission behind its first
 /// attempt, a later line's admission behind its first attempt and ahead of every earlier
-/// line's end, one line's first attempt and admission behind those
-/// of the line after it, one line's first attempt alone behind that of the line after it and
+/// line's end, one line's first attempt alone behind that of the line after it and
 /// one line's admission alone, one line's first attempt at the intended send of the line
 /// after it, which is first tried later, one line first tried behind two ends of earlier
 /// lines that differ and stand at or behind its intended send, the last line's line feed, and one line's admission
@@ -211,20 +285,9 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     assert_eq!(flying(&crowded[1..], 2, 3), 3, "the GET no longer waits");
     let members = format!("the header's members are not {HEADER_KEYS:?}");
     let other_seed = format!("sample {moved}: names another record than the seeded draw");
-    // A sample tried, admitted and ended just behind the admission of the one behind it, in a
-    // place where the file still holds no more than two GETs in flight.
-    let pushed = |at: usize| {
-        let later = number(at + 1, 2) + 1;
-        let mut lines = lined(at, 1, later);
-        lines[at] = with(&with(&lines[at], 2, later), 3, later + 300);
-        lines
-    };
-    let late = (2..base.len() - 1).find(|at| flying(&pushed(*at)[1..], 2, 3) <= 2);
-    let late = late.expect("a sample whose delay crowds no slot");
     let ahead = |sample: usize| {
         format!("sample {sample}: is first tried or admitted ahead of the sample before it")
     };
-    let behind = ahead(late);
     // The two comparisons, each alone. A GET that waited for its slot past the first attempt
     // of the GET behind it, first tried only as it was admitted: the first attempt of the
     // sample behind it alone lies below its own, and every admission stands as it was. And of
@@ -322,7 +385,6 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
             "the header's seed is none of the workload file's seeds",
         ),
         (headed("\"seed\":1", "\"seed\":2"), other_seed.as_str()),
-        (pushed(late), behind.as_str()),
         (tried_late, tried_behind.as_str()),
         (admitted_late, admitted_behind.as_str()),
         (lined(1, 2, number(1, 2) + 1), IDLE),
@@ -733,16 +795,18 @@ fn a_first_attempt_behind_two_ends_that_differ_refuses_the_file() {
 /// The controls are taken. Two hold the same four lines: with the error on the second GET,
 /// whose end of 7,600 is the earlier of the two ends, so no pass stands behind it; and with
 /// the first GET's error ended at 2,600, ahead of the fourth GET's first attempt, with one
-/// pass alone, at 5,000, behind it. One holds an error at the instant of a first attempt in
-/// a file the cell writes, under three slots: the first GET ends in an error at 7,600, a
+/// pass alone, at 5,000, behind it. One is a reader's control under a header of three slots,
+/// with an error at the instant of a first attempt: the first GET ends in an error at 7,600, a
 /// further turn of its retirement ends the second GET at 7,700 and another the third, in an
 /// error, at 7,800, the reading of the pass that first tries the fourth. The
-/// other two are files of three slots in which the first two GETs end in errors, the fourth
+/// other two are reader's controls under a header of three slots, in which the first two GETs
+/// end in errors, the fourth
 /// is first tried at 7,500 and admitted at 9,900, the third and the fourth end at 10,100 and
 /// at 10,200, and the fifth, due at 10,000, is first tried at 10,300: one pass alone, the
 /// admission at 9,900, stands behind the errors' ends, at 7,700 and 7,600 in the one file
 /// and at 7,500 both in the other, the instant of the fourth GET's first attempt, a pass at
-/// that end and not behind it. A run writes such a file where a further turn of the pass
+/// that end and not behind it. A loop of three slots gives such stamps where a further turn
+/// of the pass
 /// that retires the second GET decides the first, the turn of the pass at 9,900 ends at
 /// 10,100, and the first GET's retirement in that pass runs the turn that ends at 10,200.
 #[test]

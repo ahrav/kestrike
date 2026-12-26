@@ -168,5 +168,6 @@ pub enum Refusal {
     Restart(restart::Check),
     Fresh(fresh::Check),
     /// `recover::single_exit` and `incarnation::begin` build `SingleReach` from the `SingleReachCheck` that refused.
+    /// `incarnation::begin` refuses ahead of the sequence, `recover::single_exit` maps the sequence's refusal.
     SingleReach(single_reach::SingleReachCheck),
 }

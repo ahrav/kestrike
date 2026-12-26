@@ -11,7 +11,7 @@ use std::thread;
 
 use kestrike::storage::store::{Watermark, WatermarkLog};
 
-use super::{State, StateError, WATERMARK};
+use super::{State, StateError, WATERMARK, linked};
 use crate::fixture::Scratch as Fixture;
 
 static SPAWNING: Mutex<()> = Mutex::new(());
@@ -44,6 +44,22 @@ impl Drop for Counted {
 /// 60 s after it took `SPAWNING`.
 pub(crate) fn spawned(command: &mut Command) -> io::Result<Output> {
     spawned_noting(command, || ())
+}
+
+pub(crate) struct Unforked;
+
+impl Unforked {
+    pub(crate) fn new() -> Self {
+        let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+        HELD.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Unforked {
+    fn drop(&mut self) {
+        HELD.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// [`spawned`], calling `waiting` once ahead of its first wait: for `SPAWNING`, which another spawn or a
@@ -315,6 +331,14 @@ fn a_thread_with_its_own_descriptor_table_creates_and_initializes_a_state_direct
 }
 
 #[test]
+fn a_look_admits_a_watermark_file_with_one_link_alone() {
+    let told = [0, 1, 2].map(|links| linked(links).map_err(|error| error.to_string()));
+    let lost = "the watermark file lost its last name while the start read it";
+    let second = "the watermark file has more than one hard link";
+    assert_eq!(told, [Err(lost.to_owned()), Ok(()), Err(second.to_owned())]);
+}
+
+#[test]
 fn init_records_the_empty_watermark_once() {
     let scratch = Counted::new("init");
     let path = scratch.path().join("state");
@@ -379,6 +403,11 @@ fn a_directory_without_a_watermark_is_uninitialized() {
     assert!(matches!(state.log(), Err(StateError::Uninitialized)));
     let missing = scratch.path().join("missing");
     assert!(matches!(State::open(&missing), Err(StateError::Io(_))));
+    fs::create_dir(path.join("lost+found")).unwrap();
+    let used = State::open(&path).unwrap().log().err().unwrap();
+    assert!(matches!(used, StateError::Used), "{used}");
+    let refused = State::open(&path).unwrap().init().unwrap_err();
+    assert_eq!(used.to_string(), refused.to_string());
 }
 
 #[test]
@@ -452,13 +481,8 @@ fn the_open_removes_a_whole_or_empty_staged_watermark_and_init_then_records() {
     }
 }
 
-/// An entry at `watermark.displaced` is read and removed by no open, and a conversion refuses over it by
-/// name. Beside a watermark that loads, an open takes the directory and its log reloads, and a file of the
-/// service's user at the displaced name stands byte for byte under its inode. Beside a watermark of the third
-/// format, which the open's reload converts, the reload refuses with an exit text that names the entry, and
-/// both files stand as they stood.
 #[test]
-fn an_open_reads_no_entry_at_watermark_displaced_and_a_conversion_refuses_over_it_by_name() {
+fn a_reload_refuses_by_name_over_a_log_at_watermark_displaced_whose_marks_the_watermark_lacks() {
     use std::os::unix::fs::OpenOptionsExt;
     const THIRD: &[u8] =
         include_bytes!("../../kestrike/src/storage/store/fixtures/watermark-v3.marks");
@@ -488,7 +512,12 @@ fn an_open_reads_no_entry_at_watermark_displaced_and_a_conversion_refuses_over_i
         "the open beside the entry at the displaced name"
     );
     let mut log = opened.unwrap().log().unwrap();
-    assert_eq!(log.reload().unwrap(), Watermark::default());
+    let refused = log.reload().map(drop).map_err(|error| error.kind());
+    assert_eq!(
+        refused,
+        Err(ErrorKind::AlreadyExists),
+        "beside an empty watermark"
+    );
     let left = (
         fs::read(&displaced).ok().map(|held| held == THIRD),
         fs::metadata(&displaced)
@@ -502,17 +531,23 @@ fn an_open_reads_no_entry_at_watermark_displaced_and_a_conversion_refuses_over_i
     );
     drop(log);
 
-    fs::remove_file(path.join(WATERMARK)).unwrap();
-    put(WATERMARK);
     let mut log = State::open(&path).unwrap().log().unwrap();
     let refused = log.reload().unwrap_err();
     let text = crate::run::Exit::State(StateError::Io(refused)).to_string();
     let named = "the displaced name \"watermark.displaced\" holds an entry, and this write \
                  changed nothing";
     assert!(text.starts_with(named), "{text}");
-    for name in [WATERMARK, "watermark.displaced"] {
-        assert!(fs::read(path.join(name)).unwrap() == THIRD, "{name}");
-    }
+    drop(log);
+    assert!(
+        fs::read(&displaced).unwrap() == THIRD,
+        "the entry behind the refusals"
+    );
+    fs::remove_file(path.join(WATERMARK)).unwrap();
+    put(WATERMARK);
+    let mut log = State::open(&path).unwrap().log().unwrap();
+    let converted = log.reload().map(drop).map_err(|error| error.kind());
+    assert_eq!(converted, Ok(()), "beside a watermark of the same marks");
+    assert!(!displaced.exists(), "the reload removed its second copy");
     assert!(!path.join("watermark.tmp").exists());
 }
 
@@ -587,7 +622,7 @@ fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
 }
 
 #[test]
-fn unshared_refuses_a_watermark_with_a_second_hard_link_and_passes_it_under_one_name() {
+fn the_start_s_look_refuses_a_watermark_with_a_second_hard_link_and_passes_it_under_one_name() {
     let scratch = Counted::new("linked-log");
     let path = scratch.path().join("state");
     State::create(&path).unwrap().init().unwrap();
@@ -595,12 +630,12 @@ fn unshared_refuses_a_watermark_with_a_second_hard_link_and_passes_it_under_one_
     fs::hard_link(path.join(WATERMARK), &second).unwrap();
     let log = State::open(&path).unwrap().log().unwrap();
     assert_eq!(
-        (log.unshared().err()).map(|error| crate::run::Exit::State(error).to_string()),
+        (log.looked().err()).map(|error| crate::run::Exit::State(error).to_string()),
         Some("the watermark file has more than one hard link".to_owned())
     );
     fs::remove_file(&second).unwrap();
     assert!(
-        log.unshared().is_ok(),
+        log.looked().is_ok(),
         "control: the watermark under one name"
     );
 }
@@ -684,7 +719,7 @@ fn the_unit_leaves_the_state_directory_owner_and_mode_to_the_open_check() {
     );
 }
 
-fn not_run(reason: &str) {
+pub(crate) fn not_run(reason: &str) {
     assert!(
         std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
         "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
@@ -720,10 +755,16 @@ fn in_a_mount_namespace(id: &str) -> bool {
         _ => panic!("the namespace probe broke: {probe:?}"),
     }
     let exe = std::env::current_exe().expect("the test executable has a path");
+    let temporary = crate::scratch::own_dir(
+        &std::env::temp_dir(),
+        "kestrike-reconciler-mount-case",
+        0o700,
+    );
     let mut child = bounded("60s");
     child
         .arg(exe)
         .args(["--exact", id, "--nocapture", "--test-threads=1"])
+        .env("TMPDIR", &temporary)
         .env(MARK, id);
     let output = spawned(&mut child).expect("premise: the test executable starts in the namespace");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -731,6 +772,12 @@ fn in_a_mount_namespace(id: &str) -> bool {
         output.status.success() && stdout.contains("test result: ok. 1 passed;"),
         "{output:?}"
     );
+    let left: Vec<_> = fs::read_dir(&temporary).unwrap().collect();
+    assert!(
+        left.is_empty(),
+        "the case's child left entries in its temporary directory: {left:?}"
+    );
+    fs::remove_dir(&temporary).unwrap();
     let ran = format!("body ran {id}");
     match stdout.contains(&ran) {
         true => println!("{ran}"),
@@ -743,20 +790,30 @@ fn in_a_mount_namespace(id: &str) -> bool {
     false
 }
 
-fn bound(source: &Path, over: &Path) -> bool {
+/// `Bound` holds the bind mount's target path and requests a lazy detach on drop.
+struct Bound(std::ffi::CString);
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        // SAFETY: the path is NUL-terminated and outlives the call.
+        let _ = unsafe { libc::umount2(self.0.as_ptr(), libc::MNT_DETACH) };
+    }
+}
+
+fn bound(source: &Path, over: &Path) -> Option<Bound> {
     match bind(source, over) {
-        Ok(()) => true,
+        Ok(bound) => Some(bound),
         Err(refused) if refused.kind() == std::io::ErrorKind::PermissionDenied => {
             not_run(&format!(
                 "this host refuses a mount in a user and mount namespace: {refused}"
             ));
-            false
+            None
         }
         Err(failed) => panic!("premise: the source binds at the name: {failed}"),
     }
 }
 
-fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
+fn bind(source: &Path, over: &Path) -> std::io::Result<Bound> {
     use std::os::unix::ffi::OsStrExt;
     let [source, over] =
         [source, over].map(|path| std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap());
@@ -771,7 +828,7 @@ fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
         )
     };
     match bound {
-        0 => Ok(()),
+        0 => Ok(Bound(over)),
         _ => Err(std::io::Error::last_os_error()),
     }
 }
@@ -794,9 +851,9 @@ fn a_watermark_under_a_mount_is_refused_at_the_load_and_at_the_reload_and_keeps_
     let source = other.join(WATERMARK);
     let before = fs::read(&source).unwrap();
     let plain = opened(&state).reload();
-    if !bound(&source, &state.join(WATERMARK)) {
+    let Some(_bound) = bound(&source, &state.join(WATERMARK)) else {
         return;
-    }
+    };
     let mut log = opened(&state);
     let seen = [log.load().map_err(text), log.reload().map_err(text)];
     drop(log);
@@ -812,6 +869,28 @@ fn a_watermark_under_a_mount_is_refused_at_the_load_and_at_the_reload_and_keeps_
         plain.map_err(text),
         Ok(Watermark::default()),
         "control: the watermark reloads ahead of the mount"
+    );
+    let staged = state.join("watermark.tmp");
+    let mut stage = fs::OpenOptions::new();
+    std::os::unix::fs::OpenOptionsExt::mode(stage.write(true).create_new(true), 0o600);
+    let mut stage = stage.open(&staged).unwrap();
+    stage.write_all(b"a cut watermark").unwrap();
+    drop(stage);
+    let kept = State::open(&state)
+        .map(drop)
+        .map_err(|kept| kept.to_string());
+    assert_eq!(
+        (kept, fs::read(&staged).unwrap(), fs::read(&source).unwrap()),
+        (
+            Err(format!(
+                "kept the staging entry \"watermark.tmp\" in {}: bytes its record's proof refuses; {refusal}",
+                state.display()
+            )),
+            b"a cut watermark".to_vec(),
+            before
+        ),
+        "(the open over a stage kept for its own bytes beside the covered watermark, the stage's bytes, the \
+         mounted watermark's bytes)"
     );
     println!("body ran {ID}");
 }
@@ -831,11 +910,11 @@ fn the_link_check_under_a_mount_of_a_file_with_two_names_answers_the_placement()
     let source = other.join(WATERMARK);
     fs::hard_link(&source, other.join("second")).unwrap();
     let log = State::open(&state).unwrap().log().unwrap();
-    let plain = log.unshared().map_err(|error| error.to_string());
-    if !bound(&source, &state.join(WATERMARK)) {
+    let plain = log.looked().map(drop).map_err(|error| error.to_string());
+    let Some(_bound) = bound(&source, &state.join(WATERMARK)) else {
         return;
-    }
-    let covered = log.unshared().map_err(|error| error.to_string());
+    };
+    let covered = log.looked().map(drop).map_err(|error| error.to_string());
     let refusal = "the file watermark stands on another mount than its directory";
     assert_eq!(
         (plain, covered),
@@ -858,9 +937,9 @@ fn a_marked_stage_beside_a_watermark_under_a_mount_is_kept_for_the_placement_wit
     }
     let marked = include_bytes!("../../kestrike/src/storage/store/fixtures/watermark-v2.marks");
     fs::write(state.join("watermark.tmp"), marked).unwrap();
-    if !bound(&other.join(WATERMARK), &state.join(WATERMARK)) {
+    let Some(_bound) = bound(&other.join(WATERMARK), &state.join(WATERMARK)) else {
         return;
-    }
+    };
     let refused = State::open(&state)
         .map(drop)
         .map_err(|error| error.to_string());
@@ -873,6 +952,41 @@ fn a_marked_stage_beside_a_watermark_under_a_mount_is_kept_for_the_placement_wit
         refused,
         Err(kept),
         "the open of a state directory whose marked stage stands beside a covered watermark"
+    );
+    println!("body ran {ID}");
+}
+
+#[test]
+fn a_stage_under_a_mount_is_kept_for_its_placement_with_no_step_and_keeps_its_bytes() {
+    const ID: &str = "state::tests::a_stage_under_a_mount_is_kept_for_its_placement_with_no_step_and_keeps_its_bytes";
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let scratch = Counted::new("mounted-stage");
+    let [state, other] = ["state", "other"].map(|name| scratch.path().join(name));
+    for path in [&state, &other] {
+        State::create(path).unwrap().init().unwrap();
+    }
+    let (source, staged) = (other.join(WATERMARK), state.join("watermark.tmp"));
+    fs::write(&staged, b"").unwrap();
+    let files = || [&source, &state.join(WATERMARK)].map(|path| fs::read(path).unwrap());
+    let before = files();
+    let Some(_bound) = bound(&source, &staged) else {
+        return;
+    };
+    let refused = State::open(&state)
+        .map(drop)
+        .map_err(|error| error.to_string());
+    let kept = format!(
+        "kept the staging entry \"watermark.tmp\" in {}: its open failed: the file watermark.tmp stands on \
+         another mount than its directory",
+        state.display()
+    );
+    assert_eq!(
+        (refused, files()),
+        (Err(kept), before),
+        "(the open of a state directory whose staging name a bind mount of another watermark covers, the \
+         mounted watermark's bytes and the directory's own watermark's)"
     );
     println!("body ran {ID}");
 }

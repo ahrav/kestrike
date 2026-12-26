@@ -28,8 +28,8 @@ const COPY_REAP: Duration = Duration::from_secs(5);
 /// and at the time left to its deadline.
 const COPY_POLL: Duration = Duration::from_millis(10);
 
-pub(super) const NO_USER_NAMESPACE: i32 = 3;
-pub(super) const NO_ID_MAP: i32 = 4;
+pub(crate) const NO_USER_NAMESPACE: i32 = 3;
+pub(crate) const NO_ID_MAP: i32 = 4;
 pub(crate) const NO_CHROOT: i32 = 5;
 pub(crate) const NO_MOUNT: i32 = 6;
 pub(crate) const MOUNT_FAILED: i32 = 16;
