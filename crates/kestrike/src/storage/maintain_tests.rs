@@ -3212,18 +3212,22 @@ fn every_removed_member_has_exact_fingerprint_and_incarnation_in_stage_order() {
         std::sync::atomic::Ordering::Relaxed,
     );
     let (mut seen, mut count) = ([None; 4], 0);
-    let mut report = MaintainReport::default();
+    let mut removed = [(0, 0); 2];
     let before = crate::instrument::allocations();
-    let maintained = storage.maintain_into(&mut generous(), &mut report, |member| {
-        seen[count] = Some(member);
-        count += 1;
-    });
+    for removed in &mut removed {
+        let mut report = MaintainReport::default();
+        let maintained = storage.maintain_into(&mut generous(), &mut report, |member| {
+            seen[count] = Some(member);
+            count += 1;
+        });
+        assert_eq!(maintained, Ok(None));
+        *removed = (report.expired, report.evicted);
+    }
     assert_eq!(crate::instrument::allocations(), before);
-    assert_eq!(maintained, Ok(None));
     assert_eq!(
-        (report.expired, report.evicted),
-        (1, 2),
-        "three units short of low_units = 4, the expired member and two victims in flight cover the shortfall: {report:?}"
+        removed,
+        [(1, 0), (0, 2)],
+        "three units short of low_units = 4, the expired member in the first call and two victims in the second cover the shortfall"
     );
     assert_eq!(
         seen,
@@ -3484,4 +3488,74 @@ fn a_fill_refused_for_its_index_has_the_sweep_take_the_expired_resident_of_a_vol
     assert_eq!(expired, 1);
     assert_eq!(storage.expired_in_place(), Some(0));
     assert!(reserved(&storage, &key(2), &[2; 20]).is_ok());
+}
+
+fn settle(storage: &Storage<TestPlatform>) -> (usize, usize) {
+    let (mut expired, mut evicted) = (0, 0);
+    for _ in 0..50 {
+        let report = maintain(storage);
+        expired += report.expired;
+        evicted += report.evicted;
+        if !report.more_work {
+            return (expired, evicted);
+        }
+    }
+    panic!("more_work never cleared");
+}
+
+#[test]
+fn a_volume_two_units_short_loses_its_two_expired_residents_and_no_living_one() {
+    const SECOND: u64 = 1_000_000_000;
+    let storage = ready(3);
+    publish_big(&storage, 1);
+    for n in [2, 3] {
+        super::lookup_tests::publish(&storage, key(n), 10 * SECOND, &[n; 100]);
+    }
+    for n in 4..=15 {
+        publish_big(&storage, n);
+    }
+    assert_eq!(
+        storage.pool_report().unwrap().ledger.unwrap().raw.free,
+        RESERVE
+    );
+    storage.platform.ticks(&[Some(10 * SECOND)]);
+    let first = maintain(&storage);
+    assert_eq!((first.expired, first.evicted), (1, 0), "{first:?}");
+    assert!(first.more_work, "{first:?}");
+    assert_eq!(settle(&storage), (1, 0));
+    assert_eq!(storage.expired_in_place(), Some(0));
+    let mut reader = storage.register().unwrap();
+    for n in (1..=15).filter(|n| ![2, 3].contains(n)) {
+        drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+    }
+}
+
+#[test]
+fn a_two_unit_publication_beside_one_unit_expired_residents_evicts_no_living_one() {
+    const SECOND: u64 = 1_000_000_000;
+    const UNIT: usize = crate::storage::IO_UNIT;
+    let storage = storage_capped(UNITS, Some(watermarks(4, 1)), UNIT + 1);
+    publish_big(&storage, 1);
+    for n in 2..=5 {
+        super::lookup_tests::publish(&storage, key(n), 10 * SECOND, &[n; 100]);
+    }
+    let free = || storage.pool_report().unwrap().ledger.unwrap().raw.free;
+    let mut living = vec![1u8];
+    while free() != RESERVE + 2 * UNIT {
+        let n = living.len() as u8 + 5;
+        publish_big(&storage, n);
+        living.push(n);
+    }
+    super::lookup_tests::publish(&storage, key(200), u64::MAX, &vec![0; UNIT + 1]);
+    living.push(200);
+    assert_eq!(free(), RESERVE);
+    storage.platform.ticks(&[Some(10 * SECOND)]);
+    let first = maintain(&storage);
+    assert_eq!((first.expired, first.evicted), (1, 0), "{first:?}");
+    assert_eq!(settle(&storage), (3, 0));
+    assert!(!storage.domain_report().unwrap().short());
+    let mut reader = storage.register().unwrap();
+    for n in living {
+        drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+    }
 }

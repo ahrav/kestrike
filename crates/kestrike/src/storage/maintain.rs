@@ -685,6 +685,7 @@ impl<P: Platform> Storage<P> {
                 MaintainStage::Certify => self.certify_stage(budget, report),
                 MaintainStage::Reclaim => self.reclaim_stage(budget, report),
                 MaintainStage::Expiry => self.expiry_stage(budget, report, removed),
+                MaintainStage::Headroom if report.expired != 0 => report.more_work = true,
                 MaintainStage::Headroom => {
                     self.headroom_stage(marks, minima[stage as usize], budget, report, removed);
                 }
