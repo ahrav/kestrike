@@ -93,7 +93,9 @@ pub(super) struct Fake {
     unopened: bool,
     ticking: Option<Rc<Cell<u64>>>,
     slept: u64,
+    /// When `ticking` is `Some`, body reads advance the clock by `stall_ns` if `stall_closing` is `false`; otherwise, header reads immediately following a body read advance it.
     stall_ns: u64,
+    stall_closing: bool,
     /// When `ticking` is `Some`, each `writer_stores_ordered` call advances the clock by `check_ns`.
     check_ns: u64,
     /// When `ticking` is `Some`, `writer` reads `Gone` and each check answers `false` once the clock reaches `ends_at`.
@@ -165,9 +167,13 @@ impl Host for Fake {
         self.segment_reads += 1;
         self.reads.push((at, bytes.len()));
         self.calls.push(Call::Read(at));
-        if at == HEADER_LEN as u64
-            && let Some(now) = &self.ticking
-        {
+        let body = HEADER_LEN as u64;
+        let stalls = if self.stall_closing {
+            at == 0 && self.reads.iter().rev().nth(1).map(|read| read.0) == Some(body)
+        } else {
+            at == body
+        };
+        if stalls && let Some(now) = &self.ticking {
             now.set(now.get() + self.stall_ns);
         }
         if let Some(next) = self.images.pop_front() {
@@ -1908,30 +1914,44 @@ fn a_sample_longer_than_one_second_fails_its_attempt_on_a_recorded_host() {
     );
 }
 
+fn unrecorded() -> (Reader<Fake>, Rc<Cell<u64>>) {
+    let now = Rc::new(Cell::new(CONSTRUCTED));
+    let host = Fake {
+        recorded: None,
+        ..ticking(before_construction(SYNCED), &now)
+    };
+    let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
+    now.set(MONO);
+    reader.host_mut().current = Some(image(update(4, MONO - NANOS_PER_SECOND)));
+    (reader, now)
+}
+
 #[test]
 fn an_attempt_longer_than_one_second_fails_on_a_host_with_no_recorded_writer() {
-    let unrecorded = |stall_ns: u64| {
-        let now = Rc::new(Cell::new(CONSTRUCTED));
-        let host = Fake {
-            recorded: None,
-            stall_ns,
-            ..ticking(before_construction(SYNCED), &now)
-        };
-        let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
-        now.set(MONO);
-        reader.host_mut().current = Some(image(update(4, MONO - NANOS_PER_SECOND)));
-        reader
-    };
+    const OVER: u64 = NANOS_PER_SECOND + 1;
+    for (stall_ns, stall_closing, check_ns, slow) in [
+        (OVER, false, 0, "a stall ahead of the body read"),
+        (OVER, true, 0, "a stall ahead of the closing header read"),
+        (
+            0,
+            false,
+            NANOS_PER_SECOND / 2 + 1,
+            "two checks of half a second and one nanosecond each",
+        ),
+    ] {
+        let (mut reader, _now) = unrecorded();
+        let host = reader.host_mut();
+        (host.stall_ns, host.stall_closing, host.check_ns) = (stall_ns, stall_closing, check_ns);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoSnapshot),
+            "three attempts, each longer than a second by {slow}"
+        );
+        assert_eq!(reader.host_mut().segment_reads, 9, "{slow}");
+    }
 
-    let mut reader = unrecorded(NANOS_PER_SECOND + 1);
-    assert_eq!(
-        cause(reader.read()),
-        Some(Untrusted::NoSnapshot),
-        "three attempts, each one nanosecond longer than a second"
-    );
-    assert_eq!(reader.host_mut().segment_reads, 9);
-
-    let mut reader = unrecorded(NANOS_PER_SECOND);
+    let (mut reader, _now) = unrecorded();
+    reader.host_mut().stall_ns = NANOS_PER_SECOND;
     let clock_reads = reader.host_mut().clock_reads;
     let reading = reader.read();
     assert_eq!(cause(reading), None);
@@ -1945,6 +1965,56 @@ fn an_attempt_longer_than_one_second_fails_on_a_host_with_no_recorded_writer() {
         6,
         "the attempt's two samples, the realtime clock and one bracket"
     );
+}
+
+#[test]
+fn a_refusal_read_by_an_attempt_longer_than_one_second_ends_the_held_snapshot() {
+    fn holding() -> (Reader<Fake>, Rc<Cell<u64>>) {
+        let (mut reader, now) = unrecorded();
+        assert_eq!(cause(reader.read()), None);
+        (reader, now)
+    }
+    let newer = update(8, MONO + 150 * MS);
+    let refusals = [
+        (
+            Fields {
+                version: 3,
+                ..newer
+            },
+            Untrusted::Unsupported,
+        ),
+        (Fields { bound: -1, ..newer }, Untrusted::Malformed),
+    ];
+    for (refused, why) in refusals {
+        for (host, held) in [
+            ("no recorded writer", holding as fn() -> _),
+            ("an admitted writer", trusting),
+        ] {
+            let (mut reader, now) = held();
+            now.set(now.get() + 200 * MS);
+            reader.host_mut().current = Some(image(refused));
+            reader.host_mut().stall_ns = NANOS_PER_SECOND + 1;
+            let before = reader.host_mut().segment_reads;
+            assert_eq!(cause(reader.read()), Some(why), "{host}");
+            assert_eq!(reader.host_mut().segment_reads - before, 3, "{host}");
+
+            reader.host_mut().stall_ns = 0;
+            reader.host_mut().current = Some(image(update(9, MONO + 150 * MS)));
+            assert_eq!(
+                cause(reader.read()),
+                Some(Untrusted::NoSnapshot),
+                "{host}: behind {why:?}, three attempts at an odd generation"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_short_read_by_an_attempt_longer_than_one_second_reads_missing() {
+    let (mut reader, _now) = unrecorded();
+    reader.host_mut().current = Some(image(SYNCED)[..79].to_vec());
+    reader.host_mut().stall_ns = NANOS_PER_SECOND + 1;
+    assert_eq!(cause(reader.read()), Some(Untrusted::Missing));
 }
 
 fn stored(generation: u16, low: Fields, high: Fields) -> Vec<u8> {
