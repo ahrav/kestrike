@@ -228,11 +228,12 @@ pub enum Blocker {
     /// `ZoneLoop::silent` returned the shard for the survey. The row carries it through the enrollment of a
     /// successor, until the record names another standby.
     StandbySilent,
+    StandbyStalled,
 }
 
 impl Blocker {
     /// The number of blockers.
-    pub const COUNT: usize = 20;
+    pub const COUNT: usize = 21;
 
     /// Every blocker, at its [`Blocker::position`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -256,6 +257,7 @@ impl Blocker {
         Self::QuorumUnreachable,
         Self::RestartHeld,
         Self::StandbySilent,
+        Self::StandbyStalled,
     ];
 
     /// The blocker's position in [`Blocker::ALL`], the closed table the reconciler status counts blockers by. The
@@ -283,6 +285,7 @@ impl Blocker {
             quorum_unreachable,
             restart_held,
             standby_silent,
+            standby_stalled,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::CensusFull => census_full,
@@ -305,6 +308,7 @@ impl Blocker {
             Self::QuorumUnreachable => quorum_unreachable,
             Self::RestartHeld => restart_held,
             Self::StandbySilent => standby_silent,
+            Self::StandbyStalled => standby_stalled,
         }
     }
 }
