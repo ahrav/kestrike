@@ -57,8 +57,6 @@ pub const RESERVATION_COMMANDS: u32 = 2;
 pub enum FileError {
     /// The path is not absolute.
     Relative,
-    /// Another user than root and the caller's can write a directory above the file, or retarget an entry the
-    /// path's resolution reads: the first such path, as [`private_state_dir`] returns it for the file's parent.
     Above(PathBuf),
     /// The path's last component is a symbolic link, which the loader does not follow.
     Link,
