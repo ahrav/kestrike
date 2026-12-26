@@ -39,13 +39,14 @@ use super::checkpoint;
 use super::count::recount;
 use super::eni::{
     ENA_DRIVER, ENA_PCI, Eni, EniClasses, EniError, HostRoutes, IP_SHOW, IpShows, Listings,
-    NetState, Sighting, held_as, link_index, parse_mac, replay_order,
+    NetState, Sighting, link_index, parse_mac, replay_order,
 };
 use super::group::GroupError;
 use super::held_directory::{HeldDirectory, entry_of, link_target, opened_path, parent_of};
 use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
 use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
 use super::kind::DeviceRequest;
+use super::listing;
 use super::local_fs;
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock, RouteStepLock, RouteStepRefusal};
 use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding};
@@ -55,6 +56,11 @@ use crate::net::MAX_PEERS;
 
 pub(crate) const VFIO: &str = "vfio-pci";
 const KERNEL_DRIVER: &str = "nvme";
+/// The link listing ahead of a restore's first command: every device of the
+/// host, each a JSON object with its interface index, its name and its
+/// alternative names. `ip link show` reads no `if<N>` word as an index, so
+/// the listing names no device.
+const LINKS: [&str; 4] = ["-json", "-details", "link", "show"];
 
 /// `formed_boot_id` returns `true` for the kernel's boot ID form: five
 /// groups of 8, 4, 4, 4 and 12 lowercase hexadecimal digits joined by
@@ -1083,6 +1089,24 @@ impl<K: Kernel> Binder<K> {
         IpShows::start(&self.kernel).ok()
     }
 
+    /// Reads the version of the host's `ip` through a listing run of
+    /// `ip -V` and holds it to the closed form's floor
+    /// ([`listing::admitted`]). A bind makes the read ahead of its first
+    /// other `ip` process and a release ahead of its first driver write,
+    /// each only where it names an ENI: the binder reads the JSON an `ip`
+    /// from that floor on prints, and a listing of an older one would be
+    /// refused behind a device's move.
+    ///
+    /// # Errors
+    ///
+    /// The error of the listing run, and `InvalidData` carrying the
+    /// [`listing::Refusal`] of a version line outside its form or below the
+    /// floor.
+    fn admit_ip(&self) -> io::Result<()> {
+        let line = self.kernel.list("ip", &["-V"], "")?;
+        listing::admitted(&line).map(drop).map_err(io::Error::from)
+    }
+
     /// Builds the ENI record the bind writes: the resolution, the network
     /// state read beside its metadata requests, and the driver state release
     /// restores, with the peers' next hops left for `bind` to resolve under
@@ -1090,7 +1114,10 @@ impl<K: Kernel> Binder<K> {
     ///
     /// # Errors
     ///
-    /// The resolution's, VFIO and network-state refusals,
+    /// `Unverifiable("version")` for a host whose `ip` is below the closed
+    /// form's floor or whose version cannot be read, ahead of every other
+    /// `ip` process ([`Self::admit_ip`]). The resolution's, VFIO and
+    /// network-state refusals,
     /// `Attribute("local-ipv4s")` for a device whose addresses lack the
     /// metadata's address, and `Attribute("driver_override")` for an
     /// unreadable override.
@@ -1100,6 +1127,8 @@ impl<K: Kernel> Binder<K> {
         posture: VfioPosture,
         read: &Cell<Listings>,
     ) -> Result<EniChecked, BindError> {
+        self.admit_ip()
+            .map_err(|_| BindError::Eni(EniError::Unverifiable("version")))?;
         let ip = self.start_ip();
         let (found, net, seen) = self.eni_preflight(eni, posture, None, ip, read)?;
         if !net.holds(found.ipv4) {
@@ -1755,12 +1784,17 @@ impl<K: Kernel> Binder<K> {
         let index = self
             .host
             .netdev_index_on(netdev, &binding.eni.bdf)
-            .ok_or_else(|| BindError::Step {
-                step: "network",
-                error: Some(io::ErrorKind::NotFound.into()),
-                state: self.state(&binding.eni.bdf),
-            })?;
+            .ok_or_else(|| self.network_failed(binding, io::ErrorKind::NotFound.into()))?;
         self.restore_net_at(binding, index)
+    }
+
+    /// The failure of `binding`'s `network` step with `error`.
+    fn network_failed(&self, binding: &EniBinding, error: io::Error) -> BindError {
+        BindError::Step {
+            step: "network",
+            error: Some(error),
+            state: self.state(&binding.eni.bdf),
+        }
     }
 
     /// Restores the recorded MTU, link state, addresses and routes on the
@@ -1781,7 +1815,7 @@ impl<K: Kernel> Binder<K> {
     /// first route there: the recorded route then gets no command where the device's own
     /// listing already holds it, and `route append` where it does not, which
     /// adds it behind the other route. A failed read of the routes, a read
-    /// `ip` flags as interrupted among them, a
+    /// beside which `ip` wrote to its standard error among them, a
     /// line of either route listing the reader cannot read, a read with a
     /// line behind its first link line that no index leads or with two lines led by `index`,
     /// a read that lists no device at `index` and one that lists another
@@ -1793,19 +1827,25 @@ impl<K: Kernel> Binder<K> {
     /// bind's rollback restores through this function as a release does.
     ///
     /// `ip` reads a device word as a name or altname before it reads `if<N>`
-    /// as an index, so the word counts only when `ip -o link show` lists no
-    /// other device holding it, and the route read judges its own link
-    /// lines the same way. A device that takes the word behind the first
+    /// as an index, so the word counts only when the first listing, the
+    /// JSON of `ip -json -details link show` read in the binder's closed
+    /// form ([`listing`]), shows one device at the index and no other
+    /// device holding the word as its name or among its alternative names
+    /// ([`listing::device_at`]), and the route read judges its own link
+    /// lines for the same. A device that takes the word behind the first
     /// listing takes the commands ahead of the route read, and one that
     /// takes it behind the read's link lines takes the route commands. A
     /// word another device holds at the first listing, and a first listing
-    /// that does not lead exactly one line with the index, fail the step as
-    /// `NotFound` before any command runs. A first listing `ip` flags as
-    /// interrupted may lack the device that holds the word, and fails the
-    /// step as a failed read before any command runs; so does the route
-    /// read `ip` flags, ahead of every route command. Both are listing
+    /// with no device at the index or with two at one index, fail the step as
+    /// `NotFound` before any command runs, and a first listing outside the
+    /// closed form fails it as `InvalidData`. A first listing beside which
+    /// `ip` wrote to its standard error, as it does for a dump the kernel
+    /// flagged as interrupted and for a reply that reached it cut short,
+    /// may lack the device that holds the word, and fails the
+    /// step as a failed read before any command runs; so does such a route
+    /// read, ahead of every route command. Both are listing
     /// runs ([`Kernel::list`]); the batches that write are not, and no
-    /// sentence on their standard error fails them.
+    /// text on their standard error fails them.
     ///
     /// `ip` looks the word `all` up among the host's table names before it
     /// reads it as every table, and the route listings of a host that
@@ -1817,16 +1857,20 @@ impl<K: Kernel> Binder<K> {
     /// The index names the ENI while the ENI stays registered in its
     /// network namespace, and the kernel gives a freed index to another
     /// device. The first listing and the route read's link lines each show
-    /// the device at `index` with its hardware address: a line of `index`
+    /// the device at `index` with its hardware address: an object of
+    /// `index` whose `link_type` and `address` do not read `ether` and the
+    /// recorded MAC ([`listing::Link::holds_mac`]), and a line of `index`
     /// that names another address than the recorded MAC
-    /// ([`index_holds_mac`]) fails the step as `NotFound`, before any
+    /// ([`index_holds_mac`]), fail the step as `NotFound`, before any
     /// command at the first listing and ahead of every route command at the
-    /// route read. A rename keeps the index and the address and fails
+    /// route read. An object of `index` that lacks one of the two members,
+    /// or holds one that is no string, fails the step as `InvalidData`. A
+    /// rename keeps the index and the address and fails
     /// neither. A device that takes the index behind the route read, or
     /// an Ethernet device given the recorded MAC, takes the commands that follow.
     ///
-    /// The check compares the recorded MAC with the hardware address
-    /// following `link/ether` in the link-type field. A `link/ipip` or
+    /// The route read's check compares the recorded MAC with the hardware
+    /// address following `link/ether` in the link-type field. A `link/ipip` or
     /// `link/none` line fails the MAC check, whatever its alias reads.
     ///
     /// ROUTE-STEP: behind the addresses the replay takes the host's
@@ -1845,29 +1889,23 @@ impl<K: Kernel> Binder<K> {
     /// ahead of the route read, with an error that names the lock and its
     /// directory and carries a [`RouteStepRefusal`].
     pub(super) fn restore_net_at(&self, binding: &EniBinding, index: u32) -> Result<(), BindError> {
-        let failed = |error| BindError::Step {
-            step: "network",
-            error: Some(error),
-            state: self.state(&binding.eni.bdf),
-        };
+        let failed = |error| self.network_failed(binding, error);
         let device = format!("if{index}");
         let netdev = device.as_str();
-        let listing = self
-            .kernel
-            .list("ip", &["-o", "link", "show"], "")
-            .map_err(failed)?;
-        if held_elsewhere(&listing, netdev, index) {
-            return Err(failed(io::ErrorKind::NotFound.into()));
-        }
+        let listing = self.kernel.list("ip", &LINKS, "").map_err(failed)?;
+        // The closed form refuses the listing whole ahead of any reading of it.
+        let refused = |refusal: listing::Refusal| failed(refusal.into());
+        let [devices] = listing::arrays(&listing).map_err(refused)?;
+        let links = listing::links(&devices).map_err(refused)?;
+        let own = listing::device_at(&links, index).map_err(refused)?;
         // The index names the ENI only while the ENI stays registered. The lookup found the ENI at this
         // index by its MAC and function; a device that took the index behind the ENI's leave shows another
-        // MAC on the index's link line.
+        // MAC in the index's object, or the one line the index leads in the route read.
         let another = || {
-            let text =
-                "the link line of the interface index holds another MAC than the recorded one";
+            let text = "the link at the interface index holds another MAC than the recorded one";
             failed(io::Error::new(io::ErrorKind::NotFound, text))
         };
-        if !index_holds_mac(&listing, index, binding.eni.mac) {
+        if !own.holds_mac(binding.eni.mac).map_err(refused)? {
             return Err(another());
         }
         let NetState {
@@ -2246,7 +2284,11 @@ impl<K: Kernel> Binder<K> {
 
     /// `restore_checked` guards the VFIO group of each recorded device on
     /// `vfio-pci` and restores every recorded device while the caller holds
-    /// the device locks.
+    /// the device locks. For a record that holds an ENI it reads the
+    /// version of the host's `ip` ([`Self::admit_ip`]) behind its checks of
+    /// the recorded devices and its guards and ahead of the first restore:
+    /// a host below the closed form's floor fails the `network` step
+    /// ahead of every driver write, with the record kept.
     fn restore_checked(
         &self,
         mappings: &Mappings,
@@ -2272,6 +2314,10 @@ impl<K: Kernel> Binder<K> {
             .iter()
             .map(|bdf| checkpoint::guard(bdf, || self.host.guard_group(&self.kernel, bdf)))
             .collect::<Result<Vec<File>, _>>()?;
+        if let Some(binding) = &mappings.eni {
+            self.admit_ip()
+                .map_err(|error| self.network_failed(binding, error))?;
+        }
         self.restore_recorded(mappings, &on_vfio)?;
         drop(guards);
         Ok(())
@@ -2314,39 +2360,6 @@ fn inputs<'w>(commands: impl IntoIterator<Item = Vec<&'w str>>) -> Option<Vec<St
         processes.push(current);
     }
     processes.into_iter().map(batch).collect()
-}
-
-/// Whether `listing`, the output of `ip -o link show`, shows a device other
-/// than the one at interface index `index` holding `word` as its name or an
-/// altname. Each device prints on one line, led by its index and its name
-/// closed by a colon, with a backslash where each line of its listing ends:
-/// `3: d1: <BROADCAST> ...\    altname x9\    altname if2`. A VLAN prints its
-/// lower device after its name, as `4: d0.5@d0:`. A line that does not open
-/// with an index counts as holding the word, so the check refuses what it
-/// cannot read. A listing that does not lead exactly one line with `index`
-/// is refused the same way: none shows no device at the index, and a second
-/// is a line of the words behind a newline in a link's alias, on which the
-/// altnames of the alias's device print. The route read judges each link
-/// line of its own listing by the same two functions ([`link_index`],
-/// [`held_as`]) and the same count.
-pub(super) fn held_elsewhere(listing: &str, word: &str, index: u32) -> bool {
-    let mut own = 0;
-    // `ip` ends a word at ASCII whitespace, so a device name holding other whitespace stays one word.
-    let held = listing
-        .lines()
-        .filter(|line| !line.trim_ascii().is_empty())
-        .any(|line| {
-            let mut words = line.split_ascii_whitespace();
-            match words.next().and_then(link_index) {
-                Some(leading) if leading == index => {
-                    own += 1;
-                    false
-                }
-                Some(_) => held_as(words, word),
-                None => true,
-            }
-        });
-    held || own != 1
 }
 
 /// Whether a line of `listing`, the output of `ip -o link show` or of a
