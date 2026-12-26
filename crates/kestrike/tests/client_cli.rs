@@ -877,8 +877,10 @@ fn a_refused_state_directory_names_the_check_its_path_failed() {
     ];
     let sysfs = Path::new("/sys/kernel");
     if sysfs.is_dir() {
+        // The rule's walk judges from `/` down and names the first entry it refuses: the mount's own
+        // directory, above the one the state path names.
         let local = "is to stand on a local file system type: its file system's type reads";
-        slips.push((sysfs.to_owned(), format!("{sysfs:?} {local} 0x62656572")));
+        slips.push((sysfs.to_owned(), format!("\"/sys\" {local} 0x62656572")));
     }
     for (state, slip) in &slips {
         let checked = client(&["check".as_ref(), "--state".as_ref(), state.as_os_str()]);

@@ -14,20 +14,21 @@
 //!   no text is refused by its key.
 //! - ONE-BODY-A-RULE: each cross-field rule is its constructor's, [`ReservationLimits::new`], [`Bounds::new`],
 //!   [`ReservationLimits::agrees_with`] and [`Periods::new`], and the rule over the directories above a file is
-//!   [`private_state_dir`]'s. The loader adds the file rules, the format line, presence, repetition and each
+//!   [`private_state_dir`](crate::bind::private_state_dir)'s, taken as the walk that holds the directory it
+//!   ends at. The loader adds the file rules, the format line, presence, repetition and each
 //!   value's type.
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io;
 use std::net::SocketAddrV4;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use super::duties::{PeriodRefusal, Periods};
-use crate::bind::{Mappings, named_volatile, overflow_uid, private_state_dir};
+use crate::bind::{Mappings, Misplaced, Trusted, named_volatile, overflow_uid, reopened_regular};
 use crate::failover::attachments::InstanceId;
 #[cfg(kestrike_lab)]
 use crate::failover::attachments::{ControlPlane, Unlisted};
@@ -58,7 +59,8 @@ pub enum FileError {
     /// The path is not absolute.
     Relative,
     /// Another user than root and the caller's can write a directory above the file, or retarget an entry the
-    /// path's resolution reads: the first such path, as [`private_state_dir`] returns it for the file's parent.
+    /// path's resolution reads: the first such path from `/` down, as the binder's walk of the file's parent
+    /// refuses it under the rule of [`private_state_dir`](crate::bind::private_state_dir).
     Above(PathBuf),
     /// The path's last component is a symbolic link, which the loader does not follow.
     Link,
@@ -79,15 +81,17 @@ pub enum FileError {
 
 /// The bytes of the file at the absolute `path`: a regular file of root or of the caller's user, which is
 /// [`user`]'s, closed to group and others, of at most [`FILE_BYTES`] bytes, opened without following a final
-/// link, in a directory that passes [`private_state_dir`], so no other user can give the file's name, or a name
-/// above it, to another file. The loader names the file with an open that opens nothing of it, judges its kind
-/// and the file rules there and reads through that descriptor, so neither a refusal nor a load opens a device
-/// node or another special file, whatever the path names by then, and a file the rules refuse is refused by its
-/// rule with no open of it, which leaves a lease on it with its holder. That the read is of the named file and
-/// of no special file holds where `/proc` is the kernel's process file system, through which the loader reaches
-/// the descriptor it holds and reads its user. The open that reads waits for no holder of a lease: a file the
-/// rules admit, under a lease that open would break, is refused as `Open`. The read of a regular file's bytes
-/// has no bound in time.
+/// link, in the directory the binder's walk of the file's parent ends at. The walk judges every entry the
+/// parent's path passes through on a descriptor it holds and returns the parent held, and the loader opens
+/// the file's name in that descriptor: the file read stands in the directory whose parents the rule judged,
+/// whatever the path names by then. The loader names the file with an open that opens nothing of it, judges
+/// its kind and the file rules there and reads through that descriptor in the held directory's form, so
+/// neither a refusal nor a load opens a device node or another special file, and a file the rules refuse is
+/// refused by its rule with no open of it, which leaves a lease on it with its holder. That the read is of
+/// the named file and of no special file holds where `/proc` is the kernel's process file system, through
+/// which the loader reaches the descriptor it holds and reads its user. The open that reads waits for no
+/// holder of a lease: a file the rules admit, under a lease that open would break, is refused as `Open`. The
+/// read of a regular file's bytes has no bound in time.
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     if !path.is_absolute() {
         return Err(FileError::Relative);
@@ -95,16 +99,27 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     let user = user()?;
     // The root directory has no parent and is no regular file.
     let above = path.parent().ok_or(FileError::Kind)?;
-    private_state_dir(above, user).map_err(FileError::Above)?;
-    // An `O_PATH` open holds the name's file and runs no open of it, a device's driver least of all; on a final
-    // link it holds the link itself.
-    let named = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-        .open(path)
+    let above = match Trusted::read(user).map(|trusted| trusted.walk(above)) {
+        Ok(Ok(walked)) => walked.directory,
+        Ok(Err(refused)) => return Err(FileError::Above(refused.path)),
+        Err(_) => return Err(FileError::Above(above.to_owned())),
+    };
+    // A path that ends in `..` names a directory and no regular file.
+    let name = path.file_name().ok_or(FileError::Kind)?;
+    // An `O_PATH` open holds the name's entry and runs no open of it, a device's driver least of all; on a
+    // link it holds the link itself. The name is one entry of the directory the walk holds.
+    let named = above
+        .entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)
         .map_err(|_| FileError::Open)?;
     let look = named.metadata().map_err(|_| FileError::Open)?;
     let kind = look.file_type();
+    // A path that goes on behind its last name, as `file/` and `file/.` do, asks for a directory there.
+    if !path.as_os_str().as_bytes().ends_with(name.as_bytes()) {
+        return Err(match kind.is_dir() {
+            true => FileError::Kind,
+            false => FileError::Open,
+        });
+    }
     if kind.is_symlink() {
         return Err(FileError::Link);
     }
@@ -114,18 +129,12 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     // The file rules run on the look, ahead of the open that reads, which asks them again of the file it
     // opened: a file they refuse is never opened, so its refusal is its rule's and no lease on it is broken.
     admit(look.uid(), look.mode(), look.len(), user)?;
-    // The held descriptor's entry under the calling thread's `/proc/thread-self/fd` opens the regular file the
-    // look judged and no other: `/proc/self/fd` reads the thread-group leader's table, which is another table
-    // for a thread that does not share its descriptors.
-    let held = PathBuf::from(format!("/proc/thread-self/fd/{}", named.as_raw_fd()));
     // `read_opened` asks `accept` about a regular file and no other, so `Kind` stands until it asks.
     let mut admitted = Err(FileError::Kind);
-    // `O_NONBLOCK` fails the open where it would have to break a lease, which a blocking open waits out; on
-    // the reads of a regular file it changes nothing.
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(held);
+    // The held directory's form of the open that reads: the pin's entry under the calling thread's
+    // `/proc/thread-self/fd` opens the regular file the look judged and no other, with `O_NONBLOCK`, which
+    // fails the open where it would have to break a lease, and the opened file is held to the pin's place.
+    let opened = reopened_regular(name, &named, false);
     let read = opened.and_then(|file| {
         Mappings::read_opened(&file, FILE_BYTES, |meta| {
             admitted = admit(meta.uid(), meta.mode(), meta.len(), user);
@@ -134,6 +143,8 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     });
     read.map_err(|error| match admitted {
         Ok(()) => FileError::Read,
+        // A reopen that reached another file than the pin is the open's failure and no rule's.
+        Err(_) if Misplaced::of(&error).is_some() => FileError::Open,
         Err(refusal) if error.kind() == io::ErrorKind::InvalidData => refusal,
         Err(_) => FileError::Open,
     })

@@ -1134,59 +1134,68 @@ fn code_lines(source: &str, text: &str) -> usize {
 /// can give a thread another user than its thread-group leader's, which takes a capability over a second
 /// mapped user: the loader reads its user once, as the owner of `/proc/thread-self`, and no code of it names
 /// an entry of `/proc/self`. The lease's case holds nothing where a file system grants no lease: the loader
-/// sets `O_NONBLOCK` on one open, and no code of it opens a file with no flags of its own. Each control is
-/// the same source with one of the two put back.
+/// opens its file through the held directory's one reopen, which sets `O_NONBLOCK`, and no code of it opens a
+/// file in another form. Each control is the same source with one of the two put back.
 #[test]
 fn the_loader_reads_the_calling_thread_s_user_and_opens_with_no_wait_in_its_source() {
     const USER: &str = r#"fs::metadata("/proc/thread-self")"#;
-    const FLAGS: &str = ".custom_flags(libc::O_NONBLOCK)";
+    const REOPEN: &str = "reopened_regular(name, &named, false)";
     let held = |source: &str| {
         let lines = |text: &str| code_lines(source, text);
         let user = (lines(USER), lines("\"/proc/self"));
-        (user, (lines(FLAGS), lines("File::open(")))
+        (
+            user,
+            (lines(REOPEN), lines("File::open(") + lines(".open(")),
+        )
     };
     let source = include_str!("config.rs");
     assert_eq!(held(source), ((1, 0), (1, 0)));
     let leader_s = source.replace(USER, r#"fs::metadata("/proc/self")"#);
     assert_eq!(held(&leader_s), ((0, 1), (1, 0)));
-    let waiting = source
-        .replace(FLAGS, "")
-        .replace(".open(held)", ";File::open(held)");
+    let waiting = source.replace(REOPEN, "File::open(path)");
     assert_eq!(held(&waiting), ((1, 0), (0, 1)));
+    let reopen = include_str!("../bind/held_directory.rs");
+    assert_eq!(
+        code_lines(
+            reopen,
+            "let flags = access | libc::O_NONBLOCK | libc::O_NOCTTY;"
+        ),
+        1,
+        "the held directory's reopen sets O_NONBLOCK"
+    );
 }
 
-/// The reader names its path in one open, the open that opens nothing of the file, and reads through the
-/// entry of the descriptor that open gave it. A case that told that read from a second open of the path
-/// would need a step between the two that puts another file under the name, so the rule is held in the
-/// reader's source: one open of `path`, one entry built from the held descriptor, one open of that entry.
-/// Each control is the same source with the read taken by the path: at the open, and at the entry.
+/// The reader names its file in one open, the open in the held parent that opens nothing of the file, and
+/// reads through that descriptor's reopen. A case that told that read from a second open of the path would
+/// need a step between the two that puts another file under the name, so the rule is held in the reader's
+/// source: one open of the name in the directory the walk holds, one reopen of that pin, and no open of
+/// `path`. Each control is the same source with the read taken by the path: at the open, and at the reopen.
 #[test]
 fn the_loader_reads_through_the_descriptor_it_judged_in_its_source() {
-    const NAMED: &str = ".open(path)";
-    const ENTRY: &str =
-        r#"let held = PathBuf::from(format!("/proc/thread-self/fd/{}", named.as_raw_fd()));"#;
-    const HELD: &str = ".open(held)";
+    const NAMED: &str = ".entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)";
+    const HELD: &str = "reopened_regular(name, &named, false)";
+    const BY_PATH: &str = "open(path)";
     let opens = |source: &str| {
         let lines = |text: &str| code_lines(source, text);
-        (lines(NAMED), lines(ENTRY), lines(HELD))
+        (lines(NAMED), lines(HELD), lines(BY_PATH))
     };
     let source = include_str!("config.rs");
-    assert_eq!(opens(source), (1, 1, 1));
-    let named_twice = source.replace(HELD, NAMED);
-    assert_eq!(opens(&named_twice), (2, 1, 0));
-    let entry_of_the_name = source.replace(ENTRY, "let held = PathBuf::from(path);");
-    assert_eq!(opens(&entry_of_the_name), (1, 0, 1));
+    assert_eq!(opens(source), (1, 1, 0));
+    let named_by_path = source.replace(NAMED, ".open(path)");
+    assert_eq!(opens(&named_by_path), (0, 1, 1));
+    let read_by_path = source.replace(HELD, "File::open(path)");
+    assert_eq!(opens(&read_by_path), (1, 0, 1));
 }
 
 /// The file rules run on the look ahead of the open that reads. The lease's case of them holds that only
 /// where a file system grants a lease: with no lease to keep, a file the caller can open is refused by the
 /// same rule behind the open. So the rule is held in the reader's source: one call of the rules on the look,
-/// whose refusal the reader returns, on a line above the one open of the held descriptor's entry. Each control
+/// whose refusal the reader returns, on a line above the one reopen of the held descriptor. Each control
 /// is the same source with the call taken out, with its refusal dropped, and with the call behind that open.
 #[test]
 fn the_loader_runs_the_file_rules_on_the_look_ahead_of_the_open_that_reads_in_its_source() {
     const LOOK: &str = "admit(look.uid(), look.mode(), look.len(), user)?;";
-    const HELD: &str = ".open(held);";
+    const HELD: &str = "let opened = reopened_regular(name, &named, false);";
     // The code lines that call the rules on the look and return a refusal, and whether the first of them
     // stands above the first open of the held descriptor's entry.
     let rules = |source: &str| {

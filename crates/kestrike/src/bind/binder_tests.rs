@@ -3748,9 +3748,12 @@ fn preparing_a_state_dir_creates_nothing_through_a_shared_directory() {
     );
 }
 
+/// The first entry of `path`, from `/` down, that `owner` owns: the entry the rule's walk refuses where it
+/// trusts no entry of that owner.
 fn carrier(path: &Path, owner: u32) -> &Path {
     use std::os::unix::fs::MetadataExt;
-    path.ancestors()
+    let entries: Vec<&Path> = path.ancestors().collect();
+    (entries.into_iter().rev())
         .find(|entry| fs::symlink_metadata(entry).unwrap().uid() == owner)
         .unwrap()
 }
@@ -3766,6 +3769,21 @@ fn aliased(owner: u32) -> Vec<u32> {
 fn euid() -> u32 {
     // SAFETY: `geteuid` has no caller preconditions.
     unsafe { libc::geteuid() }
+}
+
+/// The rule's walk of `state` for `owner` through [`Trusted::walk`](super::binder::Trusted::walk): the path of
+/// the entry it refuses, and `state` itself where the overflow user ID cannot be read.
+fn walked(state: &Path, owner: u32) -> Result<(), std::path::PathBuf> {
+    let trusted = super::binder::Trusted::read(owner).map_err(|_| state.to_owned())?;
+    let walked = trusted.walk(state);
+    walked.map(drop).map_err(|refused| refused.path)
+}
+
+/// [`walked`] through `Trusted::walk_outside_proc`, with a mount table that names no `proc` mount.
+fn walked_outside_proc(state: &Path, owner: u32) -> Result<(), std::path::PathBuf> {
+    let trusted = super::binder::Trusted::read(owner).map_err(|_| state.to_owned())?;
+    let walked = trusted.walk_outside_proc(state, &[]);
+    walked.map(drop).map_err(|refused| refused.path)
 }
 
 pub(super) fn private_base() -> std::path::PathBuf {
@@ -3848,7 +3866,11 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
         let other = owner.wrapping_add(1);
         assert_eq!(
             refused(&state, other),
-            (denied, state.clone(), Ok(PathFault::Owner(owner)))
+            (
+                denied,
+                carrier(&state, owner).to_owned(),
+                Ok(PathFault::Owner(owner))
+            )
         );
     } else if std::os::unix::fs::chown(&state, Some(1), None).is_ok() {
         let answer = refused(&state, 0);
@@ -3857,10 +3879,9 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
     }
     {
         let _overflow = StandInOverflow::holding(root, &format!("{owner}\n"));
-        let carried = carrier(&state, owner).to_owned();
         assert_eq!(
             refused(&state, owner),
-            (denied, carried, Ok(PathFault::Overflow(owner)))
+            (denied, state.clone(), Ok(PathFault::Overflow(owner)))
         );
     }
     for (reader, fault) in [
@@ -3874,7 +3895,7 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
         super::binder::STAND_IN_TYPE.set(Some(reader));
         let answer = refused(&state, owner);
         super::binder::STAND_IN_TYPE.set(None);
-        assert_eq!(answer, (denied, state.clone(), Ok(fault)));
+        assert_eq!(answer, (denied, std::path::PathBuf::from("/"), Ok(fault)));
     }
     let (one, two) = (root.join("one"), root.join("two"));
     symlink(&two, &one).unwrap();
@@ -3910,7 +3931,7 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
     let mount = root.join("proc");
     let inside = mount.join("state");
     let trusted = super::binder::Trusted::read(owner).unwrap();
-    let walked = trusted.canonical_outside_proc(&inside, std::slice::from_ref(&mount));
+    let walked = trusted.walk_outside_proc(&inside, std::slice::from_ref(&mount));
     let refusal = walked.expect_err("the walk refuses an entry below a proc mount");
     assert_eq!((refusal.path, refusal.fault), (inside, PathFault::Proc));
     let shown = prepare_state_dir(&file, owner).unwrap_err().to_string();
@@ -3920,9 +3941,11 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
     );
 }
 
-/// When the overflow UID equals the effective UID or 0, the three path-returning checks report the nearest path entry
-/// with that UID, starting at the directory. `prepare_state_dir` returns `PermissionDenied` naming that entry. With
-/// [`UNBORNE`] as the ID, all four admit the directory.
+/// When the overflow UID equals the effective UID, the three path-returning checks report the directory as
+/// given: the rule trusts no path for a caller of that ID. When it equals 0, they report the first entry from
+/// `/` down with that UID. `prepare_state_dir` returns `PermissionDenied` naming the same entry. With
+/// [`UNBORNE`] as the ID, all four admit the directory, and over root's `/` all four refuse an expected owner
+/// that equals the overflow UID.
 #[test]
 fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -3934,19 +3957,22 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
         let _overflow = StandInOverflow::holding(scratch.path(), &format!("{overflow}\n"));
         (
             private_state_dir(&state, owner),
-            super::binder::private_canonical(&state, owner).map(drop),
-            super::binder::private_canonical_outside_proc(&state, owner, &[]).map(drop),
+            walked(&state, owner),
+            walked_outside_proc(&state, owner),
             prepare_state_dir(&state, owner).map_err(|error| (error.kind(), error.to_string())),
         )
     };
     assert_eq!(
         judged(UNBORNE),
         (Ok(()), Ok(()), Ok(()), Ok(())),
-        "the control: (private_state_dir, private_canonical, private_canonical_outside_proc, \
+        "the control: (private_state_dir, Trusted::walk, Trusted::walk_outside_proc, \
          prepare_state_dir) with an overflow user ID no file carries"
     );
     for overflow in aliased(owner) {
-        let refused = carrier(&state, overflow).to_owned();
+        let refused = match overflow == owner {
+            true => state.clone(),
+            false => carrier(&state, overflow).to_owned(),
+        };
         assert_eq!(
             judged(overflow),
             (
@@ -3961,7 +3987,7 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
                     )
                 ))
             ),
-            "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir) with \
+            "(private_state_dir, Trusted::walk, Trusted::walk_outside_proc, prepare_state_dir) with \
              the overflow user ID {overflow}"
         );
     }
@@ -3974,21 +4000,28 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
     );
     let _overflow = StandInOverflow::holding(scratch.path(), &format!("{rooted}\n"));
     let slash = Path::new("/");
+    let refused = Err(slash.to_owned());
     assert_eq!(
         (
             private_state_dir(slash, rooted),
-            super::binder::private_canonical(slash, rooted).map(drop),
-            super::binder::private_canonical_outside_proc(slash, rooted, &[]).map(drop),
+            walked(slash, rooted),
+            walked_outside_proc(slash, rooted),
             prepare_state_dir(slash, rooted).map_err(|error| error.kind()),
         ),
-        (Ok(()), Ok(()), Ok(()), Ok(())),
-        "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir) of root's / \
+        (
+            refused.clone(),
+            refused.clone(),
+            refused,
+            Err(io::ErrorKind::PermissionDenied)
+        ),
+        "(private_state_dir, Trusted::walk, Trusted::walk_outside_proc, prepare_state_dir) of root's / \
          with an expected owner equal to the overflow user ID"
     );
 }
 
-/// When an owner on the path reads as the overflow user ID, `prepare_state_dir` refuses and leaves the nearest
-/// existing ancestor empty. With [`UNBORNE`] as the ID, it creates every missing level.
+/// When the caller, or an owner on the path, reads as the overflow user ID, `prepare_state_dir` refuses, naming
+/// the path it was given or that owner's first entry from `/` down, and leaves the nearest existing ancestor
+/// empty. With [`UNBORNE`] as the ID, it creates every missing level.
 #[test]
 fn a_preparation_refused_for_an_owner_that_reads_as_the_overflow_user_id_creates_nothing() {
     use std::os::unix::fs::DirBuilderExt;
@@ -4008,7 +4041,10 @@ fn a_preparation_refused_for_an_owner_that_reads_as_the_overflow_user_id_creates
         prepare_state_dir(&state, owner).map_err(|error| (error.kind(), error.to_string()))
     };
     for overflow in aliased(owner) {
-        let refused = carrier(&base, overflow);
+        let refused = match overflow == owner {
+            true => state.as_path(),
+            false => carrier(&base, overflow),
+        };
         assert_eq!(
             (prepared(overflow), entries()),
             (
@@ -4046,8 +4082,8 @@ fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed(
     let judged = |overflow: StandInOverflow| {
         let judged = (
             private_state_dir(&base, owner),
-            super::binder::private_canonical(&base, owner).map(drop),
-            super::binder::private_canonical_outside_proc(&base, owner, &[]).map(drop),
+            walked(&base, owner),
+            walked_outside_proc(&base, owner),
             prepare_state_dir(&state, owner).map_err(|error| {
                 (
                     error.kind(),
@@ -4069,7 +4105,7 @@ fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed(
             Err((io::ErrorKind::NotFound, true)),
             0
         ),
-        "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir, the entries \
+        "(private_state_dir, Trusted::walk, Trusted::walk_outside_proc, prepare_state_dir, the entries \
          of the preparation's nearest existing ancestor) with an absent overflow user ID file"
     );
     for text in ["", "65534", "65534\n\n", " 65534\n", "-1\n", "4294967296\n"] {
@@ -4082,7 +4118,7 @@ fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed(
                 Err((io::ErrorKind::InvalidData, true)),
                 0
             ),
-            "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir, the \
+            "(private_state_dir, Trusted::walk, Trusted::walk_outside_proc, prepare_state_dir, the \
              entries of the preparation's nearest existing ancestor) with the overflow user ID text {text:?}"
         );
     }

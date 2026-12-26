@@ -38,12 +38,13 @@ fn in_proc(mounts: &[PathBuf], path: &Path) -> bool {
 /// write it and every directory above it, and unless its path reads no
 /// entry of a proc file system of `host`'s mount table: such an entry, as
 /// `/proc/self/cwd`, names another directory to each process that reads
-/// it. Returns the admitted directory's canonical path.
+/// it. Returns the admitted directory's path as the rule's walk took it,
+/// which names no link.
 pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<PathBuf, String> {
     let mounts = host.proc_mounts();
     let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
-    let admitted = trusted.canonical_outside_proc(directory, &mounts);
-    admitted.map_err(|refused| {
+    let admitted = trusted.walk_outside_proc(directory, &mounts);
+    admitted.map(|walked| walked.path).map_err(|refused| {
         let entry = refused.path;
         match refused.fault {
             PathFault::Proc => format!(

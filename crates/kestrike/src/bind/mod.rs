@@ -143,7 +143,8 @@
 //!   overflow user ID, and the caller must be able to read
 //!   `/proc/sys/kernel/overflowuid`. [`prepare_state_dir`] and
 //!   [`private_state_dir`] reject a state directory when the reported owner
-//!   of any checked entry matches the overflow user ID, or when reading
+//!   of any checked entry matches the overflow user ID, when the expected
+//!   owner is that ID, or when reading
 //!   `/proc/sys/kernel/overflowuid` fails to yield a user ID. A bind refuses
 //!   a device
 //!   that another owner's directory, when given, records. A release takes
@@ -477,16 +478,16 @@ pub use binder::{
     Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
     private_state_dir, shell_word,
 };
-pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
+pub(crate) use binder::{Trusted, VFIO, Walked};
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
 pub use held_directory::reaches_held;
-#[cfg(any(test, kestrike_lab))]
-pub(crate) use held_directory::reopened_regular;
 #[cfg(test)]
 pub(crate) use held_directory::{EXCHANGE_ERRNO, INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
-pub(crate) use held_directory::{HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
+pub(crate) use held_directory::{
+    HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin, reopened_regular,
+};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;

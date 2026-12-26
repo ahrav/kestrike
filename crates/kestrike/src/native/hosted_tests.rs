@@ -3684,28 +3684,25 @@ fn a_start_refuses_a_directory_under_a_proc_mount_of_the_host_s_mount_table() {
     );
 }
 
-/// A stand-in file system type of `0x6969` makes `admitted_on` refuse the state directory.
+/// A stand-in file system type of `0x6969` for the state directory makes `admitted_on` refuse it, and so does
+/// a type that cannot be read. The stand-in answers for the state directory's descriptors alone: the rule's
+/// walk judges from `/` down and names the first entry it refuses.
 #[test]
 fn a_start_refuses_a_state_directory_on_a_file_system_type_that_is_not_local() {
-    fn served(_: std::os::fd::BorrowedFd<'_>) -> std::io::Result<libc::c_long> {
-        Ok(0x6969)
-    }
+    use crate::bind::authority_tests::Typed;
     let client = Client::new("serve", false);
     let admit = || super::hosted::admitted_on(&Host::system(), &client.start, Duration::ZERO);
     let stood = files(&client.state);
-    crate::bind::STAND_IN_TYPE.set(Some(served));
+    let served = Typed::new(&client.state, Ok(0x6969));
     let refused = admit().map(drop);
-    crate::bind::STAND_IN_TYPE.set(None);
+    drop(served);
     let rule = "is to stand on a local file system type: its file system's type reads 0x6969";
     assert_eq!(refused, Err(format!("--state: {:?} {rule}", client.state)));
     assert_eq!(files(&client.state), stood, "the records stand");
     assert_eq!(names(&client.bound), [""; 0], "no lock");
-    fn untyped(_: std::os::fd::BorrowedFd<'_>) -> std::io::Result<libc::c_long> {
-        Err(std::io::Error::from_raw_os_error(libc::EIO))
-    }
-    crate::bind::STAND_IN_TYPE.set(Some(untyped));
+    let untyped = Typed::new(&client.state, Err(libc::EIO));
     let refused = admit().map(drop);
-    crate::bind::STAND_IN_TYPE.set(None);
+    drop(untyped);
     let rule = "is to stand: it could not be opened, or its file system's type, owner and mode could not be read";
     assert_eq!(refused, Err(format!("--state: {:?} {rule}", client.state)));
     assert_eq!(names(&client.bound), [""; 0], "no lock");

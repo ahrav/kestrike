@@ -130,7 +130,7 @@ pub fn record_reads(
     };
     let walked = Trusted::read(owner)
         .map_err(|_| dir.to_owned())
-        .and_then(|owners| match owners.canonical(dir) {
+        .and_then(|owners| match owners.walk(dir) {
             Ok(_) => Ok(owners),
             Err(refused) => Err(refused.path),
         });

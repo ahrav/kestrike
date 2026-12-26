@@ -204,13 +204,22 @@ impl HeldDirectory {
         self.0.metadata()
     }
 
-    /// The returned `Self` keeps the directory open after the caller closes `directory`.
-    pub(crate) fn duplicate(directory: std::os::fd::BorrowedFd<'_>) -> io::Result<Self> {
-        let held = Self(File::from(directory.try_clone_to_owned()?));
-        match held.metadata()?.is_dir() {
-            true => Ok(held),
+    /// `of` holds the directory that `pinned`, an `O_PATH` descriptor, holds: a caller that judged an entry on
+    /// its pin goes on from that descriptor and from no second lookup of the entry's name.
+    ///
+    /// # Errors
+    ///
+    /// The error of the descriptor's metadata read, and `ENOTDIR` for a descriptor of no directory.
+    pub(crate) fn of(pinned: File) -> io::Result<Self> {
+        match pinned.metadata()?.is_dir() {
+            true => Ok(Self(pinned)),
             false => Err(io::Error::from_raw_os_error(libc::ENOTDIR)),
         }
+    }
+
+    /// The returned `Self` keeps the directory open after the caller closes `directory`.
+    pub(crate) fn duplicate(directory: std::os::fd::BorrowedFd<'_>) -> io::Result<Self> {
+        Self::of(File::from(directory.try_clone_to_owned()?))
     }
 
     /// The descriptor ties the file system check to the held directory even if its path changes. A failed read
@@ -653,6 +662,34 @@ pub(crate) fn reopened(name: &OsStr, pinned: &File, write: bool) -> io::Result<F
 /// The errors of [`reopened`].
 pub(crate) fn reopened_write_only(name: &OsStr, pinned: &File) -> io::Result<File> {
     reopened_for(name, pinned, libc::O_WRONLY)
+}
+
+/// `link_text` returns the text of the symbolic link `pinned` holds: an `O_PATH | O_NOFOLLOW` descriptor of the
+/// link itself. The read names the link by that descriptor and by no name, so the text is the pinned link's
+/// whatever its name leads to by then.
+///
+/// # Errors
+///
+/// The error of `readlinkat`, as for a descriptor that holds no link; and `InvalidData` for a text of no bytes
+/// and for one that fills the buffer of `PATH_MAX` bytes, which the read may have cut.
+pub(crate) fn link_text(pinned: &File) -> io::Result<std::path::PathBuf> {
+    let mut text = vec![0_u8; libc::PATH_MAX as usize];
+    // SAFETY: the empty name is NUL-terminated and static, the borrow of `pinned` keeps its descriptor open
+    // through the call, and `text` is writable for its whole length.
+    let read = unsafe {
+        libc::readlinkat(
+            pinned.as_raw_fd(),
+            c"".as_ptr(),
+            text.as_mut_ptr().cast(),
+            text.len(),
+        )
+    };
+    let read = usize::try_from(read).map_err(|_| io::Error::last_os_error())?;
+    if read == 0 || read >= text.len() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    text.truncate(read);
+    Ok(OsString::from_vec(text).into())
 }
 
 /// Opens the file `pinned` pins through its `/proc/thread-self/fd` path for `access`, one of `O_RDONLY`,
