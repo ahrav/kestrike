@@ -221,7 +221,7 @@ fn fence_coverage_write_that_returns_unsent_keeps_its_basis_and_its_repeat_commi
 fn fence_finding_a_newer_tenure_withdraws() {
     let store = seeded();
     let mut later_client = process(&store, &MemLog::default());
-    fenced(&mut later_client, &later());
+    let holder = fenced(&mut later_client, &later());
     let before = commits(&store, 0);
     let mut client = process(&store, &MemLog::default());
     let mut fencing = unfenced(&earlier());
@@ -247,6 +247,14 @@ fn fence_finding_a_newer_tenure_withdraws() {
     );
     assert_eq!(commits(&store, 1), page_one);
     assert!(fencing.coverage().is_none());
+    // The later tenure's generation under an odd epoch, which no attempt activates, is a newer fence to that tenure.
+    let basis = holder.known(0).unwrap();
+    let mut planted = basis.value().clone();
+    planted.fence += 1;
+    let fence = planted.fence;
+    later_client.replace(basis, planted).unwrap();
+    let unwritten = Err(Withdraw::NewerFence { page: 0, fence });
+    assert_eq!(unfenced(&later()).fence(&mut client, 0), unwritten);
 }
 
 #[test]
