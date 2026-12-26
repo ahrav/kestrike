@@ -219,7 +219,9 @@ pub enum BindError {
     /// device is off its kernel driver; when the controller, its driver or
     /// its override differs between the two checks; or when the ENI, its
     /// driver state or its network configuration differs from its first
-    /// check. A release's restore returns `Changed` when the device sits
+    /// check. A bind also returns `Changed` when the device answers the
+    /// count with a logical block size or a size in bytes other than the
+    /// resolved controller's. A release's restore returns `Changed` when the device sits
     /// on a driver outside the set that release may unbind, or when the
     /// driver read fails.
     Changed,
@@ -1478,8 +1480,11 @@ impl<K: Kernel> Binder<K> {
             // before the device is noted as moved and before its first
             // driver write. The count opens the node the check claimed, by
             // the path the check opened.
-            let claim = recount(&self.kernel, &node, &controller.namespace, claim)
+            let (claim, geometry) = recount(&self.kernel, &node, &controller.namespace, claim)
                 .map_err(BindError::Identity)?;
+            if geometry != (controller.sector_size, controller.capacity) {
+                return Err(BindError::Changed);
+            }
             moved.push(controller.bdf.clone());
             self.move_to_vfio(&controller.bdf, KERNEL_DRIVER, Some(claim))?;
         }
