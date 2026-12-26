@@ -39,7 +39,7 @@ pub(in super::super) fn own_key() {
     let (registration, table, writes) = written.unwrap_or_else(|unready| {
         // No trial on a failed bring-up: the record ends behind its header, and `RESULT` counts nothing.
         side.end();
-        panic!("the own key's bring-up failed: {unready}")
+        unready.end("the own key's")
     });
     // Declared after the driver, so an unwind aborts before a returned buffer is acquired again or the registration ends.
     let guard = AbortOnUnwind;

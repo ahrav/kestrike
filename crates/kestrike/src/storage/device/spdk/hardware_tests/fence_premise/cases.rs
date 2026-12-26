@@ -12,6 +12,8 @@
 //! stop's patience parks the holder behind its `RESULT`, with the table, its buffers and its registration held.
 //! A bring-up that fails starts no trial: an attach that failed and kept its controller parks, a driver that had
 //! attached goes through the shared proven stop, and the side then ends its record with no trial and fails.
+//! Where that stop failed behind its proven disable, the side fails under an abort guard: the controller is
+//! disabled, proven so, and may still be attached with the arena registered, so no unwind unmaps the arena.
 //! `restart_form` holds the restart's form.
 //! `own_key` holds the own key's form.
 //! Both of those attach under the pair of the local record, which each takes at its start through
@@ -29,7 +31,7 @@ use super::super::super::connect;
 use super::super::super::disk::{SpdkConfig, SpdkDisk};
 use super::super::super::native::Native;
 use super::super::{
-    AbortOnUnwind, CONFIG, Refused, arena_on, attach_as, bound, diagnose, stop_released,
+    AbortOnUnwind, CONFIG, Refused, Unready, arena_on, attach_as, bound, diagnose, stop_released,
 };
 use super::issue::issuing;
 use super::pace::Wall;
@@ -173,10 +175,11 @@ pub(super) fn recorded_pair(lock: &OwnerLock, host: &Host) -> Result<Recorded, S
 ///
 /// # Errors
 ///
-/// In words, the step of the bring-up that failed: the registration, the attach, a step of the readiness behind
+/// The step of the bring-up that failed: the registration, the attach, a step of the readiness behind
 /// it, or the table. No controller of this bring-up is then attached with its disable unproven: an attach that
 /// failed and kept its controller parks, and a driver that had attached went through the shared proven stop
-/// within [`STOP`], which parks where the disable stays unproven.
+/// within [`STOP`], which parks where the disable stays unproven. Where that stop failed behind its proven
+/// disable, the failure is of that kind, and the case ends on it under an abort guard ([`Unready::end`]).
 fn writing<'a, 'l>(
     (lock, env, arena): (
         &'l OwnerLock,
@@ -184,7 +187,7 @@ fn writing<'a, 'l>(
         &'a BufferArena<TestPlatform>,
     ),
     (own, limits): (Pair, ReservationLimits),
-) -> Result<(ArenaRegistration<'a>, CommandTable<'a, SpdkDisk<'l>>, usize), String> {
+) -> Result<(ArenaRegistration<'a>, CommandTable<'a, SpdkDisk<'l>>, usize), Unready> {
     let config = SpdkConfig {
         queue_depth: DEPTH.saturating_add(limits.commands()),
         ..CONFIG
@@ -206,10 +209,10 @@ fn writing<'a, 'l>(
 ///
 /// # Errors
 ///
-/// In words, behind the stop of `refused`: the table's own refusal, whose driver the table hands back. A grant
+/// Behind the stop of `refused`: the table's own refusal, whose driver the table hands back. A grant
 /// that leaves no write beside the reservation commands is such a refusal, so no writer starts over it.
 pub(super) fn tabled<'a, 'l, N: Native>(
-    (registration, disk): (ArenaRegistration<'a>, SpdkDisk<'l, N>),
+    held: (ArenaRegistration<'a>, SpdkDisk<'l, N>),
     arena: &'a BufferArena<TestPlatform>,
     (granted, commands): (u32, u32),
     refused: Refused,
@@ -219,16 +222,12 @@ pub(super) fn tabled<'a, 'l, N: Native>(
         CommandTable<'a, SpdkDisk<'l, N>>,
         usize,
     ),
-    String,
+    Unready,
 > {
     let depth = u16::try_from(granted).unwrap_or(u16::MAX);
     let in_flight = usize::from(depth).saturating_sub(commands as usize);
-    match CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX)) {
-        Ok(table) => Ok((registration, table, in_flight)),
-        Err((refusal, disk)) => {
-            Err(refused.stopped(format!("the table: {refusal:?}"), (disk, registration)))
-        }
-    }
+    let (registration, table) = super::super::tabled(held, arena, depth, refused)?;
+    Ok((registration, table, in_flight))
 }
 
 /// Finishes the environment behind the case's last proven stop, under `watchdog`, and fails the case unless
@@ -328,7 +327,7 @@ pub(super) fn holder() {
     let (registration, mut table, in_flight) = written.unwrap_or_else(|unready| {
         // No trial on a failed bring-up: the record ends behind its header, and `RESULT` counts nothing.
         side.end();
-        panic!("the holder's bring-up failed: {unready}")
+        unready.end("the holder's")
     });
     // Declared after the table, so an unwind aborts before the table returns a buffer the controller may still access.
     let guard = AbortOnUnwind;
@@ -368,7 +367,7 @@ pub(super) fn issuer() {
     let (registration, disk) = attached.unwrap_or_else(|unready| {
         // No trial on a failed bring-up: the record ends behind its header, and `RESULT` counts nothing.
         side.end();
-        panic!("the issuer's bring-up failed: {unready}")
+        unready.end("the issuer's")
     });
     // Declared after the driver, so an unwind aborts before a returned buffer is acquired again or the registration ends.
     let guard = AbortOnUnwind;

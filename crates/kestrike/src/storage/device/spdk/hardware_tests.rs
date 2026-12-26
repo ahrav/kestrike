@@ -291,6 +291,9 @@ fn start_with<'a, 'l>(
     )
 }
 
+/// Registers the arena, attaches a driver under `config` and `policy`, maps and verifies, and passes the canary,
+/// under the stop policy within [`PATIENCE`]. A step that fails, the canary among them, hands the driver and its
+/// registration to the shared proven stop before the case fails, as [`Unready::end`] fails it.
 #[cfg(test)]
 fn start_under<'a, 'l>(
     lock: &'l OwnerLock,
@@ -304,30 +307,67 @@ fn start_under<'a, 'l>(
         key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
     };
     let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
-    let attached = attach_as(
-        lock,
-        env,
-        arena,
-        (config, policy),
-        (own, limits),
-        Refused::Unwinds,
-    );
-    let (registration, mut disk) = attached.expect("an attach that unwinds returns no failure");
+    let refused = Refused::Stops(PATIENCE);
+    let attached = attach_as(lock, env, arena, (config, policy), (own, limits), refused);
+    let (registration, mut disk) = attached.unwrap_or_else(|unready| unready.end("the case's"));
     let canary = arena.acquire(PoolKind::ReadResponse).unwrap();
-    drop(
-        disk.canary(&registration, canary, Duration::from_secs(5))
-            .unwrap(),
-    );
+    match disk.canary(&registration, canary, Duration::from_secs(5)) {
+        Ok(read) => drop(read),
+        Err(error) => {
+            let reason = format!("the canary: {error:?}");
+            let unready = refused.stopped(reason, (disk, registration));
+            unready.end("the case's")
+        }
+    }
     (registration, disk)
 }
 
-/// What [`attach_as`] does with a step that failed.
+/// A bring-up of a case's driver that failed: the step that failed, in words, and what the bring-up left.
+#[derive(Debug)]
+#[cfg(test)]
+struct Unready {
+    /// The step that failed and why. Where a step of the shared proven stop failed in its turn, that step's
+    /// failure follows behind the words `behind the proven disable`.
+    words: String,
+    /// Whether the shared proven stop failed behind its proven disable. That is a failure of its own kind.
+    /// The controller is disabled, and proven so, so no stop is unproven and nothing parks. It is no detach
+    /// either: the controller can still be attached and the arena registered for the process's life. A case
+    /// that ends on it ends under an abort guard ([`Unready::end`]), so no unwind unmaps the arena under a
+    /// registration that may still stand.
+    kept: bool,
+}
+
+#[cfg(test)]
+impl std::fmt::Display for Unready {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.words)
+    }
+}
+
+#[cfg(test)]
+impl Unready {
+    /// The failure `words` of a bring-up that left no controller attached and no registration standing.
+    fn ended(words: String) -> Self {
+        Self { words, kept: false }
+    }
+
+    /// Ends a case on this failure of the bring-up `whose`, by an unwind that names it. Where the shared proven
+    /// stop failed behind its proven disable, the unwind runs under an abort guard and ends the process: the
+    /// case's arena is still mapped then, as a registration that may still stand needs it.
+    ///
+    /// # Panics
+    ///
+    /// Always, with the failure's words.
+    fn end(self, whose: &str) -> ! {
+        let _guard = self.kept.then_some(AbortOnUnwind);
+        panic!("{whose} bring-up failed: {self}")
+    }
+}
+
+/// What [`attach_as`] does with a step that failed: the cases' one policy.
 #[derive(Clone, Copy)]
 #[cfg(test)]
 enum Refused {
-    /// Unwinds at the step, with the driver and the registration as the step left them: the standing hardware
-    /// cases, whose guards follow their attach.
-    Unwinds,
     /// Returns the failure as a value. An attach that failed and kept its controller attached parks with the
     /// registration, the arena and the locks live. A step that failed behind the attach ends the driver and its
     /// registration through the shared proven stop within the patience, which parks with both where the disable
@@ -337,43 +377,49 @@ enum Refused {
 
 #[cfg(test)]
 impl Refused {
-    /// The failure `reason` of a step that left no controller attached.
-    ///
-    /// # Panics
-    ///
-    /// With `reason`, where a failure unwinds.
-    fn clean(self, reason: String) -> String {
-        match self {
-            Self::Unwinds => panic!("{reason}"),
-            Self::Stops(_) => reason,
-        }
-    }
-
     /// The failure `reason` of a step behind the attach, or of the table over the driver. `held` is the attached
     /// driver and the registration it leased: the shared proven stop takes both, disables the controller and
     /// proves it before it unregisters and detaches, and parks with both where the disable stays unproven within
     /// the patience. Returns `reason`, followed by the stop's own failure where a step behind the proven disable
-    /// failed, so a bring-up that failed never reads as a success.
-    ///
-    /// # Panics
-    ///
-    /// With `reason`, where a failure unwinds: the unwind drops the driver and then its registration, as the
-    /// step's unwrap did.
+    /// failed, so a bring-up that failed never reads as a success; that failure is of the kind
+    /// [`Unready::kept`] states, so a stop that failed never reads as a detach.
     fn stopped<N: Native>(
         self,
         reason: String,
         held: (SpdkDisk<'_, N>, ArenaRegistration<'_>),
-    ) -> String {
-        let Self::Stops(patience) = self else {
-            panic!("{reason}")
-        };
+    ) -> Unready {
+        let Self::Stops(patience) = self;
         let (disk, registration) = held;
         match super::connect::stop(disk, registration, patience) {
             Ok(watchdog) => {
                 drop(watchdog);
-                reason
+                Unready::ended(reason)
             }
-            Err(teardown) => format!("{reason}; behind the proven disable, {teardown}"),
+            Err(teardown) => Unready {
+                words: format!("{reason}; behind the proven disable, {teardown}"),
+                kept: true,
+            },
+        }
+    }
+}
+
+/// The table of an attached driver, `depth` deep, with the registration the driver leased.
+///
+/// # Errors
+///
+/// Behind the stop of `refused`: the table's own refusal, whose driver the table hands back.
+#[cfg(test)]
+fn tabled<'a, 'l, N: Native>(
+    (registration, disk): (ArenaRegistration<'a>, SpdkDisk<'l, N>),
+    arena: &'a BufferArena<TestPlatform>,
+    depth: u16,
+    refused: Refused,
+) -> Result<(ArenaRegistration<'a>, SpdkTable<'a, 'l, N>), Unready> {
+    match CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX)) {
+        Ok(table) => Ok((registration, table)),
+        Err((refusal, disk)) => {
+            let reason = format!("the table: {refusal:?}");
+            Err(refused.stopped(reason, (disk, registration)))
         }
     }
 }
@@ -384,8 +430,8 @@ impl Refused {
 ///
 /// # Errors
 ///
-/// In words, the step that failed, where `refused` returns a failure: by then no controller of this attach is
-/// attached with its disable unproven, as [`Refused::Stops`] states.
+/// The step that failed: by then no controller of this attach is attached with its disable unproven, as
+/// [`Refused::Stops`] states, and the failure says whether the stop behind the step failed in its turn.
 #[cfg(test)]
 fn attach_as<'a, 'l>(
     lock: &'l OwnerLock,
@@ -397,9 +443,9 @@ fn attach_as<'a, 'l>(
         crate::storage::ReservationLimits,
     ),
     refused: Refused,
-) -> Result<(ArenaRegistration<'a>, SpdkDisk<'l>), String> {
+) -> Result<(ArenaRegistration<'a>, SpdkDisk<'l>), Unready> {
     let registration = ArenaRegistration::register(env, arena, policy)
-        .map_err(|error| refused.clean(format!("register: {error:?}")))?;
+        .map_err(|error| Unready::ended(format!("register: {error:?}")))?;
     let host = crate::bind::Host::system();
     let attach = |registration: &mut ArenaRegistration<'_>| {
         SpdkDisk::attach_without_authority(&host, lock, registration, config, own, limits)
@@ -423,15 +469,9 @@ fn readied<'a, 'l, N: Native>(
     attach: impl FnOnce(&mut ArenaRegistration<'_>) -> Result<SpdkDisk<'l, N>, SpdkAttachError>,
     mut registration: ArenaRegistration<'a>,
     refused: Refused,
-) -> Result<(ArenaRegistration<'a>, SpdkDisk<'l, N>), String> {
-    let attached = match refused {
-        Refused::Unwinds => attach(&mut registration),
-        Refused::Stops(_) => super::connect::attach_or_hold(&mut registration, attach),
-    };
-    let mut disk = match attached {
-        Ok(disk) => disk,
-        Err(error) => return Err(refused.clean(format!("attach: {error}"))),
-    };
+) -> Result<(ArenaRegistration<'a>, SpdkDisk<'l, N>), Unready> {
+    let attached = super::connect::attach_or_hold(&mut registration, attach);
+    let mut disk = attached.map_err(|error| Unready::ended(format!("attach: {error}")))?;
     if let Some(facts) = disk.attach_facts() {
         let durable = completion_is_durable(facts.identify.raw().record(), &facts.identity);
         let (decoded, transfer) = (facts.identify.decoded(), facts.identify.transfer());
@@ -588,13 +628,16 @@ fn address(bdf: &str) -> PciAddress {
 }
 
 /// The mappings file `KESTRIKE_MAPPINGS` names, read and held to the running instance and boot, with its path.
+/// The instance and the boot are read as the attach reads them (`Host::shown_instance_and_boot`), which gives
+/// none where a mount covers an identifier: a case on such a host ends here, and none passes this check to be
+/// refused as stale at its attach.
 #[cfg(test)]
 fn mapped() -> (std::path::PathBuf, Mappings) {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
     let path = std::path::PathBuf::from(path);
     let mappings = Mappings::read(&path).unwrap();
-    let (instance, boot) = Host::system().instance_and_boot().unwrap();
+    let (instance, boot) = Host::system().shown_instance_and_boot().unwrap();
     mappings.check_current(&instance, &boot).unwrap();
     (path, mappings)
 }

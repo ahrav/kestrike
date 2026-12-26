@@ -4,7 +4,8 @@
 //! The cases check the policy over the scripted stop and park; the bound volume's own attach runs on the cell
 //! alone, and no scripted stop is a proof that a device's memory access ended.
 
-use std::time::Duration;
+use std::ffi::OsStr;
+use std::time::{Duration, Instant};
 
 use super::super::cases::tabled;
 use crate::native::{ArenaRegistration, Environment, registration_tests};
@@ -69,7 +70,7 @@ fn a_step_that_fails_behind_the_attach_ends_its_driver_through_the_proven_stop()
             let Err(reason) = readied(scripted(BDF), registration, Refused::Stops(WITHIN)) else {
                 panic!("a refused map fails the bring-up");
             };
-            assert!(reason.starts_with("map and verify: "), "{reason}");
+            assert!(reason.words.starts_with("map and verify: "), "{reason}");
             assert!(
                 !attached().contains(BDF),
                 "the proven stop detached the controller"
@@ -91,7 +92,7 @@ fn an_attach_that_fails_clean_returns_and_one_that_kept_its_controller_parks() {
             let Err(clean) = readied(refuses, registration, Refused::Stops(WITHIN)) else {
                 panic!("a refused attach fails the bring-up");
             };
-            assert!(clean.starts_with("attach: "), "{clean}");
+            assert!(clean.words.starts_with("attach: "), "{clean}");
             let kept = std::thread::spawn(|| {
                 let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                 let registration = registration_tests::registered(&env, &arena);
@@ -138,7 +139,7 @@ fn an_attach_whose_rollback_detach_is_refused_parks_in_the_hold_with_its_lease_c
             let Err(clean) = readied(attach, registration, Refused::Stops(WITHIN)) else {
                 panic!("an attach with no namespace data fails the bring-up");
             };
-            assert_eq!(clean, failure);
+            assert_eq!(clean.words, failure);
             assert!(
                 !attached().contains(CLEAN),
                 "the rollback's detach removed the address"
@@ -243,9 +244,9 @@ fn blocks_the_file_size_signal() -> bool {
 }
 
 /// A diagnostic past the file size limit is a refused write and no signal. Standard error is a regular file at
-/// the process's file size limit, and each bring-up runs on a thread of its own that starts with the file size
-/// signal at its default action and unblocked: there a write past the limit ends the process. Under either
-/// failure policy the bring-up passes both diagnostics and returns its driver with the signal blocked on its
+/// the process's file size limit, and the bring-up runs on a thread of its own that starts with the file size
+/// signal at its default action and unblocked: there a write past the limit ends the process. The bring-up
+/// passes both diagnostics and returns its driver with the signal blocked on its
 /// thread, the driver stops clean, and the file took no byte.
 #[test]
 fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
@@ -298,16 +299,10 @@ fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
                 std::thread::spawn(bring_up).join()
             };
             let ran = crate::exact_child::on_standard_error(at_limit.as_fd(), || {
-                [
-                    brought_up("0000:ab:12.0", Refused::Unwinds),
-                    brought_up("0000:ab:13.0", Refused::Stops(WITHIN)),
-                ]
+                brought_up("0000:ab:13.0", Refused::Stops(WITHIN))
             });
-            let [unwinds, stops] = ran.expect("both bring-ups were joined");
-            assert!(
-                unwinds.is_ok() && stops.is_ok(),
-                "a bring-up failed past the limit"
-            );
+            let stops = ran.expect("the bring-up was joined");
+            assert!(stops.is_ok(), "the bring-up failed past the limit");
             let taken = std::fs::metadata(dir.join("standard-error")).unwrap().len();
             assert_eq!(taken, LIMIT, "the diagnostics added no byte to the file");
             std::fs::remove_dir_all(&dir).unwrap();
@@ -330,10 +325,75 @@ fn a_failure_of_the_stop_behind_its_proven_disable_is_named_beside_the_step() {
             let held = (disk, registration);
             let reason = Refused::Stops(WITHIN).stopped("the table: refused".to_owned(), held);
             assert_eq!(
-                reason,
+                reason.words,
                 "the table: refused; behind the proven disable, the controller stayed attached"
             );
         },
+    );
+}
+
+/// The variable that tells a child of the case below to script a refused detach.
+const DETACH: &str = "KESTRIKE_FENCE_BRING_UP_DETACH";
+
+/// A stop that fails behind its proven disable is a failure of its own kind, and a case ends on it under an
+/// abort guard. Each child brings a writer's table up over the scripted driver on a grant that leaves no write,
+/// so the table's refusal hands its driver to the shared proven stop, and then ends as the cases on the bound
+/// volume end a failed bring-up. Where the script refuses the stop's detach, the failure is of the kind that
+/// may have kept its controller, in the standing words, and the child ends by the guard's abort with the
+/// failure on its standard error. The control's detach is taken: its failure is not of that kind, and the
+/// child ends by the unwind alone, as a failed case does.
+#[test]
+fn a_bring_up_whose_stop_failed_behind_its_proven_disable_ends_its_case_by_the_guards_abort() {
+    use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
+    let tests = "storage::device::spdk::hardware_tests::fence_premise::tests::bringup";
+    let name =
+        "a_bring_up_whose_stop_failed_behind_its_proven_disable_ends_its_case_by_the_guards_abort";
+    let id = format!("{tests}::{name}");
+    if is_child(&id) {
+        const BDF: &str = "0000:ab:15.0";
+        report(&entered(&id));
+        let env = Environment::detached();
+        let arena = arena_on(TestPlatform::heap(4096), 16, 5);
+        let mut registration = registration_tests::ready(&env, &arena);
+        let disk = scripted(BDF)(&mut registration).unwrap();
+        if std::env::var_os(DETACH).is_some() {
+            SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
+        }
+        let held = (registration, disk);
+        let Err(unready) = tabled(held, &arena, (2, 2), Refused::Stops(WITHIN)) else {
+            panic!("a grant that leaves no write is refused");
+        };
+        report(&format!("kept {}", unready.kept));
+        unready.end("the child's")
+    }
+    let ended = |detach: &[(&str, &OsStr)]| {
+        let child = ExactChild::spawn(&id, detach).expect("the child starts");
+        child.finish(Instant::now() + DEADLINE)
+    };
+    let held = |lines: &[String], words: &str| lines.iter().any(|line| line.ends_with(words));
+    let failure = "the child's bring-up failed: the table: ReservationReserve";
+    let kept = format!("{failure}; behind the proven disable, the controller stayed attached");
+    let refused = ended(&[(DETACH, OsStr::new("refused"))]);
+    let Outcome::Crashed {
+        signal,
+        stdout,
+        stderr,
+    } = &refused
+    else {
+        panic!("a failure of that kind ends its case by a signal: {refused:?}");
+    };
+    assert_eq!(*signal, libc::SIGABRT, "{refused:?}");
+    assert!(
+        held(stdout, "kept true") && held(stderr, &kept),
+        "{refused:?}"
+    );
+    let taken = ended(&[]);
+    let Outcome::Failed { stdout, stderr, .. } = &taken else {
+        panic!("a failure with nothing kept ends its case by its unwind: {taken:?}");
+    };
+    assert!(
+        held(stdout, "kept false") && held(stderr, failure),
+        "{taken:?}"
     );
 }
 
@@ -397,7 +457,7 @@ fn a_grant_that_leaves_no_write_is_the_tables_refusal_and_ends_through_the_prove
             let Err(reason) = tabled(held, &arena, (2, 2), Refused::Stops(WITHIN)) else {
                 panic!("a grant that leaves no write is refused");
             };
-            assert_eq!(reason, "the table: ReservationReserve");
+            assert_eq!(reason.words, "the table: ReservationReserve");
             assert!(
                 !attached().contains(REFUSED),
                 "the proven stop detached the controller"
