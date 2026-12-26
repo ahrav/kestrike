@@ -53,7 +53,7 @@
     "`--eni <id>` and 5,696 peers at the longest spelling of an address",
     "A unit that was not enabled takes the two `[Unit]` lines alone and stays disabled",
     "each boot in which a run of this unit was killed, ended with no line of the tool, or printed a refusal that reads `Unrestored` or `Identity(OpenFile(..))` or holds `; device now`, whatever the unit's state reads then",
-    "the run refuses with `identity: unverifiable what=rings-listing`, and the unit's next start makes the check again",
+    "the run refuses on the cause `rings-listing` of step 3's Deviation, and the unit's next start makes the check again",
     "`Result=exit-code` beside `ExecMainStatus=126`: the CPU check of the tool's native layer refused this build on the host's processor",
     "a controller whose serial comes from the other of those two sources, as a directly attached `hdd` disk beside a file with no `--serial`",
     "First `systemctl show kestrike-bind.service -p NeedDaemonReload` prints `NeedDaemonReload=no`",

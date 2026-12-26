@@ -688,8 +688,8 @@ route:
   behind the end of that run. The tool exits 1 for every refusal of a bind, one that an operator has to rule on
   among them, so the unit starts again behind each, four starts in all. A volume that is attached late is
   waited for through three such pauses and the time of the runs, and no longer. A host that starts programs
-  without a pause can keep a run from its check of the device's users: the run refuses with
-  `identity: unverifiable what=rings-listing`, and the unit's next start makes the check again.
+  without a pause can keep a run from its check of the device's users: the run refuses on the cause
+  `rings-listing` of step 3's Deviation, and the unit's next start makes the check again.
 - `Result=exit-code` beside `ExecMainStatus=2`: the tool refused its command line, as where one of the first
   four values of `/etc/kestrike/bind.env` is absent, empty or outside its grammar, or where the file gives a
   help or a version word, and the unit made no further start. Correct the file, and start the unit by hand as
