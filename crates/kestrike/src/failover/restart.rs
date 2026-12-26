@@ -93,29 +93,27 @@
 //! - LAST-READ-JUDGED: in the lineage arm step 9 fences the pages and reads the warm source of the record the shard
 //!   read behind Report #2 returned, so the arm completes only over the record its own bump committed or a lawful
 //!   successor of it: a record that the successor rule of a replacement admits behind the committed one, compared
-//!   under the committed record's standby. [`judge_last_read`] states the rule that read's record is
-//!   held to and the order of its checks; a record with several defects refuses by the first of them. The arm
-//!   gives each ground its own form: a cut or a suffix end past the journal's bound, a suffix-only record and a
-//!   checkpoint the volume record's layout cannot hold refuse as the arm's confirmation ([`Lineage::Confirm`] of
+//!   under the committed record's standby. [`judge_last_read`] states the rule that read's record is held to and
+//!   the order of its checks; a record with several defects refuses by the first of them. The arm gives each
+//!   ground its own form: a cut or a suffix end past the journal's bound, a suffix-only record and a checkpoint
+//!   the volume record's layout cannot hold refuse as the arm's confirmation ([`Lineage::Confirm`] of
 //!   [`Check::PastLimit`], [`Check::SuffixOnly`] and [`Check::Named`]), since none of the three carries a recovery
 //!   hint alone; a page cap below the encoded empty page refuses [`Check::Coverage`] as step 9's fencing would;
 //!   and a record that breaks the successor rule against the committed one, or names a suffix of the arm's own
 //!   session, refuses as the arm's failed reread ([`Lineage::Reread`] of `StoreError::Successor`). Each refusal
-//!   holds with the bumped target
-//!   (DEVICE-FAILURE-HOLD), no page fenced and no warm source, and issues no further device command, so it does
-//!   not release the reservation Report #2 showed the own pair holding. A rerun over the record as that read
-//!   returned it refuses a single-reach record, a record past the bound and a suffix-only record in its step 1
-//!   and, where it passes step 1 and the local record's step, a checkpoint the layout cannot hold and a page cap
-//!   below the empty page at step 2, each ahead of its device and its bump and on each such rerun, as
-//!   [`Check::Reach`], [`Check::PastLimit`], [`Check::SuffixOnly`], [`Check::Named`] and [`Check::Coverage`]
-//!   state. The hold lasts for the run that makes it: a rerun reads the record it finds as its first, and no check
-//!   of that read holds a lowered page count, or a suffix of the refused run's session, to an earlier record.
-//!   Over such a record the rerun passes its two record steps and runs on: it bumps, and where its device steps
-//!   and its fencing of the pages the record now counts pass, it completes over that record. The sequence drops the
-//!   record that the
-//!   arm's shard read ahead of its preempt returns and checks that read's tenure and active volume alone. The
-//!   self preempt completes on the record its own bump committed, which differs in `E` alone from the step-1
-//!   record that step 2 judged.
+//!   holds with the bumped target (DEVICE-FAILURE-HOLD), no page fenced and no warm source, and issues no further
+//!   device command, so it does not release the reservation Report #2 showed the own pair holding. A rerun over
+//!   the record as that read returned it refuses a single-reach record, a record past the bound and a suffix-only
+//!   record in its step 1 and, where it passes step 1 and the local record's step, a checkpoint the layout cannot
+//!   hold and a page cap below the empty page at step 2, each ahead of its device and its bump and on each such
+//!   rerun, as [`Check::Reach`], [`Check::PastLimit`], [`Check::SuffixOnly`], [`Check::Named`] and
+//!   [`Check::Coverage`] state. The hold lasts for the run that makes it: a rerun reads the record it finds as its
+//!   first, and no check of that read holds a lowered page count, or a suffix of the refused run's session, to an
+//!   earlier record. Over such a record the rerun passes its two record steps and runs on: it bumps, and where its
+//!   device steps and its fencing of the pages the record counts pass, it completes over that record. The sequence
+//!   drops the record that the arm's shard read ahead of its preempt returns and checks that read's tenure and
+//!   active volume alone. The self preempt completes on the record its own bump committed, which differs in `E`
+//!   alone from the step-1 record that step 2 judged.
 //! - Every refusal issues no later device command. A refusal requests the flip only on observed evidence or
 //!   exhausted counters: a volume-record trigger ([`Check::Volume`]), exhausted session counters
 //!   ([`Check::Exhausted`]), a retained refusal ([`Local::Retained`]), and a Report refusal that rests on an observed
@@ -1191,20 +1189,18 @@ pub(crate) enum LastRead<C> {
 /// LAST-READ-JUDGED: judges `read`, the record a takeover's or a lineage arm's last shard read returned at the
 /// tenure its own write made, against `committed`, the record that write committed. The completion fences
 /// `read`'s pages and reads its warm source: it takes the record as that read returned it, and takes nothing
-/// from `committed`. So `read` passes again the checks of a record that the sequence made
-/// ahead of its write, in their order: step 1's two, the bound of `ShardRecord::within_limit` and a checkpoint
-/// wherever it names suffixes, and then `completable`, the calling sequence's two checks of the named checkpoint
-/// and of the page cap, which the takeover makes in its step 1 and the restart in its step 2. Behind them a copy
-/// of `read` that carries `committed`'s standby is
-/// held to the successor rule against `committed` ([`Record::succeeds`]), the rule the store client holds each
-/// replacement of its own to: the shard, the page count, the page cap, the namespace and the reach are
-/// `committed`'s, the checkpoint and the cut are `committed`'s or later ones, and the suffixes extend
-/// `committed`'s. So the sequence completes only over the record its own write committed or a lawful successor
-/// of it: a record that rule admits behind `committed`, its standby set aside. The standby is set aside because
-/// the reconciler's
-/// designation names a standby at this tenure behind the sequence's write (STANDBY-WRITERS in
-/// `failover::takeover`), and the completion reads none. The rule reads no spare. A standby and a spare of any
-/// value therefore pass, a writer's of the tree or not.
+/// from `committed`. So `read` passes again the checks of a record that the sequence made ahead of its write, in
+/// their order: step 1's two, the bound of `ShardRecord::within_limit` and a checkpoint wherever it names
+/// suffixes, and then `completable`, the calling sequence's two checks of the named checkpoint and of the page
+/// cap, which the takeover makes in its step 1 and the restart in its step 2. Behind them a copy of `read` that
+/// carries `committed`'s standby is held to the successor rule against `committed` ([`Record::succeeds`]), the
+/// rule the store client holds each replacement of its own to: the shard, the page count, the page cap, the
+/// namespace and the reach are `committed`'s, the checkpoint and the cut are `committed`'s or later ones, and the
+/// suffixes extend `committed`'s. So the sequence completes only over the record its own write committed or a
+/// lawful successor of it: a record that rule admits behind `committed`, its standby set aside. The standby is
+/// set aside because the reconciler's designation names a standby at this tenure behind the sequence's write
+/// (STANDBY-WRITERS in `failover::takeover`), and the completion reads none. The rule reads no spare. A standby
+/// and a spare of any value therefore pass, whoever wrote them.
 ///
 /// Behind the rule `read` names no suffix of the sequence's own session, the one `committed`'s tenure activated.
 /// The rule admits one such suffix behind `committed`'s, as the first suffix a serving tenure records. The
@@ -1218,12 +1214,13 @@ pub(crate) enum LastRead<C> {
 /// a writer of the tree changes there; the rule is the one for a serving tenure's later writes and admits more.
 /// A changed checkpoint passes where its `(session, capture)` is later than `committed`'s and its session is an
 /// activated one of the record's generation at or below the current session: one of an earlier session than the
-/// sequence's own is among them, which no publisher names, since a publisher names its own tenure's session. No
-/// served byte was traced from it: the pages the record counts are fenced under the sequence's session, and the
-/// warm load checks each unit it reads by identity and checksum. And a suffix that ends inside the bound passes
-/// whatever its length: a writer of the tree bounds a suffix to the volume's delta region when it reserves it,
-/// this read does not, and the warm load fails closed on a suffix recorded longer than that region
-/// (`storage::recovery::delta_replay::region_end`). A restart's step 1 admits both forms as well.
+/// sequence's own is among them, which no publisher names, since a publisher names its own tenure's session. The
+/// hold leaves such a record to the checks behind it: the pages the record counts are fenced under the
+/// sequence's session, and the warm load checks each unit it reads by identity and checksum. And a suffix that
+/// ends inside the bound passes whatever its length: a writer of the tree bounds a suffix to the volume's delta
+/// region when it reserves it, this read does not, and the warm load fails closed on a suffix recorded longer
+/// than that region (`storage::recovery::delta_replay::region_end`). A restart's step 1 admits both forms as
+/// well.
 ///
 /// # Errors
 ///

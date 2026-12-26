@@ -136,24 +136,22 @@
 //! - LAST-READ-JUDGED: step 9 fences the pages and reads the warm source of the record the final shard read
 //!   returned, so the sequence completes only over the record its own compare-and-swap committed or a lawful
 //!   successor of it: a record that the successor rule of a replacement admits behind the committed one, compared
-//!   under the committed record's standby. `restart::judge_last_read` states the rule that read's record
-//!   is held to and the order of its checks; a record with several defects refuses by the first of them. The
-//!   takeover gives each ground its own check: `PastLimit`, `SuffixOnly`, `Named` and `Coverage` as its step 1
-//!   gives them, and `Records` with `StoreError::Successor` for a record that breaks the successor rule against
-//!   the committed one or names a suffix of the takeover's own session. Each refusal names the own tenure as the
-//!   recovery hint, with no page fenced and no warm source. The refusal issues no further
-//!   device command, so it does not release the reservation Report #2 showed this host's pair holding. The
-//!   same-host restart that follows refuses a single-reach record, a record past the bound and a suffix-only
-//!   record in its step 1, and, where it passes its step 1 and the local record's step, a checkpoint the layout
-//!   cannot hold and a page cap below the empty page at its step 2, each ahead of its device and its bump, as
-//!   `restart::Check` states for each: a restart refused there issues no device command either, and one that
-//!   passes both steps issues its own. The hold lasts for the run that makes it: a restart reads the record it
-//!   finds as its first, and no check of that read holds a lowered page count, or a suffix of the refused
-//!   takeover's session, to an earlier record. Over such a record the restart passes its two record steps and
-//!   runs on: it bumps, and where its device steps and its fencing of the pages the record now counts pass, it
-//!   completes over that record. The
-//!   sequence drops the record that the shard read ahead of the preempt returns and checks that read's tenure and
-//!   active volume alone.
+//!   under the committed record's standby. `restart::judge_last_read` states the rule that read's record is held
+//!   to and the order of its checks; a record with several defects refuses by the first of them. The takeover
+//!   gives each ground its own check: `PastLimit`, `SuffixOnly`, `Named` and `Coverage` as its step 1 gives them,
+//!   and `Records` with `StoreError::Successor` for a record that breaks the successor rule against the committed
+//!   one or names a suffix of the takeover's own session. Each refusal names the own tenure as the recovery hint,
+//!   with no page fenced and no warm source. The refusal issues no further device command, so it does not release
+//!   the reservation Report #2 showed this host's pair holding. The same-host restart that follows refuses a
+//!   single-reach record, a record past the bound and a suffix-only record in its step 1, and, where it passes its
+//!   step 1 and the local record's step, a checkpoint the layout cannot hold and a page cap below the empty page
+//!   at its step 2, each ahead of its device and its bump, as `restart::Check` states for each: a restart refused
+//!   there issues no device command either, and one that passes both steps issues its own. The hold lasts for the
+//!   run that makes it: a restart reads the record it finds as its first, and no check of that read holds a
+//!   lowered page count, or a suffix of the refused takeover's session, to an earlier record. Over such a record
+//!   the restart passes its two record steps and runs on: it bumps, and where its device steps and its fencing of
+//!   the pages the record counts pass, it completes over that record. The sequence drops the record that the
+//!   shard read ahead of the preempt returns and checks that read's tenure and active volume alone.
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the
