@@ -9,17 +9,20 @@
 //!   pass, and the removals of a pass cannot end it at the side list's bound.
 //! - MAINTAINED: the volume carries watermarks, since the owner's maintenance, which frees the fill record of each
 //!   ended PUT, does nothing over a volume with none.
+//! - RESIDENT: the payload holds the whole population beside the low watermark, so no eviction makes room for a key of
+//!   the plan.
 
 use super::super::cell::ops::{Class, SHARDS};
-use super::super::cell::owner::{ENGINE_BUDGET, Shape};
+use super::super::cell::owner::{CHUNK_LEN, ENGINE_BUDGET, Shape};
 use super::super::gated::owner::BOUNDS;
 use crate::failover::records::{Layout, MAX_ROOT_UNIT, MIN_SLOTS, prefix_floor, slot_units};
 use crate::index::{IndexConfig, Ratio, ShardLimits};
-use crate::net::{BUFFERS_PER_READ, OwnerConfig};
+use crate::net::{BUFFERS_PER_READ, MAX_REQUEST_SLOTS, OwnerConfig};
+use crate::storage::layout::ObjectGeometry;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
-    CaptureConfig, CapturePolicy, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, PlacementConfig, Storage,
-    StorageConfig, VolumeWatermarks, work_bound,
+    CaptureConfig, CapturePolicy, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, PlacementConfig,
+    RecordConfig, Storage, StorageConfig, VolumeWatermarks,
 };
 
 /// The shape record of a tenure at a concurrency of 8, in working values. Its 16 read operations take 20 response
@@ -28,28 +31,83 @@ use crate::storage::{
 pub(super) const RECORD: &str = r#"{"read_ops":16,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":16,"metadata_commands":1}"#;
 
 /// The time from one pass's start to the next one's, where the pass ends sooner. A pass that takes longer is followed
-/// by the next at once. The record view runs every 50 ms, so the report names each checkpoint of such short passes.
+/// by the next at once. The ceiling spaces the starts and not the Publishes: the record view, which runs every 50 ms,
+/// reads the newest named checkpoint, and two Publishes between two views leave the first one unreported.
 const TIME_CEILING_NS: u64 = 100_000_000;
 /// The least time between two unit writes of a pass.
 const PACED_UNIT_NS: u64 = 100_000;
+/// The clean reserve of the storage, in units.
+const RESERVE_UNITS: u64 = 1;
+
+/// The low watermark over a retired allowance of `retired_units`: the reserve, a largest object for each PUT in flight,
+/// which comes to the allowance once more, and the allowance. It is the floor that the owner's start asks.
+fn low_units(retired_units: u64) -> u64 {
+    RESERVE_UNITS + 2 * retired_units
+}
+
+/// The largest metadata and the largest body of the shape's classes, which two classes can hold.
+fn caps(shape: &Shape) -> (usize, usize) {
+    let largest = |bytes: fn(&Class) -> usize| shape.classes.iter().map(bytes).max().unwrap_or(0);
+    (largest(|class| class.metadata), largest(|class| class.body))
+}
+
+/// What the shape's objects charge, in units.
+struct Charges {
+    /// The smallest class's object.
+    least: u64,
+    /// One object of each class.
+    sum: u64,
+    /// An object of the storage's two caps, the largest one it admits. It can span two extents where no class does.
+    capped: u64,
+}
+
+fn charges(shape: &Shape) -> Result<Charges, String> {
+    let record = RecordConfig {
+        chunk_len: CHUNK_LEN,
+    }
+    .validate()
+    .map_err(|error| format!("record config: {error:?}"))?;
+    let units = |bytes: usize| {
+        ObjectGeometry::new(bytes as u64, &record).map(|object| object.total_units())
+    };
+    let classes = (shape.classes.iter()).map(|class| units(class.staged()));
+    let classes = classes.collect::<Option<Vec<_>>>();
+    let (metadata, body) = caps(shape);
+    let capped = units(metadata.saturating_add(body));
+    let (Some(classes), Some(capped)) = (classes, capped) else {
+        return Err("classes: an object past the object limit".to_owned());
+    };
+    Ok(Charges {
+        least: classes.iter().copied().min().ok_or("classes: none")?,
+        sum: classes.iter().sum(),
+        capped,
+    })
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct Plan {
     shape: Shape,
     /// The volume record's layout. Its entries are the pool's slots.
     pub(super) layout: Layout,
+    /// The units of retired objects at which the storage refuses a fill: one largest object for each PUT in flight.
+    retired_units: u64,
 }
 
 impl Plan {
-    /// Plans a tenure of `shape` that acknowledges at most `fills` fills and publishes at most `passes` checkpoints.
-    /// Passes run from the first serving turn, so both counts take in the load ahead of a measured span, and an
-    /// eviction or an expiry counts with the fills. The pool holds a slot for each key, one for each PUT in flight and
-    /// one for the object that PUT replaces, and a spare. The journal holds one block for each fill, since the log may
-    /// seal a block behind every record, and the margins of the suffix bounds.
+    /// Plans a tenure of `shape` whose layout is sized for `fills` fills and `passes` checkpoints. Both are the
+    /// caller's estimates. No bound of the tenure enforces them, and a plan of zero passes still runs captures over the
+    /// least count of slots, [`MIN_SLOTS`]. Passes run from the first serving turn, so both counts take in the load
+    /// ahead of a measured span, and an eviction or an expiry counts with the fills.
+    ///
+    /// The pool holds a slot for each key, one for each PUT in flight, one for each smallest object that the retired
+    /// allowance admits, since a replaced object keeps its slot until its removal is durable, and a spare. The journal
+    /// holds one block for each fill, since the log may seal a block behind every record, and the margins of the
+    /// suffix bounds.
     ///
     /// # Errors
     ///
-    /// The text names the shape's member or the count that no layout holds.
+    /// The text names the shape's member or the count that no layout holds, or the payload that the population at the
+    /// classes' equal weights fills past the low watermark.
     pub(super) fn new(shape: &Shape, fills: u64, passes: u32) -> Result<Self, String> {
         let largest = shape.largest()? as u64;
         if largest > EXTENT_PAYLOAD {
@@ -57,8 +115,11 @@ impl Plan {
                 "classes: a class of {largest} bytes passes one extent's payload of {EXTENT_PAYLOAD}"
             ));
         }
+        let charges = charges(shape)?;
+        let puts = u64::from(shape.concurrency);
+        let retired_units = puts * charges.capped;
         let entries = (shape.keys)
-            .checked_add(2 * u64::from(shape.concurrency) + 1)
+            .checked_add(puts + retired_units / charges.least + 1)
             .and_then(|slots| u32::try_from(slots).ok())
             .ok_or("keys: the pool's slots")?;
         let slots = passes.max(MIN_SLOTS as u32);
@@ -74,14 +135,29 @@ impl Plan {
                 .map_err(|_| "keys: the slot units")?,
             entries,
         };
+        let payload = (shape.payload(&layout)? / IO_UNIT) as u64;
+        let resident = u128::from(shape.keys) * u128::from(charges.sum);
+        let resident = resident.div_ceil(shape.classes.len() as u128);
+        let low = u128::from(low_units(retired_units));
+        if resident + low > u128::from(payload) {
+            return Err(format!(
+                "keys: the population's {resident} units and the watermark's {low} pass the payload's {payload}"
+            ));
+        }
         Ok(Self {
             shape: shape.clone(),
             layout,
+            retired_units,
         })
     }
 
-    /// The storage of one tenure. Its watermarks allow one largest object retired for each PUT in flight, and keep the
-    /// free units that the owner's start asks for those PUTs beside that allowance.
+    /// The bytes of the volume that the plan lays out.
+    pub(super) fn bytes(&self) -> u64 {
+        self.shape.bytes
+    }
+
+    /// The storage of one tenure. Its watermarks keep the free units that the owner's start asks for the PUTs in flight
+    /// beside the retired allowance.
     ///
     /// # Errors
     ///
@@ -91,9 +167,13 @@ impl Plan {
         let (shape, slots) = (&self.shape, self.layout.entries as usize);
         let payload = shape.payload(&self.layout)?;
         let mut volume = crate::storage::test_volume_with(payload, self.layout.units, slots);
-        let record_units = (shape.largest()? / IO_UNIT) as u64 + 2;
-        volume.alloc_search_words =
-            work_bound((payload / IO_UNIT) as u64, slots, record_units.min(64));
+        volume.record.chunk_len = CHUNK_LEN;
+        volume.reserve_units = RESERVE_UNITS;
+        volume.maintenance = Some(VolumeWatermarks {
+            low_units: low_units(self.retired_units),
+            min_free_slots: 1,
+            retired_units: self.retired_units,
+        });
         let values = shape.values();
         volume.read_ops = values.read_ops;
         volume.read_commands = values.read_commands;
@@ -103,26 +183,20 @@ impl Plan {
             volume.recovery.cpus = cpus.recovery();
         }
         let concurrency = shape.concurrency as usize;
-        let largest = |bytes: fn(&Class) -> usize| shape.classes.iter().map(bytes).max();
-        let mut config = StorageConfig {
+        let (metadata_cap, body_cap) = caps(shape);
+        let config = StorageConfig {
             page_size: 4096,
             engine_budget: ENGINE_BUDGET,
-            body_cap: largest(|class| class.body).unwrap_or(0),
-            metadata_cap: largest(|class| class.metadata),
+            body_cap,
+            metadata_cap: Some(metadata_cap),
             lease_limit: 2 * concurrency + 16,
             object_rights: (concurrency + 1).max(8),
             reader_limit: 2,
             volume,
         };
-        let refused = |error| format!("storage config: {error:?}");
-        let bare = config.validate().map_err(refused)?;
-        let in_flight = u64::from(shape.concurrency) * bare.largest_geometry().total_units();
-        config.volume.maintenance = Some(VolumeWatermarks {
-            low_units: config.volume.reserve_units + 2 * in_flight,
-            min_free_slots: 1,
-            retired_units: in_flight,
-        });
-        let validated = config.validate().map_err(refused)?;
+        let validated = config
+            .validate()
+            .map_err(|error| format!("storage config: {error:?}"))?;
         let limits = [slots; SHARDS];
         let fills = [concurrency; SHARDS];
         let index = IndexConfig {
@@ -171,18 +245,18 @@ impl Plan {
             .map_err(|error| format!("capture policy: {error:?}"))
     }
 
-    /// The owner's endpoint for one client with as many flights as the shape's concurrency, each a GET or a PUT. Every
-    /// request slot is backed by a read's record and buffers, which the start commit's owner asks of all its slots,
-    /// and the slots beside the PUTs are the reserve for GETs.
+    /// The owner's endpoint for one client with as many flights as the shape's concurrency, each a GET or a PUT, over an
+    /// arena of `buffers` response buffers. Every request slot is backed by a read's record and buffers, which the start
+    /// commit's owner asks of all its slots, and the slots beside the PUTs are the reserve for GETs. The slots stay
+    /// within the request table's bound, which is the wire's as well.
     ///
     /// # Errors
     ///
-    /// `read_ops` with the counts, where the shape's reads back no slot beside its PUTs.
-    pub(super) fn endpoint(&self) -> Result<OwnerConfig, String> {
+    /// `read_ops` with the counts, where the reads that the shape and the arena back leave no slot beside its PUTs.
+    pub(super) fn endpoint(&self, buffers: u32) -> Result<OwnerConfig, String> {
         let (values, puts) = (self.shape.values(), self.shape.concurrency);
-        let buffers = values.read_buffers().ok_or("read_ops: the read buffers")?;
         let held = BUFFERS_PER_READ + u32::from(values.read_ahead);
-        let slots = values.read_ops.min(buffers / held);
+        let slots = (values.read_ops.min(buffers / held)).min(MAX_REQUEST_SLOTS);
         if slots <= puts {
             return Err(format!(
                 "read_ops: {slots} read-backed request slots leave none for a GET beside {puts} PUTs"

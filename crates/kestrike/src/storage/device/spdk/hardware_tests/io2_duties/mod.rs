@@ -10,14 +10,15 @@
 //! only what that tree and this one hold with one signature. One file is the exception and has two forms:
 //! `host_form.rs`, which the `mod` line names, holds each host call whose form differs between the two trees in this
 //! tree's form, and `host_form.start.rs`, which no `mod` line names, holds the same functions with the same
-//! signatures in the start commit's form. The lay copies the second over the first and every other file unchanged.
+//! signatures in the start commit's form. The lay is by hand, beside the one of `io2`'s recipe: it adds this directory
+//! and its `mod` line to the start commit's tree, copies the second form over the first and every other file unchanged.
 //! No `cfg`, feature or environment variable selects a form.
 //!
 //! The cases run over the simulated rig and need no device.
 
 mod host_form;
 mod host_form_tests;
-pub(super) mod sizing;
+mod sizing;
 mod sizing_tests;
-pub(super) mod tenure;
+mod tenure;
 mod tenure_tests;

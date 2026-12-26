@@ -5,15 +5,25 @@
 //! - DUTIES-OWN-PASS: the tenure hands the duties a capture policy and turns them. It starts, steps and publishes no
 //!   pass, so a checkpoint of the tenure's session that the owner's report names comes from a Publish that the
 //!   duties' own pass submitted to the lane.
-//! - LANE-APART: the lane takes the store's one client before the first serving turn. On a thread that leaves
-//!   `INLINE_RECOVERY` unset the lane runs on a thread of its own, and so do the recovery helpers that encode a cut.
-//! - SEED-ONCE: the tenure creates the shard and the volume record, and a store that holds either refuses it. Every
-//!   tenure therefore starts fresh and opens cold.
-//! - PAIR-BEFORE-CONNECT: the connect starts the rig's driver only where the host-local record holds the pair that
-//!   the adapter's driver issues as.
-//! - CONTAINED-OR-STOPPED: a tenure that ends returns behind the stop of its driver. A failure with a driver or a
-//!   command table that may still reach the arena leaves both with the rig (`CellRig::contain`), names its cause and
-//!   reads unproven: the caller keeps the arena mapped.
+//! - LANE-APART: the lane takes the store's one client before the first serving turn, on a thread of its own, and the
+//!   recovery helpers that encode a cut run on theirs. The tenure refuses a thread that sets `INLINE_RECOVERY` or
+//!   `PARK_RECOVERY`, which would run either on the owner's thread. In a test build the owner still waits for the
+//!   encode: a poll of a pool started under the default `helpers::WAIT` returns once the running job has ended. A span
+//!   timed on this tenure carries that wait, which a shipped build does not have.
+//! - CHECKED-AHEAD: the thread, the rig and the records are held to what the tenure asks of them before it writes a
+//!   record or starts a driver: no earlier driver left with the rig, the rig's device bound to the records' volume, the
+//!   adapter's pair in the host-local record, a cap that takes the plan, and a state directory whose store no
+//!   retirement marker names.
+//! - SEED-ONCE: the tenure creates the shard and the volume record, and refuses a store that holds either ahead of its
+//!   first write. Every tenure therefore starts fresh and opens cold. The caller hands it a store that no other client
+//!   holds.
+//! - PAIR-BEFORE-CONNECT: the connect starts the rig's driver only where the host-local record, read again there, holds
+//!   the pair that the adapter's driver issues as and the binding of the tenure's records.
+//! - PASS-OR-FAULT: a tenure whose duties stand at a bound of the plan's layout, its checkpoint slots spent among them,
+//!   ends as a fault. Without that it would serve on with no pass and stop clean.
+//! - CONTAINED-OR-STOPPED: a tenure returns behind the stop of its driver, also where a refused step hands the driver
+//!   back with no command under way. A driver or a command table that may still reach the arena stays with the rig
+//!   (`CellRig::contain`), and the cut reads unproven: the caller keeps the arena mapped.
 //!
 //! The tenure starts its driver by `CellRig::driver`, the one start that both trees the module is built in hold. Over
 //! a bound volume that start reads the canary ahead of the fence, so a volume that another pair holds reserved
@@ -24,7 +34,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU16;
 use std::sync::atomic::AtomicBool;
 
-use super::super::cell::owner::{CellRig, Cut};
+use super::super::cell::owner::{CellRig, Cut, MARKED, condemned_at_draw};
 use super::super::gated::owner::{BOUNDS, WINDOW_US, boot_ticks};
 use super::super::gated::sizing::INTERVALS;
 use super::host_form;
@@ -43,7 +53,8 @@ use crate::failover::records::{
 use crate::failover::report::{Captures, RecoveryStatus};
 use crate::failover::restart::LocalSource;
 use crate::host::duties::{Periods, Records};
-use crate::host::fencer::Fencer;
+use crate::host::fencer::{Fencer, Release};
+use crate::host::link::StatusCell;
 use crate::host::recover::{Reached, Recovery, Role, Sources};
 use crate::host::serve::{Attachment, Custody, Endpoint, Served};
 use crate::host::{Duties, Exit, HostGate, Inputs, Lane};
@@ -53,28 +64,30 @@ use crate::storage::device::spdk::connect::ConnectError;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::page_coverage::page_len;
 use crate::storage::portable::scripted::ScriptedClock;
-use crate::storage::store::{Client, Key, Store, WatermarkLog};
+use crate::storage::store::{Client, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    BootClock, Disk, EngineBudget, PoolKind, ReservationLimits, ServingClock, SpdkAttachError,
+    BootClock, Disk, EngineBudget, INLINE_RECOVERY, PARK_RECOVERY, PoolKind, ReservationLimits,
+    ServingClock, SpdkAttachError, contain,
 };
 
 const REPORT_PERIOD_US: u64 = 100_000;
 /// The record view's period and, by the default of [`Periods::new`], the suffix step's. The log refuses a record that
-/// would pass the certified end by more than the 64 blocks of [`BOUNDS`], and a step alone moves that end. A fill can
-/// take a block of its own, so the tenure acknowledges at most 1,280 fills a second, and the owner refuses the rest.
+/// would pass the certified end by more than the 64 blocks of [`BOUNDS`], and a step alone moves that end, so the
+/// journal takes at most 64 blocks a period, 1,280 a second. A step that is due behind a certificate, or that leaves
+/// the reserved end where it stands, admits fewer. Fills that share a block count once, and fills of a block each are
+/// acknowledged at that rate at the most; the owner refuses the rest.
 const VIEW_US: u64 = 50_000;
 /// The duties list no attachments here; the period and its deadline fill `Periods`.
 const LISTING_US: u64 = 1_000_000;
 const LISTING_DEADLINE_US: u64 = 5_000;
 const STORE_DEADLINE_US: u64 = 5_000;
-/// The bound of the open, from the recovery's start to `Live`, and the bound of the teardown's drain.
+/// The bound of the open, from the recovery's start to `Live`, which the fencer's clock and the bring-up each hold, and
+/// the bound of the teardown's drain.
 const PATIENCE_US: u64 = 10_000_000;
-/// The control buffers of the receive pool: one batch of the endpoint.
-const CONTROL_BUFFERS: u32 = 8;
 const PACKET_LEN: u32 = 16_384;
 
 /// What the owner takes of a rig's driver: the driver as the fencer connects it, the pair it issues reservation
-/// commands as, and its limits.
+/// commands as, and its limits. It also answers for the rig ahead of the driver.
 pub(super) trait Adapter<'a, R: CellRig<'a>> {
     type Disk: Disk;
 
@@ -82,6 +95,16 @@ pub(super) trait Adapter<'a, R: CellRig<'a>> {
     fn limits(&self) -> ReservationLimits;
 
     fn pair(&self) -> Pair;
+
+    /// Whether `rig` holds an earlier driver whose stop is unproven.
+    fn unproven(&self, rig: &R) -> bool;
+
+    /// Holds `rig`'s device to the volume that `local` binds.
+    ///
+    /// # Errors
+    ///
+    /// The text names what differs.
+    fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String>;
 
     fn wrap(&self, disk: R::Disk) -> Self::Disk;
 
@@ -110,21 +133,35 @@ struct Turns<'r, 'm, R> {
     rig: &'r RefCell<&'m mut R>,
     platform: &'r TestPlatform,
     last: Cell<u64>,
+    /// The first reading of the open.
+    opened: Cell<Option<u64>>,
 }
 
 impl<'a, R: CellRig<'a>> Turns<'_, '_, R> {
-    fn now(&self) -> u64 {
+    /// `None` where the boot clock does not read.
+    fn read(&self) -> Option<u64> {
         self.rig.borrow_mut().service();
-        let ticks = boot_ticks().expect("the boot clock reads");
+        let ticks = boot_ticks()?;
         self.platform.ticks(&[Some(ticks)]);
         self.last.set(self.last.get().max(ticks / 1_000));
-        self.last.get()
+        Some(self.last.get())
+    }
+
+    /// A reading for the bring-up and the serving loop, which each read their clock inside an unwind boundary.
+    fn now(&self) -> u64 {
+        self.read().expect("the boot clock reads")
+    }
+
+    /// Whether `now` is past the open's bound.
+    fn late(&self, now: u64) -> bool {
+        (self.opened.get()).is_some_and(|opened| now - opened > PATIENCE_US)
     }
 }
 
+/// The fencer's clock. It reads `None` past the open's bound, which ends the fencer's step.
 impl<'a, R: CellRig<'a>> ServingClock for Turns<'_, '_, R> {
     fn now_us(&self) -> Option<u64> {
-        Some(self.now())
+        self.read().filter(|&now| !self.late(now))
     }
 }
 
@@ -132,8 +169,13 @@ impl<'a, R: CellRig<'a>> ServingClock for Turns<'_, '_, R> {
 ///
 /// # Errors
 ///
-/// The cut names the refusal of either.
+/// The cut names the refusal of either, or a preempt timeout past the authority's window.
 pub(super) fn timed(limits: ReservationLimits) -> Result<(Bounds, Periods), Cut> {
+    let preempt = limits.preempt_timeout();
+    if preempt > WINDOW_US {
+        let why = format!("limits: a preempt timeout of {preempt} us passes the window");
+        return Err(Cut::new(why));
+    }
     let bounds = Bounds::new(
         limits.registrants(),
         1,
@@ -171,14 +213,74 @@ pub(super) fn capturing<'l, S: Store, L: WatermarkLog>(
         .map_err(|refused| format!("capturing: {:?}", refused.cause))
 }
 
-/// Creates the shard and the volume record of a tenure's start, and returns the reach the shard record states. The
-/// tenure acknowledges no invalidation, so it writes no coverage entry, and one page suffices for any population:
-/// each page more is one more fence write at the open. The page's cap takes the intervals of one key.
+/// Checks of the calling thread, of `rig` and of `local`, ahead of the tenure's first write and of its driver. The last
+/// one removes a retirement marker that names no store, as each draw of the soak's store does.
+///
+/// # Errors
+///
+/// The cut names the first check that fails. It reads unproven where the rig still holds an earlier driver.
+fn checked<'a, R, W>(
+    rig: &R,
+    adapter: &W,
+    (plan, local): (&Plan, &FreshRecords<'_>),
+) -> Result<(), Cut>
+where
+    R: CellRig<'a>,
+    W: Adapter<'a, R>,
+{
+    if adapter.unproven(rig) {
+        return Err(Cut::unproven("the rig holds an earlier driver"));
+    }
+    if INLINE_RECOVERY.get() || PARK_RECOVERY.get() {
+        return Err(Cut::new("the thread runs a lane or a helper's job itself"));
+    }
+    adapter.binds(rig, local).map_err(Cut::new)?;
+    let held = LocalSource::local(local).map(|record| record.pair());
+    if held != Ok(adapter.pair()) {
+        return Err(Cut::new(format!("the local record: {held:?}")));
+    }
+    let (bytes, cap) = (plan.bytes(), rig.cap());
+    if bytes > cap {
+        return Err(Cut::new(format!(
+            "bytes: the plan's {bytes} pass the rig's cap of {cap}"
+        )));
+    }
+    match condemned_at_draw(&local.lock.directory().anchored())? {
+        true => Err(Cut::new(MARKED)),
+        false => Ok(()),
+    }
+}
+
+/// Leaves `held` with the rig, and names it as what may still reach the arena.
+fn kept<'a, R: CellRig<'a>, T>(rig: &RefCell<&mut R>, held: T, what: &str) -> Result<(), Cut> {
+    rig.borrow_mut().contain(held);
+    Err(Cut::unproven(what))
+}
+
+/// Creates the shard and the volume record of a tenure's start, and returns the reach the shard record states. A store
+/// that holds either is refused with no write to it. The tenure acknowledges no invalidation, so it writes no coverage
+/// entry, and one page suffices for any population: each page more is one more fence write at the open. The page's cap
+/// takes the intervals of one key.
+///
+/// # Errors
+///
+/// The cut names the record that stands or the store's refusal. A refused create leaves what the ones ahead of it
+/// wrote: the page, then the shard.
 fn seed<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     (shard, holder, namespace): (Shard, &Holder, Namespace),
     layout: Layout,
 ) -> Result<Reached, Cut> {
+    let (at_shard, at_volume) = (Key::Shard(shard), Key::Volume(holder.volume));
+    let stand = [
+        client.read::<ShardRecord>(at_shard).map(drop),
+        client.read::<VolumeRecord>(at_volume).map(drop),
+    ];
+    if stand != [Err(StoreError::Absent); 2] {
+        return Err(Cut::new(format!(
+            "store: no fresh one, its shard and volume read {stand:?}"
+        )));
+    }
     let page_cap = u32::try_from(page_len(INTERVALS)).expect("a page of a few entries");
     let record = ShardRecord {
         shard,
@@ -221,22 +323,27 @@ fn seed<S: Store, L: WatermarkLog>(
     let reached = Reached::of(&record, Execution::new([0; EXECUTION]));
     client
         .create_shard(record)
-        .and_then(|_| client.create(Key::Volume(holder.volume), volume))
+        .and_then(|_| client.create(at_volume, volume))
         .map(|_| reached)
         .map_err(|error| Cut::new(format!("store: {error:?}")))
 }
 
 /// Runs one tenure of `plan` over `rig` until `stop` is set or an exit of its own ends it, and returns the exit
-/// behind the driver's stop. A refused lane or capture policy ends it at its first turn as an [`Exit::Fault`], so a
-/// tenure that served to its stop is one that returns [`Exit::Stopped`]. The store is the soak's file store under the
-/// state directory that `local`'s lock holds, whose client the lane thread can own. Each serving turn calls `watch`
-/// behind the duties' turn, on this thread.
+/// behind the driver's stop. A refused lane or capture policy ends it at its first turn as an [`Exit::Fault`], and a
+/// bound of the plan's layout that the duties stand at ends it as one too, so a tenure that ran its passes to its stop
+/// is one that returns [`Exit::Stopped`]. The store is the soak's file store under the state directory that `local`'s
+/// lock holds, whose client the lane thread can own. No client reaches the owner: the tenure drops the peer's end of
+/// its link.
+///
+/// Each serving turn calls `watch` behind the duties' turn, on this thread. `watch` does bounded work and never waits,
+/// as [`serve`](crate::host::serve) asks of its hook: the owner takes no turn and reads no stop meanwhile.
 ///
 /// # Errors
 ///
-/// The cut names the refused step. One from the connect on, a refused recovery or bring-up among them, reads
-/// unproven, with what it held left to the rig: the tenure makes no second try and no cold fallback. A driver whose
-/// stop fails reads unproven too, with the rig's words.
+/// The cut names the refused step. The tenure makes no second try and no cold fallback, and a refused recovery or
+/// bring-up ends it with the cause in the cut. The cut reads unproven where the driver's stop failed, or where what the
+/// step held stays with the rig: an outstanding command table, or the volume or the owner of a refused bring-up. The
+/// seed is not rolled back, so a tenure that fails behind it leaves its records, and another try takes a fresh store.
 pub(super) fn tenure<'a, R, W>(
     rig: &mut R,
     adapter: &W,
@@ -249,10 +356,13 @@ where
     W: Adapter<'a, R>,
 {
     let gate = HostGate::qualified();
+    checked(rig, adapter, (plan, &local))?;
     let limits = adapter.limits();
     let (bounds, periods) = timed(limits)?;
     let storage = plan.storage().map_err(Cut::new)?;
-    let config = plan.endpoint().map_err(Cut::new)?;
+    let (arena, planner) = (rig.arena(), rig.planner());
+    let responses = arena.config().pool(PoolKind::ReadResponse).count;
+    let config = plan.endpoint(responses).map_err(Cut::new)?;
     let lock = local.lock;
     let (mut client, (shard, host, namespace)) =
         crate::soak::gated_client(lock).map_err(Cut::new)?;
@@ -264,29 +374,30 @@ where
     };
     let inputs = Inputs::new(shard, holder, bounds, limits, INTERVALS)
         .ok_or_else(|| Cut::new("limits: they disagree with the bounds"))?;
-    let reached = seed(&mut client, (shard, &holder, namespace), plan.layout)?;
     let windows = config.put.puts * config.put.window;
-    let packets = owner_tests::packet_arena(windows + CONTROL_BUFFERS, PACKET_LEN);
-    let receive = PacketPool::new(&packets, PoolKind::PacketReceive, CONTROL_BUFFERS)
+    let packets = owner_tests::packet_arena(windows + config.batch, PACKET_LEN);
+    let receive = PacketPool::new(&packets, PoolKind::PacketReceive, config.batch)
         .map_err(|error| Cut::new(format!("packets: {error:?}")))?;
     let entries = owner_tests::entries();
     let principals = &owner_tests::PRINCIPALS[..1];
 
-    let (arena, planner) = (rig.arena(), rig.planner());
     let rig = RefCell::new(rig);
     let turns = Turns {
         rig: &rig,
         platform: &storage.platform,
         last: Cell::new(0),
+        opened: Cell::new(None),
     };
     let (_, transport, _) = crate::net::link::network(64, 8384, 21, [Default::default(); 2]);
+    let bound = local.binding.clone();
     let barred = Cell::new(None);
     let connect = || {
         let pair = adapter.pair();
-        let held = LocalSource::local(lock).map(|record| record.pair());
-        let driver = match held {
-            Ok(held) if held == pair => rig.borrow_mut().driver().map_err(Cut::from),
-            other => Err(Cut::new(format!("the local record: {other:?}"))),
+        let held =
+            LocalSource::local(lock).map(|record| (record.pair(), record.binding() == &bound));
+        let driver = match held == Ok((pair, true)) {
+            true => rig.borrow_mut().driver().map_err(Cut::from),
+            false => Err(Cut::new(format!("the local record: {held:?}"))),
         };
         match driver {
             Ok(disk) => Ok((adapter.wrap(disk), pair)),
@@ -301,7 +412,10 @@ where
         down: 0,
     };
     let mut status = RecoveryStatus::NO_ATTEMPT;
-    let started = turns.now();
+    let unread = || Cut::new("the boot clock does not read");
+    let started = turns.read().ok_or_else(unread)?;
+    turns.opened.set(Some(started));
+    let reached = seed(&mut client, (shard, &holder, namespace), plan.layout)?;
     let recovered = crate::host::recover(
         &gate,
         (Role::Fresh, reached),
@@ -316,18 +430,34 @@ where
         Box::new(BootClock::default()),
         (&mut status, started),
     );
+    // A driver whose stop fails may still reach the arena.
+    let stopped = |disk: W::Disk| {
+        let stopped = rig.borrow_mut().stop_driver(adapter.unwrap(disk));
+        stopped.map_err(|cut| Cut::unproven(cut.what))
+    };
     let tenure = match recovered {
         Recovery::Tenure(tenure) => tenure,
         Recovery::Waits => return Err(Cut::new("recover: the fresh role waits")),
         Recovery::Ended(ended) => {
-            let (exit, refusal, barred) = (&ended.exit, ended.refusal, barred.take());
-            let what = format!("recover: {exit:?} {refusal:?} {barred:?}");
-            rig.borrow_mut().contain(ended);
-            return Err(Cut::unproven(what));
+            let what = format!("recover: {:?} {:?}", ended.exit, ended.refusal);
+            let released = match ended.device {
+                Release::Driver(disk) => stopped(disk),
+                Release::Outstanding(table) => kept(&rig, table, "the fencer's table"),
+                Release::Unconnected => Ok(()),
+            };
+            let cut = Cut::new(what).behind(released);
+            // A connect that this tenure or its rig refused says so, and whether the rig proved the stop behind it.
+            return Err(match barred.take() {
+                Some(barred) => Cut {
+                    what: format!("{}; connect: {}", cut.what, barred.what),
+                    unproven: cut.unproven || barred.unproven,
+                },
+                None => cut,
+            });
         }
     };
 
-    let link = crate::host::link::Link::default();
+    let handed = StatusCell::default();
     let run = crate::host::link::tests::run(std::process::id());
     let mut unwritten = std::io::sink();
     let brought = crate::host::bring_up(
@@ -355,32 +485,40 @@ where
         || {
             let now = turns.now();
             // The withdrawal ends a bring-up that would wait for a device without end.
-            if now - started > PATIENCE_US {
+            if turns.late(now) {
                 storage.withdraw();
             }
             now
         },
-        host_form::handover((holder, shard, run), (&link.status, &mut unwritten), status),
+        host_form::handover((holder, shard, run), (&handed, &mut unwritten), status),
     );
     let owner = match brought {
         Ok(owner) => owner,
         Err(unbrought) => {
-            let open = match &unbrought.custody {
-                Custody::Owner(owner) => Some(owner.open_reason()),
-                Custody::Driver { .. } | Custody::Volume { .. } => None,
-            };
             // The exit of a refused setup step or attach is a fault that holds the refusal's text.
-            let what = format!("bring-up: {:?} {open:?}", unbrought.exit);
-            rig.borrow_mut().contain(unbrought);
-            return Err(Cut::unproven(what));
+            let what = format!("bring-up: {:?}", unbrought.exit);
+            let released = match unbrought.custody {
+                Custody::Driver { disk, .. } => stopped(disk),
+                Custody::Volume { volume, .. } => kept(&rig, volume, "the volume"),
+                Custody::Owner(owner) => {
+                    let what = format!("the owner, {:?}", owner.open_reason());
+                    kept(&rig, owner, &what)
+                }
+            };
+            return Err(Cut::new(what).behind(released));
         }
     };
 
     let session = owner.tenure().get();
     std::thread::scope(|threads| {
-        let mut duties = host_form::lane(&gate, threads, client, &storage, storage.recovery.cpus)
-            .map_err(|error| format!("lane: {error:?}"))
-            .and_then(|lane| capturing(&gate, lane, (holder, periods), (plan, turns.now())));
+        // An unwind of the setup is a refused setup: the owner ends through `serve`, and its driver stops.
+        let setup = contain(|| {
+            let lane = host_form::lane(&gate, threads, client, &storage, storage.recovery.cpus)
+                .map_err(|error| format!("lane: {error:?}"))?;
+            let now = turns.read().ok_or_else(|| unread().what)?;
+            capturing(&gate, lane, (holder, periods), (plan, now))
+        });
+        let mut duties = setup.unwrap_or_else(|_| Err("the duties' setup unwound".to_owned()));
         let served = crate::host::serve(
             &gate,
             owner,
@@ -397,25 +535,23 @@ where
                     captures: duties.captures(),
                     named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
                 });
-                exit
+                let spent = || Exit::Fault("the duties stand at a bound of the plan".to_owned());
+                exit.or_else(|| duties.roll_due().then(spent))
             },
             &mut std::io::sink(),
             PATIENCE_US,
         );
         // The driver stops ahead of the lane's end, which waits for the running job and joins the thread.
         let ended = match served {
-            Served::Ended { exit, shutdown } => rig
-                .borrow_mut()
-                .stop_driver(adapter.unwrap(shutdown.disk))
-                .map(|()| exit)
-                .map_err(|cut| Cut::unproven(cut.what)),
-            Served::Kept { ending, kept } => {
-                let what = format!("shutdown: {ending:?} {:?}", kept.1);
-                rig.borrow_mut().contain(kept);
-                Err(Cut::unproven(what))
+            Served::Ended { exit, shutdown } => stopped(shutdown.disk).map(|()| exit),
+            Served::Kept { ending, kept: held } => {
+                let what = format!("shutdown: {ending:?} {:?}", held.1);
+                kept(&rig, held, &what).map(|()| ending)
             }
         };
-        drop(duties.map(Duties::end));
-        ended
+        match contain(|| drop(duties.map(Duties::end))) {
+            Ok(()) => ended,
+            Err(_) => Err(Cut::new("the lane's end unwound").behind(ended.map(drop))),
+        }
     })
 }
