@@ -407,7 +407,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
     let mut recorder = Recorder::default();
     recorder.warm_load(&load);
     recorder.warm_missed(Some(19));
-    recorder.warm_converted(11);
+    recorder.warm_converted(11, 18);
     recorder.warm_installed(12);
     recorder.record_peaks((13, 14, 15));
     recorder.record_held_units(16);
@@ -452,6 +452,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 slot_superseded: 9,
                 slot_withheld: 10,
                 omitted: 11,
+                expired: 18,
                 installed: 12,
                 cause,
                 reason,

@@ -9,7 +9,8 @@ use super::super::budget::WorkBudget;
 use super::super::device::{
     AttachFacts, BorrowUntilDrop, Buffer, BufferArena, CommandTable, CommandToken, Disk, IO_UNIT,
     PersistenceProfile, PoolKind, QuiesceProgress, Quiesced, ReadShare, Refusal, Rejected,
-    TableReport, Terminal, ValidDeviceGeometry, slot_of,
+    TableReport, Terminal, ValidDeviceGeometry, check_geometry, check_reserve,
+    reservation_slot_bytes, slot_of,
 };
 use super::super::extent::ExtentLocator;
 use super::super::held::Held;
@@ -20,7 +21,7 @@ use super::super::ledger::EngineBudget;
 use super::super::lookup::LookupError;
 use super::super::os::Platform;
 use super::super::owner::{Pool, Storage};
-use super::super::portable::{ClockReport, PhysicalClock};
+use super::super::portable::{ClockReport, PhysicalClock, ProviderShape};
 use super::super::prepare::PreparedLookup;
 use super::super::record::{
     Crc32c, ExpectedHeader, ExtentPosition, RecordIdentity, ValidRecordConfig,
@@ -29,6 +30,7 @@ use super::super::recovery::checkpoint::UNIT_LEN;
 use super::super::recovery::{Area, JournalWords};
 use super::super::register::Registration;
 use super::clock::Clock;
+use super::composed::{Composed, Driven, Pooled};
 use super::config::{AttachError, TickConfig};
 use super::helpers::contain;
 use super::metadata::{Metadata, cells, root_area_len};
@@ -92,7 +94,7 @@ pub(super) struct Mapped {
 }
 
 /// What attach's checks derived, named so no two of its counts can trade places.
-struct Plan {
+pub(super) struct Plan {
     read_windows: u32,
     write_max: u32,
     max_chunks: u32,
@@ -108,6 +110,35 @@ struct Plan {
     checkpoint_run: u32,
     read_share: ReadShare,
     following: Option<super::following::Following>,
+}
+
+impl Plan {
+    /// `true` where the budget holds the cold plan of a warm source and not its warm plan.
+    pub(super) fn unfit(&self) -> bool {
+        self.warm.is_some_and(|plan| plan.envelope == 0)
+    }
+}
+
+pub(super) struct Lent<'v> {
+    pub(super) warm: Option<super::warm::Sourced<'v>>,
+    pub(super) clock_bytes: usize,
+    pub(super) label: super::super::recovery::Labeled,
+    pub(super) of_session: bool,
+    pub(super) bounds: &'v crate::failover::bounds::Bounds,
+    pub(super) machine_bounds: bool,
+}
+
+impl<'v> Lent<'v> {
+    pub(super) fn of(authority: &'v super::authority::ServingAuthority) -> Self {
+        Self {
+            warm: authority.warm.as_deref().map(|source| source.sourced()),
+            clock_bytes: size_of_val(&*authority.clock),
+            label: authority.label,
+            of_session: authority.machine.built_from(&authority.session),
+            bounds: &authority.bounds,
+            machine_bounds: authority.bounds == authority.machine.bounds(),
+        }
+    }
 }
 
 /// Drops the authority an attach took at its claim and the physical clock it was given, each inside an unwind
@@ -185,6 +216,7 @@ pub struct VolumeReport {
     pub short: u64,
     /// Counts reads with `ReadStatus::Complete`.
     pub complete: u64,
+    pub complete_earlier: u64,
     /// Reads whose `Done` carried `Cancelled`.
     pub cancelled: u64,
     /// Reads whose `Done` carried `TimedOut`.
@@ -406,9 +438,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The ticks authorized by the serving machine run the bootstrap ([`metadata_outcome`](Self::metadata_outcome)). It opens with the attach gate, which passes at once on the restart's fencing-boundary value an authority from [`ServingAuthority::restarted`](super::authority::ServingAuthority::restarted) carries, and otherwise, under a serving machine that holds a token, runs Register, type-2 Acquire and Report, the only commands before it, while the readiness stays `Detached`; the gate pass admits the driver's medium commands ([`Disk::admit_medium`]); a gate refusal ends the bootstrap `Unfenced` and closes admission, and a driver without reservation commands refuses `Unsupported`. After the gate passes the readiness moves to `Loading` and the ticks read root slot A, then B, and RESET both slots under the authority's [`Session`](super::super::Session), the slot without the highest root first, refusing typed when a slot is unreadable, unsupported or foreign, the slots disagree, or a valid root holds a generation at or above the session; with both slots invalid the volume waits for [`format`](Self::format).
     /// An authority carrying a [`WarmSource`](super::warm::WarmSource) runs the warm bootstrap in place of the RESET:
     /// after the gate the ticks probe root slot A, then B, and refuse `ForeignFormat` over a root pair of another
-    /// encoding version and `SlotUnreadable` over a whole root of another version beside an unreadable slot; over
-    /// every other pair they read the named slot and its suffix blocks through the metadata cells, install the load
-    /// and commit readiness while preserving the probed root slots. Attach charges the source's warm plan to `budget`.
+    /// encoding version and `SlotUnreadable` over a whole root of another version beside an unreadable slot.
     /// Receives refuse `Bootstrapping` until the volume opens: both RESET roots are persisted, or the warm bootstrap committed allocation readiness with no root write. Fill reservations and builder promises refuse `Bootstrapping` until the readiness reaches `Live`, which a matching [`begin_replay`](Self::begin_replay) reaches over no restored binding and [`complete_replay`](Self::complete_replay) reaches after one. Every record a fill then writes carries the session in its header, which every read checks before exposing payload bytes (IDENTITY-BEFORE-BYTES).
     ///
     /// The volume's arrays and command table's metadata share one charge. Attach allocates bounded Report scratch after validation and chooses the crc32c mechanism once.
@@ -493,11 +523,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 return Err(AttachError::Closed);
             }
             Self::plan(
-                storage,
-                arena,
-                &disk,
-                &*clock,
-                held,
+                &Composed::of(storage),
+                &Pooled::of(arena),
+                &Driven::of(&disk),
+                ProviderShape::of(&*clock),
+                &Lent::of(held),
                 depth,
                 tick,
                 (budget, later),
@@ -721,11 +751,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(AttachError::Closed);
         }
         let plan = Self::plan(
-            storage,
-            arena,
-            disk,
-            clock,
-            authority,
+            &Composed::of(storage),
+            &Pooled::of(arena),
+            &Driven::of(disk),
+            ProviderShape::of(clock),
+            &Lent::of(authority),
             depth,
             tick,
             (&EngineBudget::new(usize::MAX), 0),
@@ -741,29 +771,35 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         clippy::too_many_arguments,
         reason = "the dry-run uses the same explicit attach inputs"
     )]
-    fn plan(
-        storage: &'s Storage<P>,
-        arena: &'a BufferArena<P>,
-        disk: &D,
-        clock: &dyn PhysicalClock,
-        authority: &super::authority::ServingAuthority,
+    pub(super) fn plan(
+        composed: &Composed<'_>,
+        pooled: &Pooled,
+        driven: &Driven<'_>,
+        clock: ProviderShape,
+        lent: &Lent<'_>,
         depth: u16,
         tick: TickConfig,
         (budget, later): (&EngineBudget, usize),
     ) -> Result<Plan, AttachError> {
         if let Some(kind) = PoolKind::STORAGE
             .into_iter()
-            .find(|kind| arena.config().pool(*kind).count == 0)
+            .find(|kind| pooled.pool(*kind).count == 0)
         {
             return Err(AttachError::MissingKind(kind));
         }
         if tick.submit_burst == 0 || tick.terminal_burst == 0 || tick.validate_bytes == 0 {
             return Err(AttachError::ZeroTickField);
         }
-        let geometry = CommandTable::check_driver(disk, depth).map_err(AttachError::Table)?;
-        CommandTable::check_reservation_reserve(disk, arena, depth, geometry)
-            .map_err(AttachError::Table)?;
-        let raw_bytes = storage.pool().descriptor().geometry.volume_units() * IO_UNIT as u64;
+        let geometry = check_geometry(driven.geometry, depth).map_err(AttachError::Table)?;
+        let reserve = pooled.pool(PoolKind::Reservation);
+        check_reserve(
+            driven.reservation,
+            (reserve.free, reserve.buffer_len),
+            depth,
+            geometry,
+        )
+        .map_err(AttachError::Table)?;
+        let raw_bytes = composed.geometry.volume_units() * IO_UNIT as u64;
         if raw_bytes > geometry.capacity() {
             return Err(AttachError::VolumeExceedsDevice {
                 raw_bytes,
@@ -774,34 +810,34 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if burst > u32::from(depth) {
             return Err(AttachError::BurstAboveDepth { burst, depth });
         }
-        let (read_ops, read_commands) = (storage.read_ops, storage.read_commands);
+        let (read_ops, read_commands) = (composed.read_ops, composed.read_commands);
         if read_commands == 0 || read_commands >= u32::from(depth) {
             return Err(AttachError::ReadCommandsOutOfRange {
                 read_commands,
                 depth,
             });
         }
-        if storage.read_ahead > MAX_READ_AHEAD {
+        if composed.read_ahead > MAX_READ_AHEAD {
             return Err(AttachError::ReadAheadOutOfRange {
-                read_ahead: storage.read_ahead,
+                read_ahead: composed.read_ahead,
             });
         }
-        let facts = disk.attach_facts().ok_or(AttachError::NoAttachFacts)?;
-        let area = Self::metadata_area(storage, arena, disk, facts, depth)?;
-        let warm = (authority.warm.as_deref())
-            .map(|source| Self::warm_limits(storage, arena, geometry, source))
+        let facts = driven.facts.ok_or(AttachError::NoAttachFacts)?;
+        let area = Self::metadata_area(composed, pooled, driven.reservation, facts, depth)?;
+        let warm = (lent.warm)
+            .map(|source| Self::warm_limits(composed, pooled, geometry, source))
             .transpose()?;
-        let warm_buffers = warm.map(|_| arena.report(PoolKind::Maintenance).free);
-        if clock.scale() != storage.clock.scale {
+        let warm_buffers = warm.map(|_| pooled.pool(PoolKind::Maintenance).free);
+        if clock.scale != composed.clock.scale {
             return Err(AttachError::ClockScale {
-                provider: clock.scale(),
-                contract: storage.clock.scale,
+                provider: clock.scale,
+                contract: composed.clock.scale,
             });
         }
-        let (record, pools) = (storage.record, arena.config());
+        let record = composed.record;
         let (chunk_len, buffer_len) = (
             record.chunk_len(),
-            pools.pool(PoolKind::ReceiveWrite).buffer_len,
+            pooled.pool(PoolKind::ReceiveWrite).buffer_len,
         );
         if !buffer_len.is_multiple_of(chunk_len) {
             return Err(AttachError::ChunkLenNotDividingBuffer {
@@ -809,11 +845,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 buffer_len,
             });
         }
-        let largest = storage.pool.image.largest;
+        let largest = composed.largest;
         let header_max = largest.header_bytes(0);
         let read = ReadSpan::new(
             chunk_len,
-            pools.pool(PoolKind::ReadResponse).buffer_len,
+            pooled.pool(PoolKind::ReadResponse).buffer_len,
             geometry.max_transfer(),
             header_max,
         );
@@ -829,7 +865,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // validated largest transfer are positive unit multiples.
         let write_max = buffer_len.min(geometry.max_transfer());
         debug_assert!(header_max <= u64::from(write_max));
-        let write_join = storage.write_join;
+        let write_join = composed.write_join;
         if !write_join.is_multiple_of(UNIT as u32) || write_join > write_max {
             return Err(AttachError::WriteJoin {
                 write_join,
@@ -837,9 +873,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             });
         }
         // A retired buffer never returns to the free stack, so no fill takes it.
+        let receive = pooled.pool(PoolKind::ReceiveWrite);
         let (buffers, needed) = (
-            pools.pool(PoolKind::ReceiveWrite).count - arena.report(PoolKind::ReceiveWrite).retired,
-            storage.fill_records.saturating_add(1),
+            receive.count - receive.retired,
+            composed.fill_records.saturating_add(1),
         );
         if (buffers as usize) < needed {
             return Err(AttachError::ReceiveBuffersBelowFills { buffers, needed });
@@ -852,8 +889,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // Saturating, so a count past `u32::MAX` meets the envelope check instead of wrapping.
         let pinned = usize::from(depth).saturating_mul((write_join as usize / IO_UNIT).max(1));
         let write_sets =
-            u32::try_from(storage.fill_records.saturating_add(pinned)).unwrap_or(u32::MAX);
-        let response_buffers = pools.pool(PoolKind::ReadResponse).count as usize;
+            u32::try_from(composed.fill_records.saturating_add(pinned)).unwrap_or(u32::MAX);
+        let response_buffers = pooled.pool(PoolKind::ReadResponse).count as usize;
         // Saturating, so a sum past `usize` meets the envelope check, which refuses it.
         let arrays = [
             Records::<ReadRecord<'a>>::metadata_bytes(read_ops),
@@ -872,24 +909,24 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             ),
             usize::from(depth) * size_of::<Option<Mapped>>(),
             (tick.terminal_burst as usize).saturating_mul(size_of::<Terminal<'a>>()),
-            size_of_val(clock),
-            size_of_val(&*authority.clock),
-            disk.reservation_limits().map_or(0, |limits| {
+            clock.bytes,
+            lent.clock_bytes,
+            driven.reservation.map_or(0, |limits| {
                 limits.registrants() as usize
                     * (size_of::<crate::failover::evidence::Registrant>()
                         + size_of::<(crate::failover::evidence::Pair, u64)>())
             }),
             UNIT_LEN,
             size_of::<super::metadata::Copies>(),
-            root_area_len(&area, authority.label),
-            storage
+            root_area_len(&area, lent.label),
+            composed
                 .recovery
                 .input_bytes
-                .saturating_add(storage.recovery.output_bytes),
-            (storage.recovery.helpers as usize)
+                .saturating_add(composed.recovery.output_bytes),
+            (composed.recovery.helpers as usize)
                 .saturating_mul(size_of::<std::thread::JoinHandle<()>>()),
-            storage.index().map_or(0, |index| {
-                let inventory = index.geometry.inventory();
+            composed.index.map_or(0, |index| {
+                let inventory = index.inventory();
                 inventory.geometry_bytes + inventory.hash_state_bytes
             }),
         ]
@@ -897,19 +934,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         .fold(0usize, usize::saturating_add);
         let command = size_of::<Option<super::metadata::Command<'a>>>();
         let table = CommandTable::<D>::metadata_bytes(depth)
-            .saturating_add(CommandTable::<D>::reservation_metadata_bytes(disk));
+            .saturating_add(reservation_slot_bytes(driven.reservation));
         let charge = |cells: usize, envelope: usize, later: usize| {
             let mut charged = *budget;
             charged.charge(arrays.saturating_add(cells.saturating_mul(command)))?;
             charged.charge(envelope)?;
+            // Charged on a copy, so `CommandTable::new` cannot refuse its own charge after the claim.
             let mut trial = charged;
             trial.charge(table.saturating_add(later)).map(|()| charged)
         };
-        let cold = cells(storage.metadata_commands, None);
+        let cold = cells(composed.metadata_commands, None);
         let (warm, cells, charged) = match warm {
             None => (None, cold, charge(cold, 0, 0)),
             Some(plan) => {
-                let read = cells(storage.metadata_commands, warm_buffers);
+                let read = cells(composed.metadata_commands, warm_buffers);
                 let envelope = plan.envelope.saturating_sub(plan.shared());
                 match (charge(read, envelope, later), charge(cold, 0, later)) {
                     (Ok(charged), _) => (Some(plan), read, Ok(charged)),
@@ -919,13 +957,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         };
         let charged = charged.map_err(AttachError::Envelope)?;
-        if !authority.machine.built_from(&authority.session) {
+        if !lent.of_session {
             return Err(AttachError::AuthoritySession);
         }
-        if authority.bounds != authority.machine.bounds()
-            || disk
-                .reservation_limits()
-                .is_some_and(|limits| !limits.agrees_with(&authority.bounds))
+        if !lent.machine_bounds
+            || driven
+                .reservation
+                .is_some_and(|limits| !limits.agrees_with(lent.bounds))
         {
             return Err(AttachError::AuthorityBounds);
         }
@@ -934,13 +972,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .filter(|plan| plan.envelope > 0)
             .map_or(0, |plan| plan.read_len())
             .max(u64::from(area.layout().unit));
-        let io = super::super::recovery::IoShare::of(storage.recovery.io, bulk_max).ok_or(
+        let io = super::super::recovery::IoShare::of(composed.recovery.io, bulk_max).ok_or(
             AttachError::RecoveryLimits {
                 unit: bulk_max as u32,
             },
         )?;
         // A run's charge fits the share's bulk room, so an empty bucket holds every checkpoint-unit write.
-        let maintenance = pools.pool(PoolKind::Maintenance).buffer_len;
+        let maintenance = pooled.pool(PoolKind::Maintenance).buffer_len;
         let bytes = u64::from(write_join.min(maintenance));
         let checkpoint_run = (bytes.min(io.bulk_room()) / UNIT_LEN as u64).max(1) as u32;
         Ok(Plan {
@@ -965,13 +1003,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// the recovery limits hold one read window's charge, one destination guard's bytes and a job for every window and
     /// destination.
     fn warm_limits(
-        storage: &Storage<P>,
-        arena: &BufferArena<P>,
+        composed: &Composed<'_>,
+        pooled: &Pooled,
         geometry: ValidDeviceGeometry,
-        source: &super::warm::WarmSource,
+        source: super::warm::Sourced<'_>,
     ) -> Result<super::warm::Planned, AttachError> {
-        let metadata_units = storage.pool().descriptor().geometry.metadata_units();
-        let layout = source.layout();
+        let metadata_units = composed.geometry.metadata_units();
+        let layout = source.layout;
         if layout.units != metadata_units {
             return Err(AttachError::NamedSlot {
                 units: layout.units,
@@ -979,14 +1017,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             });
         }
         let lens = (
-            arena.report(PoolKind::Maintenance).buffer_len,
+            pooled.pool(PoolKind::Maintenance).buffer_len,
             geometry.max_transfer(),
         );
-        let plan =
-            super::warm::Planned::of(storage, lens, source).ok_or(AttachError::RecoveryLimits {
+        let plan = super::warm::Planned::of(composed, lens, source).ok_or(
+            AttachError::RecoveryLimits {
                 unit: IO_UNIT as u32,
-            })?;
-        let ((window, guard), recovery) = (plan.charges(), &storage.recovery);
+            },
+        )?;
+        let ((window, guard), recovery) = (plan.charges(), &composed.recovery);
         if recovery.input_bytes < window.input.max(guard)
             || recovery.output_bytes < window.output
             || (recovery.jobs as usize) < plan.jobs()
@@ -1000,22 +1039,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// The metadata area attach admits: the profile `facts` derive, the prefix tiled in qualifying blocks of its unit, a nonzero metadata share and retry count, a maintenance pool holding `metadata_commands` buffers of at least one block, and a split leaving fills a slot.
     fn metadata_area(
-        storage: &Storage<P>,
-        arena: &BufferArena<P>,
-        disk: &D,
+        composed: &Composed<'_>,
+        pooled: &Pooled,
+        reservation: Option<super::super::device::ReservationLimits>,
         facts: &AttachFacts,
         depth: u16,
     ) -> Result<Area, AttachError> {
         let profile = PersistenceProfile::derive(facts).map_err(AttachError::Profile)?;
-        let metadata_units = storage.pool().descriptor().geometry.metadata_units();
+        let metadata_units = composed.geometry.metadata_units();
         let area =
             Area::new(profile, metadata_units, facts.block_write).map_err(AttachError::Metadata)?;
-        let (commands, retries) = (storage.metadata_commands, storage.metadata_retries);
+        let (commands, retries) = (composed.metadata_commands, composed.metadata_retries);
         if commands == 0 || retries == 0 {
             return Err(AttachError::ZeroMetadataField);
         }
         let unit = area.layout().unit;
-        let recovery = &storage.recovery;
+        let recovery = &composed.recovery;
         let block = super::helpers::Charge::decode(unit as usize);
         if recovery.helpers == 0
             || recovery.helpers > recovery.jobs
@@ -1027,17 +1066,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         {
             return Err(AttachError::RecoveryLimits { unit });
         }
-        let pool = arena.report(PoolKind::Maintenance);
+        let pool = pooled.pool(PoolKind::Maintenance);
         if pool.free < commands || pool.buffer_len < unit {
             return Err(AttachError::MaintenanceShort {
                 buffers: pool.free,
                 buffer_len: pool.buffer_len,
             });
         }
-        let read_commands = storage.read_commands;
-        let report_commands = disk
-            .reservation_limits()
-            .map_or(0, |limits| limits.commands());
+        let read_commands = composed.read_commands;
+        let report_commands = reservation.map_or(0, |limits| limits.commands());
         if !super::config::VolumeConfig::leaves_writes_a_slot(
             read_commands,
             commands,
@@ -1928,6 +1965,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// here.
     pub(crate) fn counters(&self) -> &VolumeReport {
         &self.report
+    }
+
+    pub(crate) fn absent_counts(&self) -> &super::super::portable::AbsentCounts {
+        &self.clock.report.absent
     }
 
     /// Buffers of the arena's read-response and receive-write pools that are not free: held by reads, fills,
