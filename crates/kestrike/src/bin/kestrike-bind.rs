@@ -548,36 +548,39 @@ fn identity_rows(fact: fn(&'static str, (u16, u16)) -> String) -> String {
     rows.join(", ")
 }
 
+fn held_elsewhere(device: &str, restored: &str, arguments: &Arguments) -> String {
+    let others = match arguments.others.is_empty() {
+        true => String::new(),
+        false => format!(
+            "; look in the directories this command gave as --other-state-dir: {}",
+            arguments.others_named()
+        ),
+    };
+    format!(
+        "where a bind under another state directory holds the {device}, that bind stands, and \
+         kestrike-bind --release --state-dir <that directory>, with --other-state-dir for each \
+         other owner's state directory, once its owner confirms the binding and its dataplane \
+         has stopped, and with the record unchanged and every other bind, release and client \
+         start kept off that directory from the confirmation until the release takes its lock, \
+         returns {restored}; where the confirmation or that hold cannot be kept, release nothing \
+         and escalate with this output to the owner of the host's bindings{others}"
+    )
+}
+
 fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
     let looked_up = arguments.looked_up();
     match error {
-        IdentityError::NotFound => {
-            let others = match arguments.others.is_empty() {
-                true => String::new(),
-                false => format!(
-                    "; look in the directories this command gave as --other-state-dir: {}",
-                    arguments.others_named()
-                ),
-            };
-            Slip::of(
-                format!(
-                    "no controller on the kernel's nvme driver, which /sys/class/nvme lists, \
-                     carries the serial {looked_up}"
-                ),
-                format!(
-                    "give the --volume, and for an instance storage disk the --serial, of a \
-                     volume attached to this instance; or, where a bind under another state \
-                     directory holds the volume, that bind stands, and kestrike-bind --release \
-                     --state-dir <that directory>, with --other-state-dir for each other owner's \
-                     state directory, once its owner confirms the binding and its dataplane has \
-                     stopped, and with the record unchanged and every other bind, release and \
-                     client start kept off that directory from the confirmation until the \
-                     release takes its lock, returns the controller to nvme; where the \
-                     confirmation or that hold cannot be kept, release nothing and escalate with \
-                     this output to the owner of the host's bindings{others}"
-                ),
-            )
-        }
+        IdentityError::NotFound => Slip::of(
+            format!(
+                "no controller on the kernel's nvme driver, which /sys/class/nvme lists, carries \
+                 the serial {looked_up}"
+            ),
+            format!(
+                "give the --volume, and for an instance storage disk the --serial, of a volume \
+                 attached to this instance; or, {}",
+                held_elsewhere("volume", "the controller to nvme", arguments)
+            ),
+        ),
         IdentityError::Duplicate => Slip::of(
             format!("more than one NVMe controller carries the serial {looked_up}"),
             "give the --kind and --serial that one controller alone reports",
@@ -784,7 +787,10 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
                 "the instance metadata lists no interface {eni}, or no network device of this host \
                  carries its MAC"
             ),
-            "give the --eni of an interface attached to this instance",
+            format!(
+                "give the --eni of an interface attached to this instance; or, {}",
+                held_elsewhere("interface", "the interface to ena", arguments)
+            ),
         ),
         EniError::Primary => Slip::of(
             format!("--eni {eni} is the instance's primary interface, device 0 of network card 0"),
@@ -3544,12 +3550,21 @@ mod tests {
     #[test]
     fn an_eni_refusal_names_the_eni_or_peer_to_correct() {
         let eni = eni_request();
+        let held = "give the --eni of an interface attached to this instance; or, where a bind under \
+                    another state directory holds the interface, that bind stands, and \
+                    kestrike-bind --release --state-dir <that directory>, with --other-state-dir \
+                    for each other owner's state directory, once its owner confirms the binding \
+                    and its dataplane has stopped, and with the record unchanged and every other \
+                    bind, release and client start kept off that directory from the confirmation \
+                    until the release takes its lock, returns the interface to ena; where the \
+                    confirmation or that hold cannot be kept, release nothing and escalate with \
+                    this output to the owner of the host's bindings";
         let cases: [(EniError, &str, &[&str], &[&str]); 3] = [
             (
                 EniError::NotFound,
                 "kestrike-bind: Eni(NotFound)",
                 &["lists no interface eni-0123456789abcdef0"],
-                &["give the --eni"],
+                &[held],
             ),
             (
                 EniError::Primary,
