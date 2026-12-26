@@ -2690,7 +2690,23 @@ fn twinned() -> Config {
 }
 
 fn ended(fleet: &mut Fleet<'_>, _: &mut Live<'_>, _: &mut Slots<'_>) -> Result<(), Stopped> {
+    use crate::storage::warm_sim::{block_unit, region};
     drop_steps(fleet);
+    let cell = &fleet.cells[FAULTED];
+    if cell.blockers == [STALE] {
+        let mut warm = cell
+            .world
+            .events
+            .iter()
+            .rev()
+            .filter_map(|event| match event {
+                super::super::Event::Activate { tenure, cut } => cut.map(|cut| (*tenure, cut)),
+                _ => None,
+            });
+        let (tenure, cut) = warm.next().expect("the refused load's activation");
+        let rows = super::super::refusal_rows(&cell.world);
+        assert_eq!(rows, [(tenure, cut, block_unit(region()))]);
+    }
     Ok(())
 }
 
@@ -2957,15 +2973,53 @@ pub(super) fn committed_drop() -> &'static Report {
     RUN.get_or_init(|| hosted_drop(COMMITTED, passes, ended))
 }
 
+/// The account of the faulted shard's refused load, the last activation of its history that names a cut. The boot
+/// tenure loaded the seeded cut, so the account is of a later tenure.
+fn refused_account(report: &Report) -> &Preserved {
+    let accounts = &report.evidence.accounts[FAULTED];
+    let refused = accounts.last().expect("a passing history's accounts");
+    let boot = report.shards[FAULTED].recoveries[0].tenure;
+    assert!(refused.tenure > boot, "{accounts:?}");
+    assert_eq!(refused.served, 0, "{refused:?}");
+    refused
+}
+
+/// The refused load of the faulted shard dropped nothing, and the shard's history passes: the recorded fault of the
+/// certified block that the load read excuses each member of the cut. The seeded cut captured every object of the
+/// shard's shape, and the shard's acknowledged INVALIDATEs and its suffix's removal took the others out.
+fn assert_excused_with_no_drop(report: &Report) {
+    assert_eq!(report.evidence.drops, []);
+    let judged = report.shards[FAULTED].judged;
+    assert_eq!(judged, Judged::Passed);
+    let removed = &report.shards[FAULTED].invalidated;
+    let mut members: BTreeSet<u8> = (1..=report.config.shape.objects).collect();
+    members.retain(|n| !removed.contains(n));
+    assert!(!members.is_empty(), "{removed:?}");
+    let refused = refused_account(report);
+    let excused: BTreeSet<u8> = refused.excused.iter().map(|(key, _)| key.0).collect();
+    assert_eq!(excused, members);
+    let counts = (refused.members as usize, refused.excused.len());
+    assert_eq!(
+        (counts, refused.dropped),
+        ((members.len(), members.len()), 0)
+    );
+}
+
+/// The oracle counted the refused load's drop, of each entry that the seeded cut captured, so the drop and no recorded
+/// fault releases the cut.
+fn assert_dropped(report: &Report) {
+    let refused = refused_account(report);
+    let counts = (refused.members, refused.excused.len(), refused.dropped);
+    assert_eq!(counts, (0, 0, u32::from(report.config.shape.objects)));
+}
+
 #[test]
 fn a_hosted_drop_that_commits_behind_an_unknown_reply_is_recorded_and_the_next_incarnation_serves_cold()
  {
-    let lost = "a retained entry outside every damage set was lost on host loss";
     let (passes, unanswered) = drop_write();
     let boot = unanswered.shards[FAULTED].recoveries[0];
-    assert_eq!(unanswered.evidence.drops, []);
+    assert_excused_with_no_drop(unanswered);
     assert_eq!(unanswered.shards[FAULTED].recoveries, [boot]);
-    assert_eq!(unanswered.shards[FAULTED].judged, Judged::Violated(lost));
     for (arm, report) in [
         (COMMITTED, committed_drop()),
         (Arm::Hold, &hosted_drop(Arm::Hold, passes, released)),
@@ -3080,6 +3134,7 @@ fn a_parked_drop_released_as_the_script_ends_is_recorded_in_the_report() {
     assert_eq!(report.shards[FAULTED].recoveries, [boot]);
     let judged = report.shards[FAULTED].judged;
     assert_eq!(judged, Judged::Passed);
+    assert_dropped(&report);
 }
 
 #[test]
@@ -3109,6 +3164,48 @@ fn a_drop_that_a_plants_write_commits_behind_the_scripts_end_is_recorded_in_the_
     };
     assert_eq!(report.evidence.drops, [recorded]);
     assert_eq!(report.shards[FAULTED].recoveries, [boot]);
+    assert_dropped(&report);
+}
+
+/// The report of a booted fleet whose faulted shard `edit` changed.
+fn edited(edit: impl FnOnce(&mut Fleet<'_>, Dropped)) -> Report {
+    let config = Config::cold_fallback(1, false);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let fleet = seeded.expect("a recorded topology");
+    let _inline = Inline::set();
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        let cell = &fleet.cells[FAULTED];
+        let named = cell.world.checkpoint_named();
+        let drop = Dropped {
+            shard: cell.placement.shard,
+            tenure: live[FAULTED].as_ref().expect("the boot tenure").tenure,
+            checkpoint: named.expect("the seeded checkpoint"),
+            version: 0,
+            cause: crate::oracle::LoadCause::Saved,
+        };
+        edit(fleet, drop);
+        Ok(())
+    });
+    ran.expect("a run that ends")
+}
+
+#[test]
+#[should_panic(expected = "the drop rows of shard")]
+fn a_drop_row_that_no_recorded_drop_matches_stops_the_report() {
+    let _ = edited(|fleet, drop| {
+        let world = &mut fleet.cells[FAULTED].world;
+        let (tenure, cause) = (drop.tenure, drop.cause);
+        let cut = world.cut_of(drop.checkpoint);
+        let row = super::super::Event::Dropped { tenure, cut, cause };
+        world.events.push(row);
+    });
+}
+
+#[test]
+#[should_panic(expected = "the drop rows of shard")]
+fn a_recorded_drop_with_no_drop_row_stops_the_report() {
+    let _ = edited(|fleet, drop| fleet.drops.push(drop));
 }
 
 #[test]
@@ -3117,7 +3214,7 @@ fn a_second_copy_of_a_parked_drop_that_a_plants_write_commits_is_no_drop_of_the_
     let boot = unanswered.shards[FAULTED].recoveries[0];
     let report = hosted_drop_of(&twinned(), (Arm::Hold, passes), copied_last);
     assert!(report.planted, "the plant's write committed");
-    assert_eq!(report.evidence.drops, []);
+    assert_excused_with_no_drop(&report);
     let records = versions(&report);
     let [.., named, last] = records else {
         panic!("{records:?}");
@@ -3158,7 +3255,7 @@ fn a_settlement_whose_release_unwinds_fails_the_run() {
 fn a_parked_drop_released_behind_the_next_restarts_bump_leaves_no_drop() {
     let (passes, _) = drop_write();
     let report = hosted_drop(Arm::Hold, passes, outrun);
-    assert_eq!(report.evidence.drops, []);
+    assert_excused_with_no_drop(&report);
     let records = versions(&report);
     let last = records.last().expect("the bumped record");
     assert!(records.iter().all(|record| record.checkpoint.is_some()));
@@ -3170,7 +3267,7 @@ fn a_parked_drop_behind_another_writers_unnamed_record_leaves_no_drop_and_fails_
  {
     let (passes, unanswered) = drop_write();
     let report = hosted_drop(Arm::Hold, passes, altered_ahead);
-    assert_eq!(report.evidence.drops, []);
+    assert_excused_with_no_drop(&report);
     let records = versions(&report);
     let [.., named, last] = records else {
         panic!("{records:?}");
@@ -3185,7 +3282,7 @@ fn a_parked_drop_behind_another_writers_unnamed_record_leaves_no_drop_and_fails_
     assert_eq!(hosts::expected(&report).rule(), Some(hosts::CHECKPOINT));
     let boot = unanswered.shards[FAULTED].recoveries[0];
     let report = hosted_drop(Arm::Hold, passes, rivalled);
-    assert_eq!(report.evidence.drops, []);
+    assert_excused_with_no_drop(&report);
     let records = versions(&report);
     let [.., named, last] = records else {
         panic!("{records:?}");
@@ -3647,7 +3744,7 @@ fn the_agent_receives_the_held_final_status_a_refused_clear_releases_and_none_be
         let _inline = Inline::set();
         let mut watched = Vec::new();
         let mut activated = Vec::new();
-        let _ = fleet.play_script_with(draws, |fleet, live, slots| {
+        let ran = fleet.play_script_with(draws, |fleet, live, slots| {
             for _ in 0..hosts::TAIL_ROUNDS {
                 fleet.turn(live);
             }
@@ -3676,6 +3773,7 @@ fn the_agent_receives_the_held_final_status_a_refused_clear_releases_and_none_be
             activated = own.map(|&(_, tenure, _, _)| tenure).collect();
             ran
         });
+        let report = ran.expect("a run that ends");
         let starting = (watched.iter()).find(|(_, status)| status.phase == Phase::Starting);
         let (_, starting) =
             starting.unwrap_or_else(|| panic!("{arm:?}: the rerun's Starting status"));
@@ -3690,6 +3788,11 @@ fn the_agent_receives_the_held_final_status_a_refused_clear_releases_and_none_be
             .map(|(turn, status)| (*turn, status.run(), status.phase))
             .collect();
         if arm == Arm::Pass {
+            let [drop] = &report.evidence.drops[..] else {
+                panic!("the acknowledged clear: {:?}", report.evidence.drops);
+            };
+            assert_eq!(drop.shard, report.shards[FAULTED].placement.shard);
+            assert!(activated.contains(&drop.tenure), "{activated:?}");
             assert!(
                 held.is_empty(),
                 "an acknowledged clear holds nothing: {seen:?}"
@@ -3704,5 +3807,6 @@ fn the_agent_receives_the_held_final_status_a_refused_clear_releases_and_none_be
         assert!(activated.contains(&refusing), "{activated:?}");
         assert_eq!((held.tenure, held.ended), (None, Some(Ended::Held)));
         assert!(held.entry.is_some_and(|entry| entry.held_load()));
+        assert_excused_with_no_drop(&report);
     }
 }

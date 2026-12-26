@@ -45,6 +45,17 @@ pub struct Linked<'l> {
     pub ended: Option<Ended>,
 }
 
+/// A status's `io` includes done and failed payload and metadata commands, plus the aggregate `following_ended` count.
+pub(super) fn ended_commands(volume: &crate::storage::VolumeReport) -> u64 {
+    volume.reads_done
+        + volume.reads_failed
+        + volume.writes_done
+        + volume.writes_failed
+        + volume.metadata_done
+        + volume.metadata_failed
+        + volume.following_ended
+}
+
 /// A part of [`Observed`] a planted control publishes as zero or clear while the duties hold none.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -266,12 +277,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             target: self.target,
             report_age_us: authority.report_age_us,
             read_age_us: authority.freshness_age_us,
-            io: volume.reads_done
-                + volume.reads_failed
-                + volume.writes_done
-                + volume.writes_failed
-                + volume.metadata_done
-                + volume.metadata_failed,
+            io: ended_commands(&volume),
             completions: owner.answered(),
             // `retained.reservations` leaves out each Report the table holds timed out, so the difference keeps
             // that Report beside the payload and metadata commands.

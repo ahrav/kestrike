@@ -216,7 +216,7 @@ fn a_handoff_whose_owner_and_target_each_hold_an_unreleased_action_carries_the_o
     let mut world = World::new();
     let mut gate = gate_with(2, 2);
     let rows = [logged_transfer(&world, 7, 2), logged_transfer(&world, 8, 1)];
-    gate.rebuild(rows, [], [], None, world.now_us).unwrap();
+    gate.rebuild(rows, [], None, world.now_us).unwrap();
     let held: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
     assert_eq!(held, [operation(7), operation(8)]);
     world.later(1);
@@ -242,7 +242,7 @@ fn a_handoff_whose_owner_host_holds_two_unreleased_actions_carries_the_older() {
             logged_transfer(&world, 7, older),
             logged_transfer(&world, 8, newer),
         ];
-        gate.rebuild(rows, [], [], None, world.now_us).unwrap();
+        gate.rebuild(rows, [], None, world.now_us).unwrap();
         let held: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
         assert_eq!(held, [operation(7), operation(8)]);
         world.later(1);
@@ -264,8 +264,8 @@ fn a_handoff_whose_owner_host_holds_two_unreleased_actions_carries_the_older() {
 #[test]
 fn a_handoff_inside_the_spacing_of_a_busy_owner_host_is_refused_busy_with_its_fact() {
     let mut world = World::new();
-    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 50).unwrap());
-    gate.rebuild([], [], [], None, 0).unwrap();
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 50, u64::MAX).unwrap());
+    gate.rebuild([], [], None, 0).unwrap();
     let command = handoff(&world, 1, 7);
     let first = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(admitted_pairs(&first), [(1, 1)]);
@@ -503,12 +503,10 @@ fn a_receipt_keeps_its_admission_s_time_and_target_once_the_action_is_verified_o
     }
 }
 
-/// A rebuilt gate answers a handoff from the row its rebuild restored, marked a receipt. The row reads the time
-/// the log holds for it, or the rebuild's clock where that is earlier, and never the time of the tick that
-/// answers: the rebuild's clock reads 950 and the tick's 1,000.
+/// The rebuilt gate returns a receipt for the restored row.
 #[test]
-fn a_rebuilt_gate_s_receipt_reads_the_logged_time_capped_at_the_rebuild_s_clock() {
-    for (logged_us, read_us) in [(900, 900), (1_500, 950)] {
+fn a_rebuilt_gate_s_receipt_reads_the_rebuild_s_time() {
+    for (logged_us, read_us) in [(900, 950), (1_500, 950)] {
         let mut world = World::new();
         let row = Action {
             kind: ActionKind::Transfer { target: host(3) },
@@ -516,7 +514,7 @@ fn a_rebuilt_gate_s_receipt_reads_the_logged_time_capped_at_the_rebuild_s_clock(
             ..logged(&world, 7, 1)
         };
         let mut gate = Gate::new(bounds());
-        gate.rebuild([row], [], [], None, 950).unwrap();
+        gate.rebuild([row], [], None, 950).unwrap();
         let command = handoff(&world, 1, 7);
         let answered = tick(&mut gate, &mut world, vec![command]);
         let restored = Action {
