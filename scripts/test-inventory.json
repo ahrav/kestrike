@@ -6255,6 +6255,7 @@
             "storage::extent::partition_tests::ib_partition_checked_transitions_total_at_the_limit",
             "storage::extent::replay_tests::a_first_fit_reservation_that_leaves_a_remainder_replays_with_its_return",
             "storage::extent::replay_tests::committed_extent_traces_replay_and_reach_every_step_choice",
+            "storage::extent::replay_tests::negative_control_a_recipe_that_departs_from_its_states_fails_the_trace_or_at_its_state",
             "storage::extent::replay_tests::negative_control_a_wrong_extent_driver_fails_at_the_step_it_changes",
             "storage::extent::summary_tests::a_join_gives_the_summary_of_the_bitmap_after_it_in_every_node_it_overlaps",
             "storage::extent::summary_tests::a_split_is_exact_when_it_answers_and_answers_every_node_the_run_covers",
