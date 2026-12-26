@@ -405,7 +405,7 @@ fn scene_of(
         &owner_receive,
         owner_ends,
         (asked, &PRINCIPALS[..1 + usize::from(sizes.uploader)]),
-        fixed(0xA0),
+        crate::entropy::fixed_draws([0xA0; 16]),
     )
     .map_err(|(refused, _)| refused)
     .expect("the owner starts");
@@ -711,7 +711,7 @@ pub(crate) fn linked(
         &owner_receive,
         vec![owner_end],
         (OWNER, &PRINCIPALS[..1]),
-        fixed(0xA0),
+        crate::entropy::fixed_draws([0xA0; 16]),
     )
     .map_err(|(refused, _)| refused)
     .expect("the owner starts");
@@ -973,7 +973,7 @@ impl<'m> Scene<'_, 'm> {
     /// Starts the next owner at the address, over a spare storage and from a boot nonce of its own: it holds no session, no object and no coverage, and serves a later tenure of the shard.
     fn launch(&mut self) {
         let (storage, device) = self.spares.pop().expect("a spare storage");
-        let nonce = fixed(0xA0 + self.launched);
+        let nonce = crate::entropy::fixed_draws([0xA0 + self.launched; 16]);
         self.launched += 1;
         let (owner, control) = super::put_tests::start_on(
             device,

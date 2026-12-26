@@ -1,4 +1,4 @@
-use super::super::tests::reported;
+use super::super::tests::{judged, reported};
 use super::*;
 
 const OVERREAD: &str = "AddressSanitizer: heap-buffer-overflow on address 0xfc1f86414499 at pc \
@@ -246,6 +246,18 @@ fn a_report_pairs_with_the_line_that_names_its_input() {
     let (cut, _) = crash.split_once("\nBase64").unwrap();
     assert_eq!(paired(cut), BTreeMap::new());
     assert_eq!(paired(&format!("{cut}\n")), [first].into());
+}
+
+#[test]
+fn a_claim_belongs_to_the_report_directly_behind_its_two_lines() {
+    let claim = "faulted: complete violation fired=03 required=03, identity 0201";
+    let judged = judged(claim, "/fuzz/runs/0/merge/first-failure.bundle", "crash-a");
+    let unjudged = reported(OVERREAD, &[READ, "in kestrike::a::first /src/a.rs:606:22"]);
+    let output = format!("{judged}MERGE-OUTER: attempt 2\n{unjudged}");
+    let read: Vec<String> = paired(&output).into_keys().collect();
+    assert_eq!(read, ["crash-a", "crash-b567"]);
+    let claims = [("crash-a".to_owned(), claim.to_owned())];
+    assert_eq!(claimed(&output), claims.into());
 }
 
 #[test]
