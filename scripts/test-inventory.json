@@ -3242,6 +3242,7 @@
             "host::duties::step_tests::power_cut_tests::control_a_capture_that_lost_a_waiting_write_s_submit_fails_each_sweep_that_reads_it",
             "host::duties::step_tests::power_cut_tests::control_a_capture_that_overflowed_fails_the_sweep_at_its_first_cut",
             "host::duties::step_tests::power_cut_tests::control_a_cut_record_read_as_pending_fails_the_label_premise_of_the_instance_reach_sweep",
+            "host::duties::step_tests::power_cut_tests::control_a_drop_behind_another_refusal_than_a_stale_write_fails_the_judgment_of_the_stale_sweeps",
             "host::duties::step_tests::power_cut_tests::control_a_fallback_that_keeps_the_checkpoint_on_the_first_refusal_fails_each_stale_row_behind_it",
             "host::duties::step_tests::power_cut_tests::control_a_landed_block_that_serves_no_longer_prefix_than_its_kept_draw_fails_its_pairing",
             "host::duties::step_tests::power_cut_tests::control_a_lost_durable_delta_block_fails_the_warm_sweep",
