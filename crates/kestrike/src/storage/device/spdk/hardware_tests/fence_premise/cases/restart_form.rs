@@ -354,7 +354,9 @@ pub(in super::super) fn last_stop<N: Native>(
             let unregistered = connect::unregistered(registration, connect::teardown_watchdog);
             unregistered.unwrap().0
         }
-        released => stop_released(released, registration, STOP).unwrap(),
+        released @ (Release::Driver(_) | Release::Outstanding(_)) => {
+            stop_released(released, registration, STOP).unwrap()
+        }
     });
     released
         .or(stopped)

@@ -966,7 +966,8 @@ fn a_refusal_after_the_acknowledged_takeover_write_reruns_with_the_driver() {
 }
 
 /// A takeover whose connect returns an attach error, behind its acknowledged compare-and-swap, ends the incarnation
-/// `Rerun(Takeover)` with nothing to stop and its cause kept. A driver condition is the takeover's own check,
+/// `Rerun(Takeover)` with its cause kept and a release that says the connect ran and refused. A driver condition
+/// is the takeover's own check,
 /// which names it; an error that names none is the cause in place of the ready step that failed behind it.
 #[test]
 fn a_takeover_s_attach_error_is_its_cause_where_its_check_names_none() {

@@ -326,10 +326,11 @@ struct ReservationSlot<'a> {
 }
 
 /// What [`CommandTable::planned`] read of a driver, took of the arena and allocated for one table: every part
-/// of the table but the driver. It holds the arena's pools and the table's hold of its arena borrow, the
-/// validated geometry, the records, the free list and the completion scratch, and the reservation share and
-/// report size the driver states with the share's buffers. [`CommandTable::assembled`] moves these into the
-/// table beside the driver. A plan that drops unassembled returns its reservation buffers to the arena.
+/// of the table that is read, taken or allocated. It holds the arena's pools and the table's hold of its arena
+/// borrow, the validated geometry, the records, the free list and the completion scratch, and the reservation
+/// share and report size the driver states with the share's buffers. [`CommandTable::assembled`] moves these
+/// into the table beside the driver and sets the table's other fields to their starting values. A plan that
+/// drops unassembled returns its reservation buffers to the arena.
 pub(crate) struct Planned<'a> {
     pools: &'a Pools,
     arena_use: BorrowUntilDrop<'a>,

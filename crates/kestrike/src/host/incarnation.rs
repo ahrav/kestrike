@@ -85,7 +85,8 @@
 //!   stop that returned `Ok`, and that `Ok` covers every device of the custody the stop was handed: the
 //!   transport's, the disk side's, the controller of the caller's stage that no connect took, and behind a
 //!   refused connect any controller the connect closure retained. An
-//!   incarnation whose connect never ran and that does not park, and an unnamed role, which waits, return the
+//!   incarnation whose connect never ran, or unwound and returned nothing, and that does not park, and an
+//!   unnamed role, which waits, return the
 //!   transport
 //!   in the
 //!   result with no stop. The last driver call of a custody's release, the one that consumes a quiesced volume
@@ -1358,8 +1359,9 @@ pub struct Ending<S, L, Z, T> {
 pub enum Stopped<Z, T> {
     /// The caller's stop took the custody and returned this.
     Custody(Result<(), Z>),
-    /// The incarnation's connect never ran, so it took no custody, and its exit does not park: no stop ran and
-    /// its transport returns. An end whose connect ran and returned an attach error reads
+    /// The incarnation's connect never ran, or its call unwound and returned nothing, so the fencer took no
+    /// custody, and its exit does not park: no stop ran and its transport returns. An end whose connect ran
+    /// and returned an attach error reads
     /// [`Stopped::Custody`] on every exit, since its stop was handed [`Held::Refused`].
     Nothing(T),
 }
@@ -1411,7 +1413,8 @@ pub enum Incarnated<S, L, Z, T> {
 /// phases at the same ends, behind the clock and inside a boundary of its own. LENT-DROPS in [`super`] lists
 /// these drops with their paths; every other value the caller lends drops outside those boundaries, and
 /// without unwinding. An end that holds no custody runs no
-/// stop, and the transport and the client return. A standby's end whose fencer released a driver or a table
+/// stop, and the transport and the client return. A standby's end whose fencer released a driver or a table,
+/// or whose takeover's connect returned an attach error,
 /// hands that custody to the caller's stop, and so does a standby's tenure, which such a drop ends ahead of
 /// its bring-up as a refused open whose cause is that exit, with its driver for the stop. An unnamed role
 /// refused no open, so behind such a drop it ends [`Incarnated::Ended`] with a
@@ -1465,7 +1468,8 @@ pub enum Incarnated<S, L, Z, T> {
 /// that read ends the tenure one turn later.
 /// `stop` is the caller's proven stop of the custody the incarnation leaves (STOP-BEFORE-WAIT): it runs exactly
 /// once on each path that took a custody, whose connect ran and refused, or that parks, ahead of the lane's end
-/// and of a park, and on no path whose connect never ran and that does not park. A path that parks with its
+/// and of a park, and on no path whose connect never ran, or unwound and returned nothing, and that does not
+/// park. A path that parks with its
 /// connect never run hands the stop its transport alone ([`Held::Transport`]), and a path whose connect ran and
 /// returned an attach error hands it its transport in the custody that says so ([`Held::Refused`]), on an exit
 /// that parks and on one that does not; each is a custody like every other.
@@ -1515,7 +1519,8 @@ pub enum Incarnated<S, L, Z, T> {
 /// tenure is a refused open with the cause [`begin`] returned. No exit of the wait parks, so its end follows
 /// STOP-BEFORE-WAIT as every end ahead of a tenure does: a driver or a table its fencer released goes to the
 /// caller's stop with the transport, an end whose takeover's connect returned an attach error hands the stop
-/// the custody that says so, and an end whose connect never ran took no custody and returns its
+/// the custody that says so, and an end whose connect never ran, or unwound and returned nothing, took no
+/// custody and returns its
 /// transport with no stop.
 ///
 /// The open is accepted once the owner is `Live` and its duties are built, as [`Opening::accepted`] states.
@@ -2004,9 +2009,9 @@ where
     }
     let stopped = match held {
         Ok(held) => Stopped::Custody(stop(held)),
-        // An end whose connect never ran took no custody of a disk. Where it parks, it hands its transport
-        // alone to the caller's stop, ahead of the park's status, wait and role reads; where that stop errs, no
-        // park follows.
+        // An end whose connect never ran, or unwound and returned nothing, took no custody of a disk. Where it
+        // parks, which an unwound connect's end never does, it hands its transport alone to the caller's stop,
+        // ahead of the park's status, wait and role reads; where that stop errs, no park follows.
         Err(transport) if exit.parks() => Stopped::Custody(stop(Held::Transport(transport))),
         Err(transport) => Stopped::Nothing(transport),
     };

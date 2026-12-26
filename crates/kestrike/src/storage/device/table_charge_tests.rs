@@ -376,11 +376,26 @@ fn the_spent_wrapper_forwards_its_simulated_device_s_loss_and_word() {
 /// still builds the table, and it allocates nothing on this thread: a caller that moved its driver out of its
 /// own state for the assembly meets no unwind before the table holds the driver. The plan's charge is the
 /// bytes the plan allocated, so the whole of the table's metadata stands ahead of the move; the table holds
-/// both reservation buffers, and returns them to the arena as it drops. An assembly that read its driver again,
+/// both reservation buffers, and returns them to the arena as it drops, as a plan does that drops unassembled.
+/// An assembly that read its driver again,
 /// or that allocated the records, the free list or the completion scratch, fails here.
 #[test]
 fn the_table_s_assembly_calls_no_method_of_its_driver_and_allocates_nothing() {
     let arena = arena();
+    let unassembled = Spent(Reserving::default(), Rc::default());
+    let plan = CommandTable::<Spent<Reserving>>::planned(
+        &unassembled,
+        &arena,
+        4,
+        &mut EngineBudget::new(usize::MAX),
+    );
+    let taken = arena.report(PoolKind::Reservation).free;
+    drop(plan.unwrap());
+    assert_eq!(
+        (taken, arena.report(PoolKind::Reservation).free),
+        (0, 2),
+        "a plan holds both reservation buffers and returns them as it drops"
+    );
     let spent = Rc::new(Cell::new(false));
     let disk = Spent(Reserving::default(), Rc::clone(&spent));
     let mut budget = EngineBudget::new(usize::MAX);

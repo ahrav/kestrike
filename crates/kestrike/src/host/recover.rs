@@ -371,7 +371,7 @@ impl<P: Platform, D> Tenure<'_, P, D> {
 }
 
 /// An incarnation that returned no usable [`Tenure`], and what its fencer released as [`Fencer::release`]
-/// returned it: the driver, the table, [`Release::Unconnected`] where the connect never ran, or
+/// returned it: the driver, the table, [`Release::Unconnected`] where the connect never ran or unwound, or
 /// [`Release::Refused`] where it ran and returned an attach error. The exit is the one a refusal maps to,
 /// [`Exit::Retired`], [`Rerun::Unwound`] when the sequence unwound, a hold at the acquired tenure's `(g, owner, E)`
 /// when the sequence succeeded, its bump committed, and the fencer still held a command, or [`Exit::Fault`] when a
@@ -414,8 +414,8 @@ pub struct Ended<'a, D: Disk> {
 pub enum Recovery<'a, P: Platform, D: Disk> {
     Tenure(Box<Tenure<'a, P, D>>),
     Ended(Box<Ended<'a, D>>),
-    /// [`Role::Standby`] and [`Role::Unnamed`] hold no tenure: `recover` read nothing, and the fencer it took
-    /// released [`Release::Unconnected`].
+    /// [`Role::Standby`] and [`Role::Unnamed`] hold no tenure: `recover` read nothing, and the fencer it took,
+    /// whose connect had not run, released [`Release::Unconnected`].
     Waits,
 }
 
@@ -437,15 +437,18 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// [`Exit::Held`] at the acquired tenure's `(g, owner, E)`: the sequence's bump advanced `E`, and `Ended::device`
 /// carries the fencer's table for the proven stop. A refusal maps to one [`Exit`] by `restart_exit` or `fresh_exit`,
 /// and the sequence issued no device command after it. A sequence that unwinds ends [`Rerun::Unwound`] with the
-/// fencer's release, in builds whose panics unwind. One unwind releases [`Release::Unconnected`]: the connect
-/// closure's own, which produced no driver and returned no error. An unwind behind a connect that attached, one
+/// fencer's release, in builds whose panics unwind. An unwind ahead of the connect releases
+/// [`Release::Unconnected`], and so does the connect closure's own unwind, which produced no driver and returned
+/// no error. An unwind behind a connect that attached, one
 /// inside the command table's build among them, leaves the driver or the table in the fencer, which releases it
-/// for the caller's stop. A sequence that ends behind a connect that returned an attach error, by its refusal or
-/// by a later unwind, releases [`Release::Refused`]: the connect closure retains any controller its partial
+/// for the caller's stop. A sequence that refuses behind a connect that returned an attach error
+/// releases [`Release::Refused`]: the connect closure retains any controller its partial
 /// attach left attached, and the incarnation hands the caller's stop the custody that says so. [`Role::Retired`]
 /// ends with [`Exit::Retired`]; [`Role::Standby`] and
-/// [`Role::Unnamed`] return [`Recovery::Waits`] when the fencer never connected, and end [`Exit::Fault`] with its
-/// driver or table otherwise. A role or refusal that reaches no device step drops the connect closure uncalled.
+/// [`Role::Unnamed`] return [`Recovery::Waits`] when the fencer holds no device, and end [`Exit::Fault`] with its
+/// driver or table otherwise: their caller hands them a fencer whose connect has not run, as
+/// `incarnation::begin` does, and a fencer whose connect had already returned an attach error would have its
+/// word dropped with it. A role or refusal that reaches no device step drops the connect closure uncalled.
 /// `clock` goes into the authority of the sequence's tenure, taken inside the sequence's unwind boundary on its
 /// success. An end whose sequence took no clock drops it inside an unwind boundary, behind the sequence's mapping
 /// of its refusal and ahead of the fencer's release; the end of a fencer that had connected at entry, which a

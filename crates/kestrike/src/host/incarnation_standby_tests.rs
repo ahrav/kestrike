@@ -1580,6 +1580,14 @@ fn a_driver_whose_geometry_unwinds_in_the_ready_step_still_reaches_the_caller_s_
         );
         let stops = ran.events.iter().filter(|event| **event == "stop").count();
         assert_eq!(stops, 1, "{sequence}: {:?}", ran.events);
+        assert!(
+            commands(&world.registry).is_empty(),
+            "{sequence}: the unwind stands ahead of every reservation command"
+        );
+        if sequence == "fresh" {
+            let bumped = fresh_tests::shard_now(&world.store).attempts;
+            assert_eq!(bumped, 1, "the fresh connect stands behind its bump");
+        }
     }
 }
 

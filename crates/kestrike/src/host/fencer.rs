@@ -384,7 +384,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     }
 
     /// Runs the connect closure on the first call. A driver condition refuses this start and every later one; any
-    /// other attach error leaves the fencer unconnected with the error kept ([`Fencer::refused_attach`]), and a
+    /// other attach error leaves the fencer with no driver and the error kept ([`Fencer::refused_attach`]), and a
     /// failed readiness step keeps the attached driver, so `ready` fails in both.
     fn start(&mut self) -> Result<(), Driver> {
         match self.connect() {
