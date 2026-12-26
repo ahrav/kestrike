@@ -47,6 +47,12 @@ const CONSTRUCTORS: [&str; 5] = [
     "mp_hdlr_init_ops_mp_mc",
 ];
 
+const CPU_ENTRY: &[&str] = if cfg!(target_arch = "aarch64") {
+    &["spdk_sys_cpu_entry"]
+} else {
+    &[]
+};
+
 /// What `tool` prints for `library` under `flags`, in the C locale, whose
 /// words the checks of a listing read.
 fn listing(tool: &str, flags: &[&str], library: &Path) -> String {
@@ -89,9 +95,10 @@ fn soname(dynamic: &str) -> Option<&str> {
     line.split_once('[')?.1.trim_end().strip_suffix(']')
 }
 
-/// Checks that `symbols`, `nm`'s listing of an object, defines each of
-/// [`CONSTRUCTORS`] in its text, as a line of an address, a type and that
-/// name alone, and names the first it lacks otherwise.
+/// `constructors` skips the first field of each `nm` line and requires exactly
+/// two remaining fields: `t` or `T`, followed by the exact symbol name. It
+/// returns `Ok` when `symbols` defines each of [`CONSTRUCTORS`] and
+/// [`CPU_ENTRY`] that way, and names the first missing one otherwise.
 fn constructors(symbols: &str) -> Result<(), String> {
     let defined = |name: &str| {
         symbols.lines().any(|line| {
@@ -101,7 +108,11 @@ fn constructors(symbols: &str) -> Result<(), String> {
                 && fields.next().is_none()
         })
     };
-    match CONSTRUCTORS.iter().find(|name| !defined(name)) {
+    match CONSTRUCTORS
+        .iter()
+        .chain(CPU_ENTRY)
+        .find(|name| !defined(name))
+    {
         None => Ok(()),
         Some(name) => Err(format!("the listing holds no constructor {name}")),
     }

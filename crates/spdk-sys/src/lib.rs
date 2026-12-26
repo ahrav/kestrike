@@ -117,6 +117,30 @@
 //! flags name `-march=x86-64-v2`, so it selects its own install record; the
 //! include prefix is normalized away during selection.
 //!
+//! # CPU check
+//!
+//! For an AArch64 Linux target the build compiles `native/cpu.c` for the base
+//! architecture and links its object whole into each executable and shared
+//! library that links the archives. The object's entry is in
+//! `.init_array.00100`. The archives' constructor priorities start at 101, so
+//! the entry runs first. It compares the kernel's `AT_HWCAP` word with the
+//! features the install requires:
+//!
+//! - the features DPDK lists for its core, `RTE_COMPILE_TIME_CPUFLAGS` of the
+//!   installed `rte_build_config.h`;
+//! - FEAT_LSE and FEAT_LRCPC2, whose atomic instructions the compiler emits
+//!   for a core of Armv8.4-A or later.
+//!
+//! For both recorded cores the set is `asimd`, `crc32`, `atomics`, `sve` and
+//! `ilrcpc`, in the kernel's `/proc/cpuinfo` names. Graviton2 lacks `sve` and
+//! `ilrcpc`. On a CPU that lacks a required feature the process writes one
+//! line to standard error and calls `_exit` with status 126, before `main` or
+//! inside the `dlopen` that loads the library:
+//!
+//! ```text
+//! <program>: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start a build made on a host of this host's CPU
+//! ```
+//!
 //! # Address-sanitized install
 //!
 //! An install configured with `--enable-asan --prefix=/opt/spdk-v25.05.1-asan`
@@ -281,6 +305,9 @@ pub const COMMIT_PATCHES: &str = env!("SPDK_SYS_COMMIT_PATCHES");
 
 #[cfg(test)]
 extern crate std;
+
+#[cfg(all(test, target_arch = "aarch64", target_os = "linux"))]
+mod cpu_tests;
 
 #[cfg(test)]
 mod layout_table {
