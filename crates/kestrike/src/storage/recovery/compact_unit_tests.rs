@@ -3,8 +3,8 @@
 use super::GuardedLoad;
 use super::capture::CaptureEntry;
 use super::checkpoint::{
-    Checkpoint, Counted, SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, Work, encode_counted, key,
-    layout, rows_bound, run, sectored_key, units,
+    Checkpoint, Counted, Reread, SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, Work, encode_counted,
+    key, layout, rows_bound, run, sectored_key, units,
 };
 use super::checkpoint_tests::{
     Fed, SESSION, canonical, checkpoint, damaged, entries as varied, limits, settle, whole,
@@ -2196,6 +2196,13 @@ impl Listed {
         // The load reads a window again where its first read failed a unit's check.
         if fed.decode.take_reread(|_, _| true).is_some() {
             fed.land_unapplied(unit, &slot.units[unit..=unit]);
+        }
+        while let Some(job) = fed.decode.resume() {
+            fed.decode.landed(run(job));
+            if let Some(Reread::Units { first, .. }) = fed.decode.take_reread(|_, _| true) {
+                let first = first as usize;
+                fed.land_unapplied(first, &slot.units[first..=first]);
+            }
         }
         self.landed.insert(unit);
         self.stitch(splits);
