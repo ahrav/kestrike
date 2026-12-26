@@ -2307,9 +2307,10 @@ Prepare the host once, as root unless a step says otherwise:
    reads `/usr/local/lib/pkgconfig`.
 
    The install holds the patch set of one revision, and every archive
-   the host builds links it. The archive build checks two of the
-   patches, by the symbols of the NVMe archive and of the environment
-   archive, so it links an install built from a patch set that differs
+   the host builds links it. The archive build checks three of the
+   patches, two by the symbols of the NVMe archive and of the environment
+   archive and one by the code of the ENA driver's two queue release
+   functions, so it links an install built from a patch set that differs
    in another patch and reports nothing. Take the patches from a
    clean checkout of the revision the first archive is built at, and
    keep that revision's commit id with the host's records as the
