@@ -85,11 +85,10 @@ impl Model {
             Event::Status { incarnation, phase } => {
                 if let Some((running, _, served)) = &mut self.child
                     && *running == incarnation
+                    && phase == Phase::Serving
                 {
-                    if phase == Phase::Serving {
-                        *served = true;
-                        (self.sent, self.unknown) = (false, false);
-                    }
+                    *served = true;
+                    (self.sent, self.unknown) = (false, false);
                 }
                 None
             }

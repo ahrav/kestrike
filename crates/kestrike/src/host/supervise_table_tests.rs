@@ -467,7 +467,7 @@ fn early_rows() -> Vec<Row> {
     rows.extend(quiet().map(|phase| {
         let incarnation = inc(7);
         row(
-            "a status of the running incarnation in a phase other than Serving notes a Standby one alone",
+            "a status of the running incarnation in a phase other than Serving changes nothing",
             (CELL, Arm::Note),
             (runs(), Event::Status { incarnation, phase }),
             (carrying(runs(), Carry::Unknown), None),

@@ -6753,6 +6753,52 @@ pub(crate) fn sealed_of(
 }
 
 #[test]
+fn a_fault_end_behind_a_kept_takeover_tickets_once_through_its_successor_s_entry() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    use crate::host::supervise::{Core, Event, Output, Policy, Terms};
+    const S: u64 = 1_000_000;
+    let terms = Terms {
+        backoff_us: S,
+        cap_us: 8 * S,
+        run_behind_us: 12 * S,
+        start_us: 40 * S,
+        tries: 3,
+    };
+    let mut core = Core::new(Policy::new(terms, None).unwrap(), None);
+    let mut now_us = 5 * S;
+    let mut started = |core: &mut Core, ended: Option<Option<Ended>>| {
+        if let Some(label) = ended {
+            let incarnation = core.last().expect("a run to end");
+            let end = Event::End {
+                incarnation,
+                now_us: now_us + S,
+                label,
+                unpublished: None,
+            };
+            let Some(Output::Wake { at_us }) = core.step(end) else {
+                panic!("the end of {incarnation:?} starts no backoff");
+            };
+            now_us = at_us;
+        }
+        let Some(Output::Start { ended, .. }) = core.step(Event::Tick { now_us }) else {
+            panic!("the tick at {now_us} starts no run");
+        };
+        ended
+    };
+    assert_eq!(started(&mut core, None), None);
+    let taken = Some(Ended::Takeover);
+    assert_eq!(started(&mut core, Some(taken)), taken);
+    let behind = started(&mut core, Some(Some(Ended::Fault)));
+    let entry = sealed_of(|_| {}, behind).expect("the successor's entry");
+    assert_eq!(entry.ended, Some(Ended::Fault));
+    let row = "owner-ended-fault";
+    assert_eq!(fired_on_entries(row, &[entry; 3]), 1, "one ticket");
+    let silent = sealed_of(|_| {}, started(&mut core, Some(None))).expect("its entry");
+    assert_eq!(silent.ended, taken, "the takeover stays kept");
+    assert_eq!(fired_on_entries(row, &[silent; 3]), 0, "no fault read");
+}
+
+#[test]
 fn an_agent_one_link_version_behind_its_owner_takes_no_status_and_seals_the_role_with_no_producer()
 {
     use crate::host::link::{LinkError, Message, STATUS_LEN, VERSION, decode, encode_status};
