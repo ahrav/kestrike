@@ -524,7 +524,7 @@ fail() {
     unwritten=$(
       exec 2>&1
       set +h
-      opened='' linked=''
+      opened='' linked='' staged=''
       made=$(command -p mktemp -u "$EVIDENCE/failure.txt.XXXXXXXXXX") && {
         if [[ -e $made || -L $made ]]; then
           printf 'an entry stands at the staging name %s\n' "$made"
@@ -539,9 +539,16 @@ fail() {
       }
       [ -n "$opened" ] && command -p ln -LT -- "/proc/self/fd/$record" "$EVIDENCE/failure.txt" && linked=1
       [ -z "$linked" ] || printf '%s\n' "$1" >&"$record" || linked=''
-      [ -z "$opened" ] || [ ! "$made" -ef "/proc/self/fd/$record" ] || command -p rm -f -- "$made" || linked=''
-      [ -n "$linked" ]
-    ) || echo "rust-lane.sh: the lane could not create failure.txt in the evidence for its refusal: $unwritten" >&2
+      [ -z "$opened" ] || [ ! "$made" -ef "/proc/self/fd/$record" ] || command -p rm -f -- "$made" || staged=1
+      [ -n "$linked" ] || exit 1
+      [ -z "$staged" ] || exit 3
+    ) || {
+      if [ "$?" -eq 3 ]; then
+        echo "rust-lane.sh: the lane wrote failure.txt in the evidence and could not unlink its staging name: $unwritten" >&2
+      else
+        echo "rust-lane.sh: the lane could not create failure.txt in the evidence for its refusal: $unwritten" >&2
+      fi
+    }
   else
     echo "rust-lane.sh: the lane could not unlink failure.txt in the evidence and wrote no line there: $unwritten" >&2
   fi

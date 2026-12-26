@@ -1662,6 +1662,27 @@ fn a_step_and_a_judged_read_write_through_no_link_left_at_their_record_s_name() 
 }
 
 #[test]
+fn a_refusal_whose_staging_name_cannot_be_unlinked_stands_in_failure_txt_and_says_so() {
+    let lane = Lane::new();
+    let functions = cut(&lane_script(), &["fail"]);
+    let program = format!(
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n\
+         command() {{\n  case \"$*\" in\n    '-p rm -f -- '*/failure.txt.*) echo 'rm: refused' >&2; return 1 ;;\n  esac\n  \
+         builtin command \"$@\"\n}}\n{functions}fail 'the reason'\n"
+    );
+    let ran = waited(
+        bash(&lane, &program),
+        Streams::Piped,
+        PAUSED,
+        "the refusal's shell",
+    );
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    assert_eq!(lane.read("evidence/failure.txt"), "the reason\n");
+    let said = "rust-lane.sh: the lane wrote failure.txt in the evidence and could not unlink its staging name: rm: refused\n";
+    assert_eq!(ran.stderr, said, "{}", ran.stdout);
+}
+
+#[test]
 fn a_step_that_returns_124_replaces_a_link_left_at_exit_txt_outside_noclobber() {
     let lane = Lane::new();
     let kept = lane.path("kept.txt");

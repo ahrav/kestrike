@@ -70,8 +70,7 @@ fn repository(top: &Path, bare: bool) {
 
 fn stand_in(bin: &Path, body: &str) {
     let git = made(bin).join("git");
-    fs::write(&git, format!("#!/bin/sh\n{body}\n")).expect("the stand-in is written");
-    fs::set_permissions(&git, Permissions::from_mode(0o700)).expect("the stand-in is executable");
+    crate::stand_in::executable_private(&git, &format!("#!/bin/sh\n{body}\n"));
 }
 
 #[test]
