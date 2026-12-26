@@ -1482,9 +1482,9 @@ impl Cohort for PassCohort<'_, '_, '_, '_> {
         // One acquire load of the word for the whole decision; `visit`
         // states what it orders.
         let sighted = self.records[slot].ident.load(Ordering::Acquire);
-        if held_in_place(self.pass, sighted, slot)
+        if !self.walk.may_move_apart(self.pass, sighted, slot)
+            && held_in_place(self.pass, sighted, slot)
             && !self.walk.records_retirement(self.pass, sighted, slot)
-            && !self.walk.may_move_apart(self.pass, sighted, slot)
         {
             return true;
         }
