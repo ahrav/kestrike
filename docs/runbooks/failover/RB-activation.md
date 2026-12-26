@@ -591,7 +591,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   the entry's status published after the bound is `TBD - BLOCKS EXECUTION`; until it exists, and wherever the entry's session is unread, that step's three
   proofs alone end the wait. The bound counts from the last copy of the operation that a loop can still send:
   the deploy phase whose decision of the `Abandon` reads `Accepted` and each later phase of that gate send
-  none, a `Refused` decision starts no bound, and a rebuild that restores the action makes it unreleased
+  none, a `Refused` decision starts no bound, and a rebuild from the log alone makes it unreleased
   again, so the bound starts at the `Accepted` decision on the last gate that held the action unreleased, once
   the controller's log holds it no longer (`ZoneLoop::deploy`, `Gate::rebuild`; that step's
   Timeout). The send's tick is read on the loop's clock and the status's publication on the owner's, so the

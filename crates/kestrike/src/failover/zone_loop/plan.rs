@@ -343,6 +343,7 @@ use crate::failover::zone_loop::observe::{
     Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView, active_in,
     debtor,
 };
+use crate::failover::zone_loop::reclaim::rows_of;
 use crate::failover::zone_loop::replace::Unissued;
 use crate::failover::zone_loop::silent::Named;
 use crate::failover::zone_loop::sources::{
@@ -2211,6 +2212,7 @@ impl<'a> Zone<'a> {
         let held = pending(records).is_some_and(|receipt| receipt.held);
         for host in hosts.filter(|&host| record.standby != Some(host)) {
             let Some((seq, entry)) = volume.latest_entry(host) else {
+                self.awaited.push(Step::ReleaseAttach { shard, host });
                 continue;
             };
             let shown = entry.instance.and_then(|bound| self.shows(records, bound));
@@ -2259,7 +2261,10 @@ impl<'a> Zone<'a> {
         let record = &records.record;
         let volume = &records.active;
         let shard = record.shard;
-        let (seq, event) = volume.latest(host)?;
+        let Some((seq, event)) = volume.latest(host) else {
+            self.deferred.push(Step::ReleaseAttach { shard, host });
+            return None;
+        };
         let (view, peers) = (self.view, &self.peers);
         let shared = || reconcile::owner_shares_instance(volume, host, peers);
         if let Some((_, instance)) = volume.deposed(host) {
@@ -2359,7 +2364,8 @@ impl<'a> Zone<'a> {
                 continue;
             };
             let detach = Step::Detach { shard, host };
-            if !planned.contains(&detach) && self.shows(records, instance) == Some(true) {
+            let sighted = rows_of(self.view, volume.volume).any(|id| id == instance.as_str());
+            if !planned.contains(&detach) && sighted {
                 self.relisted.push(detach);
             }
         }
@@ -3836,7 +3842,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let kept = self.losses_kept(observation.zone.as_ref().ok());
         if let Ok(view) = &observation.zone {
             self.keep_stages(view, (started_us, now_us));
-            self.forget_relisted(view);
         }
         let stalled = self.stalled(observation.zone.as_ref().ok(), started_us, now_us);
         let fenced = self.fences_held(observation.zone.as_ref().ok());

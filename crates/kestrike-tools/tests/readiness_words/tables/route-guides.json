@@ -3492,7 +3492,7 @@
    "document": "docs/runbooks/failover/RB-retirement.md",
    "region": [{"step": "F1", "field": "Action"}],
    "order": ["One of these holds the end: the listing shows the host's instance and omits the standby's, which is also the reading where the standby's entry binds no instance and its directory row names another host's instance, listed or not",
-             "the volume record holds its most entries and none that the fence's mark removes",
+             "the volume record has no room for a mark of each displaced host that still owes one",
              "the volume record's next sequence number is spent (it reads 4294967295)",
              "the host's entry binds no instance and the directory lists none for it that is free",
              "another entry of the record holds the host's instance",

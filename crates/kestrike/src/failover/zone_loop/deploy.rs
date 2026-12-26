@@ -8,7 +8,9 @@
 //! - UNKNOWN-DELIVERY: a delivery error or timeout leaves the action and its slot in the gate. `Deploy::resend`
 //!   names the action again once the resend interval has passed since that delivery, with the record still at the
 //!   admitted tenure and no entry of the owner's report for the action's shard naming the operation; `Deploy::send`
-//!   then delivers the same operation under a new sequence. A delivery the transport accepted is final. The gate's
+//!   then delivers the same operation under a new sequence. Transport acceptance still permits `Deploy::resend`
+//!   to repeat that operation. When [`Gate::resumed`] returns `true` for `action.id`, `Deploy::resend`
+//!   suppresses further copies of the operation. The gate's
 //!   progress bound runs from the action's admission. `open_deploy` admits only bounds that hold one resend tick
 //!   inside it for a first copy sent on the tick after the admission. A first copy that a hold delays, or that a
 //!   successor sends for a rebuilt row, takes what is left of the bound: past it the gate halts `ProgressUnverified`
@@ -113,7 +115,7 @@ use crate::failover::records::Host;
 use crate::failover::report::{ExitStatus, HostReport};
 use crate::failover::rollout::grade::target;
 use crate::failover::rollout::{
-    Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, Kept, Members, MoveId,
+    Action, ActionKind, Bounds, Command, Gate, Handover, HostFact, Inputs, MoveId,
     Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome,
 };
 use crate::failover::standbys::Need;
@@ -143,7 +145,7 @@ pub struct Deploy {
     deadline_us: NonZeroU32,
     resend_us: u64,
     commands: Vec<Command>,
-    sent: BTreeMap<[u8; 16], (u64, Delivery)>,
+    sent: BTreeMap<[u8; 16], u64>,
     last: Option<TickOutcome>,
 }
 
@@ -219,12 +221,9 @@ impl Deploy {
     }
 
     fn resend(&self, action: &Action, view: &ZoneView, now_us: u64) -> bool {
-        let due = match self.sent.get(&action.id.bytes()) {
-            None => true,
-            Some(&(_, Delivery::Delivered)) => false,
-            Some(&(at_us, Delivery::Unknown)) => now_us.saturating_sub(at_us) >= self.resend_us,
-        };
-        if !due {
+        let sent = self.sent.get(&action.id.bytes());
+        let due = sent.is_none_or(|&at_us| now_us.saturating_sub(at_us) >= self.resend_us);
+        if !due || self.gate.resumed(action.id) {
             return false;
         }
         let (shard, generation, attempts) = action.shard;
@@ -341,9 +340,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// [`Gate::rebuild`] on the open phase's gate, over the controller's action log, its standing moves outside
-    /// the gate, the recorded owners of its last [`ZoneLoop::kept`] read and the whole record of its last
-    /// [`ZoneLoop::members`] read, passed unfiltered: every member, complete or owed, and any canary.
-    /// `members` is `None` where that read held no record: the gate then takes no member and no canary. `None`
+    /// the gate, and the whole record of its last [`ZoneLoop::handover`] read.
+    /// `None`
     /// while the phase is closed. A rebuild that succeeds withdraws the identity of the loop's latest survey
     /// (TICK-ORDER in `zone_loop::actuate`), whose plan read the gate's rows and moves as they stood
     /// before it, so [`ZoneLoop::actuate`] refuses that survey `Superseded` whether or not the rebuild changed the
@@ -355,33 +353,28 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         log: Vec<Action>,
         moves: Vec<(Host, MoveId)>,
-        kept: Vec<Kept>,
-        members: Option<Members>,
+        handed: impl Into<Handover>,
         now_us: u64,
     ) -> Option<Result<(), RebuildError>> {
         let deploy = self.deploy.as_mut()?;
-        let rebuilt = deploy.gate.rebuild(log, moves, kept, members, now_us);
+        let rebuilt = deploy.gate.rebuild(log, moves, handed, now_us);
         if rebuilt.is_ok() {
             self.survey.revoke();
         }
         Some(rebuilt)
     }
 
-    /// The record of members of the phase's gate, for the controller to hand a successor whole
-    /// ([`Gate::members`]): every member of each unfinished color, complete or owed, and any canary. The
-    /// outer `None` is no reading: the phase is closed or its gate has not rebuilt, and the controller keeps its
-    /// last record. `Some` is the rebuilt gate's answer and replaces that record, `Some(None)` included, which a
-    /// gate that owes nothing gives.
-    pub fn members(&self) -> Option<Option<Members>> {
-        let rebuilt = (self.deploy.as_ref()).filter(|deploy| deploy.gate.rebuilt());
-        rebuilt.map(|deploy| deploy.gate.members())
+    /// The controller hands the phase gate's complete [`Gate::handover`] record to its successor. The controller
+    /// keeps its last record on `None`, and `Some` replaces that record.
+    pub fn handover(&self) -> Option<Handover> {
+        let seeded = (self.deploy.as_ref()).filter(|deploy| deploy.gate.seeded());
+        seeded.map(|deploy| deploy.gate.handover())
     }
 
-    /// The recorded owners of the phase's gate, for the controller to hand a successor ([`Gate::kept`]). `None`
-    /// is no reading: the phase is closed or its gate has not rebuilt, and the controller keeps its last record.
-    pub fn kept(&self) -> Option<impl Iterator<Item = Kept> + '_> {
-        let rebuilt = (self.deploy.as_ref()).filter(|deploy| deploy.gate.rebuilt());
-        rebuilt.map(|deploy| deploy.gate.kept())
+    /// `Some(false)` means the open phase's gate is waiting for its rebuild ([`Gate::rebuilt`]), `Some(true)` that
+    /// it stands rebuilt, and `None` that the phase is closed.
+    pub fn rebuilt(&self) -> Option<bool> {
+        (self.deploy.as_ref()).map(|deploy| deploy.gate.rebuilt())
     }
 
     /// # Errors
@@ -477,9 +470,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let Ok(ahead_us) = budget.in_tick() else {
                 break;
             };
-            if let Some(delivery) = deploy.send(action, view, sink) {
+            if deploy.send(action, view, sink).is_some() {
                 let sent_us = budget.behind(ahead_us);
-                deploy.sent.insert(action.id.bytes(), (sent_us, delivery));
+                deploy.sent.insert(action.id.bytes(), sent_us);
             }
         }
         let kept: BTreeSet<[u8; 16]> = (deploy.gate.unreleased())
@@ -617,6 +610,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 store: complete.store && !unread,
                 control_plane: complete.instances && complete.volumes,
                 hosts: survey.status().holds.zone_host || suspecting,
+                operator: view.directory.zone_hold(),
                 store_alarm: self.reconciler.store_state().0 != Alarm::Clear,
                 warming: survey.status().holds.warm_up || unreported,
                 designating,

@@ -265,7 +265,7 @@ use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, closed_by_takeover, complete_loss, created, displaced, drained,
     listed_layout, next_generation, peers, pending, unissuable,
 };
-use crate::failover::zone_loop::reclaim::{Fresh, serves};
+use crate::failover::zone_loop::reclaim::{Fresh, NO_ENTRY, relisted_steps, serves};
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
 use crate::failover::zone_loop::sources::{
     AttachRefusal, AttachReply, Attacher, Elapsed, LoopClock, RequestSink,
@@ -1018,6 +1018,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let now_us = clock.elapsed_us().ok_or(Discard::Unread)?;
         let (surveyed_us, started_us) = self.admits(survey, now_us)?;
         self.actuated = survey.status().tick;
+        self.settle_marks(gate, survey.observation().zone.as_ref().ok());
         let Ok(view) = &survey.observation().zone else {
             return Ok(Vec::new());
         };
@@ -1228,7 +1229,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced,
             });
         }
-        self.mark_barriers(gate, &tick, &survey.plan().awaited);
         self.unplanned_barriers(gate, &tick);
         let unheld = self.held_barriers(gate, &tick);
         // `ZoneLoop::leftovers` can spend calls reserved for `Replace` to detach a retired displaced volume's
@@ -1257,7 +1257,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
         }
         let verdict = Verdict::Alarm(Reason::Fence);
-        for step in self.overdue_steps(&tick, &survey.plan().awaited, &raced) {
+        let overdue = self.overdue_steps(&tick, &survey.plan().awaited, &raced);
+        for step in relisted_steps(&tick).into_iter().chain(overdue) {
             let alarmed = |of: &Outcome| of.verdict == verdict && lane(&of.step) == lane(&step);
             let closed = |of: &Outcome| of.verdict == Verdict::Advance && closes(&of.step, &step);
             let mut rows = outcomes.iter().flatten().chain(&lines);
@@ -1884,7 +1885,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Some(held) => held.volume == *volume && kept(held, *seq),
                 None => listed.contains(shard),
             });
-        (self.confirmed).retain(|(volume, seq), shard| match by_shard.get(shard) {
+        (self.confirmed).retain(|(shard, volume, seq)| match by_shard.get(shard) {
             Some(held) => held.volume == *volume && held.event(*seq).is_some(),
             None => listed.contains(shard),
         });
@@ -1893,7 +1894,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Some(held) => {
                     let (record, active) = (&held.record, &held.active);
                     let own = active.event(*seq).map(|event| event.host) == Some(record.owner);
-                    let stands = own || kept(active, *seq);
+                    let missing = *seq == NO_ENTRY && active.latest(record.owner).is_none();
+                    let stands = own || missing || kept(active, *seq);
                     active.volume == *volume && Target::of(record) == *target && stands
                 }
                 None => listed.contains(shard),
@@ -2114,6 +2116,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         for sent in self.deposing.values_mut() {
             sent.returned_us.get_or_insert(now_us.max(sent.at_us));
+        }
+        for kept in self.clean.values_mut() {
+            kept.date(now_us);
         }
     }
 

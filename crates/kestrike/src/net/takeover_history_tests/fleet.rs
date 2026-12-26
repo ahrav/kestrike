@@ -172,6 +172,8 @@ mod handoff_tests;
 #[cfg(test)]
 mod held_attach_tests;
 #[cfg(test)]
+mod hold_tests;
+#[cfg(test)]
 mod host_tests;
 #[cfg(test)]
 mod owner_tests;
@@ -4244,6 +4246,8 @@ struct Fleet<'c> {
     /// version counts a retirement alone, and a loop refuses a listing that changed at an unchanged version
     /// (`Directory::succeeds`).
     draining: Vec<u64>,
+    /// `Some((start, Some(end)))` holds for rounds `start..end`; `Some((start, None))` holds for rounds `start..`.
+    zone_hold: Option<(u64, Option<u64>)>,
     /// The cells whose tenures' serving duties are built with no capture policy and no roll cap, a build no deployed
     /// host has: such a tenure publishes no checkpoint and starts no roll at its bound. Empty unless a case that
     /// needs such an owner names its cell.
@@ -4504,6 +4508,7 @@ impl<'c> Fleet<'c> {
             held_rerun_rounds: None,
             capturing: Vec::new(),
             draining: Vec::new(),
+            zone_hold: None,
             plain,
             also_invalidated: Vec::new(),
             horizon: hosts::HORIZON_ROUNDS,
