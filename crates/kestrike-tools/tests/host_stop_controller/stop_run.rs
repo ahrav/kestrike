@@ -9,7 +9,7 @@ use kestrike_tools::host_stop_controller::Fault;
 use kestrike_tools::json::{Object, Value};
 
 use super::plane::{ALARMS, Action, CALLER, RECORD, STATUS, STOP, string};
-use super::steps::{Step, errno, links, syncs};
+use super::steps::{Step, links};
 use super::{CHILD, COPY, Case, child, guardrails, listing, member, set, started_again, text_of};
 use crate::host_stop_support::{TARGET, object, package, value};
 
@@ -334,16 +334,7 @@ fn window_plant(case: &Case, name: &str) -> &'static str {
             "FileExistsError"
         }
         _ => {
-            let mut linked = false;
-            case.plant(Box::new(move |_, step| {
-                if links(step, "roles.json") {
-                    linked = true;
-                } else if linked && syncs(step) {
-                    linked = false;
-                    return Some(errno(libc::EIO));
-                }
-                None
-            }));
+            super::abort_marks::unsynced(case, "roles.json");
             "so the mark is removed"
         }
     }

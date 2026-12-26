@@ -21,7 +21,7 @@ fn guardrail_after_stop(case: &Case) {
     );
 }
 
-fn unsynced(case: &Case, name: &'static str) {
+pub(crate) fn unsynced(case: &Case, name: &'static str) {
     let mut linked = false;
     case.plant(Box::new(move |_, step| {
         if links(step, name) {

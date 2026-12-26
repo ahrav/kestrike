@@ -6,7 +6,7 @@
 use kestrike_tools::host_stop::Signal;
 
 use super::plane::{ALARMS, CALLER, STATUS};
-use super::steps::{Step, links, syncs};
+use super::steps::{Step, links};
 use super::{COPY, Case, listing};
 use crate::host_stop_support::free_lock;
 
@@ -133,16 +133,7 @@ fn an_injection_directory_that_cannot_be_removed_or_whose_removal_is_unsynced_is
 #[test]
 fn a_roles_mark_that_stands_with_its_durability_unknown_takes_the_abort_path() {
     let mut case = Case::new("stands");
-    let mut linked = false;
-    case.plant(Box::new(move |_, step| {
-        if links(step, "roles.json") {
-            linked = true;
-        } else if linked && syncs(step) {
-            linked = false;
-            return Some(super::steps::errno(libc::EIO));
-        }
-        None
-    }));
+    super::abort_marks::unsynced(&case, "roles.json");
     case.fail_once(
         libc::EACCES,
         |step| matches!(step, Step::Unlink(name) if *name == "roles.json"),

@@ -507,8 +507,7 @@ impl<'c, 'a, S: Seam, F: Files> Controller<'c, 'a, S, F> {
     ///
     /// [`Halt::Interrupted`] for a signal the read before the hold or the release raises;
     /// [`Halt::Fault`] for a value or bytes a check refuses, no injection directory set, or a write
-    /// that fails, and an order fault for a `name` other than the five marks a command writes from a
-    /// value, `roles`, `stop`, `stopped`, `abort` and `restoration`.
+    /// that fails.
     pub fn mark(&mut self, name: &'static str, value: &Value) -> Result<(), Halt> {
         if !matches!(
             name,
