@@ -170,6 +170,8 @@ mod fallback_tests;
 #[cfg(test)]
 mod handoff_tests;
 #[cfg(test)]
+mod handoff_wave_tests;
+#[cfg(test)]
 mod held_attach_tests;
 #[cfg(test)]
 mod hold_tests;
@@ -187,6 +189,8 @@ mod repair_tests;
 mod rerun_tests;
 #[cfg(test)]
 mod restarting_tests;
+#[cfg(test)]
+mod returned_owner_tests;
 #[cfg(test)]
 mod serving_tests;
 #[cfg(test)]
@@ -1128,6 +1132,10 @@ impl Config {
         Self::repair(root, Scenario::PlannedHandoff)
     }
 
+    pub(crate) fn handoff_wave(root: u64, round: u8) -> Self {
+        Self::repair(root, Scenario::HandoffWave { round })
+    }
+
     /// `small` under the planned handoff with its target's attach ended inside the transfer
     /// ([`Scenario::PlannedHandoffEnded`]).
     pub(crate) fn planned_handoff_ended(root: u64) -> Self {
@@ -1554,7 +1562,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v114-each-activation-names-how-its-bring-up-ended-and-the-shard-row-holds-the-history-s-judgment";
+    b"fleet-v115-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal-and-each-activation-names-how-its-bring-up-ended";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
