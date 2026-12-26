@@ -620,6 +620,65 @@ fn a_shard_record_of_another_owner_refuses_without_a_bump() {
     assert!(error.contains(RESTORE), "{error}");
 }
 
+#[test]
+fn a_shard_record_at_its_last_attempt_or_generation_refuses_at_the_open_and_keeps_its_bytes() {
+    use crate::failover::records::ATTEMPTS_MAX;
+    use crate::net::ownership::ShardGeneration;
+    type Spent = fn(ShardRecord) -> ShardRecord;
+    let rows: [(&str, Spent, Result<(), &str>); 3] = [
+        (
+            "exhausted-attempts",
+            |record| ShardRecord {
+                attempts: ATTEMPTS_MAX,
+                ..record
+            },
+            Err("soak store: AttemptsExhausted"),
+        ),
+        (
+            "exhausted-generation",
+            |record| ShardRecord {
+                generation: ShardGeneration::new(u64::from(u32::MAX)).unwrap(),
+                ..record
+            },
+            Err("soak store: GenerationExhausted"),
+        ),
+        (
+            "one-attempt-left",
+            |record| ShardRecord {
+                attempts: ATTEMPTS_MAX - 1,
+                ..record
+            },
+            Ok(()),
+        ),
+    ];
+    for (name, spent, expected) in rows {
+        let state = state(name);
+        let mut lock = lock(&state);
+        volume_session(&mut lock, "vol-0a").unwrap();
+        let key = Key::Shard(Shard::new(SHARD).unwrap());
+        rewrite_shard(&lock, |value| {
+            spent(ShardRecord::decode(value).unwrap())
+                .encoded(&key)
+                .unwrap()
+        });
+        let shard = state.join("soak-store/shard-1");
+        let held = fs::read(&shard).unwrap();
+        let (dir, owner) = store_dir(&lock).unwrap();
+        let volume = VolumeId::new("vol-0a").unwrap();
+        let opened = open_typed(dir, owner, &volume, Reach::Shared)
+            .map(drop)
+            .map_err(Unopened::text);
+        assert_eq!(
+            opened,
+            expected.map_err(str::to_owned),
+            "{name}: the open refuses a record whose next bump has no value, and no other"
+        );
+        assert_eq!(fs::read(&shard).unwrap(), held, "{name}");
+        drop(lock);
+        remove(&state);
+    }
+}
+
 /// For `Reach::Instance` and `Reach::Attached`, the session refuses the decodable shard record before the bump,
 /// reports the reach and the format step, and the record keeps its bytes.
 #[test]

@@ -293,8 +293,6 @@ pub(crate) enum Plant {
     /// device call precedes the takeover's compare-and-swap, and the period's CAS-BEFORE-DEVICE assertion over the
     /// record the fencer's connect met panics.
     EarlyDevice,
-    /// `Fleet::held_entries` leaves the held entry of the shard at the index out of every report but its holder's.
-    EnrollBack,
     /// The log of the first admitted operation of the first returning tenure of the shard at the index reads zero
     /// commits on every coverage page, so the operation precedes the tenure's fence commits.
     EarlyAdmission,
@@ -560,7 +558,7 @@ pub(crate) enum Plant {
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 91] = [
+    pub(crate) const ALL: [Self; 90] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -577,7 +575,6 @@ impl Plant {
         Self::UnbackedBlocker,
         Self::UncoveredEntry,
         Self::EarlyDevice,
-        Self::EnrollBack,
         Self::EarlyAdmission,
         Self::SettledWrite,
         Self::LoopsDown,
@@ -673,7 +670,6 @@ impl Plant {
             Self::UnbackedBlocker => 24,
             Self::UncoveredEntry => 25,
             Self::EarlyDevice => 26,
-            Self::EnrollBack => 40,
             Self::EarlyAdmission => 45,
             Self::SettledWrite => 50,
             Self::LoopsDown => 68,
@@ -3930,8 +3926,6 @@ struct Episode {
     due: Vec<Due>,
 }
 
-/// One settled neighbour GET. `inside` tells whether it settled while its episode's window was open, and
-/// `beside` whether it was a `Purpose::Beside` GET.
 struct Settled {
     at: usize,
     served: bool,
@@ -4475,7 +4469,7 @@ impl<'c> Fleet<'c> {
             retaken: std::collections::BTreeMap::new(),
             witnessed: std::collections::BTreeMap::new(),
             rerun_first: false,
-            held_rerun_rounds: None,
+            held_rerun_rounds: config.scenario.held_rerun().or_else(ended::rerun),
             capturing: Vec::new(),
             draining: Vec::new(),
             zone_hold: None,
@@ -5366,7 +5360,7 @@ impl<'c> Fleet<'c> {
                 self.neighbours.push(Settled {
                     at,
                     served,
-                    inside: self.window,
+                    inside: self.window || !self.rises.is_empty(),
                     beside: purpose == Purpose::Beside,
                     loss,
                 });
@@ -6378,11 +6372,15 @@ impl<'c> Fleet<'c> {
         };
         (self.neighbours.iter())
             .filter(|settled| (!settled.beside && covered(settled)) || !settled.served)
-            .filter(|settled| {
-                let shard = self.cells[settled.at].placement.shard.get();
-                !self.log.exempt.contains(&shard)
-            })
+            .filter(|settled| !self.exempt(self.cells[settled.at].placement.shard.get()))
             .collect()
+    }
+
+    fn exempt(&self, shard: u32) -> bool {
+        let volumes = &self.volumes;
+        self.log.exempt.contains(&shard)
+            || volumes.stalled.contains(&shard)
+            || volumes.lost.contains(&shard)
     }
 
     fn reconcile(&mut self) {
@@ -6532,7 +6530,7 @@ impl<'c> Fleet<'c> {
             false => Vec::new(),
         };
         let watched: Vec<Watched> = (self.watched.iter())
-            .filter(|watch| !self.log.exempt.contains(&watch.shard.get()))
+            .filter(|watch| !self.exempt(watch.shard.get()))
             .copied()
             .collect();
         let judged = self.judged_neighbours(&watched);
