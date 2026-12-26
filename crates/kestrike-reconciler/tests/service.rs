@@ -572,7 +572,7 @@ mod init {
         assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
         let printed = String::from_utf8(first.stdout).unwrap();
         let opens = format!(
-            "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: zone=1 writer=900; \
+            "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: zone=1 name=zz-fixture-1a writer=900; \
              times in force, in microseconds and in seconds: report_period_us=10000000 (10 s), \
              tick_us=10000000 (10 s), ",
             scratch.path().join("state").display()
@@ -611,11 +611,27 @@ mod init {
             let output = command("init", &config);
             assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
             let printed = String::from_utf8(output.stdout).unwrap();
-            let opens =
-                format!("kestrike-reconciler: zone={zone} writer={writer}; times in force, in ");
+            let opens = format!(
+                "kestrike-reconciler: zone={zone} name=zz-fixture-1a writer={writer}; times in force, in "
+            );
             let named = printed.lines().filter(|line| line.starts_with(&opens));
             assert_eq!(named.count(), 1, "{printed}");
             assert_eq!(printed.matches("writer=").count(), 1, "{printed}");
+        }
+    }
+
+    #[test]
+    fn init_names_the_configured_zone_name_beside_the_zone() {
+        for name in ["zz-fixture-1a", "zz-fixture-1b"] {
+            let scratch = Scratch::new(&format!("init-name-{name}"));
+            let config = scratch.config(|config| config["name"] = json!(name));
+            let output = command("init", &config);
+            assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+            let printed = String::from_utf8(output.stdout).unwrap();
+            let opens =
+                format!("kestrike-reconciler: zone=1 name={name} writer=900; times in force, in ");
+            let named = printed.lines().filter(|line| line.starts_with(&opens));
+            assert_eq!(named.count(), 1, "{printed}");
         }
     }
 
@@ -2277,7 +2293,9 @@ mod runs {
         assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
         let times = (init.stdout.split_inclusive(|&byte| byte == b'\n')).next_back();
         let times = times.unwrap();
-        assert!(times.starts_with(b"kestrike-reconciler: zone=1 writer=900; times in force"));
+        assert!(times.starts_with(
+            b"kestrike-reconciler: zone=1 name=zz-fixture-1a writer=900; times in force"
+        ));
         let (mut held, mut full) = std::io::pipe().unwrap();
         let descriptor = full.as_raw_fd();
         let flags = |flags: libc::c_int| {
@@ -2340,7 +2358,7 @@ mod runs {
                     && log.contains("longer than tick_us (50000 us)"),
                 "{name}: {log}"
             );
-            let opens = "kestrike-reconciler: zone=1 writer=900; times in force, in microseconds and in seconds: \
+            let opens = "kestrike-reconciler: zone=1 name=zz-fixture-1a writer=900; times in force, in microseconds and in seconds: \
                          report_period_us=50000 (0.05 s), tick_us=50000 (0.05 s), ";
             assert!(log.starts_with(opens), "{name}: {log}");
             assert_eq!(log.matches("times in force").count(), 1, "{name}: {log}");
@@ -2471,7 +2489,9 @@ mod runs {
             child.signal(libc::SIGTERM);
             assert_eq!(exit_code(&mut child), Some(0));
             let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
-            let opens = format!("kestrike-reconciler: zone=1 writer={writer}; times in force, in ");
+            let opens = format!(
+                "kestrike-reconciler: zone=1 name=zz-fixture-1a writer={writer}; times in force, in "
+            );
             assert!(log.starts_with(&opens), "{log}");
             assert_eq!(log.matches("writer=").count(), 1, "{log}");
             let sealed = fs::read(scratch.path().join("state").join("status.sealed")).unwrap();
