@@ -2586,7 +2586,8 @@ What the read does not see:
     resolved; a launcher is not accounted for; the hold on new starts cannot be kept; or the word did not
     come. An exit
     of the process, at whatever status, lifts none of them. Run no release, start no new
-    bind, leave the bind as it is, and escalate to `{escalation_owner}` with the owner's full output and
+    bind, leave the bind and every process as they are, and escalate to `{escalation_owner}` with the owner's
+    full output and
     step 1's read as recorded, whatever that read had printed.
   - The release printed `released` and exited 0 within `{bind_wait}`. Behind `ExtendedReportUnsupported`, where
     the attach found
@@ -2626,7 +2627,8 @@ What the read does not see:
 - **Rollback or roll-forward:** where no release was run, the step changed nothing. Behind a release that
   returned the controller to `nvme`, a new bind from step 1 returns it to `vfio-pci`; the release returns
   nothing that a process lost to a miss of the bind. No end of this step starts a service. Behind a release
-  that printed `released` and exited 0 within its wait, step 1's Rollback hands the services back, by its two
+  that printed `released` and exited 0 within its wait, where this step escalated nothing, step 1's Rollback
+  hands the services back, by its two
   proofs; behind every escalation of this step they stay stopped, and their hand-back is
   `{escalation_owner}`'s.
 - **Evidence:** the refusal's line and the time of its print, from which the step's waits run; the invocation
