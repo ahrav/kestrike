@@ -1415,11 +1415,10 @@ impl Mappings {
         let directory = HeldDirectory::open(parent)?;
         let file = Self::installed_in(&directory, name, bytes, false, None)?;
         let installed = directory.links(name, &file);
-        let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
-            directory.readable()
-        }));
-        let answer = Self::confirmed(installed, synced.map_err(Unsynced::error));
-        Ok((file, answer))
+        let opened = step(RecordStep::DirectoryOpen, move || directory.readable());
+        let ran = opened.is_ok();
+        let synced = Self::synced(opened).map_err(|failed| Unsynced::error(failed, ran));
+        Ok((file, Self::confirmed(installed, synced)))
     }
 
     /// Replaces the entry `name` of `directory` with `bytes` through the steps of
