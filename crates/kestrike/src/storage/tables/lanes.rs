@@ -184,7 +184,7 @@ impl<'t> Tables<'t> {
         live.insert_step.store(clock, Ordering::Relaxed);
         live.eligible.fetch_add(installed, Ordering::Relaxed);
         live.member_rows.fetch_add(rows, Ordering::Relaxed);
-        installed > 0 && self.state.note_deadline(earliest)
+        installed > 0 && self.note_restored(earliest)
     }
 }
 

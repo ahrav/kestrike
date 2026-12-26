@@ -30,7 +30,7 @@ fn publish(storage: &Storage<TestPlatform>, n: u8, deadline: u64) -> usize {
 
 /// As `ready`, with the index at a quarter load, so a table full of
 /// residents does not meet `IndexFull` under an unlucky hash key.
-fn roomy(slots: usize) -> Storage<TestPlatform> {
+pub(super) fn roomy(slots: usize) -> Storage<TestPlatform> {
     let slot_count = slots;
     let limits = [slots];
     let fills = [2usize];
@@ -51,11 +51,11 @@ fn roomy(slots: usize) -> Storage<TestPlatform> {
     storage
 }
 
-fn expire(storage: &Storage<TestPlatform>) -> super::expire::ExpiryReport {
+pub(super) fn expire(storage: &Storage<TestPlatform>) -> super::expire::ExpiryReport {
     storage.expire_step(&mut generous()).unwrap()
 }
 
-fn removed(report: &super::expire::ExpiryReport) -> Option<usize> {
+pub(super) fn removed(report: &super::expire::ExpiryReport) -> Option<usize> {
     match report.commit {
         Some(Commit::Evicted { victim, .. }) => Some(victim.slot_index()),
         _ => None,
@@ -63,7 +63,7 @@ fn removed(report: &super::expire::ExpiryReport) -> Option<usize> {
 }
 
 /// Queues `samples`, each in seconds.
-fn ticks(storage: &Storage<TestPlatform>, samples: &[Option<u64>]) {
+pub(super) fn ticks(storage: &Storage<TestPlatform>, samples: &[Option<u64>]) {
     let scaled: Vec<Option<u64>> = samples
         .iter()
         .map(|sample| sample.map(|s| s * SECOND))
@@ -72,7 +72,7 @@ fn ticks(storage: &Storage<TestPlatform>, samples: &[Option<u64>]) {
 }
 
 /// The domain's in-flight count and the volume's expiry cursor.
-fn in_flight_and_cursor(storage: &Storage<TestPlatform>) -> (u32, usize) {
+pub(super) fn in_flight_and_cursor(storage: &Storage<TestPlatform>) -> (u32, usize) {
     let live = storage.live_pool().unwrap();
     let mut access = live.lock().unwrap();
     let tables = access.tables();
@@ -80,7 +80,7 @@ fn in_flight_and_cursor(storage: &Storage<TestPlatform>) -> (u32, usize) {
 }
 
 /// The pool's deadline bound.
-fn earliest_deadline(storage: &Storage<TestPlatform>) -> u32 {
+pub(super) fn earliest_deadline(storage: &Storage<TestPlatform>) -> u32 {
     let live = storage.live_pool().unwrap();
     let mut access = live.lock().unwrap();
     let bound = access.tables().state.earliest_deadline;
@@ -405,10 +405,14 @@ fn a_run_wraps_within_one_call_and_stops_at_its_funded_limit() {
         .collect();
     assert_eq!(slots, [0, 1, 2], "the fixture's slots");
     ticks(&storage, &[Some(50), Some(50)]);
+    // A cursor set by hand passes slots the zone's pass never visited, so
+    // the move gives up the least that pass has gathered.
     let set_cursor = |at: usize| {
         let live = storage.live_pool().unwrap();
         let mut access = live.lock().unwrap();
-        access.tables().state.cursor_expiry = at;
+        let tables = access.tables();
+        tables.state.cursor_expiry = at;
+        tables.state.zone_earliest = 0;
     };
     let four = SELECT_MIN + storage.commit_bundle() + 3 * SELECT_PER_VISIT;
     // From slot 5: slots 5, 6, 7 and 0 are funded; slot 1's expired

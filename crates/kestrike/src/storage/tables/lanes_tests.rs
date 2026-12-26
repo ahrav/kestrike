@@ -94,7 +94,7 @@ fn serial(tables: &mut Tables<'_>, live: &Pool, restored: &Restored) {
     };
     tables.bind_naming(slot, restored.key, restored.expiry, naming);
     live.capture_insert(&capture, slot);
-    if tables.state.note_deadline(restored.expires_at_s) {
+    if tables.note_deadline(slot, restored.expires_at_s) {
         live.publish_deadline_bound(tables.state.earliest_deadline);
     }
     let installed =
@@ -186,8 +186,19 @@ fn parallel(
 fn snapshot(storage: &Storage<TestPlatform>) -> Vec<Vec<u64>> {
     let live = storage.live_pool().unwrap();
     let mut access = live.lock().unwrap();
-    let tables = access.tables();
+    let mut tables = access.tables();
     let records = live.records();
+    // Either install leaves every zone's bound at or below the deadline of each resident the zone holds, a zone being
+    // 512 slots.
+    for (slot, record) in records.iter().enumerate() {
+        if word::state(record.ident.load(Ordering::Relaxed)) == SlotState::Resident {
+            let (bound, deadline) = (tables.expiry_zones()[slot / 512], record.expires_at_s());
+            assert!(
+                bound <= deadline,
+                "slot {slot}: zone bound {bound} above deadline {deadline}"
+            );
+        }
+    }
     let atomics = |words: &[std::sync::atomic::AtomicU64]| {
         words
             .iter()

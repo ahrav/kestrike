@@ -810,6 +810,8 @@ mod tests {
             place(32, 1, slots);
             place(8, 8, slots);
             place(4, 4, slots);
+            // One least deadline per zone of 512 slots.
+            place(4, 4, slots.div_ceil(512));
             place(8, 8, slots);
             place(8, 8, slots);
             place(8, 8, slots);
