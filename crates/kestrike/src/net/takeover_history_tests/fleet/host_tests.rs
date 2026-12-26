@@ -16617,9 +16617,10 @@ fn a_get_no_owner_answers_ends_at_its_client_s_wait_one_ladder_behind_its_admiss
         );
         let before = serving.client.fetch_report();
         let events = fleet.cells[at].world.events.len();
-        let settled = fleet.neighbours.len();
+        let work = |fleet: &Fleet<'_>| (fleet.cycles.work.served, fleet.cycles.work.interrupted);
+        let (settled, counted) = (fleet.neighbours.len(), work(fleet));
         let sent = fleet.round;
-        fleet.send(live, at, n, Purpose::Neighbour);
+        fleet.send(live, at, n, Purpose::Background);
         assert_eq!(
             fleet.flights.len(),
             1,
@@ -16659,9 +16660,11 @@ fn a_get_no_owner_answers_ends_at_its_client_s_wait_one_ladder_behind_its_admiss
             (u64::from(fetch.attempts), 1, 1),
             "the client sent the GET again once for each attempt of its ladder, and its wait decided that GET alone"
         );
-        let gets = fleet.neighbours[settled..].iter();
-        let gets: Vec<_> = gets.map(|get| (get.at, get.served)).collect();
-        assert_eq!(gets, [(at, false)], "the GET settles unserved");
+        assert_eq!(
+            (fleet.neighbours.len(), work(fleet)),
+            (settled, counted),
+            "the GET settles unserved, as no watch GET and with no interruption by the fleet"
+        );
         assert_eq!(
             serving.duty_exit,
             Some(Exit::Rerun(Rerun::Planned)),
