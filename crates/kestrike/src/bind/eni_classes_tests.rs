@@ -906,7 +906,7 @@ fn a_name_that_another_device_took_ahead_of_the_capture_hands_out_no_class() {
     let metadata = FakeMetadata::new();
     let manifest = Fixture::manifest_of(&binder.host);
     let request = eni_bind(&metadata, &manifest);
-    let (bound, _, classes) = binder.bind_listed(&request);
+    let (bound, _, classes, _) = binder.bind_listed(&request);
     assert!(
         matches!(bound, Err(BindError::Eni(EniError::Management))),
         "{bound:?}"
@@ -921,7 +921,7 @@ fn a_name_that_another_device_took_ahead_of_the_capture_hands_out_no_class() {
     let ahead = super::replay_control::ahead_of("captureRead", move || {
         std::fs::write(&taken, "0a:11:22:33:44:99\n").unwrap();
     });
-    let (bound, _, classes) = binder.bind_listed(&request);
+    let (bound, _, classes, _) = binder.bind_listed(&request);
     drop(ahead);
     assert_eq!(
         std::fs::read_to_string(&address).unwrap(),
