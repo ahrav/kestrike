@@ -105,6 +105,9 @@ pub(super) struct Capture {
     /// log. `viewed_behind_look` clears `looked` when it observes that a view submitted after that read has
     /// completed. Each pass start also clears `looked`.
     looked: Option<u64>,
+    /// `looks` counts time-ceiling starts that read the slot list and the log.
+    #[cfg(test)]
+    pub(super) looks: u64,
     /// The last walk's copy, emptied: the next walk fills the chunks it reserved under the budget.
     pub(super) spare: Cut,
     /// The unit buffers of the last stage and the kept buffers it did not take, which the next encode writes before
@@ -319,6 +322,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             publish_due: false,
             serving_due: false,
             looked: None,
+            #[cfg(test)]
+            looks: 0,
             spare: Cut::new(),
             kept: Vec::new(),
             yielding: false,
@@ -422,7 +427,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// Starts a pass when the policy is due, the tenure open reached `Opened`, the last view read this tenure's
     /// shard record, and the set is on the owner thread. A start that `CeilingNeedsChange` defers restarts the
     /// policy's ceiling and leaves the pass idle; a busy capture mutex at the read of the log keeps the start owed.
-    /// A refused start waits one view period. A halted tenure
+    /// A refused start waits one view period. `StartBehindView` holds a start that the time ceiling alone makes due
+    /// over a changed membership, while the set holds a free slot, until a view submitted after the start's first
+    /// read of the log completes. Each turn between that read and the completion returns before the slot list and
+    /// the capture mutex. A halted tenure
     /// refuses every later start from the first turn on which one is due. The log reopen's placement, owed after an
     /// open that settled with the log closed, takes the capture mutex before the start and shares its outcomes: a
     /// busy mutex keeps the start owed, and a poisoned mutex or a closed storage refuses every later start.
@@ -468,6 +476,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let due = now >= capture.start_at
             && (capture.policy).due(nanos(now), planned_restart, fill_stopped);
         if ready && due && !planned && !serving_due {
+            if self.awaits_view() {
+                return Pass::Idle;
+            }
+            #[cfg(test)]
+            {
+                self.counts().looks += 1;
+            }
             let free = matches!(&self.possible, Set::Here(set) if set.free_slot().is_some());
             match self.checkpoint_current(owner) {
                 Ok(true) => {
@@ -561,6 +576,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
             None => Ok(false),
         }
+    }
+
+    /// `StartBehindView` keeps the start idle until a view submitted after the first log read completes.
+    fn awaits_view(&self) -> bool {
+        let completed = self.views - u64::from(self.viewing.is_some());
+        (self.capture.as_ref())
+            .and_then(|capture| capture.looked)
+            .is_some_and(|looked| completed <= looked)
     }
 
     /// `viewed_behind_look` stores the count of submitted views in an empty `looked`, returns `true` once a view

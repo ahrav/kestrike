@@ -788,6 +788,65 @@ fn a_start_with_no_free_slot_behind_an_idle_ceiling_is_refused_ahead_of_any_late
     });
 }
 
+/// A removal behind the tenure's first Publish makes the next time ceiling's start wait for a record view. The wait
+/// reads the slot list and the log on its first turn and on the turn that starts the pass.
+#[test]
+fn a_view_wait_reads_the_log_on_its_first_turn_and_on_the_turn_of_its_release() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties(&stage, Some(policy_every(CEILING_US * 1_000)));
+        let storage = stage.storage;
+        let looks_of = |duties: &CaptureDuties<'_>| duties.capture.as_ref().unwrap().looks;
+        let (mut changed, mut looks) = (false, Vec::new());
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let due = changed && idle(&duties) && duties.capture_due(now) == Some(true);
+                let before = looks_of(&duties);
+                let exit = duties.turn(owner, now);
+                if duties.open != Open::Opened {
+                    return exit;
+                }
+                tick_fills(storage, now);
+                if due {
+                    looks.push(looks_of(&duties) - before);
+                    ended.set(!idle(&duties));
+                }
+                if published(&duties) == 1 && idle(&duties) && !changed {
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let invalidated = owner.invalidate(&object_key(4), 4, &mut budget);
+                    let removed = invalidated.map(|invalidation| invalidation.removed.is_some());
+                    assert_eq!(removed, Ok(true), "object 4 is resident");
+                    changed = true;
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            published(&duties),
+            1,
+            "the second pass started and has not published"
+        );
+        assert!(
+            looks.len() >= 4,
+            "premise: the wait spans turns between its first and its last: {looks:?}"
+        );
+        let (first, last) = (looks[0], looks[looks.len() - 1]);
+        let between: u64 = looks[1..looks.len() - 1].iter().sum();
+        assert_eq!(
+            (first, between, last),
+            (1, 0, 1),
+            "the looks of the wait's first turn, of the turns between and of the turn that starts the pass; each \
+             turn's looks: {looks:?}"
+        );
+    });
+}
+
 /// What a planted stage refusal left: `roll_due` and the refused count on the turn of the plant, the turn time the
 /// refused pass ended, and the turn time the next pass started.
 struct Planted {
