@@ -232,7 +232,11 @@
 //!   words are refused, block SIGXFSZ on the calling thread ahead of what
 //!   they write and leave it blocked, so the line of a `check` and the
 //!   usage of refused words fail as a write at that limit too, and the
-//!   step ends at 1 or at 2. A `stop` that runs keeps the disposition and
+//!   step ends at 1 or at 2. The usage of refused words is a best effort
+//!   as a start's last lines are: a helper thread, which starts with the
+//!   calling thread's mask, writes it through a duplicate of the error
+//!   stream, and the step waits on it for at most `SAID`, so a line no
+//!   reader takes is lost and the step still ends at 2. A `stop` that runs keeps the disposition and
 //!   the mask it was started with, which its words inherit.
 //!
 //! A start is a hosted client's start: `serve` and `start-fail` call the
@@ -379,7 +383,8 @@ const TURN: Duration = Duration::from_millis(50);
 /// accept, to send its frame whole.
 const TOLD: Duration = Duration::from_secs(2);
 /// How long a start waits, behind its end record's publication, on the
-/// streams that take its last lines.
+/// streams that take its last lines, and how long a step whose words are
+/// refused waits on the error stream that takes its usage.
 const SAID: Duration = Duration::from_secs(2);
 /// The program's name, which opens each of its lines on the error stream.
 const PROGRAM: &str = "kestrike-client";
@@ -822,7 +827,11 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
                 "--mappings names the `mappings` file of kestrike-bind's directory".to_owned(),
             );
         }
-        let millis = |text: &str| number(text).map(Duration::from_millis);
+        // A WATCHED DEADLINE IS POSITIVE: the two deadline words are read by the rule the hosted configuration's validation holds their fields to, so a zero is a value its word does not take and is refused here, ahead of every effect of a start.
+        let deadline = |text: &str| {
+            let millis = number(text).map(Duration::from_millis);
+            millis.filter(|deadline| config::watchable(*deadline))
+        };
         let start = Start {
             state: words.path("--state")?,
             mappings,
@@ -847,8 +856,8 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
             port: words.parsed("--port", number)?,
             hugepage_dir: PathBuf::from(words.one("--hugepage-dir")?),
             budget: words.parsed("--engine-bytes", number)?,
-            recovery: words.parsed("--recovery-ms", millis)?,
-            teardown: words.parsed("--teardown-ms", millis)?,
+            recovery: words.parsed("--recovery-ms", deadline)?,
+            teardown: words.parsed("--teardown-ms", deadline)?,
             dma: words
                 .parsed("--no-iommu", |posture| match posture {
                     "allowed" => Some(true),
@@ -1548,7 +1557,8 @@ impl Supervisor for Parked {
 /// Writes `line` on the error stream. A case's line goes through the print
 /// family, which the test harness captures with the case's own output, and
 /// first to the case's listener where it set one. A start under its guard
-/// writes no line this way: SIGNAL gives its lines to a helper thread.
+/// writes no line this way: SIGNAL gives its lines to a helper thread, as
+/// it gives the usage of refused words.
 fn complain(line: impl Display) {
     #[cfg(test)]
     {
@@ -2665,7 +2675,8 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
 
 /// Runs the step `args` name, with `notify` as the service manager's notify
 /// socket, and returns the program's status: 0 by STATUS, 1 for a step that
-/// could not run or ended otherwise, 2 for words the program refuses. A
+/// could not run or ended otherwise, 2 for words the program refuses, whose
+/// usage is a best effort the call waits on for at most `SAID`. A
 /// `check`, a request word, a `check requests` and a call with refused
 /// words leave SIGXFSZ blocked on the
 /// calling thread.
@@ -2679,9 +2690,13 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
     let step = match parse(args) {
         Ok(step) => step,
         Err(error) => {
-            // SIGNAL: the usage goes out with SIGXFSZ blocked on this thread, so a line that meets the file size limit fails as a write and the refused words end at 2. A thread whose mask the kernel did not change writes no line.
-            if file_size_signal_blocked() {
-                complain(format_args!("{error}\n{USAGE}"));
+            // SIGNAL: the usage goes out with SIGXFSZ blocked on this thread, whose mask the line's helper thread starts with, so a line that meets the file size limit fails as a write and the refused words end at 2. A thread whose mask the kernel did not change writes no line.
+            // STATUS: the line is a best effort, as a start's last lines are. A helper thread writes it through a duplicate of the error stream, and this thread waits on it for at most `SAID`, so a stream whose reader takes no byte keeps the line and never the status.
+            if file_size_signal_blocked()
+                && let Ok(err) = std::io::stderr().as_fd().try_clone_to_owned()
+            {
+                let line = format!("{PROGRAM}: {error}\n{USAGE}\n");
+                let _ = within(SAID, move || File::from(err).write_all(line.as_bytes()));
             }
             return 2;
         }

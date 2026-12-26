@@ -125,7 +125,11 @@
 //! pools. Words those checks refuse end the start at 1 with an `end`
 //! record whose `failed` reads `unstarted`, with one exception: where the
 //! words give the arena no valid configuration, `failed` reads `Arena`,
-//! the arena's stage, though no stage ran. The start's table holds eight
+//! the arena's stage, though no stage ran. A `--recovery-ms` or a
+//! `--teardown-ms` of zero ends earlier: the program refuses it where it
+//! reads the word, by the rule the hosted configuration holds its
+//! deadlines to, and the start exits 2 with the usage line before any
+//! effect, as for any value a word does not take. The start's table holds eight
 //! requests, or `--slots` of them where that is more, of 48 bytes of
 //! metadata and 262,144 of body each, which its
 //! budget is charged first; its client's batch is `--batch`, held under
@@ -429,8 +433,11 @@
 //! `check:status`, `check:fill`, `check:put`, `check:get`, `check:miss`,
 //! `check:concurrent`. It exits 0 once the line went out, as `check` does.
 //!
-//! Every step exits 2 for words it refuses, with the usage line, before any
-//! effect. A start, a stop and a check exit 1 where the step could not run
+//! Every step exits 2 for words it refuses, a start's deadline word of zero
+//! among them, with the usage line, before any
+//! effect. The usage line is a best effort: the step waits at most two
+//! seconds on an error stream that does not take the line, and exits 2
+//! whether or not the line went out. A start, a stop and a check exit 1 where the step could not run
 //! or ended otherwise than its rule for 0 asks, with the reason on the
 //! error stream, but for a start that parks, which does not exit; for a start that ran, the `END` line and the `end` record
 //! hold the facts, and their `ok` reads `true` only by the rule.
