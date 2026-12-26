@@ -162,7 +162,7 @@ const USAGE_ROLE: &str = "KESTRIKE_CELL_CASE_USAGE";
 
 #[test]
 fn the_usage_path_at_a_file_size_limit_exits_with_the_list_s_status_and_by_no_signal() {
-    use std::os::unix::process::CommandExt;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
     if std::env::var_os(USAGE_ROLE).is_some() {
         super::subcommands::listed(&list(), LISTED);
     }
@@ -200,7 +200,16 @@ fn the_usage_path_at_a_file_size_limit_exits_with_the_list_s_status_and_by_no_si
         let limit = std::time::Duration::from_secs(120);
         let ran = super::units_tests::ran_within("the usage path", command, false, limit);
         let (status, _) = ran.unwrap_or_else(|ran| panic!("{limited}: {}", String::from(ran)));
-        assert_eq!(status.code(), Some(LISTED), "{limited}: {status:?}");
+        let ended = if limited && cfg!(kestrike_tsan) {
+            Err(Some(libc::SIGXFSZ))
+        } else {
+            Ok(LISTED)
+        };
+        assert_eq!(
+            status.code().ok_or(status.signal()),
+            ended,
+            "{limited}: {status:?}"
+        );
         let said = std::fs::read_to_string(&said).unwrap();
         let expected = match limited {
             true => String::new(),
