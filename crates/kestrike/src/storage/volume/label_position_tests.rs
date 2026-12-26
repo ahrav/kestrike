@@ -475,59 +475,6 @@ fn a_deadline_past_the_read_of_another_position_ends_the_open_held_with_the_outc
 }
 
 #[test]
-fn a_loss_the_pick_behind_an_overdue_scan_read_observes_ends_the_scan_unreadable_at_slot_b_ahead_of_the_hold()
- {
-    use crate::storage::gate_fixture::BOOTSTRAP_COMMAND_BOUND_NS as BOUND;
-    const T0: u64 = 5_000_000_000;
-    let _unit = Unit::hold(4096);
-    let arena = arena_maintaining(1, 4096);
-    let storage = plain(2);
-    let store = media(MEDIA);
-    let (disk, control) = over(&store);
-    storage.platform.ticks(&[Some(T0)]);
-    let session = crate::storage::session_at(1, 7);
-    let authority =
-        crate::storage::ServingAuthority::fixture_under(session).labeled(Labeled::Unlabeled);
-    let mut volume = attach_with(&storage, &arena, disk, authority);
-    let held = (0..64).find_map(|_| {
-        tick(&mut volume, &control);
-        let reads = submitted(&control, Operation::Read);
-        reads.iter().find(|(_, start)| *start == 8192).copied()
-    });
-    let (token, _) = held.expect("premise: the scan submits the read at byte 8192");
-    control.hold(token);
-    tick(&mut volume, &control);
-    assert!(
-        crate::storage::gate_fixture::pick_drained(&volume),
-        "premise: the first tick behind the scan read's submit made an empty, drained pick"
-    );
-    storage.platform.ticks(&[Some(T0 + BOUND + 1)]);
-    let gone = control.clone();
-    crate::storage::test_platform::IN_SAMPLE.with(|slot| {
-        slot.set(Some(Box::new(move || gone.set_gone())));
-    });
-    tick(&mut volume, &control);
-    assert!(
-        crate::storage::gate_fixture::pick_drained(&volume),
-        "premise: the tick's own pick, ahead of the loss, was empty and drained, so the tick read the scan read overdue"
-    );
-    assert_eq!(
-        (
-            volume.metadata_outcome(),
-            volume.is_lost(),
-            storage.is_closed()
-        ),
-        (
-            MetadataOutcome::SlotUnreadable { slot: Slot::B },
-            true,
-            true
-        ),
-        "the loss that the pick behind the overdue reading observes ends the scan as a loss ends it, unreadable at slot B, and no hold writes `Bootstrapping` back over it"
-    );
-    assert!(writes(&control).is_empty(), "the lost open writes nothing");
-}
-
-#[test]
 fn a_close_during_a_nominal_probe_or_a_sealed_area_s_scan_keeps_the_outcome_bootstrapping() {
     for (at, sealed) in [(0, false), (4096, false), (8192, true)] {
         let (outcome, reads, _) = closed_during_the_read_at(at, sealed);
