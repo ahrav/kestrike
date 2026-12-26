@@ -1294,11 +1294,11 @@ fn serving_clock(time: &Rc<Cell<u64>>) -> Box<dyn crate::storage::ServingClock> 
     })
 }
 
-struct Acquired<'a, 'c, 'r, D: Disk> {
+struct Acquired<'a, 'r, 'c, D: Disk> {
     tenure: Tenure<'a, TestPlatform, D>,
     control: SimControl,
     time: Rc<Cell<u64>>,
-    renewal: Option<&'c mut Renewal<'r>>,
+    renewal: Option<&'r mut Renewal<'c>>,
 }
 
 fn served<D: Disk>(

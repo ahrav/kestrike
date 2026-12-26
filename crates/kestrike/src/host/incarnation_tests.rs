@@ -6477,8 +6477,8 @@ fn a_vetting_step_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_
 }
 
 /// The controls of the case above. A vetting step whose capture drops in quiet leaves each path that does not
-/// call it as a step that admits leaves it: a retired role and a refused reach park behind the stop of their
-/// transport, an unnamed role ends its wait at its stop request, and the refused periods end on
+/// call it as a step that admits leaves it: a retired role, behind another shard's name too, and a refused
+/// reach park behind the stop of their transport, an unnamed role ends its wait at its stop request, and the refused periods end on
 /// their fault with no stop; the step is not called and its capture drops once. A restart role and a fresh role
 /// call the step once, and its capture drops once, with that call.
 #[test]
@@ -8858,7 +8858,7 @@ fn a_connect_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_refus
 fn ended_unwound(ran: &Ran, commands: usize) -> Result<(), &'static str> {
     let unwound = Exit::Rerun(Rerun::Unwound);
     let Some(ending) = &ran.ending else {
-        return Err("the incarnation left no ending");
+        return Err("the incarnation returned no end");
     };
     if ending.exit != unwound || ending.open != Opening::Refused(Cause::Exit(unwound)) {
         return Err("the end is another than a refused open of the unwind's exit");
