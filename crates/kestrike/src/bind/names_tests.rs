@@ -188,13 +188,17 @@ fn refusal_beside(files: &[(&str, &str)]) -> Option<(String, usize, &'static str
 /// `tic` inside it. The last line needs no line feed, an entry may stand behind spaces and tabs, and a drop-in
 /// file is judged as its kind's own file is. Each name the stock files give a protocol, a scope or a table is
 /// built into `ip`, but for `openr` and for the table `unspec`, and is refused at another value; a table named
-/// `local` at 7 would have the binder read a route of table 7 as the kernel's own entry of an address.
+/// `local` at 7 would have the binder read a route of table 7 as the kernel's own entry of an address. A file
+/// that gives protocol 4 or scope 253 another name takes `static` or `link` out of `ip`'s table, which prints
+/// the built-in name before it reads the file and looks a word up behind it, so a replay of the recorded name
+/// would fail on every run.
 #[test]
 fn each_construct_outside_the_closed_form_is_refused_by_its_file_and_its_line() {
     let number = "a number outside the form or its range";
     let form = "a line outside the form";
     let name = "a name that spells a number";
     let built_in = "a built-in name at another value";
+    let slot = "a built-in value under another name";
     let unread = "an entry that cannot be read";
     let long = format!("#{}\n", "x".repeat(510));
     let large = "#\n".repeat(32_768) + "#";
@@ -219,6 +223,8 @@ fn each_construct_outside_the_closed_form_is_refused_by_its_file_and_its_line() 
         ("rt_realms", "7\t+0x10\n", 1, name),
         ("rt_protos", "4\tstatic\n3\tstatic\n", 2, built_in),
         ("rt_tables", "7\tlocal\n", 1, built_in),
+        ("rt_protos", "4\tadmin\n", 1, slot),
+        ("rt_scopes", "253\tonsite\n", 1, slot),
         ("rt_realms", "1\ta\n# b\n2\ta\n", 3, "a name at two values"),
         ("rt_tables", "7\tall\n", 1, "a table named all"),
         ("rt_tables", "7\tall", 1, "a table named all"),
