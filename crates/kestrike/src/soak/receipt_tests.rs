@@ -3743,6 +3743,12 @@ fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_fi
                 (first, behind_first, second),
             )
         });
+        // A dropped `Receipt` leaves its output thread to close the receipt's descriptor, and the receipt's lock
+        // stays held until that close. The probe's `try_lock` succeeds once the lock is free for the open through
+        // `link`.
+        super::super::acceptance_tests::until("the receipt's lock was never released", || {
+            fs::File::open(&receipt).is_ok_and(|probe| probe.try_lock().is_ok())
+        });
         (opened, fs::read(&receipt).ok())
     });
     remove(&state);
