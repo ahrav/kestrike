@@ -1,11 +1,13 @@
-//! [`saturation`] reads a measure run's samples file and counts the get rows of its saturation phase.
+//! [`saturation`] reads a measure run's samples file and counts the get rows of its saturation phase
+//! and the `mismatched` get rows of every phase.
 //!
 //! The file opens with a header line that begins `{"form":1,` and ends `}`. The five phases follow in
 //! the writer's order `load`, `steady`, `saturation`, `restart`, `refill`, each as an opening line
 //! `{"phase":NAME,"begin_us":N}` (with `,"command_us":N` before its brace for a commanded phase), its
 //! rows `[intended_us,start_us,end_us,"op",key,bytes,"outcome"]` and a closing line
 //! `{"phase":NAME,"end_us":N}`. A number matches `0|[1-9][0-9]*`. A row's op is `get`, with an outcome
-//! of `hit`, `miss`, `refused` or `error`, or `fill`, with an outcome of `acked`, `refused` or `error`.
+//! of `hit`, `miss`, `refused`, `error` or `mismatched`, or `fill`, with an outcome of `acked`,
+//! `refused` or `error`.
 //!
 //! The reader returns a fault for a line of another form, invalid UTF-8, a line longer than
 //! [`LINE_LIMIT`] bytes before its line feed, an unterminated last line, a row outside a phase, a get
@@ -19,7 +21,7 @@ use std::io::{BufRead, Read};
 pub(crate) const LINE_LIMIT: usize = 4096;
 
 const SATURATION: &str = "saturation";
-const GETS: [&str; 4] = ["hit", "miss", "refused", "error"];
+const GETS: [&str; 5] = ["hit", "miss", "refused", "error", "mismatched"];
 const FILLS: [&str; 3] = ["acked", "refused", "error"];
 
 /// The get rows of the saturation phase, counted by outcome.
@@ -30,6 +32,10 @@ pub(crate) struct Saturation {
     pub(crate) errors: u64,
     /// The 1-based line of the first get row that reads `error`.
     pub(crate) first_error: Option<u64>,
+    /// The get rows of all phases that read `mismatched`.
+    pub(crate) mismatched: u64,
+    /// The 1-based line of the first get row that reads `mismatched`.
+    pub(crate) first_mismatched: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,7 +120,15 @@ pub(crate) fn saturation(mut reader: impl BufRead) -> Result<Saturation, Fault> 
                 Some("load" | "refill") if op == "get" => {
                     return Err(fault("a get row in a phase that holds fills alone"));
                 }
-                Some(SATURATION) if op == "get" => counted.count(outcome, number),
+                Some(phase) if op == "get" => {
+                    if outcome == "mismatched" {
+                        counted.mismatched = counted.mismatched.saturating_add(1);
+                        counted.first_mismatched.get_or_insert(number);
+                    }
+                    if phase == SATURATION {
+                        counted.count(outcome, number);
+                    }
+                }
                 Some(_) => {}
             },
         }
