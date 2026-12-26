@@ -6299,7 +6299,7 @@ fn a_cap_below_the_shard_count_is_reported_and_a_slotless_shard_reads_census_ful
             crate::storage::store_tests::target_now(&fixture.store, shard(1)),
             &roomy(host(1)),
             |_| None,
-            |_| false,
+            |_, _| false,
         )
         .unwrap();
     warm(&mut fixture, 2);
@@ -6411,7 +6411,7 @@ fn a_shard_read_failure_beside_a_read_census_keeps_the_census_and_its_in_flight_
             crate::storage::store_tests::target_now(&fixture.store, shard(1)),
             &roomy(host(3)),
             |_| None,
-            |_| false,
+            |_, _| false,
         )
         .unwrap();
     warm(&mut fixture, 2);

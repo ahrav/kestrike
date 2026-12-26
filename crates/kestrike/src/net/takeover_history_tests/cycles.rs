@@ -813,7 +813,7 @@ fn designated_as(world: &World, host: Host) -> Result<(), String> {
             crate::storage::store_tests::target_now(&world.records, shard()),
             &roomy(host),
             |_| None,
-            |other| other != host,
+            |_, other| other != host,
         )
         .map_err(|refusal| format!("reserve: {refusal:?}"))?;
     reconciler

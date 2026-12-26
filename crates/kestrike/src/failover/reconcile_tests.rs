@@ -2613,7 +2613,7 @@ fn a_reservation_behind_the_owner_s_fenced_end_takes_no_slot_for_an_attach_the_m
             crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(SPARE)),
             |_| None,
-            |_| false,
+            |_, _| false,
         );
         let listed = store.0.borrow().current(&Key::Standbys(ZONE)).is_some();
         assert_eq!(listed, slot, "{free} free rows: {reserved:?}");
@@ -3293,7 +3293,7 @@ fn a_standby_attach_conflicts_before_any_write_once_no_sequence_number_is_left()
             crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(SPARE)),
             |_| None,
-            |_| false
+            |_, _| false
         ),
         Err(ReconcileError::Population(PopulationRefusal::Closed))
     );
@@ -3377,7 +3377,7 @@ fn a_derived_key_a_recorded_pair_holds_opens_no_attach() {
             crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(SPARE)),
             |_| None,
-            |_| false
+            |_, _| false
         ),
         Err(ReconcileError::Population(PopulationRefusal::Closed))
     );
@@ -4754,7 +4754,7 @@ fn slot_for(store: &Shared, candidate: u64) -> Slot {
             crate::storage::store_tests::target_now(store, sid()),
             &roomy(host(candidate)),
             |_| None,
-            |h| h != host(candidate),
+            |_, h| h != host(candidate),
         )
         .unwrap()
 }
@@ -4816,7 +4816,7 @@ fn report_claims_change_no_reservation() {
             crate::storage::store_tests::target_now(store, sid()),
             &report,
             known,
-            |_| false,
+            |_, _| false,
         );
         assert_eq!(records(store), before, "no shard or volume write");
         (admitted, slot, census_held(store))
@@ -4977,7 +4977,7 @@ fn a_designation_names_an_enrolled_standby_and_replaces_it() {
                 crate::storage::store_tests::target_now(&store, sid()),
                 &roomy(host(candidate)),
                 |_| None,
-                |h| h != host(candidate)
+                |_, h| h != host(candidate)
             ),
             Err(ReconcileError::Population(refusal)),
             "{candidate}"
@@ -5046,7 +5046,7 @@ fn a_designation_names_an_enrolled_standby_and_replaces_it() {
             crate::storage::store_tests::target_now(&unbumped, sid()),
             &roomy(host(first)),
             |_| None,
-            |_| false
+            |_, _| false
         ),
         Err(ReconcileError::Population(PopulationRefusal::Ineligible))
     );
@@ -5124,7 +5124,7 @@ fn a_reserve_at_a_moved_target_refuses_stale_before_any_census_write() {
             target,
             &roomy(host(first)),
             |_| None,
-            |_| false,
+            |_, _| false,
         )
     };
     let held = |store: &Shared| crate::storage::store_tests::target_now(store, sid());
@@ -5220,7 +5220,7 @@ fn a_stale_reconciler_cannot_replace_a_newer_designation() {
             crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(candidate)),
             |_| None,
-            |h| Some(h.get()) == lost,
+            |_, h| Some(h.get()) == lost,
         )
     };
     let first = reserve(x, None).unwrap();
@@ -5266,7 +5266,7 @@ fn a_reserved_host_whose_attach_failed_releases_its_slot_on_the_callers_evidence
             crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(candidate)),
             |_| None,
-            |h| Some(h.get()) == failed,
+            |_, h| Some(h.get()) == failed,
         )
     };
     let stranded = reserve(x, None).unwrap();
@@ -5348,7 +5348,7 @@ fn release_reads_the_shard_after_the_census() {
     let mut releasing =
         Reconciler::new(Client::open(AsReconciler(hook), MemLog::default()).unwrap());
     assert_eq!(
-        releasing.release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+        releasing.release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
         Ok(true)
     );
     assert_eq!(census_held(&store).slot(sid()), entry_of(&store, x));
@@ -5371,14 +5371,14 @@ fn release_drops_only_the_entry_its_caller_judged() {
     let other_target = entry_of(&store, first).unwrap();
     for judged in [other_host, other_target] {
         assert_eq!(
-            reconciler(&store).release(&gate, ZONE, sid(), judged, |_| false),
+            reconciler(&store).release(&gate, ZONE, sid(), judged, |_, _| false),
             Ok(true),
             "{judged:?}"
         );
         assert_eq!(census_held(&store).slot(sid()), Some(listed));
     }
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), listed, |_| false),
+        reconciler(&store).release(&gate, ZONE, sid(), listed, |_, _| false),
         Ok(false)
     );
     assert_eq!(census_held(&store).slot(sid()), None);
@@ -5899,7 +5899,7 @@ fn reserve_refuses_a_live_unenrolled_attach_at_a_full_pair_set() {
             crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(y)),
             |_| None,
-            |_| false,
+            |_, _| false,
         )
     };
     let before = commits(&store, Key::Volume(active));
@@ -5938,7 +5938,7 @@ fn a_failed_replacement_attach_leaves_no_attach_for_a_new_host() {
             crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(x)),
             |_| None,
-            |h| h == host(y),
+            |_, h| h == host(y),
         )
         .unwrap();
     reconciler(&store)
@@ -5964,7 +5964,7 @@ fn a_failed_replacement_attach_leaves_no_attach_for_a_new_host() {
             crate::storage::store_tests::target_now(&store, sid()),
             &roomy(host(z)),
             |_| None,
-            gone
+            |_, host| gone(host)
         ),
         Err(ReconcileError::Population(PopulationRefusal::Closed))
     );
@@ -6069,7 +6069,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
     let one = Population { cap: 1 };
     let absent = entry_of(&store, SPARE + 1).unwrap();
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), absent, |_| false),
+        reconciler(&store).release(&gate, ZONE, sid(), absent, |_, _| false),
         Ok(false),
         "an AZ with no census lists no shard"
     );
@@ -6083,7 +6083,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             crate::storage::store_tests::target_now(&store, sid()),
             &starved,
             |_| None,
-            live
+            |_, host| live(host)
         ),
         Err(ReconcileError::Population(PopulationRefusal::Headroom))
     );
@@ -6108,7 +6108,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
-            live
+            |_, host| live(host)
         ),
         condition
     );
@@ -6123,7 +6123,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
-            live
+            |_, host| live(host)
         ),
         full
     );
@@ -6144,7 +6144,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
                 crate::storage::store_tests::target_now(&racing, third),
                 &roomy(host(SPARE + 3)),
                 |_| None,
-                |_| false,
+                |_, _| false,
             )
             .unwrap();
     });
@@ -6159,7 +6159,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
-            live
+            |_, host| live(host)
         ),
         condition
     );
@@ -6173,19 +6173,19 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
-            live
+            |_, host| live(host)
         ),
         full
     );
     assert_eq!(census_held(&store).len(), 2);
 
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
         Ok(true)
     );
     bump(&store);
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
         Ok(true),
         "a host with a live attach of the active volume keeps its entry across the bump"
     );
@@ -6212,19 +6212,19 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
     let mut releasing =
         Reconciler::new(Client::open(AsReconciler(hook), MemLog::default()).unwrap());
     assert_eq!(
-        releasing.release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+        releasing.release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
         Err(ReconcileError::Store(StoreError::Refused(
             Refusal::Condition
         )))
     );
     assert_eq!(census_held(&store).slot(sid()), entry_of(&store, SPARE + 1));
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
         Ok(true)
     );
     bump(&store);
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
         Ok(false)
     );
     let slot = loser
@@ -6237,7 +6237,7 @@ fn concurrent_reservations_share_one_census_under_the_cap() {
             crate::storage::store_tests::target_now(&store, other),
             &candidate,
             |_| None,
-            live,
+            |_, host| live(host),
         )
         .unwrap();
     assert_eq!((slot.shard(), slot.host()), (other, host(SPARE + 2)));
@@ -6266,7 +6266,7 @@ fn a_restarted_reconciler_converges_on_one_reservation() {
                 crate::storage::store_tests::target_now(&store, sid()),
                 &roomy(host(SPARE + 1)),
                 |_| None,
-                |_| false,
+                |_, _| false,
             )
         };
         let slot = unknown_then_retry(&store, RESERVE_WRITE, arm, reserve).unwrap();
@@ -6280,7 +6280,7 @@ fn a_restarted_reconciler_converges_on_one_reservation() {
         reconciler(&store).designate(&gate, &slot, active).unwrap();
         bump(&store);
         assert_eq!(
-            reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+            reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
             Ok(true),
             "{arm:?}"
         );
@@ -12389,7 +12389,7 @@ fn end_attach_ends_only_a_third_hosts_attach() {
     crate::failover::takeover::tests::designate(&store, None);
     bump(&store);
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
         Ok(true),
         "the census entry of a host whose attach is live stays"
     );
@@ -12449,7 +12449,7 @@ fn end_attach_ends_only_a_third_hosts_attach() {
     );
     assert_eq!(commits(&store, Key::Volume(active)), written);
     assert_eq!(
-        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_| false),
+        reconciler(&store).release(&gate, ZONE, sid(), slot_held(&store), |_, _| false),
         Ok(false),
         "the ended host's entry leaves as a host with no live attach"
     );
@@ -12666,7 +12666,7 @@ fn a_designation_racing_the_end_is_reported_and_retires_nothing() {
             crate::storage::store_tests::target_now(store, sid()),
             &roomy(host(fresh)),
             |_| None,
-            |_| false,
+            |_, _| false,
         )
     };
     let control = standby_world(&[SPARE], &[SPARE]);
@@ -15356,7 +15356,7 @@ fn a_reservation_refuses_an_active_volume_whose_record_names_another_shard_befor
             target,
             &roomy(host(candidate)),
             |_| None,
-            |_| false,
+            |_, _| false,
         ))
         .map(|slot| (slot.target(), slot.host()));
         let reservation = match passes {

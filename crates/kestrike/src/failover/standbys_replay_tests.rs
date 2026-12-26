@@ -955,7 +955,7 @@ impl Replay<'_> {
                         target,
                         &report,
                         known,
-                        lost,
+                        |_, host| lost(host),
                     );
                     if let Ok(slot) = &reserved {
                         *out.lock().unwrap() = Some(*slot);
@@ -992,7 +992,13 @@ impl Replay<'_> {
                     }
                 };
                 Op::start(move |proxy| {
-                    match Reconciler::new(open(proxy)).release(&gate(), zone, shard, held, lost) {
+                    match Reconciler::new(open(proxy)).release(
+                        &gate(),
+                        zone,
+                        shard,
+                        held,
+                        |_, host| lost(host),
+                    ) {
                         Ok(true) => "listed".into(),
                         Ok(false) => "unlisted".into(),
                         released => outcome(released),

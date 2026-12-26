@@ -2676,6 +2676,7 @@
             "failover::zone_loop::tests::survey::a_bare_displaced_entry_that_choose_refuses_leaves_its_in_flight_unit_to_other_starts",
             "failover::zone_loop::tests::survey::a_bare_slot_whose_host_cannot_take_a_new_attach_plans_no_attach_record",
             "failover::zone_loop::tests::survey::a_census_entry_host_at_the_unhealthy_count_fails_for_its_slot_and_gets_no_capacity_end",
+            "failover::zone_loop::tests::actuate::a_reservation_reads_a_slot_host_s_unhealthy_count_by_the_record_its_step_reads",
             "failover::zone_loop::tests::survey::a_host_whose_report_states_a_refused_local_check_takes_no_reservation_and_fails_for_its_slot",
             "failover::zone_loop::tests::survey::a_census_slot_host_that_shows_a_standing_machine_takes_no_attach_record_and_no_attach_request",
             "failover::zone_loop::tests::survey::a_census_slot_host_whose_entry_is_gone_plans_a_new_attach_entry",

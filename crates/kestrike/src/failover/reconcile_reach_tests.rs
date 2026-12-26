@@ -123,7 +123,7 @@ fn run(store: &Shared, inputs: &Inputs, name: &str, stale_target: bool) -> Run {
             target,
             &roomy(host(SPARE)),
             |_| None,
-            |_| false,
+            |_, _| false,
         )),
         "designate" => step(steps.designate(&gate, &inputs.slot, active)),
         "add_spare" => step(steps.add_spare(sid(), target, &inputs.attached)),
@@ -710,7 +710,7 @@ fn release_refuses_a_single_reach_shard_behind_its_shard_read_and_keeps_the_cens
         };
         let before = all_commits(&store);
         let recorder = Recorder::new(&store);
-        let answer = recorded(&recorder).release(&gate, ZONE, sid(), held, |_| true);
+        let answer = recorded(&recorder).release(&gate, ZONE, sid(), held, |_, _| true);
         let requests = recorder.take();
         if reach == Reach::Shared {
             assert_eq!(answer, Ok(false));

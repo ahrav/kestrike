@@ -2509,7 +2509,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         target: Target,
         candidate: &HostReport,
         known: impl Fn(Shard) -> Option<ActiveVolume>,
-        lost: impl Fn(Host) -> bool,
+        lost: impl Fn(&ShardRecord, Host) -> bool,
     ) -> Result<Slot, ReconcileError> {
         let key = Key::Standbys(zone);
         let held = match self.client.read_census(key, &self.census) {
@@ -2540,7 +2540,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let empty = Census::empty(zone);
         let census = held.as_ref().map_or(&empty, |r| r.value());
         let lost = |host| {
-            lost(host)
+            lost(record.value(), host)
                 || standby_ended(record.value(), held_volume, host)
                 || own_entry_closed(held_volume, host)
         };
@@ -2579,7 +2579,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         zone: Zone,
         shard: Shard,
         held: Entry,
-        lost: impl Fn(Host) -> bool,
+        lost: impl Fn(&ShardRecord, Host) -> bool,
     ) -> Result<bool, ReconcileError> {
         let census = match self.client.read_census(Key::Standbys(zone), &self.census) {
             Err(StoreError::Absent) => return Ok(false),
@@ -2595,7 +2595,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let volume = self
             .client
             .read::<VolumeRecord>(Key::Volume(record.value().active))?;
-        let live = |host| !lost(host) && volume.value().live(host).is_some();
+        let live = |host| !lost(record.value(), host) && volume.value().live(host).is_some();
         let (kept, listed) = match census.value().released(record.value(), live) {
             Some(next) => (self.client.replace(&census, next)?, false),
             None => {

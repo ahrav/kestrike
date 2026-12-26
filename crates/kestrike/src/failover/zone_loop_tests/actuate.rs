@@ -703,7 +703,7 @@ impl Cell {
             crate::storage::store_tests::target_now(self.store(), shard(1)),
             &report,
             |_| None,
-            lost,
+            |_, host| lost(host),
         );
         assert_eq!(slot.unwrap().host(), next);
         next
@@ -1509,6 +1509,58 @@ fn two_loops_racing_at_the_census_designate_one_host() {
     cell.clean();
 }
 
+#[test]
+fn a_reservation_reads_a_slot_host_s_unhealthy_count_by_the_record_its_step_reads() {
+    use crate::failover::report::Health;
+    let mut cell = Cell::new(6, 1);
+    let (hook, after) = (Hook::default(), After::default());
+    let other = Cell::open(&cell.fixture, &cell.faults, &hook, &after, &cell.bounds);
+    let second = Rc::new(RefCell::new(other));
+    let gate = StandbyGate::qualified();
+    let mut raced = None;
+    for _ in 0..200 {
+        let mine = cell.survey();
+        let directory = Ok(cell.fixture.directory());
+        (second.borrow_mut()).survey(directory, &mut cell.fixture.world, cell.now_us);
+        let slot = census_of(cell.store()).and_then(|census| census.slot(shard(1)));
+        let Some(first) = slot.map(|slot| slot.host) else {
+            cell.actuate(&mine);
+            cell.after_actuate();
+            continue;
+        };
+        let health = &mut cell.fixture.health;
+        health.entry(first.get()).or_insert(Health::Unhealthy);
+        let enrolled = cell.volume(1).enrolled(first).is_some();
+        let reserves = |step: &Step| match *step {
+            Step::Reserve { host, .. } if host != first => Some(host),
+            _ => None,
+        };
+        let next = mine.plan().steps.iter().find_map(reserves);
+        if let Some(next) = next.filter(|_| enrolled) {
+            assert_eq!(cell.shard(1).standby, None);
+            cell.fixture.health.remove(&first.get());
+            for number in 1..=cell.fixture.hosts {
+                cell.fixture.publish(number, &[]);
+            }
+            let directory = Ok(cell.fixture.directory());
+            let theirs =
+                (second.borrow_mut()).survey(directory, &mut cell.fixture.world, cell.now_us);
+            let world = &mut cell.fixture.world;
+            let named = (second.borrow_mut()).actuate(&gate, &theirs, cell.now_us, world);
+            assert_eq!(cell.shard(1).standby, Some(first), "{named:?}");
+            raced = Some((first, next, cell.actuate(&mine)));
+            break;
+        }
+        cell.actuate(&mine);
+        cell.after_actuate();
+    }
+    let (first, next, outcomes) =
+        raced.expect("a reservation of another host at the slot host's unhealthy count");
+    assert_ne!(first, next);
+    let slot = census_of(cell.store()).and_then(|census| census.slot(shard(1)));
+    assert_eq!(slot.map(|slot| slot.host), Some(first), "{outcomes:?}");
+}
+
 /// C71: a second loop reads the designated host lost and moves the census slot between `designate`'s census read and
 /// its shard write. The designation commits by its exact-version write over the unchanged shard read, so the shard
 /// names a standby whose census slot names another host, at the same generation, owner and active volume. The next
@@ -1543,7 +1595,7 @@ fn a_slot_moved_inside_a_designation_leaves_a_named_standby_the_slots_host_repla
                 crate::storage::store_tests::target_now(&store, shard(1)),
                 &report,
                 |_| None,
-                |h| h == first,
+                |_, h| h == first,
             );
             assert_eq!(slot.unwrap().host(), next);
         }),
@@ -2787,7 +2839,7 @@ fn a_release_drops_the_owners_stale_slot_and_waits_on_a_retargeted_one() {
                 crate::storage::store_tests::target_now(cell.store(), shard(1)),
                 &report,
                 |_| None,
-                |_| false,
+                |_, _| false,
             );
             kept = Some(slot.unwrap().host());
         }
@@ -3040,7 +3092,7 @@ fn a_reservation_refused_by_a_full_or_taken_census_writes_nothing() {
             crate::storage::store_tests::target_now(cell.store(), at),
             &report,
             |_| None,
-            |_| false,
+            |_, _| false,
         );
         held.unwrap();
         let before = cell.store().0.borrow().commit_count(&Key::Standbys(ZONE));
@@ -3336,7 +3388,7 @@ fn a_step_planned_before_its_slot_took_a_later_target_waits_for_the_next_survey(
             crate::storage::store_tests::target_now(cell.store(), shard(1)),
             &report,
             |_| None,
-            |_| false,
+            |_, _| false,
         );
         let slot = slot.unwrap();
         assert_eq!((slot.host(), slot.target()), (candidate, bumped));
@@ -3532,7 +3584,7 @@ fn assert_a_release_keeps_a_slot_reserved_after_the_survey(recorded: bool) {
         crate::storage::store_tests::target_now(cell.store(), shard(1)),
         &report,
         |_| None,
-        |_| false,
+        |_, _| false,
     );
     let reserved = slot.unwrap().target();
     if recorded {

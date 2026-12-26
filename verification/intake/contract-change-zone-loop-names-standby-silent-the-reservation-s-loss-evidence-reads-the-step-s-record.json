@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-names-standby-silent-the-reservation-s-loss-evidence-reads-the-step-s-record",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry in the clause on the unhealthy count as the reservation's loss evidence. The clause read \"with the count as the reservation's loss evidence (Tick::lost in failover/zone_loop/actuate.rs), so the plan reserves another host\". It reads \"with the count as the reservation's loss evidence (Tick::lost in failover/zone_loop/actuate.rs), which the Reserve and Release steps judge against the shard record that the step reads, a host that another loop named standby behind the survey keeping its census entry, so the plan reserves another host\". Reconciler::reserve and Reconciler::release hand their loss evidence the shard record they read, and Tick::lost reads from that record whether the host is the named standby. The slot clock's timeout and the silent reading take the same value: the timeout and the count hold for a host that record does not name, and the silent reading for a host that both that record and the surveyed one name. Every other clause stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry",
+    "reason": "Its invariant states the reading in \"judge against the shard record that the step reads\". The listed case failover::zone_loop::tests::actuate::a_reservation_reads_a_slot_host_s_unhealthy_count_by_the_record_its_step_reads runs two loops over one store: the first surveys an enrolled slot host at the unhealthy count and plans the reservation of another host, the second names the slot host standby behind that survey, and the first loop's Reserve step leaves the census entry with the named standby. With the name read from the surveyed record the step moves the entry to the other host, one run on an aarch64 host. LIMITS: the case drives the unhealthy count. The slot clock's timeout reads the same value in the same function, and no case of two loops drives it: in the scenes at hand the plan holds the End of a timed-out host ahead of the Reserve, and that End's refusal over the named standby holds the Reserve of the same call."
+  }
+}

@@ -471,7 +471,7 @@ fn a_full_census_reads_full_and_one_free_slot_reserves() {
                 crate::storage::store_tests::target_now(&fixture.store, shard),
                 &candidate,
                 |_| None,
-                |_| false,
+                |_, _| false,
             )
             .unwrap();
         warm(&mut fixture, 12);
@@ -1207,7 +1207,7 @@ fn a_held_census_slot_under_a_later_state_reads_by_its_exposure() {
                     crate::storage::store_tests::target_now(&fixture.store, shard),
                     &roomy(host(4)),
                     |_| None,
-                    |_| false,
+                    |_, _| false,
                 )
                 .unwrap();
         }
@@ -1289,7 +1289,7 @@ fn a_census_slot_with_no_record_reads_unread_beside_a_whole_store_read() {
                     crate::storage::store_tests::target_now(&source.store, Shard::new(2).unwrap()),
                     &roomy(host(4)),
                     |_| None,
-                    |_| false,
+                    |_, _| false,
                 )
                 .unwrap();
             let key = Key::Standbys(ZONE);

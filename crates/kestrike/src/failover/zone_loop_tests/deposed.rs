@@ -456,7 +456,7 @@ fn a_reserved_deposed_owner_takes_no_step_on_a_report_older_than_the_takeover() 
         target,
         &report,
         |_| None,
-        |_| false,
+        |_, _| false,
     );
     assert_eq!(slot.unwrap().host(), deposed);
     for _ in 0..2 {

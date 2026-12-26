@@ -995,7 +995,7 @@ fn a_live_rival_reserved_behind_the_survey_keeps_the_slot_from_a_silent_standby_
         crate::storage::store_tests::target_now(cell.store(), shard(1)),
         &crate::failover::standbys::tests::roomy(rival),
         |_| None,
-        |host| host == silent,
+        |_, host| host == silent,
     );
     reserved.unwrap();
     let outcomes = cell.actuate(&survey);

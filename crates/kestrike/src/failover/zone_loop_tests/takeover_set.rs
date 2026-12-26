@@ -1280,7 +1280,7 @@ fn a_new_attach_is_admitted_exactly_where_each_owed_mark_keeps_a_row_behind_it()
                 Target::of(&cell.shard(1)),
                 &crate::failover::standbys::tests::roomy(fresh),
                 |_| None,
-                |_| true,
+                |_, _| true,
             );
             let closed = Err(ReconcileError::Population(Refusal::Closed));
             assert_eq!(reserved, closed, "{name}: the reservation");
