@@ -92,8 +92,9 @@
 //!   so an activation record, of any tenure, changes nothing it decides.
 //! - LAST-READ-JUDGED: in the lineage arm step 9 fences the pages and reads the warm source of the record the shard
 //!   read behind Report #2 returned, so the arm completes only over the record its own bump committed or a record
-//!   the store client's writers could leave behind it ([`judge_last_read`]). Step 1's checks of a record judge that
-//!   read's record again ahead of step 9, in step 1's order: a cut or a suffix end past the journal's bound and
+//!   the store client's writers could leave behind it ([`judge_last_read`]). Step 1's checks of the journal's bound
+//!   and of a suffix-only record judge that read's record again ahead of step 9, and behind them step 2's two last
+//!   checks, of the named checkpoint and of the page cap (`completable`): a cut or a suffix end past the bound and
 //!   suffixes with no checkpoint refuse as the arm's confirmation ([`Lineage::Confirm`] of [`Check::PastLimit`] and
 //!   of [`Check::SuffixOnly`]), and so does a checkpoint the volume record's layout cannot hold ([`Check::Named`]),
 //!   since none of the three carries a recovery hint alone; a page cap below the encoded empty page refuses
@@ -1189,9 +1190,10 @@ pub(crate) enum LastRead<C> {
 
 /// LAST-READ-JUDGED: judges `read`, the record a takeover's or a lineage arm's last shard read returned at the
 /// tenure its own write made, against `committed`, the record that write committed. The completion fences
-/// `read`'s pages and reads its warm source, so `read` passes step 1's checks of a record again, in step 1's
-/// order: the bound of `ShardRecord::within_limit`, a checkpoint wherever it names suffixes, and `completable`,
-/// the two checks the calling sequence makes of the named checkpoint and of the page cap. Behind them `read` is
+/// `read`'s pages and reads its warm source, so `read` passes again the checks of a record that the sequence made
+/// ahead of its write, in their order: step 1's two, the bound of `ShardRecord::within_limit` and a checkpoint
+/// wherever it names suffixes, and then `completable`, the calling sequence's two checks of the named checkpoint
+/// and of the page cap, which the takeover makes in its step 1 and the restart in its step 2. Behind them `read` is
 /// held to the successor rule against `committed` ([`Record::succeeds`]), the rule the store client holds each
 /// replacement of its own to: the shard, the page count, the page cap, the namespace and the reach are
 /// `committed`'s, the checkpoint and the cut are `committed`'s or later ones, and the suffixes extend
