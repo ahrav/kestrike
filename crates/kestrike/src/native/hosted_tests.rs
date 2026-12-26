@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::{File, Permissions};
 use std::io::{BufRead, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{SocketAddr, UnixDatagram};
@@ -4499,6 +4499,226 @@ fn a_bound_past_the_clock_s_range_answers_none_and_runs_no_job() {
     };
     assert_eq!(within(Duration::MAX, job), None);
     assert!(!ran.load(Ordering::SeqCst), "the job did not run");
+}
+
+const TERMINAL: &str = "native::hosted_tests::a_line_to_a_terminal_that_stops_background_writers_goes_out_and_stops_no_writer";
+const SHOWN: Duration = Duration::from_secs(10);
+const LINE: &str = "a line from a background group\n";
+const WRITER_STOPPED: i32 = 21;
+const PREMISE_FAILED: i32 = 22;
+const WRITER_OVERDUE: i32 = 23;
+const WRITER_FAILED: i32 = 24;
+const LINE_UNSHOWN: i32 = 25;
+
+fn plainly_written(mut terminal: File) -> i32 {
+    i32::from(terminal.write_all(LINE.as_bytes()).is_err())
+}
+
+fn written_by_the_helper(terminal: File) -> i32 {
+    let written = within(SHOWN, move || {
+        let mut terminal = terminal;
+        terminal.write_all(LINE.as_bytes())
+    });
+    i32::from(!matches!(written, Some(Ok(()))))
+}
+
+fn on_standard_error(terminal: &File) -> bool {
+    // SAFETY: `terminal` is an open descriptor, and `dup2` repoints descriptor 2 of the calling process alone.
+    unsafe { libc::dup2(terminal.as_raw_fd(), 2) == 2 }
+}
+
+fn written_by_the_park(terminal: File) -> i32 {
+    use crate::storage::device::connect::{HELD, hold};
+    if !on_standard_error(&terminal) {
+        return PREMISE_FAILED;
+    }
+    // SAFETY: `_exit` takes its status by value and ends the calling process.
+    HELD.set(Some(Box::new(|_| unsafe { libc::_exit(0) })));
+    hold(LINE.trim_end())
+}
+
+fn written_by_the_echo(terminal: File) -> i32 {
+    if !on_standard_error(&terminal) {
+        return PREMISE_FAILED;
+    }
+    super::env::echo(LINE);
+    0
+}
+
+fn written_from_a_background_group(write: fn(File) -> i32, shown: &str) -> i32 {
+    let mut name = [0 as libc::c_char; 64];
+    // SAFETY: `name` is writable for the length `ptsname_r` is given and holds a NUL-terminated path where the
+    // call returns 0, `modes` is a writable `termios`, and each descriptor is one the calls above it opened.
+    let (master, terminal) = unsafe {
+        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        let led = libc::setsid() != -1
+            && libc::signal(libc::SIGHUP, libc::SIG_IGN) != libc::SIG_ERR
+            && master >= 0
+            && libc::grantpt(master) == 0
+            && libc::unlockpt(master) == 0
+            && libc::ptsname_r(master, name.as_mut_ptr(), name.len()) == 0
+            && libc::fcntl(master, libc::F_SETFL, libc::O_NONBLOCK) == 0;
+        let terminal = if led {
+            libc::open(name.as_ptr(), libc::O_RDWR)
+        } else {
+            -1
+        };
+        let mut modes = std::mem::zeroed::<libc::termios>();
+        let stops = terminal >= 0 && libc::tcgetattr(terminal, &mut modes) == 0 && {
+            modes.c_lflag |= libc::TOSTOP;
+            libc::tcsetattr(terminal, libc::TCSANOW, &modes) == 0
+        };
+        if !stops || libc::tcgetpgrp(terminal) != libc::getpgrp() {
+            return PREMISE_FAILED;
+        }
+        (File::from_raw_fd(master), File::from_raw_fd(terminal))
+    };
+    // SAFETY: the child calls `write` only if `armed` and passes either branch's status to `_exit`.
+    let writer = unsafe { libc::fork() };
+    if writer == 0 {
+        // SAFETY: `sigemptyset` initializes `set` ahead of `sigaddset` and `pthread_sigmask`, which read it, and a
+        // null old mask is valid.
+        let armed = unsafe {
+            let mut set = std::mem::zeroed::<libc::sigset_t>();
+            libc::setpgid(0, 0) == 0
+                && libc::sigemptyset(&mut set) == 0
+                && libc::sigaddset(&mut set, libc::SIGTTOU) == 0
+                && libc::signal(libc::SIGTTOU, libc::SIG_DFL) != libc::SIG_ERR
+                && libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) == 0
+        };
+        let status = if armed {
+            write(terminal)
+        } else {
+            PREMISE_FAILED
+        };
+        // SAFETY: `_exit` takes its status by value and ends the calling process.
+        unsafe { libc::_exit(status) }
+    }
+    if writer < 0 {
+        return PREMISE_FAILED;
+    }
+    let until = Instant::now() + SHOWN;
+    let mut status = 0;
+    loop {
+        // SAFETY: `status` is a writable `c_int`, and `writer` is this process's unreaped child.
+        let waited = unsafe { libc::waitpid(writer, &mut status, libc::WUNTRACED | libc::WNOHANG) };
+        let stopped = waited == writer && libc::WIFSTOPPED(status);
+        if waited == writer && !stopped {
+            break;
+        }
+        if waited == 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        if waited >= 0 {
+            // SAFETY: `writer` is positive and names this process's unreaped child.
+            unsafe {
+                libc::kill(writer, libc::SIGKILL);
+                libc::waitpid(writer, &mut status, 0);
+            }
+        }
+        return if stopped {
+            WRITER_STOPPED
+        } else {
+            WRITER_OVERDUE
+        };
+    }
+    if !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
+        return WRITER_FAILED;
+    }
+    let (mut master, until, mut seen) = (master, Instant::now() + SHOWN, Vec::new());
+    loop {
+        let mut part = [0; 4096];
+        if let Ok(taken) = std::io::Read::read(&mut master, &mut part) {
+            seen.extend_from_slice(&part[..taken]);
+        }
+        if String::from_utf8_lossy(&seen).replace("\r\n", "\n") == shown {
+            return 0;
+        }
+        if Instant::now() >= until {
+            return LINE_UNSHOWN;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_line_to_a_terminal_that_stops_background_writers_goes_out_and_stops_no_writer() {
+    crate::exact_child::run(TERMINAL, DEADLINE, || {
+        let notice = format!(
+            "kestrike: {}; custody stays held until the host is contained\n",
+            LINE.trim_end()
+        );
+        let rows: [(&str, fn(File) -> i32, &str, i32); 4] = [
+            ("a plain write", plainly_written, LINE, WRITER_STOPPED),
+            ("the lines' helper", written_by_the_helper, LINE, 0),
+            ("the park's notice", written_by_the_park, &notice, 0),
+            ("the native log's echo", written_by_the_echo, LINE, 0),
+        ];
+        for (writer, write, shown, ends) in rows {
+            let until = Instant::now() + 3 * SHOWN;
+            let led = || written_from_a_background_group(write, shown);
+            let ended = crate::bind::configfs_pin_tests::in_a_copy_by(until, led);
+            assert_eq!(
+                ended, ends,
+                "{writer}: status 21 is a writer that SIGTTOU stopped, 22 a failed premise of the terminal, of \
+                 the group or of the signal, 23 a writer past its bound, 24 a writer that ended otherwise than \
+                 at 0, 25 a terminal that shows other bytes than the writer's line"
+            );
+        }
+    });
+}
+
+const UNMASKED: &str =
+    "native::hosted_tests::a_helper_whose_mask_call_the_kernel_refuses_runs_no_job";
+
+#[test]
+fn a_helper_whose_mask_call_the_kernel_refuses_runs_no_job() {
+    crate::exact_child::run(UNMASKED, DEADLINE, || {
+        let ran = Arc::new(AtomicBool::new(false));
+        let job = || {
+            let ran = Arc::clone(&ran);
+            move || ran.store(true, Ordering::SeqCst)
+        };
+        assert_eq!(within(DEADLINE, job()), Some(()), "the control");
+        assert!(ran.swap(false, Ordering::SeqCst), "the control's job ran");
+        let statement = |code: u32, k: u32| libc::sock_filter {
+            code: code as u16,
+            jt: 0,
+            jf: 0,
+            k,
+        };
+        let equal = |k: u32, jf: u8| libc::sock_filter {
+            code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
+            jt: 0,
+            jf,
+            k,
+        };
+        let load = |at: u32| statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, at);
+        let refused = libc::SECCOMP_RET_ERRNO | (libc::EPERM as u32 & libc::SECCOMP_RET_DATA);
+        // `seccomp_data` holds the system call's number at offset 0, the low word of its first argument at
+        // offset 16 and the two words of its third argument at offsets 32 and 36 on little-endian aarch64 and
+        // x86-64. The filter refuses each `rt_sigprocmask` that blocks signals and passes a null old mask.
+        let filter = [
+            load(0),
+            equal(libc::SYS_rt_sigprocmask as u32, 7),
+            load(16),
+            equal(libc::SIG_BLOCK as u32, 5),
+            load(32),
+            equal(0, 3),
+            load(36),
+            equal(0, 1),
+            statement(libc::BPF_RET, refused),
+            statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+        ];
+        crate::seccomp::install(&filter, 0);
+        assert!(
+            !super::write_signals_blocked(),
+            "premise: the filter refuses the mask call of the write signals"
+        );
+        assert_eq!(within(DEADLINE, job()), None, "under the refused mask call");
+        assert!(!ran.load(Ordering::SeqCst), "the job did not run");
+    });
 }
 
 /// A served start whose ready goes unreported while its error stream is a

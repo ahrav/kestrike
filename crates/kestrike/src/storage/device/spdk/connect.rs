@@ -23,6 +23,7 @@ use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
 use crate::native::{
     ArenaRegistration, Kept, RegistrationError, Reserved, Supervisor, Unregistered, Watchdog,
+    write_signals_blocked,
 };
 use crate::storage::device::{
     CommandTable, DeviceAcceptance, Disk, QuiesceProgress, QuiesceStatus, ReservationLimits,
@@ -593,14 +594,7 @@ thread_local! {
 /// standard error
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
 pub(crate) fn hold(why: &str) -> ! {
-    let mut signals = crate::net::serving::only(libc::SIGXFSZ);
-    // SAFETY: `signals` is an initialized set and `SIGPIPE` is a signal's number; a null old mask is valid, and
-    // `pthread_sigmask` changes the mask of the calling thread alone.
-    let blocked = unsafe {
-        libc::sigaddset(&mut signals, libc::SIGPIPE) == 0
-            && libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut()) == 0
-    };
-    if blocked {
+    if write_signals_blocked() {
         let _ = writeln!(
             std::io::stderr().lock(),
             "kestrike: {why}; custody stays held until the host is contained"

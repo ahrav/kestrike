@@ -285,6 +285,7 @@ use super::dataplane::DataplaneError;
 use super::dma::DmaPolicy;
 use super::env::{Environment, Reservation};
 use super::watchdog::Supervisor;
+use super::write_signals_blocked;
 use crate::bind::{
     HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, Trusted,
 };
@@ -1645,6 +1646,10 @@ pub(crate) fn answered<T>(until: Instant, job: impl FnOnce() -> T, done: &mpsc::
 /// thread's wait did not take and for one that unwound. `None` as well
 /// where the helper thread could not start and for a `bound` past the
 /// clock's range: the job is not run then, and it is dropped here.
+///
+/// The helper thread blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself
+/// before it runs `job` ([`write_signals_blocked`]). If that mask call
+/// fails, the helper drops `job` and `within` returns `None`.
 pub(crate) fn within<T: Send + 'static>(
     bound: Duration,
     job: impl FnOnce() -> T + Send + 'static,
@@ -1652,8 +1657,13 @@ pub(crate) fn within<T: Send + 'static>(
     let until = Instant::now().checked_add(bound)?;
     let (done, returned) = mpsc::sync_channel(1);
     let helper = std::thread::Builder::new().name(format!("{PROGRAM}-lines"));
+    let masked = move || {
+        if write_signals_blocked() {
+            answered(until, job, &done);
+        }
+    };
     // The thread's handle is dropped unjoined.
-    helper.spawn(move || answered(until, job, &done)).ok()?;
+    helper.spawn(masked).ok()?;
     let left = until.saturating_duration_since(Instant::now());
     returned.recv_timeout(left).ok()
 }
