@@ -369,8 +369,10 @@ records what the host holds now and prescribes no act: this guide holds no mutat
 
 A C1 record is the record that step C1 keeps for an entry in `{evidence_store}`, under the entry's key (writer host,
 shard, volume, `entries.tenure`). A handler is one execution of step C1 for one arrival. Two arrivals that one person
-or one program takes at the same time are two handlers, and each names itself with its own time: a claim or a naming
-whose time this execution did not write is another handler's, whatever name it carries. The record holds the claim that created it; each alarm record and handoff record attached to
+or one program takes at the same time are two handlers. A handler names itself by the person or the program and by the
+arrival it acts for, with its own time, so no two handlers write one name with one time: a claim or a naming whose
+name or time this execution did not write is another handler's. The record holds the claim that created it; each alarm
+record and handoff record attached to
 it, with the fields read for the entry and their classification; each naming of a handler that completes it, with its
 time; one current reference at most; each other reference as evidence, with what it is: a follow-up's, a send's beside
 a current reference or beside the same reference marked unverified, a reference marked unverified, or the reference
@@ -720,10 +722,12 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   where every earlier check passes. Where the probe's reader cannot open the segment or the marker device at its
   construction, it takes one reading and waits for none as well: that input stays absent for the reader's life, so
   read 3 is recorded as failed at that reading. Each host read of this step, the read of the host's architecture
-  and reads 1 and 2 beside read 3, has read 3's bound, counted from the read's start, and `{answer_wait}` in its
-  place where the change named no bound, or a bound of zero: a host read that has given no answer once its bound
-  has passed counts as unanswered, is recorded as unanswered with the bound and holds up no escalation, and read
-  3's own line at the end of a wait that reached the bound is its answer, recorded as failed as stated above.
+  and reads 1 and 2 beside read 3, has for its bound read 3's bound and one `{answer_wait}` behind it, counted from
+  the read's start, and of `{answer_wait}` alone where the change named no bound, or a bound of zero. The probe prints
+  reads 1 to 3 together once its wait has ended, so the one `{answer_wait}` is the time of that print, and each line
+  of it is its read's answer: read 3's line at the end of a wait that reached its bound is recorded as failed as
+  stated above. A host read that has given no answer once its own bound has passed counts as unanswered, is recorded
+  as unanswered with the bound and holds up no escalation.
   Where the host reads run side by side, one bound covers them all, counted from the start of the first. The read
   of the deployment's records takes the same bound: where it has given no answer once its bound has passed, the
   records count as records that cannot be read, the escalation carries those words and the read holds up no
@@ -741,7 +745,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   and the write of the send's reference
   or of its unknown outcome. That sum leaves out the
   write of a send's reference as evidence where the conditional write of it as the current reference
-  changed nothing, the handler's own time between those waits and any difference between two handlers' clocks, so a
+  changed nothing, a return to acts 6 to 8 that a read ahead of a send calls for while the naming stands, the
+  handler's own time between those waits and any difference between two handlers' clocks, so a
   naming can
   end at its bound while its handler still works: the read ahead of a send then holds back a send as the Deviation
   states, the follow-up behind a send with no reference and act 7's follow-up, which take no such read, can go out
