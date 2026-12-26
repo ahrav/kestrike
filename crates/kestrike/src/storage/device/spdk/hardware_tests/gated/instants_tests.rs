@@ -85,19 +85,17 @@ fn a_kind_of_damage_reaches_the_unit_alone_and_arms_and_sizes_nothing() {
     ];
     for (word, kind) in words {
         // A stream's variables beside a kind are not read.
-        let read = given(&[("INSTANT", word), ("STREAM_ROUNDS", "0")]).unwrap();
-        let expected = Given {
-            kind: Some(kind),
-            ..Given::default()
-        };
-        assert_eq!(read, expected);
-        let passed = ("KESTRIKE_CELL_INSTANT".to_owned(), word.to_owned());
-        assert_eq!(read.passed(), [passed]);
+        let mut read = given(&[("INSTANT", word), ("STREAM_ROUNDS", "0")]).unwrap();
+        let read_as = (read.instant, read.kind, read.rounds);
+        assert_eq!(read_as, (None, Some(kind), Given::default().rounds));
+        let pair = |name: &str, held: &str| (format!("KESTRIKE_CELL_{name}"), held.to_owned());
+        assert_eq!(read.passed(), [pair("INSTANT", word)]);
         assert_eq!(read.streamed(), 0);
+        assert_eq!(Armed::of((&base, 1), &read), None, "{word}");
+        read.endings = true;
         assert_eq!(
-            Armed::of((&base, 1), &read),
-            None,
-            "{word}: no armed record"
+            read.passed(),
+            [pair("INSTANT", word), pair("ENDINGS", "record")]
         );
     }
 }
@@ -136,6 +134,9 @@ fn the_stream_s_variables_reach_the_unit_beside_streaming_alone_and_no_rounds_ar
             passed("STREAM_PACE_MS", "0"),
         ]
     );
+    let (mut recorded, record) = (streaming, vec![passed("ENDINGS", "record")]);
+    recorded.endings = true;
+    assert_eq!(recorded.passed(), [streaming.passed(), record].concat());
     let held = given(&[("INSTANT", "payload-write-outstanding"), stream[1]]).unwrap();
     assert_eq!(
         held.passed(),

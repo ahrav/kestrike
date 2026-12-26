@@ -648,10 +648,10 @@ fn past(exercise: &Exercise, acts: &Acts, (key, version): (u64, u64)) -> Result<
 fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_stream_is_no_result() {
     for whole in [false, true] {
         let given = Given {
-            kind: None,
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, acts) = (&cycle.exercise, &cycle.acts);
@@ -899,10 +899,10 @@ impl<C: Call> Call for Late<'_, C> {
 fn a_miss_of_the_owed_fill_that_the_ledger_lacks_fails_the_check_behind_a_streaming_fill_cut_at_its_limit()
  {
     let given = Given {
-        kind: None,
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
@@ -7044,10 +7044,10 @@ fn a_fourth_start_given_a_held_instant_or_streaming_is_held_to_the_start_directl
         let row = format!("{}, start 3 stopped cleanly: {clean}", instant.word());
         // Each start of the cycle is given the same instant and the same stream.
         let given = Given {
-            kind: None,
             instant: Some(instant),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let exercise = &cycle.exercise;
@@ -10674,10 +10674,10 @@ fn a_fill_exits_1_with_no_request_where_a_later_start_opens_between_its_read_of_
 fn a_stream_sends_no_refill_behind_a_ledger_that_is_not_the_whole_pattern_under_the_connected_session()
  {
     let given = Given {
-        kind: None,
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 0,
+        ..Given::default()
     };
     for row in ["whole", "a row less", "a row more", "another session"] {
         let cycle = Cycle::new();
@@ -10764,10 +10764,10 @@ fn a_stream_over_a_ledger_whose_every_key_ends_on_an_invalidation_returns_with_n
                 "premise: the ledger holds the pattern's four acts, and no key's last row is a fill"
             );
             let given = Given {
-                kind: None,
                 instant: Some(Instant::Streaming),
                 rounds: u64::MAX,
                 pace_ms: 0,
+                ..Given::default()
             };
             let (sent, paused) = (Cell::new(0), Cell::new(0));
             let noted = Noted::connected(Counting(&sent, SESSION), acts.clone(), SESSION);
@@ -11217,10 +11217,10 @@ fn a_fill_behind_its_relayed_instant_exits_0_on_a_call_with_no_reply_and_1_on_an
     ];
     for (error, expected) in errors {
         let given = Given {
-            kind: None,
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, sent) = (&cycle.exercise, cycle.acts.steps().count() as u64);
@@ -11276,10 +11276,10 @@ fn a_fill_exits_1_on_a_call_with_no_reply_ahead_of_the_flushed_instant_line_and_
 {
     for ahead in [true, false] {
         let given = Given {
-            kind: None,
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11388,10 +11388,10 @@ fn a_streaming_fill_publishes_no_ask_behind_an_acknowledgment_under_another_sess
     let half = (KEYS / 2).max(1);
     for foreign in [true, false] {
         let given = Given {
-            kind: None,
             instant: Some(Instant::Streaming),
             rounds: 2,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11448,10 +11448,10 @@ fn a_streaming_fill_publishes_no_ask_behind_an_acknowledgment_under_another_sess
 fn a_streaming_fill_relays_the_answer_to_its_own_ask_and_no_record_that_answers_another() {
     for stale in [true, false] {
         let given = Given {
-            kind: None,
             instant: Some(Instant::Streaming),
             rounds: 1,
             pace_ms: 1,
+            ..Given::default()
         };
         let cycle = Cycle::new();
         let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11556,10 +11556,10 @@ fn a_streaming_fill_publishes_its_ask_behind_the_acknowledgment_of_half_of_the_f
  {
     let half = usize::try_from(KEYS / 2).unwrap();
     let given = Given {
-        kind: None,
         instant: Some(Instant::Streaming),
         rounds: 1,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -11662,10 +11662,10 @@ fn a_fill_given_a_held_instant_behind_an_earlier_start_of_its_cycle_exits_2_ahea
 #[test]
 fn a_stream_sends_no_further_refill_once_the_fill_s_watcher_ended_with_an_error() {
     let given = Given {
-        kind: None,
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 0,
+        ..Given::default()
     };
     // The watcher's error is raised ahead of the stream, in the pause behind the third refill, or never.
     for lost in [Some(0), Some(3), None] {
@@ -11781,10 +11781,10 @@ impl std::io::Write for Refusing {
 #[test]
 fn a_streaming_fill_whose_relay_cannot_be_written_sends_no_refill_behind_its_pattern_and_exits_1() {
     let given = Given {
-        kind: None,
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, sent) = (&cycle.exercise, cycle.acts.steps().count() as u64);
@@ -11830,10 +11830,10 @@ fn a_streaming_fill_whose_relay_cannot_be_written_sends_no_refill_behind_its_pat
 #[test]
 fn a_streaming_fill_whose_ask_is_not_published_sends_no_refill_and_exits_1() {
     let given = Given {
-        kind: None,
         instant: Some(Instant::Streaming),
         rounds: 2,
         pace_ms: 1,
+        ..Given::default()
     };
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());

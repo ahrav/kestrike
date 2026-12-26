@@ -1416,6 +1416,30 @@ fn a_line_feed_comes_on_an_empty_status_end_and_one_alone_stands_unread() {
 }
 
 #[test]
+fn the_status_end_takes_no_blocking_write_once_its_first_line_feed_stands() {
+    let case = Case::new();
+    let words = ["3", "4", "sleep", "30"];
+    let mut hold = Hold::started(&case, &words, true, Stdio::null());
+    let read = hold.read_within(PROMPT, |bytes| !bytes.is_empty());
+    assert_eq!(
+        read.as_deref().and_then(<[u8]>::first),
+        Some(&b'\n'),
+        "the first line feed"
+    );
+    let writer = hold.writer.as_ref().expect("the status end's writer");
+    // SAFETY: `F_GETFL` reads the status flags of the live descriptor in `writer`.
+    let flags = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETFL, WORD) };
+    assert!(
+        flags != -1 && flags & libc::O_NONBLOCK != 0,
+        "a write of the tool to its status end can block: its flags are {flags:#o}"
+    );
+    hold.stop();
+    assert_eq!(hold.line_within(PROMPT).as_deref(), Some("143\n"));
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(143));
+}
+
+#[test]
 fn a_byte_on_the_stop_end_names_the_signal_of_the_answer() {
     own_proc();
     let legs: [(&[u8], i32); 5] = [

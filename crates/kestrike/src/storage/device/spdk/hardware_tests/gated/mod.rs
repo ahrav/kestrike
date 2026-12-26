@@ -14,6 +14,8 @@ pub(super) mod crash;
 mod crash_tests;
 pub(super) mod damage;
 mod damage_tests;
+mod endings;
+mod endings_tests;
 mod hold;
 mod hold_tests;
 mod instant;
