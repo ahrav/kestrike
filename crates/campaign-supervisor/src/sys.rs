@@ -4890,14 +4890,22 @@ pub(crate) mod tests {
             if data.args[2] != width {
                 return None;
             }
-            let waits = !seen.exists() && Instant::now() < deadline;
+            let written = seen.metadata().is_ok_and(|note| note.len() > 0);
+            let waits = !written && Instant::now() < deadline;
             Some(-i64::from(if waits { libc::EINTR } else { libc::EIO }))
         });
         let mut leader = quiet("/bin/sh");
-        leader.arg("-c").arg(format!(
-            "sleep 600 & echo $$ $! > '{0}.part' && mv '{0}.part' '{0}'; wait",
-            noted.display()
-        ));
+        // Behind the note, the leader and its helper stay in loops without a
+        // system call. A leader inside `wait` can reap the killed helper, and
+        // a kill during a reported `read` ends the listener. `ulimit` bounds
+        // the loops that no kill reaches.
+        leader
+            .args([
+                "-c",
+                "ulimit -t 60; while :; do :; done & echo $$ $! > \"$1\"; while :; do :; done",
+                "sh",
+            ])
+            .arg(&noted);
         let refused = super::spawn_leader(hooked(leader), None).unwrap_err();
         assert_eq!(refused.error.raw_os_error(), Some(libc::EIO), "{refused:?}");
         handed_back(&refused);
