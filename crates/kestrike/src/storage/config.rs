@@ -257,6 +257,11 @@ pub enum ConfigError {
         apart_units: u64,
         record_units: u64,
     },
+    ReadUnitsAboveApart {
+        read_units: u64,
+        apart_units: u64,
+        record_units: u64,
+    },
     SpareRightsOutOfRange {
         spare_rights: usize,
         object_rights: usize,
@@ -531,8 +536,15 @@ fn validate_volume(
                 record_units,
             });
         }
-        if marks.apart_units < record_units {
+        let Some(beside_a_victim) = marks.apart_units.checked_sub(record_units) else {
             return Err(ConfigError::ApartUnitsBelowLargest {
+                apart_units: marks.apart_units,
+                record_units,
+            });
+        };
+        if marks.read_units > beside_a_victim {
+            return Err(ConfigError::ReadUnitsAboveApart {
+                read_units: marks.read_units,
                 apart_units: marks.apart_units,
                 record_units,
             });

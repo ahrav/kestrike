@@ -1680,10 +1680,11 @@ fn observe_held(
         let units = tables.held_units(slot);
         tables.queue().release_evicted(slot, units);
         let held = u64::from(units);
+        let beside_a_victim = held.checked_add(pool.image.largest_units);
         if !resident
             && !tables.is_apart(slot)
             && held <= pool.image.read_limit
-            && tables.apart_fits(held, pool.image.apart_limit)
+            && beside_a_victim.is_some_and(|sum| tables.apart_fits(sum, pool.image.apart_limit))
         {
             tables.uncharge(slot, units, false);
             tables.charge_apart(slot, units);

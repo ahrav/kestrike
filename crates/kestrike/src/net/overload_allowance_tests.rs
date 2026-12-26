@@ -94,7 +94,7 @@ fn opened(scene: &Scene<'_, '_>, gets: &[RequestId]) -> usize {
     gets.iter().filter(open).count()
 }
 fn uploads_beside_one_open_get(owner: OwnerConfig, read_ops: u32) {
-    let storage = storage_apart(POOL, read_ops, LONG, (1, 1, 0), 8);
+    let storage = storage_apart(POOL, read_ops, LONG, (1, 2, 0), 8);
     let settings = (owner, true);
     let client = client_config(0);
     scene_built(
@@ -189,7 +189,7 @@ fn an_owner_with_fewer_backed_reads_than_request_slots_refuses_no_upload_for_a_g
 }
 #[test]
 fn a_reader_of_gets_and_acks_alone_keeps_no_upload_refused_across_the_refreshes_of_one_key() {
-    let storage = storage_apart(POOL, OWNER.request_slots, LONG, (1, 2, 0), 8);
+    let storage = storage_apart(POOL, OWNER.request_slots, LONG, (1, 3, 0), 8);
     let settings = (OWNER, true);
     let client = client_config(0);
     scene_built(
@@ -244,7 +244,7 @@ fn one_peers_open_gets_past_the_cap_refuse_that_peer_and_no_other_get_of_the_key
         peer_requests: 4,
         ..OWNER
     };
-    let storage = storage_apart(POOL, owner.request_slots, LONG, (1, 1, 1), 3);
+    let storage = storage_apart(POOL, owner.request_slots, LONG, (1, 2, 1), 3);
     let client = client_config(0);
     scene_built(
         storage,

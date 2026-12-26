@@ -291,7 +291,7 @@ fn a_right_held_invalidated_object_leaves_the_allowance_once_its_block_is_durabl
 
 #[test]
 fn a_right_held_object_past_the_bound_stays_on_the_allowance_until_the_charge_apart_has_room() {
-    let storage = storage_with(1, Some(marks(1, 1, 1)));
+    let storage = storage_with(1, Some(marks(1, 2, 1)));
     let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
     let first = publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap();
@@ -308,7 +308,7 @@ fn a_right_held_object_past_the_bound_stays_on_the_allowance_until_the_charge_ap
     assert_eq!(
         charges(&storage),
         (1, 1, free),
-        "one object stands apart at S = 1 and the other at T = 1"
+        "one object stands apart, S = 2 keeps one unit for the sweep, and the other stays at T = 1"
     );
     assert_eq!(
         reserved(&storage, &key(11), &[11; 40]).err(),
@@ -327,6 +327,55 @@ fn a_right_held_object_past_the_bound_stays_on_the_allowance_until_the_charge_ap
     drop(second);
     serve(&storage);
     assert_eq!(charges(&storage), (0, 0, free + 1));
+}
+
+thread_local! {
+    static SCENE: std::cell::Cell<Option<&'static Storage<TestPlatform>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[test]
+fn a_right_held_move_between_the_sweeps_selection_and_its_commit_leaves_the_expiry_its_room() {
+    use super::super::super::evict::INTERPOSE_BEFORE_COMMIT;
+    let storage: &'static Storage<TestPlatform> =
+        Box::leak(Box::new(storage_with(1, Some(marks(2, 2, 1)))));
+    let buffers = Box::leak(Box::new(arena_with(4, 9)));
+    let mut dev = tenure(storage, buffers, 16);
+    let leases = [1, 2].map(|n| publish(storage, &mut dev, &key(n), &[n; 40]).unwrap());
+    doomed(storage, &mut dev, 3..=3);
+    let free = charges(storage).2;
+    for n in 1..=2 {
+        let mut budget = WorkBudget::new(1 << 20);
+        storage.invalidate(&key(n), 4, &mut budget).unwrap();
+    }
+    settle(storage, &mut dev.volume, &dev.control);
+    assert_eq!(
+        charges(storage),
+        (2, 0, free),
+        "premise: both leased objects stand on T behind durable removals, unserviced"
+    );
+    SCENE.with(|scene| scene.set(Some(storage)));
+    INTERPOSE_BEFORE_COMMIT
+        .with(|hook| hook.set(Some(|| serve(SCENE.with(std::cell::Cell::get).unwrap()))));
+    let (commit, at_bound) = sweep(storage);
+    let Some(Commit::Evicted { victim, .. }) = commit else {
+        panic!("the sweep removes the expired resident: {commit:?}")
+    };
+    let mut access = storage.live_pool().unwrap().lock().unwrap();
+    let expired_apart = access.tables().is_apart(victim.slot_index());
+    access.release();
+    assert!(
+        expired_apart && !at_bound,
+        "the expiry's unit stands apart behind the moves that service made under its selection"
+    );
+    assert_eq!(
+        charges(storage),
+        (1, 2, free),
+        "one leased object moved and the other stays on T, which leaves the sweep its room"
+    );
+    let fill = reserved(storage, &key(11), &[11; 40]).expect("no fill is refused at T = 2");
+    complete(storage, &mut dev, 11, fill);
+    drop(leases);
 }
 
 #[test]

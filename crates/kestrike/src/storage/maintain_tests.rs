@@ -1980,14 +1980,14 @@ fn a_bound_of_the_largest_charge_and_spare_rights_below_the_objects_rights_valid
         base.validate().unwrap().largest_geometry().total_units(),
         base.object_rights,
     );
-    let config = |apart_units, spare_rights| {
+    let config = |apart_units, read_units, spare_rights| {
         let mut volume = crate::storage::test_volume(UNITS * crate::storage::IO_UNIT, SLOTS);
         volume.maintenance = Some(VolumeWatermarks {
             low_units: 2,
             min_free_slots: 1,
             retired_units: cmax,
             apart_units,
-            read_units: 0,
+            read_units,
             spare_rights,
         });
         StorageConfig {
@@ -1995,16 +1995,25 @@ fn a_bound_of_the_largest_charge_and_spare_rights_below_the_objects_rights_valid
             ..storage_config(SLOTS)
         }
     };
-    assert!(config(cmax, rights - 1).validate().is_ok());
+    assert!(config(cmax, 0, rights - 1).validate().is_ok());
+    assert!(config(cmax + 1, 1, 0).validate().is_ok());
     assert_eq!(
-        config(cmax - 1, 0).validate().err(),
+        config(cmax, 1, 0).validate().err(),
+        Some(ConfigError::ReadUnitsAboveApart {
+            read_units: 1,
+            apart_units: cmax,
+            record_units: cmax,
+        })
+    );
+    assert_eq!(
+        config(cmax - 1, 0, 0).validate().err(),
         Some(ConfigError::ApartUnitsBelowLargest {
             apart_units: cmax - 1,
             record_units: cmax,
         })
     );
     assert_eq!(
-        config(cmax, rights).validate().err(),
+        config(cmax, 0, rights).validate().err(),
         Some(ConfigError::SpareRightsOutOfRange {
             spare_rights: rights,
             object_rights: rights,
