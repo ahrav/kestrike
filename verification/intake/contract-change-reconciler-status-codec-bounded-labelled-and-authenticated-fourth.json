@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-reconciler-status-codec-bounded-labelled-and-authenticated-fourth",
+  "kind": "contract-change",
+  "changed": "The invariant of reconciler-status-codec-bounded-labelled-and-authenticated in verification/obligations.json restates its list of the format table's recorded breaks. It read \"the link steps from 2 to 3, from 3 to 4, from 4 to 5 and from 5 to 6 and the report steps from 3 to 4, from 4 to 5, from 5 to 6 and from 6 to 7, whose migrations it names as owed\". It reads \"the link steps from 2 to 3, from 3 to 4, from 4 to 5, from 5 to 6, from 6 to 7 and from 7 to 8 and the report steps from 3 to 4, from 4 to 5, from 5 to 6, from 6 to 7 and from 7 to 8, whose migrations it names as owed\". The host report's schema moves from 7 to 8 for the detector's clock label and the count of refused entries, and the link names the report's schema beside the entry it carries, so its version moves from 7 to 8. The table of landed rows holds the format set of this change's parent, link 7 and report 7 with the shard record's read range of 2 to 7 and the receipt's of 1 to 2, and BREAKS gains the two steps as owed. The earlier text left out the link step from 6 to 7, which BREAKS already held. No rule of the status codec changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "reconciler-status-codec-bounded-labelled-and-authenticated",
+    "reason": "Its invariant states the list of breaks in the clause that begins \"the last landed build's table, a checked-in copy, is compatible with this build's in both orders\". failover::rollout::tests::landed::the_last_landed_build_and_this_build_are_compatible_outside_the_recorded_breaks holds the landed copy and this build's table to the written breaks, and failover::rollout::tests::landed::the_written_table_holds_this_build_s_rows_in_the_families_order holds the written table to FormatSet::current(), whose report and link rows read 8."
+  }
+}

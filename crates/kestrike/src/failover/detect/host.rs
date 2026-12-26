@@ -1146,6 +1146,11 @@ impl Watch {
             .count()
     }
 
+    /// A `true` result means a nomination at `now` accepts `clock`.
+    pub fn trusts(&self, now: u64, clock: Clock) -> bool {
+        arbiter::trusts(&self.bounds.arbiter, clock, now)
+    }
+
     /// The detector's census through a shared borrow; reading it changes no nomination.
     pub fn census(&self) -> WatchCensus {
         WatchCensus {

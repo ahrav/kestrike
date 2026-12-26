@@ -159,7 +159,7 @@ pub use observed::{Observed, read_defects};
 pub use recovery::{Barrier, FellBack, RecoveryRefusal, RecoveryStatus};
 
 /// The body version this module encodes and the only one its reader accepts.
-pub const SCHEMA: u16 = 7;
+pub const SCHEMA: u16 = 8;
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
@@ -182,7 +182,7 @@ const RETENTION: usize = 2 + 3 * 8 + 4 * 4 + 4 * 8;
 const HEADER_LEN: usize = 48;
 /// The era (4), the flagged digest (33), seven headroom gauges, the health label, the detector's peer gauge and
 /// two flagged values, the producer gauge, the host recovery I/O gauge and the writer's instance field.
-const HOST_LEN: usize = 4 + 33 + 7 * GAUGE + 1 + GAUGE + 2 * 9 + 2 * GAUGE + INSTANCE_FIELD;
+const HOST_LEN: usize = 4 + 33 + 7 * GAUGE + 1 + GAUGE + 2 * 9 + 2 * GAUGE + INSTANCE_FIELD + 1 + 9;
 pub(crate) const TAG_LEN: usize = 32;
 /// A flag byte, `used` (8) and `limit` (8).
 const GAUGE: usize = 17;
@@ -200,7 +200,7 @@ const fn report_len(entries: usize) -> usize {
 }
 
 const _: () =
-    assert!(AUTHORITY_LEN == 189 && ENTRY_LEN == 509 && HOST_LEN == 246 && MAX_LEN == 65_478);
+    assert!(AUTHORITY_LEN == 189 && ENTRY_LEN == 509 && HOST_LEN == 256 && MAX_LEN == 65_488);
 const _: () = assert!(
     MAX_LEN <= 65_536
         && MAX_LEN <= crate::storage::store::ITEM_LIMIT / 6
@@ -257,6 +257,8 @@ pub struct HostState {
     /// 128 owners, or bytes per owner below one delta block.
     pub recovery_io: Gauge,
     pub instance: Option<InstanceId>,
+    /// The number of entries refused at this seal.
+    pub entries_refused: Option<u64>,
 }
 
 /// What the host's failure detector holds about its peers when the producer samples it.
@@ -271,6 +273,7 @@ pub struct Detector {
     pub self_suspect_us: Option<u64>,
     /// Nominations the detector published since the writer's boot.
     pub nominations: Option<u64>,
+    pub clock: Option<ClockTrust>,
 }
 
 /// The binary era this build records in attachment events, [`records::ERA`], and the SHA-256 of its executable,
@@ -530,6 +533,11 @@ labels! {
 labels! {
     /// The host-wide health bit a heartbeat carries.
     Health, HEALTH, [Healthy, Unhealthy]
+}
+
+labels! {
+    /// The detector's clock trust status at the seal.
+    ClockTrust, CLOCK_TRUST, [Trusted, Untrusted]
 }
 
 /// Capture refusals and abandonments in the entry's tenure, each `None` without a counter.
@@ -970,6 +978,7 @@ impl Detector {
         peers: Members::Unavailable,
         self_suspect_us: None,
         nominations: None,
+        clock: None,
     };
 }
 
@@ -1903,16 +1912,19 @@ fn take_host(writer: WriterId, sealed: &[u8; SEALED_LEN]) -> Result<HostReport, 
         recovery: f.gauge()?,
     };
     let health = f.label(HEALTH)?;
-    let detector = Detector {
-        peers: f.members()?,
-        self_suspect_us: f.count()?,
-        nominations: f.count()?,
-    };
+    let (peers, self_suspect_us, nominations) = (f.members()?, f.count()?, f.count()?);
     let producer_missing = f.members()?;
     let recovery_io = f.gauge()?;
     let stated = f.bytes::<INSTANCE_FIELD>();
     let instance = InstanceId::from_field(&stated);
     field(instance.is_some() || stated == [0; INSTANCE_FIELD])?;
+    let detector = Detector {
+        peers,
+        self_suspect_us,
+        nominations,
+        clock: f.label(CLOCK_TRUST)?,
+    };
+    let entries_refused = f.count()?;
     debug_assert!(f.at == SEALED_LEN, "the fields cover the host part");
     Ok(HostReport {
         writer,
@@ -1926,6 +1938,7 @@ fn take_host(writer: WriterId, sealed: &[u8; SEALED_LEN]) -> Result<HostReport, 
             producer_missing,
             recovery_io,
             instance,
+            entries_refused,
         },
         entries: Vec::new(),
     })
@@ -2526,6 +2539,8 @@ impl Writer {
         w.members(host.producer_missing);
         w.gauge(host.recovery_io);
         w.put(host.instance.map_or([0; INSTANCE_FIELD], |id| id.field()));
+        w.label(CLOCK_TRUST, d.clock);
+        w.count(host.entries_refused);
         debug_assert!(
             w.at == HEADER_LEN + HOST_LEN,
             "the fields cover the host part"

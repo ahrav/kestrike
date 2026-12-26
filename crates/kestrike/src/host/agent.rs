@@ -101,8 +101,8 @@ use crate::failover::detect::host::{
 use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey};
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
-    BuildIdentity, Detector, Ended, Gauge, Headroom, Health, HostState, MAX_ENTRIES, Members,
-    Phase, RecordedRole, RecoveryCheck, RecoveryOutcome, SealError, VolumeEntry, Writer,
+    BuildIdentity, ClockTrust, Detector, Ended, Gauge, Headroom, Health, HostState, MAX_ENTRIES,
+    Members, Phase, RecordedRole, RecoveryCheck, RecoveryOutcome, SealError, VolumeEntry, Writer,
     held_tenure, producer_missing,
 };
 use crate::failover::retire::Target;
@@ -231,6 +231,8 @@ pub struct Outputs {
     pub probes_refused: Vec<ProbeError>,
     /// Why the writer sealed no report at a turn that reached its due time.
     pub seal_refused: Option<SealError>,
+    /// The number of entries `VolumeEntry::encode` refused at the turn's seal.
+    pub entries_refused: u64,
     /// The earliest later time the agent has work at, when one exists.
     pub deadline: Option<u64>,
 }
@@ -669,6 +671,7 @@ impl Agent {
             (self.fresh(now).filter(|status| !Self::final_held(status)))
                 .chain(self.latched.iter().filter(standing))
         };
+        let mut refused = 0_u64;
         let entries: Vec<VolumeEntry> = (sealed().filter(listed))
             .chain(sealed().filter(|status| !listed(status)))
             .filter_map(|status| {
@@ -683,10 +686,13 @@ impl Agent {
                     ended: status.ended,
                     ..own
                 };
-                entry.encode().is_ok().then_some(entry)
+                let encoded = entry.encode().is_ok();
+                refused = refused.saturating_add(u64::from(!encoded));
+                encoded.then_some(entry)
             })
             .take(MAX_ENTRIES)
             .collect();
+        out.entries_refused = refused;
         // A waiting process's entry and a final held entry, a held restart's or a held load's, whose process has ended,
         // produce no owned role's entry. Neither does the final entry of an incarnation that ended ahead of serving
         // (EARLY-END in `recover`), whose process has ended too: an entry with no tenure whose phase is none of
@@ -714,6 +720,10 @@ impl Agent {
                 })
             }))
         });
+        let clock = match self.watch.trusts(now, inputs.clock) {
+            true => ClockTrust::Trusted,
+            false => ClockTrust::Untrusted,
+        };
         let host = HostState {
             build: self.build,
             headroom: inputs.host.headroom,
@@ -722,10 +732,14 @@ impl Agent {
             } else {
                 Health::Unhealthy
             }),
-            detector: Detector::of(&self.watch.census()),
+            detector: Detector {
+                clock: Some(clock),
+                ..Detector::of(&self.watch.census())
+            },
             producer_missing: produced.unwrap_or(Members::Unavailable),
             recovery_io: inputs.host.recovery_io,
             instance: self.instance,
+            entries_refused: Some(refused),
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
             Ok(report) => out.report = Some(report),

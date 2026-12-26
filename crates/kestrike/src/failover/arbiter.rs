@@ -243,11 +243,17 @@ pub fn nominate(b: &ArbiterBounds, n: &Nomination<'_>) -> Result<FlipNomination,
         return Err(Decline::GrayNeedsSecondClass);
     }
     match n.clock {
-        Clock::Trusted { sampled_at } if age(n.now, sampled_at).is_ok_and(|a| a <= b.clock_age) => {
-            Ok(FlipNomination {
-                target: n.observation.target,
-            })
-        }
+        clock if trusts(b, clock, n.now) => Ok(FlipNomination {
+            target: n.observation.target,
+        }),
         _ => Err(Decline::ClockUntrusted),
+    }
+}
+
+/// `trusts` returns whether `clock` holds a trusted sample taken at most `b.clock_age` before `now`.
+pub fn trusts(b: &ArbiterBounds, clock: Clock, now: u64) -> bool {
+    match clock {
+        Clock::Trusted { sampled_at } => age(now, sampled_at).is_ok_and(|a| a <= b.clock_age),
+        Clock::Untrusted => false,
     }
 }

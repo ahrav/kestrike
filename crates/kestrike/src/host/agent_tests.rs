@@ -4,7 +4,7 @@ use std::num::NonZeroU64;
 use super::{
     Agent, HostSample, Inputs, Keys, Outputs, RESTART_GRACE_US, ReportSink, STALE_US, Synced,
 };
-use crate::failover::arbiter::Partition;
+use crate::failover::arbiter::{Clock, Partition};
 use crate::failover::attachments::InstanceId;
 use crate::failover::detect::Liveness;
 use crate::failover::detect::beat::{self, BeatError, Header};
@@ -14,8 +14,8 @@ use crate::failover::detect::tests::{SILENT, bounds, clock, header, key, sealed}
 use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeState as Recorded};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
-    BuildIdentity, Detector, Gauge, Headroom, Health, MAX_ENTRIES, Members, Reader, RecordedRole,
-    ReportKey, VolumeEntry, Writer,
+    BuildIdentity, ClockTrust, Detector, Gauge, Headroom, Health, MAX_ENTRIES, Members, Reader,
+    RecordedRole, ReportKey, VolumeEntry, Writer,
 };
 use crate::failover::report::{Ended, Phase};
 use crate::failover::retire::Target;
@@ -1836,7 +1836,78 @@ fn a_report_holds_one_entry_per_fresh_status_and_verifies_under_its_report_key()
         report.host.producer_missing,
         Members::Known { used: 3, limit: 5 }
     );
-    assert_eq!(report.host.detector, Detector::of(&agent.watch().census()));
+    let census = Detector::of(&agent.watch().census());
+    let trusted = Detector {
+        clock: Some(ClockTrust::Trusted),
+        ..census
+    };
+    assert_eq!(report.host.detector, trusted);
+    assert_eq!(report.host.entries_refused, Some(0));
+}
+
+#[test]
+fn a_report_states_the_clock_trust_that_a_nomination_at_its_seal_reads() {
+    let age = bounds().arbiter.clock_age;
+    let sampled = |sampled_at: u64| Clock::Trusted { sampled_at };
+    for (now, clock, stated) in [
+        (age, sampled(0), ClockTrust::Trusted),
+        (age + 1, sampled(0), ClockTrust::Untrusted),
+        (0, sampled(1), ClockTrust::Untrusted),
+        (0, Clock::Untrusted, ClockTrust::Untrusted),
+    ] {
+        let first = Inputs {
+            clock,
+            wall_us: 1_000,
+            ..Inputs::NONE
+        };
+        let out = agent().turn(now, first);
+        let sealed = Reader::default().accept(out.report.as_ref().unwrap(), reader_key);
+        let report = sealed.unwrap();
+        assert_eq!(report.host.detector.clock, Some(stated), "{now} {clock:?}");
+    }
+}
+
+#[test]
+fn a_report_counts_each_entry_its_codec_refuses_and_holds_the_others() {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let kept = reporting_status(1);
+    let entry = reporting_status(2).entry.unwrap();
+    let over = Gauge::Known {
+        used: 5,
+        limit: NonZeroU64::new(4).unwrap(),
+    };
+    let refused = Status {
+        entry: Some(VolumeEntry {
+            pressure: crate::failover::report::Pressure {
+                full: over,
+                ..entry.pressure
+            },
+            ..entry
+        }),
+        ..reporting_status(2)
+    };
+    assert!(refused.entry.unwrap().encode().is_err());
+    let placement = placement();
+    let sync = Synced {
+        records: &records,
+        placement: &placement,
+    };
+    let out = agent().turn(
+        0,
+        Inputs {
+            statuses: &[kept, refused],
+            sync: Some(sync),
+            clock: clock(0),
+            wall_us: 1_000,
+            ..Inputs::NONE
+        },
+    );
+    assert_eq!((out.seal_refused, out.entries_refused), (None, 1));
+    let sealed = Reader::default().accept(out.report.as_ref().unwrap(), reader_key);
+    let report = sealed.unwrap();
+    assert_eq!(report.host.entries_refused, Some(1));
+    let volumes: Vec<_> = report.entries.iter().map(|e| e.volume).collect();
+    assert_eq!(volumes, [kept.volume]);
 }
 
 #[test]
