@@ -30,6 +30,10 @@ fn open(root: &Path, name: &Path, status: Status) -> Result<File, Unopened> {
     walk::open_with(&spelled(root), name, false, status, &mut |_| {})
 }
 
+pub(crate) fn open_named(root: &Path, name: &str) -> Result<File, Unopened> {
+    open(root, Path::new(name), kind_at)
+}
+
 /// `fault` is the fault of the file `name` below `root` that [`open`] left unopened: an `OSError`
 /// `<path>: <the link's path below the root> is a symbolic link` for a linked component, a
 /// `ValueError` for a name that names no file below `root`, and the system fault of any other
