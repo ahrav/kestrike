@@ -330,8 +330,9 @@ fn cleared(ends: &mut Vec<&[u8]>, set: &mut usize, shared: &mut Option<usize>) {
     ends.truncate(*set);
 }
 
-/// `matched` matches the brackets of `count` pieces of Rust source once, for every start and
-/// every `$(` of a `use` that asks where a group ends. `mark` gives the byte of the piece at
+/// `matched` matches the brackets of `count` pieces of Rust source once, for every start,
+/// every `$(` of a `use` and every declaration that asks where a group ends. `mark` gives
+/// the byte of the piece at
 /// an index where that piece is
 /// a mark, and 0 for a word and for a literal. The list holds two indexes for each piece, each
 /// the index behind the group that the piece opens, and 0 where the piece opens none or its
@@ -826,15 +827,18 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// in the word `Command` and is no path to it, as in `<&Command>::new("python3")`. Behind
 /// either receiver a generic list of `new` is read by the count of `<` and `>` alone, so
 /// `<&Command>::new::<fn() -> u8>("python3")` passes and `<&Command>::new::<u8>("python3")`
-/// draws its line. One list is read otherwise behind the second receiver: where both
+/// draws its line. One list is read otherwise behind the second receiver, where its
+/// brackets open with `&`, `*const`, `*mut`, `dyn`, `impl` or `fn`: where both
 /// readings end it at one `>` and it holds a `<` that the two close apart, the count alone
 /// reached that end by a miscount, and the call draws no line, as in
 /// `<fn() -> Command>::new::<{ 1 < 2 }, fn() -> u8>("python3")`, whose comparison the count
 /// alone closes at the arrow. A trait object is such a type also
 /// where its trait's path opens with `::`, as in `<dyn ::api::Command>`: the word `dyn` is
 /// read as the keyword it is from the 2018 edition on, so in a source of the 2015 edition,
-/// where a module may bear that name, a start behind `<dyn::api::Command>` and a list with
-/// an arrow passes. An `exec` in a comment of a script's
+/// where a module may bear that name, a start behind `<dyn::api::Command>` passes where
+/// the `new` of a trait object does: ahead of a list that the two readings end apart, as
+/// one with an arrow, and ahead of one that the count alone ends by a miscount. An `exec`
+/// in a comment of a script's
 /// text is
 /// refused as one in its code is. A path
 /// to another module's constant of the same name, `Command::new(vcs::PROGRAM)` beside another
@@ -858,7 +862,8 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// opens each group, for a source with such a declaration or with a start that asks which
 /// `<` the `>` behind its
 /// receiver closes, the count up to each piece of the `<` that the two readings close
-/// apart, for a source with a start behind a receiver that is no path, ahead of a list
+/// apart, for a source with a start behind a receiver that opens with `&`, `*const`,
+/// `*mut`, `dyn`, `impl` or `fn` and is no path, ahead of a list
 /// that both readings end at one `>`, the places of its
 /// findings and its lines,
 /// take `most` bytes at the most together, [`SCRATCH`] for a tree. The bytes counted are the
@@ -926,7 +931,8 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     let lettered = |index: usize| literals.binary_search(&(index + 1)).is_ok();
     // The matching of the source's brackets, which `matched` makes at the first reader that
     // asks where a group ends: a source with no generic list behind a word of a start, no `<`
-    // at the head of a part of an argument's path and no `$(` in a `use` asks for none.
+    // at the head of a part of an argument's path, no `$(` in a `use` and no declaration
+    // whose first search ends at the `=` of a binding asks for none.
     let mut groups: Option<Vec<[usize; 2]>> = None;
     // Where the search for a constant's value ends from each piece, which `valued` records
     // at the first declaration: a source that declares no constant asks for none.
@@ -1439,8 +1445,15 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         // stands where it reads the list as the other reading does. A list that holds a `<`
         // which the two readings close apart reaches its own end by a miscount: in
         // `<fn() -> Command>::new::<{ 1 < 2 }, fn() -> u8>("python3")` the count alone closes
-        // the comparison's `<` at the arrow's `>`. The call behind such a list is the `new`
-        // of that other type and draws no line. Behind a type argument the count alone is
+        // the comparison's `<` at the arrow's `>`. The call behind such a list draws no line
+        // where the brackets open with `&`, with `*` and a plain `const` or `mut`, or with a
+        // plain `dyn`, `impl` or `fn`: they hold a reference, a pointer, a trait object or a
+        // function pointer, whose `new` is another type's. Brackets in which the reader
+        // reads no path and no such opening keep the line: a macro's call can spell a path
+        // in them, as in `<$d m::Command>`, where `$d` stands for the `$` of a macro that
+        // the text defines, and as in `$($x)<* ::process::Command>`, where the `<`
+        // separates the turns of a repetition and the `*` is its mark. Behind a type
+        // argument the count alone is
         // read in every list: `Factory::<Command>` may be an alias of its argument.
         let colons = index + 1 + usize::from(mark(index + 1, b'>'));
         let opens = mark(colons, b':')
@@ -1461,7 +1474,14 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 open < pieces.len() && !(open >= 2 && mark(open - 1, b':') && mark(open - 2, b':'))
             });
             if !open.is_some_and(|open| path(list, open, index)) {
-                if open.is_some() && whole == plain {
+                let other = open.is_some_and(|open| {
+                    let named = |at: usize, word: &[u8]| plainly(at, word);
+                    let pointer = named(open + 2, b"const") || named(open + 2, b"mut");
+                    let pointed = mark(open + 1, b'&') || (mark(open + 1, b'*') && pointer);
+                    let first = |word: &[u8]| named(open + 1, word);
+                    pointed || first(b"dyn") || first(b"impl") || first(b"fn")
+                });
+                if other && whole == plain {
                     if apart.is_none() {
                         let ends = groups.as_deref().unwrap_or_default();
                         let (mut counts, mut count) = (Vec::new(), 0_usize);

@@ -2415,11 +2415,19 @@ fn the_last_word_of_a_whole_qualified_path_names_the_constant() {
 /// at which the reading with the brackets and the arrow ends the list as well. Behind a
 /// function pointer that returns the type, the call behind that list draws no line: a
 /// reader that asks what the receiver is only where the two readings end the list apart
-/// never asks here, and refuses it. The first three rows are controls, and each line is
+/// never asks here, and refuses it. The first five rows are controls, and each line is
 /// written by hand. The list behind a path receiver draws its line, which a reader that
 /// draws no line behind such a list passes. The list behind a type argument of another
 /// receiver keeps its line: that receiver may be an alias of its argument, and a reader
-/// that takes each receiver that is no path for another type passes a start. And a list
+/// that takes each receiver that is no path for another type passes a start. The list
+/// behind `<$d m::Command>` keeps its line as well: the reader reads no path in two words
+/// side by side, and a macro's call can spell one there, where `$d` stands for the `$` of
+/// a macro that the text defines. So does the list behind `$($x)<* ::process::Command>`,
+/// where the `<` separates the turns of a repetition and the `*` is its mark: a call can
+/// give `<std ::process::Command>`. A reader that takes brackets for another type wherever
+/// it reads no path in them, and not by the `&`, `*const`, `*mut`, `dyn`, `impl` or `fn`
+/// that opens them, passes the first start, and one that takes a `*` alone for a pointer's
+/// passes the second. And a list
 /// that the count alone reads as the other reading does keeps its line behind the function
 /// pointer: a reader that draws no line behind any list of such a receiver passes it.
 #[test]
@@ -2428,6 +2436,8 @@ fn a_list_ended_by_a_miscount_draws_no_line_behind_a_receiver_that_is_no_path() 
     for (receiver, list, drawn) in [
         ("<std::process::Command>", compared, true),
         ("Alias::<Command>", compared, true),
+        ("<$d m::Command>", compared, true),
+        ("$($x)<* ::process::Command>", compared, true),
         ("<fn() -> Command>", "::new::<u8>(\"python3\");", true),
         ("<fn() -> Command>", compared, false),
     ] {
