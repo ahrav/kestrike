@@ -9488,7 +9488,7 @@ fn a_base_outside_a_fixture_is_held_to_the_mount_id_statx_reports_for_it() {
     }
 }
 
-/// A mount at or below the base's canonical name that holds a name looked up while the base resolves covers
+/// A mount below the base's canonical name that holds a name looked up while the base resolves covers
 /// every entry below the base. The rule walks the lookups of the base's own resolution beside the entry's: here
 /// a `tmpfs` stands over a directory of the whole `proc` mount, and the base is a link whose text leads through
 /// that directory back to the mount's root, so the kernel looks a name up inside the `tmpfs` on the way to each
@@ -9630,55 +9630,90 @@ fn a_mount_on_a_base_s_way_covers_from_the_place_the_table_names_the_base_s_moun
     }
 }
 
-/// The walk of a base's own names hands on the places at or below the base's canonical name and nothing where it
-/// does not reach the base's end. A plain base gives its own place, and a base spelled through a directory beside
-/// it gives that place alone: the directory beside it is no place of the base. A base whose spelling names an
-/// absent directory gives nothing. The walk follows 40 links, as the kernel does on the fixture's own links, where
-/// a chain of 40 resolves and a chain of 41 fails as a loop: it gives the base's place behind 40 links and
-/// nothing behind 41.
+/// The walk of a base's own names hands on the places at or below the base's canonical name, each with what it
+/// saw there, and nothing where it does not reach the base's end. A plain base gives its own place, and a base
+/// spelled through a directory beside it gives that place alone: the directory beside it is no place of the
+/// base. A base that is a link below the canonical name gives the link and then the place it leads to. A base
+/// whose spelling names an absent directory gives nothing. A base that is not absolute is walked from the working
+/// directory: spelled from a directory beside the base it gives the base's place, and nothing once that
+/// directory is gone. The walk follows 40 links, as the kernel does on the fixture's own links, where a chain of
+/// 40 resolves and a chain of 41 fails as a loop: it gives the base's place behind 40 links and nothing behind
+/// 41. The rule counts an entry as covered where this walk gives nothing; no fixture reaches that arm through
+/// the rule, since the base's canonical name fails first on the same inputs.
 #[test]
 fn the_walk_of_a_base_s_names_gives_nothing_where_it_does_not_reach_the_base_s_end() {
-    let fixture = Fixture::new(4096);
-    let root = &fixture.root;
-    let real = fixture.host.proc.clone();
-    let kept = |base: &Path| {
-        let places = super::identity::base_lookups(root, &real, base)?;
-        Some(
-            places
-                .into_iter()
-                .map(|(_, place)| place)
-                .collect::<Vec<_>>(),
-        )
-    };
-    let own = Some(vec![PathBuf::from("proc")]);
-    assert_eq!(kept(&real), own, "a plain base");
-    assert_eq!(
-        kept(&root.join("sys/../proc")),
-        own,
-        "a base spelled through a directory beside it"
-    );
-    assert_eq!(
-        kept(&root.join("absent/../proc")),
-        None,
-        "a base spelled through an absent directory"
-    );
-    let link = |number: u32| root.join(format!("link{number}"));
-    symlink(&real, link(40)).unwrap();
-    for number in (0..40).rev() {
-        symlink(link(number + 1), link(number)).unwrap();
-    }
-    assert!(
-        fs::metadata(link(1)).is_ok(),
-        "premise: the kernel resolves a chain of 40 links"
-    );
-    let looped = fs::metadata(link(0)).map_err(|error| error.raw_os_error());
-    assert_eq!(
-        looped.err(),
-        Some(Some(libc::ELOOP)),
-        "premise: the kernel refuses a chain of 41 links as a loop"
-    );
-    assert_eq!(kept(&link(1)), own, "a base behind 40 links");
-    assert_eq!(kept(&link(0)), None, "a base behind 41 links");
+    super::fixture::in_own_working_directory(|| {
+        use super::identity::Seen;
+        let fixture = Fixture::new(4096);
+        let root = fs::canonicalize(&fixture.root).unwrap();
+        let real = root.join("proc");
+        let kept = |base: &Path| {
+            let places = super::identity::base_lookups(&root, &real, base)?;
+            let seen = |seen: &Seen| match seen {
+                Seen::Name => "a name",
+                Seen::Link => "a link",
+                Seen::Outside => "a step outside",
+            };
+            Some(
+                places
+                    .iter()
+                    .map(|(what, place)| (seen(what), place.clone()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let own = Some(vec![("a name", PathBuf::from("proc"))]);
+        assert_eq!(kept(&real), own, "a plain base");
+        assert_eq!(
+            kept(&root.join("sys/../proc")),
+            own,
+            "a base spelled through a directory beside it"
+        );
+        assert_eq!(
+            kept(&root.join("absent/../proc")),
+            None,
+            "a base spelled through an absent directory"
+        );
+        symlink(&real, real.join("alias")).unwrap();
+        assert_eq!(
+            kept(&real.join("alias")),
+            Some(vec![
+                ("a link", PathBuf::from("proc/alias")),
+                ("a name", PathBuf::from("proc")),
+            ]),
+            "a base that is a link below its canonical name"
+        );
+        let beside = root.join("beside");
+        fs::create_dir(&beside).unwrap();
+        std::env::set_current_dir(&beside).unwrap();
+        assert_eq!(
+            kept(Path::new("../proc")),
+            own,
+            "a base that is not absolute, spelled from a working directory beside it"
+        );
+        fs::remove_dir(&beside).unwrap();
+        assert_eq!(
+            kept(Path::new("../proc")),
+            None,
+            "a base that is not absolute, with no working directory to start at"
+        );
+        let link = |number: u32| root.join(format!("link{number}"));
+        symlink(&real, link(40)).unwrap();
+        for number in (0..40).rev() {
+            symlink(link(number + 1), link(number)).unwrap();
+        }
+        assert!(
+            fs::metadata(link(1)).is_ok(),
+            "premise: the kernel resolves a chain of 40 links"
+        );
+        let looped = fs::metadata(link(0)).map_err(|error| error.raw_os_error());
+        assert_eq!(
+            looped.err(),
+            Some(Some(libc::ELOOP)),
+            "premise: the kernel refuses a chain of 41 links as a loop"
+        );
+        assert_eq!(kept(&link(1)), own, "a base behind 40 links");
+        assert_eq!(kept(&link(0)), None, "a base behind 41 links");
+    });
 }
 
 /// The root file system, the first record of the tables of [`respelled`].
