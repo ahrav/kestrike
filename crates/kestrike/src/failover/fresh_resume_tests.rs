@@ -643,7 +643,29 @@ fn fences() -> [(&'static str, u64); 4] {
     ]
 }
 
+fn unactivated_fences() -> [(&'static str, u64); 4] {
+    [
+        (
+            "an odd epoch of an earlier generation",
+            session(generation() - 1, 3),
+        ),
+        (
+            "an earlier generation with epoch 0",
+            session(generation() - 1, 0),
+        ),
+        (
+            "an even epoch above the largest activated epoch",
+            session(generation() - 1, 0xFFFF_FFFE),
+        ),
+        ("generation 0 with an activated epoch", session(0, 4)),
+    ]
+}
+
 fn fenced_page_holds(fence: u64) -> Result<(), String> {
+    page_fence_holds(fence, &Hold::Fenced(fence))
+}
+
+fn page_fence_holds(fence: u64, expected: &Hold) -> Result<(), String> {
     let mut ended = ended(2);
     fence_page(&ended.store, 0, fence);
     let before = (
@@ -660,7 +682,7 @@ fn fenced_page_holds(fence: u64) -> Result<(), String> {
     let untouched = after == before;
     let log = ended.log.borrow();
     match resumed {
-        Err(Hold::Fenced(held)) if held == fence && untouched && log.is_empty() => Ok(()),
+        Err(hold) if hold == *expected && untouched && log.is_empty() => Ok(()),
         other => Err(format!(
             "{other:?}, commands {log:?}, untouched {untouched}"
         )),
@@ -675,6 +697,33 @@ fn a_fence_of_page_0_at_the_record_s_generation_or_later_holds_the_resume() {
 }
 
 #[test]
+fn a_nonzero_fence_of_page_0_below_the_generation_that_no_session_activated_holds_the_resume() {
+    let found: Vec<String> = unactivated_fences()
+        .into_iter()
+        .filter_map(|(name, fence)| {
+            let held = page_fence_holds(fence, &Hold::Malformed);
+            held.err().map(|found| format!("{name}: {found}"))
+        })
+        .collect();
+    assert!(found.is_empty(), "{found:#?}");
+    for (name, fence) in [
+        ("a zero fence", 0),
+        (
+            "an activated session of an earlier generation",
+            session(generation() - 1, 4),
+        ),
+    ] {
+        let mut ended = ended(2);
+        fence_page(&ended.store, 0, fence);
+        let resumed = ended.resume();
+        assert!(
+            matches!(resumed, Ok(Ok(_))),
+            "{name}: the resume did not activate"
+        );
+    }
+}
+
+#[test]
 fn control_a_resume_that_skips_the_page_check_is_caught_by_the_fenced_page_oracle() {
     let _planted = plant(Plant::NoPageCheck);
     for (name, fence) in fences() {
@@ -682,6 +731,13 @@ fn control_a_resume_that_skips_the_page_check_is_caught_by_the_fenced_page_oracl
         assert!(
             found.is_err(),
             "{name}: the oracle passed a resume over a fenced page"
+        );
+    }
+    for (name, fence) in unactivated_fences() {
+        let found = page_fence_holds(fence, &Hold::Malformed);
+        assert!(
+            found.is_err(),
+            "{name}: the oracle passed a resume over a fence no session activated"
         );
     }
 }

@@ -167,6 +167,9 @@ impl Fresh {
         if fence >> 32 >= record.generation.get() {
             return Err(Hold::Fenced(fence));
         }
+        if fence != 0 && !Session::is_activated(fence) {
+            return Err(Hold::Malformed);
+        }
         let limits = Limits {
             intervals: self.intervals,
             page_bytes,
