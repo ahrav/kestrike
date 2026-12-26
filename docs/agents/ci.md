@@ -3328,7 +3328,7 @@ one.
                          principal".
   no-generation-change   clause 3: every version after its reference holds the reference's generation; guardrail "any
                          generation change".
-  one-owner-per-tenure   clause 3 and the expected outcome's last clause: the version `roles.json` pins and the versions
+  one-owner-per-tenure   clause 3 and the expected outcome's last two clauses: the version `roles.json` pins and the versions
                          of a shard before the run window's end name one owner per (generation, attempts); each
                          activation (shard, g, a) after the reference and before that end has an even epoch a >= 2, is
                          made by the host a version of that shard names owner at generation g and attempts a / 2, and
@@ -3378,7 +3378,7 @@ one.
                          interval with no possible request of its own included. The arithmetic is exact
                          over the decimal values; guardrail "the
                          zone's origin request rate above its baseline past the origin-load budget".
-  witness-first-hit      the witness sentence of `oracle.expected`: each requested witness key's first hit in the run
+  witness-first-hit      the witness sentence of `oracle.expected` and its last clause: each requested witness key's first hit in the run
                          window is served by its successor with the pinned digest, at or after its shard's takeover
                          write; a key requested and never hit in the window contradicts it (leaves it unobserved
                          under an earlier end of observation); a key never requested leaves it unobserved. A GET
