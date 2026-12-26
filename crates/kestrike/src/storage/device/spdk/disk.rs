@@ -2028,13 +2028,18 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     #[cfg(test)]
     pub(crate) fn set_facts(&mut self, facts: AttachFacts) {
+        self.set_facts_as(self.acceptance.kind(), facts);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_facts_as(&mut self, kind: DeviceKind, facts: AttachFacts) {
         let share_fits = match self.acceptance.ownership().reading() {
             super::super::Observation::Read(reading) => reading.share_fits,
             super::super::Observation::Undecodable(_) => true,
         };
         let held = self.acceptance.identity();
         (self.facts, self.acceptance) = DeviceAcceptance::form_over(
-            self.acceptance.kind(),
+            kind,
             held.address.clone(),
             held.model.clone(),
             held.pci,
