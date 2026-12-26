@@ -9,6 +9,7 @@
 //! where the holder looks for it.
 
 use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use serde_json::{Value, json};
@@ -17,12 +18,13 @@ use super::super::handoff::{Handoff, look};
 use super::super::issue::{fence, recorded};
 use super::super::pace::Pace;
 use super::super::reading::{Trial, Word};
-use super::super::record::Handed;
+use super::super::record::{Handed, Record};
 use super::super::reserve::Steps;
 use super::super::session::{Inputs, Side, admitted, holding, limits, pair, take};
 use super::super::stamp::{BLOCK, Form, Stamp};
 use super::fencing::{change_between_two_scans, fenced};
 use super::{MS, PLAN, Rig, Stepped, status};
+use crate::bind::HeldDirectory;
 use crate::failover::evidence::{PREEMPT_ABORTED, Registrant};
 use crate::host::fencer::Release;
 use crate::storage::device::sim::{Fault, Stage};
@@ -724,6 +726,67 @@ fn a_word_is_saved_only_where_nothing_stands_at_its_name() {
     );
     assert_eq!(words(&rig), [(standing, b"another file\n".to_vec())]);
     assert!(!rig.said().contains("WORD"), "{}", rig.said());
+}
+
+/// A side's files stand in the directory it opened, whatever the directory's name names since. A record
+/// directory is opened, its name is given to another directory, and a record is created through the opening:
+/// the record stands in the opened directory, and the directory that took the name holds nothing. An issuer
+/// whose record directory loses its name the same way behind its start then takes a counted trial and hands a
+/// word: the window's last image and the word stand beside the sides' records, in the directory the sides
+/// opened, and the directory at the name is still empty.
+#[test]
+fn a_sides_files_stand_in_the_directory_it_opened_whatever_its_name_names_since() {
+    let (rig, [holder, issuer]) = Rig::new();
+    let moved = PathBuf::from(format!("{}-moved", rig.dir.display()));
+    let rename = || {
+        std::fs::rename(&rig.dir, &moved).unwrap();
+        std::fs::create_dir(&rig.dir).unwrap();
+    };
+    let names = |dir: &Path| {
+        let listed = std::fs::read_dir(dir).unwrap();
+        let name = |entry: std::io::Result<std::fs::DirEntry>| entry.unwrap().file_name();
+        let mut names: Vec<String> = listed
+            .map(|entry| name(entry).into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let opened = HeldDirectory::open(&rig.dir).unwrap();
+    rename();
+    let about = (Form::OtherKeys, "apart", 7);
+    let lines = Box::new(rig.lines.clone());
+    let created = Record::create((opened, &rig.dir), about, &json!({}), lines);
+    drop(created.expect("the record is created through the opening"));
+    let apart = "fence-premise.apart.0000000000000007.jsonl";
+    assert_eq!(
+        (names(&moved), names(&rig.dir)),
+        (vec![apart.to_owned()], vec![])
+    );
+    // The directory takes its name back for the two sides' start, and loses it again behind it.
+    std::fs::remove_dir(&rig.dir).unwrap();
+    std::fs::rename(&moved, &rig.dir).unwrap();
+    let (mut writing, mut issuing) = (rig.side(1, 7, PLAN), rig.side(2, 7, PLAN));
+    rename();
+    let mut table = rig.table(holder, 1);
+    take(&mut writing, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
+    let (_, trial) = fenced(&rig, &mut issuing, issuer, 0);
+    assert_eq!(issuing.record.trial(&trial), Word::Counted);
+    let handed = issuing
+        .record
+        .handoff(0, Ok("a word".to_owned()), || json!(null));
+    assert_eq!(handed, Handed::Stands);
+    let wrote = format!("fence-premise.holder.{:016x}", writing.nonce);
+    let fenced = format!("fence-premise.issuer.{:016x}", issuing.nonce);
+    let made = vec![
+        apart.to_owned(),
+        format!("{wrote}.jsonl"),
+        format!("{fenced}.jsonl"),
+        format!("{fenced}.trial-0.last.image"),
+        format!("{fenced}.word-0"),
+    ];
+    assert_eq!((names(&moved), names(&rig.dir)), (made, vec![]));
+    std::fs::remove_dir(&rig.dir).unwrap();
+    std::fs::rename(&moved, &rig.dir).unwrap();
 }
 
 /// An issuer's trial 0 that reads `counted` over a region that holds one block stamped for the trial by the

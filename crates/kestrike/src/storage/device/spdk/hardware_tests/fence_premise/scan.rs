@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -12,7 +13,9 @@ use sha2::{Digest, Sha256};
 use super::super::cell::tools::hex;
 use super::handoff::HOLDERS_MOST;
 use super::pace::Pace;
+use super::record::created;
 use super::stamp::{BLOCK, Form, Stamp, UNIT};
+use crate::bind::{HeldDirectory, Mappings};
 use crate::storage::device::persistence_contract::{first_difference, read_units};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, DeviceRange, Disk};
@@ -109,9 +112,13 @@ impl Landing {
     }
 }
 
-/// Where a side saves its images: files of their own beside the record, named from its stem.
+/// Where a side saves its images: files of their own beside the record, named from its stem and created
+/// through the side's descriptor of its record directory.
 #[derive(Debug, Clone)]
-pub(super) struct Images(pub(super) PathBuf);
+pub(super) struct Images {
+    pub(super) dir: Rc<HeldDirectory>,
+    pub(super) stem: PathBuf,
+}
 
 impl Images {
     /// Saves `image` as the new file of trial `trial` named `name`, readable by its owner alone and synced with
@@ -119,18 +126,16 @@ impl Images {
     /// is and the image is unsaved: no save writes through an entry or over an image a line cites. A landing is
     /// recorded with or without its images.
     fn save(&self, trial: u32, name: &str, image: &[Vec<u8>]) -> Saved {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut path = self.0.clone().into_os_string();
+        let mut path = self.stem.clone().into_os_string();
         path.push(format!(".trial-{trial}.{name}.image"));
         let path = PathBuf::from(path);
         let write = |path: &Path| {
-            let mut new = std::fs::OpenOptions::new();
-            let mut file = new.write(true).create_new(true).mode(0o600).open(path)?;
+            let mut file = created(&self.dir, path, 0o600)?;
             for unit in image {
                 std::io::Write::write_all(&mut file, unit)?;
             }
             file.sync_all()?;
-            crate::bind::Mappings::sync_directory_of(path)
+            Mappings::sync_in(&self.dir)
         };
         match write(&path) {
             Ok(()) => Ok(path),

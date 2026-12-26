@@ -294,13 +294,15 @@ pub(super) fn clocks(pace: &dyn Pace, realtime: Option<u64>) -> Value {
 }
 
 impl<'p> Side<'p> {
-    /// Opens the side `name` of `form` with a new nonce: creates its record in the inputs' directory, with the
+    /// Opens the side `name` of `form` with a new nonce: opens the inputs' record directory, once, and creates
+    /// the side's record through that descriptor, with the
     /// form, nonce, seed, `boot`, both clocks, each pair of `pairs` as key and host identifier, the inputs, the
     /// budget of writes a trial and the stated limits in its header, and sends its lines to `lines`.
     ///
     /// # Panics
     ///
-    /// When the realtime clock reads ahead of 1970, or the record cannot be created.
+    /// When the realtime clock reads ahead of 1970, or the record directory cannot be opened or the record
+    /// created.
     pub(super) fn open(
         (form, name): (Form, &str),
         inputs: Inputs,
@@ -346,7 +348,10 @@ impl<'p> Side<'p> {
         if form == Form::OwnKey {
             header["stamp"] = json!(super::stamp::OWN_KEY_LAYOUT);
         }
-        let record = Record::create(&inputs.record, (form, name, nonce), &header, lines);
+        let record = crate::bind::HeldDirectory::open(&inputs.record).and_then(|dir| {
+            let about = (form, name, nonce);
+            Record::create((dir, &inputs.record), about, &header, lines)
+        });
         Self {
             form,
             nonce,

@@ -5,6 +5,12 @@
 //! quiesce, so a side that ends inside the driver's calls of that quiesce leaves the trial in its record. The
 //! lines `READY`, `TRIAL`, `LANDING` and `RESULT` go to the side's output as they happen.
 //!
+//! A side opens its record directory once and holds that descriptor to its end. The record, each word of a
+//! hand-off and each image of a scan are created through it, a word's name is looked up and taken through it,
+//! and the directory is synced through it: each file the side makes stands in the directory the side opened,
+//! whatever the directory's name comes to name during the run. A sync takes a reading opening of the
+//! directory through the held descriptor, so a directory that lost its read permission since fails its sync.
+//!
 //! A line that the record's file or the side's output refuses ends neither the case nor its process, which would
 //! skip the case's proven stop with writes outstanding. The record holds two latches, one for its file and one
 //! for the output, and keeps each one's first refusal in words. The one that refused a line takes nothing more
@@ -43,6 +49,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -52,11 +59,14 @@ use super::super::cell::tools::hex;
 use super::reading::{Trial, Word};
 use super::scan::{Images, Scans};
 use super::stamp::Form;
+use crate::bind::{HeldDirectory, Mappings};
 
 /// One side's record file and its output.
 pub(super) struct Record {
     /// The record's file. A case puts a file that refuses every write in its place.
     pub(super) file: File,
+    /// The record directory as the side opened it, once: every file the side makes is created through it.
+    dir: Rc<HeldDirectory>,
     /// The record's path less its `.jsonl`: the stem of the side's image files.
     stem: PathBuf,
     lines: Box<dyn Write>,
@@ -168,31 +178,57 @@ pub(super) fn standard_output() -> std::io::Result<Output> {
     Ok(Output(std::io::stdout().as_fd().try_clone_to_owned()?))
 }
 
+/// The name of `path`'s entry in its directory: a side's file is created, looked up and renamed by that name
+/// through the side's descriptor of its record directory.
+fn entry(path: &Path) -> std::io::Result<&std::ffi::OsStr> {
+    let name = path.file_name();
+    name.ok_or_else(|| std::io::ErrorKind::InvalidInput.into())
+}
+
+/// Creates the file of `path`'s name in `dir`, the side's record directory as it opened it, as a new file open
+/// for writing, of `mode` under the process's mask. An entry that already stands at the name, a symbolic link
+/// among them, is left as it is.
+///
+/// # Errors
+///
+/// The failed create, `AlreadyExists` for a name that holds an entry.
+pub(super) fn created(
+    dir: &HeldDirectory,
+    path: &Path,
+    mode: libc::mode_t,
+) -> std::io::Result<File> {
+    let new = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+    dir.entry(entry(path)?, new, mode)
+}
+
 impl Record {
-    /// Creates the record `fence-premise.<side>.<nonce>.jsonl` in `dir`, which must hold no such file, with
-    /// `header` as its first line, synced with its directory entry, and sends the side's lines to `lines`.
+    /// Creates the record `fence-premise.<side>.<nonce>.jsonl` in `dir`, the record directory as the side
+    /// opened it under the path `at`, which must hold no such file, with `header` as its first line, synced
+    /// with its directory entry, and sends the side's lines to `lines`. The record keeps `dir` for every
+    /// later file of the side, and `at` for the names its lines and its refusals cite.
     ///
     /// # Errors
     ///
     /// The failed create, write or sync.
     pub(super) fn create(
-        dir: &Path,
+        (dir, at): (HeldDirectory, &Path),
         (form, side, nonce): (Form, &str, u64),
         header: &Value,
         lines: Box<dyn Write>,
     ) -> std::io::Result<Self> {
-        let stem = dir.join(format!("fence-premise.{side}.{nonce:016x}"));
+        let stem = at.join(format!("fence-premise.{side}.{nonce:016x}"));
         let (path, mut digest) = (Self::path(&stem), Sha256::new());
-        let mut file = File::create_new(&path)?;
+        let mut file = created(&dir, &path, 0o666)?;
         let taken = Taken {
             file: &mut file,
             digest: &mut digest,
         };
         written(taken, header)?;
         file.sync_all()?;
-        crate::bind::Mappings::sync_directory_of(&path)?;
+        Mappings::sync_in(&dir)?;
         Ok(Self {
             file,
+            dir: Rc::new(dir),
             stem,
             lines,
             form,
@@ -208,7 +244,10 @@ impl Record {
     }
 
     pub(super) fn images(&self) -> Images {
-        Images(self.stem.clone())
+        Images {
+            dir: Rc::clone(&self.dir),
+            stem: self.stem.clone(),
+        }
     }
 
     /// The record's file: the stem and `.jsonl`; the stem's own dots are part of its name.
@@ -352,14 +391,14 @@ impl Record {
             part.push(".part");
             let (path, part) = (PathBuf::from(path), PathBuf::from(part));
             let stage = || {
-                match std::fs::symlink_metadata(&path) {
+                match self.dir.link_metadata(entry(&path)?) {
                     Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
                     Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                         return Err(error);
                     }
                     Err(_) => {}
                 }
-                let mut file = File::create_new(&part)?;
+                let mut file = created(&self.dir, &part, 0o666)?;
                 writeln!(file, "{word}")?;
                 file.sync_all()
             };
@@ -385,7 +424,8 @@ impl Record {
             self.failed(trial);
             return Handed::Failed;
         }
-        if let Err(error) = super::super::cell::state::aside(&part, &path) {
+        let renamed = entry(&part).and_then(|part| self.dir.rename_noreplace(part, entry(&path)?));
+        if let Err(error) = renamed {
             self.failed(trial);
             let why = format!(
                 "the word's file was not put under its name: {:?}",
@@ -395,7 +435,7 @@ impl Record {
             self.append(&json!({"unpublished": line}));
             return Handed::Failed;
         }
-        if let Err(error) = crate::bind::Mappings::sync_directory_of(&path) {
+        if let Err(error) = Mappings::sync_in(&self.dir) {
             let why = format!(
                 "the word's file stands and its directory's sync failed: {:?}",
                 error.kind()
