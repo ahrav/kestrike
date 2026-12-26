@@ -4302,6 +4302,55 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
     }
 }
 
+/// An owner whose fill table holds no record joins nothing, so its start holds the lookup work to no join. Over an index of depth one whose one shard keeps no fill record, an owner with joins on and no PUT starts at the least proved miss, 11 + 15 * 2 = 41 steps, and under that work answers a GET of an absent key `Missing` with no join counted as out of work.
+#[test]
+fn an_owner_over_an_empty_fill_table_starts_at_the_least_miss_and_answers_missing() {
+    const MISS: usize = 11 + 15 * 2;
+    let config = OwnerConfig {
+        lookup_work: MISS,
+        put: PutConfig {
+            puts: 0,
+            peer_puts: 0,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    assert!(config.follow.followers > 0, "premise: joins are on");
+    let tableless = || crate::storage::owner_fixture::storage_filling(4, 0);
+    let buffers = arena(8);
+    let started = charged_over(&tableless(), &buffers, config, 1 << 26);
+    assert_eq!(
+        started.err().map(|(error, _)| error),
+        None,
+        "a lookup work of {MISS} over a fill table of no record"
+    );
+    let storage = tableless();
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 13, [Faults::default(); 2]);
+    let transport = Mux::new(vec![owner_end]);
+    let (mut owner, control) = start_over(config, &storage, &buffers, &receive, &[], transport);
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let absent = client
+        .get(key(2), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        5_000,
+        |clients| clients[0].outcome(absent).is_some(),
+    );
+    assert_eq!(client.outcome(absent), Some(Outcome::Missing));
+    let report = owner.report().parked;
+    assert_eq!((report.joined, report.work_exhausted), (0, 0));
+}
+
 /// A volume handed over with a read of its own still in flight is refused `Borrowed` though every response buffer is free. The object spans three chunks, so its read delivers the first and waits for a grant of its second command: with that chunk dropped the read holds a read operation record and no buffer. A start that checked the buffers alone would start over three free records of the fixture's four and hand its serve core a read-backed count of four.
 #[test]
 fn a_volume_handed_over_with_a_read_waiting_for_its_grant_is_refused_with_every_response_buffer_free()
