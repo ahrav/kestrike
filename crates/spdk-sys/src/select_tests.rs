@@ -2048,6 +2048,16 @@ fn the_warm_up_starts_the_launcher_in_a_case_s_environment_with_the_inherited_pa
 
 const HOST_PROGRAMS: [&str; 4] = ["meson", "ninja", "autoreconf", "nasm"];
 
+/// `host_stubs` stubs the programs whose version `native/install.sh build` reads ahead of its clone, and
+/// a package query `rpm` that names every package installed, so `build` tells the module of its DPDK
+/// build present on a host that holds none.
+fn host_stubs(stub: &Path) {
+    for program in HOST_PROGRAMS {
+        executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
+    }
+    executable(stub, "rpm", "exit 0\n");
+}
+
 fn pinned(name: &str) -> String {
     let text = std::fs::read_to_string(script()).unwrap();
     text.lines()
@@ -2064,9 +2074,7 @@ fn pinned(name: &str) -> String {
 /// `STUB_WORDS` is nonempty, it appends a `sha256sum` line for the final operand of each
 /// `git apply` call to `$STUB_WORDS/applied`.
 fn build_stubs(stub: &Path, configure: &str, make: &str) {
-    for program in HOST_PROGRAMS {
-        executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
-    }
+    host_stubs(stub);
     let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
     executable(
         stub,
@@ -2584,9 +2592,7 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
 }
 
 fn recording_git(stub: &Path) -> PathBuf {
-    for program in HOST_PROGRAMS {
-        executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
-    }
+    host_stubs(stub);
     executable(
         stub,
         "git",

@@ -1,14 +1,19 @@
 //! Cases of the native install script `crates/spdk-sys/native/install.sh`, of the header digest
 //! script `crates/spdk-sys/native/header-digest.sh` and of the lineage check
-//! of the lane's `preflight`. Each case builds a stand-in install under a [`Lane`]'s scratch
+//! of the lane's `preflight`; the exchange case also starts the generator digest script
+//! `crates/spdk-sys/native/generator-digest.sh`. Each case builds a stand-in install under a
+//! [`Lane`]'s scratch
 //! directory. A start of the install script's `measure` takes the test process's own environment
 //! through [`bounded`], and so do `cc`, `ar` and `uname`, except that `measure`, `cc` and `ar` get
 //! `TMPDIR` naming the lane's `tmp`; every other start of the install script
 //! or of the lane script takes the lane's environment through [`Lane::run`] or
 //! [`Lane::run_within`]. The cases need `cc`, `ar`, `readelf`, `nproc` and `find` on `PATH`, and each
-//! record's target line names the machine `uname -m` prints. The three patch cases are the apply
-//! case, the listing case and the renamed-checkout case. They also need `git`, `cp` and `install`
-//! on `PATH`, and the last of them `mv`: each starts the host's `git` on a scratch repository.
+//! record's target line names the machine `uname -m` prints. The patch cases are the apply case,
+//! the listing case, the renamed-checkout case, the module case, the exchange case, the FIFO case
+//! and the attribute case. They also need `git`, `cp` and `install` on `PATH`, the
+//! renamed-checkout case and the exchange case `mv`, and the FIFO case `mkfifo`: each starts the
+//! host's `git` on a scratch repository. The module case gives `build` a home of its own and
+//! reads the test process's `HOME` for the toolchain where `RUSTUP_HOME` or `CARGO_HOME` is unset.
 //! The lineage case also needs the
 //! pinned toolchain, with which the checkout's launcher builds the tool `lane-read` that the
 //! lane's `preflight` starts, and so do the build case and the patch cases, whose
@@ -21,7 +26,8 @@
 //! rule in [`shown`], and their flags name the core `-march=native`, which the digest script
 //! hands to the host's `cc -M`. The patch cases also panic unless the lane's path, as
 //! spelled and as resolved, holds only the bytes of [`LISTED`]: the build refuses another prefix
-//! ahead of its apply, and no patch case passes with no patch applied. The case of `record`'s
+//! ahead of its apply, and no patch case that builds to a record passes with no patch applied.
+//! The case of `record`'s
 //! scratch steps puts a stand-in `mktemp` ahead of the one on `PATH`, and the case of the default
 //! ACL starts `setfacl`.
 
@@ -34,7 +40,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::tools::native_install::cleared::KEPT;
@@ -53,6 +59,10 @@ const HEADER_DIGEST: &str = "222222222222222222222222222222222222222222222222222
 /// The limit of a lane run. [`LIMIT`] bounds each start of the install script, `cc`, `ar` and
 /// `uname`.
 const PREFLIGHT: Duration = Duration::from_secs(120);
+
+/// The longest a start of the install script takes to refuse a FIFO under a patch's name, below
+/// [`LIMIT`], which ends a start that waits on the entry.
+const FIFO_LIMIT: Duration = Duration::from_secs(20);
 
 const INSTALL: &str = "crates/spdk-sys/native/install.sh";
 const DIGEST: &str = "crates/spdk-sys/native/header-digest.sh";
@@ -821,11 +831,15 @@ fn build_stand_ins(lane: &Lane, configure: &str, make: &str) -> (String, String)
     (spdk, dpdk)
 }
 
+/// `host_program_stand_ins` writes into the lane's `bin/` the programs whose version `build` reads
+/// ahead of its clone, and a package query `rpm` that answers every package as installed: `build`
+/// then tells the module of its DPDK build present on a host that holds none.
 fn host_program_stand_ins(lane: &Lane) {
     for program in ["meson", "ninja", "autoreconf", "nasm"] {
         let version = format!("#!/bin/sh\necho 'stub {program} 1.0'\n");
         executable(&lane.bin().join(program), &version);
     }
+    executable(&lane.bin().join("rpm"), "#!/bin/sh\nexit 0\n");
 }
 
 /// The variables a Bash script sets for itself under an empty environment.
@@ -1315,16 +1329,29 @@ impl<'lane> Patched<'lane> {
     /// `pkg-config` answers for the prefix the script configures: the lane's `install` as spelled
     /// where each of its components is a plain name, and its resolved path otherwise.
     fn build(&self, root: &Path, env: &[(&str, &OsStr)]) -> Run {
+        let mut command = self.lane.command("bash");
+        command.arg(INSTALL).arg("build");
+        self.built(root, command, env)
+    }
+
+    /// `build_over` is [`Patched::build`] on a host whose system directories of a Python's
+    /// packages are `roots` alone: the shell reads the script, sets its `MODULE_ROOTS` and calls
+    /// its `build`.
+    fn build_over(&self, root: &Path, roots: &Path, env: &[(&str, &OsStr)]) -> Run {
+        let mut command = self.lane.command("bash");
+        let bound = r#"source "$0" normalize && MODULE_ROOTS=("$1") && shift && build "$@""#;
+        command.args(["-c", bound, INSTALL]).arg(roots);
+        self.built(root, command, env)
+    }
+
+    fn built(&self, root: &Path, mut command: Command, env: &[(&str, &OsStr)]) -> Run {
         let used = if plain(&self.install) {
             &self.install
         } else {
             &self.resolved
         };
-        let mut command = self.lane.command("bash");
         command
             .current_dir(root)
-            .arg(INSTALL)
-            .arg("build")
             .arg(&self.install)
             .arg("--target-arch=stub")
             .env("SPDK_PKG_CONFIG_PATH", used.join("lib/pkgconfig"))
@@ -1594,6 +1621,568 @@ fn the_controlled_build_refuses_to_record_where_another_checkout_takes_its_path(
             "the refused build wrote the record of {what} checkout"
         );
     }
+}
+
+/// `toolchain_homes` names the directories in which the test process's `rustup` and Cargo keep
+/// their toolchains, so a `build` that a case gives a home of its own starts the launcher's
+/// toolchain all the same. It reads `HOME` for a name the environment does not set.
+fn toolchain_homes() -> [(&'static str, PathBuf); 2] {
+    [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")].map(|(name, default)| {
+        let set = std::env::var_os(name).filter(|value| !value.is_empty());
+        let under_home = || {
+            let home = std::env::var_os("HOME").expect("the test process has a HOME");
+            PathBuf::from(home).join(default)
+        };
+        (name, set.map_or_else(under_home, PathBuf::from))
+    })
+}
+
+/// How a row of the module case ends: refused ahead of the clone, at a clone the stand-in `git`
+/// fails, or with a recorded install.
+#[derive(Clone, Copy)]
+enum End {
+    Refused,
+    Cloned,
+    Built,
+}
+
+/// The words `build` gives `rpm` for the package that holds the module.
+const RPM_WORDS: &str = "-q python3-pyelftools";
+
+/// The words `build` gives `dpkg-query` for that package: the format prints the one word of the
+/// package's state, `installed` for an installed one.
+const DPKG_WORDS: &str = "-W -f ${db:Status-Status} python3-pyelftools";
+
+/// `query` is a stand-in package query that runs `answer` where its words are `words` and exits
+/// 2 on any other, which `build` reads as an answer that names no installed package.
+fn query(words: &str, answer: &str) -> String {
+    format!("#!/bin/sh\n[ \"$*\" = '{words}' ] || exit 2\n{answer}\n")
+}
+
+/// `build` tells ahead of its clone whether the host holds the module that DPDK's build imports
+/// where a Python reads it with no variable set, by a file test below the home and the system's
+/// directories and by two package queries. Each row gives `build` a home and a system directory
+/// of its own and stand-ins of `rpm` and `dpkg-query`, which answer the words of [`RPM_WORDS`]
+/// and [`DPKG_WORDS`] alone; a stand-in that exits 127 stands for a program the host does not
+/// hold. Where a means answers and none tells the module present, `build` exits 1 with one line
+/// of its own that names the module, its package and the directories read: it makes no clone,
+/// the scratch directory holds no tree, no entry stands at the prefix and the record keeps its
+/// bytes. The file test and each of the two queries tells absence alone: a directory of a
+/// Python's packages that holds the module's directory without its initial file, an `rpm` that
+/// names no installed package, and a `dpkg-query` that knows the package as not installed or
+/// not at all. A query that answers `installed` only to a variable outside the fixed list tells
+/// no module either, since `build` starts each query as it starts `configure`. Where the home's
+/// per-user directory holds the module the build records its install, the end the outcome names
+/// for such a home. Where a system directory holds it, where either query answers that the
+/// package is installed beside a means that tells absence, and where no query starts and no
+/// directory stands, the build reaches its clone.
+#[test]
+fn the_controlled_build_refuses_a_host_without_its_python_module_ahead_of_its_clone() {
+    let lane = Lane::new();
+    let marker = lane.path("cloned");
+    let cloned = format!(
+        ": > {} && [ -z \"${{STUB_CLONE_FAILS:-}}\" ]",
+        shell_word(&marker)
+    );
+    let patched = Patched::new(&lane, &cloned);
+    let machine = machine();
+    let head = record_head(&machine, HEADER_DIGEST);
+    let krate = scratch_crate(&lane);
+    let record = stub_record(&krate, &machine);
+    let own = [("0001-top.patch", one_line_patch("top.c", "one", "two"))];
+    patch_set(&krate, &own);
+    let no = query(RPM_WORDS, "echo \"package $2 is not installed\"\nexit 1");
+    let yes = query(RPM_WORDS, "exit 0");
+    let installed = query(DPKG_WORDS, "printf installed");
+    let uninstalled = query(DPKG_WORDS, "printf not-installed");
+    let unknown = query(DPKG_WORDS, "exit 1");
+    let leaked = query(RPM_WORDS, "[ -n \"$STUB_OUTSIDE\" ]");
+    let outside = query(DPKG_WORDS, "[ -z \"$STUB_OUTSIDE\" ] || printf installed");
+    let missing = "#!/bin/sh\nexit 127\n";
+    let site = ".local/lib/python3.9/site-packages";
+    let user_module = format!("{site}/elftools/__init__.py");
+    let user_directory = format!("{site}/elftools/");
+    let system_module = "python3/dist-packages/elftools/__init__.py";
+    // The row's name, its `rpm`, its `dpkg-query`, the entry under its home, the entry under
+    // its system directory, and its end.
+    #[rustfmt::skip]
+    let rows: [(&str, &str, &str, &str, &str, End); 11] = [
+        ("rpm: not installed", &no, missing, "", "", End::Refused),
+        ("a module directory without its file", missing, missing, &user_directory, "", End::Refused),
+        ("rpm: installed to a dropped name", &leaked, missing, "", "", End::Refused),
+        ("dpkg-query: not-installed", missing, &uninstalled, "", "", End::Refused),
+        ("dpkg-query: no such package", missing, &unknown, "", "", End::Refused),
+        ("dpkg-query: installed to a dropped name", missing, &outside, "", "", End::Refused),
+        ("the module under the home", &no, &uninstalled, &user_module, "", End::Built),
+        ("the module under a system directory", &no, &uninstalled, "", system_module, End::Cloned),
+        ("rpm: installed", &yes, &uninstalled, "", "", End::Cloned),
+        ("dpkg-query: installed", &no, &installed, "", "", End::Cloned),
+        ("no means", missing, missing, "", "", End::Cloned),
+    ];
+    let none: Vec<OsString> = Vec::new();
+    let homes = toolchain_homes();
+    for (index, (name, rpm, dpkg, held, system, end)) in rows.into_iter().enumerate() {
+        let home = lane.path(&format!("home-{index}"));
+        let roots = lane.path(&format!("system-{index}"));
+        for (base, entry) in [(&home, held), (&roots, system)] {
+            let path = base.join(entry);
+            if entry.ends_with("__init__.py") {
+                made(
+                    path.parent()
+                        .expect("the module's file stands in its directory"),
+                );
+                written(&path, "");
+            } else {
+                made(&path);
+            }
+        }
+        executable(&lane.bin().join("rpm"), rpm);
+        executable(&lane.bin().join("dpkg-query"), dpkg);
+        written(&record, &head);
+        // `STUB_OUTSIDE` is a name outside the fixed list: a query that `build` starts as it
+        // starts `configure` does not get it.
+        let mut env = vec![
+            ("HOME", home.as_os_str()),
+            ("STUB_OUTSIDE", OsStr::new("1")),
+        ];
+        env.extend(homes.iter().map(|(name, path)| (*name, path.as_os_str())));
+        if matches!(end, End::Cloned) {
+            env.push(("STUB_CLONE_FAILS", OsStr::new("1")));
+        }
+        let step = patched.build_over(lane.dir(), &roots, &env);
+        match end {
+            End::Refused => {
+                assert_eq!(step.code, Some(1), "{name}: {}", step.stderr);
+                let own_lines = step.stderr.lines();
+                let own_lines: Vec<&str> = own_lines
+                    .filter(|line| line.starts_with("install.sh: "))
+                    .collect();
+                assert_eq!(own_lines.len(), 1, "{name}: {}", step.stderr);
+                let user = home.join(".local/lib");
+                for word in [
+                    "the Python module elftools",
+                    "no package python3-pyelftools is installed",
+                    &user.display().to_string(),
+                    &roots.display().to_string(),
+                ] {
+                    assert!(
+                        own_lines[0].contains(word),
+                        "{name}: {word}: {}",
+                        step.stderr
+                    );
+                }
+                assert!(
+                    absent(&marker),
+                    "{name}: the refused build started its clone"
+                );
+                assert_eq!(entries(&patched.scratch), none, "{name}: a scratch tree");
+                assert!(absent(&patched.install), "{name}: an entry at the prefix");
+                assert_eq!(read(&record), head, "{name}: the record changed");
+            }
+            End::Cloned => {
+                assert!(!absent(&marker), "{name}: no clone: {}", step.stderr);
+                assert_ne!(step.code, Some(0), "{name}: {}", step.stdout);
+                fs::remove_file(&marker)
+                    .unwrap_or_else(|error| panic!("{}: {error}", marker.display()));
+            }
+            End::Built => {
+                assert_eq!(step.code, Some(0), "{name}: {}", step.stderr);
+                let recorded = read(&record);
+                assert!(recorded.contains(&patches_line(&own)), "{name}: {recorded}");
+                removed(&patched.install);
+                for file in [&marker, &patched.seen] {
+                    fs::remove_file(file)
+                        .unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+                }
+            }
+        }
+    }
+    // Each row gives `build` a system directory of its own, so the script's list is read as
+    // text: the directories a Python of either package family reads with no variable set, and
+    // the environment of the pinned SPDK's dependency script.
+    let roots = "MODULE_ROOTS=(/usr/lib /usr/lib64 /usr/local/lib /usr/local/lib64 \
+                 /var/spdk/dependencies/pip/lib)";
+    let listed = code_lines(INSTALL).iter().any(|line| line == roots);
+    assert!(listed, "the install script holds no line {roots}");
+}
+
+/// The files the generator digest hashes, by their paths from the crate, in the order of its
+/// listing.
+const GENERATOR_FILES: [&str; 6] = [
+    "regenerate.sh",
+    "native/bindings.h",
+    "native/shim.h",
+    "native/layout_table.rs",
+    "native/macro_closure.rs",
+    "native/pattern.rs",
+];
+
+const GENERATOR_DIGEST: &str = "crates/spdk-sys/native/generator-digest.sh";
+
+/// Two checkouts and the start-up file that exchanges them. Bash reads the file in the script's
+/// own shell ahead of the script's first command: it renames `started` to `moved`, puts `decoy`
+/// at the path of `started` and unsets `BASH_ENV`, so no shell the script starts repeats it.
+struct Exchange {
+    started: PathBuf,
+    moved: PathBuf,
+    decoy: PathBuf,
+    startup: PathBuf,
+}
+
+impl Exchange {
+    /// `new` makes the two checkouts under the lane's `name`. Each is a [`scratch_crate_under`]
+    /// with a copy of `script`, where one is named, and the files the digest scripts read; the
+    /// two differ in their one patch, in the header their `native/bindings.h` includes and in
+    /// each other file of [`GENERATOR_FILES`], so each script prints another line in each. `new`
+    /// returns the exchange and the patch set of `started`.
+    fn new(lane: &Lane, name: &str, script: Option<&str>) -> (Self, [(&'static str, String); 1]) {
+        let root = lane.path(name);
+        let (started, decoy) = (root.join("started"), root.join("decoy"));
+        let own = [("0001-top.patch", one_line_patch("top.c", "one", "two"))];
+        let foreign = [("0001-top.patch", one_line_patch("top.c", "one", "other"))];
+        for (checkout, patches, header) in [
+            (&started, &own, "spdk/version.h"),
+            (&decoy, &foreign, "spdk/config.h"),
+        ] {
+            let krate = scratch_crate_under(checkout);
+            patch_set(&krate, patches);
+            if let Some(script) = script {
+                copied(&top().join(script), &checkout.join(script));
+            }
+            for file in GENERATOR_FILES {
+                written(&krate.join(file), format!("#include <{header}>\n"));
+            }
+        }
+        let moved = root.join("moved");
+        let startup = root.join("exchange.sh");
+        let text = format!(
+            "mv {started} {moved} && mv {decoy} {started}\nunset BASH_ENV\n",
+            started = shell_word(&started),
+            moved = shell_word(&moved),
+            decoy = shell_word(&decoy),
+        );
+        written(&startup, text);
+        let exchange = Self {
+            started,
+            moved,
+            decoy,
+            startup,
+        };
+        (exchange, own)
+    }
+
+    fn env(&self) -> [(&'static str, &OsStr); 1] {
+        [("BASH_ENV", self.startup.as_os_str())]
+    }
+
+    /// `made` panics unless the start-up file made the exchange: the started checkout stands at
+    /// `moved` and the decoy at the path of `started`, so the row's script read the file.
+    #[track_caller]
+    fn made(&self, row: &str) {
+        let exchanged = self.moved.is_dir() && self.started.is_dir();
+        assert!(exchanged, "{row}: the start-up file exchanged no checkout");
+    }
+}
+
+/// Each of the three scripts that work on the checkout they stand in, started by its relative
+/// path from a checkout that a start-up file exchanges for another ahead of the script's first
+/// command, works in the checkout it was started in. The file renames the started checkout and
+/// puts a decoy at its path, where Bash keeps the path of its working directory as it read it
+/// at its start: a logical `cd` forms the script's directory from that path and enters the
+/// decoy. `measure` prints the `Patches` line of the started checkout's patch. `build`, under a
+/// relative `TMPDIR` that names a directory of the started checkout alone, shows `configure`
+/// that patch applied and writes the started checkout's record, and the decoy's record keeps
+/// its bytes. The header digest, under a relative entry of `PATH` whose `cc` fails in the
+/// decoy, is the one the case computes from the headers the started checkout's bindings
+/// include, and the generator digest the one it computes from the started checkout's files.
+#[test]
+fn a_script_started_in_a_checkout_exchanged_ahead_of_its_first_command_works_in_the_started_one() {
+    let lane = Lane::new();
+    let patched = Patched::new(&lane, ":");
+    let machine = machine();
+    let head = record_head(&machine, HEADER_DIGEST);
+
+    let (exchange, own) = Exchange::new(&lane, "measure", None);
+    let step = patched.measure(&exchange.started, &exchange.env());
+    exchange.made("measure");
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let line = patches_line(&own);
+    assert!(step.stdout.starts_with(&line), "{}", step.stdout);
+
+    let (exchange, own) = Exchange::new(&lane, "build", None);
+    let record_under = |root: &Path| stub_record(&root.join("crates/spdk-sys"), &machine);
+    for root in [&exchange.started, &exchange.decoy] {
+        written(&record_under(root), &head);
+    }
+    made(&exchange.started.join("scratch"));
+    let [startup] = exchange.env();
+    let step = patched.build(
+        &exchange.started,
+        &[startup, ("TMPDIR", OsStr::new("scratch"))],
+    );
+    exchange.made("build");
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let seen = "top.c: two\ndpdk/sub.c: one\nindex of .: as cloned\nindex of dpdk: as cloned\n";
+    assert_eq!(read(&patched.seen), seen, "{}", step.stderr);
+    // The started checkout stands at `moved` and the decoy at the path of `started`.
+    let recorded = read(&record_under(&exchange.moved));
+    assert!(recorded.contains(&patches_line(&own)), "{recorded}");
+    let decoy = read(&record_under(&exchange.started));
+    assert_eq!(decoy, head, "the build wrote the decoy's record");
+
+    let (exchange, _) = Exchange::new(&lane, "header-digest", Some(DIGEST));
+    let root = patched.staged.join("include");
+    written(
+        &root.join("rte_config.h"),
+        "#include <rte_build_config.h>\n",
+    );
+    // The started checkout's `tools/cc` is a link to the host's compiler, and the decoy's fails.
+    let cc = executable_on("cc", &own_path());
+    for checkout in [&exchange.started, &exchange.decoy] {
+        made(&checkout.join("tools"));
+    }
+    linked(&cc, &exchange.started.join("tools/cc"));
+    executable(&exchange.decoy.join("tools/cc"), "#!/bin/sh\nexit 1\n");
+    let mut command = lane.command("bash");
+    command
+        .current_dir(&exchange.started)
+        .arg(DIGEST)
+        .arg(&root)
+        .arg(format!("-I{}", root.display()))
+        .args(RELOCATABLE_FLAGS.split(' '))
+        .env("PATH", format!("tools:{}", pin(&lane, "PATH")))
+        .envs(exchange.env());
+    let step = lane.run(command);
+    exchange.made("the header digest");
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let digest = format!("{}\n", summed(&patched.staged, None));
+    assert_eq!(step.stdout, digest, "{}", step.stderr);
+
+    let (exchange, _) = Exchange::new(&lane, "generator-digest", Some(GENERATOR_DIGEST));
+    let krate = exchange.started.join("crates/spdk-sys");
+    let sum = |file: &&str| format!("{}  {file}\n", hexdigest(&bytes(&krate.join(file))));
+    let listing: String = GENERATOR_FILES.iter().map(sum).collect();
+    let mut command = lane.command("bash");
+    command
+        .current_dir(&exchange.started)
+        .arg(GENERATOR_DIGEST)
+        .envs(exchange.env());
+    let step = lane.run(command);
+    exchange.made("the generator digest");
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let digest = format!("{}\n", hexdigest(listing.as_bytes()));
+    assert_eq!(step.stdout, digest, "{}", step.stderr);
+}
+
+/// A relative `TMPDIR` has no directory to stand in where the caller's working directory is
+/// gone. `measure`, started by an absolute path from a directory that a start-up file removes,
+/// prints its measurement under an absolute `TMPDIR`. Under a relative one it exits nonzero and
+/// prints none, where an `export` of the failed answer of the program `pwd` would pass the
+/// failure over and name a directory under the root.
+#[test]
+fn measure_refuses_a_relative_tmpdir_under_a_working_directory_that_is_gone() {
+    let lane = Lane::new();
+    let install = lane.path("install");
+    stand_in_install(&lane, &install, &ARCHIVES);
+    let krate = scratch_crate(&lane);
+    let (gone, measured) = (lane.path("gone"), lane.path("measured"));
+    made(&measured);
+    let startup = lane.path("gone.sh");
+    let removal = format!("rmdir {}\nunset BASH_ENV\n", shell_word(&gone));
+    written(&startup, removal);
+    let measure = |tmpdir: &OsStr| {
+        made(&gone);
+        let mut command = lane.command("bash");
+        command
+            .current_dir(&gone)
+            .arg(krate.join("native/install.sh"))
+            .arg("measure")
+            .args([install.join("lib"), install.join("include")])
+            .arg(&measured)
+            .env("BASH_ENV", &startup)
+            .env("TMPDIR", tmpdir);
+        let step = lane.run(command);
+        assert!(absent(&gone), "the start-up file removed no directory");
+        step
+    };
+    let step = measure(lane.path("tmp").as_os_str());
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert!(step.stdout.starts_with("Patches: "), "{}", step.stdout);
+    let step = measure(OsStr::new("tmp"));
+    assert_ne!(step.code, Some(0), "{}", step.stdout);
+    assert_eq!(step.stdout, "", "{}", step.stderr);
+}
+
+/// A FIFO under a patch's name, ahead of a good patch in the order of the names, ends `measure`
+/// and `build` with a line that names the entry, each inside 20 seconds: the tool opens the
+/// entry without waiting for a writer and refuses it as no regular file, where an open that
+/// waits never ends. `measure` prints no `Patches` line. `build` starts no `configure`, leaves
+/// no entry at its prefix and no tree in its scratch directory, and the record keeps its bytes.
+#[test]
+fn a_fifo_under_a_patch_s_name_ends_the_measure_and_the_build_inside_their_limit() {
+    let lane = Lane::new();
+    let patched = Patched::new(&lane, ":");
+    let machine = machine();
+    let head = record_head(&machine, HEADER_DIGEST);
+    let krate = scratch_crate(&lane);
+    let record = stub_record(&krate, &machine);
+    written(&record, &head);
+    let good = [("0002-top.patch", one_line_patch("top.c", "one", "two"))];
+    patch_set(&krate, &good);
+    let pipe = krate.join("native/patches/0001-pipe.patch");
+    drop(ran("mkfifo", &[pipe.as_os_str()], None));
+    let refusal = "native/patches/0001-pipe.patch cannot be hashed: the entry is no regular file";
+    for row in ["measure", "build"] {
+        let begun = Instant::now();
+        let step = match row {
+            "measure" => patched.measure(lane.dir(), &[]),
+            _ => patched.build(lane.dir(), &[]),
+        };
+        let taken = begun.elapsed();
+        assert_ne!(step.code, Some(0), "{row}: {}", step.stdout);
+        assert!(step.stderr.contains(refusal), "{row}: {}", step.stderr);
+        assert!(!step.stdout.contains("Patches: "), "{row}: {}", step.stdout);
+        assert!(taken < FIFO_LIMIT, "{row} took {taken:?}");
+    }
+    let none: Vec<OsString> = Vec::new();
+    assert!(absent(&patched.seen), "configure started behind the FIFO");
+    assert!(
+        absent(&patched.install),
+        "the refused build left an entry at its prefix"
+    );
+    assert_eq!(
+        entries(&patched.scratch),
+        none,
+        "the refused build left a tree"
+    );
+    assert_eq!(read(&record), head, "the refused build wrote its record");
+}
+
+/// `measure` states the digest of the build inputs under a start-up file that gives a name of
+/// the script an attribute or makes it a reference. The script unsets each name it assigns
+/// ahead of its first assignment, so `CONFIGURE` and `MAKE_VARIABLES` hold the words the script
+/// writes, where `declare -u` turns each word to upper case, `declare -i` reads it as
+/// arithmetic and `declare -n` sends it to another name, and `measure` then prints `stale` at
+/// exit 0 or ends on the shell's own error. A name the file makes read-only does not unset:
+/// `measure` exits nonzero with a line that names it and prints no measurement.
+#[test]
+fn measure_states_the_build_inputs_under_a_start_up_file_that_gives_a_name_an_attribute() {
+    let lane = Lane::new();
+    let patched = Patched::new(&lane, ":");
+    scratch_crate(&lane);
+    recorded_inputs(&patched.staged);
+    let inputs = bytes(&patched.staged.join("share/spdk-sys/build-inputs.txt"));
+    let line = format!("\nBuild inputs: {}\n", hexdigest(&inputs));
+    let startup = lane.path("attribute.sh");
+    let measure = |declaration: &str| {
+        written(&startup, format!("{declaration}\nunset BASH_ENV\n"));
+        patched.measure(lane.dir(), &[("BASH_ENV", startup.as_os_str())])
+    };
+    for declaration in [
+        "declare -u CONFIGURE",
+        "declare -i MAKE_VARIABLES",
+        "declare -n CONFIGURE=MAKE_VARIABLES",
+    ] {
+        let step = measure(declaration);
+        assert_eq!(step.code, Some(0), "{declaration}: {}", step.stderr);
+        assert!(
+            step.stdout.contains(&line),
+            "{declaration}: {}",
+            step.stdout
+        );
+    }
+    let step = measure("declare -r CONFIGURE");
+    assert_ne!(step.code, Some(0), "{}", step.stdout);
+    assert_eq!(step.stdout, "", "{}", step.stderr);
+    let refusal = "install.sh: the name CONFIGURE does not unset";
+    assert!(step.stderr.contains(refusal), "{}", step.stderr);
+}
+
+/// `code_lines` returns the lines of the checkout's `script` that are no comment.
+fn code_lines(script: &str) -> Vec<String> {
+    let text = read(&top().join(script));
+    let lines = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'));
+    lines.map(str::to_owned).collect()
+}
+
+/// A text row over the three scripts that work on the checkout they stand in. No line of the
+/// install script ahead of its `unset GLOBSORT` holds an asterisk outside a comment, so that
+/// line stands ahead of the script's first glob. No line of the three holds a process
+/// substitution outside a comment: a Bash before 5.1 in POSIX mode does not parse one. The
+/// reading that looks for a substitution finds the one planted in a line of its own.
+#[test]
+fn the_native_scripts_unset_globsort_ahead_of_a_glob_and_hold_no_process_substitution() {
+    let substituted = |line: &str| line.contains("<(") || line.contains(">(");
+    let planted = "  cmp -s <(printf '%s' \"$source\") \"$text\"";
+    assert!(
+        substituted(planted),
+        "the reading passes a planted substitution"
+    );
+    let install = code_lines(INSTALL);
+    let unset = install
+        .iter()
+        .position(|line| line.starts_with("unset GLOBSORT "));
+    let unset = unset.expect("the install script unsets GLOBSORT");
+    let glob = install.iter().position(|line| line.contains('*'));
+    let glob = glob.expect("the install script holds a glob");
+    assert!(
+        unset < glob,
+        "a glob stands ahead of `unset GLOBSORT`: {}",
+        install[glob]
+    );
+    for script in [INSTALL, DIGEST, GENERATOR_DIGEST] {
+        for line in code_lines(script) {
+            assert!(
+                !substituted(&line),
+                "{script} holds a process substitution: {line}"
+            );
+        }
+    }
+}
+
+/// The statement by which the install script unsets its names stands ahead of the script's
+/// first assignment and holds each name the script assigns outside a function: by `NAME=` at
+/// the start of a line, and as the variable of a `for` on a line of no function, the arm of its
+/// last `case` among them. It also holds the eight names that the stop and `record` assign in a
+/// function without `local`. A name left out keeps the attribute a start-up file gave it. The
+/// reading takes a function from the line that opens it to the closing brace or parenthesis at
+/// a first column.
+#[test]
+fn the_install_script_unsets_each_name_it_assigns_outside_a_function() {
+    let install = code_lines(INSTALL);
+    let start = install.iter().position(|line| line.starts_with("plain "));
+    let start = start.expect("the install script unsets its names by one statement");
+    let statement = install[start..].iter();
+    let words: BTreeSet<&str> = statement
+        .take_while(|line| line.starts_with("plain ") || line.starts_with("  "))
+        .flat_map(|line| line.split_whitespace())
+        .collect();
+    let opens = Regex::new(r"^\w+\(\) [{(]$").expect("the pattern compiles");
+    let assigned = Regex::new(r"^\s*(\w+)\+?=|\bfor (\w+)\b").expect("the pattern compiles");
+    let mut inside = false;
+    let assigned_in_functions = "lock group stopped starting earlier tree work probes";
+    let mut names: BTreeSet<&str> = assigned_in_functions.split(' ').collect();
+    for (index, line) in install.iter().enumerate() {
+        if inside {
+            inside = line != "}" && line != ")";
+        } else if opens.is_match(line) {
+            inside = true;
+        } else {
+            for found in assigned.captures_iter(line) {
+                let name = found.get(1).or_else(|| found.get(2));
+                names.insert(name.expect("one group matched").as_str());
+                assert!(start < index, "{line} stands ahead of the statement");
+            }
+        }
+    }
+    assert!(
+        names.contains("CONFIGURE") && names.contains("line"),
+        "{names:?}"
+    );
+    let left: Vec<&&str> = names.difference(&words).collect();
+    assert!(left.is_empty(), "the statement unsets none of {left:?}");
 }
 
 /// Where `build` calls `record`, `record` compares the install's `build.txt` with the file the
