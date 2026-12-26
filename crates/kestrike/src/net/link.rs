@@ -295,6 +295,22 @@ impl Entry<'_> {
         self.pieces.concat()
     }
 
+    /// Whether the pieces, read now, are the bytes kept at the send: each piece against its own run of `sent`, so the comparison joins nothing.
+    fn reads_as_sent(&self) -> bool {
+        let mut rest = &self.sent[..];
+        for piece in &self.pieces {
+            let bytes = piece.bytes();
+            let Some((run, after)) = rest.split_at_checked(bytes.len()) else {
+                return false;
+            };
+            if run != bytes {
+                return false;
+            }
+            rest = after;
+        }
+        rest.is_empty()
+    }
+
     /// Bytes the link copied for this datagram.
     fn copied(&self) -> usize {
         self.pieces
@@ -706,7 +722,7 @@ impl<'a> Net<'a> {
             base.drop = Some(Dropped::Fault);
         }
         let [first, second] = &datagram.payload;
-        let bytes = [datagram.header, first.bytes(), second.bytes()].concat();
+        let mut bytes = [datagram.header, first.bytes(), second.bytes()].concat();
         let message = Message::decode(self.actor, to, ordinal, &bytes);
         let key = message.header.as_ref().map(ResendKey::of);
         let keys = &mut self.directions[to].resend_keys;
@@ -754,7 +770,8 @@ impl<'a> Net<'a> {
         }
         let mut kept = Vec::with_capacity(copies);
         for copy in 0..copies {
-            let mut pieces = vec![Piece::Copied(datagram.header.to_vec())];
+            let mut pieces = Vec::with_capacity(1 + datagram.payload.len());
+            pieces.push(Piece::Copied(datagram.header.to_vec()));
             for piece in datagram.payload {
                 pieces.push(match piece {
                     Payload::Inline(bytes) => Piece::Copied(bytes.to_vec()),
@@ -783,12 +800,21 @@ impl<'a> Net<'a> {
         if copies == 2 {
             self.outcome(to, Class::Injected, Reason::Duplicated);
         }
-        for pieces in kept {
-            self.enqueue(to, pieces, &decision, ordinal);
+        // The bytes the rules read are each kept copy's bytes at the send: its header, its inline pieces and the ranges its references name, joined in that order. The last copy takes them, and a duplicate ahead of it a copy of them.
+        let mut kept = kept.into_iter().peekable();
+        while let Some(pieces) = kept.next() {
+            let sent = if kept.peek().is_some() {
+                bytes.clone()
+            } else {
+                std::mem::take(&mut bytes)
+            };
+            self.enqueue(to, (pieces, sent), &decision, ordinal);
         }
         if let Some(old) = stale {
             self.outcome(to, Class::Injected, Reason::Stale);
-            self.enqueue(to, vec![Piece::Copied(old)], &Decision::default(), ordinal);
+            let sent = old.clone();
+            let replay = (vec![Piece::Copied(old)], sent);
+            self.enqueue(to, replay, &Decision::default(), ordinal);
         }
         Ok(true)
     }
@@ -829,8 +855,14 @@ impl<'a> Net<'a> {
         }
     }
 
-    /// Queues one copy toward end `to` of the send carried as `ordinal`, its delay, truncation and position set by `decision` where the rules set them and drawn otherwise; a reordered copy goes ahead of every queued one.
-    fn enqueue(&mut self, to: usize, pieces: Vec<Piece<'a>>, decision: &Decision, ordinal: u64) {
+    /// Queues one copy toward end `to` of the send carried as `ordinal`, as its pieces and their bytes at the send, joined; its delay, truncation and position are set by `decision` where the rules set them and drawn otherwise; a reordered copy goes ahead of every queued one.
+    fn enqueue(
+        &mut self,
+        to: usize,
+        (pieces, sent): (Vec<Piece<'a>>, Vec<u8>),
+        decision: &Decision,
+        ordinal: u64,
+    ) {
         let faults = self.directions[to].faults;
         let delay = match decision.delay {
             Some(turns) => turns,
@@ -859,7 +891,6 @@ impl<'a> Net<'a> {
         if due > self.now {
             self.outcome(to, Class::Injected, Reason::Delayed);
         }
-        let sent = pieces.concat();
         self.directions[to].queue.insert(
             at,
             Entry {
@@ -902,10 +933,11 @@ impl<'a> Net<'a> {
             pool.holds(&posted),
             "a ring posting completes through the pool that posted it"
         );
-        let entry = self.directions[side].queue.remove(at);
-        // The device reads the held pieces now, before their references return.
-        let read = entry.bytes();
-        if read != entry.sent {
+        let mut entry = self.directions[side].queue.remove(at);
+        // The device reads the held pieces now, before their references return. Pieces that read as they were sent are the bytes kept at the send, which then stand as the read; pieces that changed are joined as they read now.
+        let read = if entry.reads_as_sent() {
+            std::mem::take(&mut entry.sent)
+        } else {
             // Classification uses the release mode recorded by the pieces at send, even if the mode changes before delivery.
             let class = if entry.unheld() {
                 Class::Containment
@@ -913,18 +945,21 @@ impl<'a> Net<'a> {
                 Class::Production
             };
             self.outcome(side, class, Reason::Altered);
-        }
-        let mut bytes = read.clone();
+            entry.bytes()
+        };
         // A truncating fault delivers the datagram grown past the buffer, so the buffer keeps its first `capacity` bytes.
         let layout = pool.layout();
         let capacity = layout.data_room;
-        let kept = bytes.len().min(capacity);
-        let truncated = entry.truncate || bytes.len() > capacity;
+        let kept = read.len().min(capacity);
+        let truncated = entry.truncate || read.len() > capacity;
         let len = if truncated { capacity } else { kept };
+        // A corruption changes a copy of the read, which a stale replay repeats unchanged; a datagram with none lands from the read itself.
         let mut corrupt = None;
+        let mut changed = None;
         if let Some(class) = entry.corrupt {
-            let frame = super::rules::frame_of(&bytes[..kept]).len();
-            if class.apply(&mut bytes[..frame]) {
+            let mut copy = read.clone();
+            let frame = super::rules::frame_of(&copy[..kept]).len();
+            if class.apply(&mut copy[..frame]) {
                 let origin = if class.layer().is_some() {
                     Class::Injected
                 } else {
@@ -936,7 +971,9 @@ impl<'a> Net<'a> {
                 // A corruption whose byte lies past the frame the rules read, the delivered bytes of a lone datagram or a packed datagram's first frame, changed nothing: a harness defect, and this corruption damaged no copy.
                 self.outcome(side, Class::Harness, Reason::Inapplicable(class));
             }
+            changed = Some(copy);
         }
+        let bytes: &[u8] = changed.as_deref().unwrap_or(&read);
         // SAFETY: the posted buffer, whichever call posted it, is the device's alone until `received`; it belongs to `pool`, checked above, so `len <= capacity` keeps the copy and the zero fill of the grown tail inside its data room.
         unsafe {
             let room = posted.device_addr().add(layout.data_offset).as_ptr();
