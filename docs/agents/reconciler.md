@@ -1258,8 +1258,10 @@ The files:
   reads `Zone` for a file of another zone; `Relative`, `NotRegular`,
   `Owner`, `Writable`, `Shared` or `TooLarge(<bytes>)` for a check of the
   file ([Commands](#commands)); `Syntax`, `Format` or `Value` for a check
-  of its shape; and the listing refusal in the journal's form, as
-  `MissingKey(Host(12))`. The member holds a name and a host or shard
+  of its shape; the listing refusal in the journal's form, as
+  `MissingKey(Host(12))`; and the zone loop's own name for its refusal, as
+  `Directory`, where the loop refuses a directory that passed the
+  service's checks. The member holds a name and a host or shard
   number, and the journal's line of the same `tick` holds the line, the
   column or the field ([Directory file](#directory-file)). The tick takes
   `observed_at_us` ahead of its read of the directory file: a file that
