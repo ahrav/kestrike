@@ -232,7 +232,7 @@
       ],
       "writers": [
         {"fn": "publish_deadline_bound", "actor": "bind, the expiry sweep and the restored installs", "evidence": "pub(super) fn publish_deadline_bound(&self, bound: u32) {", "path": "crates/kestrike/src/storage/owner.rs"},
-        {"fn": "sweep", "actor": "the expiry step, inside framed_step's pool-gate hold", "evidence": "let framed = self.framed_step(live, refuse_replacing, departure, budget, |tables, budget| {"},
+        {"fn": "sweep", "actor": "the expiry step, inside framed_step's pool-gate hold", "evidence": "let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {"},
         {"fn": "bind", "actor": "a completing fill, after the pool gate's try_lock", "evidence": "let mut access = pool .try_lock() .map_err(CompleteError::Gate)? .poison_on_unwind();", "path": "crates/kestrike/src/storage/allocation.rs"},
         {"fn": "install", "actor": "the warm install, after its lanes fold and before it releases the pool gate", "evidence": "pool.publish_deadline_bound(tables.state.earliest_deadline);", "path": "crates/kestrike/src/storage/volume/warm.rs"}
       ],

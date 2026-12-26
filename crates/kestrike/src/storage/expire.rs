@@ -62,7 +62,6 @@
 
 use std::sync::atomic::Ordering;
 
-use super::allocation::Departure;
 use super::budget::WorkBudget;
 use super::evict::{
     Commit, EvictError, Kept, Retained, SELECT_MIN, Victim, funded_visits, pay_visits,
@@ -145,23 +144,16 @@ impl<P: Platform> Storage<P> {
         // An expired incumbent can never be served: no replacement check.
         let refuse_replacing = false;
         let mut next = None;
-        let departure = Departure::Expired;
-        let framed = self.framed_step(
-            live,
-            refuse_replacing,
-            departure,
-            budget,
-            |tables, budget| {
-                if !tables.apart_fits(live.image.largest_units, live.image.apart_limit) {
-                    report.at_bound = true;
-                    return None;
-                }
-                let visits = funded_visits(budget, reserve);
-                let chosen = sweep(tables, live, sample, visits, &mut report, &mut next);
-                pay_visits(budget, report.visited);
-                chosen
-            },
-        )?;
+        let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
+            if !tables.apart_fits(live.image.largest_units, live.image.apart_limit) {
+                report.at_bound = true;
+                return None;
+            }
+            let visits = funded_visits(budget, reserve);
+            let chosen = sweep(tables, live, sample, visits, &mut report, &mut next);
+            pay_visits(budget, report.visited);
+            chosen
+        })?;
         // The next step's removal starts its walk at this bucket when the
         // slot at the cursor is its candidate, as it is in a wave of expiry.
         if let Some(fingerprint) = next {
