@@ -1,0 +1,722 @@
+//! The crash tests kill the owner at selected write points on the simulated disk.
+
+use super::super::commands::recorded;
+use super::super::hold::{self, Arming, Recording, TRIP, Trip, WRITES};
+use super::super::instant::Instant as State;
+use super::super::owner::{BOUNDS, Inside, TIME_CEILING_NS};
+use super::super::owner_tests::widened;
+use super::super::sizing;
+use super::*;
+use crate::failover::records::FIRST_SLOT_UNIT;
+
+const FILLED: [State; 6] = [
+    State::SegmentWrite,
+    State::SegmentLanded,
+    State::HeaderWrite,
+    State::HeaderLanded,
+    State::SuffixWrite,
+    State::SuffixLanded,
+];
+
+const CEILING_NS: u64 = 1_000_000_000;
+
+fn given(point: State) -> Given {
+    Given {
+        instant: Some(Instant::Point(point)),
+        ..Given::default()
+    }
+}
+
+type Devices = Rc<RefCell<Vec<SimControl>>>;
+
+fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
+    cycle: &Cycle,
+    (rig, adapter): (&mut Sim<'a>, &mut W),
+    (ordinal, ceiling_ns, devices): (u64, u64, &Devices),
+    flags: &(Arc<AtomicBool>, Arc<AtomicBool>),
+    commands: impl FnOnce(&AtomicBool) -> T + Send,
+) -> (Tenured, T) {
+    let (kill, stop) = flags;
+    killable(rig, Arc::clone(kill), Arc::clone(stop));
+    let (mut watched, attached) = (rig.watch.take(), Rc::clone(devices));
+    rig.watch = Some(Box::new(move |control| {
+        if let Some(watched) = watched.as_mut() {
+            watched(control);
+        }
+        attached.borrow_mut().extend(control.cloned());
+    }));
+    let requested = AtomicBool::new(false);
+    let open = cycle.dir().join(record_name("open", ordinal));
+    let served = std::thread::scope(|threads| {
+        let client = threads.spawn(|| {
+            let _requested = Raised(&requested);
+            let begun = Reading::now();
+            while !open.exists() && begun.elapsed() < SPAN {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            commands(kill)
+        });
+        let run = Run {
+            pattern: counted(&cycle.acts),
+            keys: cycle.exercise.keys,
+            stop: Some(stop),
+            requested: Some(&requested),
+            stops_at_open: false,
+            patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
+            ceiling_ns,
+            ..Run::of(ordinal)
+        };
+        let tenured = tenured_by(rig, adapter, &cycle.setup, run);
+        (tenured, client.join().unwrap())
+    });
+    unhooked();
+    served
+}
+
+fn flags() -> (Arc<AtomicBool>, Arc<AtomicBool>) {
+    (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    )
+}
+
+fn ceiling(point: State) -> u64 {
+    match point {
+        State::CheckpointWrite | State::CheckpointLanded => CEILING_NS,
+        _ => TIME_CEILING_NS,
+    }
+}
+
+struct Killed {
+    tenured: Tenured,
+    fill: (i32, String),
+    live: bool,
+    parks: u32,
+    doubled: Doubled,
+}
+
+fn killed(cycle: &Cycle, rig: &mut Sim<'_>, point: State) -> Killed {
+    killed_by(cycle, rig, point, hold::Armed::Pointed(point))
+}
+
+fn killed_by(cycle: &Cycle, rig: &mut Sim<'_>, point: State, armed: hold::Armed) -> Killed {
+    let given = given(point);
+    cycle.started(1, &given);
+    let flags = flags();
+    let parks = Rc::new(Cell::new(0));
+    let (parked, killing, raised) = (
+        Rc::clone(&parks),
+        Arc::clone(&flags.0),
+        Arc::clone(&flags.1),
+    );
+    let park = Box::new(move || {
+        parked.set(parked.get() + 1);
+        let begun = Reading::now();
+        while !killing.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        raised.store(true, Ordering::Release);
+    });
+    let armed = recorded(cycle.base(), 1, armed);
+    let Ok(Arming::Recorded(mut writes)) = armed else {
+        panic!("the cycle's first tenure begins the writes record");
+    };
+    let shape = shape();
+    let sized = sizing::sized(&widened(&shape), counted(&cycle.acts), &BOUNDS).unwrap();
+    let devices = Devices::default();
+    let ticked = Rc::clone(&devices);
+    let hold = writes.arm(&sized.layout, park).expect("a record's hold");
+    hold.turn = Box::new(move || {
+        (ticked.borrow().iter()).for_each(|device| device.tick(u32::MAX));
+    });
+    assert!(writes.regioned(), "the line of the hold's regions");
+    let mut recording = Recording::new(Doubled::new(), writes);
+    let exercise = &cycle.exercise;
+    let tenure = (1, ceiling(point), &devices);
+    let (tenured, (fill, live)) = served(cycle, (rig, &mut recording), tenure, &flags, |kill| {
+        filled_until(exercise, &given, kill)
+    });
+    Killed {
+        tenured,
+        fill,
+        live,
+        parks: parks.get(),
+        doubled: recording.into_inner(),
+    }
+}
+
+struct Cut<'k, C> {
+    call: C,
+    kill: &'k AtomicBool,
+}
+
+impl<C: Call> Call for Cut<'_, C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let reply = self.call.call(request);
+        match self.kill.load(Ordering::Acquire) {
+            true => Err("the channel ended".to_owned()),
+            false => reply,
+        }
+    }
+}
+
+fn filled_until(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, String), bool) {
+    let instant = given.instant.expect("a fill at a point");
+    let (seen, returned) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
+    let mut out = Relayed::of(instant, &seen);
+    let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+        commands::remote(exercise, acts, opening).map(|call| Cut { call, kill })
+    };
+    let (exit, live) = std::thread::scope(|threads| {
+        let fill = threads.spawn(|| {
+            let _returned = Raised(&returned);
+            let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+            filling(exercise, own_euid(), given, connect, timing, &mut out)
+        });
+        let begun = Reading::now();
+        let waits = || !(seen.load(Ordering::Acquire) || returned.load(Ordering::Acquire));
+        while waits() && begun.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let live = seen.load(Ordering::Acquire) && !returned.load(Ordering::Acquire);
+        kill.store(true, Ordering::Release);
+        (fill.join().unwrap(), live)
+    });
+    ((exit, String::from_utf8(out.text).unwrap()), live)
+}
+
+fn recovered<T: Send>(
+    cycle: &Cycle,
+    rig: &mut Sim<'_>,
+    (doubled, point): (&mut Doubled, State),
+    commands: impl FnOnce() -> T + Send,
+) -> (Tenured, T) {
+    cycle.started(2, &given(point));
+    let tenure = (2, TIME_CEILING_NS, &Devices::default());
+    served(cycle, (rig, doubled), tenure, &flags(), |_| commands())
+}
+
+fn reuse(exercise: &Exercise) -> i32 {
+    reusing(exercise, own_euid(), commands::remote, &mut clock_us)
+}
+
+fn judged(cycle: &Cycle) -> (i32, Option<Value>, Value) {
+    let (exit, out) = check(&cycle.exercise);
+    (exit, tagged(&out, "RESULT"), cycle.report(2))
+}
+
+fn withheld(cycle: &Cycle) -> String {
+    let (exit, result, report) = judged(cycle);
+    assert_eq!((exit, result), (1, None), "no result: {report}");
+    assert_eq!(*result_of(&report), Value::Null, "{report}");
+    report["no_result"].as_str().expect("a reason").to_owned()
+}
+
+fn check_with(
+    exercise: &Exercise,
+    plant: impl FnMut(Request, Replied) -> Replied,
+) -> (i32, String) {
+    let seen = Seen {
+        boot: None,
+        host_time: false,
+    };
+    let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+        commands::remote(exercise, acts, opening).map(|call| Planted { call, plant })
+    };
+    let mut out = Vec::new();
+    let seams = (commands::answering, connect);
+    let exercise = exercise.clone();
+    let exit = checking(exercise, own_euid(), &seen, seams, &mut clock_us, &mut out);
+    (exit, String::from_utf8(out).unwrap())
+}
+
+struct Planted<C, P> {
+    call: C,
+    plant: P,
+}
+
+impl<C: Call, P: FnMut(Request, Replied) -> Replied> Call for Planted<C, P> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let mut reply = self.call.call(request)?;
+        reply.replied = (self.plant)(request, reply.replied);
+        Ok(reply)
+    }
+}
+
+const UNIT: u64 = 4096;
+
+fn regions(cycle: &Cycle) -> (u64, u64) {
+    let shape = shape();
+    let sized = sizing::sized(&widened(&shape), counted(&cycle.acts), &BOUNDS).unwrap();
+    let layout = sized.layout;
+    let slots = u64::from(layout.slots) * u64::from(layout.slot_units);
+    ((FIRST_SLOT_UNIT + slots) * UNIT, { layout.units } * UNIT)
+}
+
+fn lies(point: State, (delta, payload): (u64, u64), (start, len): (u64, u32)) -> bool {
+    let end = start + u64::from(len);
+    match point {
+        State::SegmentWrite | State::SegmentLanded | State::HeaderWrite | State::HeaderLanded => {
+            start >= payload
+        }
+        State::SuffixWrite
+        | State::SuffixLanded
+        | State::InvalidationWrite
+        | State::InvalidationLanded => start >= delta && end <= payload && u64::from(len) == UNIT,
+        State::CheckpointWrite | State::CheckpointLanded => {
+            start >= FIRST_SLOT_UNIT * UNIT && end <= delta
+        }
+        _ => false,
+    }
+}
+
+#[test]
+fn a_kill_at_each_of_the_ten_points_recovers_warm_with_an_exact_hit() {
+    for point in State::POINTS {
+        let name = point.name();
+        let cycle = Cycle::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let first = killed(&cycle, &mut rig, point);
+        assert_eq!((first.fill.0, first.parks), (0, 1), "{name}");
+        assert_eq!(first.tenured.open, Opened::Cold, "{name}");
+        let trip = Trip::standing(cycle.dir()).unwrap().expect("a trip record");
+        let held = (trip.of.ordinal, trip.of.instant, trip.kept);
+        assert_eq!(held, (1, point, name.ends_with("-write")), "{name}");
+        assert!(
+            lies(point, regions(&cycle), (trip.start, trip.len)),
+            "{name}: {trip:?}"
+        );
+        let lines: Vec<&str> = (first.fill.1.lines())
+            .filter(|line| !line.is_empty())
+            .collect();
+        let relayed = [
+            format!("HELD {}", trip.line().trim_end()),
+            format!("INSTANT {name}"),
+        ];
+        assert_eq!(lines, relayed, "{name}");
+        let written = cycle.ledger();
+        let acked = filled(&written).len() as u64;
+        let fresh = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &fresh);
+        let (mut doubled, exercise) = (first.doubled, &cycle.exercise);
+        let (second, (reused, (exit, out))) =
+            recovered(&cycle, &mut rig, (&mut doubled, point), || {
+                (reuse(exercise), check(exercise))
+            });
+        assert_eq!((second.open, reused), (Opened::Warm, 0), "{name}");
+        let (result, report) = (tagged(&out, "RESULT"), cycle.report(2));
+        let result = result.unwrap_or_else(|| panic!("{name}: no RESULT: {report}"));
+        assert_eq!((exit, result["ok"].as_bool()), (0, Some(true)), "{name}");
+        assert_eq!(
+            (result_of(&report), &report["no_result"]),
+            (&result, &Value::Null)
+        );
+        assert_eq!(
+            (&report["interrupted"], &report["instant"]),
+            (&json!(1), &json!(name))
+        );
+        let stated = &report["point"];
+        let hold = json!([name, trip.kept, trip.start, trip.len, "warm"]);
+        let members = ["word", "kept", "start", "len", "open"].map(|member| stated[member].clone());
+        assert_eq!(json!(members), hold, "{name}: {stated}");
+        let counts = ["published", "owed", "hit", "missing"].map(|member| stated[member].as_u64());
+        let [Some(published), Some(owed), Some(hit), Some(missing)] = counts else {
+            panic!("{name}: {stated}");
+        };
+        assert!(published >= 1 && hit >= 1, "{name}: {stated}");
+        assert_eq!((owed, hit + missing), (acked, owed), "{name}: {stated}");
+        let removed = &stated["invalidated"];
+        if !name.starts_with("invalidation") {
+            assert_eq!(*removed, Value::Null, "{name}");
+            continue;
+        }
+        let at = cycle.acts.steps().position(|act| act.op == Op::Invalidate);
+        let at = at.expect("the pattern invalidates a key");
+        let act = cycle.acts.steps().nth(at).unwrap();
+        assert!(written.lines.len() >= at, "{name}: {written:?}");
+        let named = json!([act.key, act.version, written.lines.len() > at]);
+        let members = ["key", "version", "acknowledged"].map(|member| removed[member].clone());
+        assert_eq!(json!(members), named, "{name}: {removed}");
+        let answer = removed["answer"].as_str();
+        assert!([Some("miss"), Some("hit")].contains(&answer), "{removed}");
+    }
+}
+
+fn report_in(dir: &Path) -> Value {
+    let text = state::read(dir, &record_name("check", 2)).unwrap();
+    serde_json::from_str(text.expect("the check report").trim_end()).unwrap()
+}
+
+fn unjudged(exercise: &Exercise) -> String {
+    let (exit, out) = check(exercise);
+    let report = report_in(&exercise.base.state);
+    assert_eq!((exit, tagged(&out, "RESULT")), (1, None), "{report}");
+    assert_eq!(*result_of(&report), Value::Null, "{report}");
+    report["no_result"].as_str().expect("a reason").to_owned()
+}
+
+fn passed(exercise: &Exercise) {
+    let (exit, out) = check(exercise);
+    let result = tagged(&out, "RESULT").expect("a RESULT line");
+    assert_eq!((exit, result["ok"].as_bool()), (0, Some(true)), "{out}");
+}
+
+fn planted(dir: &Path, name: &str, text: &str, exercise: &Exercise) -> String {
+    let stood = std::fs::read(dir.join(name)).unwrap();
+    state::publish(dir, name, text.as_bytes()).unwrap();
+    let why = unjudged(exercise);
+    state::publish(dir, name, &stood).unwrap();
+    why
+}
+
+fn unpublished(writes: &str, (delta, payload): (u64, u64)) -> String {
+    let stated = |line: &&str| -> Option<u64> {
+        let value: Value = serde_json::from_str(line).ok()?;
+        let (start, len) = (value["start"].as_u64()?, value["len"].as_u64()?);
+        let block = start >= delta && start + len <= payload && len == UNIT;
+        value["write"].as_u64().filter(|_| block)
+    };
+    let blocks: Vec<u64> = writes.lines().filter_map(|line| stated(&line)).collect();
+    let landed = |line: &&str| {
+        let value: Value = serde_json::from_str(line).unwrap();
+        (value["completed"].as_u64()).is_some_and(|number| blocks.contains(&number))
+    };
+    let kept: Vec<&str> = writes.lines().filter(|line| !landed(line)).collect();
+    assert!(kept.len() < writes.lines().count(), "a block completed");
+    format!("{}\n", kept.join("\n"))
+}
+
+#[test]
+fn a_point_s_check_withholds_its_result_for_each_record_that_does_not_show_the_hold_and_the_warm_hit()
+ {
+    let point = State::SegmentWrite;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let first = killed(&cycle, &mut rig, point);
+    assert_eq!((first.fill.0, first.parks), (0, 1));
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (mut doubled, exercise) = (first.doubled, &cycle.exercise);
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let regions = regions(&cycle);
+    let (second, reasons) = recovered(&cycle, &mut rig, (&mut doubled, point), || {
+        let open = record_name("open", 2);
+        let warm = std::fs::read_to_string(dir.join(&open)).unwrap();
+        refuse(dir, 2);
+        let mut reasons = vec![("refused", unjudged(exercise))];
+        state::publish(dir, &open, warm.as_bytes()).unwrap();
+        reasons.push(("no reuse", unjudged(exercise)));
+        assert_eq!(reuse(exercise), 0);
+        passed(exercise);
+        let trip = std::fs::read_to_string(dir.join(TRIP)).unwrap();
+        std::fs::rename(dir.join(TRIP), dir.join("aside")).unwrap();
+        reasons.push(("no trip", unjudged(exercise)));
+        std::fs::rename(dir.join("aside"), dir.join(TRIP)).unwrap();
+        let stated = Trip::parse(&trip).expect("the trip record");
+        let mut other = stated.clone();
+        other.of.ordinal = 3;
+        reasons.push(("another start", planted(dir, TRIP, &other.line(), exercise)));
+        let mut other = stated.clone();
+        other.of.instant = State::HeaderWrite;
+        reasons.push(("another point", planted(dir, TRIP, &other.line(), exercise)));
+        let writes = std::fs::read_to_string(dir.join(WRITES)).unwrap();
+        let bare = unpublished(&writes, regions);
+        reasons.push(("no publication", planted(dir, WRITES, &bare, exercise)));
+        let armed = record_name("armed", 1);
+        let other = std::fs::read_to_string(dir.join(&armed)).unwrap();
+        let other = other.replace("segment-write", "header-write");
+        reasons.push((
+            "another armed point",
+            planted(dir, &armed, &other, exercise),
+        ));
+        let end = record_name("end", 1);
+        let clean = end_record(base, 1, Ended::Clean);
+        state::publish(dir, &end, clean.as_bytes()).unwrap();
+        reasons.push(("clean stop", unjudged(exercise)));
+        std::fs::remove_file(dir.join(&end)).unwrap();
+        let mut cold: Value = serde_json::from_str(warm.trim_end()).unwrap();
+        (cold["open"], cold["reason_code"]) = ("cold".into(), "opened cold".into());
+        cold["warm_reads_peak"] = Value::Null;
+        reasons.push(("cold", planted(dir, &open, &format!("{cold}\n"), exercise)));
+        passed(exercise);
+        assert_eq!(reuse(exercise), 0);
+        reasons.push(("a refill ahead", unjudged(exercise)));
+        reasons
+    });
+    assert_eq!(second.open, Opened::Warm);
+    let expected = [
+        ("refused", "reads refused"),
+        ("no reuse", "no reuse record stands"),
+        ("no trip", "no cell-trip stands"),
+        ("another start", "cell-trip is of another tenure"),
+        ("another point", "cell-trip is of another tenure"),
+        ("no publication", "behind a publication"),
+        ("another armed point", "was armed with header-write"),
+        ("clean stop", "stands behind no interrupted start"),
+        ("cold", "reads cold"),
+        ("a refill ahead", "a refill stands ahead of a hit"),
+    ];
+    for ((plant, why), (name, part)) in reasons.iter().zip(expected) {
+        assert_eq!(*plant, name);
+        assert!(why.contains(part), "{plant}: {why}");
+    }
+    assert_eq!(reasons.len(), expected.len());
+}
+
+fn failed_with(exercise: &Exercise, plant: impl FnMut(Request, Replied) -> Replied) -> String {
+    let (exit, out) = check_with(exercise, plant);
+    let result = tagged(&out, "RESULT").expect("a RESULT line");
+    let report = report_in(&exercise.base.state);
+    assert_eq!((exit, result["ok"].as_bool()), (0, Some(false)), "{out}");
+    assert_eq!(
+        (result_of(&report), &report["no_result"]),
+        (&result, &Value::Null)
+    );
+    result["reason_code"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_point_s_check_fails_a_hit_of_other_bytes_or_metadata_and_a_hit_that_an_acknowledged_invalidation_covers()
+ {
+    let point = State::InvalidationWrite;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let first = killed(&cycle, &mut rig, point);
+    assert_eq!((first.fill.0, first.parks), (0, 1));
+    let at = cycle.acts.steps().position(|act| act.op == Op::Invalidate);
+    let gone = cycle.acts.steps().nth(at.unwrap()).unwrap();
+    let written = cycle.ledger();
+    if written.lines.len() == at.unwrap() {
+        let session = written.lines[0].session;
+        let (_, mut book) = Book::open(cycle.dir(), &cycle.exercise.header())
+            .unwrap()
+            .expect("the cycle's ledger");
+        book.append(gone.op, gone.key, gone.version, session)
+            .unwrap();
+    }
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (mut doubled, exercise) = (first.doubled, &cycle.exercise);
+    let acts = &cycle.acts;
+    let (second, codes) = recovered(&cycle, &mut rig, (&mut doubled, point), || {
+        assert_eq!(reuse(exercise), 0);
+        let (live, issued) = filled(&cycle_ledger(exercise))[0];
+        let hit = |request: Request| request.op == Op::Get && request.key == live;
+        passed(exercise);
+        let other_version = failed_with(exercise, |request, replied| match replied {
+            Replied::Hit { version, .. } if hit(request) => Replied::Hit {
+                version,
+                bytes: acts.content(live, issued + 1),
+                at_us: None,
+                judged_error: false,
+            },
+            replied => replied,
+        });
+        let other_key = failed_with(exercise, |request, replied| match replied {
+            Replied::Hit { version, bytes, .. } if hit(request) => {
+                let mut other = acts.content(live + 1, issued);
+                other.resize(bytes.len(), 0);
+                Replied::Hit {
+                    version,
+                    bytes: other,
+                    at_us: None,
+                    judged_error: false,
+                }
+            }
+            replied => replied,
+        });
+        let version = failed_with(exercise, |request, replied| match replied {
+            Replied::Hit { version, bytes, .. } if hit(request) => Replied::Hit {
+                version: version + 5,
+                bytes,
+                at_us: None,
+                judged_error: false,
+            },
+            replied => replied,
+        });
+        let length = failed_with(exercise, |request, replied| match replied {
+            Replied::Hit {
+                version, mut bytes, ..
+            } if hit(request) => {
+                bytes.pop();
+                Replied::Hit {
+                    version,
+                    bytes,
+                    at_us: None,
+                    judged_error: false,
+                }
+            }
+            replied => replied,
+        });
+        let covered = failed_with(exercise, |request, replied| {
+            match request.op == Op::Get && request.key == gone.key {
+                true => Replied::Hit {
+                    version: 0,
+                    bytes: acts.content(gone.key, gone.version),
+                    at_us: None,
+                    judged_error: false,
+                },
+                false => replied,
+            }
+        });
+        passed(exercise);
+        let dir = exercise.base.state.as_path();
+        std::fs::rename(dir.join(TRIP), dir.join("aside")).unwrap();
+        let ahead = failed_with(exercise, |request, replied| match replied {
+            Replied::Hit {
+                version, mut bytes, ..
+            } if hit(request) => {
+                bytes.pop();
+                Replied::Hit {
+                    version,
+                    bytes,
+                    at_us: None,
+                    judged_error: false,
+                }
+            }
+            replied => replied,
+        });
+        std::fs::rename(dir.join("aside"), dir.join(TRIP)).unwrap();
+        [other_version, other_key, version, length, covered, ahead]
+    });
+    assert_eq!(second.open, Opened::Warm);
+    assert_eq!(
+        codes,
+        [
+            "check:1", "check:1", "check:1", "check:1", "check:2", "check:1"
+        ]
+    );
+}
+
+fn cycle_ledger(exercise: &Exercise) -> Ledger {
+    let held = Book::open(&exercise.base.state, &exercise.header()).unwrap();
+    held.expect("the cycle's ledger").0
+}
+
+#[test]
+fn a_point_s_check_is_no_result_where_every_key_is_missing() {
+    let point = State::SegmentLanded;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let first = killed(&cycle, &mut rig, point);
+    assert_eq!((first.fill.0, first.parks), (0, 1));
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (mut doubled, exercise) = (first.doubled, &cycle.exercise);
+    let lost = |request: Request, replied: Replied| match request.op {
+        Op::Get => Replied::Miss,
+        _ => replied,
+    };
+    let (second, (reused, (exit, out))) =
+        recovered(&cycle, &mut rig, (&mut doubled, point), || {
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(Planted { call, plant: lost })
+            };
+            let reused = reusing(exercise, own_euid(), connect, &mut clock_us);
+            (reused, check_with(exercise, lost))
+        });
+    assert_eq!((second.open, reused), (Opened::Warm, 0));
+    let report = cycle.report(2);
+    assert_eq!((exit, tagged(&out, "RESULT")), (1, None), "{report}");
+    assert_eq!(*result_of(&report), Value::Null, "{report}");
+    let why = report["no_result"].as_str().expect("a reason");
+    assert!(why.contains("is missing"), "{why}");
+    let stated = &report["point"];
+    let counts = ["owed", "hit", "missing"].map(|member| stated[member].as_u64());
+    assert_eq!(counts, [Some(1), Some(0), Some(1)], "{stated}");
+}
+
+#[test]
+fn an_invalidation_s_point_is_no_result_where_the_ledger_lacks_an_act_ahead_of_the_invalidation() {
+    let point = State::InvalidationWrite;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let first = killed(&cycle, &mut rig, point);
+    assert_eq!((first.fill.0, first.parks), (0, 1));
+    let path = cycle.dir().join(LEDGER);
+    let rows = std::fs::read_to_string(&path).unwrap();
+    let kept: Vec<&str> = rows.lines().collect();
+    let at = cycle.acts.steps().position(|act| act.op == Op::Invalidate);
+    assert_eq!(
+        kept.len(),
+        at.unwrap() + 1,
+        "a header and each fill: {rows}"
+    );
+    let cut = format!("{}\n", kept[..kept.len() - 1].join("\n"));
+    std::fs::write(&path, cut).unwrap();
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (mut doubled, exercise) = (first.doubled, &cycle.exercise);
+    let (second, (reused, why)) = recovered(&cycle, &mut rig, (&mut doubled, point), || {
+        (reuse(exercise), unjudged(exercise))
+    });
+    assert_eq!((second.open, reused), (Opened::Warm, 0));
+    assert!(
+        why.contains("the ledger lacks an act ahead of the invalidation"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_hold_at_the_tenure_s_first_write_with_no_publication_ahead_is_no_result() {
+    let point = State::SegmentWrite;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let first = killed_by(&cycle, &mut rig, point, hold::Armed::First(point));
+    assert_eq!((first.fill.0, first.parks), (0, 1));
+    assert_eq!(cycle.ledger().lines.len(), 0, "the first fill is held");
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (mut doubled, exercise) = (first.doubled, &cycle.exercise);
+    let (_, (reused, why)) = recovered(&cycle, &mut rig, (&mut doubled, point), || {
+        (reuse(exercise), unjudged(exercise))
+    });
+    assert_eq!(reused, 0);
+    assert!(why.contains("waited for no publication"), "{why}");
+}
+
+#[test]
+fn the_fill_s_relay_takes_the_trip_record_of_its_own_start_and_point_alone() {
+    let cycle = Cycle::new();
+    let point = State::SegmentWrite;
+    cycle.started(1, &given(point));
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let held = |ordinal, point| super::super::point::held(dir, (base, ordinal), point);
+    assert_eq!(held(1, point), Ok(None), "no trip record stands");
+    let digest = "0".repeat(64);
+    let trip = Trip {
+        of: hold::Header {
+            run: base.run.clone(),
+            cycle: base.cycle,
+            ordinal: 1,
+            started: super::super::reading::launched(dir, 1).unwrap(),
+            instant: point,
+        },
+        kept: true,
+        start: 100 * UNIT,
+        len: UNIT as u32,
+        old: vec![digest.clone()],
+        new: vec![digest],
+        prefixes: Vec::new(),
+    };
+    state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+    assert_eq!(held(1, point), Ok(Some(trip.line())));
+    assert!(held(2, point).is_err(), "the trip record of another start");
+    assert!(held(1, State::HeaderWrite).is_err(), "of another point");
+    std::fs::write(dir.join(hold::PENDING), b"").unwrap();
+    assert_eq!(held(1, point), Ok(None), "a publish that is not confirmed");
+    std::fs::remove_file(dir.join(hold::PENDING)).unwrap();
+    let again = start_record(base, 1, FIRST_BOOT, (2_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 1), again.as_bytes()).unwrap();
+    assert!(
+        held(1, point).is_err(),
+        "another start record at the ordinal"
+    );
+}

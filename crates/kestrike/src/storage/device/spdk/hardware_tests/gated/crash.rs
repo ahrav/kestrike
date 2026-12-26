@@ -118,6 +118,7 @@ use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed};
 use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
 use super::commands::usage;
+use super::instant::Instant as State;
 use super::instants::{self, Armed, Given, Instant, Record};
 
 /// The period at which a command reads the state directory for the owner's record.
@@ -378,12 +379,14 @@ fn watched(
             };
             named && Some(record.session) == session
         };
-        let read = match sent.load(Ordering::Acquire) {
-            true => Record::read(dir, base, ordinal)?.filter(fits),
-            false => None,
+        let read = match (sent.load(Ordering::Acquire), instant.point()) {
+            (false, _) => None,
+            (true, None) => (Record::read(dir, base, ordinal)?.filter(fits))
+                .map(|record| instants::line(&record)),
+            (true, Some(point)) => super::point::held(dir, (base, ordinal), point)?,
         };
         if let Some(record) = read {
-            let written = tagged(out, "HELD", instants::line(&record).trim_end())
+            let written = tagged(out, "HELD", record.trim_end())
                 .and_then(|()| tagged(out, "INSTANT", instant.word()));
             return match written {
                 Ok(()) => {
@@ -1353,6 +1356,7 @@ pub(crate) fn reusing<C: Call>(
 struct Reads {
     read: BTreeSet<u64>,
     missed: BTreeSet<u64>,
+    hit: BTreeSet<u64>,
     session: Option<u64>,
     adopted: bool,
     refilled: Vec<(u64, u64, u64)>,
@@ -1374,6 +1378,9 @@ impl<C: Call> Call for Tap<'_, C> {
         let first = request.op == Op::Get && reads.read.insert(request.key);
         if first && reply.replied == Replied::Miss {
             reads.missed.insert(request.key);
+        }
+        if first && matches!(reply.replied, Replied::Hit { .. }) {
+            reads.hit.insert(request.key);
         }
         if request.op == Op::Fill && reply.replied == Replied::Acked {
             let refill = (request.key, request.version, reply.session);
@@ -1571,8 +1578,10 @@ pub(super) fn unreached(
     Stream { acts, refilled, .. }: Stream,
     ledger: &Ledger,
 ) -> Option<String> {
-    let (start, instant) = (interrupted.ordinal, interrupted.instant()?);
-    let word = instant.word();
+    let instant = interrupted
+        .instant()
+        .filter(|instant| instant.point().is_none())?;
+    let (start, word) = (interrupted.ordinal, instant.word());
     let Some(record) = &interrupted.record else {
         return Some(format!(
             "start {start} was armed with {word} and its owner left no record"
@@ -2597,6 +2606,29 @@ fn judged(
             missed,
             (result, report),
         );
+        let pointed =
+            (interrupted.last()).and_then(|latest| Some((latest, latest.instant()?.point()?)));
+        let (report, verdict) = match pointed {
+            None => (report, verdict),
+            Some((latest, point)) => {
+                let met = super::point::met(dir, (base, last), (latest.ordinal, point));
+                let filled = domain(ledger);
+                let own = admitted(latest, reused.as_ref(), Some(&filled));
+                let judged = |line: &&Line| Some(line.session) == opening.session;
+                let refills = ledger.lines.iter().filter(judged).count() as u64;
+                let removal = [State::InvalidationWrite, State::InvalidationLanded];
+                let invalidated = (removal.contains(&point))
+                    .then(|| invalidated(&pattern, ledger, reads))
+                    .flatten();
+                super::point::ruled(
+                    (latest.ordinal, point, met),
+                    &opening,
+                    (own.ok().flatten(), refills),
+                    invalidated,
+                    (report, verdict),
+                )
+            }
+        };
         Ok((report, verdict, clock))
     });
     let (mut report, verdict, clock) = match ruling {
@@ -2622,6 +2654,33 @@ fn judged(
         report["missed_carried"] = carried.into();
     }
     Ok(Some((report, verdict.map(|result| (result, clock)))))
+}
+
+/// `invalidated` reads the pattern's first invalidation against `ledger` and the standing check's `reads`.
+fn invalidated(
+    pattern: &Pattern,
+    ledger: &Ledger,
+    reads: &Reads,
+) -> Option<super::point::Invalidated> {
+    let at = pattern.steps().position(|act| act.op == Op::Invalidate)?;
+    let act = pattern.steps().nth(at)?;
+    let lacking = unwritten(pattern, ledger)
+        .and_then(|lacking| pattern.steps().position(|step| step == lacking));
+    let answer = match (
+        reads.missed.contains(&act.key),
+        reads.hit.contains(&act.key),
+    ) {
+        (true, _) => Some("miss"),
+        (false, true) => Some("hit"),
+        (false, false) => None,
+    };
+    Some(super::point::Invalidated {
+        key: act.key,
+        version: act.version,
+        sent: lacking.is_none_or(|lacking| lacking >= at),
+        acknowledged: lacking.is_none_or(|lacking| lacking > at),
+        answer,
+    })
 }
 
 /// `ledger_named` refuses a cycle whose ledger has left its name in `dir`: the crash's rules judge the ledger
@@ -2663,7 +2722,10 @@ fn withheld(
     let unrecorded = || {
         let silent = interrupted.iter().find(|start| {
             let acted = |line: &Line| Some(line.session) == start.session;
-            start.record.is_none() && ledger.lines.iter().any(acted)
+            let pointed = start
+                .instant()
+                .is_some_and(|instant| instant.point().is_some());
+            start.record.is_none() && !pointed && ledger.lines.iter().any(acted)
         });
         silent.map(|start| {
             let ordinal = start.ordinal;

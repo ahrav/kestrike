@@ -4310,3 +4310,115 @@ fn the_trip_record_states_what_the_range_held_and_the_write_s_own_bytes_piece_fo
         assert!(whole, "{name}: the write's buffer holds what it lent");
     }
 }
+
+fn pointed(instant: Instant) -> Holding {
+    let scratch = Scratch::new();
+    let begun = Header {
+        instant,
+        ..header()
+    };
+    let mut writes = Writes::begin(scratch.path(), &begun).unwrap();
+    writes.pointed();
+    let (disk, control) = attached(config_for(29));
+    let parks = Rc::new(Cell::new(0_u32));
+    let (parked, device) = (Rc::clone(&parks), control.clone());
+    let park = Box::new(move || parked.set(parked.get() + 1));
+    let hold = writes.arm(&LAYOUT, park).expect("a record's hold");
+    hold.turn = Box::new(move || device.tick(64));
+    assert!(writes.regioned(), "the line of the hold's regions");
+    let writes = Rc::new(RefCell::new(writes));
+    let held = HoldAt::new(disk, Rc::clone(&writes));
+    Holding {
+        scratch,
+        writes,
+        held,
+        control,
+        parks,
+    }
+}
+
+#[test]
+fn each_point_holds_the_first_write_of_its_state_behind_a_publication() {
+    let whole = [8_u64, 0, 9, 40, 21, 13, 44, 36, 22, 23];
+    let held_at = [
+        (Instant::SegmentWrite, 6, 1),
+        (Instant::SegmentLanded, 6, 1),
+        (Instant::HeaderWrite, 7, 1),
+        (Instant::HeaderLanded, 7, 1),
+        (Instant::SuffixWrite, 8, 1),
+        (Instant::SuffixLanded, 8, 1),
+        (Instant::CheckpointWrite, 5, 1),
+        (Instant::CheckpointLanded, 5, 1),
+        (Instant::InvalidationWrite, 9, 2),
+        (Instant::InvalidationLanded, 9, 2),
+    ];
+    assert_eq!(held_at.map(|(instant, ..)| instant), Instant::POINTS);
+    let unpublished = [8_u64, 0, 9, 40, 44, 36, 13];
+    let uncaptured = [8_u64, 0, 40, 21, 13, 14];
+    let unfed = [8_u64, 0, 9, 21, 40, 44];
+    let failed = [8_u64, 0, 9, 40, 21, 44];
+    let held = |(instant, at, published)| (&whole[..], instant, Some((at, published)), None);
+    let unheld = |order, instant, failing| (order, instant, None, failing);
+    let rows = (held_at.into_iter().map(held))
+        .chain(Instant::POINTS.map(|instant| unheld(&unpublished[..], instant, None)))
+        .chain([
+            unheld(&uncaptured[..], Instant::CheckpointWrite, None),
+            unheld(&unfed[..], Instant::SegmentWrite, None),
+            unheld(&failed[..], Instant::SegmentWrite, Some(4_usize)),
+        ]);
+    let arena = arena_with(4, whole.len() as u32);
+    let buffers: Vec<_> = (0..whole.len())
+        .map(|number| {
+            let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+            buffer.bytes_mut()[..IO_UNIT].fill(number as u8 + 1);
+            buffer
+        })
+        .collect();
+    for (order, instant, at, failing) in rows {
+        let name = instant.name();
+        let mut case = pointed(instant);
+        let mut handed = Vec::new();
+        for (number, (unit, buffer)) in order.iter().zip(&buffers).enumerate() {
+            let memory = buffer.range(UNIT as u32).unwrap();
+            // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+            let _ = unsafe {
+                case.held
+                    .submit_write(token(number as u64 + 1), units(*unit, 1), memory)
+            };
+            if failing == Some(number) {
+                let status = DeviceStatus::Kernel(-5);
+                (case.control).fault(token(number as u64 + 1), Fault::Status(status));
+            }
+            handed.extend(case.picked());
+        }
+        handed.extend(case.picked());
+        let lines = case.lines();
+        let regions = &lines[0]["armed"];
+        assert_eq!(regions["behind"], json!("publication"), "{name}: {regions}");
+        let hold = lines.last().and_then(|line| line.get("held"));
+        let named = hold.map(|hold| (hold["start"].as_u64(), hold["kept"].as_bool()));
+        let kept = name.ends_with("-write");
+        let expected = at.map(|(at, _)| (Some(order[at] * UNIT), Some(kept)));
+        assert_eq!(named, expected, "{name}: {order:?}");
+        let ahead = at.map_or(order.len(), |(at, _)| at) as u64;
+        let ahead: Vec<u64> = (1..=ahead).collect();
+        assert_eq!(handed, ahead, "{name}: the writes ahead of the held one");
+        assert_eq!(case.parks.get(), u32::from(at.is_some()), "{name}");
+        let record = std::fs::read(case.scratch.path().join(WRITES)).unwrap();
+        let replayed = super::reading::replay(&record);
+        let published = replayed.map(|replay| replay.published);
+        assert_eq!(published, Ok(at.map(|(_, published)| published)), "{name}");
+        let other = [Instant::HeaderWrite, Instant::CheckpointWrite].contains(&instant);
+        if other && at.is_some() {
+            let relabeled = String::from_utf8(record).unwrap();
+            let relabeled = relabeled.replace(name, Instant::SegmentWrite.name());
+            let refused = super::reading::replay(relabeled.as_bytes()).err();
+            let refused = refused.unwrap_or_default();
+            assert!(
+                refused.contains("behind a publication"),
+                "{name}: {refused}"
+            );
+        }
+        case.stopped();
+    }
+}

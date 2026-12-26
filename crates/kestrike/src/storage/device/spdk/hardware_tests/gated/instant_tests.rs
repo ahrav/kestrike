@@ -1202,3 +1202,57 @@ fn the_gated_readers_refuse_the_fixture_owner_s_six_words() {
         assert!(refused.ends_with(WORDS), "{word}: {refused}");
     }
 }
+
+fn pointing<'w>(
+    point: &'w str,
+    instant: Option<&'w str>,
+) -> impl Fn(&str) -> Option<OsString> + 'w {
+    move |name: &str| match name {
+        "KESTRIKE_CELL_POINT" => Some(OsString::from(point)),
+        "KESTRIKE_CELL_INSTANT" => instant.map(OsString::from),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_point_arms_the_cycle_s_first_tenure_behind_a_publication_and_stands_beside_no_state() {
+    use super::super::cell::commands::Owner;
+    let cycle = Cycle::new();
+    let dir = cycle.state.as_path();
+    let (own, held) = (("made-run-1", 4), Instant::SuffixLanded);
+    let point = pointing("suffix-landed", None);
+    assert_eq!(arms(&point, dir, own), Ok(Armed::Pointed(held)));
+    let both = arms(&pointing("suffix-landed", Some("segment-write")), dir, own);
+    let both = both.unwrap_err();
+    assert!(
+        both.starts_with("KESTRIKE_CELL_POINT: it admits no word beside a state"),
+        "{both}"
+    );
+    for word in ["root-slot-write", "root-slot-landed", "activation-write"] {
+        let refused = arms(&pointing(word, None), dir, own).unwrap_err();
+        assert!(
+            refused.starts_with("KESTRIKE_CELL_POINT: it admits one of segment-write, "),
+            "{word}: {refused}"
+        );
+    }
+    let given = Given::read(&point).unwrap();
+    let binder = || Binder::new(cycle.host.clone(), cycle.state.clone());
+    let plain = super::commands::ebs(binder(), None).unwrap().passed();
+    let handed = Worded(Cased(binder(), given), Armed::Pointed(held), None).passed();
+    let own: Vec<_> = (handed.iter())
+        .filter(|pair| !plain.contains(pair))
+        .collect();
+    let word = ("KESTRIKE_CELL_POINT".to_owned(), "suffix-landed".to_owned());
+    assert_eq!(own, [&word], "the unit is handed the point alone");
+    drop(Writes::begin(dir, &header("made-run-1", 4, held)).unwrap());
+    assert_eq!(arms(&point, dir, own_cycle()), Ok(Armed::Later(held, 1)));
+    let later = Worded(Cased(binder(), given), Armed::Later(held, 1), None).passed();
+    let own: Vec<_> = (later.iter())
+        .filter(|pair| !plain.contains(pair))
+        .collect();
+    assert_eq!(own, [&word], "a later start hands the point alone too");
+}
+
+fn own_cycle() -> (&'static str, u64) {
+    ("made-run-1", 4)
+}
