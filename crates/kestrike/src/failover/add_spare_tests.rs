@@ -57,7 +57,7 @@ fn world() -> Shared {
     let mut provisioner =
         Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap());
     let first = provisioner
-        .provision_first(sid(), record().active, layout())
+        .provision_first(sid(), record().active, layout(), host(OWNER), ERA)
         .unwrap();
     provisioner.create_shard(&first, empty()).unwrap();
     reconciler(&store)

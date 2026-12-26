@@ -1371,9 +1371,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
         volume: VolumeId,
         layout: Layout,
+        host: Host,
+        era: u32,
     ) -> Result<FirstProvisioned, ReconcileError> {
         layout.check_floor().map_err(ReconcileError::Layout)?;
-        let record = provisioning(shard, volume, layout);
+        let record = VolumeRecord {
+            state: VolumeState::Fresh,
+            next: 1,
+            events: vec![first_attach(host, era)],
+            ..provisioning(shard, volume, layout)
+        };
         match self.client.create(Key::Volume(volume), record) {
             Err(StoreError::Refused(Refusal::Condition)) => Err(ReconcileError::Conflict),
             created => {

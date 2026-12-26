@@ -3257,7 +3257,8 @@ fn created() -> ShardRecord {
 fn one_host() -> (Shared, ShardRecord) {
     let store = Shared::new();
     let mut reconciler = Reconciler::new(client(&store));
-    let first = reconciler.provision_first(shard(), volume_id(), volume_record().layout);
+    let first =
+        reconciler.provision_first(shard(), volume_id(), volume_record().layout, host(), ERA);
     reconciler.create_shard(&first.unwrap(), created()).unwrap();
     reconciler.record_attach(volume_id(), host(), ERA).unwrap();
     let theirs = ShardRecord {
@@ -3274,6 +3275,8 @@ fn a_second_shard_of_one_host_takes_no_tenure_on_the_volume_its_first_shard_was_
         theirs.shard,
         theirs.active,
         volume_record().layout,
+        theirs.owner,
+        ERA,
     );
     assert_eq!(over.map(drop), Err(ReconcileError::Conflict));
     let absent = client(&store).read::<ShardRecord>(Key::Shard(theirs.shard));
