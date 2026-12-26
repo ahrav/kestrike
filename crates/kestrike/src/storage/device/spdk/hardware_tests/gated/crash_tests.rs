@@ -95,7 +95,7 @@ impl Cycle {
 
     /// The records a gated start and its owner's command write around the tenure of `ordinal`: the start, tenure
     /// and ready records, and the armed record of a start that was given an instant.
-    fn started(&self, ordinal: u64, given: &Given) {
+    pub(super) fn started(&self, ordinal: u64, given: &Given) {
         let (base, dir) = (self.base(), self.dir());
         let start = start_record(base, ordinal, FIRST_BOOT, (1_000_000, None, None), true);
         state::publish(dir, &record_name("start", ordinal), start.as_bytes()).unwrap();
