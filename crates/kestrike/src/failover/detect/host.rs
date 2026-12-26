@@ -996,6 +996,9 @@ impl Watch {
             self.suspect_until = Some(now + self.bounds.arbiter.dwell);
         }
         if let Some(until) = self.suspect_until.filter(|&u| now < u) {
+            for i in 0..self.peers.len() {
+                self.start_wait(i, now);
+            }
             return Ok(Some(RepairDemand { suspects, until }));
         }
         let n = self.peers.len();
@@ -1142,12 +1145,16 @@ impl Watch {
             self.nominations = self.nominations.saturating_add(1);
             self.targets[j].published = Some((p.cycle, at.now));
         }
+        self.start_wait(i, at.now);
+    }
+
+    fn start_wait(&mut self, i: usize, now: u64) {
         let p = &self.peers[i];
         let published = |t: &StandbyTarget| {
-            t.target.owner == host && t.published.is_some_and(|(cycle, _)| cycle == p.cycle)
+            t.target.owner == p.host && t.published.is_some_and(|(cycle, _)| cycle == p.cycle)
         };
         if p.nominated_at.is_none() && self.declared(p) && self.targets.iter().any(published) {
-            self.peers[i].nominated_at = Some(at.now);
+            self.peers[i].nominated_at = Some(now);
         }
     }
 

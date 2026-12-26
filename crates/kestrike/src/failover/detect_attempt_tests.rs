@@ -537,6 +537,49 @@ fn a_nomination_s_wait_ends_across_a_rise_and_starts_again_behind_a_healthy_hear
     assert_eq!(anew.len(), 1, "the tick at 82 publishes");
     assert!(
         !valid(&w, &anew[0], 82),
-        "a lower attempt count at 42: the wait starts again at 82"
     );
+}
+
+#[test]
+fn a_tick_that_returns_a_repair_demand_starts_the_wait_of_a_nomination_that_reads_declared_again() {
+    let others = [12, 14, 23];
+    let mut records = vec![at(2)];
+    records.extend((2..).zip(others).map(|(shard, owner)| record(shard, owner, 2)));
+    let mut w = watch_with(&records, bounds());
+    let mut first = None;
+    for from in (0..=100).step_by(10) {
+        let close = from + H;
+        if from == 40 {
+            w.heartbeat(&beat(11, 7, 5, &[]), key, 41).unwrap();
+        }
+        for owner in others.into_iter().filter(|_| from <= 40) {
+            let healthy = beat(owner, 7, from / H + 1, &[]);
+            w.heartbeat(&healthy, key, from + 5).unwrap();
+        }
+        let sequence = from / H + 1 + u64::from(from >= 40);
+        w.heartbeat(&held(11, sequence), key, from + 5).unwrap();
+        answer_one_class(&mut w, from, &|_| DECLARED);
+        let demand = tick(&mut w, close);
+        assert_eq!(
+            demand.map(|demand| demand.until),
+            [80, 90].contains(&close).then_some(100),
+            "{close}: three silent owners at 80"
+        );
+        if close == 80 {
+            assert_eq!(read(&w), Some(Failure::Declared), "declared again at 80");
+            for owner in others {
+                let open = request_for(&w, owner);
+                w.probe(reply(open, 24, Reading::Alive), 80).unwrap();
+            }
+        }
+        first = first.or(w.published().first().copied());
+        assert_eq!(first.is_some(), close >= 40, "{close}");
+        if let Some(first) = first {
+            assert_eq!(
+                valid(&w, &first, close),
+                close >= 100,
+                "{close}: two windows behind the demand's tick at 80"
+            );
+        }
+    }
 }
