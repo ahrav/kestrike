@@ -4456,6 +4456,7 @@
             "net::link_tests::the_delivery_log_follows_the_receiving_end",
             "net::memory_rebuild_tests::a_client_completes_a_get_on_each_of_two_builds_over_one_receive_view",
             "net::memory_rebuild_tests::negative_control_a_second_build_that_takes_a_receive_view_of_its_own_is_refused",
+            "net::memory_rebuild_tests::negative_control_a_second_build_whose_get_returns_other_bytes_fails_the_comparison",
             "net::memory_tests::a_count_one_past_the_slot_index_width_is_refused_on_a_pool_that_holds_it",
             "net::memory_tests::a_retired_buffer_comes_out_of_the_data_cap_not_the_control_reserve",
             "net::memory_tests::a_slot_at_the_actual_generation_limit_issues_it_last_drains_and_retires",
