@@ -3368,6 +3368,8 @@
             "host::duties::transfer_tests::a_transfer_whose_queued_put_result_outlasts_the_deadline_resumes_in_place",
             "host::duties::transfer_tests::a_view_submitted_before_the_outcome_decides_nothing_whatever_the_clock_reads",
             "host::duties::transfer_tests::a_withdrawal_with_no_gate_issues_no_transfer_and_restarts_once",
+            "host::duties::transfer_tests::admission_tests::a_composition_changed_between_the_check_and_the_stop_resumes_the_restart_at_the_withdrawal",
+            "host::duties::transfer_tests::admission_tests::a_requested_restart_whose_next_composition_is_refused_resumes_before_any_drain",
             "host::duties::transfer_tests::an_accepted_restart_request_restarts_once_with_owner_and_standby_unchanged",
             "host::duties::transfer_tests::an_accepted_transfer_stops_emitting_at_the_withdrawal_and_its_standby_serves_the_cut",
             "host::duties::transfer_tests::an_answer_of_missing_that_surfaced_bytes_fails_the_judge_by_the_count_of_its_bytes",

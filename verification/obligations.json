@@ -18314,6 +18314,8 @@
         "host::duties::transfer_tests::an_unknown_transfer_ends_in_the_exit_or_one_restart_by_the_record_it_reads",
         "host::duties::transfer_tests::a_refused_transfer_ends_in_one_same_host_restart",
         "host::duties::transfer_tests::an_accepted_restart_request_restarts_once_with_owner_and_standby_unchanged",
+        "host::duties::transfer_tests::admission_tests::a_requested_restart_whose_next_composition_is_refused_resumes_before_any_drain",
+        "host::duties::transfer_tests::admission_tests::a_composition_changed_between_the_check_and_the_stop_resumes_the_restart_at_the_withdrawal",
         "host::duties::transfer_tests::a_request_sealed_for_the_session_owner_is_accepted_whatever_host_the_records_name",
         "net::owner_drain_tests::transfer_submitted_records_one_transfer_and_keeps_its_target",
         "host::duties::transfer_tests::a_request_that_fails_before_the_withdrawal_resumes_in_place_with_e_unchanged",
