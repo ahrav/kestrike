@@ -4671,6 +4671,44 @@ fn record_ends_on_a_terminal_that_stops_a_background_job_at_its_first_write() {
     assert!(left.is_empty(), "the scratch root holds {left:?}");
 }
 
+#[test]
+fn the_build_s_job_writes_to_a_terminal_that_stops_a_background_job_at_its_first_write() {
+    let tree = Tree::new("install-tostop");
+    let root = &tree.0;
+    let (stub, dir) = (root.join("stub"), root.join("case"));
+    for made in [&stub, &dir] {
+        std::fs::create_dir(made).unwrap();
+    }
+    std::os::unix::fs::symlink(&dir, root.join("words")).unwrap();
+    let configure = std::format!("{HONORING_CONFIGURE}echo 'a line of configure'\n");
+    build_stubs(&stub, &configure, HONORING_MAKE);
+    let word = r#"stty tostop && exec env --default-signal=TTOU bash -c "$STUB_TEXT" "$STUB_SCRIPT" /dev/null/midr_el1 "$STUB_PREFIX""#;
+    let mut under = bash(&stub);
+    under.args(["-c", r#"exec timeout 60 script -qec "$0" /dev/null"#, word]);
+    under.env(
+        "STUB_TEXT",
+        r#"source "$0" normalize && MIDR_EL1=$1 && build "$2""#,
+    );
+    under.env("STUB_SCRIPT", script());
+    under.env("STUB_PREFIX", dir.join("prefix"));
+    let built = under.stdin(std::process::Stdio::null()).output().unwrap();
+    let shown = String::from_utf8_lossy(&built.stdout);
+    if unlisted(root, &shown) {
+        return;
+    }
+    assert!(
+        shown.contains("a line of configure"),
+        "the stand-in configure wrote no line to the terminal: {shown}"
+    );
+    assert!(
+        shown.contains("install.sh: the install records no configure settings"),
+        "the build ended ahead of its measure: {shown}"
+    );
+    assert_eq!(built.status.code(), Some(1), "{shown}");
+    let left = scratch_left(root);
+    assert!(left.is_empty(), "the scratch root holds {left:?}");
+}
+
 /// `configure` must receive the `LDFLAGS` value recorded in `build-inputs.txt` even when
 /// `BASH_ENV` sets it as a shell-local variable.
 #[test]

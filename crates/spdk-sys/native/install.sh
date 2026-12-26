@@ -399,6 +399,9 @@ stop_traps() {
   trap 'trap "" HUP INT TERM; stopped=HUP; exit 129' HUP
   trap 'trap "" HUP INT TERM; stopped=INT; exit 130' INT
   trap 'trap "" HUP INT TERM; stopped=TERM; exit 143' TERM
+  # The job inherits the ignored TTOU, so its writes pass on a terminal under `stty tostop`, which stops a
+  # background job at a write.
+  trap "" TTOU
 }
 
 # With `set -m`, the background `record` leads its process group, so `$!` is the process group ID.
@@ -406,9 +409,6 @@ record_job() {
   local status=0
   group= stopped= starting= tree=
   stop_traps record
-  # `record` inherits the ignored TTOU, so its writes pass on a terminal under `stty tostop`, which stops a
-  # background job at a write.
-  trap "" TTOU
   earlier=${!-} starting=1
   set -m
   record "$1" &
