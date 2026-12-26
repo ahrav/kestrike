@@ -5,7 +5,8 @@
 //! - One [`Requests`] namespace owns the request table, wire bindings, retained
 //!   outcomes and census. [`ServeCore`] schedules its GET records. Active and
 //!   draining records consume the same peer share. Session replacement, send
-//!   exhaustion and close retire GET work before clearing namespace evidence.
+//!   exhaustion, a HELLO refused at an exhausted epoch and close retire GET
+//!   work before clearing namespace evidence.
 //!
 //! - GET reserves require positive `get_reserve` and `peer_get_reserve`, with `put.puts <= request_slots - get_reserve` and `put.peer_puts <= peer_requests - peer_get_reserve` validated by checked subtraction at start. PUTs count against both caps from admission until their records release, draining included. While every slot remains usable, a table-pressure refusal of a GET implies at least `get_reserve` live GET records, and a peer-share refusal implies at least `peer_get_reserve` GET records for that peer. Generation exhaustion retires a slot for good, reducing GET headroom by one, and the request census counts retired slots; a relaunch creates a fresh table. The reserves guarantee request-slot headroom alone: a GET admitted inside them still depends on its wire-slot binding, its generation and its lookup and read outcomes. Start provisions a read operation record and response buffers for every request slot the PUT cap leaves, `request_slots - put.puts`, which hold the GET reserve, and the serve core admits a GET only while the live GET records stand below the read-backed count, the lesser of the volume's read operation records and its response buffers over one read's, so every live GET's read has capacity and a GET past that count is refused `RequestPressure` whatever slots PUTs leave free. That count is one count over every peer's GET records: where `(peers - 1) * peer_requests + peer_get_reserve` passes it, the GETs of other peers can leave a peer fewer GETs than its reserve, and its GET is then refused with slots of its share free. A PUT's record starts no read and holds neither. Device-write and receive-pool limits apply independently; the PUT caps hold the reserves, and the request table's census counts every live and retired slot.
 //! - BOUNDED: [`start`](Owner::start) checks the bundle and charges every key, PUT grant, session, request, PUT, event and receive-window structure once; a refusal returns the whole bundle with the budget unchanged. Each [`poll`](Owner::poll) handles at most one receive batch of `batch` datagrams, one storage tick, `batch` sends, `follow.wake` parked-GET visits and at most one maintenance call funded with `maintain_work` steps, and the hit path allocates nothing. The receive step is the part of a poll that handles its one receive batch. It carries at most `batch * MAX_PACKED_GETS` GET frames, and the poll handles all of them under each datagram's one receive lease, shedding and buffering none. After a call that reports no more work, the maintenance stage rests until a turn's `now_us` reaches [`MAINTAIN_REST_US`] microseconds past that call's, so a caller passes advancing turn times; the events [`MAINTAIN_REST_US`] names end the rest, so the next turn's call sees the change.
@@ -3440,10 +3441,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let header = frame.header();
         match header.kind {
             Kind::Hello => {
-                let challenge = self
-                    .sessions
-                    .on_hello(&frame)
-                    .map_err(|_| DropReason::Session)?;
+                let challenge = self.sessions.on_hello(&frame).map_err(|reject| {
+                    // An exhausted epoch retired the peer in the session table, so its buffered work and its kept INVALIDATED answers leave here, as at a spent send sequence.
+                    if reject == SessionReject::Exhausted {
+                        self.retire_peer(peer, now_us, None);
+                    }
+                    DropReason::Session
+                })?;
                 declined(self.reply(challenge))
             }
             Kind::Confirm => {
