@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -69,7 +69,9 @@
   `--timestamp=unix`, as that of systemd 252 does.
 - **Target proof:** the unit on `{reconciler_host}` whose configuration names `{zone_name}`.
 - **Action:** `systemctl status kestrike-reconciler` and
-  `journalctl -u kestrike-reconciler --since '{since}'`, both ahead of any read of `status.json`. Where the
+  `journalctl -u kestrike-reconciler --since '{since}'`, both ahead of any read of `status.json`. `{since}` is
+  the time from which the journal is read: a time ahead of the first firing of the entry point, written in UTC
+  as `journalctl` takes it ([parameters](README.md#parameters)). Where the
   journal's last `Main process exited` line reads `status=2/INVALIDARGUMENT` or `status=4/NOPERMISSION` and
   no status line of a later run stands behind it (`journalctl -u kestrike-reconciler -n 50`), make no read
   of `status.json` or of any other name in `{state_dir}`, in this step, in a later one or for the
@@ -87,7 +89,26 @@
   the planned-request key of every listed host. The rule ends at a status line of a later run: that run
   passed the comparison at its start and replaced the name `status.json` by the rename of its publish. In
   every other case read the last status line and the last `status.json`
-  ([reading the reconciler status](README.md#reading-the-reconciler-status)).
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)), the document between two replies
+  of the unit, in this order:
+
+  - First
+    `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp --timestamp=unix kestrike-reconciler`.
+    The reply counts where it prints all three values; a reply that lacks one is a reading that failed.
+  - Then
+    `sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.format, .tick, .run.invocation, .run.directory, (.directory_read | tojson), (.observed_at_us / 1000000 | floor, todate)'`.
+    It prints the document's `format` and `tick`, the invocation and the directory path that its writer
+    states, what became of the tick's read of the directory file, and the tick's whole seconds and its time in
+    UTC, a line each. Take every value that a branch uses from this one read, since a second read can meet a
+    later tick's document.
+  - Last the first command once more.
+
+  The document counts as the running unit's only where both replies read `ActiveState=active` and print one
+  `InvocationID`, and the document's `run.invocation` equals that ID. A `run.invocation` that reads `null` or
+  another value counts for nothing, and a document below format 7 prints `null` in that place. Equal values
+  show that the environment of the process that wrote the document held the ID of the running invocation, as
+  the unit's main process and each child of it do
+  ([the reconciler guide](../../agents/reconciler.md#status-output)).
 - **Expected invariant:** one of: the unit runs, prints a line every tick and admits its directory file (a
   control-plane outage, step 2); the unit is inactive or failed with an exit status (a stopped service, step 3);
   the unit runs again after a run ended: the journal since `{since}` holds the exit of an earlier run of the
@@ -95,118 +116,94 @@
   statuses (a restarted service, step 3, by the exit status of the run that ended).
 - **Timeout:** two tick periods (`tick_us`, default 10 s) for the unit's next document that counts, where the
   Deviation asks for one; none otherwise.
-- **Deviation:** the unit runs but prints no line: a reader stopped draining its output, or a tick is still running
-  its reads; read the journal's last overrun line, then take step 3's branch for a running unit that prints no
-  line. The overrun line reads `tick <n> took <d> us, longer than tick_us (<t> us)`, and
-  [a late status](#a-late-status) tells it from the gap line and both from the `status_schema=<n>` line.
-  `status-late` fired beside a unit that is active: that section routes it. The unit runs and the journal prints a line
-  `directory file {directory_file}: ...` at each tick, or the shard rows read `Unobserved` with source `Directory`
-  or `Succession`, or `directory_version` reads null: the loop refuses the directory file it rereads at each
-  tick (`fn read_directory` in
-  `crates/kestrike-reconciler/src/run.rs`); a line whose text behind the path begins with `admitted` is an
-  admission and no refusal. Such a tick reads no source, so every `complete` flag reads false
-  and `sources-unread`, `instances-unread` and `volumes-unread` fire with no provider fault. Step 2 does not apply: go to step 3's
-  repair of the directory file. A document shows this of the running unit only where the unit's process
-  published it. In steps 1 and 2 take `ActiveState`, `InvocationID` and `ExecMainStartTimestamp` together in
-  one `systemctl show` reply at each boundary; count no document or comparison on an incomplete reading, a
-  non-active unit or a changed ID, and apply the start-time, publication and clock checks only for the same
-  identified active invocation. The reply is that of
-  `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp --timestamp=unix kestrike-reconciler`;
-  it identifies
-  the unit at its read and no longer, and a reply that lacks one of the three values is a reading that
-  failed. This step's boundaries are ahead of the document's read and behind it. Read the start of that
-  process ahead of the document, in the first reply; it prints in whole seconds: the document
-  counts as that process's only where its `observed_at_us`, the tick's start on the wall clock
-  ([the reconciler guide](../../agents/reconciler.md#status-output)), falls at or behind the end of the second
-  that the start prints, so that a document dated inside the start's second does not count. Hold the two as
-  counts of seconds since the Unix epoch, which read the same in every time zone: `--timestamp=unix` prints
-  the start as `ExecMainStartTimestamp=@<seconds>`, `observed_at_us` counts microseconds since that epoch, and
-  `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'` prints a document's `tick`, its whole seconds
-  and its time in UTC, a line each. Take those lines from the read of the document that the branch is taken
-  on, since a second read can meet a later tick's document. The document falls at or behind the end of that
-  second only where its whole
-  seconds read above the start's seconds. Both counts are readings of one clock, the wall clock of
-  `{reconciler_host}`. Record each count with its time in UTC, which that `jq` line prints for the document
-  and `date -u -d @<seconds>` for the start. A date that this step's Action prints for a time, from
-  `systemctl status` or from `journalctl`, stands in the time zone of the shell that asks: hold no such text
-  against a document. Read the start
-  again behind the document. The first reply holds the `InvocationID` to record, and the second the
-  `InvocationID` and the state to hold it to. The document counts only while the unit reads
-  `active` and its `InvocationID` equals the one recorded ahead of the document. An `InvocationID` that
-  differs reads as a restart; a unit in any other state than `active` is stopping, stopped or waiting for its
-  restart, and a stopped unit keeps the `InvocationID` and the start of its last run only where it is enabled
-  or ended `failed`. In both cases no
-  document counts and this branch is not taken: read the unit again by this step's Action and classify it by
-  what it then shows (a stopped unit by its exit status, step 3) before any repair. A unit that is not enabled
-  and reads `inactive (dead)` holds neither: its reply prints both values empty beside `ActiveState=inactive`,
-  which is a whole reading of a stopped unit, and its last run's end stands in the journal alone. Step 3 reads
-  it behind the unit's last `Started` line: by the line `Main process exited, code=exited, status=<n>/<NAME>`
-  for a run that ended by an exit status above 0, and with no such line for a run that a stop ended, which
-  exits 0. Where the two
-  readings of
-  the start differ, a reading fails, or a step of the
-  wall clock between the times cannot be ruled out, since each of these times is that clock's, no document
-  counts: escalate to `{escalation_owner}` with the journal and both readings, and this Deviation's first
-  case and the journal's lines of the running process stand. Take this branch on no document that does not
-  count: an older one is an earlier run's, so read the unit's next document in its place, inside this step's
-  timeout. Even if no document arrived or counted, take the closing unit reading at the two-tick deadline:
-  use the journal of the original invocation as a running-unit fallback only if that invocation is still
-  active; otherwise classify the unit anew by step 1's Action, taking a stopped unit by its exit status to
-  step 3, and escalate without repair if its state cannot be established. The closing reading is one more
-  reply of the same command. The fallback is this Deviation's first case with the journal's lines of the
-  running process; the escalation goes to `{escalation_owner}` with the journal and the replies; and the
-  reading classifies: it gives no leave to restart a unit under the hold of step 3. The unit runs and prints
-  a line every tick, `status.json` is
-  fresh and `complete.instances` and `complete.volumes` read true, and `status-absent` still fires: the sealed
-  status does not reach the evaluator, and step 2 does not apply. Read the journal for the tick's seal error (a
-  tick whose seal fails names it on standard error and leaves no `status.sealed`; a clock that stepped back
-  across a restart makes a verifier refuse the run's statuses,
-  [the reconciler guide](../../agents/reconciler.md#status-output)). Where the journal holds no such line,
-  read the schema the service seals and the time of the unit's last start: the `status_schema=<n>` line of
-  the unit's running invocation, which each run prints once, ahead of the status line of the first tick whose
-  sealed status it published,
-  and the start that `--timestamp=unix` prints as
-  `ActiveEnterTimestamp=@<seconds>`, a count of seconds since the Unix epoch. Read the line behind a reply that
-  shows the unit running: take `ActiveState`, `InvocationID` and the start in one reply,
-  `systemctl show -p ActiveState -p InvocationID -p ActiveEnterTimestamp --timestamp=unix kestrike-reconciler`,
-  and where it reads `ActiveState=active`
-  make the match on the `InvocationID` it prints, written in the place of `ID`:
-  `journalctl '_SYSTEMD_INVOCATION_ID=ID' | grep status_schema=; echo "${PIPESTATUS[*]}"`; then take the reply
-  once more. The last line prints the exit statuses of `journalctl` and of `grep`: `0 0` beside the line, `0 1`
-  where the journal read whole and holds no such line, and a first status above 0 where `journalctl` failed,
-  which is no read of the journal. The
-  line is the running service's, and the start is that run's, only where both replies read `active` and print
-  one `InvocationID` and one start. Each start
-  of the unit is one
-  invocation, so
-  the match leaves out a line that an earlier run printed, a run of another build among them. The replies keep
-  the read to a running unit: a unit that was stopped while it is enabled, one that ended `failed` and one that
-  waits for its restart each keep the `InvocationID` of their last run, whose line the match alone would print.
-  Where a reply reads another state than `active` or the two print different `InvocationID`s or starts, neither
-  the line nor the start is a read of a running service: record the schema as unread and classify the unit anew
-  by this step's Action.
-  Where the match
-  prints no line behind the statuses `0 1`, the run has published no sealed status, the running build prints none or the journal has
-  dropped it: record the schema as unread. Where `journalctl` failed, record the schema as unread with both
-  statuses.
-  A service started on another
-  build can seal another schema than the evaluator's reader accepts; that reader refuses each status by name,
-  `Schema { found: <n> }`, while the unit, the line and `status.json` read as on any other day, and from that
-  start `status-absent` is the one row of the status that fires
-  ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). Record the line,
-  the start's count with its time in UTC, which `date -u -d @<seconds>` prints, and whether the start
-  followed a change of the binary, with the time of that change held to the start as a count of the same
-  epoch; the service runs as built, so
-  leave the unit running. The reads of `status.sealed`, of its
-  collection and of the evaluator's acceptance are `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}`
-  with the journal and, where read, the `status_schema=` line and the start's time in UTC, for the evaluator's
-  reader
-  to take the schema the service seals.
+- **Deviation:** one case to an item, each by what the operator sees.
+  - The unit runs but prints no line: a reader stopped draining its output, or a tick is still running its reads; read
+    the journal's last overrun line, then take step 3's branch for a running unit that prints no line. The overrun line
+    reads `tick <n> took <d> us, longer than tick_us (<t> us)`, and [a late status](#a-late-status) tells it from the
+    gap line and both from the `status_schema=<n>` line.
+  - `status-late` fired beside a unit that is active: [a late status](#a-late-status) routes it.
+  - A document that counts reads `refused` or `unread` under `directory_read.outcome`, beside a null
+    `directory_version` and, where it lists a shard, rows that read `Unobserved` with source `Directory` or
+    `Succession`: the loop refused,
+    or could not read, the directory file it rereads at each tick (`fn read_directory` in
+    `crates/kestrike-reconciler/src/run.rs`). `refused` holds the check or the succession rule, and `unread` the kind of
+    the failed read. The journal names the cause in the line `tick <n>: directory file <path>: ...` whose `<n>` equals
+    the document's `tick`, read under the replies' `InvocationID`; a line whose text behind the path begins with
+    `admitted` is an admission and no refusal. The file is `{directory_file}` only where the document's `run.directory`
+    reads `{directory_file}`, character for character; under another path record the path printed and attach no reading
+    of `{directory_file}` to the document. Such a tick reads no source, so every `complete` flag reads false and
+    `sources-unread`, `instances-unread` and `volumes-unread` fire with no provider fault. Step 2 does not apply: go to
+    step 3's repair of the directory file.
+  - No document counts: a reply lacks one of the three values, the unit reads another state than `active`, the two
+    replies print different `InvocationID`s, or the document's `run.invocation` reads `null` or another value than the
+    replies'. In steps 1 and 2 take `ActiveState`, `InvocationID` and `ExecMainStartTimestamp` together in one
+    `systemctl show` reply at each boundary; count no document or comparison on an incomplete reading, a non-active unit
+    or a changed ID, and apply the start-time, publication and clock checks only for the same identified active
+    invocation. The reply is that of
+    `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp --timestamp=unix kestrike-reconciler`; it
+    identifies the unit at its read and no longer. This step's boundaries are ahead of the document's read and behind
+    it. A document whose `run.invocation` differs from the replies' is another process's: an earlier run's, where the
+    unit has started again since, or one that a process outside the unit's invocation published. A document whose
+    `run.invocation` reads `null` names no invocation. This step holds a document to the unit by those two words alone
+    and compares no time of a document with the unit's start. A date that this step's Action prints for a time, from
+    `systemctl status` or from `journalctl`, stands in the time zone of the shell that asks: hold no such text against a
+    document. An `InvocationID` that differs reads as a restart; a unit in any other state than `active` is stopping,
+    stopped or waiting for its restart, and a stopped unit keeps the `InvocationID` and the start of its last run only
+    where it is enabled or ended `failed`. In both cases no document counts and this branch is not taken: read the unit
+    again by this step's Action and classify it by what it then shows (a stopped unit by its exit status, step 3) before
+    any repair. A unit that is not enabled and reads `inactive (dead)` holds neither: its reply prints both values empty
+    beside `ActiveState=inactive`, which is a whole reading of a stopped unit, and its last run's end stands in the
+    journal alone. Step 3 reads it behind the unit's last `Started` line: by the line
+    `Main process exited, code=exited, status=<n>/<NAME>` for a run that ended by an exit status above 0, and with no
+    such line for a run that a stop ended, which exits 0. Where a reply fails at either boundary, escalate to
+    `{escalation_owner}` with the journal and both replies, and this Deviation's first case and the journal's lines of
+    the running invocation stand. Take the directory branch on no document that does not count: read the unit's next
+    document in its place, between two replies as the Action has it, inside this step's timeout. Even if no document
+    arrived or counted, take the closing unit reading at the two-tick deadline: use the journal of the original
+    invocation as a running-unit fallback only if that invocation is still active; otherwise classify the unit anew by
+    step 1's Action, taking a stopped unit by its exit status to step 3, and escalate without repair if its state cannot
+    be established. The closing reading is one more reply of the same command. The fallback is this Deviation's first
+    case with the journal's lines of the running process; the escalation goes to `{escalation_owner}` with the journal
+    and the replies; and the reading classifies: it gives no leave to restart a unit under the hold of step 3.
+  - The unit runs and prints a line every tick, `status.json` is fresh and `complete.instances` and `complete.volumes`
+    read true, and `status-absent` still fires: the sealed status does not reach the evaluator, and step 2 does not
+    apply. Read the journal for the tick's seal error (a tick whose seal fails names it on standard error and leaves no
+    `status.sealed`; a clock that stepped back across a restart makes a verifier refuse the run's statuses,
+    [the reconciler guide](../../agents/reconciler.md#status-output)). Where the journal holds no such line, read the
+    schema the service seals and the time of the unit's last start: the `status_schema=<n>` line of the unit's running
+    invocation, which each run prints once, ahead of the status line of the first tick whose sealed status it published,
+    and the start that `--timestamp=unix` prints as `ActiveEnterTimestamp=@<seconds>`, a count of seconds since the Unix
+    epoch. Read the line behind a reply that shows the unit running: take `ActiveState`, `InvocationID` and the start in
+    one reply,
+    `systemctl show -p ActiveState -p InvocationID -p ActiveEnterTimestamp --timestamp=unix kestrike-reconciler`, and
+    where it reads `ActiveState=active` make the match on the `InvocationID` it prints, written in the place of `ID`:
+    `journalctl '_SYSTEMD_INVOCATION_ID=ID' | grep status_schema=; echo "${PIPESTATUS[*]}"`; then take the reply once
+    more. The last line prints the exit statuses of `journalctl` and of `grep`: `0 0` beside the line, `0 1` where the
+    journal read whole and holds no such line, and a first status above 0 where `journalctl` failed, which is no read of
+    the journal. The line is the running service's, and the start is that run's, only where both replies read `active`
+    and print one `InvocationID` and one start. Each start of the unit is one invocation, so the match leaves out a line
+    that an earlier run printed, a run of another build among them. The replies keep the read to a running unit: a unit
+    that was stopped while it is enabled, one that ended `failed` and one that waits for its restart each keep the
+    `InvocationID` of their last run, whose line the match alone would print. Where a reply reads another state than
+    `active` or the two print different `InvocationID`s or starts, neither the line nor the start is a read of a running
+    service: record the schema as unread and classify the unit anew by this step's Action. Where the match prints no
+    line behind the statuses `0 1`, the run has published no sealed status, the running build prints none or the journal
+    has dropped it: record the schema as unread. Where `journalctl` failed, record the schema as unread with both
+    statuses. A service started on another build can seal another schema than the evaluator's reader accepts; that
+    reader refuses each status by name, `Schema { found: <n> }`, while the unit, the line and `status.json` read as on
+    any other day, and from that start `status-absent` is the one row of the status that fires
+    ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). Record the line, the start's
+    count with its time in UTC, which `date -u -d @<seconds>` prints, and whether the start followed a change of the
+    binary, with the time of that change held to the start as a count of the same epoch; the service runs as built, so
+    leave the unit running. The reads of `status.sealed`, of its collection and of the evaluator's acceptance are
+    `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the journal and, where read, the `status_schema=`
+    line and the start's time in UTC, for the evaluator's reader to take the schema the service seals.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the unit status and journal; for the directory branch, the reply of `systemctl show` at each
   boundary (`ActiveState`, `InvocationID` and `ExecMainStartTimestamp`) and the closing reading where one was
-  taken, each as read, and the document the branch was taken on, or that no document counted; for the read of
+  taken, each as read, and the document the branch was taken on, with its `run` and `directory_read` members
+  as printed and its whole seconds with their time in UTC, or that no document counted; for the read of
   the schema, both replies, the two exit statuses and the line, or the words that the schema is unread.
 
 ### Step 2: Confirm static behavior during a control-plane outage
@@ -463,27 +460,22 @@
   before it: on counts that is a later change that reads at or above the start's seconds less 1; the two
   readings of the start differ; a reading fails; a step of the wall clock between the
   times cannot be ruled out, since each of these times is that clock's; a document this comparison uses
-  is older than the start; or at either reading the unit does not read `active`, or its `InvocationID` at the
+  names another invocation than the replies', or none; or at either reading the unit does not read `active`, or its `InvocationID` at the
   second differs from the first reading's. Two equal readings of the start, with one `InvocationID` and the
   state `active` at both readings, show that one invocation of the unit ran from the first reading to the
   second,
   and not that the running process published the first document: a document counts as that process's only
-  where its `observed_at_us`, the tick's start on the wall clock
-  ([the reconciler guide](../../agents/reconciler.md#status-output)), falls at or behind the end of the
-  second that the start read ahead of it prints, so that a document dated inside the start's second does not
-  count. Hold a document to the start on counts, as step 1 does:
-  `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'`, on the read of the document that the
-  comparison uses, prints its `tick`, its whole seconds and its time in UTC, a line each; the document counts
-  only where its whole seconds read above the seconds of the start read ahead of it, and every other document
-  is held as older than the start, the fifth case. The changes, the start and `observed_at_us` are readings
+  where its `run.invocation` equals the `InvocationID` of both replies, as step 1's Action compares them.
+  Every other document, one whose `run.invocation` reads `null` among them, is held as another process's,
+  the fifth case. The changes and the start are readings
   of one clock, the wall clock of `{reconciler_host}`, where `{config}` stands on a file system of that host:
   a change that a file server stamped is no such reading and shows no order. Record
   each count with its time in UTC, which `date -u -d @<seconds>` prints for a change and for the start. In
   each of the first four cases escalate on the unit's documents and record the run apart. In the
   fifth, for the closing document, wait inside this step's timeout for the unit's next document and compare
   with that one, or escalate
-  on the unit's documents and record the run apart; take step 1's directory branch on no document older
-  than the start. The document read before the run has no such wait behind the run, since a document that
+  on the unit's documents and record the run apart; take step 1's directory branch on no document that
+  does not count. The document read before the run has no such wait behind the run, since a document that
   is published behind the run can be of a tick that began on either side of it and so cannot stand for the
   reading ahead of the run: hold that document to the
   start ahead of the run and, where it does not count, make no run yet and read the unit's next document in
@@ -531,13 +523,13 @@
   (`fn load` in `crates/kestrike-reconciler/src/config.rs`).
   The unit's loop also holds each reread of the directory file to the directory it last admitted
   (`fn admit` in `failover/zone_loop/observe.rs`), and a run holds it to none; the unit rereads the path it
-  loaded at its start, and a run reads the path that `{config}` names at the run. So the unit can refuse by
+  loaded at its start, and a run reads the path that `{config}` names at the run. The unit's path is
+  `run.directory` of a document that counts: where it differs from `{directory_file}`, the unit rereads
+  another file, and no reading of `{directory_file}` is attached to the unit's documents. So the unit can refuse by
   succession a directory file that a run accepts, a run can refuse a status key file or a `{config}` that
   changed after the unit read it at its start, and where both refuse a directory file, neither line shows
-  that the file and the failed check are the same. Where the unit refuses its directory file as well (its
-  journal prints a line `directory file {directory_file}: ...` at each tick, other than a line of an admission,
-  `admitted ...`, or its documents read
-  `directory_version` null or `Unobserved` with source `Directory` or `Succession`), step 1's directory
+  that the file and the failed check are the same. Where the unit refuses its directory file as well (a document
+  that counts reads `refused` or `unread` under `directory_read.outcome`), step 1's directory
   branch applies, with step 3's repair for a running unit, its approval and its target proof, on the unit's
   own journal error. It applies beside the routing of the run's line and not in its place, for a
   `directory file: ...` line as for a `status key file: ...` line and a line on `{config}`. A refused
