@@ -708,7 +708,7 @@
   {"case": "a_committed_rollback_of_step_r1_ends_the_hold_of_its_own_run_alone",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"row": "Revision"}],
-   "equals": "31"},
+   "equals": "32"},
   {"case": "a_committed_exit_1_branch_reads_the_unit_again_directly_ahead_of_its_start",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "3", "field": "Action"}, {"after": "1, or a stop: where the ended run's line reads"}, {"before": "2: the journal's line names the failed check"}],
