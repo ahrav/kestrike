@@ -2543,7 +2543,7 @@ impl Fleet<'_> {
         let at = at as usize;
         let swept = |cell: &super::Cell| cell.recoveries.len() >= 2;
         let taken = self.cells.get(at).is_some_and(swept) && self.takeover_loads().next().is_none();
-        if self.planted || !taken || !self.host_lost.contains(&at) {
+        if self.planted || !taken || !self.host_lost.iter().any(|(of, _)| *of == at) {
             return;
         }
         self.planted = true;
