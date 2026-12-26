@@ -421,6 +421,9 @@ fn a_point_s_check_withholds_its_result_for_each_record_that_does_not_show_the_h
         let mut other = stated.clone();
         other.of.instant = State::HeaderWrite;
         reasons.push(("another point", planted(dir, TRIP, &other.line(), exercise)));
+        let mut one = stated.clone();
+        one.old = one.new.clone();
+        reasons.push(("one image", planted(dir, TRIP, &one.line(), exercise)));
         let writes = std::fs::read_to_string(dir.join(WRITES)).unwrap();
         let bare = unpublished(&writes, regions);
         reasons.push(("no publication", planted(dir, WRITES, &bare, exercise)));
@@ -452,6 +455,7 @@ fn a_point_s_check_withholds_its_result_for_each_record_that_does_not_show_the_h
         ("no trip", "no cell-trip stands"),
         ("another start", "cell-trip is of another tenure"),
         ("another point", "cell-trip is of another tenure"),
+        ("one image", "one image of the held range"),
         ("no publication", "behind a publication"),
         ("another armed point", "was armed with header-write"),
         ("clean stop", "stands behind no interrupted start"),

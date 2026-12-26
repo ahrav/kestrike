@@ -28,7 +28,6 @@ pub(super) struct Met {
     pub(super) kept: bool,
     pub(super) start: u64,
     pub(super) len: u32,
-    pub(super) same: bool,
     pub(super) published: u64,
 }
 
@@ -106,11 +105,16 @@ pub(super) fn met(
             "{WRITES} states a hold that waited for no publication"
         ));
     };
+    if trip.old == trip.new {
+        return Err(format!(
+            "{TRIP} states one image of the held range ahead of the write and in it: the device held \
+             the write's bytes ahead of the hold"
+        ));
+    }
     Ok(Met {
         kept: trip.kept,
         start: trip.start,
         len: trip.len,
-        same: trip.old == trip.new,
         published,
     })
 }
@@ -144,7 +148,6 @@ pub(super) fn ruled(
         "kept": held.map(|met| met.kept),
         "start": held.map(|met| met.start),
         "len": held.map(|met| met.len),
-        "same": held.map(|met| met.same),
         "published": held.map(|met| met.published),
         "open": opening.open.word(),
         "owed": hits.map(|(read, ..)| read),

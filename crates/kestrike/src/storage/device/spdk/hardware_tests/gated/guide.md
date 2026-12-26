@@ -1252,6 +1252,10 @@ first of these:
 - `cell-writes` does not replay for the judged start, states another start or state than the interrupted
   start and its point, or states a hold that waited for no publication; no `cell-trip` stands, or it is
   unconfirmed, of another tenure than `cell-writes` or of another hold than the record's last line;
+- `cell-trip` states one image for the held range ahead of the write and in it: the device held the
+  write's bytes ahead of the hold, so the two ends of the write read alike. A payload's bytes follow from
+  the seed, the key, the version and the length, and a placement repeats, so a later cycle on one volume
+  takes another seed or a payload range that was cleared;
 - at an invalidation's point, the ledger lacks an act of the pattern ahead of its first invalidation;
 - the judged open is cold or refused;
 - no reuse record of the judged start stands;
@@ -1260,10 +1264,9 @@ first of these:
 - the reuse read no exact hit.
 
 A key that misses fails nothing: a point's session owes no fill. The report gains the member `point`:
-`word`, `kept`, `start`, `len`, `same` (the trip record's two images are one), `published` (the count of
-the publications ahead of the hold), `open`, `owed` (the keys the reuse read, those whose last ledger row is
-a fill), `hit`, `missing` and `invalidated`. At an invalidation's point `invalidated` states the pattern's
-first invalidation: `key`, `version`, `acknowledged` (the ledger holds its row) and `answer` (`miss` or
+`word`, `kept`, `start`, `len`, `published` (the count of the publications ahead of the hold), `open`,
+`owed` (the keys the reuse read, those whose last ledger row is a fill), `hit`, `missing` and
+`invalidated`. At an invalidation's point `invalidated` states the pattern's first invalidation: `key`, `version`, `acknowledged` (the ledger holds its row) and `answer` (`miss` or
 `hit`, the check's first read of the key). Where it was acknowledged, a hit at a covered version is
 `check:2`; where it was not, either answer passes.
 
