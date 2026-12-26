@@ -395,7 +395,8 @@ pub struct ZonePart {
     /// slot.
     pub enrolling_past: u32,
     /// The tick counts shards whose recorded owner it classifies as lost and whose generation it classifies as
-    /// unfenced.
+    /// unfenced. Each of them counts in the `Fresh` or the `Blocked` slot of `classes` too, so the count is at most
+    /// those two slots together.
     pub owners_lost_unfenced: u32,
     /// Among shards counted by `owners_lost_unfenced`, the tick counts those it classifies as replaced.
     pub owners_lost_unfenced_replaced: u32,
