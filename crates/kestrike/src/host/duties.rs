@@ -476,6 +476,10 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// `unsettled` holds the checkpoints of Publishes with an unknown outcome until an acknowledged own write
     /// settles the set.
     unsettled: Option<Unsettled>,
+    /// The checkpoint names this tenure's own Publishes wrote that the shard record may still name: the name of the
+    /// last acknowledged Publish, and of each Publish since that ended in a store error and may have committed. The
+    /// completion of a Publish is its one writer, and the guard of a later View its one reader (LOAD-BEFORE-CHAIN).
+    wrote: Vec<NamedCheckpoint>,
     quarantine: Gauge,
     step_at: u64,
     /// A suffix step holds the set on the lane.
@@ -589,6 +593,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             viewed_tenure: false,
             layout: None,
             unsettled: None,
+            wrote: Vec::new(),
             quarantine: Gauge::Unavailable,
             step_at: 0,
             stepping: false,
@@ -1184,7 +1189,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let admits = layout.check_floor().is_ok() && self.bounds.admitted_over(region).is_ok();
         let manifest = record.checkpoint.is_some() || record.ancestry.as_slice().is_empty();
         let bound = match &self.possible {
-            Set::Here(possible) => *possible.layout() == layout,
+            // LOAD-BEFORE-CHAIN: a tenure whose attach loaded no checkpoint passes a later View only over a record
+            // that names no checkpoint or one this tenure's own Publish wrote. The whole name is compared with the
+            // names the duties kept; the session and the capture a record states decide nothing here.
+            Set::Here(possible) => {
+                let named = record.checkpoint;
+                *possible.layout() == layout
+                    && (owner.warm_layout().is_some()
+                        || named.is_none_or(|named| self.wrote.contains(&named)))
+            }
             Set::Unbuilt => match owner.warm_layout() {
                 Some(loaded) => loaded == layout,
                 // LOAD-BEFORE-CHAIN: an attach that loaded no checkpoint certified no predecessor end.
