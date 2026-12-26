@@ -2470,9 +2470,10 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
     }
 }
 
-/// The plan's 10 s cap ends the first roll before its pass finishes, and the next roll takes that pass's
-/// checkpoint. The first checkpoint covers all 5,200 resident entries, and the slowed device answers a command in
-/// 40 ms, so a pass of 128 units lasts 10.24 s.
+/// The plan's 10 s cap ends the sixth tenure's first roll before its pass finishes, and the next roll takes that
+/// pass's checkpoint. The script publishes up to 995 changes per tenure after the suffix log opens, and each tenure
+/// ends in a roll. The sixth tenure's pass covers 5,200 resident entries in 128 units. From that tenure's first
+/// roll the device answers a command in 40 ms, so the pass lasts 10.24 s.
 #[test]
 fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass() {
     use crate::failover::planned::ExitKind;
@@ -2497,45 +2498,60 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
     assert_eq!(delta_blocks(&plan.layout()) - SUFFIX.margin, CHANGES);
     let volume = Volume::fresh(&plan, config.volume_bytes);
     designate(&volume.store, Host::new(9));
-    reset();
     let key = |n: u64| {
         let mut key = [0x4B_u8; 32];
         key[..8].copy_from_slice(&n.to_le_bytes());
         key
     };
     let object = vec![0x5A_u8; 512];
-    let (mut upload, mut published) = (None, 0_u64);
-    let (mut first, mut rounds, mut resumed) = (None, 0_u64, None);
-    let script = &mut |round: &mut Round<'_, '_>| {
-        rounds += 1;
-        resumed = resumed.or(resumed_reason());
-        if starts() > 0 {
-            round.pace.set(SLOW);
-        }
-        if published == RESIDENTS && first.is_none() {
-            let record = (rounds % 100 == 0).then(|| volume.shard());
-            let open = record.filter(|record| !record.ancestry.as_slice().is_empty());
-            first = open.and_then(|record| record.checkpoint);
-            return;
-        }
-        if published == RESIDENTS + CHANGES {
-            return;
-        }
-        let named = (key(published % RESIDENTS), published / RESIDENTS);
-        let client = &mut round.clients[0];
-        match put_for(client, &mut upload, named, (&object, 600_000), round.now).0 {
-            None => {}
-            Some(UploadOutcome::Published) => published += 1,
-            Some(other) => panic!("a PUT ended {other:?} behind {published} publications"),
-        }
-    };
-    let fresh = (Role::Fresh, &volume);
-    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
-    assert_eq!(exit, Exit::Rerun(Rerun::Planned));
-    assert_eq!(resumed, Some(Resume::Deadline), "the first roll's end");
+    let (mut published, mut rolls, mut passes) = (0_u64, Vec::new(), Vec::new());
+    while published < RESIDENTS {
+        reset();
+        let slow = published + CHANGES >= RESIDENTS;
+        let (mut upload, mut open, mut taken) = (None, false, 0_u64);
+        let mut resumed = None;
+        let script = &mut |round: &mut Round<'_, '_>| {
+            resumed = resumed.or(resumed_reason());
+            if slow && starts() > 0 {
+                round.pace.set(SLOW);
+            }
+            open = open || matches!(round.storage.with_suffix(|log| log.is_open()), Ok(true));
+            if !open || taken == CHANGES {
+                return;
+            }
+            let named = (key(published % RESIDENTS), published / RESIDENTS);
+            let client = &mut round.clients[0];
+            match put_for(client, &mut upload, named, (&object, 600_000), round.now).0 {
+                None => {}
+                Some(UploadOutcome::Published) => (published, taken) = (published + 1, taken + 1),
+                Some(other) => panic!("a PUT ended {other:?} behind {published} publications"),
+            }
+        };
+        let role = if rolls.is_empty() {
+            Role::Fresh
+        } else {
+            Role::Restart
+        };
+        let (exit, _) = tenure(
+            &plan,
+            config.volume_bytes,
+            (role, &volume),
+            (1, true),
+            script,
+        );
+        assert_eq!(exit, Exit::Rerun(Rerun::Planned), "tenure {}", rolls.len());
+        rolls.push((starts(), started_kind(), resumed));
+        passes.push(volume.shard().checkpoint);
+    }
+    let once = (1, Some(ExitKind::Roll { publish: true }), None);
     let last = Some(ExitKind::Roll { publish: false });
-    assert_eq!((starts(), started_kind()), (2, last), "the rolls");
-    let passes = [first, volume.shard().checkpoint];
-    let passes = passes.map(|named| named.map(|named| (named.capture, named.units)));
-    assert_eq!(passes, [Some((1, 128)), Some((2, 128))], "the checkpoints");
+    let twice = (2, last, Some(Resume::Deadline));
+    assert_eq!(rolls, [once, once, once, once, once, twice], "the rolls");
+    let sessions: Vec<_> = passes.iter().flatten().map(|named| named.session).collect();
+    assert!(sessions.windows(2).all(|pair| pair[0] < pair[1]) && sessions.len() == 6);
+    let passes: Vec<_> = (passes.iter().flatten())
+        .map(|named| (named.capture, named.units))
+        .collect();
+    let units = [(2, 26), (2, 50), (2, 74), (2, 99), (2, 123), (2, 128)];
+    assert_eq!(passes, units, "the checkpoints");
 }
