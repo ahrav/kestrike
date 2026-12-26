@@ -1606,7 +1606,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// `record_standby` propagates [`ReconcileError::RowUnlisted`] from `standby_successor` before writing
     /// (BIND-LISTED).
     /// `record_standby` returns [`ReconcileError::Conflict`] when the [`Attach::reserving`] result differs from
-    /// [`Attach::Open`], or when the owner has no live attach and `attach_fits` returns false.
+    /// [`Attach::Open`], or when `attach_fits` returns false while the owner has no live attach or the surveyed
+    /// receipt pends.
     #[expect(clippy::too_many_arguments)]
     pub fn record_standby(
         &mut self,
@@ -1632,7 +1633,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let held = read.value();
         let tenure = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-        self.receipt_stands(shard, surveyed.map(|(receipt, _)| receipt))?;
+        let receipt = self.receipt_stands(shard, surveyed.map(|(receipt, _)| receipt))?;
         standing(&mut self.client, tenure.value(), held, host)?.reconciled()?;
         if self.spare_pending(tenure.value())? {
             return Err(ReconcileError::Conflict);
@@ -1664,20 +1665,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if Attach::reserving(held, tenure.value(), candidate, bounds) != Attach::Open {
             return Err(ReconcileError::Conflict);
         }
-        let owner = tenure.value().owner;
-        let (next, removed) = standby_successor(held, host, era, binding, owner)?;
-        let peers = binding.unbound;
-        let listing = binding.listing.unwrap_or(UNREAD);
-        let leaves = |gone| omits(listing, Some(gone)) && !admits(&next, peers, gone);
-        let unowned = held.live(owner).is_none();
-        if unowned && !attach_fits(&next, tenure.value(), host, leaves) {
-            return Err(ReconcileError::Conflict);
-        }
+        let (generation, owner) = (tenure.value().generation, tenure.value().owner);
+        let pends = receipt.is_some_and(|read| read.value().request.generation > generation);
+        let fence = (tenure.value(), !pends && held.live(owner).is_some());
+        let (next, removed) = standby_successor(held, fence, host, era, binding)?;
         // BIND-AT-ATTACH: the successor rule judges each instance this write gives an entry, so the write that
         // commits walks the successor for it once. Behind the rule's refusal the step judges the whole successor
         // itself and refuses as it does for a record whose own entries share an instance.
         let twice_bound = || {
-            let again = standby_successor(held, host, era, binding, owner).ok();
+            let again = standby_successor(held, fence, host, era, binding).ok();
             again.is_none_or(|(next, _)| !bindings_hold(&next))
         };
         let written = (self.client.replace(&read, next))
@@ -1694,12 +1690,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         &mut self,
         shard: Shard,
         surveyed: Option<SurveyedReceipt>,
-    ) -> Result<(), ReconcileError> {
+    ) -> Result<Option<Read<Receipt>>, ReconcileError> {
         let Some(SurveyedReceipt(version)) = surveyed else {
-            return Ok(());
+            return Ok(None);
         };
-        let read = self.receipt(shard)?.map(|receipt| receipt.version());
-        (read == version).then_some(()).ok_or(ReconcileError::Stale)
+        let read = self.receipt(shard)?;
+        let stands = read.as_ref().map(Read::version) == version;
+        stands.then_some(read).ok_or(ReconcileError::Stale)
     }
 
     fn confirm_standby(
@@ -2888,6 +2885,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let held = held.value();
         if !standby_tenure(tenure, volume, host)
             || held.enrolled(host).is_none()
+            || !designable(held, tenure, host)
             || !serving(&mut self.client, held, tenure)?
         {
             return Err(ReconcileError::Conflict);
@@ -4421,7 +4419,8 @@ fn shared(record: &ShardRecord) -> Result<(), ReconcileError> {
 /// - `binding.listing` holds a row that fails [`InstanceId::new`] or equals `binding.instance`;
 /// - [`bind_listed`] returns `Conflict`;
 /// - `held.next` is `u32::MAX`;
-/// - `held` has `MAX_EVENTS` entries and `binding.listing` is absent or leaves no gone entry to remove.
+/// - `held` has `MAX_EVENTS` entries and `binding.listing` is absent or leaves no gone entry to remove;
+/// - `alone` is false and no removal leaves each owed mark its row ([`Shed`]).
 ///
 /// `standby_successor` propagates [`ReconcileError::RowUnlisted`] from [`bind_listed`].
 ///
@@ -4430,18 +4429,22 @@ fn shared(record: &ShardRecord) -> Result<(), ReconcileError> {
 /// its own ([`binding_refusal`]).
 fn standby_successor(
     held: &VolumeRecord,
+    (tenure, alone): (&ShardRecord, bool),
     host: Host,
     era: u32,
     binding: &Binding<'_>,
-    owner: Host,
 ) -> Result<(VolumeRecord, usize), ReconcileError> {
     let shown = |rows: &[String]| !omits(rows, Some(binding.instance));
     if binding.listing.is_some_and(shown) {
         return Err(CONFLICT);
     }
     let filled = bind_stated(held, host, binding)?;
-    let entry = (host, binding.instance);
-    let shed = shed_of(&filled, entry, (owner, binding.unbound), binding.listing)?;
+    let entry = (host, Some(binding.instance));
+    let fence = (tenure, alone, binding.unbound);
+    let shed = shed_of(&filled, entry, fence, binding.listing)?;
+    if !alone && !shed.roomy {
+        return Err(CONFLICT);
+    }
     let next = successor(&filled, &shed.gone, entry, era).ok_or(CONFLICT)?;
     Ok((next, shed.gone.len()))
 }
@@ -4449,19 +4452,20 @@ fn standby_successor(
 fn successor(
     filled: &VolumeRecord,
     gone: &[u32],
-    (host, instance): (Host, InstanceId),
+    (host, instance): (Host, Option<InstanceId>),
     era: u32,
 ) -> Option<VolumeRecord> {
     let mut next = filled.clone();
     next.events.retain(|event| !gone.contains(&event.seq));
     let seq = next.push(EventKind::Attach, host, era)?;
     let pushed = next.events.iter_mut().rfind(|event| event.seq == seq)?;
-    pushed.instance = Some(instance);
+    pushed.instance = instance;
     Some(next)
 }
 
 /// `gone` holds the sequence numbers of the gone entries a standby's first record removes.
-/// `roomy` is true when the successor holds a row for each mark the takeover fence owes ([`mark_room`]).
+/// `roomy` is true when the successor holds a row for each mark the takeover fence owes, with the attaching host
+/// alone exempt ([`mark_room`]), or with it and each other enrolled live host exempt in turn ([`attach_fits`]).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Shed {
     pub(crate) gone: Vec<u32>,
@@ -4492,7 +4496,7 @@ pub(crate) fn sheds(filled: &VolumeRecord, host: Host, listing: &[String]) -> bo
 fn shed_rank(
     filled: &VolumeRecord,
     at: usize,
-    (host, instance): (Host, InstanceId),
+    (host, instance): (Host, Option<InstanceId>),
     rows: &[Peer],
 ) -> (bool, bool, usize) {
     let gone = &filled.events[at];
@@ -4502,7 +4506,7 @@ fn shed_rank(
         older.is_some_and(|event| event.kind == EventKind::Gone && event.instance == gone.instance);
     let names =
         || relist_ready(filled, gone.host, rows, &[], &[]).is_some_and(|(seq, _)| seq == gone.seq);
-    let witness = gone.host != host && gone.instance != Some(instance) && !kept && names();
+    let witness = gone.host != host && gone.instance != instance && !kept && names();
     (filled.shed_closes(at, Some(host)), witness, at)
 }
 
@@ -4538,12 +4542,13 @@ pub(crate) fn rows_spare(held: &VolumeRecord, entries: usize) -> bool {
 
 pub(crate) fn shed_of(
     filled: &VolumeRecord,
-    entry: (Host, InstanceId),
-    (owner, rows): (Host, &[Peer]),
+    entry: (Host, Option<InstanceId>),
+    (tenure, alone, rows): (&ShardRecord, bool, &[Peer]),
     listing: Option<&[String]>,
 ) -> Result<Shed, ReconcileError> {
+    let owner = tenure.owner;
     let least = usize::from(filled.events.len() >= MAX_EVENTS);
-    if listing.is_some_and(|shown| !omits(shown, Some(entry.1))) {
+    if listing.is_some_and(|shown| !omits(shown, entry.1)) {
         return Err(CONFLICT);
     }
     if rows_spare(filled, 1) {
@@ -4556,8 +4561,14 @@ pub(crate) fn shed_of(
     let own = own.or_else(|| row_of(rows, owner));
     let shown = listing.unwrap_or(UNREAD);
     let roomy = |gone: &[u32]| {
-        let next = successor(filled, gone, entry, 0);
-        next.is_some_and(|next| mark_room(&next, (entry.0, owner), own, rows, shown))
+        let Some(next) = successor(filled, gone, entry, 0) else {
+            return false;
+        };
+        let leaves = |gone| omits(shown, Some(gone)) && !admits(&next, rows, gone);
+        match alone {
+            true => mark_room(&next, (entry.0, owner), own, rows, shown),
+            false => attach_fits(&next, tenure, entry.0, leaves),
+        }
     };
     let Some(listing) = listing else {
         let gone = Vec::new();
@@ -5143,7 +5154,9 @@ fn mark_drops(
 ) -> Option<Range<usize>> {
     let run = held.leading_run(&leaves);
     if run > 0 {
-        return Some(0..run);
+        let behind = held.events[1..run].iter();
+        let bare = behind.take_while(|event| event.instance.is_none()).count();
+        return Some(0..1 + bare);
     }
     let gone = |&at: &usize| held.events[at].instance.is_some_and(&leaves);
     let shed = held.preferred_shed(None, held.removable_gone(host).filter(gone));
@@ -5243,14 +5256,19 @@ pub(crate) fn marks_fit(
     })
 }
 
-pub(crate) fn attach_fits(
+pub(crate) fn designable(held: &VolumeRecord, tenure: &ShardRecord, host: Host) -> bool {
+    let fits = || marks_fit(held, |live| live == host, |gone| !bound(held, gone));
+    tenure.standby == Some(host) || held.live(tenure.owner).is_some() || fits()
+}
+
+fn attach_fits(
     next: &VolumeRecord,
     tenure: &ShardRecord,
     host: Host,
     leaves: impl Fn(InstanceId) -> bool,
 ) -> bool {
-    let named = (tenure.standby).filter(|&standby| next.enrolled(standby).is_some());
-    let mut successors = named.into_iter().chain([host]);
+    let named = |&live: &Host| live != tenure.owner && next.enrolled(live).is_some();
+    let mut successors = next.live_hosts().filter(named).chain([host]);
     let fits = |successor| marks_fit(next, |live| live == successor, &leaves);
     successors.all(fits)
 }

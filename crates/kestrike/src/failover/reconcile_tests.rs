@@ -2643,10 +2643,11 @@ fn a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_ro
     let other = InstanceId::new("i-0000000000000004e").unwrap();
     let shown = [other.as_str().to_owned()];
     for (gone, listing, admitted) in [
-        (other, None, false),
-        (other, Some(&shown[..]), false),
-        (other, Some(&[][..]), true),
-        (own, Some(&[][..]), false),
+        (Some(other), None, false),
+        (Some(other), Some(&shown[..]), false),
+        (Some(other), Some(&[][..]), true),
+        (Some(own), Some(&[][..]), true),
+        (None, Some(&[][..]), false),
     ] {
         let store = activated();
         bump(&store);
@@ -2656,7 +2657,7 @@ fn a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_ro
             let entry = next.events.iter_mut().find(|event| event.seq == at);
             entry.unwrap().instance = Some(InstanceId::new("i-0000000000000000b").unwrap());
             next.push(EventKind::Attach, host(78), ERA).unwrap();
-            next.events.last_mut().unwrap().instance = Some(gone);
+            next.events.last_mut().unwrap().instance = Some(gone.unwrap_or(other));
             next
         });
         for kind in [EventKind::Ended, EventKind::Gone] {
@@ -2669,6 +2670,7 @@ fn a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_ro
         }
         edit_volume(&store, active, |held| {
             let mut next = held.clone();
+            (next.events).retain(|event| event.host != host(78) || gone.is_some());
             while next.events.len() < MAX_EVENTS - 1 {
                 next.push(EventKind::Detach, host(77), ERA).unwrap();
             }
@@ -2679,7 +2681,7 @@ fn a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_ro
         let open = planned == Attach::Open;
         assert_eq!(
             open,
-            gone != own,
+            gone.is_some(),
             "{gone:?}: the plan reads the record alone"
         );
         let binding = crate::failover::reconcile::Binding {
@@ -15872,12 +15874,61 @@ fn a_first_record_reads_an_unread_listing_as_showing_every_instance() {
     let peers = fence_peers();
     let theirs = peers[1].instance;
     let held = around_the_owner_s_attach(&[(STANDBY, theirs); 15], &[]);
-    let entry = (host(STANDBY), theirs);
-    let fence = (host(OWNER), &peers[..]);
+    let entry = (host(STANDBY), Some(theirs));
+    let shard = record();
+    let fence = (&shard, true, &peers[..]);
     let unread = shed_of(&held, entry, fence, Some(UNREAD));
     assert_eq!(unread, Err(ReconcileError::Conflict));
     let read = shed_of(&held, entry, fence, Some(&[]));
     assert_eq!(read.map(|shed| shed.gone.len()), Ok(2), "control");
+}
+
+/// A first record under a live owner leaves the takeover's marks their rows with the attaching host exempt. Two gone
+/// entries on the live standby's instance are such rows, since the standby is displaced then. While a loss receipt
+/// pends the standby can be the exempt host, whose entry binds those two, so the write removes both.
+#[test]
+fn a_first_record_beside_a_pending_receipt_leaves_the_marks_their_rows_whichever_live_host_is_exempt()
+ {
+    use crate::failover::reconcile::SurveyedReceipt;
+    use crate::failover::records::MAX_EVENTS;
+    use crate::failover::sim::instance_of_host;
+    let (own, theirs) = (owner_peer()[0].instance, instance_of_host(host(STANDBY)));
+    let mut held = stored_volume(&activated(), record().active);
+    held.pairs.clear();
+    held.events[0].instance = Some(own);
+    held.push(EventKind::Attach, host(STANDBY), ERA).unwrap();
+    held.events.last_mut().unwrap().instance = Some(theirs);
+    for h in [OWNER, STANDBY] {
+        let pair = attach_pair(&held, h);
+        held = held.enroll(host(h), pair, &wide()).unwrap().unwrap();
+    }
+    for _ in 0..2 {
+        held.push(EventKind::Attach, host(78), ERA).unwrap();
+        let entry = held.events.last_mut().unwrap();
+        (entry.kind, entry.instance) = (EventKind::Gone, Some(theirs));
+    }
+    while held.events.len() < MAX_EVENTS - 1 {
+        held.push(EventKind::Detach, host(77), ERA).unwrap();
+    }
+    let listing = [own, theirs].map(|id| id.as_str().to_owned());
+    for (pends, left) in [(false, MAX_EVENTS), (true, MAX_EVENTS - 2)] {
+        let store = seeded_with(held.clone());
+        let mut steps = reconciler(&store);
+        let gate = StandbyGate::qualified();
+        let version = pends.then(|| {
+            let lost = (held.volume, Health::Lost);
+            let read = steps.replacement(&gate, sid(), lost, 0, layout());
+            read.unwrap().unwrap().version()
+        });
+        let entry = (sid(), held.volume, host(SPARE), ERA);
+        let peers = owner_peer();
+        let binding = binding_of(SPARE, &peers, Some(&listing));
+        let surveyed = Some((SurveyedReceipt(version), None));
+        let recorded = steps.record_standby_over(&gate, entry, &wide(), &binding, surveyed);
+        assert!(recorded.is_ok(), "pends {pends}: {recorded:?}");
+        let after = stored_volume(&store, held.volume);
+        assert_eq!(after.events.len(), left, "pends {pends}: {after:?}");
+    }
 }
 
 /// What stands beside the candidate's attach entry in one row of the exit's case.

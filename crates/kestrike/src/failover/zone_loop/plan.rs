@@ -1433,12 +1433,13 @@ impl<'a> Zone<'a> {
     fn tight(
         &self,
         filled: &VolumeRecord,
-        owner: Host,
+        record: &ShardRecord,
         row: &HostEntry,
         listing: &[String],
     ) -> bool {
-        let entry = (row.host, row.instance);
-        let shed = shed_of(filled, entry, (owner, &self.peers), Some(listing));
+        let entry = (row.host, Some(row.instance));
+        let owned = filled.live(record.owner).is_some();
+        let shed = shed_of(filled, entry, (record, owned, &self.peers), Some(listing));
         shed.is_ok_and(|shed| !shed.roomy)
     }
 
@@ -2327,7 +2328,7 @@ impl<'a> Zone<'a> {
                 if self.parks(fill, volume, record, row, listing).is_some() {
                     return 2;
                 }
-                let tight = |filled| self.tight(filled, record.owner, row, listing);
+                let tight = |filled| self.tight(filled, record, row, listing);
                 u8::from(filled.is_some_and(tight))
             };
             let known = |event: &AttachmentEvent| {
