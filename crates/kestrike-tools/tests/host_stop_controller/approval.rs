@@ -179,10 +179,9 @@ fn the_spent_mark_holds_the_approval_and_stands_ahead_of_the_roles_mark() {
 fn a_spent_mark_that_cannot_be_looked_up_or_linked_ends_the_run_before_the_roles_mark() {
     let mut case = Case::new("approval-lookup");
     let mark = spent(&case);
-    let named = mark.clone();
     case.fail_once(
         libc::EACCES,
-        move |step| matches!(step, Step::Lstat(path) if *path == named),
+        |step| matches!(step, Step::Lstat(path) if path.ends_with("evidence.spent")),
     );
     case.assert_refused(
         &[],
@@ -245,6 +244,77 @@ fn an_operator_path_through_a_link_and_a_parent_step_finds_the_spent_mark_beside
     );
     assert!(case.stops().is_empty(), "{}", case.output());
     assert!(!top.join("evidence.spent").exists(), "{}", case.output());
+}
+
+#[test]
+fn a_run_writes_in_the_evidence_directory_it_compared_with_the_approval() {
+    let mut case = Case::new("approval-held-root");
+    let top = case.scratch.0.clone();
+    let other = top.join("other");
+    fs::create_dir_all(other.join("evidence")).expect("another directory is made");
+    fs::copy(case.evidence.join(COPY), other.join("evidence").join(COPY))
+        .expect("the copy is made");
+    let alias = top.join("alias");
+    std::os::unix::fs::symlink(&top, &alias).expect("the link is made");
+    let (link, to) = (alias.clone(), other.clone());
+    let mut moved = false;
+    case.plant(Box::new(move |_, step| {
+        if !moved && matches!(step, Step::Mkdir(_)) {
+            moved = true;
+            fs::remove_file(&link).expect("the link is removed");
+            std::os::unix::fs::symlink(&to, &link).expect("the link names another directory");
+        }
+        None
+    }));
+    let code = case.run_with(alias.join("evidence").into_os_string());
+    assert_eq!(code, 0, "{}", case.output());
+    assert_eq!(
+        listing(&other.join("evidence")),
+        [COPY],
+        "{}",
+        case.output()
+    );
+    let marks: Vec<String> = case.marks().into_keys().collect();
+    assert_eq!(marks, ["roles", "stop", "stopped"], "{}", case.output());
+    assert!(spent(&case).exists(), "{}", case.output());
+}
+
+#[test]
+fn the_spent_mark_is_written_in_the_directory_its_absence_was_read_in() {
+    let mut case = Case::new("approval-held-operator");
+    let top = case.scratch.0.clone();
+    let (home, moved) = (top.join("op-a"), top.join("op-b"));
+    let first = home.join("evidence");
+    fs::create_dir_all(&first).expect("the approved directory is made");
+    fs::copy(case.evidence.join(COPY), first.join(COPY)).expect("the copy is made");
+    let snapshot = top.join("snapshot");
+    let snapshot = snapshot.to_str().expect("a scratch path is UTF-8");
+    set(
+        &mut case.operator,
+        &["snapshot"],
+        Value::String(Text::from(snapshot)),
+    );
+    case.operator_at = Some(home.join("operator.json"));
+    case.evidence = first.clone();
+    case.plane.borrow_mut().evidence = first;
+    let (from, to) = (home.clone(), moved.clone());
+    let mut swapped = false;
+    case.plant(Box::new(move |_, step| {
+        if !swapped && matches!(step, Step::TryLock(_)) {
+            swapped = true;
+            fs::rename(&from, &to).expect("the operator file's directory is moved away");
+            fs::create_dir(&from).expect("another directory takes its name");
+        }
+        None
+    }));
+    let code = case.run();
+    assert_eq!(code, 0, "{}", case.output());
+    assert!(listing(&home).is_empty(), "{:?}", listing(&home));
+    assert!(moved.join("evidence.spent").exists(), "{}", case.output());
+    for mark in ["roles.json", "stop.json", "stopped.json"] {
+        let at = moved.join("evidence/injection").join(mark);
+        assert!(at.exists(), "{}: {}", at.display(), case.output());
+    }
 }
 
 #[test]

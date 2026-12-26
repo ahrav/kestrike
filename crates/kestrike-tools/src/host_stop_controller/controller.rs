@@ -19,9 +19,9 @@ use super::context::{Context, beside, seconds};
 use super::fault::{Fault, Halt};
 use crate::gameday::{Names, conform, layout};
 use crate::host_stop::{
-    Alarm, CALL_SECONDS, Call, CallError, FailedCall, Files, Gd2, InstanceRecord, MISSING_DATA,
-    Number, Operator, POLL_SECONDS, SKEW_SECONDS, Seam, Status, Unwritten, caller_arn, encoded,
-    iso_time, publish, read_alarms, read_record, read_statuses, reply,
+    Alarm, CALL_SECONDS, Call, CallError, FailedCall, Files, Gd2, InstanceRecord, Lock,
+    MISSING_DATA, Number, Operator, POLL_SECONDS, SKEW_SECONDS, Seam, Status, Unwritten,
+    caller_arn, encoded, iso_time, publish, read_alarms, read_record, read_statuses, reply,
 };
 use crate::json::{Object, Value};
 use crate::python::{repr, repr_float};
@@ -93,6 +93,7 @@ pub struct Controller<'c, 'a, S: Seam, F: Files> {
     pub(crate) sent: bool,
     pub(crate) answered: bool,
     pub(crate) spent: Option<Text>,
+    pub(crate) held: Option<Lock>,
 }
 
 impl<'c, 'a, S: Seam, F: Files> Controller<'c, 'a, S, F> {
@@ -121,6 +122,7 @@ impl<'c, 'a, S: Seam, F: Files> Controller<'c, 'a, S, F> {
             sent: false,
             answered: false,
             spent: None,
+            held: None,
         }
     }
 
@@ -538,11 +540,12 @@ impl<'c, 'a, S: Seam, F: Files> Controller<'c, 'a, S, F> {
         };
         let file = format!("{name}.json");
         let path = beside(&injection, &file);
+        let directory = self.held.as_ref().map_or(injection, Lock::within);
         let files = self.cx.files;
         let written = &mut *self.written;
         let may_stand = &mut self.may_stand;
         let outcome = self.cx.record.holding(|| {
-            match publish(files, &injection, OsStr::new(&file), data) {
+            match publish(files, &directory, OsStr::new(&file), data) {
                 Ok(()) => {
                     written.push(name);
                     may_stand.retain(|listed| *listed != name);

@@ -8,7 +8,7 @@
 
 use std::cmp::Ordering;
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::checks::{check_roles, other_package, read_halt, refused};
 use super::context::{Stream, beside, seconds};
@@ -401,11 +401,19 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             return Err(refused("no evidence directory is named"));
         }
         let start = self.wall();
-        let (root, injection) = self.evidence_dirs(evidence, "no stop to watch")?;
-        let limit = self.cx.file_limit;
+        let (_, injection) = self.evidence_dirs(evidence, "no stop to watch")?;
         let held = self.locked(&injection)?;
         self.at_its_name(&held, &injection)?;
-        let stop = self.stop_request(&injection)?;
+        let within = held.within();
+        self.held = Some(held);
+        let ended = self.watch_within(&within, injection, start);
+        self.held = None;
+        ended
+    }
+
+    fn watch_within(&mut self, within: &Path, injection: PathBuf, start: f64) -> Result<u8, Halt> {
+        let limit = self.cx.file_limit;
+        let stop = self.stop_request(within)?;
         let instance = self.stopped_instance(&stop)?;
         for (mark, reason) in [
             ("watch.json", "the watch is written once"),
@@ -418,27 +426,27 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 "the seal names each mark that stands when it is written",
             ),
         ] {
-            if self.stands_in(&injection, mark)? {
+            if self.stands_in(within, mark)? {
                 return Err(Halt::refused(Text::from(format!(
                     "injection/{mark} exists: {reason}"
                 ))));
             }
         }
-        if !self.stands_in(&injection, "stopped.json")? {
+        if !self.stands_in(within, "stopped.json")? {
             return Err(refused(
                 "injection/stopped.json is missing: watch follows a stop that was shown",
             ));
         }
-        if self.stands_in(&injection, "abort.json")? {
+        if self.stands_in(within, "abort.json")? {
             return Err(refused(
                 "injection/abort.json exists: watch follows a run that ended with no abort",
             ));
         }
         let what = Text::from("injection/roles.json");
-        let roles = read_json(&beside(&injection, "roles.json"), &what, limit)?;
+        let roles = read_json(&beside(within, "roles.json"), &what, limit)?;
         let approved = self.operator.approval().package_sha256();
         check_roles(&roles, approved)?;
-        let copy = beside(&root, "package.json");
+        let copy = beside(within, "../package.json");
         let package = read_bytes(&copy, &Text::from("package.json"), limit)?;
         if *approved != hexdigest(&package).as_str() {
             return Err(other_package());
@@ -452,7 +460,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         )
         .expect("the package check admitted the clock error");
         let until = &end + &error;
-        let path = beside(&injection, "stopped.json");
+        let path = beside(within, "stopped.json");
         let stopped_at = check_stopped(&path, &stop, Number::from(start), limit)?;
         self.injection = Some(injection);
         let mut seen = Text::from("no status read was made");

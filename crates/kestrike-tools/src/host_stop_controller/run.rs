@@ -16,6 +16,7 @@
 //! attempts to remove `injection/` while holding the lock.
 
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -31,6 +32,7 @@ use crate::host_stop::{
     STEPS_LINE, Seam, Step, USER_SHUTDOWN, USER_STOP, Unwritten, build_roles, check_run, encoded,
     gd2_of, in_memory, kept_outside, lock, package_placed, posix_seconds, probe, publish,
     read_bytes, read_json, read_operator, read_snapshot, stands, steps_tail, sync_directory,
+    within,
 };
 use crate::json::{Object, Value};
 use crate::plants::files::strerror;
@@ -38,6 +40,12 @@ use crate::python::{repr, repr_float};
 use crate::text::{Text, push_backslashed, text};
 
 pub(super) const TOOL: &str = "host-stop-controller: ";
+
+struct Place {
+    root: PathBuf,
+    held: File,
+    approvals: File,
+}
 
 /// Runs `command` on `cx` and returns the exit code. For `run`: 0 for a run that ends with the
 /// restoration pending, 1 for an abort, 2 for a refusal or a signal raised before the run starts to
@@ -166,10 +174,12 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         if !self.written.is_empty() {
             return Err(Halt::order("a run starts with marks written"));
         }
-        let (root, run, roles) = self.armed(|c| c.before_injection(package, evidence))?;
-        let injection = beside(&root, "injection");
+        let (place, run, roles) = self.armed(|c| c.before_injection(package, evidence))?;
+        let injection = beside(&place.root, "injection");
+        let root = within(&place.held);
+        let made = beside(&root, "injection");
         self.cx.record.hold();
-        if let Err(error) = self.cx.files.mkdir(&injection) {
+        if let Err(error) = self.cx.files.mkdir(&made) {
             self.cx.record.end_hold();
             return Err(Halt::refused(text!(
                 Text::from_os(injection.as_os_str()),
@@ -178,16 +188,15 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             )));
         }
         self.injection = Some(injection.clone());
-        let mut held = None;
         let ended = caught(|| {
-            let lock = lock(self.cx.files, &injection)
+            let lock = lock(self.cx.files, &made)
                 .map_err(|error| Fault::Refusal(lock_sentence(&injection, &error)))?;
             let kind = lock.file_system(self.cx.files);
-            held = Some(lock);
+            self.held = Some(lock);
             if let Some(sentence) = memory_refusal(&injection, kind) {
                 return Err(Halt::Fault(Fault::Refusal(sentence)));
             }
-            self.spend()?;
+            self.spend(&place.approvals)?;
             self.inject(&root, &run, &roles)
         });
         self.cx.record.disarm();
@@ -212,13 +221,13 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         };
         if self.written.contains(&"roles") {
             let code = self.abort(cause, guardrail, &detail, may_stand);
-            drop(held);
+            self.held = None;
             return Ok(code);
         }
         let mut what = detail;
         what.push_str(" before roles.json stood; ");
         what.push_text(&Text::from_os(injection.as_os_str()));
-        let Some(held) = held else {
+        let Some(held) = self.held.take() else {
             what.push_str(
                 " is left as it stands, since this run never held its lock: remove it before \
                  another run, once no run, watch, restore or seal holds it",
@@ -231,7 +240,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let files = self.cx.files;
         let removed = caught(|| {
             Ok(files
-                .rmdir(&injection)
+                .rmdir(&made)
                 .and_then(|()| sync_directory(files, &root)))
         });
         drop(held);
@@ -282,7 +291,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         &mut self,
         package: &Path,
         evidence: &OsStr,
-    ) -> Result<(std::path::PathBuf, Run, Value), Halt> {
+    ) -> Result<(Place, Run, Value), Halt> {
         self.cx.record.release()?;
         let at = self.monotonic();
         let start = self.wall();
@@ -334,36 +343,63 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         package_placed(&root, package)?;
         probe(self.cx.files, &root).map_err(|error| probe_refusal(&root, &error))?;
         let files = self.cx.files;
-        let kind = files
-            .open_directory(&root, Links::Refuse)
-            .and_then(|directory| files.file_system(&directory));
+        let (held, kind) = match files.open_directory(&root, Links::Refuse) {
+            Ok(held) => {
+                let kind = files.file_system(&held);
+                (Some(held), kind)
+            }
+            Err(error) => (None, Err(error)),
+        };
         if let Some(sentence) = memory_refusal(&root, kind) {
             return Err(Halt::refused(sentence));
         }
+        let held = held.expect("a file system's type is read from an open directory");
         let copy = beside(&root, "package.json");
-        if read_bytes(&copy, &Text::from_os(copy.as_os_str()), limit)? != raw {
+        let read = beside(&within(&held), "package.json");
+        if read_bytes(&read, &Text::from_os(copy.as_os_str()), limit)? != raw {
             return Err(Halt::refused(text!(
                 Text::from_os(copy.as_os_str()),
                 " holds other bytes than --package, so the judge would refuse the run's evidence",
             )));
         }
-        self.unspent(&root)?;
+        let approvals = self.unspent(&root, &held)?;
         match self.before_roles(&run, (start, at)) {
             Err(Halt::Aborted(aborted)) => Err(Halt::refused(text!(
                 aborted.detail(),
                 " before injection/ was made",
             ))),
-            Ok(roles) => Ok((root, run, roles)),
+            Ok(roles) => {
+                let place = Place {
+                    root,
+                    held,
+                    approvals,
+                };
+                Ok((place, run, roles))
+            }
             Err(other) => Err(other),
         }
     }
 
-    /// `unspent` requires `root` and the approved evidence path to identify the same device and
-    /// inode, and no entry at the spent mark's path.
-    fn unspent(&self, root: &Path) -> Result<(), Halt> {
+    fn unspent(&self, root: &Path, held: &File) -> Result<File, Halt> {
         let (named, spent) = self.approved();
         let files = self.cx.files;
-        let same = match (files.lstat(root), files.lstat(&named)) {
+        let directory = self.operator.directory();
+        let approvals = files
+            .open_directory(directory, Links::Refuse)
+            .map_err(|error| {
+                Halt::refused(text!(
+                    Text::from_os(directory.as_os_str()),
+                    ", the operator file's directory, cannot be opened, so whether the approval \
+                     is spent is unknown: ",
+                    &strerror(&error),
+                ))
+            })?;
+        let through = within(&approvals);
+        let entry = |path: &Path| {
+            let name = path.file_name().expect("an approved name is one component");
+            through.join(name)
+        };
+        let same = match (held.metadata(), files.lstat(&entry(&named))) {
             (Ok(given), Ok(approved)) => {
                 (given.dev(), given.ino()) == (approved.dev(), approved.ino())
             }
@@ -378,8 +414,8 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 " is no such directory or another one",
             )));
         }
-        match stands(files, &spent) {
-            Ok(false) => Ok(()),
+        match stands(files, &entry(&spent)) {
+            Ok(false) => Ok(approvals),
             Ok(true) => Err(Halt::refused(spent_sentence(&spent))),
             Err(error) => Err(Halt::refused(text!(
                 Text::from_os(spent.as_os_str()),
@@ -401,7 +437,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         )
     }
 
-    fn spend(&mut self) -> Result<(), Halt> {
+    fn spend(&mut self, approvals: &File) -> Result<(), Halt> {
         let (_, spent) = self.approved();
         let approval = self.operator.approval();
         let mut mark = Object::new();
@@ -419,7 +455,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let data = encoded(&Value::Object(mark), &what, self.cx.mark_bound())
             .map_err(|refusal| Fault::Refusal(refusal.message().clone()))?;
         let name = spent.file_name().expect("a spent mark has a name");
-        let written = publish(self.cx.files, self.operator.directory(), name, &data);
+        let written = publish(self.cx.files, &within(approvals), name, &data);
         let stands = match &written {
             Ok(()) => Some("is spent by "),
             Err(Unwritten::Failed { .. } | Unwritten::Stalled) => None,

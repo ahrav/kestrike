@@ -48,7 +48,7 @@ pub use constants::{
 };
 pub use encoded::encoded;
 pub use evidence::{Lock, LockError, ProbeError, in_memory, lock, probe, stands};
-pub use files::{Disk, Files, Links};
+pub use files::{Disk, Files, Links, within};
 pub use forms::{Departure, instance_id, iso_time, plain, steps_tail};
 pub use inputs::{read_bytes, read_json};
 #[cfg(test)]

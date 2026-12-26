@@ -338,6 +338,81 @@ fn watch_reads_the_stop_request_in_the_directory_it_locked() {
     }
 }
 
+fn replaced(injection: &std::path::Path, aside: &std::path::Path) {
+    fs::rename(injection, aside).expect("the locked directory is moved away");
+    fs::create_dir(injection).expect("another directory takes the name");
+    for mark in ["roles.json", "stop.json", "stopped.json"] {
+        fs::copy(aside.join(mark), injection.join(mark)).expect("the mark is copied");
+    }
+}
+
+#[test]
+fn watch_writes_its_mark_in_the_directory_it_locked() {
+    let mut case = Case::new("watch-moved");
+    assert_eq!(case.run(), 0, "{}", case.output());
+    let injection = case.evidence.join("injection");
+    let first = case.scratch.0.join("injection-first");
+    let (at, aside) = (injection.clone(), first.clone());
+    let moved = Action::Hook(Box::new(move |_: &mut State| {
+        replaced(&at, &aside);
+        Action::Answer
+    }));
+    case.plane
+        .borrow_mut()
+        .script(STATUS, vec![Action::Answer, moved]);
+    let command = Command::Watch {
+        operator: case.write_operator(),
+        evidence: case.evidence.clone().into_os_string(),
+    };
+    let mut record = Record::new(case.delivered);
+    let code = case.in_context_on(&mut record, |cx| entry(&command, cx));
+    assert_eq!(code, 0, "{}", case.output());
+    assert!(first.join("watch.json").exists(), "{}", case.output());
+    assert!(!injection.join("watch.json").exists(), "{}", case.output());
+}
+
+#[test]
+fn watch_looks_its_marks_up_in_the_directory_it_locked() {
+    let mut case = Case::new("watch-redirected");
+    assert_eq!(case.run(), 0, "{}", case.output());
+    let injection = case.evidence.join("injection");
+    fs::write(injection.join("collected.json"), b"{}\n").expect("a seal stands");
+    let first = case.scratch.0.join("injection-first");
+    let (at, aside) = (injection.clone(), first.clone());
+    let mut swapped = false;
+    case.plant(Box::new(move |_, step| {
+        let looked = matches!(step, Step::Lstat(path) if path.ends_with("watch.json"));
+        if !swapped && looked {
+            swapped = true;
+            replaced(&at, &aside);
+            fs::remove_file(at.join("collected.json")).ok();
+        }
+        None
+    }));
+    let (calls, printed) = (case.log().len(), case.output().len());
+    let command = Command::Watch {
+        operator: case.write_operator(),
+        evidence: case.evidence.clone().into_os_string(),
+    };
+    let mut record = Record::new(case.delivered);
+    let code = case.in_context_on(&mut record, |cx| entry(&command, cx));
+    let output = case.output();
+    assert_eq!(code, 2, "{output}");
+    assert!(
+        output[printed..].contains("injection/collected.json exists"),
+        "{}",
+        &output[printed..]
+    );
+    assert_eq!(case.log().len(), calls, "a refused watch makes no call");
+    for directory in [&injection, &first] {
+        assert!(
+            !directory.join("watch.json").exists(),
+            "{}",
+            directory.display()
+        );
+    }
+}
+
 fn status_reads(case: &Case, calls: usize) -> Vec<f64> {
     case.log()[calls..]
         .iter()
