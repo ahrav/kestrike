@@ -278,6 +278,21 @@
      "path": "crates/kestrike/src/bind/supervise/shell.rs",
      "symbol": "pub fn supervise",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/cache/coverage.rs",
+     "symbol": "pub const ENTRY_LEN",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/plan.rs",
+     "symbol": "pub const BUDGET",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/store/contract.rs",
+     "symbol": "pub const ITEM_LIMIT",
+     "sha256": null
     }
    ],
    "alarms": [],
