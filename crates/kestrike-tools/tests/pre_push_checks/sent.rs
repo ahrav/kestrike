@@ -960,9 +960,10 @@ fn a_commit_two_lines_send_is_scanned_once_in_first_seen_order() {
     }
 }
 
-/// In a clone whose `origin` has no URL, `refs/remotes/origin/main` is not read for a push to `fork`, and
-/// the push passes. In a clone of the project the ref is a bound, and the read that names its object
-/// fails while listing record commits for either `fork` or `origin`.
+/// With a URL-less `origin`, a push to `fork` passes even when `refs/remotes/origin/main` names a missing object.
+/// In a clone of the project, the first read that names the ref's object fails.
+/// For a push to `fork`, `git rev-list --max-count=1` fails because it cannot resolve the object named by `refs/remotes/origin/main`.
+/// For a push to `origin`, `git rev-list --full-history` fails first because `--remotes=origin` selects that ref.
 #[test]
 fn an_origin_main_at_a_missing_object_ends_a_push_that_holds_its_remote_commit_with_exit_2() {
     let fx = Fixture::new();
@@ -975,11 +976,14 @@ fn an_origin_main_at_a_missing_object_ends_a_push_that_holds_its_remote_commit_w
     assert_eq!(unread.code, Some(0), "{}", unread.stderr);
     assert_eq!(swept(&unread), [head[..12].to_owned()], "{}", unread.stderr);
     fx.git(&["config", "remote.origin.url", PROJECT]);
-    for to in ["fork", "origin"] {
+    let reads = [
+        ("fork", "pre-push: git rev-list --max-count=1 "),
+        ("origin", "pre-push: git rev-list --full-history "),
+    ];
+    for (to, read) in reads {
         let run = pushed_at(&fx, to, PROJECT, &[(&head, &fx.base)]);
         assert_eq!(run.code, Some(2), "{to}: {}", run.stderr);
         let last = run.stderr.lines().last().unwrap_or_default();
-        let read = "pre-push: git rev-list --full-history ";
         assert!(last.starts_with(read), "{to}: {}", run.stderr);
         assert!(
             !run.stderr.contains("tool.sh scan-"),
