@@ -18,7 +18,7 @@ use crate::failover::report::{
 };
 use crate::failover::report::{Ended, Phase};
 use crate::failover::retire::Target;
-use crate::failover::rollout::tests::{self as gate_tests, Hosted, World};
+use crate::failover::rollout::tests::{self as gate_tests, World};
 use crate::failover::rollout::{Command, Decision, MoveId, Reason};
 use crate::failover::serving::State;
 use crate::failover::sim::host;
@@ -3031,16 +3031,13 @@ fn a_parked_owners_report_keeps_its_last_entry_with_the_flip_flag_and_exit_label
 fn standby_s_move(record: &ShardRecord, report: &HostReport) -> Decision {
     let standby = record.standby.unwrap();
     let mut world = World::new();
+    let hosted = world.hosts[&host(1)].clone();
+    world.hosts = [record.owner, standby]
+        .map(|at| (at, hosted.clone()))
+        .into();
     world.records.clear();
     world.entries.clear();
     world.states.clear();
-    world.hosts.retain(|at, _| *at == record.owner);
-    let placement = gate_tests::placed(2, gate_tests::B);
-    let beside = Hosted {
-        placement,
-        ..world.hosts[&record.owner].clone()
-    };
-    world.hosts.insert(standby, beside);
     world.put(*record);
     let mut view = world.observation();
     let owner = (view.hosts.iter_mut()).find(|fact| fact.host == record.owner);

@@ -25,22 +25,23 @@ fn restarted_under(phase: Option<Phase>) -> (World, Action) {
 
 /// The handoff of shard 1 to host 3, admitted, and the record at the tenure the transfer writes: host 3 owner one
 /// attempt up, with host 2 named standby. Host 3's later report holds the owner entry at that tenure, serving after
-/// a completed recovery of kind `restart`, under `phase`.
-fn target_at_the_written_tenure(phase: Option<Phase>) -> (World, Gate, Action) {
+/// a completed recovery of `kind`, under `phase`.
+fn target_at_the_written_tenure(phase: Option<Phase>, kind: RecoveryKind) -> (World, Gate, Action) {
     let mut world = World::new();
     let mut gate = gate();
     let command = handoff(&world, 1, 7);
     let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
     world.later(20);
     taken_over_by_target(&mut world);
-    world.entry(1).recovery.kind = Some(RecoveryKind::Restart);
+    world.entry(1).recovery.kind = Some(kind);
     world.entry(1).phase = phase;
     world.records.get_mut(&shard(1)).unwrap().standby = Some(host(2));
     (world, gate, action)
 }
 
 /// A restart that meets every other term of the basic evidence stays inconclusive while its host's entry reports
-/// the phase parked or held: the entry is the one a park kept, and its serving state is the ended tenure's.
+/// the phase parked or held: such an entry is one a park or a hold kept, and its serving state states no present
+/// service.
 #[test]
 fn a_completed_restart_whose_entry_is_parked_or_held_holds_no_basic_evidence() {
     let phases = [Phase::Parked, Phase::Held];
@@ -52,36 +53,42 @@ fn a_completed_restart_whose_entry_is_parked_or_held_holds_no_basic_evidence() {
 }
 
 /// A transfer's target whose entry at the tenure the transfer wrote is parked or held does not serve there. The
-/// grader reads no takeover from that entry's serving state, so the grade follows the recovery kind alone, and an
-/// entry of kind `restart` grades inconclusive: the gate halts on nothing and keeps the slot.
+/// grader reads no takeover from that entry's serving state, so the grade follows the recovery kind alone. An entry
+/// of kind `restart` grades inconclusive: the gate halts on nothing and keeps the slot. An entry of kind `takeover`
+/// halts as a takeover with the slot kept, as it does under every phase and under none.
 #[test]
-fn a_transfer_s_target_parked_or_held_at_the_tenure_the_transfer_wrote_is_no_takeover_and_keeps_the_slot()
+fn a_transfer_s_target_parked_or_held_at_the_tenure_the_transfer_wrote_is_a_takeover_by_its_recovery_kind_alone()
  {
-    let phases = [Phase::Parked, Phase::Held];
-    let read = phases.map(|phase| {
-        let (mut world, mut gate, action) = target_at_the_written_tenure(Some(phase));
+    use RecoveryKind::{Restart, Takeover};
+    let takeover = Reason::Takeover;
+    let waiting = (Grade::Inconclusive, (State::Verifying, None, None), 1);
+    let halted = (
+        Grade::Unhealthy(takeover),
+        (State::Halted, Some(takeover), Some(takeover)),
+        1,
+    );
+    let cases = [
+        (Phase::Parked, Restart, waiting),
+        (Phase::Held, Restart, waiting),
+        (Phase::Parked, Takeover, halted),
+        (Phase::Held, Takeover, halted),
+    ];
+    let read = cases.map(|(phase, kind, _)| {
+        let (mut world, mut gate, action) = target_at_the_written_tenure(Some(phase), kind);
         let graded = grade(&action, &world.observation(), &bounds());
         let ticked = tick(&mut gate, &mut world, Vec::new());
         let kept = gate.unreleased().count();
-        (
-            phase,
-            graded,
-            (ticked.state, ticked.reason, gate.halt()),
-            kept,
-        )
+        let ticked = (ticked.state, ticked.reason, gate.halt());
+        (phase, kind, (graded, ticked, kept))
     });
-    let waiting = (State::Verifying, None, None);
-    assert_eq!(
-        read,
-        phases.map(|phase| (phase, Grade::Inconclusive, waiting, 1))
-    );
+    assert_eq!(read, cases);
 }
 
 /// The controls of the parked and held rows, here and in the tables of `gate` and `host_move`: an owner entry that
 /// reports no phase, as a writer that sets none seals it, or the serving phase reads as its serving state does. A
 /// move of the standby's host is accepted, a restart of a host that stands by for the entry's shard is admitted, a
-/// completed restart grades healthy, and a transfer's target that serves at the tenure the transfer wrote halts as
-/// a takeover with the slot kept.
+/// completed restart grades healthy, and a transfer's target that serves at the tenure the transfer wrote after a
+/// recovery of kind `restart` halts as a takeover with the slot kept.
 #[test]
 fn an_owner_entry_with_no_phase_or_the_serving_phase_reads_as_its_serving_state_does() {
     for phase in [None, Some(Phase::Serving)] {
@@ -102,7 +109,8 @@ fn an_owner_entry_with_no_phase_or_the_serving_phase_reads_as_its_serving_state_
             "{phase:?}"
         );
 
-        let (mut world, mut handing, _) = target_at_the_written_tenure(phase);
+        let (mut world, mut handing, _) =
+            target_at_the_written_tenure(phase, RecoveryKind::Restart);
         let taken = tick(&mut handing, &mut world, Vec::new());
         assert_eq!(
             (taken.state, taken.reason),
