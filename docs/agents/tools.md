@@ -3902,8 +3902,8 @@ no hook run and with no configuration and no attributes file under the caller's 
 no hook run and no index of the checkout written, the reader of the compiler's line and the
 reader of the executable's line over tables, each refusal of the build and of the staged file with no
 staged file left, and the publication over a name that stands. The cases need `git`, `cp`, `sh`, `env`,
-`cat`, `mkdir` and
-`chmod` of the host. The cases of `cargo test -p kestrike-tools --test tools -- baseline_executor::` start
+`cat`, `mkdir`, `kill` and
+`chmod` of the host, and an `env` that takes `--default-signal` (GNU coreutils 8.31 or later). The cases of `cargo test -p kestrike-tools --test tools -- baseline_executor::` start
 the built tool for its usage fault and for each refusal that needs neither the start commit nor a build,
 the refusal of a Cargo configuration file above TREE among them.
 Two more of them start the test executable again and no tool: one holds that the fixture's Git starts
@@ -3913,7 +3913,9 @@ No case starts a real Cargo or builds the start commit: the built tool's one kin
 that a scratch checkout does not hold, so the kind's real build is a run on a checkout of the repository,
 as the recipe gives it. The cases of the tool's core start a stand-in in the supervisor's place, which
 records its words and starts the stand-in for Cargo; one of them starts the test executable again,
-kills that process while its stand-in supervisor runs, and requires the stand-in's SIGTERM. No case
+four times, with SIGINT, SIGHUP and SIGTERM at their default actions, ends that process by each of
+SIGINT, SIGHUP, SIGTERM and SIGKILL while its stand-in supervisor runs, and requires the stand-in's
+SIGTERM each time. No case
 runs the tool's build under the real supervisor. No case holds the refusal of a copy that is not the staged file behind its link,
 which needs a second writer of INTO, or the refusal of an INTO that takes no hard link.
 

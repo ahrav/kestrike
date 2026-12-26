@@ -2126,44 +2126,55 @@ fn stands_within(path: &Path, limit: std::time::Duration) -> bool {
 }
 
 #[test]
-fn the_build_s_supervisor_takes_sigterm_when_the_process_that_started_it_is_killed() {
+fn the_build_s_supervisor_takes_sigterm_when_a_signal_ends_the_process_that_started_it() {
     const NAME: &str =
-        "the_build_s_supervisor_takes_sigterm_when_the_process_that_started_it_is_killed";
+        "the_build_s_supervisor_takes_sigterm_when_a_signal_ends_the_process_that_started_it";
     if started_again(BUILD_START).is_some() {
         return build_role();
     }
-    let scratch = Scratch::new("baseline-parent");
-    let root = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
-    for name in ["bin", "tree"] {
-        fs::create_dir(root.join(name)).expect("a directory of the case is made");
-    }
-    installed(&root.join("bin/tools"), SIGNALLED);
-    let mut role = Command::new(std::env::current_exe().expect("the test executable is named"));
-    role.args([
-        "--exact",
-        &case_id(module_path!(), NAME),
-        "--test-threads=1",
-    ])
-    .env(BUILD_ROOT, &root)
-    .env("LLVM_PROFILE_FILE", "/dev/null")
-    .stdin(std::process::Stdio::null())
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null());
-    let start = Start::of(&mut role, BUILD_START);
-    let mut role = role.spawn().expect("the role starts");
     let limit = std::time::Duration::from_secs(60);
-    let started = stands_within(&root.join("bin/tools.pid"), limit);
-    role.kill().expect("the role is killed");
-    role.wait().expect("the role is reaped");
-    assert!(started, "the role started the supervisor");
-    start.expect_taken();
-    let signalled = stands_within(&root.join("bin/tools.signal"), limit);
-    let pid = fs::read_to_string(root.join("bin/tools.pid")).expect("the supervisor's id reads");
-    if !signalled {
-        let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
+    let mut unheard = Vec::new();
+    for signal in ["INT", "HUP", "TERM", "KILL"] {
+        let scratch = Scratch::new("baseline-parent");
+        let root = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
+        for name in ["bin", "tree"] {
+            fs::create_dir(root.join(name)).expect("a directory of the case is made");
+        }
+        installed(&root.join("bin/tools"), SIGNALLED);
+        let mut role = Command::new("env");
+        role.arg("--default-signal=INT,HUP,TERM")
+            .arg(std::env::current_exe().expect("the test executable is named"))
+            .args([
+                "--exact",
+                &case_id(module_path!(), NAME),
+                "--test-threads=1",
+            ])
+            .env(BUILD_ROOT, &root)
+            .env("LLVM_PROFILE_FILE", "/dev/null")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let start = Start::of(&mut role, BUILD_START);
+        let mut role = role.spawn().expect("the role starts");
+        let started = stands_within(&root.join("bin/tools.pid"), limit);
+        let sent = Command::new("kill")
+            .args(["-s", signal, &role.id().to_string()])
+            .status();
+        let ended = role.wait().expect("the role is reaped");
+        assert!(started, "{signal}: the role started the supervisor");
+        assert!(sent.is_ok_and(|sent| sent.success()), "{signal} is sent");
+        assert_eq!(ended.code(), None, "{signal} ended the role");
+        start.expect_taken();
+        if !stands_within(&root.join("bin/tools.signal"), limit / 3) {
+            let pid = fs::read_to_string(root.join("bin/tools.pid"));
+            let pid = pid.expect("the supervisor's id reads");
+            let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
+            unheard.push(signal);
+        }
     }
-    assert!(
-        signalled,
-        "the supervisor took SIGTERM at its starter's end"
+    assert_eq!(
+        unheard,
+        Vec::<&str>::new(),
+        "the supervisor took SIGTERM at its starter's end by each signal"
     );
 }
