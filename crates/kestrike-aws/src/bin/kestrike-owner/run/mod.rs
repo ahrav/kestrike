@@ -78,8 +78,9 @@
 //!   lane's thread among them. A panic that stood in no store call ends its run the same way.
 //! - The statuses stand in one table (`exits`), which the usage text prints.
 //!
-//! What this build leaves out: the status link and the two record files, the standby's wait, and the
-//! retirement intake. No peer of a restart is bound, since the lookup of a standby's instance answers none.
+//! What this build leaves out: the status link and the two record files, the standby's wait, and a retirement
+//! intake that keeps a request: the run's intake refuses a restart's request to retire, and the run drops it with
+//! the incarnation's end. No peer of a restart is bound, since the lookup of a standby's instance answers none.
 
 mod exits;
 mod hold;
