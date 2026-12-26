@@ -68,8 +68,9 @@ pub struct ServeConfig {
     /// Client request slots tracked per peer: the negotiated slot cap.
     pub slots: u32,
     /// Capacity of each peer's reply ring, which queues refusals, cached-terminal replays, PUT replies, PARKED answers and the
-    /// INVALIDATED acknowledgments the owner queues between polls, which occupy the ring when a receive step starts.
-    /// A full ring drops the reply and counts it. One receive step of the owner, the part of a poll that handles one receive
+    /// INVALIDATED acknowledgments the owner queues between polls and behind a poll's send, which occupy the ring when a
+    /// receive step starts. A full ring drops the reply and counts it, an INVALIDATED excepted: a full ring refuses it
+    /// uncounted, and the owner keeps it while its asker's session is active and offers it again behind each poll's send. The kept answers take the slots a send frees ahead of the next receive step's replies: a ring's room for a peer's other replies in a step is `replies` less the answers kept for that peer, and where none is left the ring drops and counts them, the peer's PUT replies among them. One receive step of the owner, the part of a poll that handles one receive
     /// call's datagrams, handles up to `OwnerConfig::batch * MAX_PACKED_GETS` GET frames. A peer's ring drops none of
     /// that step's replies when the step starts with the ring empty and `replies` is at least the replies that peer's
     /// frames in the step can draw: refusals, replays, PUT replies and one queued PARKED answer for each parked
@@ -461,7 +462,7 @@ pub struct ServeReport {
     pub hole_resends: u64,
     /// The egress shaper's rate at the report, in bytes per second.
     pub shaped_bytes_per_s: u64,
-    /// Replies dropped because the reply queue was full.
+    /// Replies dropped because the reply queue was full. An INVALIDATED that a full ring refuses is not among them, whether the owner keeps it or drops it with its asker's ended session.
     pub dropped_replies: u64,
     /// The most replies one peer's ring held at once over the core's life, out of `reply_capacity`.
     pub reply_high_water: u32,
@@ -1233,8 +1234,17 @@ impl ServeCore {
         }
     }
 
-    /// Queues INVALIDATED answering request `request` of key `key` under session `epoch`, for the interval `interval`.
-    pub(super) fn queue_invalidated(&mut self, asker: Asker, (key, interval): CoverageEntry) {
+    /// Offers INVALIDATED answering request `request` of key `key` under session `epoch`, for the interval `interval`, to `asker`'s reply ring and returns whether the ring took it. A full ring takes nothing and counts no drop: the caller decides whether it keeps the answer and offers it again. `asker` names a peer of the core, as every admitted session does.
+    #[must_use = "a full ring took nothing, and the caller decides whether it keeps the answer"]
+    pub(super) fn queue_invalidated(
+        &mut self,
+        asker: Asker,
+        (key, interval): CoverageEntry,
+    ) -> bool {
+        let heads = self.reply_heads.get(usize::from(asker.peer.0));
+        if heads.is_some_and(|&(_, len)| len == self.config.replies) {
+            return false;
+        }
         self.queue_reply(Reply {
             table: None,
             peer: asker.peer,
@@ -1243,7 +1253,7 @@ impl ServeCore {
             key,
             terminal: Terminal::Invalidated(interval.low().0, interval.high().0),
             first: false,
-        });
+        })
     }
 
     /// Queues an ERROR of `status` answering `ask`, which holds no request.
