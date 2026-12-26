@@ -1020,8 +1020,9 @@ impl<K: Kernel> Binder<K> {
     /// check of the other owners' records against every requested device;
     /// then the ENI's next hops; then the record, and only then the driver
     /// moves, the controller before the ENI, each after its checks and the
-    /// loaded modules' identity repeat, the ENI's second check and its move
-    /// under the host's route-step lock ([`Self::move_recorded`]).
+    /// loaded modules' identity repeat.
+    /// The ENI's second check and its move run under the host's route-step
+    /// lock ([`Self::move_recorded`]).
     ///
     /// # Errors
     ///
@@ -1080,15 +1081,23 @@ impl<K: Kernel> Binder<K> {
     /// ENI holds the lock. A bind that fails to acquire the lock, including
     /// on timeout, answers `Step` naming `network`, ahead of the ENI's
     /// second check and of every driver write for the ENI: it restores a
-    /// controller it moved and removes the record. Where that removal
-    /// fails the record stays, and the next bind in the directory refuses
-    /// with `AlreadyBound`.
+    /// controller it moved and removes the record, as behind every refusal
+    /// ahead of a driver write. That cleanup's outcomes are the ones stated
+    /// above. A restore that fails answers `Unrestored` and keeps the
+    /// record. A removal that fails outranks the refusal where the bind
+    /// moved nothing, as a bind of an ENI alone has moved nothing by then,
+    /// and answers `Step` naming `mappings` in the lock's place. The record
+    /// stays where its unlink failed, and the next bind in the directory
+    /// then refuses with `AlreadyBound`; it is gone where the removal failed
+    /// behind the unlink.
     ///
     /// Each replay of a rollback that restores the ENI waits up to 180
     /// seconds for the host's `RouteStepLock` when another owner's release,
     /// rollback or bind of an ENI holds the lock. If a replay fails to
     /// acquire `RouteStepLock`, including on timeout, `Unrestored` records
-    /// the `network` step's error regardless of the ENI's device name.
+    /// the `network` step's error regardless of the ENI's device name,
+    /// unless the controller's restore failed as well: `Unrestored` then
+    /// records that restore's error in its place.
     pub fn bind(&self, request: &BindRequest<'_>) -> Result<Mappings, BindError> {
         self.bind_kept(request).0
     }
@@ -1322,15 +1331,21 @@ impl<K: Kernel> Binder<K> {
     /// ([`Self::route_step`]), taken behind the controller's move and let
     /// go when the ENI's move has ended or failed, ahead of a rollback's
     /// own acquisition. The detach takes the ENI's addresses off the host,
-    /// and the kernel removes with an address each main-table route whose
-    /// preferred source is that address, on whatever device the route
-    /// stands. A route of another owner's replay that names such a source
-    /// therefore stands at the capture, which refuses the bind with the
-    /// ENI unmoved, or is asked of the kernel behind the detach, which
-    /// refuses it, so that the replay fails its `network` step with its
-    /// record kept. An acquisition that fails, behind a wait of 180
-    /// seconds among others, fails the bind's `network` step ahead of the
-    /// capture: the ENI is noted in no `moved` and gets no driver write.
+    /// and where no other interface of the host holds an address the kernel
+    /// removes with it each main-table route whose preferred source is that
+    /// address, on whatever device the route stands, and refuses such a
+    /// route from then on. A route of another owner's replay that names
+    /// such a source therefore stands at the capture, which refuses the
+    /// bind with the ENI unmoved where its listing shows the route
+    /// ([`HostRoutes`] states what a listing can leave out), or is asked of
+    /// the kernel behind the detach, which refuses it, so that the replay
+    /// fails its `network` step with its record kept. The lock orders the
+    /// replays and the binds that take it and is no snapshot of the host's
+    /// routes: a route that the capture's listing leaves out, and a route
+    /// that another program writes, pass the capture. An acquisition that
+    /// fails, behind a wait of 180 seconds among others, fails the bind's
+    /// `network` step ahead of the capture: the ENI is noted in no `moved`
+    /// and gets no driver write.
     fn move_recorded(
         &self,
         request: &BindRequest<'_>,
@@ -1744,21 +1759,16 @@ impl<K: Kernel> Binder<K> {
     /// `link/none` line fails the MAC check, whatever its alias reads.
     ///
     /// ROUTE-STEP: behind the addresses the replay takes the host's
-    /// route-step lock ([`Self::route_step`]) in the device lock directory
-    /// and holds it from ahead of the route read to its return, behind its
-    /// last route command, and starts each route batch holding the lock's
-    /// open file, which that `ip` keeps to its exit. So no replay of
-    /// another owner on the host makes its route read or runs a route
-    /// command, and no bind of another owner makes its last capture of an
-    /// ENI or moves it ([`Self::move_recorded`]), until this replay has
-    /// returned and each `ip` that writes its routes has exited. The
-    /// caller holds its owner lock and the ENI's device lock by then, and
-    /// the replay acquires no lock under this one. The lock waits for its
-    /// holder, for 180 seconds at the most. An acquisition that fails, as
-    /// on a lock directory that no longer passes its checks or behind a
-    /// wait that reached its bound, fails the step behind the addresses and
-    /// ahead of the route read, with an error that names the lock and its
-    /// directory and carries a [`RouteStepRefusal`].
+    /// route-step lock ([`Self::route_step`], which states the lock's
+    /// order, its wait and its refusal) and holds it from ahead of the
+    /// route read to its return, behind its last route command, and starts
+    /// each route batch holding the lock's open file, which that `ip`
+    /// keeps to its exit. So no replay of another owner on the host makes
+    /// its route read or runs a route command, and no bind of another
+    /// owner makes its last capture of an ENI or moves it
+    /// ([`Self::move_recorded`]), until this replay has returned and each
+    /// `ip` that writes its routes has exited. An acquisition that fails
+    /// fails the step behind the addresses and ahead of the route read.
     pub(super) fn restore_net_at(&self, binding: &EniBinding, index: u32) -> Result<(), BindError> {
         let failed = |error| BindError::Step {
             step: "network",
@@ -1830,10 +1840,9 @@ impl<K: Kernel> Binder<K> {
                 .map_err(failed)
         };
         ahead.iter().try_for_each(run)?;
-        // ROUTE-STEP: held to this function's return. A release or a rollback of another owner waits here,
-        // and a bind of an ENI by another owner ahead of its last capture, until this replay has returned
-        // and each `ip` that writes its routes has exited. A replay that waited then reads the routes this
-        // replay wrote. Its addresses stand by then: the address batch above runs ahead of the lock.
+        // ROUTE-STEP: held to this function's return, for the span this function's doc states. A replay
+        // that waited here then reads the routes this replay wrote. This replay's addresses stand by then:
+        // the address batch above runs ahead of the lock.
         let route_step = self.route_step(&binding.eni.bdf)?;
         // The read prints every link line beside the routes, so its run captures up to twice one run's bound.
         let shown = self
@@ -2026,7 +2035,8 @@ impl<K: Kernel> Binder<K> {
     /// seconds for the host's `RouteStepLock` when another owner's release,
     /// rollback or bind of an ENI holds the lock. If a replay fails to
     /// acquire the lock, the release keeps the mappings file and fails its
-    /// `network` step.
+    /// `network` step, unless the controller's restore failed as well: the
+    /// release then answers that restore's error, with the file kept.
     pub fn release(&self, others: &[PathBuf]) -> Result<(), BindError> {
         self.release_kept(others).0.map(drop)
     }

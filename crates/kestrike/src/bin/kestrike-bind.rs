@@ -34,8 +34,11 @@ use kestrike::version::{self, Access, Format};
 /// for the ENI a second time behind the volume's second check and its move and behind its wait for the
 /// host's route-step lock, 180 seconds at the most. That check is the longest part of a bind: three
 /// readings of the processes that each wait through up to 300 windows of one pass and 100 ms, 90 seconds
-/// of waiting with the time of 900 passes on top. The token outlasts that check and that wait while its
-/// passes average under 3.7 seconds.
+/// of waiting with the time of 900 passes on top, and the check can be made four times, with three waits
+/// of 10 seconds between its tries. The token outlasts one try of that check and the lock's wait while
+/// the check's passes average under 3.7 seconds, and four tries with their waits and the lock's wait
+/// while they average under 0.84 seconds. The first check and the bind's other steps run on the same
+/// token and are counted in neither figure.
 const TOKEN_TTL: u32 = 3600;
 
 /// The usage and requirements `--help` prints.

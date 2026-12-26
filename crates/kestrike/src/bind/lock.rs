@@ -114,12 +114,16 @@
 //!   interface to the end of the interface's move to `vfio-pci`
 //!   (`Binder::move_recorded`), so no replay of another owner runs its
 //!   route step in between: the detach takes the interface's addresses off
-//!   the host, and the kernel removes with an address each route whose
-//!   preferred source is that address, on whatever device. A route of
-//!   another owner's replay that names such a source therefore stands at
-//!   that capture, which refuses the bind, or is asked of the kernel
-//!   behind the detach, which refuses it, and the replay then fails with
-//!   its record kept.
+//!   the host, and where no other interface of the host holds an address
+//!   the kernel removes with it each main-table route whose preferred
+//!   source is that address, on whatever device, and refuses such a route
+//!   from then on. A route of another owner's replay that names such a
+//!   source therefore stands at that capture, which refuses the bind
+//!   where its listing shows the route (`HostRoutes` in `eni.rs` states
+//!   what a listing can leave out), or is asked of the kernel behind the
+//!   detach, which refuses it, and the replay then fails with its record
+//!   kept. The lock orders the replays and the binds that take it and is
+//!   no snapshot of the host's routes.
 //!   Each of the three, a release's replay, a rollback's replay and a
 //!   bind's capture and move, takes the lock last, behind its owner lock
 //!   and each device lock that its release or bind holds, and acquires no
@@ -149,16 +153,17 @@
 //!   A replay keeps the lock for one route read and the route commands
 //!   behind it, each `ip` run inside the tool runner's deadline and reap
 //!   (`LIMITS` in `tool.rs`), and, where the step fails, the read of the
-//!   device's state. A bind keeps it for the ENI's second check: one
-//!   round of metadata requests and one pair of `ip` listings inside
-//!   their own bounds, a second round and pair where the metadata's
-//!   listing changed behind the first check, and, on a refusal ahead of
-//!   the listings' end, the reap of each `ip` it then kills, which has no
-//!   bound. It keeps it through the read of the loaded modules and the
-//!   three driver writes of the move, which the kernel alone bounds: a
-//!   bind whose unbind does not return keeps the lock. A holder that is
-//!   stopped and not ended keeps the lock: while it does, each other
-//!   owner's replay waits its
+//!   device's state. A bind keeps it for the ENI's second check, which is
+//!   one whole resolution of the ENI: its rounds of metadata requests and
+//!   its `ip` listings, inside the resolution's own deadline and one
+//!   round behind it (`Host::resolve_eni_while` in `eni.rs` states the
+//!   sequence and `DISCOVERY_LIMIT` the deadline), and, on a refusal
+//!   ahead of the listings' end, the reap of each `ip` it then kills,
+//!   which has no bound. It keeps it through the read of the loaded
+//!   modules and the three driver writes of the move, which the kernel
+//!   alone bounds: a bind whose unbind does not return keeps the lock. A
+//!   holder that is stopped and not ended keeps the lock: while it does,
+//!   each other owner's replay waits its
 //!   180 seconds and then fails its `network` step with its record kept,
 //!   and each other owner's bind of an ENI fails that step with the
 //!   interface unmoved.

@@ -465,12 +465,17 @@ It waits for each holder ahead of it, another owner's release, rollback
 or bind of an ENI, for 180 seconds at the most, prints nothing while it
 waits and keeps its owner lock, its device locks and its record that
 long. A bind that cannot take that lock, or that has waited for it for
-180 seconds, fails at its `network` step ahead of that check and of
-every driver write of the ENI: its line names `the route-step lock in
-<directory>` ahead of the error, the ENI stays on `ena`, a controller
-that the bind had moved returns to `nvme`, and the record is removed.
-Where that removal fails the record stays, and the next bind in the
-directory refuses with `AlreadyBound`.
+180 seconds, fails at its `network` step ahead of that check: its line
+names `the route-step lock in <directory>` ahead of the error and
+prints the ENI's driver as the tool read it then. The bind has made no
+driver write for the ENI. It returns a controller that it had moved to
+`nvme` and removes the record. Where the controller's return fails,
+the bind answers `Unrestored` and keeps the record. Where the record's
+removal fails, a bind of an ENI alone prints that failure at its
+`mappings` step in the lock's place, and a bind that had moved a
+controller still prints the lock's line. The record stays where its
+unlink failed, and the next bind in the directory then refuses with
+`AlreadyBound`; it is gone where the removal failed behind the unlink.
 
 A bind admits the ENI's network state only inside the domain release
 restores: its MTU, link state, global IPv4 addresses and main-table IPv4
@@ -591,13 +596,14 @@ wrote. A bind of an ENI holds that lock as well, from ahead of its last
 read of the ENI's network state to the end of the ENI's move to
 `vfio-pci`, so that no release and no rollback of another owner writes
 a route in between: the ENI's leave takes its addresses off the host,
-and the kernel removes with an address each main-table route whose
-`src` is that address, on whatever device it stands. A release waits
-there for such a bind as well, for the reads of that check and the
-three driver writes of the move, which the tool does not bound. Behind
-the ENI's leave the kernel refuses a recorded route whose `src` is one
-of that ENI's addresses, and the release fails at its `network` step
-with the mappings file kept. A release waits for each holder ahead of
+and where no other interface of the host holds an address the kernel
+removes with it each main-table route whose `src` is that address, on
+whatever device it stands. A release waits there for such a bind as
+well, for the reads of that check and the three driver writes of the
+move, which the tool does not bound. Behind the ENI's leave the kernel
+refuses a recorded route whose `src` is an address that left the host
+so, and the release fails at its `network` step with the mappings file
+kept. A release waits for each holder ahead of
 it in turn, for 180 seconds at
 the most in each replay of its network state, prints nothing while it
 waits and keeps its owner lock and its
@@ -606,8 +612,8 @@ ended
 keeps the lock, and while it does each other owner's release that
 restores an ENI waits its
 180 seconds and then fails its `network` step with the mappings file
-kept, and each other owner's bind of an ENI fails that step with the
-ENI on `ena`. So the
+kept, and each other owner's bind of an ENI fails that step with its
+ENI unmoved. So the
 route commands of two owners released at once write over no route the
 other's wrote, where both reach that same entry: a
 release whose `/run/kestrike-bind` is another directory than the other
@@ -621,7 +627,9 @@ entry has a second name, or that has waited for it for 180 seconds,
 fails at its `network` step
 behind its addresses and before its route read, with the mappings file
 kept, and its line names `the route-step lock in <directory>` ahead of
-the error. What it can still write over, or fail on: a route
+the error; where the return of a controller of the same record failed
+as well, the release prints that failure in its place, with the
+mappings file kept. What it can still write over, or fail on: a route
 gained between that read and a route's command, the prefix route that
 the kernel derives from an address another owner's release puts back
 ahead of its own hold of the lock among them (that owner's release

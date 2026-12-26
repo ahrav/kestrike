@@ -162,9 +162,10 @@
 //!   that lock as well, from ahead of its last capture of the interface
 //!   to the end of the interface's move, so no replay of another owner
 //!   writes a route between that capture and the detach, which takes the
-//!   interface's addresses off the host and with them each route whose
-//!   preferred source is one of them. That lock is taken last, behind the
-//!   owner lock and the device locks, and nothing is acquired under it.
+//!   interface's addresses off the host and, where no other interface of
+//!   the host holds them, each main-table route whose preferred source is
+//!   one of them. That lock is taken last, behind the owner lock and the
+//!   device locks, and nothing is acquired under it.
 //!   It waits for its holder, for 180 seconds at the most, where every
 //!   other lock of the module refuses at once. A replay keeps it for one
 //!   route read and the route commands behind it, and a bind for the
