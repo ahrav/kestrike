@@ -696,9 +696,14 @@ For the shard of each role, the named host:
    between two replies as this item states, and each at a `directory_version` that still omits the shard. With no
    restart shown, both count for the recorded `InvocationID` and read an `observed_us` at or above the deadline.
    Behind a shown restart, both count for one new `InvocationID` whose replies read `active`, and each reads a run
-   age of at least its own `run.debt_max_us`. Where neither one run nor a restart is shown, begin the hold again at a
-   fresh document that omits the shard. A closing reply that reads another state than `active`, or prints no
-   `InvocationID`, is such a reading; where the unit's reply fails again at the new beginning, stop the
+   age of at least its own `run.debt_max_us`. The wait for the two has a bound, which shows no end of the hold:
+   `debt_max_us` and three tick periods of elapsed time behind the read of the opening document or, behind a shown
+   restart, behind the first reply that prints the new `InvocationID`. With no two such documents then, as under an
+   active unit that publishes nothing new, and behind a second restart, stop the capacity proof, release
+   `{directory_lock}` where this step holds it, and escalate to `{escalation_owner}`. Where neither one run
+   nor a restart is shown, begin the hold again at a fresh document that omits the shard. A closing
+   reply that reads another state than `active`, or prints no `InvocationID`, is such a reading; where the unit's
+   reply fails again at the new beginning, stop the
    capacity proof and escalate to `{escalation_owner}`. Read the hold's end from these tick times and not from the
    time of the read: a document read behind the deadline can be of a tick that began ahead of it, and that tick
    shows nothing of the hold's end. A host with room for one

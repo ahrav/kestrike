@@ -1215,17 +1215,19 @@
     `{directory_file}`, or `null`, wait for no further document and repair nothing: release `{directory_lock}`,
     leave the unit running and escalate to `{escalation_owner}` and `{escalation_security}` with the document and
     both paths. Where it reads `{directory_file}`, act on the `directory_read` of a document whose `tick` reads two
-    or more above the baseline, and on nothing else. `admitted`: repair nothing. `refused`: the approved restore.
-    `unread`: no restore and no rewrite on a running unit, whatever its `kind` reads, so change nothing and escalate
-    to `{escalation_owner}`. The journal's line of that `tick` is evidence of the cause: it decides nothing, and the
-    repair waits for none. With no such document at the deadline, repair nothing, release `{directory_lock}`, leave
-    the unit running and escalate to `{escalation_owner}` with the baseline and the last document. The lock is held
-    through the restore and until it ends as the rules' edit does.
+    or more above the baseline, and on nothing else. `admitted`: repair nothing and release `{directory_lock}`.
+    `refused`: the approved restore. `unread`: no restore and no rewrite on a running unit, whatever its `kind`
+    reads, so change nothing, release `{directory_lock}` and escalate to `{escalation_owner}`. The
+    journal's line of that `tick` is evidence of the cause: it decides nothing, and the repair waits for none. With
+    no such document at the deadline, repair nothing, release `{directory_lock}`, leave the unit running
+    and escalate to `{escalation_owner}` with the baseline and the last document. The lock is held through the
+    restore and until it ends as the rules' edit does.
     With no copy of an admitted content the repair has no
-    target proof: stop and escalate to `{escalation_owner}`. The loop rereads the file at its next tick; the next
-    document reads the new `directory_version`, and `complete.instances`, `complete.volumes` and
-    `complete.store` read true again where no listing or store read fails. `complete.reports` stays false
-    while the admitted directory lists a host in the zone: the report source answers `Unreachable` for every host
+    target proof: release `{directory_lock}`, leave the unit running and escalate to `{escalation_owner}`. The
+    loop rereads the file at its next tick; the next document reads the new `directory_version`, and
+    `complete.instances`, `complete.volumes` and `complete.store` read true again where no listing or store
+    read fails. `complete.reports` stays false while the admitted directory lists a host in the zone: the report
+    source answers `Unreachable` for every host
     on this tree ([the reconciler guide](../../agents/reconciler.md#status-output)), so a false
     `complete.reports` does not show that the repair failed.
   - A running unit that prints no line (step 1): the silence by itself shows no stall. The run prints a tick's

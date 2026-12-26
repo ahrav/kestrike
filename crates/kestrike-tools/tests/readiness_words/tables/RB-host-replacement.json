@@ -426,6 +426,8 @@
           "each at a `directory_version` that still omits the shard",
           "With no restart shown, both count for the recorded `InvocationID` and read an `observed_us` at or above the deadline.",
           "Behind a shown restart, both count for one new `InvocationID` whose replies read `active`, and each reads a run age of at least its own `run.debt_max_us`.",
+          "`debt_max_us` and three tick periods of elapsed time behind the read of the opening document or, behind a shown restart, behind the first reply that prints the new `InvocationID`",
+          "With no two such documents then, as under an active unit that publishes nothing new, and behind a second restart, stop the capacity proof, release `{directory_lock}` where this step holds it, and escalate to `{escalation_owner}`.",
           "`debt_max_us` is, here and wherever this item names it, `run.debt_max_us` of a document that counts, read at the start of each pass through this item, with a hold or with none",
           "A hold takes its deadline from the bound of its own opening document.",
           "Where the document does not count, or prints `null` for `run.debt_max_us`, as a document below format 8 does, stop the capacity proof and escalate to `{escalation_owner}`"],

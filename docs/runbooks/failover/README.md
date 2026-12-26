@@ -1116,7 +1116,8 @@ of the edit in a directory in which only root and the operators can make or repl
 caller that already holds the lock on descriptor 9 of this shell runs the reset line alone and goes on at part 2.
 Part 5 hands descriptor 9 to `install`, which takes the lock through it: exit 6 says that another holds the lock, or
 that a `sudo` policy put a pipe of its own in the place of standard input. Stop there, and release no lock to let a
-second run pass.
+second run pass: the stop's own release ends this edit, and a new one begins at part 1 once the other holder is gone or
+the policy hands descriptor 9 through.
 
 ### The reading, its baseline and its deadline
 
@@ -1124,10 +1125,11 @@ The last command of parts 2 and 5 is one reading: the unit's reply, the match on
 document and the reply again. The match is the one that
 [reading the reconciler status](#reading-the-reconciler-status) gives. It lets `dd` read the document only behind the
 proof that the invocation of the reply has published: where it prints no line, the command ends ahead of `dd`. Take
-every value from one reading, since a second can meet a later tick's document. A document **counts** where both replies
-read `ActiveState=active` and print one `InvocationID`, its `run.invocation` equals that ID
-([RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)), and its `run.directory`
-reads `{directory_file}`, character for character. Each tick rereads the path that `run.directory` prints
+every value from one reading, since a second can meet a later tick's document. A document **counts** where its `format`
+reads 8 or above, both replies read `ActiveState=active` and print one `InvocationID`, its `run.invocation` equals
+that ID ([RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)), and its
+`run.directory` reads `{directory_file}`, character for character. Each tick rereads the path that
+`run.directory` prints
 ([Parameters](#parameters) states where the file stands so that the unit sees it). Where the running unit's own
 document prints another path or `null` there, escalate at once: the unit rereads another file.
 
@@ -1237,7 +1239,9 @@ restore names. Then take the repair to its own end, by the baseline of its own p
 While the refused file stands at `{directory_file}`, `$kept` is the only file that holds the content the loop last
 admitted. So a stop of a repair, whatever rule calls for it, removes the candidate of the repair's own part 3 alone,
 and `$kept` goes only behind an admission of the repaired version. The repair's `installed` line names a copy of the
-refused file: record it apart, and leave `$kept` and its digest as they are.
+refused file, and so does its line of an exit 10: record that copy apart, and leave `$kept` and its digest as they are.
+Behind exit 10 no stop and no end of the repair removes `$new` or `$kept`: a crash can still leave the refused file at
+the name, and `$new` holds the approved restore.
 
 ### The lines of a refusal
 
