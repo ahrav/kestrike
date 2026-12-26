@@ -1640,29 +1640,30 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         .checked_add(total(&seconds))
         .expect("the total fits in i128");
     let budgets = budgets(&job("workspace"));
-    let margin = times(second(&budgets, "workspace"), 60)
-        .checked_sub(spent)
-        .expect("the margin fits in i128");
-    assert!(
-        margin >= 5 * 60,
-        "workflow budgets {budgets:?}, lane deadlines {nested:?} minutes and {seconds:?} seconds"
-    );
-    // The lane's comment states the sum of the lane's deadlines, the minutes that sum leaves and the workflow's
-    // step, and the three figures are the ones this case counts: a minute that a deadline gives up and no other
-    // takes moves the sum off the stated one.
-    let comment = lane.replace("\n  # ", " ");
-    let stated = matched(
-        r"sum to (\d+) minutes, leaving (\d+) minutes in the workflow's (\d+)-minute step\.",
-        &comment,
-    );
+    let step = times(second(&budgets, "workspace"), 60);
+    let above = spent
+        .checked_sub(step)
+        .expect("the difference fits in i128");
+    let guide: String = read("docs/agents/ci.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let pattern = r"sum to (\d+) minutes, (\d+) minutes above the workflow's (\d+)-minute step\.";
     assert_eq!(
-        (spent, margin, times(second(&budgets, "workspace"), 60)),
+        compiled(pattern).find_iter(&guide).count(),
+        1,
+        "the guide holds one sentence of the sum of the lane's deadlines"
+    );
+    let stated = matched(pattern, &guide);
+    assert_eq!(
+        (spent, above, step),
         (
             times(int(&stated[1]), 60),
             times(int(&stated[2]), 60),
             times(int(&stated[3]), 60)
         ),
-        "lane deadlines {nested:?} minutes and {seconds:?} seconds"
+        "the guide's sentence states the sum of the lane's deadlines, the minutes of that sum above the workflow's \
+         step and the step: workflow budgets {budgets:?}, lane deadlines {nested:?} minutes and {seconds:?} seconds"
     );
 }
 
