@@ -475,6 +475,8 @@ mod upload_early_supply_tests;
 #[cfg(test)]
 mod upload_full_receipt_tests;
 #[cfg(test)]
+mod upload_give_up_tests;
+#[cfg(test)]
 mod upload_grant_take_tests;
 #[cfg(test)]
 mod upload_not_started_tests;

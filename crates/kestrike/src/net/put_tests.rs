@@ -1838,7 +1838,8 @@ fn a_progress_turn_funded_for_one_placement_places_the_put_to_ready() {
     });
 }
 
-const THREE_EXTENT_LENGTHS: (u32, u32) = (2 * 253_952, 1);
+/// The metadata and body lengths of an object of three extents.
+pub(super) const THREE_EXTENT_LENGTHS: (u32, u32) = (2 * 253_952, 1);
 
 /// A sequence storage that admits an object of three extents. The first
 /// number is one placement's steps, the gate try plus the extent work bound.
