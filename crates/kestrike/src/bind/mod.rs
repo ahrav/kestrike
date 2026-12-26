@@ -168,7 +168,8 @@
 //!   over by the `replace`, since the kernel's replace writes over the
 //!   first route of the key whatever device holds it. The host-wide lock
 //!   does not close that case.
-//!   The state directory must reside on a local file system type.
+//!   The state directory and every entry on the way to it must reside on a
+//!   local file system type.
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text

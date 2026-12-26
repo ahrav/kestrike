@@ -340,6 +340,8 @@ record() (
   grep -a -v -E '^(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$scratch/read" > "$scratch/record" \
     || [ $? -eq 1 ] || die "reading the copy of $install"
   printf '%s\n' "$source" "$patchset" >> "$scratch/record"
+  "${TOOL[@]}" named-output "$scratch/record" > /dev/null \
+    || die "$install with the lineage of $prefix is no install record, so it stays as it is"
   [ -z "$held" ] || [ "$("${TOOL[@]}" identity "$prefix")" = "$held" ] \
     || die "$prefix no longer names the directory the build installed into"
   [ -z "$written" ] || cmp -s -- "$build" "$written" || die "$build holds other bytes than this build wrote"

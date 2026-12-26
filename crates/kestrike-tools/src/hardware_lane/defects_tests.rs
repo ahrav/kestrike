@@ -17,12 +17,14 @@
 //! A change that departs by intent from a rule these rows decide retires those rows in the same pull
 //! request and names them there with the reason. The retired rows stay in the repository's history.
 
+use std::path::Path;
 use std::sync::LazyLock;
 
-use super::POLL;
+use super::{POLL, RELEASED_RECORDS};
 use crate::hardware_lane::recorded::{fault_words, provenance};
 use crate::hardware_lane::{OBSERVER_SECONDS, passing_summary, recorded_defects};
 use crate::json::{self, Object, Value};
+use crate::rust_text::code_text;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
@@ -620,6 +622,28 @@ fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
         &ending("null", &released),
     );
     assert_eq!(alone("pair", &both), format!("{A} {ENDED}"));
+}
+
+/// The file of the hardware release case, whose two `observe: ` lines the lane relays as the events
+/// the judge reads.
+const RELEASE_CASE: &str = include_str!("../../../kestrike/src/bind/group_hardware_tests.rs");
+
+/// The judge reads a release from two events, which the hardware release case prints: for each
+/// name of [`RELEASED_RECORDS`] the case's file holds, outside its comments, exactly one line that
+/// prints `observe: `, that name and one value behind it. A name changed in the case's file or in
+/// the judge's list alone, and a line printed twice, each fail here.
+#[test]
+fn the_release_case_prints_one_line_for_each_name_the_judge_reads() {
+    let path = "crates/kestrike/src/bind/group_hardware_tests.rs";
+    let code = code_text(RELEASE_CASE, Path::new(path)).expect("each comment of the file closes");
+    for name in RELEASED_RECORDS {
+        let opening = format!(r#"!("observe: {name} {{"#);
+        assert_eq!(
+            code.lines().filter(|line| line.contains(&opening)).count(),
+            1,
+            "{path} prints `observe: {name}` and a value on one line"
+        );
+    }
 }
 
 /// The lane gives a case the names of its role's `env` beside its own inputs, so a mappings file
