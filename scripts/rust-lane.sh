@@ -2733,8 +2733,11 @@ verus() {
   step tree "${STABLE_CARGO[@]}" tree --locked -p kestrike -e normal,build --prefix none --target all
   lock_check
   bash scripts/tool.sh judge-verus judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
-  printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
-  [ "$verdict" -eq 0 ] || fail "the Verus judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
+  if [ "$verdict" -ne 0 ]; then
+    printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
+    fail "the Verus judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
+  fi
+  LANE_JUDGED=1
 }
 
 # The JDK and the TLA+ tools jar are fetched once per declared digest into the runner's cache; the cache entry appears

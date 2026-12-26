@@ -7,7 +7,7 @@ use std::process::Command;
 
 use crate::pre_push_checks::push::top;
 use crate::restart::executable;
-use crate::rust_lane_deadline::lane_script;
+use crate::rust_lane_deadline::{cut, lane_script};
 
 use super::Lane;
 use super::commit::{SCRIPT, checkout, moving, record, tooled};
@@ -249,6 +249,13 @@ fn a_tlc_lane_writes_its_0_behind_every_check_of_the_lock_and_the_checkout() {
     let end: Vec<&str> = script.lines().rev().take(3).collect();
     assert_eq!(end, [zeros[0], "commit_check", "lock_check"]);
     assert_eq!(zeros.len(), 1, "{zeros:?}");
+    for lane in ["rc11", "kani", "genmc", "verus", "tlc", "quint_judge"] {
+        let body = cut(&script, &[lane]);
+        assert!(body.ends_with("\n  LANE_JUDGED=1\n}\n"), "{lane}: {body}");
+        let unasked =
+            |line: &str| line.starts_with("  printf '%s") && line.ends_with("/exit.txt\"");
+        assert!(!body.lines().any(unasked), "{lane}: {body}");
+    }
 }
 
 #[test]

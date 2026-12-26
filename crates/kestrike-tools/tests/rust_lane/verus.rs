@@ -81,6 +81,7 @@ impl Verus {
                 "    exit \"$STUB_DECL_EXIT\"; }} ;;\n",
                 "  \"judge-verus identity\") [ -z \"${{STUB_IDENTITY_EXIT:-}}\" ] || {{\n",
                 "    echo \"identity ${{PATH%%:*}}\" >> \"$STUB_IDENTITIES\"; exit \"$STUB_IDENTITY_EXIT\"; }} ;;\n",
+                "  \"judge-verus judge\") [ -z \"${{STUB_AT_JUDGE:-}}\" ] || {{ eval \"$STUB_AT_JUDGE\"; exit 0; }} ;;\n",
                 "esac\nexec '{}' '{}' \"$@\"\n",
             ),
             BINARY,
@@ -350,6 +351,22 @@ fn the_verus_lane_records_the_dep_info_of_this_checks_library_artifact() {
         verus.lane.read("evidence/cargo.d"),
         "library check: crates/kestrike/src/lib.rs\n"
     );
+    assert_eq!(verus.lane.read("evidence/exit.txt"), "2\n");
+    for (at, code) in [(":", 0), ("echo '# resolved' >> Cargo.lock", 1)] {
+        let step = verus.run(&[
+            ("STUB_IDENTITY_EXIT", "0"),
+            ("STUB_RUN", run.to_str().expect("the scratch path is UTF-8")),
+            ("STUB_AT_JUDGE", at),
+        ]);
+        assert_eq!(step.code, Some(code), "{at}: {}", step.stderr);
+        let end = fs::read_to_string(verus.lane.path("evidence/exit.txt"));
+        let wanted = (code == 0).then_some("0\n");
+        assert_eq!(
+            end.ok().as_deref(),
+            wanted,
+            "{at}: the closing check decides"
+        );
+    }
 }
 
 #[test]
