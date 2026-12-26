@@ -1929,6 +1929,17 @@ impl Runner {
         self.record_uploads(&output, &BTreeSet::new());
     }
 
+    fn join_fetch(&mut self) {
+        if let Some(fetching) = self.fetch.take()
+            && matches!(fetching.handle.join(), Ok(Ok(())))
+            && self
+                .current()
+                .is_some_and(|root| root.build == fetching.commit.build)
+        {
+            self.observed = None;
+        }
+    }
+
     fn stop(&mut self, error: Option<String>) {
         self.fetch_waits = None;
         if let Some(mut confirming) = self.confirm.take() {
@@ -1945,9 +1956,7 @@ impl Runner {
         if let Some(docs) = self.docs.take() {
             let _ = docs.join();
         }
-        if let Some(fetching) = self.fetch.take() {
-            let _ = fetching.handle.join();
-        }
+        self.join_fetch();
         if let Some(probing) = self.probe.take() {
             let _ = probing.handle.join();
         }
@@ -3314,7 +3323,7 @@ mod tests {
         let campaign = unconfirmed_root(&mut runner, "00");
         runner.state.current = Some(campaign.clone());
         let build = runner.state.roots[&campaign].build.clone();
-        let returned = |runner: &mut Runner, build: String| {
+        let returned = |runner: &mut Runner, build: String, stopping: bool| {
             runner.observed = Some(Err("an observation by the binary before".to_owned()));
             runner.fetch = Some(super::Fetching {
                 commit: Commit {
@@ -3325,16 +3334,40 @@ mod tests {
                 },
                 handle: finished(Ok(())),
             });
-            runner.poll_fetch().expect("the fetch is joined");
+            if stopping {
+                runner.join_fetch();
+            } else {
+                runner.poll_fetch().expect("the fetch is joined");
+            }
+            assert!(runner.fetch.is_none(), "the fetch is still held");
             runner.observed.is_some()
         };
+        for stopping in [false, true] {
+            assert!(
+                returned(&mut runner, crate::file::sha256(b"another build"), stopping),
+                "stopping {stopping}: a fetch of another build drops the current root's \
+                 observation"
+            );
+            assert!(
+                !returned(&mut runner, build.clone(), stopping),
+                "stopping {stopping}: an observation by the replaced binary is stored beside \
+                 the new commit"
+            );
+        }
+        runner.observed = Some(Err("an observation by the binary in place".to_owned()));
+        runner.fetch = Some(super::Fetching {
+            commit: Commit {
+                format: 1,
+                commit: "a".repeat(40),
+                build,
+                campaign: crate::file::sha256(b"c"),
+            },
+            handle: finished(Err("the download failed".to_owned())),
+        });
+        runner.join_fetch();
         assert!(
-            returned(&mut runner, crate::file::sha256(b"another build")),
-            "a fetch of another build drops the current root's observation"
-        );
-        assert!(
-            !returned(&mut runner, build),
-            "an observation by the replaced binary is stored beside the new commit"
+            runner.observed.is_some(),
+            "a fetch that failed at a stop drops the observation of the tree it left in place"
         );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
