@@ -10453,7 +10453,10 @@ fn program_scope(beside: &str) -> (Vec<String>, Vec<String>, Option<String>) {
 /// excluded. The package's own walk lists both reached files ahead of the leaf, so the last tree
 /// lists a reached file behind the leaf: the leaf, classified first, is production there too
 /// and nothing is excluded. A reader that puts the stop back at the reached file and leaves a
-/// file it has already listed as excluded where it stands excludes the leaf.
+/// file it has already listed as excluded where it stands excludes the leaf. A path of the
+/// package at which no entry stands, as a text that the check's reader alone holds has one, is
+/// a reached file under no spelling and undoes nothing: a reader that takes every path its
+/// directories do not list for a reached file stops there.
 #[test]
 fn a_reached_file_the_kernel_package_includes_keeps_the_binary_root_s_stop() {
     let stop = line_of_stop(SHIM_PLACE, super::BINARY);
@@ -10471,6 +10474,11 @@ fn a_reached_file_the_kernel_package_includes_keeps_the_binary_root_s_stop() {
         program_scope("crates/tools/drive/spare.rs"),
         (vec![], vec![LEAF.to_owned()], None),
         "the control"
+    );
+    assert_eq!(
+        program_scope("crates/tools/drive/absent.rs"),
+        (vec![], vec![LEAF.to_owned()], None),
+        "a path at which no entry stands"
     );
     let (_scratch, root) = program_checkout(&PROGRAM_TREE, &[], &[]);
     let later = [LEAF, "crates/kestrike/program/adapter_tests.rs"];
