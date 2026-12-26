@@ -4107,10 +4107,19 @@ fn a_renewal_that_fails_or_stops_at_any_of_its_steps_leaves_the_record_to_a_late
         };
         drop(SLOT_STEPS.take());
         drop(store);
-        let kept = fs::read(&record).unwrap() == bytes || (writes && !stops);
+        let raised = writes && !stops && step != DirectorySync;
+        let next = Item {
+            version: Version::new(3).unwrap(),
+            value: b"three".to_vec(),
+        };
+        let mut wanted = bytes.clone();
+        if raised {
+            let slot = slot(0, &next);
+            wanted[..slot.len()].copy_from_slice(&slot);
+        }
+        let kept = fs::read(&record).unwrap() == wanted;
         let mut later = open();
         let read = later.read(&key(1)).unwrap().map(|item| item.version.get());
-        let raised = writes && !stops && step != DirectorySync;
         let held = read == Some(2 + u64::from(raised));
         let left = names(&state) == ["shard-1", "shard-2"];
         drop(later);
@@ -4126,7 +4135,8 @@ fn a_renewal_that_fails_or_stops_at_any_of_its_steps_leaves_the_record_to_a_late
         "each step that fails or ends the run, in a first read or a first exact write of a record at version 2, \
          with a create of another key waiting for a directory sync: ((the use fails or stops, a slot was \
          written ahead of that, a failed directory sync alone refuses the waiting key, and the record at its \
-         next use), the record file keeps its bytes, a later store value reads the record, no staging entry \
+         next use), the record file holds the bytes it held, with the third version in its first slot where the retry commits, \
+         a later store value reads the record, no staging entry \
          is left)"
     );
 }
@@ -5119,7 +5129,14 @@ fn a_failed_write_of_the_shared_log_refuses_every_live_client_and_every_join() {
     let loaded = raw.load().map(drop).map_err(|error| error.to_string());
     let (shard, bytes) = (store.join("shard-1"), before["shard-1"].2.clone());
     fs::write(&shard, b"cut").unwrap();
+    let looks = std::rc::Rc::new(std::cell::Cell::new(0));
+    let heard = std::rc::Rc::clone(&looks);
+    SLOT_STEPS.set(Some(Box::new(move |_, _| {
+        heard.set(heard.get() + 1);
+        Ok(())
+    })));
     let over_a_cut_shard = gated_client(&lock).map(drop);
+    drop(SLOT_STEPS.take());
     fs::write(&shard, bytes).unwrap();
     let kept = entries(&store) == before;
     drop((one, two, raw));
@@ -5132,7 +5149,7 @@ fn a_failed_write_of_the_shared_log_refuses_every_live_client_and_every_join() {
             failed,
             read,
             created,
-            (joined, loaded, over_a_cut_shard),
+            (joined, loaded, over_a_cut_shard, looks.get()),
             kept,
             next
         ),
@@ -5143,14 +5160,15 @@ fn a_failed_write_of_the_shared_log_refuses_every_live_client_and_every_join() {
             (
                 Err(format!("soak watermark: {standing}")),
                 Err(standing.to_owned()),
-                Err(format!("soak watermark: {standing}"))
+                Err(format!("soak watermark: {standing}")),
+                0
             ),
             true,
             Ok(()),
         ),
         "(the reads whose raise failed; behind it another live client's read of a marked record and its \
          create, (a join, a load of the log through the shared handle, and a join over a shard record that does \
-         not load); whether every file of the store keeps its bytes; an open behind the last \
+         not load, with the slot steps that join reached); whether every file of the store keeps its bytes; an open behind the last \
          client's end)"
     );
 }
@@ -5338,7 +5356,6 @@ fn a_shared_log_behind_a_failed_one_syncs_a_new_entry_ahead_of_its_first_mark() 
         }
         drop(client);
         let log = state.join(STORE_DIR).join("watermark");
-        let first = File::open(&log).unwrap();
         let bytes = fs::read(&log).unwrap();
         assert_ne!(
             Watermark::decode(&bytes).unwrap().encode().unwrap(),
@@ -5356,6 +5373,7 @@ fn a_shared_log_behind_a_failed_one_syncs_a_new_entry_ahead_of_its_first_mark() 
             assert!(ended.is_err(), "premise: the open stopped");
             drop(crate::bind::record_step::SCRIPT.take());
         }
+        let first = File::open(&log).unwrap();
         let (opened, steps) = entry_steps(&log, || false, || gated_client(&lock));
         let stood = first.metadata().unwrap().ino();
         let synced = synced_again(stood, &steps);
