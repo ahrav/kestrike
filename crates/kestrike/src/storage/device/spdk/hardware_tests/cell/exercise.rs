@@ -12,7 +12,8 @@ use super::owner::{
 };
 use super::pattern::{Act, DEFAULT_KEYS, Pattern};
 use super::rules::{
-    Answer, Arm, Case, Composition, Event, Opening, Peer, UNREAD, admitted, unwritten,
+    Answer, Arm, Boundary, Case, Composition, Event, Former, Opening, Peer, Stood, UNREAD,
+    unwritten,
 };
 use super::state;
 use crate::storage::warm_cycle::{Patience, Rig};
@@ -174,7 +175,8 @@ rules 1 to 3 over the successor's own answers. Rule 1 holds a hit to the success
 the former's last fill where the successor has none, and it credits the former's fills only where the former's
 open record reads accepted. A stale hit by the successor, at a version that the former owner filled and then
 invalidated, fails rule 1 in both arms where that last fill stands at a later version or where the former's
-fills are not credited; elsewhere an intact hit is rule 6's to find, and the control arm leaves it unjudged.
+fills are not credited; elsewhere an intact hit fails rule 2 in both arms behind a boundary record, and with
+no boundary record it is rule 6's to find, and the control arm leaves it unjudged.
 The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
 which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
 limit for the unit's end. The owner's release of the device behind its stop has no deadline of its own: it
@@ -269,14 +271,62 @@ Optional:
                              the peer's open record and ledger, with the event successor and no other;
                              fill and check refuse a peer whose open record names another run or
                              cycle than this cell's open record;
-                             under the fixture owner a successor's event arm reads check:6 wherever its
-                             check reaches rule 6, until a runner supplies the takeover boundary; under
-                             the gated owner a successor is an unsupported input until the gated
-                             successor is built: the gated cases, and fill and check behind a gated
-                             open record, exit 2 with
+                             a successor's event arm reads check:6 wherever its check reaches rule 6
+                             with no takeover boundary; the gated start and the gated owner take no
+                             successor and exit 2 with
                              `KESTRIKE_CELL_EVENT: unsupported: successor under the gated owner`,
-                             the gated start ahead of its launch, the gated owner ahead of its tenure
-                             record and every custody step, and fill and check ahead of any connect
+                             the gated start ahead of its launch and the gated owner ahead of its tenure
+                             record and every custody step; fill and check behind a gated open record
+                             take a successor with the peer and the takeover boundary, and exit 2 ahead
+                             of any connect where the boundary is unset, with
+                             `KESTRIKE_CELL_BOUNDARY: unset: a successor under the gated owner is judged by its takeover boundary`
+  KESTRIKE_CELL_BOUNDARY     the takeover boundary's record, with the event successor and no other: a
+                             copy of the former owner's cell-boundary.<ordinal> as its probe left it,
+                             one line, which the gated guide states. check holds the record to this
+                             cell's run and cycle, to this host's instance ID, to the two opens' sessions
+                             and to the peer's ledger, and exits 2 where one of them differs, where the
+                             record names no successor session and where it holds fewer than its two
+                             replies with no word silent. The successor's session may be that of an
+                             earlier accepted open of this cell in the cycle. Behind the record rule 6
+                             judges the former owner: it reads check:6 where a reply is an
+                             acknowledgment, a hit or a mismatched read, where the peer's ledger holds a
+                             line behind last_seq, where the record's last acknowledgment bears an instant
+                             behind the second listing's, and check:6-silent where the record states silent,
+                             which shows no reply and no acknowledgment, with one silence excepted: a
+                             former owner that the product ended on the request for its device. The
+                             record shows it where nobody listened at mark and at probe and its
+                             former_end states the cause Exit::Rerun(ControllerEvent): DeviceRequest,
+                             the words of the tenure's end and the kind of the event its driver held,
+                             at an instant at or behind the last acknowledgment's and the detach's ask
+                             and ahead of the second listing's; every other end reads check:6-silent: a
+                             cause that states no kind, another kind or a requested stop, and a former
+                             with no end record. RESULT's member former states which way rule 6 judged
+                             the former: judged answered with its replies, or judged ended with the
+                             cause and the instant. It stands under the event arm where the check
+                             passes or reads check:6; under check:6-silent, under the control arm and
+                             behind a failure of rules 1 to 3 RESULT holds no such member, and
+                             neither under a check:6 of a former that left an ask unanswered
+                             where the record states no such end. A pass by
+                             the former's end shows that the former's last recorded acknowledgment is
+                             not behind its end, whose instant the record gives, that the product
+                             ended its tenure on the request for its device, which the kind states,
+                             and that its ledger holds no line behind last_seq; it shows no former
+                             owner that lives on behind the takeover, and the end record does not say
+                             whether the driver's stop was proven. The record states
+                             the store as carried: rule 2 then holds a hit to the former's lines at or
+                             below last_seq ahead of the cell's own, and at the open that took the store
+                             over rule 3 owes a warm open and a hit of each key whose last such line is
+                             a fill, and check refills no key. Behind CLOCK check prints one line
+                             INVALIDATED for each invalidation the former acknowledged at or below
+                             last_seq: its key, its version and this cell's answer, miss, later or
+                             stale. Beside them RESULT carries the member inherited: owed, the count of
+                             keys whose last line at or below last_seq is a fill and that this cell's
+                             ledger names in no line, hit, how many of them answered a hit, and missed
+                             and excused, the others by number, excused where the key is that of the
+                             former's first unrecorded act. A check behind this cell's own fill owes
+                             none, so the first check alone shows what the former acknowledged; the
+                             report's missed_fills counts the missed and excused keys too. fill reads
+                             the record's form, run and cycle alone
   KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. Behind a stop that exits 1 there, reboot the
                              host before the next bind.
 Set by start for the owner alone:
@@ -289,8 +339,8 @@ Set by start for the owner alone:
                              the start, binds and attaches nothing, opens nothing and leaves the owner file
                              as it stood; start's wait then ends on a unit with no open record or at its limit
 Every command exits 2 for this text, a refused input or a state directory of another identity.
-An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or
-passes through an entry of it is refused with exit 2 by each command that reads it.
+An input file (the workload, the manifest, the peer's two files, the boundary record) whose path lies in the
+state directory or passes through an entry of it is refused with exit 2 by each command that reads it.
 A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the
 SHA-256 of the owner line, ahead of the owner file cell-owner. The owner line holds 128 bits drawn at that stop:
 a later clean stop draws its own 128 bits, so its owner line differs from an earlier one's unless the two draws
@@ -395,7 +445,9 @@ and check exit 2 where a record of the cycle that they read is refused: an
 open, end, tenure, took or ready record above the last start; the last start's start, open, tenure or ready
 record, an open record of the last start with no tenure record, and a warm or cold open with no ready record;
 and, where the last open names no owner file, a record of an earlier start. check exits 2 too behind a warm
-or cold open with no pattern record, which it reads ahead of the end record. fill and check exit 2 too where the
+or cold open with no pattern record, which it reads ahead of the end record; a check that is given the takeover
+boundary holds the peer's ledger to the cell's seed and key count and judges a successor ahead of that cell's
+own fill, with no pattern record and no ledger. fill and check exit 2 too where the
 pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count.
 stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
@@ -504,6 +556,7 @@ pub(crate) const WORKLOAD_BYTES: u64 = 1 << 20;
 pub(crate) const GATED_SUCCESSOR: &str =
     "KESTRIKE_CELL_EVENT: unsupported: successor under the gated owner";
 
+#[cfg(test)]
 pub(crate) fn supported(composition: Composition, event: Event, peer: bool) -> Result<(), String> {
     match composition {
         Composition::Cache { .. } if event == Event::Successor || peer => {
@@ -522,6 +575,7 @@ pub(crate) struct Exercise {
     pub(crate) event: Event,
     pub(crate) arm: Arm,
     pub(crate) peer: Option<(PathBuf, PathBuf)>,
+    pub(crate) boundary: Option<PathBuf>,
 }
 
 impl Exercise {
@@ -555,6 +609,12 @@ impl Exercise {
                 return Err(Reader::name("PEER_LEDGER"));
             }
         };
+        let boundary = super::boundary::BOUNDARY;
+        let boundary = match (successor, reader.set(boundary)?) {
+            (true, Some(record)) => Some(Reader(&once(record)).path(boundary)?),
+            (_, None) => None,
+            (false, Some(_)) => return Err(Reader::name(boundary)),
+        };
         Ok(Self {
             base,
             workload,
@@ -563,6 +623,7 @@ impl Exercise {
             event,
             arm,
             peer,
+            boundary,
         })
     }
 
@@ -571,6 +632,7 @@ impl Exercise {
     }
 
     /// A successor's version-0 hit can come from the former's fill.
+    #[cfg(test)]
     pub(crate) fn supported_under(&self, composition: Composition) -> Result<(), String> {
         supported(composition, self.event, self.peer.is_some())
     }
@@ -942,6 +1004,16 @@ pub(crate) fn pending_end_record(base: &Base, ordinal: u64) -> String {
     pending(end_value(base, ordinal, Ended::Clean))
 }
 
+/// The longest `cause` an end record states, in bytes.
+pub(crate) const CAUSE_LIMIT: usize = 256;
+
+/// `caused_end_record` is the failed end line with one more member, `cause`: the words the gated owner states of a tenure that ended by another road than a stop request. It is `None` for an empty cause and for one longer than `CAUSE_LIMIT`.
+pub(crate) fn caused_end_record(base: &Base, ordinal: u64, cause: &str) -> Option<String> {
+    let mut value = end_value(base, ordinal, Ended::Failed);
+    value["cause"] = cause.into();
+    (!cause.is_empty() && cause.len() <= CAUSE_LIMIT).then(|| format!("{value}\n"))
+}
+
 pub(crate) fn pending(mut value: Value) -> String {
     value["pending"] = true.into();
     format!("{value}\n")
@@ -1007,19 +1079,61 @@ fn one_of<T: Copy>(dir: &Path, name: &str, lines: &[(String, T)]) -> Result<Opti
         ))
 }
 
-/// `end_status` accepts only the three lines `end_record` and `pending_end_record` write for `base` and `ordinal`, so an end record of another run, cycle or ordinal is an error. The pending clean text reads as status 1.
-pub(crate) fn end_status(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<i64>, String> {
-    Ok(ending(dir, ordinal, base)?.map(|(status, _)| status))
-}
-
-/// The boolean indicates whether the record claims a clean stop. A pending end record claims a clean stop but yields status 1.
-pub(crate) fn ending(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<(i64, bool)>, String> {
-    let read = [
+/// `end_stated` reads `text` as an end record of `base` and `ordinal`: its status, whether it claims a clean stop, and its cause. It takes the three lines `end_record` and `pending_end_record` write, which state no cause, and the line `caused_end_record` writes, byte for byte. The pending clean text reads as status 1.
+fn end_stated(text: &str, base: &Base, ordinal: u64) -> Option<(i64, bool, Option<String>)> {
+    let plain = [
         (end_record(base, ordinal, Ended::Clean), (0, true)),
         (end_record(base, ordinal, Ended::Failed), (1, false)),
         (pending_end_record(base, ordinal), (1, true)),
     ];
-    one_of(dir, &record_name("end", ordinal), &read)
+    if let Some((_, (status, claimed))) = plain.iter().find(|(line, _)| line == text) {
+        return Some((*status, *claimed, None));
+    }
+    let value: Value = serde_json::from_str(text.strip_suffix('\n')?).ok()?;
+    let cause = value.get("cause")?.as_str()?;
+    let caused = caused_end_record(base, ordinal, cause)?;
+    (caused == text).then(|| (1, false, Some(cause.to_owned())))
+}
+
+/// `end_status` accepts only the lines `end_stated` takes for `base` and `ordinal`, so an end record of another run, cycle or ordinal is an error.
+pub(crate) fn end_status(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<i64>, String> {
+    Ok(ending(dir, ordinal, base)?.map(|(status, _)| status))
+}
+
+/// The boolean indicates whether the record claims a clean stop. A pending end record claims a clean stop but yields status 1. An end record that states a cause reads as the failed line does.
+pub(crate) fn ending(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<(i64, bool)>, String> {
+    let name = record_name("end", ordinal);
+    let read = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    let Some(text) = read else {
+        return Ok(None);
+    };
+    let stated = end_stated(&text, base, ordinal).map(|(status, claimed, _)| (status, claimed));
+    stated.map(Some).ok_or(format!(
+        "{name} is no record of this run, cycle and ordinal"
+    ))
+}
+
+/// `ended` is the cause the end record of start `ordinal` states and the record's modification time, both read through one descriptor of the entry. It is `None` where no entry stands at the name and where the entry is no end record of `base` and `ordinal`.
+#[cfg(test)]
+pub(crate) fn ended(
+    dir: &Path,
+    ordinal: u64,
+    base: &Base,
+) -> Result<Option<(Option<String>, std::time::SystemTime)>, String> {
+    let name = record_name("end", ordinal);
+    let unread = |error: std::io::Error| format!("{name}: {:?}", error.kind());
+    let limit = state::TEXT_LIMIT;
+    let Some((file, bytes)) = state::opened(dir, &name, limit).map_err(unread)? else {
+        return Ok(None);
+    };
+    let text = String::from_utf8(bytes).ok();
+    let stated =
+        (text.filter(|text| text.len() <= limit)).and_then(|text| end_stated(&text, base, ordinal));
+    let Some((_, _, cause)) = stated else {
+        return Ok(None);
+    };
+    let at = file.metadata().and_then(|entry| entry.modified());
+    Ok(Some((cause, at.map_err(unread)?)))
 }
 
 pub(crate) fn opening(
@@ -1564,11 +1678,22 @@ pub(crate) fn check(
     judged(scene, held, call, clock).map(|(result, _)| result)
 }
 
-fn issued(pattern: &Pattern, ledger: &Ledger) -> Vec<Vec<u64>> {
+fn issued(
+    pattern: &Pattern,
+    ledger: &Ledger,
+    peer: Option<Peer<'_>>,
+) -> Result<Vec<Vec<u64>>, String> {
     let mut issued = vec![Vec::new(); pattern.keys as usize];
-    let fills = (ledger.lines.iter())
-        .map(|line| (line.op, line.key, line.version))
-        .chain(pattern.steps().map(|act| (act.op, act.key, act.version)));
+    let written = |ledger: &Ledger, pattern: &Pattern| {
+        let lines = (ledger.lines.iter()).map(|line| (line.op, line.key, line.version));
+        let acts = pattern.steps().map(|act| (act.op, act.key, act.version));
+        lines.chain(acts).collect::<Vec<_>>()
+    };
+    let mut fills = written(ledger, pattern);
+    if let Some(Peer { ledger, base, .. }) = peer {
+        let base = ledger.lines.first().map_or(base, |line| line.version);
+        fills.extend(written(ledger, &pattern.clone().starting_at(base)?));
+    }
     for (op, key, version) in fills {
         if let Some(own) = issued.get_mut(key as usize)
             && op == Op::Fill
@@ -1577,7 +1702,7 @@ fn issued(pattern: &Pattern, ledger: &Ledger) -> Vec<Vec<u64>> {
             own.push(version);
         }
     }
-    issued
+    Ok(issued)
 }
 
 pub(crate) fn resolved(
@@ -1606,20 +1731,25 @@ pub(crate) fn judged(
     call: Option<&mut dyn Call>,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> Result<(Value, u64), String> {
-    judged_under(scene, held, call, clock, Arm::Event)
+    judged_under(scene, None, held, call, clock, Arm::Event)
+        .map(|(result, missed, _)| (result, missed))
 }
+
+pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>);
 
 /// `judged_under` is `judged` under `arm`. It returns `UNREAD`, ahead of its first request, for a warm or cold open
 /// of `Composition::Cache` whose checkpoint note is unread.
 pub(crate) fn judged_under(
     scene: &Scene<'_>,
+    boundary: Option<Boundary<'_>>,
     (mut ledger, book): (Ledger, &mut Book),
     call: Option<&mut dyn Call>,
     clock: &mut dyn FnMut() -> Option<u64>,
     arm: Arm,
-) -> Result<(Value, u64), String> {
+) -> Result<Judgment, String> {
     let (pattern, open) = (scene.pattern, scene.open);
-    supported(open.composition, scene.event, scene.peer.is_some())?;
+    let given = (scene.peer.is_some(), boundary.is_some());
+    super::boundary::given(open.composition, scene.event, given)?;
     if open.unread() {
         return Err(UNREAD.to_owned());
     }
@@ -1631,10 +1761,10 @@ pub(crate) fn judged_under(
         answers: &[],
         event: scene.event,
         peer: scene.peer,
-        boundary: None,
+        boundary,
     };
     history.history_under(arm)?;
-    let admitted = admitted(open, scene.clean, scene.event);
+    let admitted = history.admitted();
     let keys = usize::try_from(pattern.keys).map_err(|_| "the pattern's keys")?;
     let mut fills = vec![None::<u64>; keys];
     for line in &ledger.lines {
@@ -1645,8 +1775,10 @@ pub(crate) fn judged_under(
     let mut unanswered = 0;
     let mut unemptied = false;
     let gone = super::replace::invalidated(scene.event, &ledger, pattern.keys);
-    let matched =
-        matches!(open.composition, Composition::Cache { .. }).then(|| issued(pattern, &ledger));
+    let matched = match open.composition {
+        Composition::Cache { .. } => Some(issued(pattern, &ledger, scene.peer)?),
+        Composition::Fixture => None,
+    };
     let (mut first_us, mut last_us) = (None::<Option<u64>>, None);
     let call = match (call, open.open) {
         (Some(call), _) => Some(call),
@@ -1740,7 +1872,7 @@ pub(crate) fn judged_under(
         answers: &answers,
         event: scene.event,
         peer: scene.peer,
-        boundary: None,
+        boundary,
     };
     let refilled = (fills.iter().zip(&answers))
         .all(|(fill, answer)| fill.is_none() || timed_hit(answer, *fill).is_some());
@@ -1763,5 +1895,34 @@ pub(crate) fn judged_under(
     if let Some(order) = case.order().filter(|_| failed.is_none()) {
         result["order"] = order.word().into();
     }
-    Ok((result, unanswered))
+    let sixth = arm == Arm::Event && matches!(failed, None | Some("6" | "6-silent"));
+    match boundary
+        .as_ref()
+        .filter(|_| sixth)
+        .and_then(Boundary::former)
+    {
+        Some(Former::Answered(replies)) => {
+            let replies: Vec<[&str; 2]> = (replies.iter())
+                .map(|(op, outcome)| [op.word(), outcome.word()])
+                .collect();
+            result["former"] = json!({"judged": "answered", "replies": replies});
+        }
+        Some(Former::Ended { cause, at }) => {
+            result["former"] = json!({"judged": "ended", "cause": cause, "at": at});
+        }
+        None => {}
+    }
+    if let Some(inherited) = case.inherited_under(arm)? {
+        if !scene.clean {
+            let missed = inherited.missed.len() + inherited.excused.len();
+            unanswered = unanswered.saturating_add(missed as u64);
+        }
+        result["inherited"] = json!({
+            "owed": inherited.owed,
+            "hit": inherited.hit,
+            "missed": inherited.missed,
+            "excused": inherited.excused,
+        });
+    }
+    Ok((result, unanswered, case.invalidated()))
 }

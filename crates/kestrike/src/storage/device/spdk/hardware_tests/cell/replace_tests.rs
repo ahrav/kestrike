@@ -1064,6 +1064,7 @@ pub(super) fn exercise(base: &Base, event: Event, arm: Arm) -> Exercise {
         event,
         arm,
         peer: None,
+        boundary: None,
     }
 }
 
@@ -1571,12 +1572,13 @@ impl Filled {
         };
         let judged = judged_under(
             &scene,
+            None,
             (ledger, &mut book),
             Some(&mut b),
             &mut || Some(1),
             arm,
         );
-        (judged.map(|(result, _)| result), b.held)
+        (judged.map(|(result, _, _)| result), b.held)
     }
 
     fn key_of(&self, fate: Fate) -> u64 {
@@ -1763,7 +1765,7 @@ fn start_hands_its_probe_to_the_act_under_its_locks_and_check_reads_the_record_a
     let checked = body_of(source, "\npub(crate) fn checked<");
     let places = [
         "letchanged=matchsuper::replace::recorded(exercise,last,&opening){",
-        "ledgered(exercise,&pattern,&opening,peered)",
+        "ledgered(exercise,&pattern,&opening,(peered,boundary))",
         "ifletErr(reason)=super::replace::witnessed(exercise,&pattern,&ledger){returnusage(&reason);}",
         "connect(exercise,&pattern,&opening)",
         "letresult=super::replace::ruled(result,changed);letreport=check_report(",

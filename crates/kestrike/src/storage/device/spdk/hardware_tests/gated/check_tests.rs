@@ -146,6 +146,36 @@ fn the_case_prints_one_result_the_cell_s_clock_and_the_report_s_line_or_nothing(
     assert_eq!(refused, "standard output: BrokenPipe");
 }
 
+#[test]
+fn the_case_passes_on_each_invalidated_line_of_the_cell_s_check_behind_its_clock() {
+    let (result, clock) = (cell(true, "Warm").to_string(), "{\"source\":\"none\"}");
+    let stated = [
+        "{\"answer\":\"miss\",\"key\":3,\"version\":1}",
+        "{\"answer\":\"stale\",\"key\":5,\"version\":1}",
+    ];
+    let mut whole = printed_by(&[&result], &[clock]);
+    for line in stated {
+        tagged(&mut whole, "INVALIDATED", line).unwrap();
+    }
+    let texted = result.replace("32772", "\"32772\"");
+    let relayed = format!(
+        "\nRESULT {texted}\n\nCLOCK {clock}\n\nINVALIDATED {}\n\nINVALIDATED {}\n",
+        stated[0], stated[1]
+    );
+    let lines = |read: Option<&Read>| {
+        let mut out = Vec::new();
+        printed(&whole, read, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    assert_eq!(lines(None), relayed);
+    let read = Read::Stands {
+        line: "{\"record\":\"cell-reading\"}\n".to_owned(),
+        fact: None,
+    };
+    let reported = format!("{relayed}\n{READING_TAG} {{\"record\":\"cell-reading\"}}\n");
+    assert_eq!(lines(Some(&read)), reported, "ahead of the reading's line");
+}
+
 /// A gated check reads no crash. Under the event arm, set or by default, it judges the reading of a cycle
 /// that holds a state of the write path, and a word of a crash's instant names none: the check exits 2 with
 /// the cell's check not run and nothing printed. Read as no instant, the word would leave the check with no

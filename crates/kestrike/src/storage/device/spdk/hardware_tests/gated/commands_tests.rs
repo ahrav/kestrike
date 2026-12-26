@@ -330,7 +330,8 @@ fn judge_behind(
         peer: None,
         start_us: None,
     };
-    judged_under(&scene, (ledger, &mut book), call, &mut clock_us, arm)
+    judged_under(&scene, None, (ledger, &mut book), call, &mut clock_us, arm)
+        .map(|(result, missed, _)| (result, missed))
 }
 
 pub(super) fn ledger(dir: &std::path::Path) -> Ledger {
@@ -4323,7 +4324,8 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
         "Armed::lodged(&base.state, base, ordinal, crash)",
         "let watching = instants::watching(watch);",
-        "commands::owner_held(&exercise.base, ordinal, |lock| {\n        tenure(",
+        "commands::owner_held(&exercise.base, ordinal, |lock| {\n        let clean = tenure(",
+        "            (armed, &mut road),\n        );\n        commands::Parted {\n            clean,\n            cause: road.0,\n        }\n",
         "    });\n    drop(watching);\n    exit",
     ];
     let places = steps.map(|step| served.find(step).unwrap_or_else(|| panic!("{step}")));
@@ -4523,4 +4525,79 @@ fn a_gated_start_writes_its_armed_record_behind_a_launch_that_returned_0_and_beh
     assert_eq!(started(1, 0), 0);
     let armed = Armed::read(&cycle.state, &base, 1).unwrap().unwrap();
     assert_eq!(armed.instant, Instant::PayloadWrite);
+}
+
+#[test]
+fn the_gated_owner_s_road_keeps_the_cause_of_its_tenure_s_end_for_the_end_record() {
+    use super::commands::{Owned, Road};
+    use super::owner::Recorded;
+    let lost = "Exit::Rerun(ControllerEvent): DeviceRequest";
+    for ended in [Some("Exit::Rerun(ControllerEvent)"), None] {
+        let tenured = Tenured {
+            open: Opened::Warm,
+            code: String::new(),
+            reason: None,
+            ended: ended.map(str::to_owned),
+            stopped: Stopped::Clean,
+            installed: 0,
+            record: Recorded::Written,
+            start_unsettled: false,
+        };
+        let mut road = Owned::default();
+        assert_eq!(road.0, None, "ahead of the tenure's end");
+        road.caused(ended.map(|_| lost.to_owned()));
+        let served = road.served(&tenured, (true, true), Some(&Ok(Vec::new())));
+        assert_eq!(served, ended.is_none(), "{ended:?}");
+        assert_eq!(road.0.as_deref(), ended.map(|_| lost), "{ended:?}");
+    }
+}
+
+#[test]
+fn the_gated_tenure_hands_its_road_the_cause_with_the_halted_driver_s_event_and_the_stop_request() {
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let handed = concat!(
+        "    let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);\n",
+        "    let stop_requested = requested.load(Ordering::Acquire);\n",
+        "    road.caused(cause(\n",
+        "        tenured.ended.as_deref(),\n",
+        "        halted_event().filter(|_| !latched),\n",
+        "        stop_requested,\n",
+        "    ));\n",
+    );
+    assert_eq!(body.matches(handed).count(), 1, "{body}");
+    assert_eq!(body.matches("requested.store(true, ").count(), 1, "{body}");
+    let device = include_str!("../cell/device.rs");
+    let halt = concat!(
+        "    fn halt(&mut self, disk: SpdkDisk<'l>) -> Result<(), Cut> {\n",
+        "        #[cfg(test)]\n",
+        "        held(&disk);\n",
+        "        let halted = self.halted(disk);\n",
+    );
+    assert_eq!(
+        device.matches(halt).count(),
+        1,
+        "the event is kept ahead of the quiesce"
+    );
+    let stopped = concat!(
+        "    fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {\n",
+        "        self.halt(disk.into_inner())\n",
+        "    }\n",
+    );
+    assert_eq!(
+        device.matches(stopped).count(),
+        1,
+        "the gated tenure's stop reaches the halt that keeps the event"
+    );
+    assert_eq!(device.matches("self.halt(disk.into_inner())").count(), 1);
+    assert_eq!(device.matches("disk.quiesce()").count(), 1);
+    let quiesce = device.find("disk.quiesce()").unwrap();
+    let halted = device
+        .find("\n    fn halted(&mut self, mut disk: SpdkDisk<'l>)")
+        .unwrap();
+    assert!(
+        halted < quiesce,
+        "the quiesce stands in the step behind the kept event"
+    );
 }

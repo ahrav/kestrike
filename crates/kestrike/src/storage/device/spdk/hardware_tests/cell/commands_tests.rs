@@ -190,6 +190,7 @@ fn successor(scratch: &Scratch, peer_run: &str, ledger_run: &str) -> Exercise {
         event: Event::Successor,
         arm: super::rules::Arm::Event,
         peer: Some((open_dir.join("open"), ledger_dir.join(LEDGER))),
+        boundary: None,
     }
 }
 
@@ -9454,6 +9455,7 @@ impl Cell {
             event: Event::Plain,
             arm: super::rules::Arm::Event,
             peer: None,
+            boundary: None,
         };
         Self {
             _scratch: scratch,
@@ -15654,10 +15656,11 @@ fn start_unsets_in_the_unit_each_name_it_owns_and_leaves_unset() {
 
     use super::commands::submit_bound;
     const UNSET: &str = "--property=UnsetEnvironment=";
-    const WITHHELD: [&str; 5] = [
+    const WITHHELD: [&str; 6] = [
         "KESTRIKE_CELL_EVENT",
         "KESTRIKE_CELL_PEER_OPEN",
         "KESTRIKE_CELL_PEER_LEDGER",
+        "KESTRIKE_CELL_BOUNDARY",
         "KESTRIKE_CELL_LAUNCH",
         "KESTRIKE_CELL_STATE_ID",
     ];
@@ -18415,7 +18418,7 @@ fn a_check_whose_ledger_creation_fails_behind_its_link_exits_1_and_names_the_led
         let (pattern, _) = cell.exercise.shaped(&workload, None).unwrap();
         let (_, opening) = last_open(&cell.exercise, &workload).unwrap();
         hooked(dir);
-        let refused = ledgered(&cell.exercise, &pattern, &opening, None).map(drop);
+        let refused = ledgered(&cell.exercise, &pattern, &opening, (None, None)).map(drop);
         let script = SCRIPT.take();
         assert_eq!(refused, Err((exit, reason.to_owned())), "{row}");
         let began = WRITTEN.take().is_none();
@@ -18452,7 +18455,7 @@ fn a_check_whose_ledger_creation_fails_behind_its_link_exits_1_and_names_the_led
     let (pattern, _) = cell.exercise.shaped(&workload, None).unwrap();
     let (_, opening) = last_open(&cell.exercise, &workload).unwrap();
     unsettled();
-    let refused = ledgered(&cell.exercise, &pattern, &opening, None).map(drop);
+    let refused = ledgered(&cell.exercise, &pattern, &opening, (None, None)).map(drop);
     assert!(reached(), "{row}: the creation reached its header's sync");
     let unsynced = Err((2, "the ledger: InputOutputError".to_owned()));
     assert_eq!(refused, unsynced, "{row}");
@@ -20037,7 +20040,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
         let text = &source[source.find(from).unwrap()..];
         &text[..text.find("\n}\n").unwrap()]
     };
-    let owned = body("\npub(crate) fn owned(");
+    let owned = body("\npub(crate) fn owned<");
     let scope = [
         ") -> i32 {\n    let _said = super::said::Deferred::begin();\n",
         "OwnerLock::acquire(&base.state)",
@@ -20052,12 +20055,14 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     let places = scope.map(|step| owned.find(step).expect(step));
     assert!(places.is_sorted(), "{places:?}");
     assert_eq!(owned.matches("_said").count(), 1, "{owned}");
-    let held = body("\npub(crate) fn owner_held(");
+    let held = body("\npub(crate) fn owner_held<");
     assert_eq!(held.matches(" owned(base, ordinal, tenure)").count(), 1);
-    assert_eq!(source.matches(" owned(").count(), 2, "commands.rs");
+    assert_eq!(source.matches(" fn owned<").count(), 1, "commands.rs");
+    assert_eq!(source.matches(" owned(").count(), 1, "commands.rs");
     let served = body("\nfn served(");
     assert_eq!(served.matches(" owner_held(&exercise.base, ").count(), 1);
-    assert_eq!(source.matches(" owner_held(").count(), 2, "commands.rs");
+    assert_eq!(source.matches(" fn owner_held<").count(), 1, "commands.rs");
+    assert_eq!(source.matches(" owner_held(").count(), 1, "commands.rs");
     let tenure = body("\nfn tenure(");
     let order = [
         "open(&mut rig, dir, shape, &storages",
@@ -21413,7 +21418,7 @@ fn a_gated_open_whose_start_s_record_is_unread_is_refused_ahead_of_any_request()
         let mut call = mem;
         let mut clock = || Some(3_000_000);
         let held = (ledger, &mut book);
-        judged_under(&scene, held, Some(&mut call), &mut clock, Arm::Event)
+        judged_under(&scene, None, held, Some(&mut call), &mut clock, Arm::Event)
     };
     assert_eq!(
         judged(&parsed, &mut mem),
@@ -21424,7 +21429,7 @@ fn a_gated_open_whose_start_s_record_is_unread_is_refused_ahead_of_any_request()
     let stated = (cell.exercise.seed, cell.exercise.keys);
     let read = composed(cell.dir(), 1, parsed, &cell.exercise.base, stated).unwrap();
     assert_eq!(read.composition, Composition::Cache { named: Some(false) });
-    let (result, missed) = judged(&read, &mut mem).unwrap();
+    let (result, missed, _) = judged(&read, &mut mem).unwrap();
     assert_eq!((&result["ok"], missed), (&Value::Bool(true), filled as u64));
     assert_eq!(
         (mem.held.len(), ledger_lines(&cell)),
@@ -22192,18 +22197,20 @@ fn fill_and_check_refuse_a_gated_successor_as_an_unsupported_input_ahead_of_any_
         );
     }
     let refusal = "KESTRIKE_CELL_EVENT: unsupported: successor under the gated owner";
+    let unmarked = "KESTRIKE_CELL_BOUNDARY: unset: a successor under the gated owner is judged by its \
+                    takeover boundary";
     let workload = cell.exercise.snapshot().unwrap();
     assert_eq!(
         last_open(&cell.exercise, &workload),
-        Err(refusal.to_owned())
+        Err(unmarked.to_owned())
     );
     let usage: Vec<&str> = super::exercise::USAGE.split_whitespace().collect();
     let stated = format!(
-        "under the fixture owner a successor's event arm reads check:6 wherever its check reaches rule 6, \
-         until a runner supplies the takeover boundary; under the gated owner a successor is an unsupported \
-         input until the gated successor is built: the gated cases, and fill and check behind a gated open \
-         record, exit 2 with `{refusal}`, the gated start ahead of its launch, the gated owner ahead of its \
-         tenure record and every custody step, and fill and check ahead of any connect"
+        "a successor's event arm reads check:6 wherever its check reaches rule 6 with no takeover \
+         boundary; the gated start and the gated owner take no successor and exit 2 with `{refusal}`, the \
+         gated start ahead of its launch and the gated owner ahead of its tenure record and every custody \
+         step; fill and check behind a gated open record take a successor with the peer and the takeover \
+         boundary, and exit 2 ahead of any connect where the boundary is unset, with `{unmarked}`"
     );
     assert!(usage.join(" ").contains(&stated), "the usage's peer lines");
 
@@ -22252,7 +22259,7 @@ fn fill_and_check_refuse_a_gated_successor_as_an_unsupported_input_ahead_of_any_
 #[test]
 fn fill_and_check_refuse_a_gated_successor_behind_each_gated_open_with_and_without_its_start_s_record()
  {
-    use super::exercise::GATED_SUCCESSOR;
+    use super::boundary::UNMARKED;
     use super::rules::Arm;
     for open in [Opened::Warm, Opened::Cold, Opened::Refused] {
         for noted in [false, true] {
@@ -22269,7 +22276,7 @@ fn fill_and_check_refuse_a_gated_successor_behind_each_gated_open_with_and_witho
                 cell.exercise.arm = arm;
                 assert_eq!(
                     last_open(&cell.exercise, &workload),
-                    Err(GATED_SUCCESSOR.to_owned()),
+                    Err(UNMARKED.to_owned()),
                     "{row}"
                 );
                 let before = tree(cell.dir());
@@ -22370,6 +22377,7 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
         let mut clock = || Some(3_000_000);
         judged_under(
             &scene,
+            None,
             (ledger, &mut book),
             Some(&mut call),
             &mut clock,
@@ -22384,9 +22392,13 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
         ] {
             for judged in [&open, &unread] {
                 let row = format!("{arm:?}, {event:?}, {peer:?}, {:?}", judged.composition);
+                let refusal = match (event, peer) {
+                    (Event::Successor, Some(_)) => super::boundary::UNMARKED,
+                    _ => GATED_SUCCESSOR,
+                };
                 assert_eq!(
                     judge(&above, judged, (event, peer, arm), &mut mem),
-                    Err(GATED_SUCCESSOR.to_owned()),
+                    Err(refusal.to_owned()),
                     "{row}"
                 );
                 assert_eq!((mem.asked, tree(cell.dir())), (0, before.clone()), "{row}");
@@ -22394,7 +22406,7 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
         }
     }
     let plain = (Event::Plain, None, Arm::Control);
-    let (result, missed) = judge(&own, &open, plain, &mut mem).unwrap();
+    let (result, missed, _) = judge(&own, &open, plain, &mut mem).unwrap();
     assert_eq!(
         (&result["ok"], &result["reason_code"], missed),
         (&Value::Bool(true), &Value::from(OPENED_WARM), 0),
@@ -22402,7 +22414,7 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
     );
     assert_eq!(mem.asked, KEYS as usize, "the judge reads each key");
     mem.held.insert(0, 99);
-    let (result, _) = judge(&own, &open, plain, &mut mem).unwrap();
+    let (result, ..) = judge(&own, &open, plain, &mut mem).unwrap();
     assert_eq!(
         (&result["ok"], &result["reason_code"]),
         (&Value::Bool(false), &Value::from("check:1")),
@@ -22411,3 +22423,59 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
 }
 
 mod replaced;
+
+/// The three lines are written out here by hand, for the run `made-run-1` and cycle 4 of the base.
+#[test]
+fn an_owner_s_failed_end_record_states_the_cause_its_tenure_hands_and_every_other_end_reads_as_before()
+ {
+    use super::commands::Parted;
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let end = |ordinal: u64| state::read(dir, &record_name("end", ordinal)).unwrap();
+    let failed = |ordinal: u64| {
+        format!(
+            "{{\"cycle\":4,\"form\":1,\"ordinal\":{ordinal},\"run\":\"made-run-1\",\"status\":1}}\n"
+        )
+    };
+    let lost = "Exit::Rerun(ControllerEvent): DeviceRequest";
+    let parted = |clean: bool, cause: &str| Parted {
+        clean,
+        cause: Some(cause.to_owned()),
+    };
+    started(&scratch.held_at(dir), 1);
+    assert_eq!(owned(&base, 1, |_| parted(false, lost)), 1);
+    let caused = concat!(
+        "{\"cause\":\"Exit::Rerun(ControllerEvent): DeviceRequest\",\"cycle\":4,\"form\":1,\"ordinal\":1,",
+        "\"run\":\"made-run-1\",\"status\":1}\n"
+    );
+    assert_eq!(end(1).as_deref(), Some(caused));
+    assert_eq!(end_status(dir, 1, &base), Ok(Some(1)));
+
+    started(&scratch.held_at(dir), 2);
+    assert_eq!(owned(&base, 2, |_| false), 1);
+    assert_eq!(end(2), Some(failed(2)), "a tenure that hands no cause");
+
+    started(&scratch.held_at(dir), 3);
+    assert_eq!(owned(&base, 3, |_| parted(false, &"c".repeat(257))), 1);
+    assert_eq!(end(3), Some(failed(3)), "a cause above the record's bound");
+
+    started(&scratch.held_at(dir), 4);
+    assert_eq!(owned(&base, 4, |_| parted(false, "")), 1);
+    assert_eq!(end(4), Some(failed(4)), "an empty cause");
+
+    started(&scratch.held_at(dir), 5);
+    let open = open_record(&base, 5, &opened(Opened::Warm));
+    let exit = owned(&base, 5, |lock| {
+        let held = scratch.held_at(dir);
+        state::publish(&held, &record_name("open", 5), open.as_bytes()).unwrap();
+        drop(lock);
+        parted(true, lost)
+    });
+    let clean = "{\"cycle\":4,\"form\":1,\"ordinal\":5,\"run\":\"made-run-1\",\"status\":0}\n";
+    assert_eq!(
+        (exit, end(5).as_deref()),
+        (0, Some(clean)),
+        "a clean tenure states no cause"
+    );
+}

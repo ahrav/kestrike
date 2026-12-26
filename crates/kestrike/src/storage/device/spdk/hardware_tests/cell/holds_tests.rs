@@ -600,6 +600,7 @@ impl Stood {
             event: Event::Plain,
             arm: Arm::Event,
             peer: None,
+            boundary: None,
         };
         let stood = Self {
             scratch,
