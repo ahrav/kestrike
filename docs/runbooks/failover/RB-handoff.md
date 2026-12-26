@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 64 |
+| Revision | 65 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -712,10 +712,11 @@
   A target that completes no read at its tenure keeps `entries.served` at 0: the action then stays unreleased
   whatever else holds. Until its release the action keeps its slot, the gate refuses a `Start`, a `Rollback` and a
   further `Handoff` of the same host `busy`, and past `{wave_progress_us}` it halts `progress-unverified`
-  ([RB-wave](RB-wave.md) step 5). A target whose load's members have all ended reads so where no read completes:
-  `entries.served` 0 beside an `entries.retention` with `installed` 0, `omitted` 0 and `expired` above 0. It halts for
-  want of progress and not as load damage: record the three counts with the halt, and follow RB-wave step 5 for
-  `progress-unverified`. On this tree the enrollment is behind `StandbyGate`. An operator's zone hold
+  ([RB-wave](RB-wave.md) step 5).
+
+  A target whose load's members have all ended. Nothing is built for this state, and the gate reads it by its standing conditions. A target whose load installed nothing and omitted nothing is released behind one completed read at its current tenure, `entries.served` above 0 in its entry at the record's tenure (condition 4), which may be a read of a refill, where every other condition of the release holds. A target that nobody reads halts `progress-unverified` on the first tick past `{wave_progress_us}` from the action's admission; `entries.retention.expired` above 0 beside `installed` 0 and `omitted` 0 says that its members had ended, and the same account with `omitted` above 0 halts `load-damage`, whatever the target served. Record the three counts and `entries.served` with the halt. The act is the act of RB-wave step 5 for a shard whose members have all ended, in its order: ahead of any put, `expired` read against the lifetimes that the shard's clients set, with an escalation and no put and no `Resume` where they do not explain it; a read of the shard, by its clients or by the operator's own put and get under the shard's one kept key, which no client names, in the form that step gives, with no INVALIDATE of that key behind it; a sealed report of the target that shows `entries.served` above 0 in its entry at the record's current tenure; and then the `Resume` (RB-wave step 6). At a handoff the read has to reach the target: a read that the former owner counted, a get that ends `Missing`, a put that is refused and a read that an entry at an earlier tenure counts release nothing. For a target whose load installed members the gate reads the same condition, a completed read of a recovered entry or of a refill; this step states that as the gate's behavior on this tree, and the put and the get are the act for a load that installed nothing and omitted nothing, and for no other. A release behind a read of a refill is recorded as that, and it is no warm recovery of the shard and counts as none. A member that ends behind the load counts in `installed` and is not told by `expired`, and no alarm row reads the count.
+
+  On this tree the enrollment is behind `StandbyGate`. An operator's zone hold
   set behind the request takes nothing back: under `holds.operator` a moved shard whose next standby needs a new
   attach, as it does behind a `draining` former owner, waits for that standby as
   [RB-zone-hold](RB-zone-hold.md) step 2 reads its row, and its action stays unreleased until the hold clears.

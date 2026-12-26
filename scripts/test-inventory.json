@@ -1505,6 +1505,7 @@
             "failover::rollout::tests::rules::a_retry_takes_its_serving_host_s_report_at_its_own_admission_as_its_baseline",
             "failover::rollout::tests::rules::a_retry_waits_for_its_admission_checks_and_its_authorization",
             "failover::rollout::tests::rules::a_retry_waits_while_the_record_moved_off_the_action_s_tenure",
+            "failover::rollout::tests::rules::a_shard_whose_members_have_all_ended_is_released_behind_one_completed_read_at_the_record_s_tenure",
             "failover::rollout::tests::rules::a_slot_whose_members_have_all_ended_halts_for_want_of_progress_and_not_as_load_damage",
             "failover::rollout::tests::rules::a_stale_start_of_an_earlier_color_leaves_the_installed_wave",
             "failover::rollout::tests::rules::a_start_names_its_zone_target_color_and_validity",
