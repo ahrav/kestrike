@@ -819,13 +819,13 @@ fn grouped(token: &str, rest: &str) -> String {
     )
 }
 
-/// `member` is [`member_within`] with a wait of ten seconds for `marker`.
+/// The wait for the marker of a member. It begins at the return of the stand-in's start and spans
+/// the start of the member by the stand-in's shell, which beside other cases can outlast a job's
+/// limit, so it runs far past any such start. A marker that stands ends the wait at once.
 #[cfg(target_os = "linux")]
-fn member(marker: &Path, token: &str) -> Result<crate::process_support::Pinned, String> {
-    member_within(marker, token, Duration::from_secs(10))
-}
+const STARTED: Duration = Duration::from_secs(600);
 
-/// `member_within` waits up to `wait` for `marker` and pins the one process it names through a
+/// `member` waits up to [`STARTED`] for `marker` and pins the one process it names through a
 /// process descriptor. The pin holds where the process carries `token`, runs, and still has the
 /// record it wrote, in the process group its parent leads. Every later read of the member, and
 /// the SIGKILL of the pin's drop, goes through that descriptor.
@@ -835,16 +835,12 @@ fn member(marker: &Path, token: &str) -> Result<crate::process_support::Pinned, 
 /// A sentence that opens with `setup:` for a marker that stays away and for a process that is
 /// another than the case's running member. A refused process keeps running.
 #[cfg(target_os = "linux")]
-fn member_within(
-    marker: &Path,
-    token: &str,
-    wait: Duration,
-) -> Result<crate::process_support::Pinned, String> {
+fn member(marker: &Path, token: &str) -> Result<crate::process_support::Pinned, String> {
     use crate::process_support::{Pinned, records};
 
     let begun = std::time::Instant::now();
     while !marker.exists() {
-        if begun.elapsed() >= wait {
+        if begun.elapsed() >= STARTED {
             return Err(format!("setup: no member published {}", marker.display()));
         }
         thread::sleep(Duration::from_millis(1));
@@ -930,13 +926,6 @@ fn a_member_pin_refuses_a_process_without_the_token_and_leaves_it_running() {
     );
 }
 
-/// The wait for the marker of a member whose job is to run into its limit. The marker follows the
-/// start of the stand-in and the start of its member, and a start through `fork` beside other
-/// cases returns only once the children that their threads forked meanwhile have run their
-/// programs or ended, so the wait runs far past their lives.
-#[cfg(target_os = "linux")]
-const STARTED: Duration = Duration::from_secs(600);
-
 /// The stand-in's shell and its member make up the job's process group at the limit. The member
 /// ignores SIGTERM, so it ends by the group's SIGKILL. The case pins the member while the job
 /// runs and reads its end through that pin, well ahead of the end of the member's `sleep`.
@@ -959,7 +948,7 @@ fn the_limit_stops_the_process_group_of_a_pooled_job() {
     super::super::tests::script(&quint, &grouped(&token, "wait"));
     let limit = Duration::from_secs(2);
     let mut child = leader(&quint, &scratch.0);
-    let pinned = member_within(&scratch.0.join("member"), &token, STARTED);
+    let pinned = member(&scratch.0.join("member"), &token);
     let at = std::time::Instant::now();
     let outcome = if pinned.is_ok() {
         led(&mut child, limit, &|| None, &mut crate::process::pidfd)
