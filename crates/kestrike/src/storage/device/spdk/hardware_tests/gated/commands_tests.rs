@@ -2073,6 +2073,10 @@ pub(super) mod custody {
                     "WORKLOAD_SHA256",
                     super::super::super::cell::tools::sha256_of(WORKLOAD),
                 ),
+                (
+                    "IMAGE_SHA256",
+                    super::super::super::cell::tools::built().unwrap(),
+                ),
             ];
             let mut vars: HashMap<String, String> = (given.into_iter())
                 .map(|(name, value)| (Reader::name(name), value))

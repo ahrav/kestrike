@@ -88,6 +88,8 @@ pub(crate) fn launch_data(vars: &mut HashMap<String, String>, workload: &[u8]) {
     vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
     let chosen = super::tools::sha256_of(workload);
     vars.insert("KESTRIKE_CELL_WORKLOAD_SHA256".to_owned(), chosen);
+    let image = super::tools::built().unwrap();
+    vars.insert("KESTRIKE_CELL_IMAGE_SHA256".to_owned(), image);
 }
 
 fn vars(state: &std::path::Path) -> HashMap<String, String> {
@@ -4079,6 +4081,109 @@ fn the_owner_s_digest_check_names_its_variable_for_an_unset_a_malformed_and_anot
     let another =
         format!("{NAME}: the owner of start 1 admitted another workload than start chose it by");
     assert_eq!(held(Some(other.as_bytes())), Err(another));
+}
+
+#[test]
+fn the_owner_s_image_check_names_its_variable_for_an_unset_a_malformed_and_another_value() {
+    use super::commands::same_image;
+    const NAME: &str = "KESTRIKE_CELL_IMAGE_SHA256";
+    let own = super::tools::built().unwrap();
+    let held = |value: Option<&str>| {
+        let var = |asked: &str| {
+            assert_eq!(asked, NAME, "the check reads its own variable alone");
+            value.map(std::ffi::OsString::from)
+        };
+        same_image(&var, 1, super::tools::built)
+    };
+    assert_eq!(held(Some(&own)), Ok(()), "start's own executable");
+    let upper = own.to_ascii_uppercase();
+    assert_ne!(upper, own, "the digest holds a letter");
+    let rows = [
+        (None, "unset"),
+        (Some(String::new()), "empty"),
+        (Some(upper), "upper-case digits"),
+        (Some(own[..63].to_owned()), "one digit short"),
+        (Some(format!("{own}0")), "one digit long"),
+        (Some(format!("{own}\n")), "a line feed behind the digits"),
+    ];
+    for (value, row) in rows {
+        assert_eq!(held(value.as_deref()), Err(NAME.to_owned()), "{row}");
+    }
+    let other = loaded_digest();
+    assert_ne!(other, own);
+    let another = |ordinal: u64| {
+        let why = "runs another executable than start ran from";
+        Err(format!("{NAME}: the owner of start {ordinal} {why}"))
+    };
+    assert_eq!(
+        held(Some(&other)),
+        another(1),
+        "another file's digest in the variable"
+    );
+    let var = |_: &str| Some(std::ffi::OsString::from(&own));
+    let replaced = same_image(&var, 4, || Ok(other.clone()));
+    assert_eq!(
+        replaced,
+        another(4),
+        "a file replaced at the path behind start's read"
+    );
+    let unread = same_image(&var, 4, || Err(std::io::ErrorKind::PermissionDenied.into()));
+    let named = format!("{NAME}: the owner's image: PermissionDenied");
+    assert_eq!(unread, Err(named));
+}
+
+#[test]
+fn the_owner_refuses_another_executable_than_start_ran_from_ahead_of_its_workload_and_its_entry() {
+    let source = include_str!("commands.rs");
+    let (_, body) = source.split_once("\npub(crate) fn owner_by(").unwrap();
+    let (body, _) = body.split_once("\n}\n").unwrap();
+    let body = crate::oracle::guard_tests::tokens(body).concat();
+    let order = [
+        "exercise.base.launch=Reader(var).launch()?;",
+        "same_image(var,ordinal,super::tools::built)?;",
+        "letworkload=admitted_workload(&exercise)?;",
+        "letheld=entered_state(&exercise.base.state,owner,launch)?;",
+        "letbinder=kind(binder(&exercise.base),Some(&word))?;",
+        "started(&exercise.base.state,ordinal,&exercise.base)?;",
+    ];
+    let places: Vec<usize> = (order.iter())
+        .map(|step| {
+            assert_eq!(body.matches(step).count(), 1, "{step}: {body}");
+            body.find(step).unwrap()
+        })
+        .collect();
+    assert!(places.is_sorted(), "{places:?}: {body}");
+
+    let host = super::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        println!("not run: the owner's guards need the host's PID namespace");
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
+    let (scratch, mut vars) = launchable_in(private_scratch());
+    let state = scratch.path().join("state");
+    launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
+    let own = vars["KESTRIKE_CELL_IMAGE_SHA256"].clone();
+    assert_eq!(own, super::tools::built().unwrap());
+    let stood = tree(&state);
+    for (value, row) in [(Some(loaded_digest()), "another digest"), (None, "unset")] {
+        match value {
+            Some(value) => vars.insert("KESTRIKE_CELL_IMAGE_SHA256".to_owned(), value),
+            None => vars.remove("KESTRIKE_CELL_IMAGE_SHA256"),
+        };
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        let mut served = 0;
+        let exit = owner_as(&var, (euid(), (0, &host)), |_, _, _, _| {
+            served += 1;
+            0
+        });
+        assert_eq!((exit, served), (2, 0), "{row}: the owner serves nothing");
+        assert_eq!(
+            tree(&state),
+            stood,
+            "{row}: the state directory as it stood"
+        );
+    }
 }
 
 /// The fixture workload and a second valid one of its kind and capacity. The second's larger class gives its shape
@@ -15917,6 +16022,13 @@ fn a_kind_s_variables_replace_no_launch_data_of_start_in_the_unit_s_environment(
         ),
         (1, 1),
         "{ahead:?}"
+    );
+    let image = super::tools::built().unwrap();
+    let image = format!("--setenv=KESTRIKE_CELL_IMAGE_SHA256={image}");
+    assert_eq!(
+        (named("--setenv=KESTRIKE_CELL_IMAGE_SHA256"), whole(&image)),
+        (1, 1),
+        "the SHA-256 of start's own executable: {ahead:?}"
     );
     assert_eq!(
         (

@@ -59,6 +59,7 @@ use crate::storage::test_platform::TestPlatform;
 const ORDINAL: &str = "ORDINAL";
 /// The unit variable that carries the SHA-256 of the workload snapshot `start` chose the owner by.
 const CHOSEN: &str = "WORKLOAD_SHA256";
+const IMAGE: &str = "IMAGE_SHA256";
 const WITHHELD: [&str; 3] = ["EVENT", "PEER_OPEN", "PEER_LEDGER"];
 const ARM: &str = "ARM";
 const LAUNCHED: [&str; 2] = ["LAUNCH", "STATE_ID"];
@@ -392,7 +393,7 @@ pub(crate) fn passed_once(var: Var<'_>) -> impl Fn(&str) -> Option<std::ffi::OsS
 }
 
 fn owned_names() -> impl Iterator<Item = String> {
-    let cell = PASSED.iter().chain(&WITHHELD).chain([&ORDINAL, &CHOSEN]);
+    let cell = (PASSED.iter().chain(&WITHHELD)).chain([&ORDINAL, &CHOSEN, &IMAGE]);
     let cell = cell.chain(&LAUNCHED);
     cell.map(|short| Reader::name(short))
         .chain([NO_IOMMU.to_owned()])
@@ -425,6 +426,23 @@ pub(crate) fn chosen(var: Var<'_>, ordinal: u64, loaded: &str) -> Result<(), Str
         return Err(format!(
             "{}: the owner of start {ordinal} admitted another workload than start chose it by",
             Reader::name(CHOSEN)
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn same_image(
+    var: Var<'_>,
+    ordinal: u64,
+    own: impl FnOnce() -> std::io::Result<String>,
+) -> Result<(), String> {
+    let passed = Reader(var).text(IMAGE)?;
+    Reader::held(IMAGE, digest_formed(&passed))?;
+    let named = Reader::name(IMAGE);
+    let own = own().map_err(|error| format!("{named}: the owner's image: {:?}", error.kind()))?;
+    if passed != own {
+        return Err(format!(
+            "{named}: the owner of start {ordinal} runs another executable than start ran from"
         ));
     }
     Ok(())
@@ -1826,6 +1844,7 @@ pub(crate) fn owner_by(
     commanded(var, (owner, caller), |mut exercise| {
         let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
             exercise.base.launch = Reader(var).launch()?;
+            same_image(var, ordinal, super::tools::built)?;
             super::exercise::stoppable::<Spdk<'_, '_>>(exercise.base.limit_s)?;
             let workload = admitted_workload(&exercise)?;
             let loaded = sha256_of(&workload);
@@ -2467,6 +2486,13 @@ pub(crate) fn submitted(
 ) -> Result<(), Vec<String>> {
     let dir = base.state.as_path();
     let mut env = unit_env(var, ordinal, workload_sha256);
+    let image = super::tools::built()
+        .map_err(|error| format!("start's own executable is unread: {:?}", error.kind()));
+    env.extend(
+        image
+            .iter()
+            .map(|image| (Reader::name(IMAGE), image.clone())),
+    );
     env.extend(base.launch.iter().flat_map(Launch::passed));
     env.extend(kind_env(binder.passed()));
     if no_iommu_allowed() {
@@ -2481,8 +2507,9 @@ pub(crate) fn submitted(
     let unit = unit_name(base, ordinal);
     let launch = (env.as_slice(), unset.as_slice());
     let lane = (binder.case(), super::subcommands::started());
-    let words =
-        passable(&env).and_then(|()| cased_words(&unit, base.limit_s, launch, executable, lane));
+    let words = (image.map(drop))
+        .and_then(|()| passable(&env))
+        .and_then(|()| cased_words(&unit, base.limit_s, launch, executable, lane));
     let ran = words
         .map_err(Unlaunched::Unstarted)
         .and_then(|words| units.run(&words));
