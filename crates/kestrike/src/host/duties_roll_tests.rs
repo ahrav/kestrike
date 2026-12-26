@@ -36,6 +36,11 @@ pub(super) fn stopped_open() -> bool {
 
 thread_local! {
     static RESUMED: Cell<Option<Resume>> = const { Cell::new(None) };
+    static LEAST_US: Cell<u64> = const { Cell::new(0) };
+}
+
+pub(super) fn least_us() -> u64 {
+    LEAST_US.with(Cell::get)
 }
 
 pub(super) fn resumed(reason: Resume) {
@@ -380,6 +385,8 @@ fn unnamed_until_the_bound() -> Vec<String> {
     let volume = warm_volume_certified(0);
     let standby = shard_record(&volume.0).standby;
     assert!(standby.is_some(), "the fixture names a standby");
+    let reach = shard_record(&volume.0).reach;
+    assert_eq!(reach, crate::failover::records::Reach::Shared, "premise");
     designate(&volume.0, None);
     STARTED.with(|cell| cell.set(None));
     let failures = RefCell::new(Vec::new());
@@ -2014,7 +2021,7 @@ fn control_an_open_that_stops_on_a_full_region_stalls_the_next_tenure() {
 /// with no suffix of its own and exits by `trigger` on its confirmed record: the bound roll for
 /// [`Trigger::Closed`], an authenticated restart request for [`Trigger::RequestedClosed`]. The next tenure then
 /// publishes, reopens its log and acknowledges mutations, with every earlier acknowledged object served.
-fn a_closed_log_tenure_out_of_slots(trigger: Trigger) -> Result<u64, String> {
+fn a_closed_log_tenure_out_of_slots(trigger: Trigger, least_us: u64) -> Result<u64, String> {
     use super::capture::STALE_EPOCH;
     crate::host::serve::tests::inline(|| {
         let mut volume = warm_volume_certified(0);
@@ -2028,7 +2035,9 @@ fn a_closed_log_tenure_out_of_slots(trigger: Trigger) -> Result<u64, String> {
         let acknowledged = reached.fills + reached.removals;
         reset();
         STALE_EPOCH.with(|stale| stale.set(true));
+        LEAST_US.with(|least| least.set(least_us));
         let rolled = run_cycle(volume, &mut held, &mut choices, &mut reached, Some(trigger));
+        LEAST_US.with(|least| least.set(0));
         STALE_EPOCH.with(|stale| stale.set(false));
         let (volume, _, _) = rolled.map_err(|failure| match resumed_reason() {
             Some(reason) => format!("{failure}; the exit resumed {reason:?}"),
@@ -2065,7 +2074,7 @@ fn a_closed_log_tenure_out_of_slots(trigger: Trigger) -> Result<u64, String> {
 
 #[test]
 fn a_closed_log_tenure_out_of_slots_rolls_and_the_next_tenure_reopens() {
-    let mutations = a_closed_log_tenure_out_of_slots(Trigger::Closed)
+    let mutations = a_closed_log_tenure_out_of_slots(Trigger::Closed, 0)
         .unwrap_or_else(|failure| panic!("{failure}"));
     assert!(mutations > 0, "the next tenure acknowledged mutations");
 }
@@ -2075,7 +2084,7 @@ fn a_closed_log_tenure_out_of_slots_rolls_and_the_next_tenure_reopens() {
 /// record and restarts where it would otherwise seal, certify the predecessors' end against the cut and resume `cut`.
 #[test]
 fn a_requested_restart_on_a_closed_log_out_of_slots_confirms_and_restarts() {
-    let mutations = a_closed_log_tenure_out_of_slots(Trigger::RequestedClosed)
+    let mutations = a_closed_log_tenure_out_of_slots(Trigger::RequestedClosed, 0)
         .unwrap_or_else(|failure| panic!("{failure}"));
     assert!(mutations > 0, "the next tenure acknowledged mutations");
 }
@@ -2083,7 +2092,7 @@ fn a_requested_restart_on_a_closed_log_out_of_slots_confirms_and_restarts() {
 #[test]
 fn control_closed_log_evidence_fed_only_at_its_slot_resumes_the_requested_restart_cut() {
     let stalled = with_plant(Plant::UnopenedAtItsSlot, || {
-        a_closed_log_tenure_out_of_slots(Trigger::RequestedClosed)
+        a_closed_log_tenure_out_of_slots(Trigger::RequestedClosed, 0)
     });
     let failure = stalled.expect_err("FP-HAND-09: the planted driver restarted");
     assert!(
@@ -2096,8 +2105,84 @@ fn control_closed_log_evidence_fed_only_at_its_slot_resumes_the_requested_restar
 fn control_a_machine_requiring_an_own_suffix_stalls_the_closed_log_tenure() {
     use crate::failover::planned::machine::tests::{Plant, with_plant};
     let stalled = with_plant(Plant::OwnSuffixRequired, || {
-        a_closed_log_tenure_out_of_slots(Trigger::Closed)
+        a_closed_log_tenure_out_of_slots(Trigger::Closed, 0)
     });
     let failure = stalled.expect_err("FP-HAND-09: the planted machine passed");
     assert!(failure.contains("stalled"), "{failure}");
+}
+
+#[test]
+fn a_closed_log_roll_waits_for_the_least_period_from_the_open() {
+    let held = a_closed_log_tenure_out_of_slots(Trigger::Closed, u64::MAX);
+    let failure = held.expect_err("the closed-log roll started inside its least period");
+    assert!(failure.contains("stalled"), "{failure}");
+    assert_eq!(started_kind(), None, "{failure}");
+}
+
+#[test]
+fn a_restart_request_at_the_bound_over_a_shared_record_that_names_no_standby_resumes_standby() {
+    use super::step_tests::Churn;
+    use crate::failover::planned::Kind;
+    use crate::failover::records::Reach;
+    use crate::failover::takeover::tests::designate;
+    use crate::storage::warm_sim::region;
+
+    let volume = warm_volume_certified(0);
+    designate(&volume.0, None);
+    let before = shard_record(&volume.0);
+    assert_eq!(
+        (before.reach, before.standby),
+        (Reach::Shared, None),
+        "premise"
+    );
+    reset();
+    let (exit, after, refused) = staged_over(volume, |mut stage| {
+        let store = stage.store.clone();
+        let storage = stage.storage;
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER)))
+            .requesting(super::transfer_tests::key(), deadline());
+        let mut churn = Churn::new();
+        let (mut asked, mut held) = (false, 0_u32);
+        let stop = Cell::new(false);
+        let (ended, _) = stage.serve_until(
+            |_, _, halt| {
+                if stop.get() {
+                    halt.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if duties.open() != super::Open::Opened {
+                    return exit;
+                }
+                let recorded = storage.with_suffix(|log| log.recorded()).unwrap();
+                let head = storage.with_suffix(|log| log.head()).unwrap();
+                if churn.refusing < 4 || head != recorded.start + region() {
+                    churn.step(owner, storage, now);
+                    return exit;
+                }
+                if !asked {
+                    let record = shard_record(&store);
+                    let bytes = super::transfer_tests::sealed(&record, Kind::Restart, 1);
+                    duties.deliver(&bytes);
+                    asked = true;
+                }
+                held += 1;
+                stop.set(held > 2_000);
+                exit
+            },
+        );
+        (ended.exit, shard_record(&store), churn.refusing)
+    });
+    assert!(refused >= 4, "the tenure stood at its bound");
+    assert_eq!(
+        (exit, resumed_reason()),
+        (Exit::Stopped, Some(Resume::Standby))
+    );
+    assert_eq!(started_kind(), Some(ExitKind::Restart));
+    assert_eq!(
+        (after.attempts, after.standby),
+        (before.attempts + 1, None),
+        "the restart's own bump alone"
+    );
 }

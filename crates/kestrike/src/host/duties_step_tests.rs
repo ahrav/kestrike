@@ -964,7 +964,7 @@ pub(super) fn run_cycle_as(
         let policy = roll.map_or(1_000_000, Trigger::period);
         let mut duties = step_duties_for(&stage, Some(policy_every(policy)), identity.host);
         if roll.is_some_and(|roll| roll != Trigger::Abrupt && roll != Trigger::RequestedClosed) {
-            duties = duties.rolling(super::roll_tests::deadline(), 0);
+            duties = duties.rolling(super::roll_tests::deadline(), super::roll_tests::least_us());
         }
         if requested {
             duties = duties.requesting(super::transfer_tests::key(), super::roll_tests::deadline());
