@@ -864,6 +864,7 @@ fn a_last_scope_is_counted_and_spliced_by_the_build_that_compiles_it_alone() {
         let source = scratch.0.join("src");
         std::fs::create_dir(&source).unwrap();
         let padding = "/".repeat(3 << 20);
+        let wide = format!("{padding}\n");
         let text = format!(
             "mod cpu {{\n    #![cfg(target_arch = \"{}\")]\n    include!(\"wide.rs\");\n{padding}\n}}\nmod cpu {{\n    #[test]\n    fn t() {{}}\n{padding}\n}}\n",
             other(arch).name()
@@ -872,7 +873,7 @@ fn a_last_scope_is_counted_and_spliced_by_the_build_that_compiles_it_alone() {
             &scratch,
             &[
                 ("src/lib.rs", text.as_bytes()),
-                ("src/wide.rs", padding.as_bytes()),
+                ("src/wide.rs", wide.as_bytes()),
             ],
         );
         let (_, read) = placed_root(&scratch.0, false).unwrap().unwrap();

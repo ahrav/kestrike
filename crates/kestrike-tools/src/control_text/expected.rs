@@ -21,7 +21,8 @@
 //! line of an included file that opens with `#!` and no `[`, so nothing spelled on it is read
 //! and nothing it opens runs on, and a
 //! line comment that ends the file with no line feed runs on
-//! through the rest of the call's line. A carriage return with no line feed behind it, of a root
+//! through the rest of the call's line in the walk over a package's roots, where a read from
+//! one root refuses such a file. A carriage return with no line feed behind it, of a root
 //! or a module file, stands in the text as a line feed, where the compiler ends no line comment
 //! at one. The read rests on the case
 //! `no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return`, which fails where a

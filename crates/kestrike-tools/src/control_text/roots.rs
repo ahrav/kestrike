@@ -186,6 +186,16 @@ pub(super) fn sibling_text(mut file: File, read: &mut u64) -> io::Result<String>
     Ok(text.strip_prefix(MARK).unwrap_or(text).to_owned())
 }
 
+/// Whether `text` ends in a line comment with no line feed behind it. In the place of its
+/// include, such a comment runs on through the rest of the include's line, where the build
+/// reads the tokens of that line.
+fn trails_a_line_comment(text: &str) -> bool {
+    let last = lexemes(text).pop();
+    last.is_some_and(|(kind, start, end)| {
+        kind == Lexeme::Comment && end == text.len() && text[start..].starts_with("//")
+    })
+}
+
 /// `closed` replaces each `\r\n` with `\n` and returns the resulting text, or `None` if a block
 /// comment stays open at the text's end.
 fn closed(text: &str) -> Option<String> {
@@ -451,7 +461,10 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, Pa
 /// include it takes whose file it cannot read: one that is absent or no regular file,
 /// resolves outside `package`, fails to open or to read, holds more than [`LIMIT`] bytes or
 /// bytes outside UTF-8. An include inside a scope the splice does not take, a module the
-/// walk's build leaves out among them, is not opened and refuses nothing.
+/// walk's build leaves out among them, is not opened and refuses nothing. A strict `walk`
+/// refuses the same way a sibling that ends in a line comment with no line feed behind it:
+/// in the place of its include the comment would run on through the rest of the include's
+/// line, and hide from the reader what the build reads there.
 ///
 /// The read is bound in its work as in its result. A sibling file is opened and read once,
 /// whatever the count of its includes and whether its text is spliced or left as written,
@@ -593,6 +606,11 @@ impl Siblings {
         };
         if self.strict && found.as_deref().is_some_and(interpreter_runs_on) {
             return Err(run_on(&file));
+        }
+        if self.strict && found.as_deref().is_some_and(trails_a_line_comment) {
+            let words = "the file ends in a line comment with no line feed behind it, which \
+                         would run on through the rest of its include's line";
+            return Err(self.unspliced(&file, &words));
         }
         let read = found.map(|mut body| {
             let returned = lone_return(&body);

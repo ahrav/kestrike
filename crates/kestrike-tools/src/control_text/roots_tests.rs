@@ -808,7 +808,7 @@ fn a_strict_splice_charges_each_sibling_file_it_reads_spliced_or_left_as_written
     fs::create_dir_all(&source).unwrap();
     let root = source.join("lib.rs");
     let limit: usize = 8 << 20;
-    let list = format!("mod child;\n{}", "/".repeat(limit / 2));
+    let list = format!("mod child;\n{}\n", "/".repeat(limit / 2));
     for name in ["first.rs", "second.rs"] {
         fs::write(source.join(name), &list).unwrap();
     }
@@ -1177,4 +1177,41 @@ fn a_splice_charges_the_bytes_of_a_sibling_it_leaves_as_written_for_its_encoding
     let refused = crate_roots(&package).unwrap_err();
     assert_eq!(refused.path(), source.join("lib.rs"));
     assert_eq!(refused.error().kind(), std::io::ErrorKind::FileTooLarge);
+}
+
+/// A line comment that ends a sibling with no line feed runs on, in the spliced text,
+/// through the rest of the include's line: an attribute there, which gates the item on the
+/// next line in the build, is a comment's text to the reader. A strict splice refuses such
+/// a sibling with its path, so the module below is credited in no build that leaves it out;
+/// the same sibling with its line feed, or with a block comment at its end, is spliced, and
+/// the gate is weighed.
+#[test]
+fn a_strict_splice_refuses_a_sibling_that_ends_in_a_line_comment_with_no_line_feed() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start};
+
+    let scratch = Scratch::new("sibling-comment-end");
+    let source = scratch.0.join("crates/k/src");
+    fs::create_dir_all(&source).unwrap();
+    let (lib, part) = (source.join("lib.rs"), source.join("part.rs"));
+    let root = "include!(\"part.rs\"); #[cfg(any())]\nmod gone {\n    #[test]\n    fn t() {}\n}\n";
+    fs::write(&lib, root).unwrap();
+    let k = OsStr::new("k");
+    fs::write(&part, "fn helper() {}\n// end").unwrap();
+    let mut reader = Reader::new(&scratch.0);
+    let refused = reader
+        .declares_test_from("gone::t", k, Start::Library)
+        .unwrap_err();
+    assert_eq!(refused.path(), part);
+    assert_eq!(refused.error().kind(), std::io::ErrorKind::InvalidData);
+    let words = refused.error().to_string();
+    assert!(words.contains(&lib.display().to_string()), "{words}");
+    assert!(words.contains("ends in a line comment"), "{words}");
+    for closed in ["fn helper() {}\n// end\n", "fn helper() {}\n/* end */"] {
+        fs::write(&part, closed).unwrap();
+        let mut reader = Reader::new(&scratch.0);
+        let read = reader.declares_test_from("gone::t", k, Start::Library);
+        assert!(!read.unwrap(), "{closed:?}");
+    }
 }
