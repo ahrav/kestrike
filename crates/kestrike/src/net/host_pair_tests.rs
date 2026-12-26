@@ -702,10 +702,16 @@ fn serve_the_volume<'e>(
 }
 
 /// Streams record `n`'s `bytes` into `fill` through `owner` until the fill
-/// reads ready, every unit of the record written. While bytes remain, a pass
-/// hands the owner's receive the bytes not yet taken. Each pass then runs
-/// `turn`, which polls the owner, behind whatever its device needs to end
-/// commands, and bounds the fill.
+/// reads ready, every unit of the record written. A pass hands the owner's
+/// receive the bytes not yet taken, which is an empty slice once every byte
+/// is taken, and then runs `turn`, which polls the owner, behind whatever its
+/// device needs to end commands, and bounds the fill.
+///
+/// A submit the volume refuses for want of a write slot leaves its segment
+/// staged, and the receive that takes the record's last byte returns `Ok` all
+/// the same. Only a later receive submits a staged segment: `fill_progress`
+/// observes, and `poll` applies the terminals of submitted commands. So the
+/// receive runs in every pass, with no input once every byte is taken.
 ///
 /// # Panics
 ///
@@ -723,13 +729,11 @@ fn fill_record<'s, 'a, 'm, D: Disk, T: Datagrams<'a>>(
             !owner.fill_progress(fill).failed,
             "every write of record {n} succeeds"
         );
-        if taken < bytes.len()
-            && let Ok(count) = owner.receive_fill(
-                fill,
-                &bytes[taken..],
-                &mut WorkBudget::with_io(0, usize::MAX, usize::MAX),
-            )
-        {
+        if let Ok(count) = owner.receive_fill(
+            fill,
+            &bytes[taken..],
+            &mut WorkBudget::with_io(0, usize::MAX, usize::MAX),
+        ) {
             taken += count;
         }
         turn(owner);
