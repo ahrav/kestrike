@@ -3375,6 +3375,7 @@
             "host::first_end_tests::a_late_landing_of_an_outstanding_activation_write_changes_nothing_the_restart_reads",
             "host::first_end_tests::a_restart_completes_and_serves_after_a_failed_activation_write_whose_process_exited",
             "host::first_end_tests::a_restart_s_first_write_meets_a_fault_of_every_write",
+            "host::first_end_tests::a_start_behind_a_first_start_that_exited_between_its_bump_and_its_acquire_parks_unheld_and_sends_no_register_or_acquire",
             "host::gate::tests::a_table_of_forty_slots_starts_under_the_serving_gate_with_thirty_two_puts_beside_eight_read_backed_slots",
             "host::incarnation::tests::a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to_the_record",
             "host::incarnation::tests::a_bring_up_held_on_a_refused_warm_load_is_followed_by_exactly_one_fall_back",
