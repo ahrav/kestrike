@@ -127,6 +127,10 @@ pub fn judge(health: &Health, now: u64) -> Verdict {
         _ => None,
     };
     report.insert("stale".into(), stale.map_or("unknown".into(), Value::from));
+    // The seconds a reader would otherwise take from `written` and a clock
+    // of its own, to learn for how long the runner has written no record.
+    let age = health.written.and_then(|written| now.checked_sub(written));
+    report.insert("age".into(), age.map_or("unknown".into(), Value::from));
     let mut critical = Vec::new();
     let mut warning = Vec::new();
     if health.format != Some(1) {
@@ -436,6 +440,29 @@ mod tests {
             assert_eq!(verdict.code, 2);
             assert_eq!(verdict.report["reasons"], json!(["stale unknown"]));
         }
+    }
+
+    /// `age` is the whole seconds from the record's `written` to the
+    /// clock's second, whatever the stint length says, and `unknown` for a
+    /// record written ahead of the clock or with no `written`.
+    #[test]
+    fn the_age_is_the_seconds_since_the_record_was_written() {
+        for (now, age) in [
+            (1_000, json!(0)),
+            (1_201, json!(201)),
+            (999, json!("unknown")),
+        ] {
+            assert_eq!(judge(&healthy(), now).report["age"], age, "at {now}");
+        }
+        let mut health = healthy();
+        health.stint_seconds = None;
+        assert_eq!(
+            judge(&health, 1_100).report["age"],
+            100,
+            "a record with no stint length"
+        );
+        health.written = None;
+        assert_eq!(judge(&health, 1_100).report["age"], "unknown");
     }
 
     /// The local reader refuses the positional array of a healthy record,
