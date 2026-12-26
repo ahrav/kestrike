@@ -118,21 +118,28 @@
 //! The delta region holds a block for each of four changes a key, no fewer than the 256 blocks of the suffix
 //! bounds' margins and no more than 1,024, and for every sizing three blocks more, by which the root's unit
 //! rounds the prefix up. A tenure's suffix holds at most the region's blocks from its own start, whatever the
-//! tenure publishes, and under the plan's flush interval of one nanosecond a block is sealed at the poll behind
-//! its first record: the records that one poll gathers, or that wait behind a journal write in flight, share a
-//! block, and one client's changes, a round trip apart, take a block each. A publication, an invalidation, an
-//! eviction and an expiry are each a change, and each is recorded only behind the suffix's opening: the changes
-//! of a fresh tenure ahead of its first publication take no block. So the region bounds the blocks a tenure
-//! records and, for one client's changes behind the opening, their count. At the bound a PUT ends as failed for
-//! object pressure, and maintenance's removals are refused, until the tenure ends: by a roll, which is due 32
-//! blocks ahead of the bound, where one starts, and otherwise by the process's stop. The next incarnation's log
-//! opens behind a checkpoint of its own, which the capture policy starts for the publication the suffix asks,
-//! and its tenure then holds the region's blocks again from the predecessor's end, as far as the shard's
-//! sequence of blocks reaches; a case of this module holds a restart at the bound that takes a PUT again. A
-//! sizing of 256 keys or fewer therefore holds four changes a key of one client in one tenure that does not
-//! roll. A larger sizing, the lab configuration's 1,024 keys among them, takes 1,027 such changes a tenure, and
-//! four changes a key take it one tenure for each 256 keys. The ceiling stands where the warm attach's bounds
-//! fit the start's budget, as the text on that charge above states.
+//! tenure publishes. Under the plan's flush interval of ten milliseconds an open block is sealed at the first
+//! poll at which its first record is that old, and ahead of that when it is full, at a capture's cut, at a
+//! roll's snapshot and where a retirement asks for it: a slot that a recorded removal retired returns its units
+//! behind its block's write, so a retirement that leaves the retired allowance no room for a victim of the
+//! largest charge has the open block sealed at the writer's next stage (SEAL-FOR-ROOM in `storage::allocation`). The
+//! records of one interval, and those that wait behind a journal write in flight, therefore share a block:
+//! one client's changes, a round trip apart, share one, changes more than an interval apart take a block each,
+//! and so do overwrites of the largest object. The records of an open block are not on the device, so a power
+//! cut inside the interval loses them as it loses the records of a block whose write is in flight. A publication,
+//! an invalidation, an eviction and an expiry are each a change, and each is recorded only behind the suffix's
+//! opening: the changes of a fresh tenure ahead of its first publication take no block. So the region bounds
+//! the blocks a tenure records and, for changes more than an interval apart behind the opening, their count. At
+//! the bound a PUT ends as failed for object pressure, and maintenance's removals are refused, until the tenure
+//! ends: by a roll, which is due 32 blocks ahead of the bound, where one starts, and otherwise by the process's
+//! stop. The next incarnation's log opens behind a checkpoint of its own, which the capture policy starts for
+//! the publication the suffix asks, and its tenure then holds the region's blocks again from the predecessor's
+//! end, as far as the shard's sequence of blocks reaches; a case of this module holds a restart at the bound
+//! that takes a PUT again. A sizing of 256 keys or fewer therefore holds four changes a key, however they are
+//! spaced, in one tenure that does not roll. A larger sizing, the lab configuration's 1,024 keys among them,
+//! takes 1,027 changes that stand more than an interval apart in a tenure, and four such changes a key take it
+//! one tenure for each 256 keys. The ceiling stands where the warm attach's bounds fit the start's budget, as
+//! the text on that charge above states.
 //!
 //! A session holds four request slots and a peer's share of the owner's table of eight is four, so the share
 //! refuses no GET that a client's session lets it send once the peer's earlier requests have left the table, and
@@ -259,9 +266,8 @@ const METADATA_CAP: usize = 64;
 /// where one step fits the region.
 const JOURNAL_MIN: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
 /// The changes of one tenure that the delta region is sized for, for each key of the configuration. A tenure's
-/// suffix holds at most the region's blocks from its own start, whatever it publishes, and under [`SUFFIX`] a
-/// block is sealed at the poll behind its first record, so one client's changes behind the suffix's opening take
-/// a block each.
+/// suffix holds at most the region's blocks from its own start, whatever it publishes, and under [`SUFFIX`]
+/// changes more than a flush interval apart behind the suffix's opening take a block each.
 const CHANGES_A_KEY: u64 = 4;
 /// The most delta blocks a layout asks, ahead of those three. A warm attach charges the start's budget
 /// ([`BUDGET`]) the storage's replay bound for each block between the record's cut and the end of its last
@@ -332,10 +338,12 @@ pub const SPDK: SpdkConfig = SpdkConfig {
 pub const BUDGET: usize = 1 << 30;
 /// The intervals of one key a coverage page keeps.
 pub const INTERVALS: usize = 4;
-/// The bounds a tenure's mutation suffix runs under.
+/// The bounds a tenure's mutation suffix runs under. The flush interval of ten milliseconds gathers the records of
+/// changes that arrive inside it into one block of the tenure's region; the module's text on the delta region
+/// states when a block is sealed ahead of it and what a power cut inside it loses.
 pub const SUFFIX: SuffixBounds = SuffixBounds {
     limits: SuffixLimits {
-        flush_ns: 1,
+        flush_ns: 10_000_000,
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 64,

@@ -661,6 +661,21 @@ pub(crate) fn retire_held(
         .then(|| pool.suffix_tail.load(Ordering::Acquire).checked_sub(1))
         .flatten();
     tables.journal().retire(slot, held, counted);
+    // SEAL-FOR-ROOM: a slot that waits for a suffix block returns its units behind that block's write, and an open
+    // block waits its flush interval for more records. Where the allowance beside the retired units no longer holds
+    // a victim of the largest charge and one unit, this retirement asks the delta writer to seal the open block at
+    // its next stage, so the units that stand in the next victim's way wait for the block's write and not for the
+    // interval as well. A storage without watermarks has no allowance to reach and asks for none.
+    let image = &pool.image;
+    if held.is_some()
+        && tables
+            .domain
+            .retired_units
+            .saturating_add(image.largest_units)
+            >= image.retired_limit
+    {
+        pool.suffix_urged.store(true, Ordering::Relaxed);
+    }
     if word::checked(previous) & ABANDONED != 0 {
         pool.telemetry()
             .pending_marks

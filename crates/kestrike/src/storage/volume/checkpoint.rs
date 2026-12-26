@@ -7,11 +7,12 @@
 //!
 //! [`Volume::stage_unit_run`] writes consecutive units in the stage's reserved slot with one command.
 //!
-//! The same cell carries the tenure's suffix blocks, which go first: while a sealed block waits, a unit command
-//! refuses `Busy`. A block write is admitted under the checkpoint-unit kind, its failure keeps the block queued with
-//! its payload for the next stage, which encodes the same bytes (UNIQUE-BLOCK), and only its `Written` terminal,
-//! which the persistence profile makes the block's persistence, advances the log's durable prefix, which the tick
-//! then publishes to the journal words' prefix word (HOLD-UNTIL-DURABLE).
+//! The same cell carries the tenure's suffix blocks, which go first: while a sealed block waits, or a retirement's
+//! request for the open block's seal stands (SEAL-FOR-ROOM in `allocation`), a unit command refuses `Busy`. A
+//! block write is admitted under the checkpoint-unit kind, its failure keeps the block queued with its payload
+//! for the next stage, which encodes the same bytes (UNIQUE-BLOCK), and only its `Written` terminal, which the
+//! persistence profile makes the block's persistence, advances the log's durable prefix, which the tick then
+//! publishes to the journal words' prefix word (HOLD-UNTIL-DURABLE).
 //! `stage_delta` tests the log's pair once, ahead of every use of the log: it gives a block's result and its next stage to a log whose `tenure()` is the volume's `tenure_pair()`, or `None` for a log that never opened, and whose `layout()` is `None` or a layout the volume admits. For a log opened under a different pair or over another layout, and for a log that opened and holds no pair, it ends the metadata `MetadataFailed` ahead of both and ahead of the cleanup of a poisoned capture mutex, which closes the log.
 //!
 //! Prefix unit `u` lies at byte `u * UNIT_LEN` of the metadata area, and the possibly-named set's recorded layout
@@ -43,6 +44,11 @@ use super::attach::Volume;
 pub(crate) use super::helpers::Panicked;
 use super::helpers::{Charge, Helpers, Job, Output};
 use super::metadata::{Command, JOURNAL, Target};
+
+/// The longest wait between two tries of a sealed block that a stage could not take, in nanoseconds of the storage's
+/// clock. A flush interval below it paces the tries itself; a longer one gathers records in the open block and
+/// leaves a sealed block's tries at this pace.
+const TAKE_RETRY_NS: u64 = 100_000;
 
 /// A capture pass's whole-cut encode: [`StagedCheckpoint::encode`] of the walk's copy `cut` into the slot
 /// `reservation` holds, which the owner thread reserved in the tenure's possibly-named set before the dispatch. The
@@ -414,17 +420,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Some(done)
     }
 
-    /// Whether a suffix block goes to the journal cell before a checkpoint-unit command: a delta result waits or a
-    /// sealed block waits for its write. Read from the published due time, with no mutex try.
+    /// Whether a suffix block goes to the journal cell before a checkpoint-unit command: a delta result waits, a
+    /// sealed block waits for its write, or a retirement asked for the open block's seal. Read from the published due
+    /// time and the pool's request word, with no mutex try.
     fn delta_due(&self) -> bool {
         self.metadata.delta.is_some()
-            || (self.storage.live_pool())
-                .is_some_and(|pool| pool.suffix_due.load(Ordering::Relaxed) == 0)
+            || (self.storage.live_pool()).is_some_and(|pool| {
+                pool.suffix_due.load(Ordering::Relaxed) == 0
+                    || pool.suffix_urged.load(Ordering::Relaxed)
+            })
     }
 
     /// The delta writer's one wake condition, which the tick's readiness and the writer share: a delta result waits,
-    /// or the journal cell is empty and the log's published due time, and any retry time, passed. An idle log costs
-    /// one relaxed load; a waiting one adds one clock sample and no mutex try.
+    /// or the journal cell is empty and the log's published due time, and any retry time, passed. A retirement's
+    /// request for the seal stands as a due time of zero. An idle log costs two relaxed loads; a waiting one adds one
+    /// clock sample and no mutex try.
     pub(super) fn delta_wake(&self) -> bool {
         self.delta_woken().is_some()
     }
@@ -437,7 +447,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Some(None);
         }
         let pool = self.storage.live_pool()?;
-        let due = pool.suffix_due.load(Ordering::Relaxed);
+        let due = if pool.suffix_urged.load(Ordering::Relaxed) {
+            0
+        } else {
+            pool.suffix_due.load(Ordering::Relaxed)
+        };
         if due == u64::MAX || self.metadata.commands[JOURNAL].is_some() {
             return None;
         }
@@ -482,7 +496,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 failures = failures.saturating_add(1);
             }
         }
-        // A failed sample falls back to the wake's, so a retry time set below lies one flush interval past a read time.
+        // A failed sample falls back to the wake's, so a retry time set below lies one flush interval, at most
+        // `TAKE_RETRY_NS`, past a read time.
         let now = self.storage.platform.now_ticks().or(woken_at);
         let mut retry = match now {
             Some(now) => {
@@ -491,6 +506,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             None => self.metadata.delta_retry.0,
         };
+        // SEAL-FOR-ROOM: the open block that a retirement's units wait for is sealed whatever its age. The request is
+        // read under the capture mutex, which every recorded removal holds, so the block that is sealed holds the
+        // record of each removal whose retirement asked before this stage took the mutex.
+        if pool.suffix_urged.swap(false, Ordering::Relaxed) {
+            log.seal_cut();
+        }
         // A block past its retries is not taken again, so the end below drops no outstanding write. The pair was
         // tested above, so a pending block is of the volume's own log, and its encoding alone is compared here.
         let mismatched = log.pending() && log.block_write() != self.metadata.area.block_write();
@@ -526,7 +547,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         }
                     }
                 }
-                None => retry = now.saturating_add(log.flush_ns()),
+                None => retry = now.saturating_add(log.flush_ns().min(TAKE_RETRY_NS)),
             }
         }
         pool.suffix_wake(log);

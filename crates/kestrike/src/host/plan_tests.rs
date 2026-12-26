@@ -1193,12 +1193,16 @@ fn tenure(
     (exit, warm)
 }
 
-/// The upload a client has in hand: its request, and whether its PREPARE and its one fragment went out.
-type Upload = Option<(RequestId, bool, bool)>;
+/// The upload a client has in hand: its request, whether its PREPARE went out, and the fragments that went out.
+type Upload = Option<(RequestId, bool, u32)>;
 
-/// One round of a PUT of `object`, one fragment or less, under `key` at `version`: the BEGIN, the PREPARE and
-/// the fragment go out in a round each. Returns the upload's outcome in the round the client holds it, behind
-/// which `upload` is empty, and whether this round's PREPARE went out.
+/// The bytes of one fragment of a PUT.
+const FRAGMENT: usize = 8192;
+
+/// One round of a PUT of `object` under `key` at `version`: the BEGIN and the PREPARE go out in a round each,
+/// and each later round hands in the fragments that the source slots take, in order. Returns the upload's
+/// outcome in the round the client holds it, behind which `upload` is empty, and whether this round's PREPARE
+/// went out.
 fn put<'m>(
     client: &mut Client<'m, LinkEnd<'m>>,
     upload: &mut Upload,
@@ -1209,10 +1213,10 @@ fn put<'m>(
     match *upload {
         None => {
             if let Ok(id) = client.put(key, CacheVersion(version), now, 2_000_000) {
-                *upload = Some((id, false, false));
+                *upload = Some((id, false, 0));
             }
         }
-        Some((id, prepared, supplied)) => {
+        Some((id, prepared, mut supplied)) => {
             if let Some(outcome) = client.put_outcome(id) {
                 assert!(client.retire(id), "an ended upload retires");
                 *upload = None;
@@ -1220,10 +1224,18 @@ fn put<'m>(
             } else if !prepared {
                 let prepared = client.prepare(id, 0, object.len() as u32, 60_000);
                 assert!(matches!(prepared, Ok(()) | Err(PrepareRefused::Phase)));
-                *upload = Some((id, prepared.is_ok(), false));
+                *upload = Some((id, prepared.is_ok(), 0));
                 return (None, prepared.is_ok());
-            } else if !supplied {
-                let supplied = client.supply(id, 0, object).is_ok();
+            } else {
+                // An object of no byte is one empty fragment.
+                while (supplied as usize) * FRAGMENT < object.len().max(1) {
+                    let at = supplied as usize * FRAGMENT;
+                    let piece = &object[at..object.len().min(at + FRAGMENT)];
+                    if client.supply(id, supplied, piece).is_err() {
+                        break;
+                    }
+                    supplied += 1;
+                }
                 *upload = Some((id, true, supplied));
             }
         }
@@ -1400,6 +1412,9 @@ fn get<'m>(
 /// The rounds of the plan's capture ceiling: 60 seconds of the serve loop's rounds of 100 microseconds.
 const CEILING_ROUNDS: u64 = 600_000;
 
+/// The rounds of the plan's flush interval: 10 milliseconds of those rounds.
+const INTERVAL_ROUNDS: u64 = 100;
+
 /// Whether the tenure's suffix log stands idle with its head durable, behind one block or more: a power cut then
 /// finds on the media each change the tenure acknowledged.
 fn journal_at_rest(round: &Round<'_, '_>) -> bool {
@@ -1557,8 +1572,9 @@ fn a_power_cut_behind_an_acknowledged_put_on_a_fresh_volume_restarts_warm_on_the
 /// A tenure of the lab configuration takes the changes its delta region holds and no more, and a restart behind
 /// its bound opens warm on its objects and takes a PUT again. The region holds 1,027 blocks: the ceiling's 1,024
 /// and the three by which the root's unit rounds the prefix up. Behind the tenure's first checkpoint one client
-/// PUTs eight keys over and over, each at its next version and with bytes that name the key and the version, so
-/// each publication is one change in a block of its own. The 1,027th is the last: the next PUT ends as failed
+/// PUTs eight keys over and over, each at its next version and with bytes that name the key and the version, and
+/// rests 101 rounds behind each publication, more than the flush interval's 100, so each publication is one
+/// change in a block of its own. The 1,027th is the last: the next PUT ends as failed
 /// for object pressure, and so does the one sent 600 rounds later, more than a step period of the suffix; a PUT
 /// published behind a refusal fails the case. With the suffix log idle and its head durable the power is cut,
 /// and the stored record names the whole region for replay. A tenure whose suffix has not opened a thousand
@@ -1624,7 +1640,7 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
             Some(UploadOutcome::Published) => {
                 // A refusal ahead of the bound is not forgotten: no PUT is published behind one.
                 assert_eq!(refused, 0, "a PUT was published behind a refusal");
-                published += 1;
+                (published, rest) = (published + 1, INTERVAL_ROUNDS as u32 + 1);
             }
             Some(UploadOutcome::Failed(Status::ObjectPressure)) => {
                 (refused, rest) = (refused + 1, 600)
@@ -1693,6 +1709,116 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
         .map(|suffix| suffix.start)
         .collect();
     assert_eq!((record.cut, starts), (1027, vec![1027]));
+}
+
+/// The outcomes and the journal of `count` PUTs of `body` bytes each over eight keys, one behind another, from
+/// one client of an owner that `plan`'s serving values start on a fresh volume, behind the tenure's first
+/// checkpoint: whether each PUT was published, the rounds from the first PUT's start to the last outcome, and
+/// the log's head once it stands idle with that head durable. A tenure whose suffix has not opened a thousand
+/// rounds behind the ceiling, and a log that has not come to rest a thousand rounds behind the last outcome,
+/// are stopped and return no head.
+fn overwrites(
+    plan: &Plan,
+    config: &Config,
+    (count, body): (u64, usize),
+) -> (Vec<bool>, u64, Option<u64>) {
+    const KEYS: u64 = 8;
+    let volume = Volume::fresh(plan, config.volume_bytes);
+    let object = vec![0x5A_u8; body];
+    let (mut upload, mut outcomes) = (None, Vec::new());
+    let (mut open, mut rounds, mut began, mut ended) = (false, 0_u64, None::<u64>, 0_u64);
+    let mut head = None::<u64>;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !open {
+            let record = volume.shard();
+            open = record.checkpoint.is_some() && !record.ancestry.as_slice().is_empty();
+            if !open && rounds == CEILING_ROUNDS + 1_000 {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+        }
+        if !open {
+            return;
+        }
+        let done = outcomes.len() as u64;
+        if done == count {
+            let log = round
+                .storage
+                .with_suffix(|log| (log.idle(), log.head(), log.durable()));
+            if let Ok((true, at, durable)) = log
+                && at == durable
+            {
+                head = Some(at);
+            }
+            if head.is_some() || rounds == ended + 1_000 {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        began.get_or_insert(rounds);
+        let named = (object_key((done % KEYS) as u8 + 1), done / KEYS);
+        let client = &mut round.clients[0];
+        if let Some(outcome) = put(client, &mut upload, named, &object, round.now).0 {
+            outcomes.push(outcome == UploadOutcome::Published);
+            ended = rounds;
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    tenure(plan, config.volume_bytes, fresh, (1, true), script);
+    let span = ended - began.unwrap_or(ended);
+    (outcomes, span, head)
+}
+
+/// One client's PUTs, a round trip apart, share the blocks of the plan's flush interval. Behind the first
+/// checkpoint of a tenure of the lab configuration one client PUTs eight keys over and over, 104 times, each
+/// PUT behind the outcome of the one before. Every record lies inside the rounds from the first PUT's start to
+/// the last outcome, and a block is sealed 100 rounds behind its first record or later, so two blocks' first
+/// records stand 100 rounds apart or more: the records take at most one block for each whole interval of that
+/// span and one more. A PUT of these takes fewer than 25 rounds, so that count is under 26, a quarter of the
+/// 104 blocks that one block a publication takes.
+#[test]
+fn puts_a_round_trip_apart_share_the_blocks_of_the_flush_interval() {
+    const PUTS: u64 = 104;
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the lab configuration plans");
+    let (outcomes, span, head) = overwrites(&plan, &config, (PUTS, 1024));
+    assert_eq!(outcomes, vec![true; PUTS as usize]);
+    let head = head.expect("the log came to rest behind the PUTs");
+    assert!(
+        span < PUTS * INTERVAL_ROUNDS / 4,
+        "the PUTs took {span} rounds"
+    );
+    assert!(
+        (1..=span / INTERVAL_ROUNDS + 1).contains(&head),
+        "{head} blocks hold the records of {span} rounds"
+    );
+}
+
+/// Overwrites of the largest object are each published under the plan's flush interval, in a block each. One
+/// client PUTs the lab configuration's largest object under eight keys over and over, 24 times, each PUT
+/// behind the outcome of the one before. The plan's retired allowance is two largest charges, and an overwrite
+/// retires its key's earlier object, one largest charge, which leaves the allowance no room for a victim of
+/// that charge: the retirement has the open block sealed at the writer's next stage (SEAL-FOR-ROOM), and the units
+/// return behind that block's write, inside the next PUT's rounds. So every PUT is published, and each of the
+/// sixteen overwrites has a block of its own, behind at most eight blocks of the first eight PUTs. A block that
+/// waited its interval would hold the first overwrite's units retired through the second's, and the third
+/// overwrite's claim would stand beside two retired objects of the largest charge and be refused.
+#[test]
+fn overwrites_of_the_largest_object_are_published_in_a_block_each() {
+    const PUTS: u64 = 24;
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the lab configuration plans");
+    let largest = config.object_bytes as usize;
+    let (outcomes, _, head) = overwrites(&plan, &config, (PUTS, largest));
+    assert_eq!(outcomes, vec![true; PUTS as usize]);
+    let head = head.expect("the log came to rest behind the PUTs");
+    assert!((16..=24).contains(&head), "{head} blocks hold the 24 PUTs");
 }
 
 /// A plan of fewer keys starts warm over a volume that a plan of the equal layout and more keys filled. Twelve

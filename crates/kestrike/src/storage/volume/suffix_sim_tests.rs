@@ -6169,6 +6169,54 @@ fn a_failed_clock_sample_keeps_the_flush_interval_between_unstaged_tries() {
     assert_eq!(tries_after_a_stage_whose_clock_sample_was(None), 0);
 }
 
+/// Under a flush interval of one millisecond a sealed block that a stage cannot take for want of a buffer is tried
+/// again 100,000 nanoseconds later and not a whole interval later: the stage 99,999 nanoseconds behind the first
+/// try returns ahead of the capture mutex's try, and the stage one nanosecond on takes it.
+#[test]
+fn a_long_flush_interval_leaves_unstaged_tries_a_hundred_microseconds_apart() {
+    const FLUSH: u64 = 1_000_000;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let limits = SuffixLimits {
+        flush_ns: FLUSH,
+        ..SUFFIX_LIMITS
+    };
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let mut log = SuffixLog::default();
+    assert!(log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+    storage.with_suffix(|current| *current = log).unwrap();
+    storage.platform.ticks(&[Some(1)]);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    storage.platform.ticks(&[Some(2 * FLUSH)]);
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(delta_units(&dev.control), [DELTA]);
+    let mut taken = Vec::new();
+    while let Ok(buffer) = buffers.acquire(super::super::super::device::PoolKind::Maintenance) {
+        taken.push(buffer);
+    }
+    drop(publish(&storage, &mut dev, &key(2), &[2; 40]).unwrap());
+    let tries = || super::super::checkpoint::DELTA_TRIES.with(std::cell::Cell::get);
+    // The second record is two intervals old at the first stage, which seals its block and finds no buffer.
+    let first = 4 * FLUSH;
+    storage.platform.ticks(&[Some(first)]);
+    let before = tries();
+    dev.volume.stage_delta();
+    assert_eq!(tries() - before, 1, "the first try");
+    storage.platform.ticks(&[Some(first + 99_999)]);
+    dev.volume.stage_delta();
+    assert_eq!(tries() - before, 1, "no try inside 100,000 nanoseconds");
+    storage.platform.ticks(&[Some(first + 100_000)]);
+    dev.volume.stage_delta();
+    assert_eq!(tries() - before, 2, "the second try 100,000 nanoseconds on");
+    drop(taken);
+}
+
 #[path = "suffix_entry_cap_tests.rs"]
 mod entry_cap;
 
