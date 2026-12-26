@@ -252,12 +252,6 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         }
     }
 
-    /// A reserving fencer holds `unused` for transfer through [`Fencer::admission`].
-    pub(super) fn keeping(mut self, unused: Option<Admit<'a>>) -> Self {
-        self.admit = unused;
-        self
-    }
-
     /// The single-reach fencer runs `admit` at the fresh sequence's admission step, ahead of its bump, and `connect`
     /// at the sequence's first device call. Its start refuses a sequence whose record's reach differs from the reach
     /// of `mapped`, before running `connect`. Its ready wait requires the connected driver's single-reach statement
@@ -351,10 +345,8 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         }
     }
 
-    /// Hands out the admission closure of a single-reach fencer, whether or not a sequence called it, and the
-    /// closure a reserving fencer holds through [`Fencer::keeping`]. The closure is the caller's value, as the connect closure is: the host's recovery
-    /// takes it as the fencer's sequence ended, ahead of [`Fencer::release`], and drops it inside an unwind
-    /// boundary of its own.
+    /// The host's recovery takes the admission closure before [`Fencer::release`] and drops it in its own unwind
+    /// boundary because dropping a caller-supplied closure may unwind.
     pub(super) fn admission(&mut self) -> Option<Admit<'a>> {
         self.admit.take()
     }
@@ -771,7 +763,7 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
     fn admit(&mut self, reach: Reach) -> Result<(), Start> {
         self.reaches(reach)?;
         let entry = match &mut self.admit {
-            Some(admit) if matches!(self.mode, Mode::SingleReach { .. }) => {
+            Some(admit) => {
                 let entry = admit(reach).map_err(Start::Attach)?;
                 if !C::TAKES_ADMITTED || self.built.as_ref() != Some(entry.entry()) {
                     return Err(Start::Attach(SpdkAttachError::Authority(
@@ -780,7 +772,12 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
                 }
                 Some(entry)
             }
-            _ => None,
+            None if self.built.is_some() => {
+                return Err(Start::Attach(SpdkAttachError::Authority(
+                    AdmissionError::Binding,
+                )));
+            }
+            None => None,
         };
         if let State::Refused(error) = &self.state {
             return Err(refused(error));

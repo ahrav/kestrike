@@ -10,7 +10,8 @@ use super::super::{
 };
 use super::unheld_park::{fired, refused_parked, sealed, watched};
 use super::{Wire, attachment, inline, linked};
-use crate::bind::DeviceKind;
+use crate::bind::{DeviceKind, NvmeBinding};
+use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::Refusals;
 use crate::failover::fresh::tests as fresh_tests;
@@ -36,7 +37,7 @@ use crate::host::lane::Lane;
 use crate::host::link::tests::run;
 use crate::host::link::{Link, Status};
 use crate::host::recover::{Role, survey};
-use crate::host::recover_reach_tests::{admitted, compared, mapped_at};
+use crate::host::recover_reach_tests::{admission_of, admitted, compared, mapped_at};
 use crate::host::recover_tests::{inputs, role_pair};
 use crate::host::serve::tests::{content, endpoint_on, warm_volume, warm_volume_holding};
 use crate::host::{Duties, Exit, HostGate, Refusal, Rerun};
@@ -64,9 +65,23 @@ enum Handed {
     Reserving,
     Single(Reach),
     SingleUnsupplied(Reach),
+    Elsewhere(Reach),
 }
 
-fn mapped(reach: Reach) -> crate::bind::NvmeBinding {
+impl Handed {
+    fn mapped(self) -> Option<NvmeBinding> {
+        match self {
+            Self::Reserving => None,
+            Self::Single(reach) | Self::SingleUnsupplied(reach) => Some(mapped(reach)),
+            Self::Elsewhere(reach) => Some(NvmeBinding {
+                volume: "vol-0c".to_owned(),
+                ..mapped(reach)
+            }),
+        }
+    }
+}
+
+fn mapped(reach: Reach) -> NvmeBinding {
     match reach {
         Reach::Shared => crate::bind::mappings_tests::sample(None).nvme.unwrap(),
         single => mapped_at(single),
@@ -223,23 +238,20 @@ fn incarnation_over<C: Connect<SimDisk>>(
     }
     let (connects, admits) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let connect = connector(disk, own, Rc::clone(&connects));
-    let single = match handed {
-        Handed::Reserving => None,
-        Handed::Single(reach) | Handed::SingleUnsupplied(reach) => {
-            let (admitted_at, mut admit) = (Rc::clone(&admits), admitted());
-            let capture = sours.then(|| Sours);
-            Some(Single {
-                mapped: mapped(reach),
-                admit: Box::new(move |reach| {
-                    let _held = &capture;
-                    admitted_at.set(admitted_at.get() + 1);
-                    admit(reach)
-                }),
-            })
+    let single = handed.mapped().map(|mapped| {
+        let (admitted_at, entry) = (Rc::clone(&admits), mapped.clone());
+        let capture = sours.then(|| Sours);
+        Single {
+            mapped,
+            admit: Box::new(move |_| {
+                let _held = &capture;
+                admitted_at.set(admitted_at.get() + 1);
+                Ok(admission_of(entry.clone()))
+            }),
         }
-    };
+    });
     let _supplied = match handed {
-        Handed::Single(reach) if reach != Reach::Shared => {
+        Handed::Single(reach) | Handed::Elsewhere(reach) if reach != Reach::Shared => {
             Some(crate::storage::device::assume_supplies(mapped(reach).kind))
         }
         _ => None,
@@ -687,9 +699,9 @@ fn refused_with_nothing_written(
             assert_eq!(ran.left, Some(Exit::Stopped), "{arm}: the park ran");
             assert_eq!(ran.custody, Some("transport"), "{arm}");
             let label = match &ran.exit {
-                Exit::Refused(Refusal::SingleReach(SingleReachCheck::Unsupplied)) => {
-                    RecoveryCheck::Driver
-                }
+                Exit::Refused(Refusal::SingleReach(
+                    SingleReachCheck::Unsupplied | SingleReachCheck::Attach(_),
+                )) => RecoveryCheck::Driver,
                 _ => RecoveryCheck::Records,
             };
             match (before.reach, before.attempts) {
@@ -878,6 +890,18 @@ fn a_refused_single_reach_fencer_ends_the_incarnation_with_its_check_and_nothing
         let arm = |role| format!("{role}, {reach:?}");
         refused_with_nothing_written(fresh_at(reach), handed, unsupplied.clone(), &arm("fresh"));
         refused_with_nothing_written(restart_at(reach), handed, unsupplied, &arm("restart"));
+    }
+}
+
+#[test]
+fn a_mapped_entry_that_names_another_volume_is_refused_ahead_of_every_write_and_of_the_connect() {
+    for reach in [instance(), attached()] {
+        let handed = (Handed::Elsewhere(reach), Connector::Admitting);
+        let binding = SpdkAttachError::Authority(AdmissionError::Binding);
+        let refused = (SingleReachCheck::Attach(binding), Refused::Parks);
+        let arm = |role| format!("{role}, {reach:?}");
+        refused_with_nothing_written(fresh_at(reach), handed, refused.clone(), &arm("fresh"));
+        refused_with_nothing_written(restart_at(reach), handed, refused, &arm("restart"));
     }
 }
 
