@@ -757,6 +757,59 @@ fn a_store_directory_is_opened_and_made_in_the_lock_s_directory_under_a_cover_th
     );
 }
 
+/// A reset over a run's store with a file mounted at `covered` in the lock's directory, and the entries that go.
+fn reset_under_a_mount(root: &Path, covered: &str) -> Result<Vec<String>, i32> {
+    let mut lock = super::locked_under(root)?;
+    let state = Path::new("/state");
+    volume_open(&mut lock, "vol-0a", Reach::Shared).map_err(|_| NO_STORE)?;
+    super::staged(&state.join("authority"), b"a local record");
+    let source = Path::new("/beside/source");
+    super::staged(source, b"another file");
+    mount_code(source, &state.join(covered), c"", libc::MS_BIND)?;
+    let names = || [super::names(&state.join(STORE_DIR)), super::names(state)].concat();
+    let before = names();
+    let told = emptied(&mut lock, &[]).map_err(|line| line.contains(OTHER_MOUNT));
+    let after = names();
+    let gone: Vec<_> = before.iter().filter(|name| !after.contains(name)).collect();
+    Ok(vec![format!("{covered}: {told:?}, removed {gone:?}")])
+}
+
+#[test]
+fn a_reset_over_a_store_with_its_shard_record_refuses_a_mounted_entry_ahead_of_its_first_removal() {
+    run_body(
+        "soak::store::tests::record_mount::a_reset_over_a_store_with_its_shard_record_refuses_a_mounted_entry_ahead_of_its_first_removal",
+        DEADLINE,
+        || {
+            let covers: [(&str, Rows); 2] = [
+                ("reset-mounted-page", |root| {
+                    reset_under_a_mount(root, "soak-store/page-1-0")
+                }),
+                ("reset-mounted-authority", |root| {
+                    reset_under_a_mount(root, "authority")
+                }),
+            ];
+            let mut seen = Vec::new();
+            for (name, rows) in covers {
+                let root = super::mount_root(name);
+                let told = rows_of(&root, rows);
+                fs::remove_dir_all(&root).unwrap();
+                let Some(told) = told else {
+                    return not_run(REFUSED_MOUNT);
+                };
+                seen.extend(told);
+            }
+            assert_eq!(
+                seen,
+                [
+                    "soak-store/page-1-0: Err(true), removed []",
+                    "authority: Err(true), removed []",
+                ],
+                "a mount point takes no unlink: (whether the refusal names the mount; the entries the reset removed)"
+            );
+        },
+    );
+}
+
 fn log_under_covered_descriptors(root: &Path) -> Result<Vec<String>, i32> {
     own_user_namespace(libc::CLONE_NEWNS)?;
     let [store, other] = ["store", "other"].map(|dir| root.join(dir));

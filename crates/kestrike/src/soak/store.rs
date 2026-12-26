@@ -2501,7 +2501,8 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
     // The device and inode of each entry, in the listing's order, by which the reset's order tells its guard.
     let mut listed = Vec::with_capacity(names.len());
     for name in &names {
-        let entry = held.link_metadata(OsStr::new(name)).map_err(|error| {
+        let entry = (held.placed(OsStr::new(name))).and_then(|pinned| pinned.metadata());
+        let entry = entry.map_err(|error| {
             format!(
                 "soak store: the entry {name:?} cannot be read, and nothing is removed: {error}"
             )
@@ -2531,7 +2532,8 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
     // them is told.
     let mut recorded = Vec::with_capacity(local.len());
     for name in &local {
-        let entry = state.link_metadata(name).map_err(|error| {
+        let entry = (state.placed(name)).and_then(|pinned| pinned.metadata());
+        let entry = entry.map_err(|error| {
             format!(
                 "local records: the entry {name:?} cannot be read, and nothing is removed: {error}"
             )
