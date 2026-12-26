@@ -3436,7 +3436,8 @@ fn the_gated_tenure_s_guarded_span_holds_a_nested_queue_that_drops_ahead_of_its_
     let (tenure, _) = tenure.split_once("\n}\n").unwrap();
     let begun = "\n    let guard = AbortOnUnwind;\n    let unwound = Deferred::begin();\n";
     let ended = "\n    drop(rig);\n    drop(unwound);\n    drop(guard);\n";
-    let places = [begun, ended].map(|span| {
+    let serving = "super::hold::tenured(&mut rig, direct, arming, gated);\n";
+    let places = [begun, serving, ended].map(|span| {
         assert_eq!(tenure.matches(span).count(), 1, "{span}");
         tenure.find(span)
     });

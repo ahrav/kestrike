@@ -20698,17 +20698,29 @@ fn a_panic_in_a_guarded_span_writes_the_queued_lines_ahead_of_the_abort() {
     let guarded =
         "\n    let guard = AbortOnUnwind;\n    let unwound = super::said::Deferred::begin();\n";
     let spans = [
-        (include_str!("commands.rs"), "\nfn tenure(", "rig"),
-        (include_str!("measure.rs"), "\nfn driven<T>(", "bench"),
+        (
+            include_str!("commands.rs"),
+            "\nfn tenure(",
+            "rig",
+            "tended(&mut rig, ",
+        ),
+        (
+            include_str!("measure.rs"),
+            "\nfn driven<T>(",
+            "bench",
+            "run(&mut bench);\n",
+        ),
     ];
-    for (source, span, held) in spans {
+    for (source, span, held, serving) in spans {
         let body = &source[source.find(span).unwrap()..];
         let body = &body[..body.find("\n}\n").unwrap()];
         assert_eq!(body.matches(guarded).count(), 1, "{span}");
         assert_eq!(body.matches("AbortOnUnwind").count(), 1, "{span}");
         let ends = format!("\n    drop({held});\n    drop(unwound);\n    drop(guard);\n");
         assert_eq!(body.matches(&ends).count(), 1, "{span}");
-        assert!(body.find(guarded).unwrap() < body.find(&ends).unwrap());
+        assert_eq!(body.matches(serving).count(), 1, "{span}");
+        let places = [guarded, serving, &ends].map(|text| body.find(text));
+        assert!(places.is_sorted(), "{span}: {places:?}");
     }
 }
 
