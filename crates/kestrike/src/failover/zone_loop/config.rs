@@ -375,7 +375,7 @@ impl fmt::Display for ConfigRefusal {
             Self::AttachStuck => f.write_str("`attach_stuck_us` must be above `attach_settle_us`"),
             Self::DetachSettle => write!(
                 f,
-                "`detach_settle_us` must be above {DETACH_SETTLE_FLOOR_US}"
+                "`detach_settle_us` must be above {DETACH_SETTLE_FLOOR_US} plus `tick_us`"
             ),
             Self::FenceBound => write!(
                 f,

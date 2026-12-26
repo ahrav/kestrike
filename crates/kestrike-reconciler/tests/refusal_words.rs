@@ -158,9 +158,9 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
         ),
         (
             &["detach_settle_us"],
-            json!(120_000_000),
+            json!(130_000_000),
             "DetachSettle",
-            "`detach_settle_us` must be above 120000000",
+            "`detach_settle_us` must be above 120000000 plus `tick_us`",
         ),
         (
             &["detach_settle_us"],
