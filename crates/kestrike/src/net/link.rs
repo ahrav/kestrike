@@ -282,7 +282,7 @@ impl Piece<'_> {
         match self {
             Self::Copied(copied) => copied,
             Self::Held(hold) => hold.bytes(),
-            // SAFETY: the arena outlives the link and the address came from a hold on its mapping, so the bytes are live and initialized. A piece is unheld only under the mode `Net::set_tx_release_premature` selects, whose contract lets no mutable view of the returned source be live, and no device write its bytes, while the link reads the entry; the send's own read runs while the piece's source range still borrows its buffer's handle, which rules out `Buffer::bytes_mut`. The bytes may have changed, which is what the negative control observes.
+            // SAFETY: the arena outlives the link and the address came from a hold on its mapping, so the bytes are live and initialized. A piece is unheld only under the mode `Net::set_tx_release_premature` selects, whose contract lets no mutable view of the returned source be live, and no device write its bytes, while the link reads the entry. The bytes may have changed, which is what the negative control observes.
             Self::Unheld(addr, len) => unsafe { std::slice::from_raw_parts(addr.as_ptr(), *len) },
         }
     }
@@ -799,11 +799,12 @@ impl<'a> Net<'a> {
             self.outcome(to, Class::Injected, Reason::Duplicated);
         }
         for pieces in kept {
-            self.enqueue(to, pieces, &decision, ordinal);
+            self.enqueue(to, pieces, bytes.clone(), &decision, ordinal);
         }
         if let Some(old) = stale {
             self.outcome(to, Class::Injected, Reason::Stale);
-            self.enqueue(to, vec![Piece::Copied(old)], &Decision::default(), ordinal);
+            let pieces = vec![Piece::Copied(old.clone())];
+            self.enqueue(to, pieces, old, &Decision::default(), ordinal);
         }
         Ok(true)
     }
@@ -844,8 +845,15 @@ impl<'a> Net<'a> {
         }
     }
 
-    /// Queues one copy toward end `to` of the send carried as `ordinal`, its delay, truncation and position set by `decision` where the rules set them and drawn otherwise; a reordered copy goes ahead of every queued one.
-    fn enqueue(&mut self, to: usize, pieces: Vec<Piece<'a>>, decision: &Decision, ordinal: u64) {
+    /// Queues one copy toward end `to` of the send carried as `ordinal`, whose bytes at send are `sent`, its delay, truncation and position set by `decision` where the rules set them and drawn otherwise; a reordered copy goes ahead of every queued one.
+    fn enqueue(
+        &mut self,
+        to: usize,
+        pieces: Vec<Piece<'a>>,
+        sent: Vec<u8>,
+        decision: &Decision,
+        ordinal: u64,
+    ) {
         let faults = self.directions[to].faults;
         let delay = match decision.delay {
             Some(turns) => turns,
@@ -874,7 +882,6 @@ impl<'a> Net<'a> {
         if due > self.now {
             self.outcome(to, Class::Injected, Reason::Delayed);
         }
-        let sent = pieces.concat();
         self.directions[to].queue.insert(
             at,
             Entry {
