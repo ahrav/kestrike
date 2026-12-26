@@ -7800,6 +7800,7 @@
             "hardware_lane::judge::tests::a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited",
             "hardware_lane::judge::tests::a_receipt_handed_over_away_from_its_run_directory_is_uncredited",
             "hardware_lane::judge::tests::each_recorded_case_needs_files_of_its_own",
+            "hardware_lane::judge::tests::receipts_of_two_runs_under_one_episode_earn_no_credit_together",
             "fixtures::pooled::tests::a_start_that_stays_out_is_reported_and_starts_no_job_once_released",
             "fixtures::pooled::tests::negative_control_a_role_whose_last_assertion_fails_fails_the_case_that_started_it",
             "hardware_host::launch::tests::a_mappings_file_at_the_byte_limit_gives_its_facts",

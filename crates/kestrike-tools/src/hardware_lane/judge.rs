@@ -3,7 +3,9 @@
 //! the manifest once and runs the caller's registry check over that manifest's `profiles` on every
 //! call, ahead of any reason, so a manifest the check refuses earns no judgment. [`judge`] reads each
 //! receipt by its path and credits it only beside the files of the same run, which `run_files`
-//! reads from that path; [`judge_launch`] takes a decoded receipt and reads no file of a run.
+//! reads from that path, and credits a profile only where the log beside each receipt holds the
+//! exit events of every receipt; [`judge_launch`] takes a decoded receipt and reads no file of a
+//! run.
 
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -264,8 +266,17 @@ const OPTIONS: [Opt; 5] = [
 /// `mappings_after` the pass takes as a release, a log that does not hold the start event the case
 /// records under `start`, or the case's two observations of the released record, one of each name
 /// with the recorded digest, the selection behind that start event and ahead of the release and
-/// both ahead of that exit event. A profile that the receipts'
-/// own values leave uncredited keeps the reasons of [`judge_profile`] alone.
+/// both ahead of that exit event. Behind the reads of every receipt, the receipts whose files left
+/// no defect are held to one run: the log beside each must hold the exit event of every recorded
+/// case of every such receipt, equal in every member, and a receipt whose log lacks one has one
+/// more reason, which names its role, its log and the role and the case of the first event the
+/// log lacks. Those reasons come in the order of the roles' names, whatever the order of the
+/// receipt paths. No directory and no log's identity is compared, so the receipts of one run
+/// credit under one artifacts directory and under two, each with the run's log beside it. A rerun
+/// under the first run's episode whose roles append to the first run's log is not told apart; nor
+/// is a log written or joined by hand; and a receipt handed over beside a copy of the log that
+/// was cut ahead of another role's exit event is refused, though its run was whole. A profile
+/// that the receipts' own values leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:
 /// `<profile>: credited on platform row <row>` and 0, with the platform row the first receipt's
@@ -433,15 +444,16 @@ fn judged<E: fmt::Display, R: fmt::Display>(
     if reasons.is_empty() {
         let roles = keyed(shape::object(declared).ok(), "roles");
         let roles = shape::object(roles).ok();
-        let mut claims = run_files::Claims::new();
+        let mut judgment = run_files::Judgment::default();
         for (place, receipt) in places.iter().zip(&receipts) {
             reasons.extend(run_files::defect(
                 place,
                 section(receipt),
                 roles,
-                &mut claims,
+                &mut judgment,
             ));
         }
+        reasons.extend(judgment.apart());
     }
     if !reasons.is_empty() {
         let reasons = Text::join("; ", &reasons);

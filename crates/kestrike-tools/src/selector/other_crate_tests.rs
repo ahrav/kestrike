@@ -499,6 +499,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "hardware_lane::judge::tests::a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited",
     "hardware_lane::judge::tests::a_receipt_handed_over_away_from_its_run_directory_is_uncredited",
     "hardware_lane::judge::tests::each_recorded_case_needs_files_of_its_own",
+    "hardware_lane::judge::tests::receipts_of_two_runs_under_one_episode_earn_no_credit_together",
     "hardware_host::launch::tests::a_mappings_file_at_the_byte_limit_gives_its_facts",
     "hardware_host::launch::tests::a_mappings_file_one_byte_past_the_limit_is_refused",
     "hardware_host::launch::tests::a_reader_that_returns_more_bytes_than_its_descriptor_reported_is_refused",

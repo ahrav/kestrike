@@ -71,6 +71,23 @@
 //! still credited where it prints what the receipt records. Each open follows links. The log is
 //! read with no lock, behind the run: a judge started while a role still appends can read a part of
 //! a line, which is a log that cannot be read.
+//!
+//! The receipts of one judgment are held to one run by the same exit events. The roles of one run
+//! append to one log, and their receipts can stand under one artifacts directory, as one sweep
+//! lays them, or under more, each beside a log that holds the run's events, as roles that ran on
+//! two hosts can be handed over. The reads therefore compare no directory and no log's identity.
+//! In one judgment, the log each receipt is held to must hold the exit event of every recorded
+//! case of every receipt of the judgment, equal in every member, and not of its own receipt
+//! alone: [`Judgment::apart`] gives a reason for each receipt whose log lacks one. A receipt whose
+//! own files leave a defect takes no part. Receipts under one directory read one log, which holds
+//! each one's own exit events by the reads above, so a receipt alone and a set under one directory
+//! are judged by those reads alone. An owner's receipt of one run and a client's of another, each
+//! whole beside its own run's log under one episode name, are not credited together: each log
+//! holds the other role's exit event of its own run, at another reading of the clock, and not the
+//! event the other receipt records. A rerun under the first run's episode whose roles append to
+//! the first run's log is not told apart; nor is a log written or joined by hand; and a receipt
+//! handed over beside a copy of the log that was cut ahead of another role's exit event is
+//! refused, though its run was whole.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -99,17 +116,37 @@ const OBSERVER: &str = "observer";
 /// receipt's directory, its device and inode, and the case's stem. The identity is the directory's
 /// own, so another spelling of its path and a link to it name the same claim; a transcript's own
 /// inode is no part of it.
-pub(super) type Claims = BTreeSet<((u64, u64), String)>;
+type Claims = BTreeSet<((u64, u64), String)>;
 
-/// The events of one role in the observer's log of its episode that a receipt is held to, those of
-/// kind `exit`, of kind `start` and of kind `observed`: each is the object its line holds, beside
-/// the place of that line among the log's nonblank lines. `log` is the log's path as a reason
-/// writes it.
+/// What one judgment keeps across its receipts: the pairs of transcripts its cases have claimed,
+/// and each receipt whose own files left no defect, in the order the receipts were read.
+#[derive(Default)]
+pub(super) struct Judgment {
+    claims: Claims,
+    whole: Vec<Whole>,
+}
+
+/// A receipt whose own files left no defect: its role as a reason writes it, the `id` and the
+/// `end` of each case it records, and the log it was held to, by its path as a reason writes it
+/// and by every event of kind `exit` it holds, of any role.
+struct Whole {
+    role: Text,
+    ends: Vec<(Text, Value)>,
+    log: String,
+    exits: Vec<Value>,
+}
+
+/// The events of the observer's log of a receipt's episode that the receipt is held to. Those of
+/// its own role are the events of kind `exit`, of kind `start` and of kind `observed`: each is the
+/// object its line holds, beside the place of that line among the log's nonblank lines. `others`
+/// holds every other event of kind `exit`, which another role, profile or episode wrote. `log` is
+/// the log's path as a reason writes it.
 struct Events {
     log: String,
     exits: Vec<(usize, Value)>,
     starts: Vec<(usize, Value)>,
     observed: Vec<(usize, Value)>,
+    others: Vec<Value>,
 }
 
 /// `defect` returns the first reason the files beside `receipt` leave a role uncredited, and none
@@ -125,7 +162,7 @@ struct Events {
 /// 1. The standard output transcript `<stem>.stdout` and the standard error transcript
 ///    `<stem>.stderr` in the receipt's own directory, with the stem [`artifact_name`] gives the
 ///    case's `id`. Each must open, through any links, as a regular file.
-/// 2. The claim of that pair in `claims`, which the caller keeps for one whole judgment: the
+/// 2. The claim of that pair in `judgment`, which the caller keeps for one whole judgment: the
 ///    identity of the receipt's directory with the stem. A case that names a pair another case of
 ///    the judgment has claimed, of this receipt or of one read ahead of it, has a defect. Two
 ///    stems in one directory are two claims, and so is one stem in two directories.
@@ -171,13 +208,17 @@ struct Events {
 /// their order. `defect` rests on none of that: an absent section, `cases` other than an array that
 /// holds a case, and a case whose `id` is no text or whose stem is no single file name are defects
 /// too.
+///
+/// A receipt with no defect is kept in `judgment`, with the exit event each of its cases records
+/// and every exit event its log holds, for [`Judgment::apart`].
 pub(super) fn defect(
     receipt: &Path,
     section: Option<&Object>,
     roles: Option<&Object>,
-    claims: &mut Claims,
+    judgment: &mut Judgment,
 ) -> Option<Text> {
     let run = receipt.parent().unwrap_or(Path::new(""));
+    let named = str_of(keyed(section, "role"));
     let found = match keyed(section, "cases") {
         Value::Array(cases) if !cases.is_empty() => {
             let role = declared_role(roles, section);
@@ -188,13 +229,78 @@ pub(super) fn defect(
                 declared: declared_cases(role),
                 events: events(run, section),
             };
-            let mut cases = cases.iter();
-            cases.find_map(|case| case_defect(&held, case, claims))
+            let claims = &mut judgment.claims;
+            let found = cases
+                .iter()
+                .find_map(|case| case_defect(&held, case, claims));
+            if let (None, Ok(events)) = (&found, held.events) {
+                judgment.whole.push(Whole::of(named.clone(), cases, events));
+            }
+            found
         }
         _ => Some(Text::from("the receipt records no case")),
     };
-    let role = str_of(keyed(section, "role"));
-    found.map(|defect| text!("role ", role, " uncredited by its run's files: ", defect))
+    found.map(|defect| text!("role ", named, " uncredited by its run's files: ", defect))
+}
+
+impl Whole {
+    /// The receipt of the role `role` whose recorded cases `cases` left no defect beside the log
+    /// that gave `events`.
+    fn of(role: Text, cases: &[Value], events: Events) -> Self {
+        let ends = cases.iter().filter_map(|case| {
+            let id = shape::string(member(case, "id")).ok()?;
+            Some((id.clone(), member(case, "end").clone()))
+        });
+        let own = events.exits.into_iter().map(|(_, event)| event);
+        Self {
+            role,
+            ends: ends.collect(),
+            log: events.log,
+            exits: own.chain(events.others).collect(),
+        }
+    }
+}
+
+impl Judgment {
+    /// `apart` returns the reasons the receipts of this judgment whose own files left no defect are
+    /// not receipts of one run, and none where they are. The log each such receipt was held to
+    /// must hold the exit event of every recorded case of every such receipt, equal in every
+    /// member by Python's `==`, and not of its own receipt alone. A receipt whose log lacks one
+    /// has one reason, which names its role, its log, and the role and the case of the first event
+    /// the log lacks. The receipts are taken in the order of their roles' names, for the reasons
+    /// and for the first event alike, and a receipt's cases in the receipt's order, so the reasons
+    /// do not depend on the order in which the receipts were read. Two receipts of one role, of
+    /// which the pass ahead of these reads leaves none, keep the order they were read in.
+    ///
+    /// No directory and no log's identity is compared. Receipts under one directory read one log,
+    /// which holds each one's own exit events by [`defect`], and receipts under two directories
+    /// are of one run where each log holds the run's events. A rerun under the first run's episode
+    /// whose roles append to the first run's log is not told apart; nor is a log written or joined
+    /// by hand; and a receipt handed over beside a copy of the log that was cut ahead of another
+    /// role's exit event is refused, though its run was whole.
+    pub(super) fn apart(&self) -> Vec<Text> {
+        let mut whole: Vec<&Whole> = self.whole.iter().collect();
+        whole.sort_by(|one, other| one.role.cmp(&other.role));
+        let lacked = |held: &Whole| {
+            let holds = |end: &Value| held.exits.iter().any(|event| equal(event, end));
+            let mut recorded = whole.iter().flat_map(|other| {
+                let ends = other.ends.iter();
+                ends.map(move |(case, end)| (&other.role, case, end))
+            });
+            let (role, case, _) = recorded.find(|(_, _, end)| !holds(end))?;
+            Some(text!(
+                "role ",
+                &held.role,
+                " uncredited by its run's files: the observer's log ",
+                &held.log,
+                " does not hold the exit event the receipt of role ",
+                role,
+                " records for ",
+                case
+            ))
+        };
+        whole.iter().filter_map(|held| lacked(held)).collect()
+    }
 }
 
 /// What the cases of one receipt are held to: the run directory with its identity, the role the
@@ -503,15 +609,16 @@ pub(super) fn count(text: &Text, needle: &Text) -> usize {
     seen
 }
 
-/// The member `key` of the event or of the declared case `event`, null where it holds none.
+/// The member `key` of the event or of the case `event`, null where it holds none.
 fn member<'a>(event: &'a Value, key: &str) -> &'a Value {
     keyed(shape::object(event).ok(), key)
 }
 
 /// `events` reads the observer's log of the episode `section` names, from the run directory `run`,
 /// and keeps its events of kind `exit`, of kind `start` and of kind `observed` for the section's
-/// `episode`, `profile` and `role`, each with the place of its line among the log's nonblank lines.
-/// A line that is a JSON document other than an object is no event.
+/// `episode`, `profile` and `role`, each with the place of its line among the log's nonblank lines,
+/// and every other event of kind `exit`. A line that is a JSON document other than an object is no
+/// event.
 ///
 /// # Errors
 ///
@@ -548,6 +655,7 @@ fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
         ("role", named("role")),
     ];
     let (mut exits, mut starts, mut observed) = (Vec::new(), Vec::new(), Vec::new());
+    let mut others = Vec::new();
     let lines = newlines(lines);
     let lines = lines.split('\n');
     let lines = lines.filter(|line| !strip_str(line).is_empty());
@@ -556,11 +664,14 @@ fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
         let Ok(members) = shape::object(&event) else {
             continue;
         };
+        let kind = keyed(Some(members), "kind");
         let ours = |(key, value): &(&str, &Value)| equal(keyed(Some(members), key), value);
         if !wanted.iter().all(ours) {
+            if equal(kind, &exit) {
+                others.push(event);
+            }
             continue;
         }
-        let kind = keyed(Some(members), "kind");
         let kept = if equal(kind, &exit) {
             &mut exits
         } else if equal(kind, &start) {
@@ -577,6 +688,7 @@ fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
         exits,
         starts,
         observed,
+        others,
     })
 }
 
