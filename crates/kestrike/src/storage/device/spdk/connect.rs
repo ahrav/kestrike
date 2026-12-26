@@ -615,8 +615,8 @@ const NOTICE_PERIOD: Duration = Duration::from_secs(60);
 
 /// The park of the storage side: the connects, the stops, their watchdogs and the soak. It parks the calling
 /// thread for good and attempts its notice on standard error at once and again behind each [`NOTICE_PERIOD`], for
-/// as long as the process lives, so custody that one write did not show is shown by the next. [`parked`] states
-/// what every park does.
+/// as long as the process lives, so an attempt that standard error refused is followed by another. [`parked`]
+/// states what every park does.
 pub(crate) fn hold(why: &str) -> ! {
     parked(why, Some(NOTICE_PERIOD))
 }
