@@ -207,13 +207,16 @@ fn after_an_abort_whose_stop_request_may_have_left_a_launch_behind_the_request_d
     );
 }
 
-fn restarted_ahead(label: &str, later: f64, back: f64) -> Case {
+fn restarted_ahead(label: &str, later: f64, back: f64, fires: Option<&'static str>) -> Case {
     let mut case = Case::new(label);
     {
         let mut plane = case.plane.borrow_mut();
         plane.hold_stop = true;
         let lost = Action::Hook(Box::new(move |state: &mut State| {
             state.step = -back;
+            if let Some(alarm) = fires {
+                state.flip(alarm, "ALARM");
+            }
             Action::Lose
         }));
         plane.script(STOP, vec![lost]);
@@ -242,7 +245,7 @@ fn restarted_ahead(label: &str, later: f64, back: f64) -> Case {
 
 #[test]
 fn a_launch_between_the_stop_marks_time_and_the_request_dates_no_restoration() {
-    let mut case = restarted_ahead("restore-open-restarted", SKEW + 1.0, 0.0);
+    let mut case = restarted_ahead("restore-open-restarted", SKEW + 1.0, 0.0, None);
     let marks = case.marks();
     let (checked, aborted) = (time(&marks["stop"]), time(&marks["abort"]));
     let launched = case.plane.borrow().instances[TARGET].launched;
@@ -272,7 +275,7 @@ fn a_launch_between_the_stop_marks_time_and_the_request_dates_no_restoration() {
 
 #[test]
 fn a_wall_clock_set_back_behind_the_stop_call_dates_the_abort_behind_the_request() {
-    let mut case = restarted_ahead("restore-open-stepped", 20.0, 55.0);
+    let mut case = restarted_ahead("restore-open-stepped", 20.0, 55.0, None);
     let stepped = case.plane.borrow().wall();
     let marks = case.marks();
     let checked = time(&marks["stop"]);
@@ -287,6 +290,35 @@ fn a_wall_clock_set_back_behind_the_stop_call_dates_the_abort_behind_the_request
     let path = case.scratch.0.join("reviewed.json");
     write_json(&path, &case.review());
     let aborted = time(&marks["abort"]);
+    assert_open(
+        &mut case,
+        &path,
+        &open_line(launched, aborted),
+        "a launch ahead of the request",
+    );
+    assert!(left < aborted, "{left} {aborted}");
+}
+
+#[test]
+fn a_guardrail_abort_behind_a_held_stop_and_a_wall_clock_set_back_dates_no_restoration() {
+    let alarm = Some("gd2-guardrail-1");
+    let mut case = restarted_ahead("restore-open-guardrail", 20.0, 10.0, alarm);
+    let stepped = case.plane.borrow().wall();
+    let marks = case.marks();
+    assert_eq!(text_of(&marks["abort"], "cause"), "guardrail");
+    let (checked, aborted) = (time(&marks["stop"]), time(&marks["abort"]));
+    let launched = case.plane.borrow().instances[TARGET].launched;
+    let left = case.stops()[0].start;
+    assert!(
+        checked <= stepped && stepped + SKEW < launched && launched < left,
+        "premise: the launch lies ahead of the request and more than the skew behind the wall \
+         reading at the abort, which lies behind the stop mark's time: {checked} {stepped} \
+         {launched} {left}"
+    );
+    case.plane.borrow_mut().step = 0.0;
+    shorten_bounds(&mut case, 15);
+    let path = case.scratch.0.join("reviewed.json");
+    write_json(&path, &case.review());
     assert_open(
         &mut case,
         &path,
