@@ -2635,9 +2635,10 @@ fn a_single_reach_shards_own_unconfirmed_loss_counts_in_its_slot_and_runs_no_clo
 }
 
 #[test]
-fn a_volume_in_error_with_no_status_value_leaves_a_single_reach_shard_protected_and_uncounted() {
+fn a_volume_with_no_status_value_outside_state_error_leaves_a_single_reach_shard_protected_and_uncounted()
+ {
     use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
-    let unvalued = condition(ListedVolumeState::Error, VolumeStatus::InsufficientData);
+    let unvalued = condition(ListedVolumeState::InUse, VolumeStatus::InsufficientData);
     for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
         let mut cell = Cell::new(HOSTS, 1);
         with_reach(&cell, reach);

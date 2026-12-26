@@ -59,9 +59,11 @@
 //!   observations; only the first complete listing of a tick can increment an absence count or extend an error run.
 //! - LOSS-NEEDS-EVIDENCE: [`volume_health`] returns [`Health::Lost`] only after the volume shows `error` for at
 //!   least `max(loss_ticks, LOSS_TICKS_MIN)` consecutive complete observations. The run counts the volume's own
-//!   observations with a status value; [`VolumeMemory::judge`] checks the other volumes on the tick it judges. A
-//!   volume has health `None` under status `insufficient-data`, when a complete listing leaves it out, and under a
-//!   failed listing. `judge` reports the zone view incomplete while another named volume has health `None` or the
+//!   observations of state `error` under every status; [`VolumeMemory::judge`] checks the other volumes on the
+//!   tick it judges. A volume in state `error` has health `Impaired` while its run is shorter than
+//!   `max(loss_ticks, LOSS_TICKS_MIN)`. A volume in another state has health `None` under status
+//!   `insufficient-data`. Every volume has health `None` when a complete listing leaves it out and under a failed
+//!   listing. `judge` reports the zone view incomplete while another named volume has health `None` or the
 //!   tick has an incomplete listing. For an isolated loss, the caller defers its decision on an incomplete view, on a
 //!   tick with an incomplete record read, and while the shard's [`VolumeJudgement::streak`] is below [`loss_run`].
 //!   A loss beside another impaired or lost volume holds once [`VolumeJudgement::confirmed`] is set.
@@ -370,7 +372,10 @@ pub fn volume_health(
     loss_ticks: u32,
 ) -> Option<Health> {
     let condition = condition?;
-    let ok = status_ok(condition.status)?;
+    let ok = match condition.state {
+        ListedVolumeState::Error => false,
+        _ => status_ok(condition.status)?,
+    };
     Some(match condition.state {
         ListedVolumeState::Error if errors >= loss_run(loss_ticks) => Health::Lost,
         ListedVolumeState::Available | ListedVolumeState::InUse if ok => Health::Available,
@@ -1265,7 +1270,7 @@ impl VolumeMemory {
     }
 
     /// Whether `volume` has an error run above zero on tick `tick`'s complete listing. A listing counts the volume
-    /// in a run while it shows state `error` with a status value: the first complete listing of a tick adds one to
+    /// in a run while it shows state `error`, under every status: the first complete listing of a tick adds one to
     /// the run, and a later listing of that tick carries the run the listing before it held for the volume, 0 after
     /// a failed listing. A volume that first shows `error` on such a later listing has run 0 until the next tick's
     /// listing.
@@ -1362,7 +1367,7 @@ fn error_run(
     condition: VolumeCondition,
     repeat: bool,
 ) -> u32 {
-    if condition.state != ListedVolumeState::Error || status_ok(condition.status).is_none() {
+    if condition.state != ListedVolumeState::Error {
         return 0;
     }
     let before = prior.get(&volume).map_or(0, |&(_, errors)| errors);

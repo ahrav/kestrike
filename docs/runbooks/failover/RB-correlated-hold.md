@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 69 |
+| Revision | 70 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach a volume in state `error` by itself is no loss: the shard keeps it, its row reads `Protected`, or `Initial` at `E = 0`, while its owner's host answers, and `LossUnconfirmed` while it does not, the escalation is recorded, and the page stays with the table of the device guide's step G1. With the evidence of a lost tenure, step L1 watches the replacement on a listed disk, and step L2 lists a disk where none fits. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last three sections cover a loss observed alone, which provisions without an operator, a lost disk that one host reaches, and an exhausted generation. |
@@ -108,12 +108,13 @@ pending receipt step 2 admits, does not wait for it.
   `aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`.
   Join them by volume id with the form of
   [joining the zone's two volume listings](README.md#joining-the-zones-two-volume-listings) and classify each volume as `volume_health` does
-  (`failover/zone_loop/evidence.rs`). Status checks `insufficient-data`, or a volume the status listing leaves out,
-  read no value whatever the state, and end an `error` run. A volume of the three groups below that neither listing
-  shows prints no line in the join and reads no value as well: the loop counts it under `part.volumes.unknown`, and
-  row 8 of the table in [the device guide](RB-route-device.md) takes it. Among the volumes with a value, state `error`,
-  `creating`, `deleting` or `deleted`, or status checks `warning` or `impaired`, read impaired, and state `error`
-  on `loss_ticks` complete observations with a value in a row reads lost. Keep three groups, each of which the
+  (`failover/zone_loop/evidence.rs`). A volume in state `error` reads by its state, whatever its status checks
+  read: impaired, and lost on `loss_ticks` complete observations in a row. In every other state, status checks
+  `insufficient-data`, or a volume the status listing leaves out, read no value. A volume of the three groups below
+  that neither listing shows prints no line in the join and reads no value as well: the loop counts it under
+  `part.volumes.unknown`, and row 8 of the table in [the device guide](RB-route-device.md) takes it. Among the
+  volumes with a value, state `creating`, `deleting` or `deleted`, or status checks `warning` or `impaired`, read
+  impaired. Keep three groups, each of which the
   loop counts beside a loss: the volumes the shard records name active or spare; the volume that a receipt of a
   later generation than its shard record records as created, which no shard record names yet; and the stranded
   candidates `unnamed_volumes` counts ([RB-volume-unnamed](RB-volume-unnamed.md)). A `Replacing` row at `Created`

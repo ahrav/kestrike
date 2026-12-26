@@ -1252,7 +1252,7 @@ one status (`ok`, `warning`, `impaired`, `insufficient-data`), the words the rec
 row of another shape, and an id that stands twice with two words, is printed on standard error as
 `refused row:` and fails the form. The check reads the id, the state and the status alone. A
 volume that the status listing leaves out prints `none` in the place of its status, and a step reads `none`
-as it reads `insufficient-data`: the volume has no health value. A status row for a volume that the first
+as it reads `insufficient-data`: the volume has no health value in every state but `error`. A status row for a volume that the first
 listing lacks prints no line. `listing failed`, with exit status 2, means that the unset of the form's names,
 the directory, a listing, a
 sort, a row's check, the join or the print of the joined lines failed, which the message on standard error

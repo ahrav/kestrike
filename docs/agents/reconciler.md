@@ -4999,11 +4999,11 @@ the same capacity and the same layout. An attachment entry is the
 the record: its state, device and time are no part of the entry. Rows that
 repeat one form count as one volume, and two rows that differ name the
 volume in two forms. `<k>` is
-the number of consecutive complete observations of state `error` with a
-status value that the loop needs ahead of `Lost`, `loss_run` of the
+the number of consecutive complete observations of state `error` that the
+loop needs ahead of `Lost`, `loss_run` of the
 `loss_ticks` the command loaded
-(`crates/kestrike/src/failover/zone_loop/evidence.rs`): an `error` row under
-`InsufficientData` starts the volume's count again. `<n>` counts the volume
+(`crates/kestrike/src/failover/zone_loop/evidence.rs`): an `error` row
+counts under every status, `InsufficientData` included. `<n>` counts the volume
 lines.
 
 For a complete read one line follows for each listed volume:
@@ -5021,10 +5021,12 @@ order where the IDs differ in length.
 `Error`, and `<status>` is `Ok`, `Warning`, `Impaired` or
 `InsufficientData`. The verdict is the health value the loop's volume memory
 holds for the volume at one observation (`VolumeMemory::health`), or `none`
-where it holds no value. A volume in state `InUse` or `Available` reads
+where it holds no value. A volume in state `Error` reads `Impaired` under
+every status. A volume in state `InUse` or `Available` reads
 `Available` under `Ok` and `Impaired` under `Warning` or `Impaired`; a volume
-in any other state reads `Impaired` under each of those three statuses; and
-every state reads `none` under `InsufficientData`. The zone filter selects
+in state `Creating`, `Deleting` or `Deleted` reads `Impaired` under each of
+those three statuses; and every state but `Error` reads `none` under
+`InsufficientData`. The zone filter selects
 the account's volumes of every workload, so the lines name each volume
 `DescribeVolumes` lists for the account in the zone and not the cache's
 alone. `DescribeVolumeStatus` gives those volumes their status, and a
@@ -5064,10 +5066,10 @@ volume line.
 The command has two limits:
 
 - One observation a run. The loop reads `Lost` only behind `loss_run`
-  consecutive complete observations of state `error` with a status value,
+  consecutive complete observations of state `error`,
   two at the least, and the command keeps no count from one run to the
   next: a kept count would be a write. A volume in state `error` therefore
-  prints `Impaired`, or `none` under `InsufficientData`, and no run prints
+  prints `Impaired`, whatever its status reads, and no run prints
   `Lost`. The count that reaches `Lost` runs in the service's loop alone.
   The shard's row of `status.json` shows the plan the loop made, which can
   stand ahead of a loss: read it as
@@ -5077,7 +5079,8 @@ The command has two limits:
 - `InsufficientData` covers two cases. The volume listing returns one result
   for both describe actions, and a listed volume that the status listing
   leaves out reads `InsufficientData` as a volume the provider reports so
-  does. The read stays complete and the verdict is `none` for both.
+  does. The read stays complete and the verdict is the same for both: `none`
+  in every state but `Error`.
 
 The command reads the volume listing and nothing else: no instance, no host
 report and no store record. It judges no shard, since a shard's judgement
