@@ -475,7 +475,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      follow-up sent under that naming, or that the outcome of such a send is unknown, and no longer than the Timeout's
      bound for a naming. A naming that stands no longer stays in the record as evidence, with its handler and its
      time, and holds back no send. The handler notes the time, on its own clock, of its first read in this execution
-     that shows a naming of another handler standing, whether it waits at that read or not. Where the C1 record holds
+     that shows a naming of another handler standing, whether it waits at that read or not; the Timeout's bound for
+     its wait runs from that read as elapsed time, on a clock that no step moves. Where the C1 record holds
      no current reference and a naming of another handler
      stands, the joining handler sends no escalation of its own and waits while a naming of another handler stands,
      that naming or a later one: the handler the
@@ -757,7 +758,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   beside another handler's naming or current reference, and the conditional write of a send's reference puts a second
   escalation's reference beside the first. A joining handler
   waits for a current reference only while a naming of another handler stands, and no longer than `{completion_wait}`,
-  on its own clock, from its first read in this execution of a naming of another handler that stands: a later naming
+  as elapsed time on a clock of its own that no step moves, from its first read in this execution of a naming of another handler that stands: a later naming
   and a return to acts 6 to 8 start no new bound, so the waits of one execution on other handlers' namings take one
   `{completion_wait}` together, and the last read of a wait, which starts no later than that bound, can answer up to
   one `{answer_wait}` behind it. Each read of the C1 record, the Deviation's read ahead of a send and each
