@@ -641,7 +641,7 @@ fn the_start_s_look_refuses_a_watermark_with_a_second_hard_link_and_passes_it_un
 }
 
 #[test]
-fn unshared_returns_the_error_of_a_pin_that_finds_no_watermark_behind_the_load() {
+fn the_start_s_look_returns_the_error_of_a_pin_that_finds_no_watermark_behind_the_load() {
     let scratch = Counted::new("unpinned-log");
     let path = scratch.path().join("state");
     State::create(&path).unwrap().init().unwrap();
@@ -649,8 +649,8 @@ fn unshared_returns_the_error_of_a_pin_that_finds_no_watermark_behind_the_load()
     log.load().unwrap();
     fs::remove_file(path.join(WATERMARK)).unwrap();
     assert_eq!(
-        (log.unshared().err()).map(|error| crate::run::Exit::State(error).to_string()),
-        Some("No such file or directory (os error 2)".to_owned())
+        (log.looked().err()).map(|error| crate::run::Exit::State(error).to_string()),
+        Some("the file `watermark`: No such file or directory (os error 2)".to_owned())
     );
 }
 
