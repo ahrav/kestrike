@@ -118,3 +118,42 @@ fn an_added_host_s_phrase_tells_its_instance_and_its_placement_apart() {
     assert_ne!(added("zone.json", "i-0000000000000000d", 2, 3), first);
     assert_ne!(added("instance.json", "i-0000000000000000e", 1, 3), first);
 }
+
+#[test]
+fn each_changed_field_of_a_disk_gets_a_phrase_under_its_volume() {
+    let scratch = Scratch::new("change-disks");
+    let list = |disks: Value| {
+        move |directory: &mut Value| {
+            directory["format"] = json!(3);
+            directory["disks"] = disks;
+        }
+    };
+    let disk = |host: u64, volume: &str, reach: &str, units: u64| json!({ "host": host, "volume": volume, "reach": reach, "units": units });
+    let prior = list(json!([
+        disk(11, "vol-0a", "instance", 8),
+        disk(11, "vol-0b", "instance", 8),
+        disk(11, "vol-0c", "instance", 8),
+        disk(11, "vol-0d", "instance", 8),
+        disk(11, "vol-0e", "instance", 8),
+    ]));
+    let next = list(json!([
+        disk(12, "vol-0f", "attached", 9),
+        disk(11, "vol-0e", "instance", 8),
+        disk(11, "vol-0d", "instance", 9),
+        disk(11, "vol-0c", "attached", 8),
+        disk(12, "vol-0b", "instance", 8),
+    ]));
+    let prior = keyed(&scratch, "prior.json", prior);
+    let next = keyed(&scratch, "next.json", next);
+    assert_eq!(
+        phrases(&next, &prior),
+        [
+            "version 1 -> 1",
+            "disk vol-0b host 11 -> 12",
+            "disk vol-0c reach instance -> attached",
+            "disk vol-0d units 8 -> 9",
+            "disk vol-0f added, host 12, reach attached, units 9",
+            "disk vol-0a removed",
+        ]
+    );
+}

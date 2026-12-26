@@ -15,19 +15,22 @@ use std::path::Path;
 
 use kestrike::failover::arbiter::Partition;
 use kestrike::failover::attachments::InstanceId;
-use kestrike::failover::records::{Host, Layout, MIN_SLOTS};
+use kestrike::failover::records::{Host, Layout, MIN_SLOTS, Reach, VolumeId};
 use kestrike::failover::report::{MAX_ENTRIES, ReportKey};
 use kestrike::failover::standbys::{MAX_SLOTS, Zone};
 use kestrike::failover::zone_loop::directory::{
-    Color, DerivedKey, Directory, DirectoryRefusal, DirectoryState, HostEntry, Listing, MAX_HOSTS,
-    Placement, ReconcilerProjection, ShardEntry,
+    Color, DerivedKey, Directory, DirectoryRefusal, DirectoryState, DiskEntry, HostEntry, Listing,
+    MAX_HOSTS, Placement, ReconcilerProjection, ShardEntry,
 };
 use kestrike::net::ownership::Shard;
 use serde::Deserialize;
 
 use crate::file::{self, Access, FileError};
 
-pub const FORMAT: u32 = 2;
+/// The lowest and the highest format that [`read`] takes.
+pub const READS: (u32, u32) = (2, 3);
+/// The first format that admits `disks`.
+const DISKS: u32 = 3;
 pub const LIMIT: u64 = 4 << 20;
 /// `SUCCESSION` describes which listings a loop admits after its last admission (`Directory::repeats`,
 /// `Directory::succeeds`).
@@ -42,8 +45,10 @@ pub enum DirectoryError {
     /// its name, and quotes nothing from the file.
     Syntax(String),
     Format(u32),
-    /// A host or shard number of zero, a malformed instance ID or a key other than 64 lowercase hexadecimal
-    /// digits; the text names the field, and for a key the digits it must hold.
+    /// The file holds `disks` under this format, which is below [`DISKS`].
+    Disks(u32),
+    /// A host or shard number of zero, a malformed instance or volume ID, or a key other than 64 lowercase
+    /// hexadecimal digits.
     Value(String),
     /// `Directory::new` refused the listing. The text is `refused: `, the refusal's `Debug` form, then
     /// [`condition`]'s words for it.
@@ -55,7 +60,14 @@ impl fmt::Display for DirectoryError {
         match self {
             Self::File(error) => write!(f, "{error}"),
             Self::Syntax(error) => write!(f, "{error}"),
-            Self::Format(format) => write!(f, "format {format}, expected {FORMAT}"),
+            Self::Format(format) => {
+                write!(f, "format {format}, expected {} or {}", READS.0, READS.1)
+            }
+            Self::Disks(format) => write!(
+                f,
+                "`disks` in a file of format {format}: raise `format` to {DISKS} once every loop of the zone runs a \
+                 build that reads format {DISKS}"
+            ),
             Self::Value(value) => f.write_str(value),
             Self::Refused(refusal) => write!(f, "refused: {refusal:?}: {}", condition(refusal)),
         }
@@ -90,6 +102,24 @@ fn condition(refusal: &DirectoryRefusal) -> String {
             "the layout of shard {} has fewer than {MIN_SLOTS} slots, a `slot_units` other than its `entries` \
              require, or `units` below the floor of its slots",
             shard.get()
+        ),
+        Refusal::TooManyDisks => format!("the file lists more than {MAX_SLOTS} disks"),
+        Refusal::UnlistedDisk(host) => format!(
+            "a disk names host {}, which `hosts` does not list",
+            host.get()
+        ),
+        Refusal::ForeignDisk(host) => format!(
+            "a disk names host {}, which `hosts` lists in another zone than the directory's",
+            host.get()
+        ),
+        Refusal::SharedDisk(host) => format!(
+            "a disk of host {} has the reach `shared`, and `disks` takes `instance` or `attached`",
+            host.get()
+        ),
+        Refusal::EmptyDisk(host) => format!("a disk of host {} has 0 `units`", host.get()),
+        Refusal::DuplicateDisk(host) => format!(
+            "a disk of host {} names the volume of an earlier entry of `disks`",
+            host.get()
         ),
         Refusal::MissingKey(host) => {
             format!("host {} lacks a report key or a request key", host.get())
@@ -126,6 +156,8 @@ struct DirectoryFile {
     shards: Vec<Object<ShardFile>>,
     report_keys: Vec<Object<KeyFile>>,
     request_keys: Vec<Object<KeyFile>>,
+    #[serde(default, deserialize_with = "crate::config::present")]
+    disks: Option<Vec<Object<DiskFile>>>,
 }
 
 /// A record that decodes only from a JSON object, so each value binds to its field by name.
@@ -156,7 +188,7 @@ struct HostFile {
     zone: u16,
     partition: u32,
     color: u16,
-    #[serde(deserialize_with = "state")]
+    #[serde(deserialize_with = "word")]
     state: StateFile,
 }
 
@@ -168,19 +200,23 @@ enum StateFile {
     Retired,
 }
 
-/// A host's `state` must be a JSON string naming a [`StateFile`] variant in lowercase.
-fn state<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<StateFile, D::Error> {
-    struct Name;
-    impl serde::de::Visitor<'_> for Name {
-        type Value = StateFile;
+/// The JSON string must match the serialized name of a `T` variant.
+fn word<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Name<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Name<T> {
+        type Value = T;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("a JSON string")
         }
-        fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<StateFile, E> {
-            StateFile::deserialize(serde::de::value::StrDeserializer::new(name))
+        fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<T, E> {
+            T::deserialize(serde::de::value::StrDeserializer::new(name))
         }
     }
-    deserializer.deserialize_str(Name)
+    deserializer.deserialize_str(Name(std::marker::PhantomData))
 }
 
 #[derive(Deserialize)]
@@ -208,6 +244,24 @@ impl LayoutFile {
             entries: self.entries,
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiskFile {
+    host: u64,
+    volume: String,
+    #[serde(deserialize_with = "word")]
+    reach: ReachFile,
+    units: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ReachFile {
+    Shared,
+    Instance,
+    Attached,
 }
 
 #[derive(Deserialize)]
@@ -298,10 +352,13 @@ pub(crate) fn checked(
     bytes: &[u8],
 ) -> Result<(Directory<ReconcilerProjection>, Keys), DirectoryError> {
     let format = file::format(bytes).map_err(|error| syntax(&error))?;
-    if format != FORMAT {
+    if format < READS.0 || READS.1 < format {
         return Err(DirectoryError::Format(format));
     }
     let parsed: DirectoryFile = serde_json::from_slice(bytes).map_err(|error| syntax(&error))?;
+    if parsed.disks.is_some() && format < DISKS {
+        return Err(DirectoryError::Disks(format));
+    }
     let zone = Zone(parsed.zone);
     let mut hosts = Vec::with_capacity(parsed.hosts.len());
     for Object(entry) in parsed.hosts {
@@ -347,6 +404,26 @@ pub(crate) fn checked(
         requests.insert(host, key);
         keys.push((host, DerivedKey::Request(key)));
     }
+    let mut disks = Vec::new();
+    for Object(entry) in parsed.disks.unwrap_or_default() {
+        let host = host(entry.host)?;
+        let volume = VolumeId::new(&entry.volume).ok_or_else(|| {
+            DirectoryError::Value(format!(
+                "the volume of a disk of host {}: expected `vol-` and 1 to 17 lowercase hexadecimal digits",
+                entry.host
+            ))
+        })?;
+        disks.push(DiskEntry {
+            host,
+            volume,
+            reach: match entry.reach {
+                ReachFile::Shared => Reach::Shared,
+                ReachFile::Instance => Reach::Instance,
+                ReachFile::Attached => Reach::Attached,
+            },
+            units: entry.units,
+        });
+    }
     let listing = Listing {
         version: parsed.version,
         zone,
@@ -354,6 +431,7 @@ pub(crate) fn checked(
         host_roles_max: parsed.host_roles_max,
         hosts,
         shards,
+        disks,
     };
     let directory = Directory::new(listing, keys).map_err(DirectoryError::Refused)?;
     Ok((directory, Keys { reports, requests }))

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 33 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -862,6 +862,14 @@
       - `refused: DuplicateKey(Host(N)): host N has two report keys or two request keys`
       - ``refused: SharedKey(Host(N)): a key of host N holds the value of an earlier entry of `report_keys` or `request_keys` ``
       - ``refused: UnlistedKey(Host(N)): a key names host N, which `hosts` does not list``
+      - ``refused: TooManyDisks: the file lists more than 4096 disks``
+      - ``refused: UnlistedDisk(Host(N)): a disk names host N, which `hosts` does not list``
+      - ``refused: ForeignDisk(Host(N)): a disk names host N, which `hosts` lists in another zone than the directory's``
+      - ``refused: SharedDisk(Host(N)): a disk of host N has the reach `shared`, and `disks` takes `instance` or `attached` ``
+      - ``refused: EmptyDisk(Host(N)): a disk of host N has 0 `units` ``
+      - ``refused: DuplicateDisk(Host(N)): a disk of host N names the volume of an earlier entry of `disks` ``
+      - ``the volume of a disk of host N: expected `vol-` and 1 to 17 lowercase hexadecimal digits``
+      - `` `disks` in a file of format 2: raise `format` to 3 once every loop of the zone runs a build that reads format 3 ``
       - `the report key of host N: expected 64 lowercase hexadecimal digits`, and the same behind
         `the request key of host N`
       - `an unknown field at line L column C`, `an unknown variant at line L column C`,
@@ -874,7 +882,8 @@
       - An error of the content that names what to change and lies outside the key lists: a named field other
         than `format`, `report_keys`, `request_keys` and the fields of their entries, the number or the instance
         of a host in `hosts`, a shard, or a `refused: ...` that carries a host or a shard, or `RolesMax` (the
-        field `host_roles_max`), and is none of the five of the key case below. Repair it under
+        field `host_roles_max`), and is none of the five of the key case below and no error of `disks`, whose
+        case follows this one. Repair it under
         [the directory-file edit rules](README.md#editing-the-directory-file): hold `{directory_lock}`, change
         only what the error names, raise `version` by one, write and compare the new file, and rename it over the
         old one; the previous content at a higher version undoes it. The rules' status proof needs a running
@@ -884,6 +893,14 @@
         operator's own, where it is read. That line,
         naming `{directory_file}` and the journal's error, stands in place of its exit 0, as the rules state. Then
         start.
+      - An error of `disks` or of one of its entries, `host 0` where that entry is one of them included, takes the
+        same repair by the same rules, and the change is a removal alone: take out each entry that the line's
+        condition fits, and for `DuplicateDisk(..)` each entry of that volume, since no field of the file shows
+        which host holds the disk. Under the line for a file of format 2, take the whole list out and leave
+        `format` as it is: format 3 waits until every loop of the zone runs a build that reads it
+        ([the zone's local disks](../../agents/reconciler.md#the-zones-local-disks)). No step of the loop reads the
+        list, so its removal changes no shard. A later edit lists the disk again, behind a reading of the disk on
+        its host.
       - A key error has no repair in this step. It is every error of `report_keys`, of `request_keys` or of
         one of their entries: `the report key of host N` or `the request key of host N` (a key that is not 64
         lowercase hexadecimal digits); a parse error that names `report_keys` or `request_keys`; a missing or
@@ -923,11 +940,13 @@
         `{escalation_owner}` with the error.
       - Every other reading has no repair in this step: a file that is absent (`No such file or directory`), is
         no regular file (`not a regular file`) or is larger than the service reads
-        (`larger than 4194304 bytes`), a file of another format (`format N, expected 2`, or a parse error that
-        names a missing `format`), a parse error that names a line and column and no field (a JSON syntax
-        error, a value of the wrong type, an unknown variant or an unknown field), `refused: TooMany`, which
-        judges the whole listing (more hosts, keys or shards than a directory may hold) and names no entry, and
-        an error that the owner and mode do not explain. A file of format 1 holds
+        (`larger than 4194304 bytes`), a file of another format (`format N, expected 2 or 3`, or a parse error
+        that names a missing `format`), a parse error that names a line and column and no field (a JSON syntax
+        error, a value of the wrong type, an unknown variant or an unknown field), `refused: TooMany` and
+        `refused: TooManyDisks`, which judge a whole list (more hosts, keys, shards or disks than a directory may
+        hold) and name no entry, and an error that the owner and mode do not explain. The line
+        `format 3, expected 2` is an earlier build's over a file of format 3: the installed executable is behind
+        the file ([RB-rollback](RB-rollback.md#what-the-code-does)). A file of format 1 holds
         report keys alone: a changed number leaves its planned-request keys missing, and the key case above
         gives every new key to `{key_custodian}`. Keep the unit stopped and escalate to `{escalation_owner}`.
     - `status key file: ...`: the file that `status_key` of `{config}` names failed its read or its content check

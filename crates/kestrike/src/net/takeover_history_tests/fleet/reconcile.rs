@@ -1636,6 +1636,7 @@ impl Fleet<'_> {
             host_roles_max: self.config.shape.roles_max,
             hosts,
             shards,
+            disks: Vec::new(),
         };
         Directory::new(listing, keys).expect("the fleet's directory")
     }

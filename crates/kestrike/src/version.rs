@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::os::fd::AsFd as _;
 
-use crate::failover::rollout::{Family, FormatSet};
+use crate::failover::rollout::{Family, FormatSet, Versions};
 use crate::storage::device::connect::file_size_signal_blocked;
 
 /// The variable a build command sets to the source revision.
@@ -83,26 +83,18 @@ pub enum Access {
 pub enum Format {
     /// A family of the declared set, printed under its name with this build's versions.
     Family(Family, Access),
-    /// A format the binary names itself, with its one version.
-    Own(&'static str, u32, Access),
+    /// A format the binary names itself, with the versions it reads and writes.
+    Own(&'static str, Versions, Access),
 }
 
 impl Format {
     pub fn line(&self) -> String {
-        let (name, reads, writes, access) = match *self {
+        let (name, Versions { reads, writes }, access) = match *self {
             Self::Family(family, access) => {
                 let declared = FormatSet::current().versions(family);
-                (
-                    format!("{family:?}"),
-                    declared.reads,
-                    declared.writes,
-                    access,
-                )
+                (format!("{family:?}"), declared, access)
             }
-            Self::Own(name, version, access) => {
-                let one = (version, version);
-                (name.to_owned(), one, one, access)
-            }
+            Self::Own(name, versions, access) => (name.to_owned(), versions, access),
         };
         let mut line = format!("family={name}");
         if access != Access::Writes {

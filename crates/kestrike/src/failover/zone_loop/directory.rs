@@ -1,5 +1,5 @@
-//! The zone's fleet directory: a versioned list of hosts, each with its instance, placement and directory state, and
-//! of the zone's shards, with the zone hold and the host roles limit, and the derived keys of one projection.
+//! The zone's versioned fleet directory lists hosts (instance, placement and directory state), shards, and local
+//! disks. It holds the zone hold, the host roles limit and one projection's derived keys.
 //!
 //! - DERIVED-KEYS-ONLY: each projection holds one key of each of its own kinds per listed host. The host projection
 //!   ([`HostProjection`]) holds the heartbeat key and the probe key of every listed host, which a host's agent
@@ -22,6 +22,8 @@
 //!   either. A retired host stays listed and retired, so a host number never names a second instance and an instance
 //!   never serves a second host number in a chain of admitted versions. Retired hosts and hosts of other zones count
 //!   toward [`MAX_HOSTS`], so the bound caps every host number a chain ever lists.
+//! - DISK-LISTED: the directory lists each local volume once, under a host in its zone. Each disk has single-host
+//!   reach and nonzero size.
 //! - `host_roles_max` is 1 to [`MAX_ENTRIES`]: the most roles one host holds, owned shards and census entries
 //!   together, and the owner count a host's recovery share divides over, at most one per host report entry. The
 //!   directory checks the range only; a later version may name another value, and an owner keeps the divisor it
@@ -41,7 +43,7 @@ use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::detect::beat::BeatKey;
 use crate::failover::detect::probe::ProbeKey;
 use crate::failover::planned::RequestKey;
-use crate::failover::records::{Host, Layout, LayoutRefusal};
+use crate::failover::records::{Host, Layout, LayoutRefusal, Reach, VolumeId};
 use crate::failover::report::{MAX_ENTRIES, ReportKey};
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::net::ownership::Shard;
@@ -94,6 +96,16 @@ pub struct ShardEntry {
     pub layout: Layout,
 }
 
+/// A device that only `host` can reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskEntry {
+    pub host: Host,
+    pub volume: VolumeId,
+    pub reach: Reach,
+    /// The disk's size in 4 KiB units.
+    pub units: u64,
+}
+
 /// A key as the directory's distribution carries it, tagged with its kind. The distribution derives it from the
 /// host's own host key; the directory reads the tag and the value.
 #[derive(Clone, Copy)]
@@ -116,6 +128,7 @@ pub struct Listing {
     pub host_roles_max: u32,
     pub hosts: Vec<HostEntry>,
     pub shards: Vec<ShardEntry>,
+    pub disks: Vec<DiskEntry>,
 }
 
 /// Why [`Directory::new`] refused a listing.
@@ -134,6 +147,18 @@ pub enum DirectoryRefusal {
     ForeignShard(Shard),
     /// The shard's layout fails [`Layout::check_floor`].
     Layout(Shard, LayoutRefusal),
+    /// More than [`MAX_SLOTS`] disks.
+    TooManyDisks,
+    /// A disk names a host the directory does not list.
+    UnlistedDisk(Host),
+    /// The directory lists the disk's host in a different zone from its own.
+    ForeignDisk(Host),
+    /// A disk of the host has the reach [`Reach::Shared`].
+    SharedDisk(Host),
+    /// A disk of the host has zero units.
+    EmptyDisk(Host),
+    /// A disk of the host names an earlier disk's volume.
+    DuplicateDisk(Host),
     /// The host lacks a key of one of the projection's kinds.
     MissingKey(Host),
     /// The key is tagged with a kind of the other projection.
@@ -401,7 +426,7 @@ fn covered<P: Projection>(hosts: &[HostEntry], keys: &P) -> Result<(), Directory
     }
 }
 
-/// A checked directory with the keys of projection `P`. Hosts and shards are held ascending by number.
+/// A checked directory with the keys of projection `P`. Hosts and shards ascend by number, disks by volume.
 #[derive(Debug, Clone)]
 pub struct Directory<P> {
     version: u64,
@@ -410,7 +435,37 @@ pub struct Directory<P> {
     host_roles_max: NonZeroU32,
     hosts: Vec<HostEntry>,
     shards: Vec<ShardEntry>,
+    disks: Vec<DiskEntry>,
     keys: P,
+}
+
+/// `check_disks` checks DISK-LISTED in list order and requires strictly increasing host numbers in `hosts`.
+fn check_disks(
+    disks: &[DiskEntry],
+    hosts: &[HostEntry],
+    zone: Zone,
+) -> Result<(), DirectoryRefusal> {
+    if disks.len() > MAX_SLOTS {
+        return Err(DirectoryRefusal::TooManyDisks);
+    }
+    let mut volumes = BTreeSet::new();
+    for disk in disks {
+        let at = (hosts.binary_search_by_key(&disk.host, |entry| entry.host))
+            .map_err(|_| DirectoryRefusal::UnlistedDisk(disk.host))?;
+        if hosts[at].placement.zone != zone {
+            return Err(DirectoryRefusal::ForeignDisk(disk.host));
+        }
+        if disk.reach == Reach::Shared {
+            return Err(DirectoryRefusal::SharedDisk(disk.host));
+        }
+        if disk.units == 0 {
+            return Err(DirectoryRefusal::EmptyDisk(disk.host));
+        }
+        if !volumes.insert(disk.volume) {
+            return Err(DirectoryRefusal::DuplicateDisk(disk.host));
+        }
+    }
+    Ok(())
 }
 
 impl<P: Projection> Directory<P> {
@@ -420,8 +475,11 @@ impl<P: Projection> Directory<P> {
     ///
     /// In order: [`DirectoryRefusal::TooMany`], [`DirectoryRefusal::RolesMax`], a duplicate host, then a duplicate
     /// instance, then for the lowest-numbered failing shard [`DirectoryRefusal::DuplicateShard`],
-    /// [`DirectoryRefusal::ForeignShard`] or [`DirectoryRefusal::Layout`], whichever applies first, then in key list
-    /// order a foreign, duplicate or shared key, then [`DirectoryRefusal::MissingKey`] for the lowest host that holds
+    /// [`DirectoryRefusal::ForeignShard`] or [`DirectoryRefusal::Layout`], whichever applies first, then
+    /// [`DirectoryRefusal::TooManyDisks`], then for the first failing disk in list order
+    /// [`DirectoryRefusal::UnlistedDisk`], [`DirectoryRefusal::ForeignDisk`], [`DirectoryRefusal::SharedDisk`],
+    /// [`DirectoryRefusal::EmptyDisk`] or [`DirectoryRefusal::DuplicateDisk`], whichever applies first, then in key
+    /// list order a foreign, duplicate or shared key, then [`DirectoryRefusal::MissingKey`] for the lowest host that holds
     /// a key of one of the projection's kinds and not of another, then [`DirectoryRefusal::MissingKey`] or
     /// [`DirectoryRefusal::UnlistedKey`] for the lowest host without a key or a key without a host. The key list holds
     /// at most [`MAX_HOSTS`] times the projection's key kinds.
@@ -433,6 +491,7 @@ impl<P: Projection> Directory<P> {
             host_roles_max,
             mut hosts,
             mut shards,
+            mut disks,
         } = listing;
         if hosts.len() > MAX_HOSTS || keys.len() > MAX_HOSTS * P::KINDS || shards.len() > MAX_SLOTS
         {
@@ -465,6 +524,8 @@ impl<P: Projection> Directory<P> {
             (entry.layout.check_floor())
                 .map_err(|refusal| DirectoryRefusal::Layout(entry.shard, refusal))?;
         }
+        check_disks(&disks, &hosts, zone)?;
+        disks.sort_unstable_by_key(|disk| disk.volume);
         let keys = P::project(keys, sealed::Permit(()))?;
         covered(&hosts, &keys)?;
         Ok(Self {
@@ -474,6 +535,7 @@ impl<P: Projection> Directory<P> {
             host_roles_max,
             hosts,
             shards,
+            disks,
             keys,
         })
     }
@@ -547,6 +609,11 @@ impl<P> Directory<P> {
         &self.shards
     }
 
+    /// The zone's local disks, ascending by volume.
+    pub fn disks(&self) -> &[DiskEntry] {
+        &self.disks
+    }
+
     pub fn keys(&self) -> &P {
         &self.keys
     }
@@ -589,6 +656,7 @@ impl Directory<ReconcilerProjection> {
             host_roles_max,
             hosts,
             shards,
+            disks,
             keys,
         } = self;
         *version == held.version
@@ -597,6 +665,7 @@ impl Directory<ReconcilerProjection> {
             && *host_roles_max == held.host_roles_max
             && *hosts == held.hosts
             && *shards == held.shards
+            && *disks == held.disks
             && hosts.iter().all(|entry| {
                 keys.same_report_key(&held.keys, entry.host)
                     && keys.same_request_key(&held.keys, entry.host)

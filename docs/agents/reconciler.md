@@ -91,10 +91,11 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   directory file that fails a check during a run, or names another zone,
   leaves that tick's shards `Unobserved` and names the failed check on
   standard error. The loop admits a reread directory when it repeats the
-  one it last admitted, with the same listing (hosts, shards, `zone_hold`
-  and `host_roles_max`) and the same report and request keys at the same
-  `version`, or its successor: a higher `version` that keeps every host it
-  listed, with its instance and zone, and every retired host retired. A
+  one it last admitted, with the same listing (hosts, shards, disks,
+  `zone_hold` and `host_roles_max`) and the same report and request keys at
+  the same `version`, or its successor: a higher `version` that keeps every
+  host it listed, with its instance and zone, and every retired host
+  retired. A
   report or request key edit at the same `version` is therefore refused like
   a listing edit; at a higher `version` it is admitted, and the loop forgets
   the report state of each host whose report key changed. A request key
@@ -147,7 +148,7 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   files ahead of that file's shape, the configuration's first, then the
   candidate's, then the compared file's: a file of another format reads
   `configuration file: format N, expected 1` behind the configuration's
-  path, and `format N, expected 2` for a directory file, behind
+  path, and `format N, expected 2 or 3` for a directory file, behind
   `failed a check of the directory file: ` for the candidate and at the end
   of the `uncompared` line for the compared file. A file with no `format`
   reads a parse error that names the missing field in the same places. It
@@ -157,7 +158,10 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   file only from a process of the user that owns it. Behind a whole
   comparison that the rule admits it exits 0 and prints one line on
   standard output, the phrases of the change with the version first, or
-  that the candidate repeats the compared file:
+  that the candidate repeats the compared file. Where the candidate lists
+  disks, their count stands ahead of that text, as
+  `disks listed: 2; a loop that last admitted directory file ...`; a
+  candidate that lists none prints no count:
 
   ```text
   kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active, instance i-0123456789abcdef0, zone 1, partition 3, color 0; host 11 report key replaced; shard 3 removed
@@ -167,8 +171,10 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   A phrase names the version, `zone_hold`, `host_roles_max`, a host added
   with its instance and placement, a host's state, partition, color and
   replaced keys, and a shard added, removed or given another layout, each by
-  number, and holds no key and no layout value of either file. The loop
-  admits more than an edit rule allows, a removed
+  number, and a disk added with its host, reach and size, removed, or given
+  another of the three, by its volume ID, and holds no key and no layout
+  value of either file. The loop admits more than an edit rule allows, a
+  removed
   shard or a host set from `draining` back to `active` among it, and the
   phrases show what the edit changed. A start applies one check more than a
   tick or `check`: with no `population_cap` in the configuration it refuses
@@ -779,14 +785,15 @@ store table.
 
 ## Directory file
 
-One JSON object, `"format": 2`, private to the service's user (owner-only
-permissions), since it holds keys. It lists `version`, `zone`, `zone_hold`,
-`host_roles_max`, `hosts` (`host`, `instance`, `zone`, `partition`,
-`color`, `state` as `active`, `draining` or `retired`), `shards` (`shard`,
+One JSON object, `"format": 2` or `"format": 3`, private to the service's
+user (owner-only permissions), since it holds keys. It lists `version`,
+`zone`, `zone_hold`, `host_roles_max`, `hosts` (`host`, `instance`,
+`zone`, `partition`, `color`, `state` as `active`, `draining` or `retired`), `shards` (`shard`,
 `layout`), `report_keys` and `request_keys` (each `host`, `key` as 64
 lowercase hexadecimal digits): the report key and the planned-request key of
-every listed host, and no other kind of key. A file of format 1, which holds
-report keys alone, is refused by its format. Its
+every listed host, and no other kind of key. A file of format 3 may also
+hold `disks` ([the zone's local disks](#the-zones-local-disks)). A file of
+format 1, which holds report keys alone, is refused by its format. Its
 `zone` must be the configuration's. The directory checks of
 `zone_loop::directory` apply. An error about the file quotes none of its
 text: a parse error names the line and column, and for a missing or repeated
@@ -950,6 +957,53 @@ service's user, sync it, run `check` on it, rename it over the old one and
 sync its directory, so no reader sees it half written and the rename
 outlasts a crash on a file system that honors the syncs
 ([the edit's commands](../runbooks/failover/README.md#editing-the-directory-file)).
+
+### The zone's local disks
+
+`disks` lists the devices that one host alone reaches: a disk of an instance
+itself, or a volume attached to one instance. No listing of the volume
+service shows an instance disk, so a person lists them. The loop checks the
+list with the file and takes no step by it. The list is optional, and an
+entry holds four fields:
+
+| Field | Meaning |
+| --- | --- |
+| `host` | The number of a host that `hosts` lists in the file's `zone`. |
+| `volume` | The volume ID that the disk was given at its bind on that host, `vol-` and 1 to 17 lowercase hexadecimal digits. |
+| `reach` | `instance` for a disk of the host's instance, `attached` for a volume attached to that instance alone. |
+| `units` | The whole disk's size in units of 4,096 bytes, the unit that a shard's `layout` counts in. |
+
+Each refusal has a name of its own: `TooManyDisks` for more than 4,096 disks,
+`UnlistedDisk` for a host that `hosts` does not list, `ForeignDisk` for one
+that it lists in another zone, `SharedDisk` for the reach `shared`,
+`EmptyDisk` for a size of 0, and `DuplicateDisk` for a volume listed twice.
+All but the first name the disk's host. `disks` in a file of format 2, an
+empty list included, reads
+`` `disks` in a file of format 2: raise `format` to 3 once every loop of the zone runs a build that reads format 3 ``.
+
+An earlier build reads format 2 alone and refuses a file of format 3 whole,
+whether or not it lists a disk. A running loop of that build prints
+`directory file <path>: format 3, expected 2` at each tick, reads no shard
+and takes no step. A start of it exits 2, and the unit is not started again
+(`RestartPreventExitStatus=2 3 4`). So every loop of the zone runs a build
+that reads format 3 ahead of the first edit that writes it:
+`kestrike-reconciler --version` prints `family=directory reads=2-3` for such
+a build and `reads=2-2` for an earlier one. A rollback to an earlier build
+takes the other order: first the file goes back to format 2 without `disks`,
+by [the edit rules](../runbooks/failover/README.md#editing-the-directory-file),
+and the running loop admits it, and then the earlier build starts
+([RB-rollback](../runbooks/failover/RB-rollback.md#what-the-code-does)).
+
+The checks read the file and no device. A disk's volume ID is a word that a
+person gave at its bind, and the list holds no serial number, so a disk
+listed under the wrong host passes every check of the file. What refuses it
+later is the owner's own open, which reads the format ID of the roots on the
+device: where a root carries another format ID than the shard record's label,
+the open ends `other-device` and writes nothing to the device
+([RB-blocker](../runbooks/failover/RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)).
+A blank device holds no root and so no format ID to compare. Ahead of the
+edit that lists a disk, a person therefore reads the disk blank on its host
+and binds it there under the volume ID that the entry names.
 
 ## Status key file
 

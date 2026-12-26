@@ -53,6 +53,7 @@ fn a_successor_is_admitted_with_one_phrase_for_each_change() {
     ];
     let expected = Checked {
         compared: scratch.path().join("directory.json"),
+        disks: 0,
         change: Change::Succeeds(phrases.map(str::to_owned).to_vec()),
     };
     assert_eq!(check(&config, &next, None).unwrap(), expected);
@@ -151,7 +152,7 @@ fn a_candidate_that_fails_a_directory_check_is_refused_by_that_check() {
             "refused: MissingKey(Host(11)): host 11 lacks a report key or a request key",
         ),
         ("/zone", json!(2), "zone 2, the configuration's zone is 1"),
-        ("/format", json!(1), "format 1, expected 2"),
+        ("/format", json!(1), "format 1, expected 2 or 3"),
     ];
     let failed = |path: &std::path::Path, expected: &str| {
         let refused = check(&config, path, None).unwrap_err();
@@ -212,6 +213,7 @@ fn a_repair_of_a_reassigned_host_is_admitted_over_the_kept_copy_and_refused_over
     let repair = candidate(&scratch, |d| d["version"] = json!(6));
     let expected = Checked {
         compared: kept.clone(),
+        disks: 0,
         change: Change::Succeeds(vec!["version 4 -> 6".to_owned()]),
     };
     assert_eq!(check(&config, &repair, Some(&kept)).unwrap(), expected);
@@ -254,7 +256,7 @@ fn a_candidate_that_fails_a_check_is_refused_ahead_of_a_compared_file_that_fails
     let refused = check(&config, &next, None).unwrap_err();
     assert_eq!(
         refused.to_string(),
-        "failed a check of the directory file: format 1, expected 2"
+        "failed a check of the directory file: format 1, expected 2 or 3"
     );
 }
 
@@ -274,5 +276,50 @@ fn a_prior_that_can_not_be_read_leaves_the_candidate_uncompared_and_is_the_file_
              directory (os error 2)",
             missing.display()
         )
+    );
+}
+
+/// The count is the candidate's own: over a compared file of one disk the line reads the two the candidate lists.
+#[test]
+fn a_candidate_that_lists_disks_reads_their_count_ahead_of_its_changes() {
+    let scratch = Scratch::new("check-disks");
+    let config = scratch.config(|_| {});
+    let disk = |host: u64, volume: &str| json!({ "host": host, "volume": volume, "reach": "instance", "units": 8 });
+    let list = |version: u64, disks: Value| {
+        move |directory: &mut Value| {
+            directory["format"] = json!(3);
+            directory["version"] = json!(version);
+            directory["disks"] = disks;
+        }
+    };
+    let compared = scratch.directory(list(4, json!([disk(11, "vol-0a")])));
+    let opens = format!(
+        "disks listed: 2; a loop that last admitted directory file {} admits it: ",
+        compared.display()
+    );
+    let two = json!([disk(11, "vol-0a"), disk(12, "vol-0b")]);
+    let next = candidate(&scratch, list(5, two));
+    let added = check(&config, &next, None).unwrap();
+    assert_eq!(
+        added.to_string(),
+        format!("{opens}version 4 -> 5; disk vol-0b added, host 12, reach instance, units 8")
+    );
+    let repeated = check(&config, &next, Some(&next)).unwrap();
+    assert_eq!(repeated.change, Change::Repeats(5));
+    assert!(repeated.to_string().starts_with("disks listed: 2; "));
+    let earlier = candidate(&scratch, |directory| directory["version"] = json!(6));
+    let without = check(&config, &earlier, None).unwrap();
+    assert_eq!(
+        without.to_string(),
+        format!(
+            "a loop that last admitted directory file {} admits it: version 4 -> 6; disk vol-0a removed",
+            compared.display()
+        )
+    );
+    let unlisted = candidate(&scratch, list(5, json!([disk(13, "vol-0a")])));
+    assert_eq!(
+        check(&config, &unlisted, None).unwrap_err().to_string(),
+        "failed a check of the directory file: refused: UnlistedDisk(Host(13)): a disk names host 13, which `hosts` \
+         does not list"
     );
 }

@@ -279,7 +279,7 @@ struct FractionFile {
 
 /// A present optional field: its value decoded as `T`, so an explicit `null` is refused like any other value outside
 /// `T`. An absent field takes `#[serde(default)]`'s `None`.
-fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+pub(crate) fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,

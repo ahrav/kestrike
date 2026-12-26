@@ -2,7 +2,7 @@
 //! the host number.
 
 use kestrike::failover::zone_loop::directory::{
-    Directory, DirectoryState, HostEntry, ReconcilerProjection,
+    Directory, DirectoryState, DiskEntry, HostEntry, ReconcilerProjection,
 };
 
 use crate::directory::Keys;
@@ -32,6 +32,22 @@ fn host(next: &HostEntry, prior: &HostEntry, out: &mut Vec<String>) {
     if from.color != to.color {
         let (from, to) = (from.color.0, to.color.0);
         out.push(format!("host {number} color {from} -> {to}"));
+    }
+}
+
+fn disk(next: &DiskEntry, prior: &DiskEntry, out: &mut Vec<String>) {
+    let volume = next.volume.as_str();
+    if next.host != prior.host {
+        let (from, to) = (prior.host.get(), next.host.get());
+        out.push(format!("disk {volume} host {from} -> {to}"));
+    }
+    if next.reach != prior.reach {
+        let (from, to) = (prior.reach.word(), next.reach.word());
+        out.push(format!("disk {volume} reach {from} -> {to}"));
+    }
+    if next.units != prior.units {
+        let (from, to) = (prior.units, next.units);
+        out.push(format!("disk {volume} units {from} -> {to}"));
     }
 }
 
@@ -86,6 +102,28 @@ pub fn phrases(next: &Keyed, prior: &Keyed) -> Vec<String> {
     for entry in prior.shards() {
         if listed(next, entry.shard).is_none() {
             out.push(format!("shard {} removed", entry.shard.get()));
+        }
+    }
+    let held = |directory: &Directory<ReconcilerProjection>, volume| {
+        let disks = directory.disks();
+        let at = disks.binary_search_by_key(&volume, |entry| entry.volume);
+        at.ok().map(|at| disks[at])
+    };
+    for entry in next.disks() {
+        match held(prior, entry.volume) {
+            Some(earlier) => disk(entry, &earlier, &mut out),
+            None => out.push(format!(
+                "disk {} added, host {}, reach {}, units {}",
+                entry.volume.as_str(),
+                entry.host.get(),
+                entry.reach.word(),
+                entry.units
+            )),
+        }
+    }
+    for entry in prior.disks() {
+        if held(next, entry.volume).is_none() {
+            out.push(format!("disk {} removed", entry.volume.as_str()));
         }
     }
     out

@@ -1,4 +1,4 @@
-use crate::failover::rollout::{Family, FormatSet};
+use crate::failover::rollout::{Family, FormatSet, Versions};
 use crate::version::{Access, Format, asked, is_revision, revision, text};
 
 const SHA1: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -58,12 +58,26 @@ fn a_value_of_another_form_panics_with_the_variable_s_name() {
 
 #[test]
 fn a_format_of_the_binary_s_own_prints_its_one_version_as_both_bounds_under_each_access() {
-    let line = |access| Format::Own("status.json", 4, access).line();
+    let line = |access| Format::Own("status.json", Versions::one(4), access).line();
     assert_eq!(line(Access::Reads), "family=status.json reads=4-4");
     assert_eq!(line(Access::Writes), "family=status.json writes=4-4");
     assert_eq!(
         line(Access::Both),
         "family=status.json reads=4-4 writes=4-4"
+    );
+}
+
+#[test]
+fn a_format_of_the_binary_s_own_prints_the_two_ends_of_each_range() {
+    let read = Format::Own("directory", Versions::both(2, 3), Access::Reads);
+    assert_eq!(read.line(), "family=directory reads=2-3");
+    let uneven = Versions {
+        reads: (2, 5),
+        writes: (3, 4),
+    };
+    assert_eq!(
+        Format::Own("log", uneven, Access::Both).line(),
+        "family=log reads=2-5 writes=3-4"
     );
 }
 
@@ -94,8 +108,8 @@ fn each_family_s_line_holds_the_declared_set_s_reads_and_writes_in_their_places(
 #[test]
 fn the_text_is_the_name_with_the_revision_or_unrecorded_and_one_line_a_format() {
     let formats = [
-        Format::Own("a", 1, Access::Reads),
-        Format::Own("b", 2, Access::Writes),
+        Format::Own("a", Versions::one(1), Access::Reads),
+        Format::Own("b", Versions::one(2), Access::Writes),
     ];
     assert_eq!(
         text("kestrike-x", Some(SHA1), &formats),

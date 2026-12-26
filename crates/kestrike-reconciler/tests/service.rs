@@ -729,7 +729,7 @@ mod init {
         use std::os::unix::ffi::OsStrExt;
 
         use kestrike::failover::rollout::Family;
-        use kestrike_reconciler::{directory, status};
+        use kestrike_reconciler::status;
         let formats = [
             version::reads(Family::ShardRecord),
             version::reads(Family::VolumeRecord),
@@ -738,7 +738,7 @@ mod init {
             version::both(Family::Watermark),
             version::reads(Family::AttachmentEra),
             format!("family=configuration reads={0}-{0}", config::FORMAT),
-            format!("family=directory reads={0}-{0}", directory::FORMAT),
+            "family=directory reads=2-3".to_owned(),
             format!("family=status.json writes={0}-{0}", status::FORMAT),
             format!("family=status.sealed writes={SCHEMA}-{SCHEMA}"),
         ];
@@ -856,6 +856,47 @@ mod check {
             "an entry of the scratch directory changed"
         );
         assert!(!scratch.path().join("state").exists());
+    }
+
+    #[test]
+    fn check_counts_the_disks_of_format_3_and_exits_2_for_a_list_under_format_2() {
+        let scratch = Scratch::new("check-disks");
+        let config = scratch.config(|_| {});
+        let listed = |format: u64| {
+            move |directory: &mut Value| {
+                directory["format"] = json!(format);
+                directory["version"] = json!(2);
+                directory["disks"] = json!([
+                    { "host": 11, "volume": "vol-0a", "reach": "instance", "units": 8 },
+                    { "host": 12, "volume": "vol-0b", "reach": "attached", "units": 9 },
+                ]);
+            }
+        };
+        let next = written(&scratch, "candidate.json", listed(3));
+        let admitted = check(&config, &next, None);
+        assert_eq!(admitted.status.code(), Some(0), "{}", stderr(&admitted));
+        assert_eq!(
+            String::from_utf8_lossy(&admitted.stdout),
+            format!(
+                "kestrike-reconciler: candidate {}: disks listed: 2; a loop that last admitted directory file {} \
+                 admits it: version 1 -> 2; disk vol-0a added, host 11, reach instance, units 8; disk vol-0b \
+                 added, host 12, reach attached, units 9\n",
+                next.display(),
+                scratch.path().join("directory.json").display()
+            )
+        );
+        let next = written(&scratch, "candidate.json", listed(2));
+        let refused = check(&config, &next, None);
+        assert_eq!(refused.status.code(), Some(2));
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert_eq!(
+            stderr(&refused),
+            format!(
+                "kestrike-reconciler: candidate {}: failed a check of the directory file: `disks` in a file of \
+                 format 2: raise `format` to 3 once every loop of the zone runs a build that reads format 3\n",
+                next.display()
+            )
+        );
     }
 
     #[test]

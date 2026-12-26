@@ -237,6 +237,7 @@ impl Scene {
                 .map(|records| shard_entry(records.record.shard.get()))
                 .collect(),
             hosts,
+            disks: Vec::new(),
         };
         let numbers = listing.hosts.iter().map(|entry| entry.host.get());
         Self {

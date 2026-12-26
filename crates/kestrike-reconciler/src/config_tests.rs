@@ -539,12 +539,12 @@ fn a_file_of_another_format_is_refused_by_its_format() {
     assert!(matches!(format, ConfigError::Format(2)), "{format:?}");
     let path = scratch.config(|_| {});
     scratch.directory(|directory| {
-        directory["format"] = json!(3);
+        directory["format"] = json!(4);
         directory["hosts"][0]["role"] = json!("owner");
     });
     let error = load(&path).err().unwrap();
     assert!(
-        matches!(error, ConfigError::Directory(DirectoryError::Format(3))),
+        matches!(error, ConfigError::Directory(DirectoryError::Format(4))),
         "{error:?}"
     );
 }

@@ -377,7 +377,7 @@
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "crates/kestrike-reconciler/src/directory.rs",
    "region": [{"after": "#[serde(deny_unknown_fields)]\nstruct DirectoryFile {"}, {"before": "\n}\n"}, {"flat": true}],
-   "equals": "#[serde(rename = \"format\")] _format: u32, version: u64, zone: u16, zone_hold: bool, host_roles_max: u32, hosts: Vec<Object<HostFile>>, shards: Vec<Object<ShardFile>>, report_keys: Vec<Object<KeyFile>>, request_keys: Vec<Object<KeyFile>>,"},
+   "equals": "#[serde(rename = \"format\")] _format: u32, version: u64, zone: u16, zone_hold: bool, host_roles_max: u32, hosts: Vec<Object<HostFile>>, shards: Vec<Object<ShardFile>>, report_keys: Vec<Object<KeyFile>>, request_keys: Vec<Object<KeyFile>>, #[serde(default, deserialize_with = \"crate::config::present\")] disks: Option<Vec<Object<DiskFile>>>,"},
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/RB-zone-hold.md",
    "region": [{"row": "Revision"}],

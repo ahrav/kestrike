@@ -17,12 +17,16 @@ pub enum Change {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Checked {
     pub compared: PathBuf,
+    pub disks: usize,
     pub change: Change,
 }
 
 impl fmt::Display for Checked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let compared = self.compared.display();
+        if self.disks > 0 {
+            write!(f, "disks listed: {}; ", self.disks)?;
+        }
         write!(
             f,
             "a loop that last admitted directory file {compared} admits it: "
@@ -112,7 +116,11 @@ pub fn check(config: &Path, candidate: &Path, prior: Option<&Path>) -> Result<Ch
             Err(refusal) => return Err(Refused::Succession(compared, refusal)),
         }
     };
-    Ok(Checked { compared, change })
+    Ok(Checked {
+        compared,
+        disks: next.0.disks().len(),
+        change,
+    })
 }
 
 #[cfg(test)]

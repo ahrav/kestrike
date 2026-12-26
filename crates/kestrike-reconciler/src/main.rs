@@ -17,7 +17,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use kestrike::failover::report::status::SCHEMA;
-use kestrike::failover::rollout::Family;
+use kestrike::failover::rollout::{Family, Versions};
 use kestrike::version::{self, Access, Format};
 use kestrike_reconciler::aws;
 use kestrike_reconciler::check::{self, Refused};
@@ -38,10 +38,18 @@ const FORMATS: [Format; 10] = [
     Format::Family(Family::Receipt, Access::Reads),
     Format::Family(Family::Watermark, Access::Both),
     Format::Family(Family::AttachmentEra, Access::Reads),
-    Format::Own("configuration", config::FORMAT, Access::Reads),
-    Format::Own("directory", directory::FORMAT, Access::Reads),
-    Format::Own(status::JSON, status::FORMAT, Access::Writes),
-    Format::Own(status::SEALED, SCHEMA as u32, Access::Writes),
+    Format::Own(
+        "configuration",
+        Versions::one(config::FORMAT),
+        Access::Reads,
+    ),
+    Format::Own(
+        "directory",
+        Versions::both(directory::READS.0, directory::READS.1),
+        Access::Reads,
+    ),
+    Format::Own(status::JSON, Versions::one(status::FORMAT), Access::Writes),
+    Format::Own(status::SEALED, Versions::one(SCHEMA as u32), Access::Writes),
 ];
 
 fn main() -> ExitCode {
