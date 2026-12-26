@@ -4,6 +4,8 @@
 //! Code spans and quotations each occupy a single line. The span that opens first holds the
 //! marks inside it as text.
 
+use std::rc::Rc;
+
 /// `CELL` marks an unspecified guarantee.
 pub(super) const CELL: &str = "not stated";
 
@@ -117,7 +119,8 @@ fn own_path(path: &str, own: &str) -> bool {
 pub(super) struct Place {
     /// The record's line that holds the quotation, counted from 1.
     pub(super) line: usize,
-    pub(super) path: String,
+    /// The places behind one path span share one copy of the span's text.
+    pub(super) path: Rc<str>,
     /// The words between the quotation's marks.
     pub(super) words: String,
 }
@@ -138,7 +141,7 @@ pub(super) struct Record {
 /// [`own_path`] against `own`, the record's own path, is a fault.
 pub(super) fn read(own: &str, text: &str) -> Record {
     let mut record = Record::default();
-    let mut path: Option<&str> = None;
+    let mut path: Option<Rc<str>> = None;
     let mut before = String::new();
     for (at, line) in text.lines().enumerate() {
         let number = at + 1;
@@ -156,7 +159,7 @@ pub(super) fn read(own: &str, text: &str) -> Record {
                         record.commits.push((number, span.to_owned()));
                     }
                     if is_path(span) {
-                        path = Some(span);
+                        path = Some(Rc::from(span));
                     }
                 }
                 Token::Fault(fault) => record.faults.push((number, fault.to_owned())),
@@ -165,14 +168,14 @@ pub(super) fn read(own: &str, text: &str) -> Record {
                     let fault = "a quotation holds no words".to_owned();
                     record.faults.push((number, fault));
                 }
-                Token::Quoted(words) => match path {
+                Token::Quoted(words) => match &path {
                     Some(path) if own_path(path, own) => {
                         let fault = format!("\"{words}\" follows the record's own path");
                         record.faults.push((number, fault));
                     }
                     Some(path) => record.places.push(Place {
                         line: number,
-                        path: path.to_owned(),
+                        path: Rc::clone(path),
                         words: words.to_owned(),
                     }),
                     None => {

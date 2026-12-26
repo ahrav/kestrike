@@ -11,7 +11,7 @@ fn read(text: &str) -> Record {
 fn place(line: usize, path: &str, words: &str) -> Place {
     Place {
         line,
-        path: path.to_owned(),
+        path: path.into(),
         words: words.to_owned(),
     }
 }
@@ -31,6 +31,25 @@ fn a_quotation_takes_the_path_named_last_before_it() {
     ];
     assert_eq!(read(text).places, expected);
     assert_eq!(faults(text), []);
+}
+
+#[test]
+fn the_quotations_behind_one_path_span_share_one_copy_of_its_text() {
+    let record = read("`src/a.rs`: \"one\" \"two\"\n\"three\" `src/b.rs`: \"four\"\n");
+    let expected = [
+        place(1, "src/a.rs", "one"),
+        place(1, "src/a.rs", "two"),
+        place(2, "src/a.rs", "three"),
+        place(2, "src/b.rs", "four"),
+    ];
+    assert_eq!(record.places, expected);
+    let held: Vec<*const u8> = record
+        .places
+        .iter()
+        .map(|place| place.path.as_ptr())
+        .collect();
+    assert_eq!([held[1], held[2]], [held[0]; 2], "one span, one copy");
+    assert_ne!(held[3], held[0]);
 }
 
 #[test]
