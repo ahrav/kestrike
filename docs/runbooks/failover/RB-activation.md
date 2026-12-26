@@ -519,7 +519,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   it ([RB-retirement](RB-retirement.md)). The row reads `next` `flip` so that it stays silent on the successor of
   the parked incarnation, which carries the label `retire` on its own entry and requests nothing once it acquires
   its tenure. `fresh-refused` reads a fresh acquisition that refuses with no retirement request and reruns at
-  `E = 0`: it reads class `fresh`, kind `fresh`, outcome `refused` and `next` `stop` on each attempt (a fresh
+  `E = 0`, or parks over a shard record of single reach: it reads class `fresh`, kind `fresh`, outcome `refused` and `next` `stop` on each attempt (a fresh
   refusal reads `next` `restart` only beside a record whose `E` is above 0), so neither `shard-blocked` nor
   `recovery-stuck` fires on it, and the row fires on three consecutive reports of it
   ([RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request)). `owner-stalled` reads an owner
@@ -554,11 +554,11 @@ blocked for a host that lacks one of the three conditions of its Pass.
   it. No code of this tree publishes such an entry, and it is none of the five: a change whose build can publish
   one names a row or a monitor for it, or the gate stays closed. Of the five rows, `owner-stalled` reads an
   entry that code of this tree publishes: the serving duties publish a serving owner's entry, and the host agent
-  seals it. Three rows, `retirement-parked-fresh`, `fresh-refused` and `metadata-unsupported`, read an entry
-  that no production code of this tree publishes and seals: a fresh acquisition's park publishes its exit's
-  label with no entry, a refusal that reruns publishes
-  nothing behind its `Starting` status, and the supervisor that sets the entry and the exit label of a bring-up
-  that parked, held or faulted ships on no tree. None of the three fires in a deployment until a build seals its
+  seals it. So does `fresh-refused` over a shard record of single reach, whose parked refusal publishes its entry
+  (`single_refused_status` in `host/incarnation.rs`). Otherwise `fresh-refused`, `retirement-parked-fresh` and
+  `metadata-unsupported` read an entry that no production code of this tree publishes and seals: a park with a
+  retirement request publishes its exit's label with no entry, and the supervisor that hands on a rerun's final
+  status, or a bring-up's that parked, held or faulted, ships on no tree. None of the three fires in a deployment until a build seals its
   entry. The fifth row's entry is published for a serving successor alone: the next incarnation carries its
   predecessor's exit label on every status, the serving duties publish it and the host agent seals it, so
   `owner-ended-fault`, which reads the label and no phase, fires on the first report that carries the entry of a

@@ -63,7 +63,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   fault, and `unsupported_status` builds it in phase `recovering`, `withdrawn` or `closing`, with
   `entries.metadata` `unsupported` and `entries.ended` `held`, for a bring-up that held over a root of an
   unsupported version. Such an entry shows neither a missing capture policy nor a repair. Phase `held` or `parked`:
-  the reconciler reads an owner's entry of that phase as class `blocked` (`entry_class` in
+  the reconciler reads an owner's entry of that phase at the record's tenure as class `blocked` (`entry_class` in
   `failover/report/status/build.rs`); record it and open
   [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) at step 1 for the shard. If its row is missing,
   escalate as step 1 directs, with the shard, this referral, the entry as read here and the document's `format`,

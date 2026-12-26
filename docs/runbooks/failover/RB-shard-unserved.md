@@ -147,7 +147,7 @@ shard, and hears nothing of it while its clock stands still.
 | Class `Fresh`, attempts 0 | The first owner of this generation never served | [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request) |
 | Class `Served` with `unserved_past` true, or with a number in `unserved_us` on the first document behind a start's warm-up, and the owner's entry reads `entries.withheld` true | The owner withholds and answers every read as a miss | [RB-store-degraded](RB-store-degraded.md#step-1-confirm-the-outage) |
 | Class `Served` on either of those two readings, and the owner's entry reads `entries.serving` `serving` and `entries.withheld` false | Nothing by this report: the class is of a fresh report, and the flag or the count can be of an outage that ended ahead of it | [Step 4](#step-4-confirm-service) |
-| Class `Silent` | The owner's report is stale or holds no entry of the shard | The rows `shard-silent` and `producer-missing` of [RB-route-telemetry](RB-route-telemetry.md#decision-table) |
+| Class `Silent` | The owner's report is stale or holds no entry of the shard at the record's tenure; where it holds a parked entry of the shard with a null tenure, go to [RB-blocker step 2](RB-blocker.md#step-2-read-the-owners-recovery-fields) | The rows `shard-silent` and `producer-missing` of [RB-route-telemetry](RB-route-telemetry.md#decision-table) |
 
 ### Step 3: Read a volume record that names another shard
 
@@ -158,7 +158,8 @@ shard, and hears nothing of it while its clock stands still.
 - **Action:** decode three records ([reading a store record](README.md#reading-a-store-record)): the shard record
   (`kestrike-record 'shard#<shard>'`), its active volume's record (`kestrike-record 'volume#<volume id>'`) and the
   record of the shard that the volume record names. Compare the third record's `active:` and `spare:` lines with the
-  volume id. The owner parks on this pair with no entry in its report, the loop plans no enrollment, no fence and no
+  volume id. The owner parks on this pair with no entry in its report, or, on a shard of single reach whose sequence met the
+  name, with an entry of check `volume`; the loop plans no enrollment, no fence and no
   takeover over the volume, and no flip takes it as a spare.
 - **Expected invariant:** the pair stands. No create and no flip of this tree makes it: a create names the
   shard of its own receipt, a flip names its own shard on the volume it displaces, and a volume record keeps the name

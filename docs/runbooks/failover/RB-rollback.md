@@ -130,8 +130,11 @@ sequences). The refusal names the shard, the generation, the session of the reco
 `(g, E)`, the stored format and that build's last LSN, `2^32 - 2`. An owner that starts under that build over
 such a record parks with no tenure and serves no hit, a nominated standby stays in its wait, and the record
 stands as it was, so each rerun under that build parks again. The stored record identifies the park:
-`kestrike-record 'shard#<shard>'` prints `format: 5`, `format: 6` or `format: 7`. A process that parks keeps the status it published at its
-start, so no report entry carries the refusal. This
+`kestrike-record 'shard#<shard>'` prints `format: 5`, `format: 6` or `format: 7`. A process that parks over a record of shared reach keeps the
+status it published at its start, so no report entry carries the refusal. One that parks over a record of single
+reach, format 7, publishes an entry of check `records` with `next` `stop`
+([RB-blocker](RB-blocker.md#a-single-reach-sequence-that-refused)) where its build publishes the parked refusals of
+single reach, and none under an earlier build. This
 end differs from the end of a record whose chain ends at `2^32 - 1`: that record passes this check, and a
 restart that passes its remaining checks bumps `E`, opens warm and reaches `Live`, where its suffix open stops,
 hits are served and every mutation is refused
@@ -167,7 +170,7 @@ reconciler sends no replacement step for it. An unheld issued or created receipt
 one of the zone's replacement units (`replacements_inflight_max`), so at a limit of one no other shard's
 replacement starts until a build that writes the record advances that receipt. The sealed status counts the
 shard `silent` where its owner
-publishes no entry, and under a build whose journal ends at `2^32 - 2` `zones.budgets.lsn` reads `used` equal
+publishes no entry at the record's tenure, as beside the parked entry of single reach, whose tenure is null, and under a build whose journal ends at `2^32 - 2` `zones.budgets.lsn` reads `used` equal
 to its `limit` of `2^32 - 1`, so `budget-lsn` fires
 ([RB-route-ownership](RB-route-ownership.md)). A waiting host enrolls no pair for such a shard and publishes
 the role `Unrecorded` for it (`standing` of the waiting host's status). It enrolls at its first role read of a
