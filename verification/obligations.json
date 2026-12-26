@@ -7118,6 +7118,59 @@
       "reference": "for the driver's form, the tape that measure::tape::write gives for the workload file and the seed, read by the cases' own fixture builder apart from the tool's tape reader; for the hit gate's form, the fixture's own intended sends at the workload's rate and the records that hit_gate::draw gives for the workload file and the seed; for a driver's file ended by a failed line, the literal line that the case writes; LIMITS: the hit gate's fixture and the tool's judgment draw their records with that one function, so the hit gate's case holds a file to the schedule and holds the draw to no reference of its own; the cases read what the judgment returns in the test's process, its text with its code or its refusal, and no cited case runs the launcher scripts/tool.sh, the write to standard output or the process's exit"
     },
     {
+      "id": "d-fill-reads-back",
+      "property": "P3",
+      "transition": "the read-back behind the steady phase of each acknowledged steady fill",
+      "invariant": "every acknowledged steady fill is read back once, and a read-back that differs, misses, is refused or fails ends the run with a failed line of phase read_back",
+      "job": "workspace",
+      "tests": [
+        "tools::measure_drive::cases::read_back_tests::every_acknowledged_steady_fill_is_read_back_once_and_the_closing_line_counts_them",
+        "tools::measure_drive::cases::read_back_tests::a_read_back_that_differs_misses_is_refused_or_fails_ends_the_run_behind_the_steady_phase",
+        "tools::measure_drive::cases::read_back_tests::a_miss_of_a_loaded_key_is_filled_and_read_back_for_each_fill_and_a_failed_fill_is_not"
+      ],
+      "controls": [
+        {
+          "test": "tools::measure_drive::cases::read_back_tests::control_a_read_back_whose_comparison_is_a_constant_false_fails_the_stop_check",
+          "violation": "the file closes where a failed line of phase read_back is due"
+        }
+      ],
+      "reference": "the stand-in client of measure-drive and the content rule's second copy in the cases"
+    },
+    {
+      "id": "d-intended-send-follows-the-tape",
+      "property": "P1",
+      "transition": "a steady request admitted turns behind its tape offset by a busy client",
+      "invariant": "a steady row's intended_us is begin_us plus its tape offset, whatever turn admits it",
+      "job": "workspace",
+      "tests": [
+        "tools::measure_drive::cases::schedule_tests::a_request_offered_while_the_client_is_busy_keeps_its_intended_time_and_shows_its_wait"
+      ],
+      "controls": [
+        {
+          "test": "tools::measure_drive::cases::schedule_tests::control_an_intended_send_set_to_the_admitting_turn_s_time_fails_the_tape_check",
+          "violation": "is not intended at begin_us plus its tape offset"
+        }
+      ],
+      "reference": "the stand-in client of measure-drive, whose clock steps by the turn"
+    },
+    {
+      "id": "d-late-completion-delays-no-send",
+      "property": "P1",
+      "transition": "a steady request whose decision the client holds for many turns",
+      "invariant": "a request in flight delays no later send: each later request is sent in the turn its tape offset falls in",
+      "job": "workspace",
+      "tests": [
+        "tools::measure_drive::cases::schedule_tests::a_request_held_for_many_turns_delays_no_later_send_and_moves_no_intended_time"
+      ],
+      "controls": [
+        {
+          "test": "tools::measure_drive::cases::schedule_tests::control_a_send_loop_that_sends_only_while_nothing_is_in_flight_fails_the_send_check",
+          "violation": "is sent behind the late completion it was intended ahead of"
+        }
+      ],
+      "reference": "the stand-in client of measure-drive, whose clock steps by the turn"
+    },
+    {
       "id": "d-quantile-is-nearest-rank",
       "property": "NEAREST-RANK",
       "transition": "bash scripts/tool.sh measure-pair lines computing a latency row of a samples file",
@@ -7133,6 +7186,26 @@
         }
       ],
       "reference": "the latencies of the fixture file's own rows, sorted by the case, with the rank computed by the case from the quantile's fraction; LIMITS: the case reads what the judgment returns in the test's process, and no cited case runs the launcher scripts/tool.sh, the write to standard output or the process's exit; the case reads one line for each latency target, the first that names it, and holds no count of the latency lines"
+    },
+    {
+      "id": "d-wrong-byte-ends-the-run",
+      "property": "P2",
+      "transition": "a hit whose metadata or body differs from the content of its key in a byte or in a length",
+      "invariant": "the run ends at the first hit that differs, with the rows that had ended and a failed line of its phase, key and offset, and no closing line",
+      "job": "workspace",
+      "tests": [
+        "tools::measure_drive::cases::bytes_tests::a_wrong_byte_a_short_body_and_a_long_body_end_the_run_in_steady_and_in_saturation",
+        "tools::measure_drive::cases::bytes_tests::the_first_of_two_differing_hits_of_one_turn_is_the_run_s_failed_line",
+        "tools::measure_drive::cases::bytes_tests::a_steady_hit_of_each_class_is_held_to_every_byte_and_to_both_lengths",
+        "tools::measure_drive::cases::rows_tests::the_file_of_a_run_holds_the_three_phases_one_row_for_each_request_and_fill_and_its_counts"
+      ],
+      "controls": [
+        {
+          "test": "tools::measure_drive::cases::bytes_tests::control_a_comparison_that_is_a_constant_false_fails_the_stop_check",
+          "violation": "the file closes where a failed line of phase steady is due"
+        }
+      ],
+      "reference": "the stand-in client of measure-drive and the content rule's second copy in the cases"
     },
     {
       "id": "damaged-removal-block-above-certified-end-serves-no-refill-byte",
