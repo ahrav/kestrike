@@ -87,3 +87,55 @@ fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_th
     let captures = duties.map(|duties| duties.captures().refused);
     assert_eq!(captures, Ok(Some(0)), "the duties under the plan's policy");
 }
+
+/// A plan names each count that its layout or its endpoint cannot hold, on a volume of 64 MiB, 16,384 units.
+///
+/// - One extent takes 253,952 bytes of an object, and one byte more is refused.
+/// - An object of 241,059 bytes charges 59 units: 58 full ones hold 237,568 bytes, and the rest and the header take one
+///   more. 260 of them charge 15,340, and the journal takes 516: a block for each of the 260 fills and margins of 256.
+///   Those fit. The low watermark, one unit and twice the 8 PUTs' 472, takes 945 beside them and passes the volume.
+/// - The prefix of the largest pass count passes the volume.
+/// - A record that asks joined writes is refused, since the plan's storage joins none. The start commit's record
+///   refuses the member itself.
+/// - 16 response buffers back 8 reads at two buffers a read, and the 8 PUTs leave a GET none of those slots. The class
+///   of one whole extent comes this far.
+///
+/// The last shape's largest metadata, 48 bytes, and its largest body, 253,952, come from two classes. An object of both
+/// spans two extents: 63 units for the full one, 62 of payload and one of header, and one for the 48 bytes. Eight PUTs
+/// hold 512, so the watermark and the owner's floor stand at 1 + 512 + 512. Counted by its first extent alone, the
+/// watermark would be 1,009, under that floor.
+#[test]
+fn a_plan_refuses_what_it_cannot_hold_and_its_watermarks_count_an_object_of_both_caps_whole() {
+    let small = |keys, sizes: &[(usize, usize)], record: &str| {
+        let class = |&(metadata, body): &(usize, usize)| Class { metadata, body };
+        Record::parse(record.as_bytes()).map(|record| Shape {
+            bytes: 64 << 20,
+            keys,
+            classes: sizes.iter().map(class).collect(),
+            concurrency: 8,
+            record: Some(record),
+            cpus: None,
+        })
+    };
+    let planned = |keys, class, passes, record: &str| {
+        let shape = small(keys, &[class], record)?;
+        Plan::new(&shape, keys, passes)?.endpoint(16).map(drop)
+    };
+    let joined = RECORD.replace('}', r#","write_join":16384}"#);
+    for (refused, named) in [
+        (planned(24, (0, 253_953), 8, RECORD), "classes: "),
+        (planned(260, (48, 241_011), 8, RECORD), "keys: "),
+        (planned(24, (48, 241_011), u32::MAX, RECORD), "bytes: "),
+        (planned(24, (48, 241_011), 8, &joined), "write_join"),
+        (planned(24, (0, 253_952), 8, RECORD), "read_ops: 8 "),
+    ] {
+        let why = refused.expect_err(named);
+        assert!(why.contains(named), "{why}");
+    }
+
+    let shape = small(24, &[(48, 100), (0, 253_952)], RECORD).unwrap();
+    let storage = Plan::new(&shape, 24, 8).unwrap().storage().unwrap();
+    let terms = storage.floor_terms().unwrap();
+    assert_eq!(terms.marks.unwrap().low_units, 1025);
+    assert_eq!(terms.floor(8), Ok(1025));
+}

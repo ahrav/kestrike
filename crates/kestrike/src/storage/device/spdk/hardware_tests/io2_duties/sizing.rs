@@ -14,6 +14,7 @@
 
 use super::super::cell::ops::{Class, SHARDS};
 use super::super::cell::owner::{CHUNK_LEN, ENGINE_BUDGET, Shape};
+use super::super::cell::shape::Record;
 use super::super::gated::owner::BOUNDS;
 use crate::failover::records::{Layout, MAX_ROOT_UNIT, MIN_SLOTS, prefix_floor, slot_units};
 use crate::index::{IndexConfig, Ratio, ShardLimits};
@@ -106,9 +107,15 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// The text names the shape's member or the count that no layout holds, or the payload that the population at the
-    /// classes' equal weights fills past the low watermark.
+    /// The text names the shape's member or the count that no layout holds, a record that asks joined writes, which the
+    /// plan's storage makes none of, or the payload that the population at the classes' equal weights fills past the low
+    /// watermark.
     pub(super) fn new(shape: &Shape, fills: u64, passes: u32) -> Result<Self, String> {
+        // The record's JSON holds the member only where it asks a join, and the start commit's `Values` has no such field.
+        let joins = |record: &Record| record.json().get("write_join").is_some();
+        if shape.record.as_ref().is_some_and(joins) {
+            return Err("write_join: the plan's storage joins no writes".to_owned());
+        }
         let largest = shape.largest()? as u64;
         if largest > EXTENT_PAYLOAD {
             return Err(format!(
