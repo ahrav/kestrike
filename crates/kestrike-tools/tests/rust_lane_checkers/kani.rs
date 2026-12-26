@@ -270,6 +270,57 @@ fn a_kani_deadline_is_a_positive_base_10_count() {
     }
 }
 
+#[test]
+fn the_kani_lane_s_name_filter_and_the_judge_s_rule_refuse_the_same_names() {
+    use kestrike_tools::kani::surface::inexact;
+    let every = (1..=u32::from(char::MAX)).filter_map(char::from_u32);
+    let near = |held: &char| {
+        let code = u32::from(*held);
+        held.is_whitespace()
+            || [1..=0xff, 0x1670..=0x1690, 0x2000..=0x206f, 0x3000..=0x3002]
+                .iter()
+                .any(|block| block.contains(&code))
+    };
+    let mut names: Vec<String> = ["a b/c d.rs", "dir\\/inner.rs", "mid\\dle/inner.rs"]
+        .map(str::to_owned)
+        .to_vec();
+    for held in every.filter(near).filter(|held| *held != '/') {
+        names.extend([format!("a{held}"), format!("a{held}b")]);
+    }
+    let lane = Lane::new();
+    let listed = lane.path("names");
+    let framed: String = names.iter().map(|name| format!("{name}\0")).collect();
+    written(&listed, framed);
+    let script = read_file(&checkout(SCRIPT));
+    let body = function(&script, "kani_inexact");
+    let mut command = Command::new("bash");
+    command
+        .args([
+            "-c",
+            &format!("set -o pipefail\nkani_inexact() {{{body}\n}}\nkani_inexact < \"$1\""),
+            "-",
+        ])
+        .arg(&listed);
+    let ran = bounded(command, LIMIT);
+    assert!(ran.status.success(), "{ran:?}");
+    let printed = String::from_utf8(ran.stdout).expect("the output is UTF-8");
+    let mut refused: Vec<&str> = printed.split_terminator('\n').collect();
+    refused.sort_unstable();
+    refused.dedup();
+    let mut flagged: Vec<String> = names
+        .iter()
+        .filter(|name| inexact(name))
+        .map(|name| name.replace('\n', "\t"))
+        .collect();
+    flagged.sort_unstable();
+    flagged.dedup();
+    assert_eq!(refused, flagged);
+    assert!(
+        flagged.len() > 40 && flagged.len() < names.len() / 2,
+        "the premise: the table holds flagged names and names that pass"
+    );
+}
+
 fn declared_cbmc() -> Vec<String> {
     items(member(
         &parsed(&checkout("verification/kani/expected.json")),

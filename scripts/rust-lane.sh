@@ -2252,6 +2252,12 @@ kani_setup() {
   export MALLOC_ARENA_MAX=2
 }
 
+kani_inexact() {
+  LC_ALL=C tr '\n' '\t' \
+    | { LC_ALL=C grep -zaE $'[\t\v\f\r]|\xc2[\x85\xa0]|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80|\\\\(/|$)' || [ "$?" -eq 1 ]; } \
+    | LC_ALL=C tr '\0' '\n'
+}
+
 # Cargo writes libkestrike.d as the kestrike library's dependency record.
 kani_built() {
   local -a found
@@ -2266,7 +2272,7 @@ kani_unbuilt() {
 
 kani() {
   local profile=$1 root batches names name code argv jobs cbmc total
-  local index count stem remaining begun left listed=1 opened started recorded stopped=''
+  local index count stem remaining begun left listed=1 opened started recorded inexact stopped=''
   # Clearing both batch filename patterns keeps the evidence specific to this run when the batch set changes.
   (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/kani.{argv,txt,exit,end,d} "$EVIDENCE"/kani-*.{argv,txt,exit,end,d} \
     "$EVIDENCE"/kani-run.json{,.tmp} "$EVIDENCE/kani-list.json" \
@@ -2324,6 +2330,12 @@ kani() {
     --output "$EVIDENCE/cargo-config.json"
   # `cargo kani list` requires a configuration record that `judge-genmc config` accepts.
   bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE" > "$EVIDENCE/config.txt" 2>&1 || listed=0
+  inexact=$(find . -mindepth 1 -printf '%P\0' | kani_inexact) \
+    || fail "the lane could not list the entries of the checkout for the check of their names"
+  if [ -n "$inexact" ]; then
+    printf -v inexact 'the checkout holds the name %q, which Cargo'\''s dependency record cannot state: it holds white space other than a space, or a step that ends in a backslash' "${inexact%%$'\n'*}"
+    fail "$inexact"
+  fi
   # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory. The lane removes that
   # file first, so the listing it judges is the one this step wrote.
   [ "$listed" -eq 0 ] || rm -f crates/kestrike/kani-list.json

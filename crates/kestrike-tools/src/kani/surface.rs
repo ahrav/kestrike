@@ -208,6 +208,38 @@ fn manifest_of(package: &str) -> String {
     format!("{package}/{MANIFEST}")
 }
 
+/// `inexact` flags a path name that Cargo's dependency record cannot represent exactly: one with
+/// white space other than a space, or with a step that ends in a backslash.
+pub fn inexact(name: &str) -> bool {
+    name.split('/').any(|step| step.ends_with('\\'))
+        || name.chars().any(|held| held.is_whitespace() && held != ' ')
+}
+
+/// `check_names` refuses a checkout in which Git tracks a name that [`inexact`] flags.
+///
+/// # Errors
+///
+/// If `git ls-files` fails, `check_names` returns a tool failure with its diagnostic. If
+/// [`inexact`] flags a listed name, `check_names` returns a tool failure identifying the first
+/// such name.
+pub fn check_names(top: &Path, environ: &Environ) -> Result<(), Error> {
+    let limit = Duration::from_secs(GIT_SECONDS);
+    let names = listed(top, environ, &[""], limit, &INTERRUPT).map_err(|words| {
+        tool_failure(format!(
+            "git ls-files cannot list the checkout's names: {words}"
+        ))
+    })?;
+    let mut names = names.split(|byte| *byte == 0).map(String::from_utf8_lossy);
+    match names.find(|name| inexact(name)) {
+        None => Ok(()),
+        Some(name) => Err(tool_failure(format!(
+            "Git tracks {}, a name that Cargo's dependency record cannot state: it holds white \
+             space other than a space, or a step that ends in a backslash",
+            Text::from(&*name).repr()
+        ))),
+    }
+}
+
 pub fn manifests() -> Vec<String> {
     std::iter::once(MANIFEST.to_owned())
         .chain(PACKAGES.map(manifest_of))

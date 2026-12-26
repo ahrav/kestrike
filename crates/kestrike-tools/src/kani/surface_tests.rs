@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use super::surface::{ended, exited, listed};
+use super::surface::{check_names, ended, exited, inexact, listed};
 use super::{COMPILED, GIT_SECONDS, MANIFESTS, PACKAGES, build_sources, compiled_sources};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
@@ -21,7 +21,7 @@ fn stand_in(scratch: &Scratch, body: &str) -> Environ {
     vec![(OsString::from("PATH"), directory.into_os_string())]
 }
 
-fn refused(result: Result<Vec<PathBuf>, Error>) -> (Code, String) {
+fn refused<T: std::fmt::Debug>(result: Result<T, Error>) -> (Code, String) {
     match result {
         Err(Error::Refusal(refusal)) => (refusal.code(), refusal.reason().to_owned()),
         other => panic!("{other:?} is no refusal"),
@@ -585,5 +585,89 @@ fn a_listing_that_is_no_utf8_is_a_tool_failure() {
     assert!(
         reason.starts_with("git ls-files lists a compiled path that is not UTF-8: "),
         "{reason}"
+    );
+}
+
+#[test]
+fn a_name_is_inexact_for_white_space_other_than_a_space_and_for_a_step_that_ends_in_a_backslash() {
+    let rows = [
+        ("crates/kestrike/src/lib.rs", false),
+        ("a b/c d.rs", false),
+        ("mid\\dle.rs", false),
+        ("a\\ b.rs", false),
+        ("zero\u{200b}width.rs", false),
+        ("limit.rs\t", true),
+        ("a\tb.rs", true),
+        ("a\nb.rs", true),
+        ("a\u{b}b.rs", true),
+        ("a\u{c}b.rs", true),
+        ("a.rs\r", true),
+        ("a.rs\u{85}", true),
+        ("a.rs\u{a0}", true),
+        ("em\u{2003}mid.rs", true),
+        ("a.rs\u{3000}", true),
+        ("end\\", true),
+        ("dir\\/inner.rs", true),
+    ];
+    for (name, flagged) in rows {
+        assert_eq!(inexact(name), flagged, "{name:?}");
+    }
+}
+
+#[test]
+fn a_tracked_name_that_is_inexact_fails_the_check_of_the_checkout_s_names() {
+    let unstated = "a name that Cargo's dependency record cannot state: it holds white space \
+                    other than a space, or a step that ends in a backslash";
+    let rows = [
+        (
+            r"Cargo.toml\0docs/a b.md\0crates/kestrike/src/mid\\dle.rs\0",
+            None,
+        ),
+        (
+            r"Cargo.toml\0crates/kestrike-tools/src/measure/sha256.rs\t\0",
+            Some(r"'crates/kestrike-tools/src/measure/sha256.rs\t'"),
+        ),
+        (
+            r"Cargo.toml\0scripts/dir\\/tool.sh\0",
+            Some(r"'scripts/dir\\/tool.sh'"),
+        ),
+    ];
+    for (names, shown) in rows {
+        let scratch = Scratch::new("surface");
+        let environ = stand_in(
+            &scratch,
+            &format!("printf '%s\\n' \"$@\" > \"${{0%/*}}/../argv\"\nprintf '{names}'"),
+        );
+        let top = scratch.0.join("top");
+        let checked = check_names(&top, &environ);
+        match shown {
+            None => assert!(checked.is_ok(), "{names:?}: {checked:?}"),
+            Some(shown) => assert_eq!(
+                refused(checked),
+                (Code::ToolFailure, format!("Git tracks {shown}, {unstated}")),
+                "{names:?}"
+            ),
+        }
+        let argv = fs::read_to_string(scratch.0.join("argv")).expect("the stand-in wrote argv");
+        let top = top.to_str().expect("a UTF-8 scratch path");
+        let whole = format!("\n--\n{top}/crates/kestrike\n{top}/crates/spdk-sys\n{top}/\n");
+        assert!(
+            argv.ends_with(&whole),
+            "the listing names the whole checkout: {argv}"
+        );
+    }
+}
+
+#[test]
+fn a_listing_of_the_checkout_s_names_that_fails_is_a_tool_failure() {
+    let scratch = Scratch::new("surface");
+    let environ = stand_in(&scratch, "echo ' fatal: not a repository ' >&2\nexit 3");
+    assert_eq!(
+        refused(check_names(&scratch.0, &environ)),
+        (
+            Code::ToolFailure,
+            "git ls-files cannot list the checkout's names: git exited 3: fatal: not a repository"
+                .to_owned()
+        )
     );
 }

@@ -31,6 +31,7 @@ use crate::fis_support::process::Running;
 use crate::pre_push_checks::push::{Run, signal, which};
 use crate::process_support::Stat;
 use crate::restart::executable;
+use crate::rust_lane::fixture::git;
 use crate::rust_lane::{Lane, pid_record};
 use crate::rust_lane_deadline::tracked;
 use crate::rust_lane_text::{function, measured_comment, measured_run};
@@ -245,6 +246,57 @@ fn a_kani_listing_that_leaves_no_dependency_record_fails_the_lane_ahead_of_its_f
             );
         }
     }
+}
+
+#[test]
+fn a_name_cargo_s_record_cannot_state_fails_the_kani_lane_ahead_of_the_listing() {
+    let fixture = BatchLane::new();
+    let tracked = "crates/kestrike-tools/src/measure/sha256.rs";
+    assert!(exists(&fixture.top.join(tracked)), "the premise");
+    let named = PathBuf::from(format!("{tracked}\t"));
+    written(&fixture.top.join(&named), "an untracked file\n");
+    let step = fixture.run("pr", &[]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert_eq!(
+        fixture.lane.read("evidence/failure.txt"),
+        format!(
+            "the checkout holds the name {}, which Cargo's dependency record cannot state: it \
+             holds white space other than a space, or a step that ends in a backslash\n",
+            fixture.lane.quoted(&named)
+        )
+    );
+    assert!(
+        ["list.txt", "kani-list.json", "kani-list.d"]
+            .iter()
+            .all(|left| !exists(&fixture.evidence.join(left)))
+            && fixture.ran().is_empty(),
+        "the lane listed or ran a batch beside the name"
+    );
+}
+
+/// The Git index retains the tab-suffixed name after the test removes the file from the work
+/// tree.
+#[test]
+fn a_tracked_name_cargo_s_record_cannot_state_fails_the_judgment_of_a_kani_run() {
+    let fixture = BatchLane::new();
+    let named = fixture.top.join("scripts/tool.sh\t");
+    written(&named, "a tracked file\n");
+    git(&fixture.lane, &fixture.top, &["add", "--force", "--all"]);
+    let commit = ["commit", "--quiet", "-m", "a tracked name"];
+    git(&fixture.lane, &fixture.top, &commit);
+    fs::remove_file(&named).expect("the file leaves the work tree");
+    let step = fixture.run("pr", &[]);
+    let report = fixture.report(&step);
+    assert_eq!(
+        (step.code, member(&report, "code")),
+        (Some(1), &count(2)),
+        "{step:?}"
+    );
+    assert_eq!(
+        string(member(&report, "reason")),
+        "Git tracks 'scripts/tool.sh\\t', a name that Cargo's dependency record cannot state: \
+         it holds white space other than a space, or a step that ends in a backslash"
+    );
 }
 
 fn earlier(fixture: &BatchLane) -> [PathBuf; 2] {
