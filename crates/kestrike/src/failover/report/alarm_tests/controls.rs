@@ -728,6 +728,14 @@ pub(crate) fn metadata_unsupported() -> Twin<Option<Metadata>> {
     }
 }
 
+/// The first report uses the absent-pair count at index 0; each later report uses the count at index 1.
+pub(crate) fn absent_pair() -> Twin<[u64; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
 /// One record of a history.
 #[derive(Debug, Clone)]
 pub(crate) enum Step {
@@ -1330,6 +1338,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             zones(span(row), |_, z| {
                 z.flags.instances = true;
                 z.owners_lost_unfenced = unfenced
+            })
+        }),
+        ("absent_pair", |row, f| {
+            let counts = absent_pair().pick(f);
+            entries(span(row), |at, e| {
+                e.absent_pairs = Some(counts[(at as usize).min(1)])
             })
         }),
     ];

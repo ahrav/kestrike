@@ -1075,7 +1075,7 @@ fn a_seeded_replacement_reports_as_a_zeroed_one() {
 #[test]
 fn a_replacement_volume_of_seeded_bytes_attaches_cold_and_formats_as_a_zeroed_one_does() {
     let media = crate::storage::volume_fixture::seeded_media(UNWRITTEN);
-    let prefix = crate::storage::warm_sim::PREFIX as usize * crate::storage::IO_UNIT;
+    let prefix = crate::storage::warm_sim::prefix() as usize * crate::storage::IO_UNIT;
     for block in media.borrow()[..prefix].chunks(crate::storage::IO_UNIT) {
         assert!(
             block.iter().any(|&byte| byte != 0),

@@ -93,7 +93,7 @@
 //! device accepts no write command from the close to the crash, and the successor's warm load restores the removed
 //! entry, whose REMOVE never became durable, and serves its exact published bytes.
 
-use super::super::sim_tests::{PREFIX, placed, storage, storage_changed, storage_of};
+use super::super::sim_tests::{placed, prefix, storage, storage_changed, storage_of};
 use super::super::tests::{live, tick, units};
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;
@@ -145,7 +145,7 @@ thread_local! {
 pub(super) fn layout() -> Layout {
     let entries = ENTRIES.with(std::cell::Cell::get);
     Layout {
-        units: PREFIX,
+        units: prefix(),
         slots: 3,
         slot_units: entries.div_ceil(UNIT_ENTRIES as u32) + 1,
         entries,
@@ -162,7 +162,7 @@ pub(super) const BOUNDS: SuffixBounds = SuffixBounds {
         uncertified: 16,
     },
     step: 8,
-    margin: 1,
+    margin: 5,
 };
 
 /// The body the fill of `key(n)` publishes: 40 bytes, and for [`WIDE_KEY`] one unit less than [`WIDE`] units, so

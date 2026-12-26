@@ -15,13 +15,13 @@
 //! Each case checks which commands the device accepted inside the metadata prefix and reads the prefix's bytes.
 //! Its control runs the same steps under the bound layout.
 
-use super::super::sim_tests::{PREFIX, storage};
+use super::super::sim_tests::{prefix, storage};
 use super::super::tests::{live, tick};
 use super::entry_cap::{
     BOUNDS, ENTRIES, First, Published, first_publish, first_tenure, layout, records_naming,
 };
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, UNIT_ENTRIES};
-use crate::storage::checkpoint::tests::open_suffix;
+use crate::storage::checkpoint::tests::{open_suffix, open_suffix_under_refused_bounds};
 use crate::storage::checkpoint::{Checkpoint, PossiblyNamed, StagedCheckpoint, WriteRefused};
 use crate::storage::device::sim::{Capture, Media, media};
 use crate::storage::device::{BufferArena, Operation};
@@ -192,7 +192,7 @@ fn prefix_units(capture: &Capture, operation: Operation) -> Vec<u64> {
     );
     let unit = IO_UNIT as u64;
     submitted_in(capture, operation)
-        .filter_map(|(_, start)| (start < PREFIX * unit).then_some(start / unit))
+        .filter_map(|(_, start)| (start < prefix() * unit).then_some(start / unit))
         .collect()
 }
 
@@ -826,7 +826,7 @@ type StepRow = (&'static str, Option<Layout>, Layout, Option<Layout>);
 fn a_store_step_under_another_layout_than_the_attach_bound_sends_no_request_and_leaves_the_log() {
     use super::{Cause, Own, Record, key, named, restart_tests, take};
     use crate::failover::records::Ancestry;
-    use crate::storage::checkpoint::tests::suffix_step;
+    use crate::storage::checkpoint::tests::suffix_step_under_refused_bounds;
     use crate::storage::checkpoint::{SuffixBounds, SuffixDue};
     use crate::storage::device::BlockWrite;
     use crate::storage::recovery::delta::Identity;
@@ -935,7 +935,7 @@ fn a_store_step_under_another_layout_than_the_attach_bound_sends_no_request_and_
             let own = Own::of(read.value());
             let requests = || records.0.borrow().requests(&record);
             let before = (whole(), packer(), stored(&mut host), requests());
-            let (stepped, due) = suffix_step(
+            let (stepped, due) = suffix_step_under_refused_bounds(
                 &mut host,
                 &mut possible,
                 (read.clone(), own),
@@ -1162,7 +1162,7 @@ fn an_opening_refused_for_its_layout_leaves_an_unused_logs_packer_as_the_guard_r
                 (BlockWrite::Atomic, false),
                 "{arm}: premise: an unused log packs under `Atomic`"
             );
-            let opened = open_suffix(
+            let opened = open_suffix_under_refused_bounds(
                 &mut host,
                 &mut possible,
                 (read, own),

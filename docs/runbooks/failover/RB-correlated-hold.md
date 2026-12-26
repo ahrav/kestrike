@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 44 |
+| Revision | 45 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach the loss is retained and no replacement comes: its row reads `Protected`, or `Initial` at `E = 0`, the escalation is recorded, and the page stays with the table of the device guide's step G1. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -333,7 +333,7 @@ pending receipt step 2 admits, does not wait for it.
   and the flip follows two clean listings of the active volume. A restarted loop keeps no such detach and waits until
   it has sent its own.
   Otherwise read the receipt as step 2 does and go by its phase.
-  At `Open` one of five holds: the released receipt waits for a free in-flight unit
+  At `Open` one of six holds: the released receipt waits for a free in-flight unit
   (`replacements_inflight_max`), which a receipt behind a `RetirementRequested` row that reads `held: false` and is
   past `Open`, released or not, can hold with no row showing it: read `replacement#<shard>` of each such shard, as
   step 1 does; the previous attempt's created volume read lost, or the host its attach event names read lost or was
@@ -348,7 +348,7 @@ pending receipt step 2 admits, does not wait for it.
   `create_attempts_max` (default 3), where the plan gives the receipt its step with no in-flight unit
   (`fn replacements` in `failover/zone_loop/plan.rs`) and the step sends no create; or earlier steps of the
   tick spent its write and
-  call budget, and the step waits ahead of the provider call and repeats that on each tick of a busy zone. At
+  call budget, and the step waits ahead of the provider call and repeats that on each tick of a busy zone. The sixth is the receipt's own layout, where this build refuses it ahead of the issue (`unissuable` in `failover/zone_loop/plan.rs`), as it refuses a delta region of fewer than six blocks, which a receipt that a build older than that floor started can hold: the step sends no create and spends no budget, each replace step that reaches its layout check ends in the `Layout` step error, and the receipt holds no in-flight unit. The receipt keeps its layout through every attempt, and a changed `replacement` layout in the zone configuration reaches a receipt started behind the change alone (`Reconciler::replacement` in `failover/reconcile.rs` refuses `Conflict` for a layout other than a pending receipt's). Read the `layout` line of the decoded receipt: where its `units`, less 9 and less `slots` times `slot_units`, is below 6, the escalation to `{escalation_owner}` below names that count beside the receipt. At
   `Issued` the receipt records no outcome of the create, and the step repeats the token once the settle time
   `create_settle_us` (default 300 s) has passed since the loop's previous call for that attempt and the tick's
   budget reaches it; so a repeat comes about once per settle time and not on each tick, and a restarted loop,
@@ -379,7 +379,7 @@ pending receipt step 2 admits, does not wait for it.
   `failover/zone_loop/plan.rs`), while the host its attach event names reads unknown or in conflict, or drains and
   does not own the shard (`admits` in `failover/zone_loop/replace.rs`), or while the zone listing shows the volume
   with a capacity that leaves the receipt's layout fewer than two payload units or with a `kestrike:layout` tag that states another layout or
-  none (`listed_layout` in `failover/zone_loop/plan.rs`): the loop then attaches, names and flips nothing, each
+  none, or the receipt's layout holds fewer than six delta blocks, as one issued by a build older than that floor can (`listed_layout` in `failover/zone_loop/plan.rs`): the loop then attaches, names and flips nothing, each
   replace step that reaches its layout check ends in the `Layout` step error, and the receipt holds no in-flight
   unit. Or the volume's record reads retired under the receipt, which step 2 of
   [RB-orphan-cleanup](RB-orphan-cleanup.md) reads: a rejection, which waits for the operator, or an abandon
@@ -516,7 +516,7 @@ the lost shard, and every shard of the host is once its heartbeats stop.
   token EC2 dropped shows as two or more volumes under one token value ([RB-orphan-cleanup](RB-orphan-cleanup.md)).
   `Replacing` at `Open` for many ticks: the receipt waits for a free in-flight unit, the previous attempt's
   created volume read lost, or its attach host read lost or was listed retired, and the step retired the volume,
-  which moved the receipt to its next attempt, that attempt waits out its backoff, its `attempt` stands above `create_attempts_max`, where the step sends no create, or the
+  which moved the receipt to its next attempt, that attempt waits out its backoff, its `attempt` stands above `create_attempts_max`, where the step sends no create, its layout is one this build refuses ahead of its issue, where the step sends no create either, or the
   tick's budget was spent before its create; the receipt read of step 2 shows the raised `attempt` and the
   bound, and a raised `attempt` names one more lost volume for the provider case where that volume lists in state
   `error`, as step 5's Deviation says.
