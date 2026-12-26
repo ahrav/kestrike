@@ -728,7 +728,12 @@ statements, and what does not:
   no real wait: no case waits a period, and none reads a later attempt on a process's own error stream. The
   repository records 0 runs on a device in which an owner printed one of the three lines, 0 runs in which
   a failed write cut one short, 0 runs in which a second notice of a parked owner was read, 0 runs of step 4
-  and 0 hand-backs by step 1's Rollback.
+  and 0 hand-backs by step 1's Rollback. Step 4's one `stat` of the lock file ran on one aarch64 host in both
+  outcomes, a file that stands (`stat 0` and two numbers) and one that does not (an error line and
+  `stat 1`); the lookup behind it printed no line there, on a host whose `/proc/locks` listed no lock to the
+  session that ran it, so no run shows its match. The forms step 4 names for `ps`, its heading alone at
+  status 1 for a PID that is gone and no heading for a PID list it cannot parse, ran on that host
+  (procps-ng 3.3.17).
 - The read of the lock file's descriptors (step 3's Deviation): it ran on one aarch64 host (Linux 6.12) as an
   unprivileged user, against a scratch file of that user. Beside one process of that user that held the file
   by a descriptor it printed that descriptor's line and no other, alone and at the head of a pipeline; with
@@ -2507,10 +2512,17 @@ What the read does not see:
   its heading and that process's line and exits 0 while the process runs, and its heading alone, at status 1,
   once it has ended; an output with no heading, as an `error:` line of `ps`, is a read that shows nothing. The
   read of the holder of the
-  lock of `{bind_state_dir}`, as step 3's Deviation gives it for `Lock(Kind(WouldBlock))`, prints a line for
-  each process that holds that lock, as an owner's process and a soak run do: its `grep` exits 0 with such a
-  line and 1 with none. That read counts only where neither `stat` of it printed an error line and its `grep`
-  exited 0 or 1, and shows nothing otherwise. Both reads are vetoes and no
+  lock of `{bind_state_dir}` is step 3's read for `Lock(Kind(WouldBlock))`, with one difference: the file's
+  device and inode come from one `stat`, ahead of the lookup:
+  `lock={bind_state_dir}/bind.lock; id=$(stat -c '%d %i' "$lock"); echo "stat $? $id"`
+  prints `stat 0` and two whole decimal numbers where it succeeded. The first is `dev` of step 3's arithmetic,
+  and the second stands in the lookup in the place of its inner `stat`: `grep " $key:<inode> " /proc/locks`.
+  The lookup prints a line for
+  each process that holds that lock, as an owner's process and a soak run do, and exits 0 with such a
+  line and 1 with none. Only behind `stat 0` and two whole numbers is the lookup's status read: a `stat` that
+  printed another status, an error line, one number or none makes the read one that shows nothing, whatever
+  the lookup printed, since a lookup with no inode prints no line and exits 1 over a held lock as well. A
+  lookup that exits with another status than 0 or 1 shows nothing either. Both reads are vetoes and no
   inventory: a line of `ps` behind its heading, and a line of a lock's holder, is custody, and their absence
   does not show the shard without an owner process. The named PID can have ended and its number gone to
   another process, the lock's listing holds the locks of one file, and a process that a supervisor started
