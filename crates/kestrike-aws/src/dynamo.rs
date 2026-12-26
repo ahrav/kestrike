@@ -212,11 +212,6 @@ impl From<Failure> for OpenError {
 }
 
 impl<W: Wire, C: Clock> Table<W, C> {
-    /// `open` makes one `Client::send` call, which sends at most one
-    /// `DescribeTable` for `name`. It checks that the table is keyed by `pk`
-    /// alone and that the reply's `Replicas` is absent or empty, and takes
-    /// the table's `TableId` as its namespace for the life of the returned
-    /// `Table`.
     /// `open` does not watch the name afterwards: after the name is bound to
     /// a recreated, restored or repointed table, the holder opens a new
     /// `Table`.
@@ -241,11 +236,13 @@ impl<W: Wire, C: Clock> Table<W, C> {
         name: &str,
         draw: impl FnOnce() -> Result<[u8; 16], EntropyError>,
     ) -> Result<Self, OpenError> {
-        let reply = call(
-            &mut client,
-            "DescribeTable",
-            "Table",
-            &json!({ "TableName": name }),
+        let request = json!({ "TableName": name });
+        let reply = crate::client::once_more(
+            || call(&mut client, "DescribeTable", "Table", &request),
+            |failure| match failure {
+                Failure::Call(fault) => Some(*fault),
+                _ => None,
+            },
         )?;
         let namespace = reply
             .get("Table")
