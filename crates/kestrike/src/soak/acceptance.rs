@@ -20,11 +20,12 @@ use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::native::{
     ArenaRegistration, Disarm, DmaPolicy, EnvConfig, Environment, Reserved, Watchdog, pci_address,
+    write_signals_blocked,
 };
 use crate::net::serving::Serving;
 use crate::storage::device::connect::{
-    Inspected, TEARDOWN, TEARDOWN_EXPIRED, Within, attach_or_hold, file_size_signal_blocked,
-    parking_reserved, teardown_watchdog, unregistered,
+    Inspected, TEARDOWN, TEARDOWN_EXPIRED, Within, attach_or_hold, parking_reserved,
+    teardown_watchdog, unregistered,
 };
 use crate::storage::device::{DeviceClaim, Spdk};
 use crate::storage::{
@@ -112,8 +113,7 @@ fn stopped() -> Unjudged {
     format!("{}: {STOPPED}", Serving::asked()).into()
 }
 
-pub(super) const UNBLOCKED: &str =
-    "SIGXFSZ: the acceptance mode could not block the signal on its owner thread";
+pub(super) const UNBLOCKED: &str = "SIGXFSZ, SIGPIPE and SIGTTOU: the acceptance mode could not block the signals on its owner thread";
 
 /// Attach and stop each start a separate `PHASE` deadline.
 pub(super) const PHASE: Duration = SMOKE.patience;
@@ -233,7 +233,7 @@ pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
 }
 
 pub fn device_acceptance(mappings: &Path, allow_no_iommu: Given<bool>) -> Result<Judged, Unjudged> {
-    if !file_size_signal_blocked() {
+    if !write_signals_blocked() {
         return Err(UNBLOCKED.into());
     }
     let host = Host::system();

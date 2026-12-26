@@ -4957,3 +4957,34 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
         },
     );
 }
+
+#[test]
+fn the_mode_blocks_sigxfsz_sigpipe_and_sigttou_on_its_owner_thread_ahead_of_its_owner_lock() {
+    child(
+        "the_mode_blocks_sigxfsz_sigpipe_and_sigttou_on_its_owner_thread_ahead_of_its_owner_lock",
+        || {
+            const SIGNALS: [libc::c_int; 3] = [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU];
+            let setup = recorded_attach(0, Live::Recorded, "0000:5d:07.1");
+            let me = std::fs::read_link("/proc/thread-self").unwrap();
+            let me = me.file_name().expect("the thread-self link names its task");
+            let blocked = || SIGNALS.map(|signal| blocks(me, signal));
+            assert_eq!(
+                blocked(),
+                [Some(false); 3],
+                "the premise: the thread starts with the three signals open"
+            );
+            let refused = super::acceptance::device_acceptance(&setup.state.join("sibling"), OFF);
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|error| text(error).starts_with("a mappings path")),
+                "the mode refused the path at its owner lock: {refused:?}"
+            );
+            assert_eq!(
+                blocked(),
+                [Some(true); 3],
+                "the mode's owner thread behind the refusal"
+            );
+        },
+    );
+}
