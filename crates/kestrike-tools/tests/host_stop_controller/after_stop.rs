@@ -12,7 +12,8 @@ use kestrike_tools::host_stop::{
 use kestrike_tools::host_stop_controller::Halt;
 use kestrike_tools::json::Value;
 
-use super::plane::{ALARMS, Action, CALLER, MONOTONIC, RECORD, STATUS, State};
+use super::kept_defects::stall_before_the_requests_wall_reading;
+use super::plane::{ALARMS, Action, CALLER, MONOTONIC, RECORD, STATUS, STOP, State};
 use super::started::LIMIT;
 use super::steps::{Step, errno, links};
 use super::stop_run::{int, operator_seconds, time};
@@ -94,6 +95,41 @@ fn an_alarm_without_data() {
     let mut case = Case::new("no-data");
     case.faulted(flip("gd2-guardrail-2", "INSUFFICIENT_DATA"), false);
     check(&mut case, "guardrail", Some(&guardrails()[1]), &ALL);
+}
+
+#[test]
+fn a_stall_before_the_request_or_a_forward_step_behind_it_dates_the_abort_at_its_wall_time() {
+    const STALL: f64 = 3.0;
+    let mut case = Case::new("abort-stalled");
+    stall_before_the_requests_wall_reading(&case, STALL);
+    case.faulted(flip("gd2-guardrail-5", "ALARM"), false);
+    let found = check(&mut case, "guardrail", Some(&guardrails()[4]), &ALL);
+    let quiet = case
+        .log()
+        .iter()
+        .find(|l| l.op == ALARMS)
+        .and_then(|l| l.time)
+        .expect("the first alarm read answered");
+    assert!(
+        (time(&found["stop"]) - quiet - STALL).abs() < 1e-6,
+        "premise: the stall precedes the request's wall reading: {found:?}"
+    );
+    let [stop] = case.stops().try_into().expect("one stop request");
+    let effect = operator_seconds(&case, "effect_timeout_seconds");
+    let cut = effect / 2.0 - case.plane.borrow().call_seconds - STALL;
+    assert!(
+        (stop.timeout - cut).abs() < 1e-6,
+        "premise: the stall follows the reading the effect timeout counts from: {stop:?}"
+    );
+
+    let mut case = Case::new("abort-stepped");
+    let forward = Action::Hook(Box::new(|state| {
+        state.step = 2.0;
+        Action::Answer
+    }));
+    case.plane.borrow_mut().script(STOP, vec![forward]);
+    case.faulted(flip("gd2-guardrail-5", "ALARM"), false);
+    check(&mut case, "guardrail", Some(&guardrails()[4]), &ALL);
 }
 
 /// An alarm that fired and recovered between two reads reads OK with a moved transition, and

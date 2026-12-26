@@ -183,16 +183,30 @@ fn archive_mode(dir: &Path) -> Result<(), String> {
         & 0o7777;
     if mode != 0o700 {
         return Err(format!(
-            "{} has mode {mode:o}, and campaign takes an archive directory of mode 700 alone; \
-             chmod 700 cures a directory of this user",
+            "{} has mode {mode:o}, and campaign takes an archive directory of mode 700 alone",
             archive.display()
         ));
     }
     Ok(())
 }
 
-const HELD_CURE: &str = "chmod go-w cures a directory of this user; a link or another user's \
-                                    directory gives way to one";
+fn binary_mode(dir: &Path) -> Result<(), String> {
+    let binary = dir.join("campaign");
+    let mode = fs::symlink_metadata(&binary)
+        .map_err(|error| format!("{}: {error}", binary.display()))?
+        .permissions()
+        .mode()
+        & 0o7777;
+    if mode & 0o100 == 0 {
+        return Err(format!(
+            "{} has mode {mode:o}, which gives its owner no execute permission",
+            binary.display()
+        ));
+    }
+    Ok(())
+}
+
+const CURE: &str = "chmod 00700 cures this user's directory, another entry gives way to one";
 
 fn held(dir: &Path) -> Result<(), String> {
     for held in [dir.to_owned(), dir.join("archive")] {
@@ -200,10 +214,23 @@ fn held(dir: &Path) -> Result<(), String> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             // `existing_private_dir` names `held` in its refusal message.
             Err(error) if error.raw_os_error().is_none() => {
-                return Err(format!("{error}; {HELD_CURE}"));
+                return Err(format!("{CURE}: {error}"));
             }
             Err(error) => return Err(format!("{}: {error}", held.display())),
-            Ok(()) => {}
+            Ok(()) => {
+                let mode = fs::symlink_metadata(&held)
+                    .map_err(|error| format!("{}: {error}", held.display()))?
+                    .permissions()
+                    .mode()
+                    & 0o7777;
+                if mode & 0o100 == 0 {
+                    return Err(format!(
+                        "{CURE}: {} has mode {mode:o}, which gives its owner no search \
+                         permission",
+                        held.display()
+                    ));
+                }
+            }
         }
     }
     Ok(())
@@ -643,12 +670,29 @@ pub fn fetch(bucket: &Bucket, state: &Path, commit: &Commit, reserve: u64) -> Re
     // A tree whose archive build record and binary match the commit record
     // needs only its own record; replacing that file alone keeps the
     // archive and binary that a running sweep or confirm uses.
-    if check(&final_path, build, &commit.campaign).is_ok() && archive_mode(&final_path).is_ok() {
+    let mut alone = None;
+    if check(&final_path, build, &commit.campaign).is_ok()
+        && archive_mode(&final_path).is_ok()
+        && binary_mode(&final_path).is_ok()
+    {
         let bytes = serde_json::to_vec_pretty(commit).map_err(|error| error.to_string())?;
         let path = record(state, build);
-        return file::replace(&path, &bytes)
-            .map_err(|error| format!("{}: {error}", path.display()));
+        match file::replace(&path, &bytes) {
+            Ok(()) => return Ok(()),
+            Err(error) => alone = Some(format!("{}: {error}", path.display())),
+        }
     }
+    download(bucket, state, commit, reserve).map_err(|error| match alone {
+        Some(alone) => format!("{error}; the record alone was not replaced: {alone}"),
+        None => error,
+    })
+}
+
+fn download(bucket: &Bucket, state: &Path, commit: &Commit, reserve: u64) -> Result<(), String> {
+    let build = &commit.build;
+    let final_path = dir(state, build);
+    let parent = builds(state);
+    file::private_dir(&parent).map_err(|error| format!("{}: {error}", parent.display()))?;
     let (archive_head, binary_head) = need(bucket, state, build, reserve)?;
     let staging = builds(state).join(format!(".fetch-{build}"));
     file::remove_entry(&staging).map_err(|error| format!("{}: {error}", staging.display()))?;
@@ -706,12 +750,21 @@ pub fn fetch(bucket: &Bucket, state: &Path, commit: &Commit, reserve: u64) -> Re
 
 pub fn absent(state: &Path, commit: &Commit) -> Option<String> {
     match verify_recorded(state, &commit.build) {
-        Ok(recorded) if recorded.campaign == commit.campaign => {
-            archive_mode(&dir(state, &commit.build)).err()
+        Ok(recorded) if recorded == *commit => {
+            let dir = dir(state, &commit.build);
+            archive_mode(&dir)
+                .map_err(|refusal| format!("{CURE}: {refusal}"))
+                .and_then(|()| binary_mode(&dir))
+                .err()
         }
-        Ok(_) => Some(format!(
-            "builds/{}/record.json names another campaign binary",
-            commit.build
+        Ok(recorded) => Some(format!(
+            "builds/{}/record.json names another {}",
+            commit.build,
+            if recorded.campaign == commit.campaign {
+                "commit"
+            } else {
+                "campaign binary"
+            }
         )),
         Err(reason) => Some(reason),
     }
@@ -921,7 +974,7 @@ mod tests {
         let archive = super::archive(state, &build);
         crate::file::private_dir(&archive).expect("the archive directory");
         crate::file::replace(&archive.join("build"), b"record").expect("the build record");
-        crate::file::replace(&super::campaign(state, &build), b"binary").expect("the binary");
+        crate::file::binary(&super::campaign(state, &build), b"binary");
         let commit = super::Commit {
             format: 1,
             commit: "a".repeat(40),
@@ -944,8 +997,8 @@ mod tests {
         for shared in [&tree, &archive] {
             fs::set_permissions(shared, fs::Permissions::from_mode(0o775)).expect("the mode");
             let named = format!(
-                "{} is writable by its group or other users; chmod go-w cures a directory of \
-                 this user; a link or another user's directory gives way to one",
+                "chmod 00700 cures this user's directory, another entry gives way to one: {} is \
+                 writable by its group or other users",
                 shared.display()
             );
             assert_eq!(super::verify_recorded(&state, &build), Err(named));
@@ -953,23 +1006,43 @@ mod tests {
             fs::set_permissions(shared, fs::Permissions::from_mode(0o700)).expect("the mode");
             assert_eq!(super::verify_recorded(&state, &build), Ok(commit.clone()));
         }
+        let record = super::record(&state, &build);
+        let kept = fs::read(&record).expect("the commit record");
+        fs::remove_file(&record).expect("the record leaves");
+        fs::set_permissions(&tree, fs::Permissions::from_mode(0o775)).expect("the mode");
+        assert_eq!(
+            super::verify_recorded(&state, &build),
+            Err(format!(
+                "chmod 00700 cures this user's directory, another entry gives way to one: {} is \
+                 writable by its group or other users",
+                tree.display()
+            )),
+            "the record is read in a directory that another user can write"
+        );
+        fs::set_permissions(&tree, fs::Permissions::from_mode(0o700)).expect("the mode");
+        crate::file::replace(&record, &kept).expect("the commit record");
         let moved = state.join("moved");
         fs::rename(&archive, &moved).expect("the archive moves aside");
         std::os::unix::fs::symlink(&moved, &archive).expect("a link at the archive");
         let refusal = super::verify_recorded(&state, &build)
             .expect_err("a linked archive with a matching build record is admitted");
-        assert!(
-            refusal.starts_with(&format!("{} is not a directory; ", archive.display())),
-            "{refusal}"
+        assert_eq!(
+            refusal,
+            format!(
+                "chmod 00700 cures this user's directory, another entry gives way to one: {} is \
+                 not a directory",
+                archive.display()
+            )
         );
         // `status` and `report` quote up to 256 bytes of each reason.
         let longest = format!(
-            "/data/sim-host/builds/{build}/archive is writable by its group or other users; {}",
-            super::HELD_CURE
+            "the fetch of builds/{build} waits for the sweep, a confirm, the profile probe, the \
+             store pass to end: {}",
+            super::CURE
         );
         assert!(
             longest.len() <= crate::status::CAUSE_MAX,
-            "the report cuts the cure from a refusal of {} bytes",
+            "the report cuts the cure from a fetch's wait of {} bytes",
             longest.len()
         );
         fs::remove_dir_all(&state).expect("cleanup");
@@ -1010,6 +1083,14 @@ mod tests {
         let read = |file: &fs::File, length: u64| {
             crate::file::sha256_open(&mut std::io::Read::take(file, length))
         };
+        // `/proc/self/status` reports a size of 0 but returns data when read.
+        let longer = std::path::Path::new("/proc/self/status");
+        assert!(!fs::read(longer).expect("the status file").is_empty());
+        assert_eq!(
+            super::digest(longer, 1 << 20),
+            Ok(crate::file::sha256(b"")),
+            "the read passes the length of the file's first status"
+        );
         let changed = Err(format!("{} changed while it was read", path.display()));
         // Backdating the modification time makes the same-length rewrite
         // detectable even on filesystems with coarse timestamps.
@@ -1065,8 +1146,9 @@ mod tests {
             assert_eq!(
                 super::absent(&state, &commit),
                 Some(format!(
-                    "{} has mode {mode:o}, and campaign takes an archive directory of mode 700 \
-                     alone; chmod 700 cures a directory of this user",
+                    "chmod 00700 cures this user's directory, another entry gives way to one: \
+                     {} has mode {mode:o}, and campaign takes an archive directory of mode 700 \
+                     alone",
                     archive.display()
                 )),
                 "a tree that campaign refuses counts as installed, so no fetch replaces it"
@@ -1093,6 +1175,166 @@ mod tests {
     }
 
     #[test]
+    fn the_cure_a_refusal_names_cures_a_directory_of_each_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let state = scratch("cure-modes");
+        let (build, commit) = build_on_disk(&state);
+        let archive = super::archive(&state, &build);
+        let command = super::CURE
+            .strip_suffix(" cures this user's directory, another entry gives way to one")
+            .expect("the cure opens with its command");
+        let (program, mode) = command.split_once(' ').expect("a program and a mode");
+        let tree = super::dir(&state, &build);
+        let refused = [
+            0o2700, 0o4700, 0o1700, 0o6755, 0o2775, 0o755, 0o500, 0o600, 0o400, 0o000,
+        ]
+        .map(|mode| (mode, &archive));
+        for (refused, path) in refused.into_iter().chain([(0o600, &tree)]) {
+            fs::set_permissions(path, fs::Permissions::from_mode(refused)).expect("the mode");
+            let held = fs::symlink_metadata(path).expect("the entry").permissions();
+            assert_eq!(
+                held.mode() & 0o7777,
+                refused,
+                "the file system took the mode"
+            );
+            let reason = super::absent(&state, &commit).expect("a mode that campaign refuses");
+            assert!(
+                reason.starts_with(&format!("{}: {} ", super::CURE, path.display())),
+                "mode {refused:o}: {reason}"
+            );
+            let cured = std::process::Command::new(program)
+                .arg(mode)
+                .arg(path)
+                .status()
+                .expect("the cure's command starts");
+            assert!(cured.success(), "mode {refused:o}: {cured}");
+            assert_eq!(
+                super::absent(&state, &commit),
+                None,
+                "mode {refused:o}: the refusal names a command that leaves it standing"
+            );
+        }
+        fs::remove_dir_all(&state).expect("cleanup");
+    }
+
+    #[test]
+    fn a_fetch_removes_no_entry_through_a_linked_or_shared_builds_directory() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let state = scratch("builds-linked");
+        let (build, commit) = build_on_disk(&state);
+        let builds = super::builds(&state);
+        let outside = state.join("outside");
+        fs::rename(&builds, &outside).expect("builds moves outside");
+        let staged = outside.join(format!(".fetch-{build}"));
+        fs::create_dir(&staged).expect("an entry under the name of the staging directory");
+        std::os::unix::fs::symlink(&outside, &builds).expect("a link at builds");
+        let halted =
+            crate::store::Bucket::new("bucket").halted_by(Halt::At(std::time::Instant::now()));
+        let linked = super::fetch(&halted, &state, &commit, 0).expect_err("a linked builds");
+        assert!(
+            linked.starts_with(&format!("{}: ", builds.display()))
+                && linked.ends_with("is not a directory"),
+            "the fetch went on to its store calls and its removals: {linked}"
+        );
+        fs::remove_file(&builds).expect("the link leaves");
+        fs::rename(&outside, &builds).expect("builds returns");
+        fs::set_permissions(&builds, fs::Permissions::from_mode(0o770)).expect("the mode");
+        let shared = super::fetch(&halted, &state, &commit, 0).expect_err("a shared builds");
+        assert!(
+            shared.ends_with("is writable by its group or other users"),
+            "{shared}"
+        );
+        assert!(builds.join(format!(".fetch-{build}")).is_dir());
+        fs::set_permissions(&builds, fs::Permissions::from_mode(0o700)).expect("the mode");
+        fs::remove_dir_all(&state).expect("cleanup");
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_replaced_alone_leaves_the_repair_to_the_download() {
+        let state = scratch("record-blocked");
+        let (build, commit) = build_on_disk(&state);
+        let record = super::record(&state, &build);
+        fs::remove_file(&record).expect("the record leaves");
+        fs::create_dir(&record).expect("a directory at the record's path");
+        let halted =
+            crate::store::Bucket::new("bucket").halted_by(Halt::At(std::time::Instant::now()));
+        let refused = super::fetch(&halted, &state, &commit, 0)
+            .expect_err("a halted store supplies no build");
+        let asked = format!("builds/{build}/archive.tar: ");
+        let alone = format!(
+            "; the record alone was not replaced: {}: ",
+            record.display()
+        );
+        assert!(
+            refused.starts_with(&asked) && refused.contains(&alone),
+            "the failed replacement of the record ended the fetch ahead of its download: \
+             {refused}"
+        );
+        fs::remove_dir_all(&state).expect("cleanup");
+    }
+
+    #[test]
+    fn a_record_that_names_another_commit_counts_as_absent_and_is_replaced_alone() {
+        let state = scratch("record-commit");
+        let (build, commit) = build_on_disk(&state);
+        let named = super::Commit {
+            commit: "b".repeat(40),
+            ..commit.clone()
+        };
+        let another = Some(format!("builds/{build}/record.json names another commit"));
+        assert_eq!(
+            super::absent(&state, &named),
+            another,
+            "a record under another commit id counts as installed, so no fetch corrects it"
+        );
+        let halted =
+            crate::store::Bucket::new("bucket").halted_by(Halt::At(std::time::Instant::now()));
+        assert_eq!(super::fetch(&halted, &state, &named, 0), Ok(()));
+        assert_eq!(super::verify_recorded(&state, &build), Ok(named.clone()));
+        assert_eq!(super::absent(&state, &named), None);
+        assert_eq!(super::absent(&state, &commit), another);
+        fs::remove_dir_all(&state).expect("cleanup");
+    }
+
+    #[test]
+    fn a_binary_its_owner_cannot_execute_counts_as_absent_and_gets_no_record_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let state = scratch("binary-mode");
+        let (build, commit) = build_on_disk(&state);
+        let program = super::campaign(&state, &build);
+        let record = super::record(&state, &build);
+        let kept = fs::read(&record).expect("the commit record");
+        let halted =
+            crate::store::Bucket::new("bucket").halted_by(Halt::At(std::time::Instant::now()));
+        for mode in [0o600, 0o644, 0o611] {
+            fs::set_permissions(&program, fs::Permissions::from_mode(mode)).expect("the mode");
+            assert_eq!(
+                super::absent(&state, &commit),
+                Some(format!(
+                    "{} has mode {mode:o}, which gives its owner no execute permission",
+                    program.display()
+                )),
+                "a binary that no sweep can start counts as installed, so no fetch replaces it"
+            );
+            fs::remove_file(&record).expect("the record leaves");
+            assert!(
+                super::fetch(&halted, &state, &commit, 0).is_err(),
+                "mode {mode:o}: a halted store supplies no build"
+            );
+            assert!(
+                !record.exists(),
+                "mode {mode:o}: the tree got a record and no binary that a sweep can start"
+            );
+            crate::file::replace(&record, &kept).expect("the commit record");
+        }
+        for mode in [0o700, 0o755, 0o500] {
+            fs::set_permissions(&program, fs::Permissions::from_mode(mode)).expect("the mode");
+            assert_eq!(super::absent(&state, &commit), None, "mode {mode:o}");
+        }
+        fs::remove_dir_all(&state).expect("cleanup");
+    }
+
+    #[test]
     fn a_build_file_that_its_group_or_other_users_can_write_is_refused_by_its_path() {
         use std::os::unix::fs::PermissionsExt as _;
         let state = scratch("build-writers");
@@ -1101,7 +1343,7 @@ mod tests {
         crate::file::private_dir(&archive).expect("the archive directory");
         crate::file::replace(&archive.join("build"), b"record").expect("the build record");
         let program = super::campaign(&state, &build);
-        crate::file::replace(&program, b"binary").expect("the binary");
+        crate::file::binary(&program, b"binary");
         let commit = super::Commit {
             format: 1,
             commit: "a".repeat(40),

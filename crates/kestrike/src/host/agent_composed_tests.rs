@@ -448,7 +448,7 @@ fn a_lost_owners_standby_takes_over_and_serves_the_retained_set() {
     standby.fence = Some(store.clone());
     let census = super::first_end_tests::counting(super::first_end_tests::Faulting::Nothing);
     let succeeded = succeed(&store, &media, &registry, &mut standby);
-    super::first_end_tests::counted();
+    super::first_end_tests::counted(&census);
     assert_eq!(succeeded.exit, Exit::Stopped);
     assert!(succeeded.nominations >= 1);
     let census = census.borrow();

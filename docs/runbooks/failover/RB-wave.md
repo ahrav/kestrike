@@ -1229,7 +1229,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   close while the gate holds the volume's name and no held report lists the volume: the gate keeps a name past
   the entry that gave it, a report can drop the entry of a volume its host still serves, as the report of a
   restarted owner process can, and reports with no entry of the volume show nothing of its role, so the owner
-  may be in flight. The escalation then records read 1 as open, and the detach route stays closed for that
+  may be in flight.
+  Read 1 does not close while the gate holds the volume's name and the only listing of that volume in the held
+  reports is the final entry of a bring-up held on a warm load, with `entries.role` `owner`, `entries.serving`
+  `null` and `entries.metadata` either `collided` or `metadata-failed` (`VolumeEntry::held_unrefused_load`).
+  The escalation then records read 1 as open, and the detach route stays closed for that
   volume. Read 2, the control
   plane: `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`
   returns the volume with a readable `Attachments` list, in which every record carries an
