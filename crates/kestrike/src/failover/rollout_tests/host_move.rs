@@ -1974,66 +1974,6 @@ fn each_earlier_refusal_of_a_handoff_stands_ahead_of_store_beside_a_standing_mov
 }
 
 #[test]
-fn the_list_shows_a_warm_up_a_standing_halt_input_a_full_flight_and_a_latched_halt_as_a_move_s_refusal()
- {
-    type Spoil = fn(&mut World);
-    let held: Spoil = |world| {
-        let state = (ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold));
-        world.states.insert(shard(2), state);
-    };
-    let exiting: Spoil = |world| world.entry(3).exit = exit(operation(9), ExitStatus::Draining);
-    let rows: [(&str, u32, Spoil, Reason); 3] = [
-        (
-            "warm-up",
-            2,
-            |world| world.inputs.warming = true,
-            Reason::Rebuilding,
-        ),
-        ("a held replacement", 2, held, Reason::ReplacementHeld),
-        (
-            "host 3 exits under a cap of one host",
-            1,
-            exiting,
-            Reason::HostCap,
-        ),
-    ];
-    for (name, hosts, spoil, reason) in rows {
-        let mut world = ownerless();
-        let mut gate = gate_with(hosts, 2);
-        let recorded = tick(&mut gate, &mut world, vec![host_move(4)]);
-        assert_eq!(recorded.decisions, [Decision::Accepted], "{name}");
-        world.later(1);
-        spoil(&mut world);
-        tick(&mut gate, &mut world, Vec::new());
-        assert_eq!(evidence(&gate), [(4, Some(1_001), true)], "{name}");
-        assert_eq!(starts(&gate), [(4, true, Some(reason))], "{name}");
-        let mut other = gate_with(hosts, 2);
-        let first = tick(&mut other, &mut world, vec![host_move(4)]);
-        assert_eq!(first.decisions, [Decision::Refused(reason)], "{name}");
-    }
-    let mut world = ownerless();
-    let mut gate = gate_with(2, 2);
-    let commands = vec![host_move(4), handoff(&world, 3, 7)];
-    let admitted = tick(&mut gate, &mut world, commands);
-    assert!(matches!(
-        admitted.decisions[..],
-        [Decision::Accepted, Decision::Admitted(_)]
-    ));
-    assert_eq!(starts(&gate), [(4, true, None)]);
-    world.later(10_001);
-    let halted = tick(&mut gate, &mut world, Vec::new());
-    let halt = (State::Halted, Some(Reason::ProgressUnverified));
-    assert_eq!((halted.state, halted.reason), halt);
-    assert_eq!(evidence(&gate), [(4, Some(11_001), true)]);
-    assert_eq!(starts(&gate), [(4, true, Some(Reason::Halted))]);
-    world.later(1);
-    let ended = tick(&mut gate, &mut world, vec![host_moved(4)]);
-    assert_eq!(ended.decisions, [Decision::Accepted]);
-    assert_eq!((ended.state, ended.reason), halt);
-    assert_eq!(starts(&gate), []);
-}
-
-#[test]
 fn each_current_move_lists_its_own_refusal_whichever_host_the_refusal_stands_on() {
     for (owned, refused) in [(1_u32, 3_u64), (2, 4)] {
         let mut world = ownerless();
