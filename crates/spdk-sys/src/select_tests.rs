@@ -7183,6 +7183,15 @@ fn the_sweep_waits_for_a_writer_s_rename_and_keeps_the_output_its_record_names()
     let held = lock_file(&tree_of);
     held.lock().unwrap();
     recording_flock(&stub);
+    executable(
+        &stub,
+        "rm",
+        "here=$(dirname \"$0\")\nPATH=${PATH#\"$here\":}\n\
+         [[ $(command -v rm) != \"$0\" ]] || exit 97\n\
+         case \"$*\" in *src/generated/outputs/*)\n\
+         if flock -n src/generated/lock true; then echo free; else echo held; fi \
+         >> \"$here/rm.lock\" ;;\nesac\nexec rm \"$@\"\n",
+    );
     let mut sweep = started(regenerating(&own, &stub, &[]));
     let waited = waits_at_the_lock(&mut sweep, &stub);
     std::fs::rename(&pending, tree_of.join("installs/second")).unwrap();
@@ -7197,6 +7206,12 @@ fn the_sweep_waits_for_a_writer_s_rename_and_keeps_the_output_its_record_names()
     );
     assert!(waited, "the sweep ran while the case held the lock");
     assert_eq!(standing, BTreeSet::from([first, second.to_string()]));
+    let locked = std::fs::read_to_string(stub.join("rm.lock")).unwrap_or_default();
+    assert_eq!(
+        locked, "held\n",
+        "(what a second open of the lock read at each removal of an output): the sweep's one \
+         removal, of {unnamed}, runs while the script holds the lock"
+    );
 }
 
 /// The reader holds the shared lock between its read of the records and its read of the
