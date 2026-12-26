@@ -357,8 +357,8 @@ pub struct Agent {
     suspecting: bool,
     writer: Writer,
     build: BuildIdentity,
-    /// The final statuses of incarnations whose restart held after a bump whose reply is unknown, one per volume,
-    /// under HELD-RESTART-LATCH.
+    /// The final held statuses the agent holds under HELD-RESTART-LATCH, one per volume: of a restart held behind its
+    /// bump or in its lineage arm, and of a bring-up held on a refused warm load.
     latched: Vec<Status>,
     /// For each volume, the greatest incarnation of a status the agent took, kept while the agent runs
     /// (INCARNATION-ORDER).
@@ -820,7 +820,7 @@ impl Agent {
 
     /// Whether a record of the last sync supports the latch of `held`: it lists this host owner of the latch's
     /// volume at the status's target or one attempt above it, where a committed bump leaves the record, or it is a
-    /// record of the shard older than the target, a view from before the restart's read.
+    /// record of the shard older than the target, a view from before the record the status names.
     fn stands(held: &Status, &(shard, generation, attempts, owned): &Listed) -> bool {
         let Some(read) = held.target.filter(|_| shard == held.shard) else {
             return false;

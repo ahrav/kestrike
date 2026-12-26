@@ -297,8 +297,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host). The rerun is the supervisor's, the
   takeover the standby's. A shard record of single reach (`Reach::Instance` or `Reach::Attached`) names no
   standby, so no takeover ends its hold and that section's standby steps do not apply: the hold ends by the
-  supervisor's rerun alone. A device hold publishes no held entry: a restart that ends `Exit::Held` on `driver`
-  or `ready` latches none, since only a restart held behind an unknown bump does, so an absent entry is no
+  supervisor's rerun alone. A hold on `driver` or `ready` publishes no held entry: a restart that ends `Exit::Held`
+  there latches none, since only a restart held behind its bump or in its lineage arm does, so an absent entry is no
   evidence that the hold ended. Read the shard record's `E` and the owner's entry on each following report
   until the entry reads `serving`, or the timeout passes. A rerun that refuses at `driver` or `ready` before
   its bump leaves `E` unchanged; only a `ready` refusal of the mint behind the bump

@@ -211,7 +211,8 @@ pub struct Status {
     pub incarnation: Incarnation,
     pub phase: Phase,
     pub tenure: Option<(ShardGeneration, ActivatedEpoch)>,
-    /// `target` is the `(g, owner, E)` of the last shard record the process read.
+    /// `target` is the `(g, owner, E)` of the last shard record the process read, or of the record that its own
+    /// acknowledged bump left.
     pub target: Option<Target>,
     pub report_age_us: Option<u64>,
     /// `read_age_us` is the tenure's freshness-clock age, which a heartbeat entry carries as its read age.

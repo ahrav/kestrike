@@ -5185,7 +5185,7 @@ fn held_status_builds_only_the_held_restart_s_final_status() {
     assert_eq!(
         built(&held, refused(fresh, unknown_bump(target))),
         None,
-        "an attempt of another kind"
+        "a fresh attempt"
     );
     assert_eq!(built(&held, RecoveryStatus::NO_ATTEMPT), None);
     let unread = Exit::Held {

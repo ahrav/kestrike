@@ -1165,8 +1165,8 @@ fn denied_hold() -> DeniedHold {
 
 /// A restart held on a refused bump reaches no host report. A serves and stops, and its next incarnation's restart
 /// holds at a bump the store denies: it ends `Exit::Held` at the record it read with the refusal {restart, refused,
-/// bump, hold, refused}, and the denied bump is its one write. `held_status` builds a final status for a bump whose
-/// reply is unknown alone, so the incarnation hands over none. While it has no successor, no report A's agent seals
+/// bump, hold, refused}, and the denied bump is its one write. `held_status` builds no final status for a bump the
+/// store denied, so the incarnation hands over none. While it has no successor, no report A's agent seals
 /// holds an entry of the shard and each counts the owned role without a producer, and A's health bit reads healthy
 /// through the restart grace and unhealthy one microsecond past it.
 #[test]
