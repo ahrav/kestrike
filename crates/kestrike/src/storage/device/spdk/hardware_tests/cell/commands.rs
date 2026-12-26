@@ -1848,7 +1848,11 @@ pub(crate) fn admitted_workload(exercise: &Exercise) -> Result<Vec<u8>, String> 
         (Ok(standing), Ok(opened)) if named(&standing) == named(&opened) => {
             super::workload::captured(&held)
         }
-        _ => Err(Reader::name("WORKLOAD")),
+        _ => Err(Reader::refused(
+            "WORKLOAD",
+            &path.display().to_string(),
+            "a path that names the file the walk opened",
+        )),
     }
 }
 

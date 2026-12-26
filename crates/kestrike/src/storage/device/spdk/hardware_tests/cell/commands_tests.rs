@@ -3727,7 +3727,10 @@ fn a_parent_change_on_low_cpus() {
         std::fs::rename(at("aside"), at("inputs")).unwrap();
     };
     substituted();
-    let refused = Err("KESTRIKE_CELL_WORKLOAD".to_owned());
+    let refused = Err(format!(
+        "KESTRIKE_CELL_WORKLOAD: {}: a path that names the file the walk opened",
+        exercise.workload.display()
+    ));
     assert_eq!(admitted_workload(&exercise), refused);
     restored();
     let unchanged = admitted_workload(&exercise);
@@ -3820,7 +3823,10 @@ fn a_parent_swap_on_low_cpus() {
     assert_eq!(admitted_workload(&exercise), within, "a path that stays");
     swapped();
     let before = SNAPSHOTS.get();
-    let refused = Err("KESTRIKE_CELL_WORKLOAD".to_owned());
+    let refused = Err(format!(
+        "KESTRIKE_CELL_WORKLOAD: {}: a path that names the file the walk opened",
+        exercise.workload.display()
+    ));
     assert_eq!(
         admitted_workload(&exercise),
         refused,
