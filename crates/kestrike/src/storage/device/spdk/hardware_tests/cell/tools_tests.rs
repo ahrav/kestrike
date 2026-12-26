@@ -896,16 +896,17 @@ fn a_stalled_child_ends_once_the_process_that_started_it_has_ended() {
         "storage::device::spdk::hardware_tests::cell::tools_tests::",
         "a_starter_s_limit_covers_its_child_s_launch_its_wait_the_reap_and_both_pipe_drains",
     );
-    match std::env::var(ABANDONED).ok().as_deref() {
-        Some("child") => {
+    let role = std::env::var_os(ABANDONED);
+    match role.as_deref().map(|role| (role.to_str(), role)) {
+        Some((Some("child"), _)) => {
             let starter = std::os::unix::process::parent_id();
             eprintln!("{STALLS_UNDER}");
-            if stalled(starter, Duration::from_secs(30)) {
+            if stalled(starter, 2 * CHILD_WAIT) {
                 crate::exact_child::report(ENDED);
             }
             return;
         }
-        Some("starter") => {
+        Some((Some("starter"), _)) => {
             let mut child = Command::new(std::env::current_exe().unwrap());
             child.args(["--exact", NAME, "--nocapture", "--test-threads=1"]);
             child.env(ABANDONED, "child").stdin(Stdio::null());
@@ -919,18 +920,20 @@ fn a_stalled_child_ends_once_the_process_that_started_it_has_ended() {
             assert!(read.is_ok() && entered.trim_end() == STALLS_UNDER);
             return;
         }
-        Some(other) => panic!("the case takes no role {other:?}"),
+        Some((_, other)) => panic!("the case takes no role {other:?}"),
         None => {}
     }
     assert_eq!(children_awaited(), Ok(()));
     let scratch = Scratch::new();
     let said = scratch.path().join("stderr");
-    let mut starter = launcher(NAME, &said);
-    starter.arg("--nocapture").env(ABANDONED, "starter");
+    let mut starter = fresh(&said);
+    starter.args(["--exact", NAME, BESIDE, "--test-threads=1", "--nocapture"]);
+    starter.env(ABANDONED, "starter");
     let ran = super::units_tests::ran_within(NAME, starter, true, CHILD_WAIT);
     let said = error_stream(&said);
     let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
-    let ended = status.success() && printed.contains(ENDED);
+    let both = printed.contains("test result: ok. 2 passed; 0 failed");
+    let ended = status.success() && both && printed.contains(ENDED);
     assert!(ended, "{status:?}\n{printed}\n{said}");
     let said = scratch.path().join("shared");
     let mut shared = fresh(&said);
