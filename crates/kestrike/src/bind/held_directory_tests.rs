@@ -1028,7 +1028,9 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
         };
         seen.push((name, write, opened, answers));
     }
+    let tells = super::fixture::watch_tells_a_pin(&dir.join("fifo"));
     fs::remove_dir_all(&dir).unwrap();
+    assert!(tells, "{}", super::fixture::NO_WATCH);
     let all = |answer: Result<(), &str>, write: bool| {
         let answer = answer.map_err(str::to_owned);
         match write {

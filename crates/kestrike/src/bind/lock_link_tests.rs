@@ -23,9 +23,9 @@ use std::time::{Duration, Instant};
 
 use crate::exact_child::{self, ExactChild};
 
-use super::fixture::{BDF, Fixture, data_opened, make_fifo, release};
+use super::fixture::{BDF, Fixture, NO_WATCH, data_opened, make_fifo, release, watch_tells_a_pin};
 use super::fixture_tests::readable_within;
-use super::held_directory::{CALLS, HeldDirectory, opened_path};
+use super::held_directory::{CALLS, HeldDirectory};
 use super::lock::{DeviceLock, OwnerLock, ROUTE_STEP_LOCK, RouteStepLock, overflow_uid};
 use super::replay_control::{address, ahead_of};
 
@@ -65,21 +65,6 @@ fn writer_came(fifo: &Path) -> bool {
         .open(fifo)
         .is_ok()
 }
-
-/// Whether a watch tells a pin from an open for data on this kernel: a pin of `fifo` that the case takes
-/// under a watch reads no open. A kernel older than the change that stopped a watch's events for `O_PATH`
-/// descriptors queues the event at a pin as well, and a case then fails with [`NO_WATCH`]
-/// behind its other assertions.
-fn watch_tells_a_pin(fifo: &Path) -> bool {
-    let pin = || opened_path(fifo, libc::O_PATH | libc::O_NOFOLLOW, 0).is_ok();
-    let (pinned, read) = watched(fifo, pin);
-    assert!(pinned, "premise: the case pins its own FIFO");
-    !read
-}
-
-/// The premise a case names where [`watch_tells_a_pin`] does not hold.
-const NO_WATCH: &str = "the kernel queues a watch's open event at an O_PATH pin, so a watch of a FIFO does \
-                        not tell a lock's pin from an open for data";
 
 /// The bound of a FIFO case's run in a child of its own. An acquisition that waited in an open of a FIFO, as
 /// a pin that became an open for reading would, ends with its child at this bound and fails its case; on the

@@ -1302,6 +1302,21 @@ impl OpenWatch {
 }
 
 #[cfg(test)]
+pub(crate) fn watch_tells_a_pin(path: &Path) -> bool {
+    let pin = libc::O_PATH | libc::O_NOFOLLOW;
+    let mut pinned = false;
+    let raised = data_opened(path, || {
+        pinned = super::held_directory::opened_path(path, pin, 0).is_ok();
+    });
+    assert!(pinned, "premise: the case pins its own entry");
+    !raised
+}
+
+#[cfg(test)]
+pub(crate) const NO_WATCH: &str = "the kernel queues a watch's open event at an `O_PATH` pin, as Linux before 6.5 does, so a \
+                                   watch does not tell a pin from an open for data: the case needs Linux 6.5 or later";
+
+#[cfg(test)]
 pub(crate) fn flags_at(path: &Path) -> Vec<libc::c_int> {
     let named = match (path.parent(), path.file_name()) {
         (Some(above), Some(name)) => fs::canonicalize(above).unwrap().join(name),

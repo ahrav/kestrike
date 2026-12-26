@@ -6396,6 +6396,7 @@ fn a_fifo_at_a_record_s_name_takes_no_data_open_from_the_store_s_read_or_its_exa
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let record = state.join("soak-store/shard-1");
     crate::bind::fixture::make_fifo(&record);
+    let tells = crate::bind::fixture::watch_tells_a_pin(&record);
     let mut read = None;
     let read_opened = crate::bind::fixture::data_opened(&record, || {
         read = Some(store.read(&key).is_err());
@@ -6410,6 +6411,7 @@ fn a_fifo_at_a_record_s_name_takes_no_data_open_from_the_store_s_read_or_its_exa
     });
     drop(lock);
     remove(&state);
+    assert!(tells, "{}", crate::bind::fixture::NO_WATCH);
     assert_eq!(
         (read_opened, write_opened),
         (false, false),

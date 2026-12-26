@@ -118,6 +118,7 @@ fn a_log_whose_mount_id_the_kernel_omits_is_refused_at_its_load_and_its_reload_a
     staged(&path, &Watermark::default().encode().unwrap());
     let told = |error: io::Error| (error.kind(), error.to_string());
     let mut log = FileLog::new(path.clone()).unwrap();
+    let tells = crate::bind::fixture::watch_tells_a_pin(&path);
     crate::bind::UNREPORTED.set(libc::STATX_MNT_ID);
     let mut unread = None;
     let opened = crate::bind::fixture::data_opened(&path, || {
@@ -136,6 +137,7 @@ fn a_log_whose_mount_id_the_kernel_omits_is_refused_at_its_load_and_its_reload_a
         Some([Err(refusal.clone()), Err(refusal)]),
         "(the load, the reload) where the mount ID is unread"
     );
+    assert!(tells, "{}", crate::bind::fixture::NO_WATCH);
     assert!(
         !opened,
         "the refused load and reload opened the log for data"

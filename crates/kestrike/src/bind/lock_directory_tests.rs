@@ -853,11 +853,11 @@ fn the_overflow_user_id_read_refuses_a_text_one_byte_over_its_bound_and_a_text_t
 
 #[test]
 fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_directory() {
-    use std::cell::Cell;
+    use std::cell::RefCell;
     use std::os::unix::fs::FileTypeExt;
     use std::rc::Rc;
 
-    use super::fixture::{OpenWatch, data_opened};
+    use super::fixture::{OpenWatch, data_opened, flags_at};
     use super::held_directory::{PINNED, opened_path};
     let base = scratch("lock-directory-overflow-opens");
     let (file, fifo, directory) = (base.join("file"), base.join("fifo"), base.join("directory"));
@@ -872,12 +872,17 @@ fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_direc
             drop(opened_path(path, libc::O_PATH | libc::O_NOFOLLOW, 0));
         });
         let watch = Rc::new(OpenWatch::on(path));
-        let (at_pin, raised) = (Rc::clone(&watch), Rc::new(Cell::new(None)));
-        let noted = Rc::clone(&raised);
-        PINNED.set(Some(Box::new(move || noted.set(Some(at_pin.opened())))));
+        let (at_pin, raised) = (Rc::clone(&watch), Rc::new(RefCell::new(None)));
+        let (noted, pinned) = (Rc::clone(&raised), path.clone());
+        PINNED.set(Some(Box::new(move || {
+            let held = flags_at(&pinned);
+            let held: Vec<bool> = held.iter().map(|flags| flags & libc::O_PATH != 0).collect();
+            *noted.borrow_mut() = Some((at_pin.opened(), held));
+        })));
         let read = overflow_uid_at(path).map_err(|error| error.kind());
         PINNED.set(None);
-        (read, raised.get() == Some(pin_alone), watch.opened())
+        let (at_pin, held) = raised.take().unzip();
+        (read, at_pin == Some(pin_alone), held, watch.opened())
     });
     let null = Path::new("/dev/null");
     let device = fs::symlink_metadata(null).map(|found| found.file_type().is_char_device());
@@ -889,15 +894,19 @@ fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_direc
         "the premise: an open of the FIFO for reading raises an event"
     );
     let refused = Err(io::ErrorKind::InvalidData);
+    let by_path = || Some(vec![true]);
     assert_eq!(
         seen,
         [
-            (Ok(65534), true, true),
-            (refused, true, false),
-            (refused, true, false)
+            (Ok(65534), true, by_path(), true),
+            (refused, true, by_path(), false),
+            (refused, true, by_path(), false)
         ],
         "(the read, its pin ran the action and the watch held there what an `O_PATH` open of the path raises \
-         alone, an open of the path behind the pin raised an event) for [a regular file, a FIFO, a directory]"
+         alone, whether each descriptor that names the path at the pin holds `O_PATH` in the flags its \
+         `fdinfo` entry states, an open of the path behind the pin raised an event) for [a regular file, a \
+         FIFO, a directory]: a pin that opens for data holds no `O_PATH`, also on a kernel that raises an \
+         open event at an `O_PATH` open"
     );
     assert!(
         matches!(device, Ok(true)),
