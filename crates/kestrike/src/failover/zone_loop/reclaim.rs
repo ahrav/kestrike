@@ -492,7 +492,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             // At actuation, `nominated` adds `elapsed_us` (time since the survey) to the recovery attempt's
             // reported age.
             let elapsed_us = tick.now_us.checked_sub(tick.surveyed_us);
-            let stands = |(view, elapsed_us)| nominated(&self.bounds, view, &record, elapsed_us);
+            let stands =
+                |(view, elapsed_us)| nominated(&self.bounds, view, records, host, elapsed_us);
             if !standby.zip(elapsed_us).is_some_and(stands) {
                 return (Verdict::Wait(Reason::Moved), None);
             }

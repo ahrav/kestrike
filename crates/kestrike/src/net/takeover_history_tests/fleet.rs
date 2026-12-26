@@ -1543,7 +1543,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v114-a-nomination-starts-the-fence-only-within-four-detector-windows-of-its-report-s-seal";
+    b"fleet-v114-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -4205,7 +4205,6 @@ struct Fleet<'c> {
     /// Whether the host loop runs a due rerun of [`Fleet::refused`] ahead of a queued takeover in the same pass: the
     /// order of a held process's rerun and a standby's takeover that both became due in one round.
     rerun_first: bool,
-    loop_window_us: u64,
     /// The fleet's rerun arm: the rounds behind the round a process ended `Exit::Held` after which its next
     /// incarnation is due, with no event of the script. `None`, which every standing history keeps, queues nothing
     /// for a hold, and a script's event reruns one ([`faults::Action::Rerun`]). With `Some(rounds)`, each place
@@ -4511,7 +4510,6 @@ impl<'c> Fleet<'c> {
             retaken: std::collections::BTreeMap::new(),
             witnessed: std::collections::BTreeMap::new(),
             rerun_first: false,
-            loop_window_us: hosts::watch_bounds().detect.h,
             held_rerun_rounds: None,
             capturing: Vec::new(),
             draining: Vec::new(),

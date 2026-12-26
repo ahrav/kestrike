@@ -1293,7 +1293,6 @@ pub(crate) fn zone_config(zone: Zone, shards: usize, cap: usize) -> ZoneConfig {
         Controller::Absent,
     );
     let rounds = |n: u64| n * ROUND_US;
-    config.detector_window_us = ROUND_US;
     config.tick_us = rounds(TICK_ROUNDS);
     config.fresh_periods = 2;
     config.silent_periods = SILENT_PERIODS;
@@ -1607,7 +1606,6 @@ impl Fleet<'_> {
         let actor = &self.reconcilers[r];
         let shards = self.zone_cells(actor.zone).len();
         let mut config = zone_config(actor.zone, shards, actor.cap);
-        config.detector_window_us = self.loop_window_us;
         if self.config.scenario == Scenario::EnrollOutage {
             config.enroll_stuck_us = super::degraded::STUCK_ENROLL_ROUNDS * ROUND_US;
         }

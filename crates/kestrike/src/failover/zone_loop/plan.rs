@@ -299,9 +299,8 @@
 //!   operator hold of the last admitted directory.
 //! - `Zone::fences` plans the owner's `End` only when the record's named standby reads `Live` and the report the loop
 //!   holds for it carries its nomination (`Zone::nominated`): an entry at the record's own tenure `(g, 2E)`, role
-//!   `Standby`, the shard and its active volume, whose last recovery attempt is a takeover refused `Unfenced`, at an
-//!   age within `ZoneBounds::nomination_us` at the report's seal and a whole age within the zone's silent window. A
-//!   takeover attempt nominates the record's
+//!   `Standby`, the shard and its active volume, whose last recovery attempt is a takeover refused `Unfenced`, at a
+//!   known age no older than the zone's silent window. A takeover attempt nominates the record's
 //!   predecessor only when the entry's reported tenure matches `held_tenure(Target::of(record))`, the tenure of the
 //!   `(g, owner, E)` the standby's takeover aimed at. The same nomination requirement applies to `Live`, `Conflict`,
 //!   `Unknown` and `Lost` owners. The `Detach` and the mark follow the ended entry. While the deposed host's entry on
@@ -726,20 +725,10 @@ pub(crate) fn owner_hold(records: &ShardRecords) -> Option<Blocker> {
     owner_side(records, Zone::owner_entry(records))
 }
 
-/// `seal_us` bounds the attempt's age at the report's seal. `whole_us` bounds that age plus `elapsed_us`.
-fn nominates(
-    entry: &VolumeEntry,
-    record: &ShardRecord,
-    (seal_us, whole_us): (u64, u64),
-    elapsed_us: u64,
-) -> bool {
+fn nominates(entry: &VolumeEntry, record: &ShardRecord) -> bool {
     let attempt = &entry.recovery;
     let current = attempt.outcome == Some(RecoveryOutcome::Refused)
         && attempt.check == Some(RecoveryCheck::Unfenced);
-    let stands = |age_us: u64| {
-        let whole = age_us.checked_add(elapsed_us);
-        age_us <= seal_us && whole.is_some_and(|age_us| age_us <= whole_us)
-    };
     entry.shard == record.shard
         && entry.volume == record.active
         && entry.phase == Some(OwnerPhase::Standby)
@@ -748,16 +737,15 @@ fn nominates(
         && entry.role == Some(RecordedRole::Standby)
         && entry.named == Some(true)
         && current
-        && attempt.age_us.is_some_and(stands)
 }
 
-/// `view` is the survey's observation of the standby for `record`. The reported attempt stays within
-/// [`ZoneBounds::nomination_us`] at the report's seal. Its whole age, which adds `elapsed_us` (time since the survey),
-/// stays within the silent window. `Zone::nominated` passes zero.
+/// `nominated` returns `true` when the survey's `view` of the named standby permits the takeover fence to end `host`'s
+/// attach.
 pub(crate) fn nominated(
     bounds: &ZoneBounds,
     view: &HostView,
-    record: &ShardRecord,
+    records: &ShardRecords,
+    host: Host,
     elapsed_us: u64,
 ) -> bool {
     let config = bounds.config();
@@ -766,18 +754,28 @@ pub(crate) fn nominated(
     let Some(gap_us) = view.gap_us.filter(measured) else {
         return false;
     };
-    let Some(elapsed_us) = elapsed_us.checked_add(gap_us.saturating_sub(period_us)) else {
-        return false;
-    };
-    let ages = (bounds.nomination_us(), bounds.silent_us());
-    reported(view, record, ages, elapsed_us)
+    let record = &records.record;
+    if host != record.owner && records.active.ended(record.owner) {
+        return refusals(view, record).next().is_some();
+    }
+    let elapsed_us = elapsed_us.checked_add(gap_us.saturating_sub(period_us));
+    elapsed_us.is_some_and(|elapsed_us| reported(bounds, view, record, elapsed_us))
 }
 
-fn reported(view: &HostView, record: &ShardRecord, ages: (u64, u64), elapsed_us: u64) -> bool {
-    let elapsed_us = elapsed_us.saturating_add(view.held_us);
+fn refusals<'a>(
+    view: &'a HostView,
+    record: &'a ShardRecord,
+) -> impl Iterator<Item = &'a VolumeEntry> {
     let report = view.report.as_ref();
-    let mut entries = report.into_iter().flat_map(|report| report.entries.iter());
-    entries.any(|entry| nominates(entry, record, ages, elapsed_us))
+    let entries = report.into_iter().flat_map(|report| report.entries.iter());
+    entries.filter(|entry| nominates(entry, record))
+}
+
+fn reported(bounds: &ZoneBounds, view: &HostView, record: &ShardRecord, elapsed_us: u64) -> bool {
+    let elapsed_us = elapsed_us.saturating_add(view.held_us);
+    let whole = |age_us: u64| age_us.checked_add(elapsed_us);
+    let stands = |age_us: u64| whole(age_us).is_some_and(|age_us| age_us <= bounds.silent_us());
+    refusals(view, record).any(|entry| entry.recovery.age_us.is_some_and(stands))
 }
 
 pub(crate) fn takes_mark(records: &ShardRecords, host: Host) -> bool {
@@ -1093,10 +1091,9 @@ impl<'a> Zone<'a> {
         self.verdict(host) == HostEvidence::Lost
     }
 
-    /// `Zone::nominated` evaluates the survey's view of `standby` with `elapsed_us` set to zero.
-    fn nominated(&self, record: &ShardRecord, standby: Host) -> bool {
+    fn nominated(&self, records: &ShardRecords, standby: Host, host: Host) -> bool {
         let view = self.hosts.get(&standby);
-        view.is_some_and(|view| nominated(self.bounds, view, record, 0))
+        view.is_some_and(|view| nominated(self.bounds, view, records, host, 0))
     }
 
     fn unconfirmed(&self, record: &ShardRecord, host: Host) -> bool {
@@ -2196,19 +2193,22 @@ impl<'a> Zone<'a> {
             return Vec::new();
         };
         let live = self.verdict(standby) == HostEvidence::Live;
-        let deposes = live && self.nominated(record, standby);
-        if !deposes && volume.live(owner).is_some() {
+        let deposes = |host| live && self.nominated(records, standby, host);
+        if volume.live(owner).is_some() && !deposes(owner) {
             return Vec::new();
         }
         let others: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
         let others = others
             .into_iter()
             .filter(|&host| host != owner && host != standby);
-        let hosts: Vec<Host> = core::iter::once(owner).chain(others).collect();
+        let hosts: Vec<(Host, bool)> = core::iter::once(owner)
+            .chain(others)
+            .filter(|host| !ends.contains(host))
+            .map(|host| (host, deposes(host)))
+            .collect();
         hosts
             .into_iter()
-            .filter(|host| !ends.contains(host))
-            .filter_map(|host| self.fence(records, (standby, host), deposes))
+            .filter_map(|(host, deposes)| self.fence(records, (standby, host), deposes))
             .collect()
     }
 
@@ -2218,9 +2218,7 @@ impl<'a> Zone<'a> {
         let shard = record.shard;
         let standby = (record.standby).filter(|&host| volume.enrolled(host).is_some());
         let view = standby.and_then(|host| self.hosts.get(&host));
-        // `awaits` counts a held End's wait while the attempt's whole age stays within the silent window.
-        let silent_us = self.bounds.silent_us();
-        let nominated = view.is_some_and(|view| reported(view, record, (silent_us, silent_us), 0));
+        let nominated = view.is_some_and(|view| reported(self.bounds, view, record, 0));
         if !nominated && volume.live(record.owner).is_some() {
             return;
         }

@@ -1,12 +1,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use super::alarms::Source;
 use super::faults::{Action, Episode, Faults, Trigger};
 use super::host_tests::{hosted_unstarted, taken};
 use super::hosts;
 use super::reconcile::Effected;
 use super::*;
 use crate::failover::records::VolumeRecord;
+use crate::failover::report::{Reader, RecoveryCheck, ReportKey, VolumeEntry};
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::actuate::{Reason, Verdict as StepVerdict};
 use crate::failover::zone_loop::plan::Step;
@@ -66,6 +68,8 @@ struct Ran {
     before: ShardRecord,
     report: Report,
     held: VolumeRecord,
+    changed: Option<u64>,
+    start: u64,
 }
 
 fn ran(script: Vec<Episode>, arm: impl FnOnce(&Fleet<'_>, Key)) -> Ran {
@@ -79,10 +83,11 @@ fn ran(script: Vec<Episode>, arm: impl FnOnce(&Fleet<'_>, Key)) -> Ran {
         let before = fleet.record_now(AT);
         arm(fleet, Key::Volume(before.active));
         let ended = fleet.run_hosts(live, slots);
-        seen = Some((before, fleet.volume_now(AT)));
+        let changed = fleet.faults.last_change();
+        seen = Some((before, fleet.volume_now(AT), changed, fleet.host_start));
         ended
     });
-    let (before, held) = seen.expect("the run");
+    let (before, held, changed, start) = seen.expect("the run");
     let report = report.expect("a run inside the limits");
     assert_eq!((before.owner.get(), before.attempts), (H3, BOOT));
     for (name, verdict) in report.verdicts.named() {
@@ -93,6 +98,8 @@ fn ran(script: Vec<Episode>, arm: impl FnOnce(&Fleet<'_>, Key)) -> Ran {
         before,
         report,
         held,
+        changed,
+        start,
     }
 }
 
@@ -111,6 +118,29 @@ impl Ran {
         let rows = self.report.recon.outcomes.iter();
         let rows = rows.filter(|row| wanted(&row.step, shard, owner));
         rows.map(|row| (row.round, row.verdict)).collect()
+    }
+
+    /// Each report of H0 that carries its takeover of the shard refused `Unfenced`: its round, the `E` it names and
+    /// its age.
+    fn refusals(&self) -> Vec<(u64, u32, Option<u64>)> {
+        let mut reader = Reader::default();
+        let key = |host: Host| Some(ReportKey::derive(&hosts::host_key(host)));
+        let sealed = self.report.alarm_log.sealed.iter();
+        let mut rows = Vec::new();
+        for sealed in sealed.filter(|sealed| sealed.source == Source::Report) {
+            let report = reader.accept(&sealed.bytes, key).expect("a sealed report");
+            let refused = |entry: &&VolumeEntry| {
+                let unfenced = entry.recovery.check == Some(RecoveryCheck::Unfenced);
+                entry.shard == self.before.shard && unfenced && entry.waiting_takeover()
+            };
+            let round = sealed.at_us / ROUND_US - self.start;
+            let entries = report.entries.iter().filter(refused);
+            rows.extend(entries.map(|entry| {
+                let (_, epoch) = entry.tenure.expect("a waiting takeover's tenure");
+                (round, epoch.get() / 2, entry.recovery.age_us)
+            }));
+        }
+        rows
     }
 
     fn ends(&self) -> Vec<(u64, StepVerdict)> {
@@ -163,26 +193,42 @@ impl Ran {
     }
 }
 
+/// The round of the seal whose report the End's tick reads.
+const SEAL: u64 = 20;
+const RETURN_READ_ROUNDS: u64 = 3;
+
 #[test]
-fn an_owner_heard_again_behind_its_standby_s_witnesses_keeps_its_shard_and_a_silent_one_is_ended() {
-    let mut last = Vec::new();
-    for rounds in [4, 5, 8, 11] {
+fn an_owner_heard_again_ahead_of_the_standby_s_seal_keeps_its_shard_and_one_heard_behind_it_is_ended()
+ {
+    for rounds in (4..=20).chain([40]) {
         let ran = ran(vec![silent(rounds)], |_, _| {});
-        let row = format!("silent for {rounds} rounds");
-        ran.keeps_its_owner(&[BOOT], &row);
-        let attempts = ran.report.hosts.takeovers.iter();
-        let attempts = attempts.filter(|of| of.shard == ran.before.shard.get());
-        last.push(
-            attempts
-                .map(|of| of.round)
-                .max()
-                .expect("a refused attempt"),
+        let healed = ran.changed.expect("the cut's end");
+        let row = format!("silent for {rounds} rounds, heard from {healed} on");
+        let refusals = ran.refusals();
+        let at = |round: u64| refusals.iter().find(|of| of.0 == round);
+        let (_, attempt, age_us) = *at(SEAL).expect("the standby's refusal at the seal");
+        assert_eq!(attempt, BOOT, "{row}");
+        assert_eq!(
+            age_us.is_some(),
+            healed + RETURN_READ_ROUNDS > SEAL,
+            "{row}"
         );
+        let later = refusals
+            .iter()
+            .filter(|of| of.0 >= healed + RETURN_READ_ROUNDS);
+        assert!(later.clone().count() > 0, "{row}: a seal behind the return");
+        assert!(
+            later.clone().all(|of| of.2.is_none()),
+            "{row}: {refusals:?}"
+        );
+        if healed + RETURN_READ_ROUNDS <= SEAL {
+            ran.keeps_its_owner(&[BOOT], &row);
+            continue;
+        }
+        assert_eq!(ran.ends(), [(SEAL, StepVerdict::Advance)], "{row}");
+        assert_eq!(ran.mark(), Some(70), "{row}");
+        assert_eq!(ran.tenures(), [(H3, BOOT), (H0, BOOT + 1)], "{row}");
     }
-    assert_eq!(last, [8, 9, 12, 14]);
-    let silent = ran(vec![silent(40)], |_, _| {});
-    assert_eq!(silent.ends(), [(20, StepVerdict::Advance)]);
-    assert_eq!(silent.tenures(), [(H3, BOOT), (H0, BOOT + 1)]);
 }
 
 #[test]
@@ -225,68 +271,11 @@ fn an_owner_whose_restart_commits_ahead_of_the_end_s_requests_serves_and_no_fenc
     let nominated = Trigger::When(|fleet| fleet.log.addressed == 10);
     let ran = ran(vec![silent(17), kill(nominated)], |_, _| {});
     ran.keeps_its_owner(&[BOOT, RAISED], "a restart ahead of the End");
-    let shard = ran.before.shard.get();
-    let attempts = ran.report.hosts.takeovers.iter();
-    let attempts = attempts.filter(|of| of.shard == shard && of.round < 20);
-    assert!(
-        attempts.map(|of| of.round).max() >= Some(17),
-        "an attempt within four rounds of the End's tick"
-    );
+    let refusals = ran.refusals();
+    let sealed = refusals.iter().find(|of| of.0 == SEAL);
+    let sealed = sealed.expect("the standby's refusal at the seal");
+    assert_eq!(sealed.1, BOOT, "a refusal of the tenure ahead of the raise");
     let recovered = ran.report.shards[AT].recoveries.last();
     let recovered = recovered.expect("the restart's recovery");
     assert_eq!(recovered.host.get(), H3);
-}
-
-fn lost_under(loop_window_us: u64) -> Report {
-    let config = Config::impaired_reread(1);
-    let (mut fleet, draws) = hosted_unstarted(&config);
-    let crash = episode(Trigger::When(hosts::booted), vec![AT], Action::Crash, None);
-    fleet.faults = Faults::new(vec![crash], fleet.topology.members.len());
-    fleet.alarms.scripted = true;
-    fleet.loop_window_us = loop_window_us;
-    let _guards = super::guards(&config);
-    let ran = fleet.play_script_with(draws, |fleet, live, slots| fleet.run_hosts(live, slots));
-    ran.expect("a run inside the limits")
-}
-
-#[test]
-fn agents_of_a_longer_window_than_the_zone_s_leave_a_lost_owner_unfenced_under_a_fence_overdue_page()
- {
-    use crate::failover::report::alarm_tests::catalog;
-    let window = hosts::watch_bounds().detect.h;
-    let bound = reconcile::zone_config(crate::failover::standbys::Zone(1), 6, 6);
-    let bound = bound.detach_settle_us * crate::failover::zone_loop::config::FENCE_PERIODS;
-    for (loop_window_us, fenced) in [(window, true), (window / 4, false)] {
-        let row = format!("a loop window of {loop_window_us} under agents of {window}");
-        let report = lost_under(loop_window_us);
-        let shard = report.shards[AT].placement.shard;
-        let ends = report.recon.outcomes.iter();
-        let ends = ends.filter(|of| matches!(of.step, Step::End { shard: at, .. } if at == shard));
-        let ends: Vec<(u64, StepVerdict)> = ends.map(|of| (of.round, of.verdict)).collect();
-        let (inputs, refused) = alarms::inputs(&report.alarm_log);
-        assert_eq!(refused, 0, "{row}");
-        let fired = alarms::fired(&catalog(), &inputs);
-        let pages = fired.iter().filter(|of| of.row == "fence-overdue").count();
-        let rows = alarms::rows(&fired);
-        assert!(rows.contains("shard-silent"), "{row}: {rows:?}");
-        assert_eq!(rows.contains("owner-attach-ended"), fenced, "{row}");
-        if fenced {
-            assert_eq!(ends, [(20, StepVerdict::Advance)], "{row}");
-            assert_eq!(
-                (taken(&report), pages),
-                (vec![(shard.get(), H0)], 0),
-                "{row}"
-            );
-            continue;
-        }
-        let overdue = |of: &(u64, StepVerdict)| of.1 == StepVerdict::Alarm(Reason::Fence);
-        assert!(
-            !ends.is_empty() && ends.iter().all(overdue),
-            "{row}: {ends:?}"
-        );
-        assert!(ends[0].0 >= bound / ROUND_US, "{row}: {ends:?}");
-        assert_eq!((taken(&report), pages), (vec![], 1), "{row}");
-        let named = report.recon.runs.iter().filter(|run| run.0 == shard.get());
-        assert_eq!(named.count(), 0, "{row}: the shard's row names no blocker");
-    }
 }

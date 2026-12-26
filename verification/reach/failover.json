@@ -294,7 +294,6 @@
 {"enum":"failover::zone_loop::config::ConfigRefusal","variant":"Calls","sites":[["failover/zone_loop/config.rs","ZoneConfig::validate","path"]],"state":"unmeasured"},
 {"enum":"failover::zone_loop::config::ConfigRefusal","variant":"Overflow","sites":[["failover/zone_loop/config.rs","ZoneConfig::validate","eager"]],"state":"unreached","count":0,"measured":"file-not-run","reason":"file-not-run:zone-loop"},
 {"enum":"failover::zone_loop::config::ConfigRefusal","variant":"Silence","sites":[["failover/zone_loop/config.rs","ZoneConfig::validate","path"]],"state":"unreached","count":0,"measured":"file-not-run","reason":"file-not-run:zone-loop"},
-{"enum":"failover::zone_loop::config::ConfigRefusal","variant":"DetectorWindow","sites":[["failover/zone_loop/config.rs","ZoneConfig::validated","eager"]],"state":"unmeasured"},
 {"enum":"failover::zone_loop::deploy::CommandRefusal","variant":"Closed","sites":[["failover/zone_loop/deploy.rs","ZoneLoop::command","eager"]],"state":"unmeasured"},
 {"enum":"failover::zone_loop::deploy::CommandRefusal","variant":"Full","sites":[["failover/zone_loop/deploy.rs","ZoneLoop::command","path"]],"state":"unmeasured"},
 {"enum":"failover::zone_loop::deploy::CommandRefusal","variant":"Oversized","sites":[["failover/zone_loop/deploy.rs","ZoneLoop::command","path"]],"state":"unmeasured"},

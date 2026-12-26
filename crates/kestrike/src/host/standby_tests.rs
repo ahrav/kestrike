@@ -3699,28 +3699,26 @@ fn a_wait_behind_an_unwound_takeover_publishes_it_running_until_a_witness_starts
 }
 
 #[test]
-fn a_standing_nomination_s_attempt_stays_inside_the_nomination_window_over_one_missed_renewal() {
-    use crate::failover::zone_loop::config::{
-        DETECTOR_WINDOW_US as WINDOW_US, MISSED_RENEWALS, NOMINATION_WINDOWS,
-    };
-    const FIRST: u64 = 2;
-    const LAST: u64 = 12;
-    let oldest = |missed: &[u64], (from, to): (u64, u64)| {
+fn a_standing_nomination_s_refusal_stays_within_the_silent_window_under_slow_local_reads() {
+    const WINDOW_US: u64 = 1_000_000;
+    let silent_us = crate::failover::zone_loop::tests::config::bounds().silent_us();
+    let mut oldest = Vec::new();
+    for windows in 1..=6 {
         let store = store(shard_record(), with_c());
         let registry = own_holds();
         let witness = witness_of(&store);
         let link = super::Link::default();
         let now = Cell::new(0);
-        let (sent, held) = (Cell::new(FIRST), Cell::new(None));
+        let (taken, held) = (Cell::new(0), Cell::new(None));
         let ages = RefCell::new(Vec::new());
         let sends = |at: u64| {
-            let window = sent.get();
-            if window > LAST || at < window * WINDOW_US {
+            let window = at / WINDOW_US;
+            if window <= taken.get() {
                 return None;
             }
-            sent.set(window + 1);
+            taken.set(window);
             let until_us = at + WINDOW_US;
-            (!missed.contains(&window)).then_some(Revalidated {
+            Some(Revalidated {
                 until_us,
                 ..witness
             })
@@ -3730,9 +3728,16 @@ fn a_standing_nomination_s_attempt_stays_inside_the_nomination_window_over_one_m
             let at = now.get() + bound;
             let age = held.get().and_then(|status: super::Status| {
                 let entry = status.entry.filter(|entry| entry.waiting_takeover())?;
-                Some(entry.recovery.age_us? + at - status.sampled_us?)
+                let refused = entry.recovery.check == Some(RecoveryCheck::Unfenced);
+                refused.then_some(entry.recovery.age_us? + at - status.sampled_us?)
             });
-            ages.borrow_mut().extend(age.map(|age| (at, age)));
+            ages.borrow_mut().extend(age);
+        };
+        let slow = || {
+            for _ in 0..10 * windows {
+                sealed(0);
+                now.set(now.get() + WINDOW_US / 10);
+            }
         };
         let stood = stood(
             &store,
@@ -3741,28 +3746,21 @@ fn a_standing_nomination_s_attempt_stays_inside_the_nomination_window_over_one_m
                 slices: 5,
                 window_us: WINDOW_US,
                 on_wait: Some(&sealed),
+                on_local: Some(&slow),
                 sends: Some(&sends),
                 ..standby(c_host(), c_record(), &registry, &now)
             },
             &mut |_, stop| {
-                stop.store(now.get() > 20 * WINDOW_US, Ordering::Release);
+                stop.store(now.get() > 60 * WINDOW_US, Ordering::Release);
                 None
             },
             &no_persist,
         );
-        assert_eq!(stood.exit, Some(Exit::Stopped), "missed {missed:?}");
-        let inside = |&(at, _): &(u64, u64)| (from * WINDOW_US..=to * WINDOW_US).contains(&at);
+        assert_eq!(stood.exit, Some(Exit::Stopped), "reads of {windows}");
         let ages = ages.into_inner();
-        ages.into_iter().filter(inside).map(|(_, age)| age).max()
-    };
-    let windows = |count: u64| Some(count * WINDOW_US);
-    let sent = (0, LAST);
-    assert_eq!(oldest(&[], sent), windows(2), "every renewal arrives");
-    let missed: Vec<u64> = (7..7 + MISSED_RENEWALS).collect();
-    let within = oldest(&missed, sent);
-    assert_eq!(within, windows(NOMINATION_WINDOWS - 1), "{missed:?}");
-    let more: Vec<u64> = (7..=7 + MISSED_RENEWALS).collect();
-    assert_eq!(oldest(&more, sent), windows(NOMINATION_WINDOWS), "{more:?}");
-    let ended = oldest(&[], (LAST + NOMINATION_WINDOWS + 1, 20));
-    assert!(ended > windows(NOMINATION_WINDOWS), "{ended:?}");
+        oldest.push(ages.into_iter().max().expect("a sealed refusal"));
+    }
+    let expected: Vec<u64> = (1..=6).map(|reads| (2 * reads + 1) * WINDOW_US).collect();
+    assert_eq!(oldest, expected, "the oldest age by the length of a read");
+    assert!(oldest.iter().all(|&age| age < silent_us));
 }

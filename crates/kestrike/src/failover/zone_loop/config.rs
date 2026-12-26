@@ -31,12 +31,6 @@ pub const TICK_FLOOR_US: u64 = 1_000;
 pub const FRESH_PERIODS: u32 = 3;
 /// Default: the report periods of silence that, with instance evidence, let a host read as lost, 6.
 pub const SILENT_PERIODS: u32 = 6;
-/// Default: the host agents' failure detector window (`DetectBounds::h`), 1 s.
-pub const DETECTOR_WINDOW_US: u64 = 1_000_000;
-/// The nomination window admits this many missed renewals in a row.
-pub const MISSED_RENEWALS: u64 = 1;
-/// [`ZoneBounds::nomination_us`] spans `NOMINATION_WINDOWS` host detector windows.
-pub const NOMINATION_WINDOWS: u64 = 3 + MISSED_RENEWALS;
 /// Default: how long an instance reads stopped before its silence counts as loss, 300 s.
 pub const STOPPED_DWELL_US: u64 = 300_000_000;
 /// Default: how long an instance's status checks read impaired before its silence counts as loss, 180 s.
@@ -183,8 +177,6 @@ pub struct ZoneConfig {
     pub controller: Controller,
     /// The host report producer's sealing period.
     pub report_period_us: u64,
-    /// `DetectBounds::h` of the zone's host agents, which [`ZoneBounds::nomination_us`] scales.
-    pub detector_window_us: u64,
     pub tick_us: u64,
     pub fresh_periods: u32,
     pub silent_periods: u32,
@@ -233,7 +225,6 @@ pub struct ZoneConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     ReportPeriodUs,
-    DetectorWindowUs,
     TickUs,
     FreshPeriods,
     SilentPeriods,
@@ -323,8 +314,6 @@ pub enum ConfigRefusal {
     /// stays unchanged from the start of its tracking, the standby target arrives at or before the end of the silent
     /// window.
     Silence,
-    /// `detector_window_us × NOMINATION_WINDOWS` does not fit `u64`, or is at or above the silent window.
-    DetectorWindow,
 }
 
 /// The warning [`ZoneBounds::cap_below_shards`] returns: the census cap and the larger shard count of the zone.
@@ -341,7 +330,6 @@ pub struct ZoneBounds {
     bounds: Bounds,
     fresh_us: u64,
     silent_us: u64,
-    nomination_us: u64,
     fence_us: u64,
 }
 
@@ -373,7 +361,6 @@ impl ZoneConfig {
             directory,
             controller,
             report_period_us,
-            detector_window_us: DETECTOR_WINDOW_US,
             tick_us: TICK_US,
             fresh_periods: FRESH_PERIODS,
             silent_periods: SILENT_PERIODS,
@@ -415,7 +402,6 @@ impl ZoneConfig {
             directory: _,
             controller: _,
             report_period_us,
-            detector_window_us,
             tick_us,
             fresh_periods,
             silent_periods,
@@ -445,7 +431,6 @@ impl ZoneConfig {
         } = *self;
         [
             (report_period_us == 0, Field::ReportPeriodUs),
-            (detector_window_us == 0, Field::DetectorWindowUs),
             (tick_us == 0, Field::TickUs),
             (fresh_periods == 0, Field::FreshPeriods),
             (silent_periods == 0, Field::SilentPeriods),
@@ -496,8 +481,8 @@ impl ZoneConfig {
     /// `standby_target_us`, [`ConfigRefusal::AttachStuck`], [`ConfigRefusal::DetachSettle`],
     /// [`ConfigRefusal::FenceBound`], [`ConfigRefusal::DebtMax`], [`ConfigRefusal::Backoff`],
     /// [`ConfigRefusal::CreateAttempts`], [`ConfigRefusal::HostHold`],
-    /// [`ConfigRefusal::PopulationCap`], [`ConfigRefusal::Calls`], [`ConfigRefusal::Overflow`],
-    /// [`ConfigRefusal::Silence`] and [`ConfigRefusal::DetectorWindow`]. The relations with `standby_target_us` are necessary conditions on the timers at
+    /// [`ConfigRefusal::PopulationCap`], [`ConfigRefusal::Calls`], [`ConfigRefusal::Overflow`] and
+    /// [`ConfigRefusal::Silence`]. The relations with `standby_target_us` are necessary conditions on the timers at
     /// one listing per tick; the target also has to cover attach, enrollment and designation time, which `validate`
     /// leaves to the operator.
     pub fn validate(self) -> Result<ZoneBounds, ConfigRefusal> {
@@ -606,16 +591,11 @@ impl ZoneConfig {
         if silent_us >= self.standby_target_us {
             return Err(ConfigRefusal::Silence);
         }
-        let nomination_us = (self.detector_window_us)
-            .checked_mul(NOMINATION_WINDOWS)
-            .filter(|&nomination_us| nomination_us < silent_us)
-            .ok_or(ConfigRefusal::DetectorWindow)?;
         Ok(ZoneBounds {
             config: self,
             bounds,
             fresh_us,
             silent_us,
-            nomination_us,
             fence_us,
         })
     }
@@ -671,11 +651,6 @@ impl ZoneBounds {
 
     pub fn silent_us(&self) -> u64 {
         self.silent_us
-    }
-
-    /// The nomination window spans `NOMINATION_WINDOWS × detector_window_us` microseconds, below the silent window.
-    pub fn nomination_us(&self) -> u64 {
-        self.nomination_us
     }
 
     pub fn standby_silent_us(&self) -> u64 {

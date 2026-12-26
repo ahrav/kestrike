@@ -276,7 +276,6 @@ fn configure(scratch: &Scratch) -> PathBuf {
     scratch.config(|config| {
         config["tick_us"] = json!(50_000);
         config["report_period_us"] = json!(50_000);
-        config["detector_window_us"] = json!(5_000);
     })
 }
 
@@ -494,8 +493,7 @@ mod init {
         let printed = String::from_utf8(first.stdout).unwrap();
         let opens = format!(
             "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: times in force, in \
-             microseconds and in seconds: report_period_us=10000000 (10 s), detector_window_us=1000000 (1 s), \
-             tick_us=10000000 (10 s), ",
+             microseconds and in seconds: report_period_us=10000000 (10 s), tick_us=10000000 (10 s), ",
             scratch.path().join("state").display()
         );
         assert!(printed.starts_with(&opens), "{printed}");
@@ -1335,8 +1333,7 @@ mod runs {
                 "{name}: {log}"
             );
             let opens = "kestrike-reconciler: times in force, in microseconds and in seconds: \
-                         report_period_us=50000 (0.05 s), detector_window_us=5000 (0.005 s), \
-                         tick_us=50000 (0.05 s), ";
+                         report_period_us=50000 (0.05 s), tick_us=50000 (0.05 s), ";
             assert!(log.starts_with(opens), "{name}: {log}");
             assert_eq!(log.matches("times in force").count(), 1, "{name}: {log}");
 

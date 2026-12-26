@@ -116,7 +116,6 @@ impl Service {
         let ZoneConfig {
             owner,
             report_period_us,
-            detector_window_us,
             tick_us,
             stopped_dwell_us,
             impaired_dwell_us,
@@ -157,7 +156,6 @@ impl Service {
         };
         let fields = listed(&[
             ("report_period_us", *report_period_us),
-            ("detector_window_us", *detector_window_us),
             ("tick_us", *tick_us),
             ("stopped_dwell_us", *stopped_dwell_us),
             ("impaired_dwell_us", *impaired_dwell_us),
@@ -175,7 +173,6 @@ impl Service {
         let windows = listed(&[
             ("fresh", self.bounds.fresh_us()),
             ("silent", self.bounds.silent_us()),
-            ("nomination", self.bounds.nomination_us()),
             ("fence", self.bounds.fence_us()),
         ]);
         format!(
@@ -345,7 +342,6 @@ macro_rules! config_file {
 }
 
 config_file! {
-    detector_window_us: u64,
     tick_us: u64,
     fresh_periods: u32,
     silent_periods: u32,
