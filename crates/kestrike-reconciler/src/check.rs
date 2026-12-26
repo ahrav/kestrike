@@ -1,12 +1,13 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use kestrike::failover::records::Layout;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 
 use crate::change::{self, Keyed};
 use crate::config::{self, ConfigError};
-use crate::directory::{self, DirectoryError, SUCCESSION};
+use crate::directory::{self, DirectoryError, Restated, SUCCESSION};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Change {
@@ -41,6 +42,7 @@ impl fmt::Display for Checked {
 pub enum Unread {
     File(DirectoryError),
     Zone { config: Zone, file: Zone },
+    Layout(Restated),
 }
 
 impl fmt::Display for Unread {
@@ -54,6 +56,7 @@ impl fmt::Display for Unread {
                     file.0, config.0
                 )
             }
+            Self::Layout(restated) => write!(f, "{restated}"),
         }
     }
 }
@@ -87,20 +90,23 @@ impl fmt::Display for Refused {
     }
 }
 
-fn read(path: &Path, zone: Zone) -> Result<Keyed, Unread> {
+fn read(path: &Path, (zone, layout): (Zone, Layout)) -> Result<Keyed, Unread> {
     let keyed = directory::read_keyed(path).map_err(Unread::File)?;
     let file = keyed.0.zone();
     if file != zone {
         return Err(Unread::Zone { config: zone, file });
     }
+    if let Some(shard) = keyed.0.restated(layout) {
+        return Err(Unread::Layout(Restated(shard)));
+    }
     Ok(keyed)
 }
 
 pub fn check(config: &Path, candidate: &Path, prior: Option<&Path>) -> Result<Checked, Refused> {
-    let (zone, configured) = config::target(config).map_err(Refused::Config)?;
-    let next = read(candidate, zone).map_err(Refused::Candidate)?;
+    let (zone, layout, configured) = config::target(config).map_err(Refused::Config)?;
+    let next = read(candidate, (zone, layout)).map_err(Refused::Candidate)?;
     let compared = prior.map_or(configured, Path::to_owned);
-    let held = match read(&compared, zone) {
+    let held = match read(&compared, (zone, layout)) {
         Ok(held) => held,
         Err(error) => return Err(Refused::Uncompared(compared, error)),
     };

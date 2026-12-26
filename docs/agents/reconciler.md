@@ -827,7 +827,7 @@ so is a `null` in place of any field's value.
 | `directory` | The absolute path of the fleet directory file, which holds no control character, such as a line feed. `run` and `check` print this path in their lines. |
 | `report_period_us` | The host report producers' sealing period. |
 | `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. |
-| `replacement` | The replacement volume layout: `units`, `slots`, `slot_units`, `entries`. |
+| `replacement` | The replacement volume layout: `units`, `slots`, `slot_units`, `entries`. Every shard of the directory file states this layout: a start, a tick and `check` refuse a directory file whose shard states another, and a replacement volume takes the layout its shard states. |
 
 Every other field of `ZoneConfig` in
 `crates/kestrike/src/failover/zone_loop/config.rs` but `controller` may be
@@ -918,7 +918,8 @@ permissions), since it holds keys. It lists `version`, `zone`, `zone_hold`,
 lowercase hexadecimal digits): the report key and the planned-request key of
 every listed host, and no other kind of key. A file of format 1, which holds
 report keys alone, is refused by its format. Its
-`zone` must be the configuration's. The directory checks of
+`zone` must be the configuration's, and the `layout` of each shard must be
+the configuration's `replacement`. The directory checks of
 `zone_loop::directory` apply. An error about the file quotes none of its
 text: a parse error names the line and column, and for a missing or repeated
 field its name, so an unknown field is refused by its line and column; a

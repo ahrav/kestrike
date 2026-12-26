@@ -643,6 +643,18 @@ fn a_directory_of_another_zone_is_refused() {
 }
 
 #[test]
+fn a_directory_whose_shard_states_another_layout_than_the_replacement_is_refused() {
+    let scratch = Scratch::new("layout");
+    let path = scratch.config(|_| {});
+    scratch.directory(|directory| directory["shards"][1]["layout"]["units"] = json!(128));
+    let error = load(&path).err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        "directory file: shard 2 states a layout other than the configuration's `replacement`"
+    );
+}
+
+#[test]
 fn a_status_key_other_than_64_hexadecimal_digits_is_refused() {
     let scratch = Scratch::new("status-key");
     let path = scratch.config(|_| {});
@@ -724,6 +736,11 @@ fn the_loaded_replacement_layout_is_the_one_the_file_states_field_by_field() {
     let scratch = Scratch::new("replacement");
     let stated = json!({ "units": 128, "slots": 5, "slot_units": 4, "entries": 96 });
     let path = scratch.config(|config| config["replacement"] = stated.clone());
+    scratch.directory(|directory| {
+        for shard in directory["shards"].as_array_mut().unwrap() {
+            shard["layout"] = stated.clone();
+        }
+    });
     let layout = load(&path).unwrap().bounds.config().replacement;
     let (units, slots) = (layout.units, layout.slots);
     let (slot_units, entries) = (layout.slot_units, layout.entries);

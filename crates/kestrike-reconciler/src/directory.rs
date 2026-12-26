@@ -35,6 +35,20 @@ pub const SUCCESSION: &str = "the loop admits that listing and its report and re
                               higher `version` that keeps every host it listed, with its instance and zone, and \
                               every retired host retired";
 
+/// `Restated` names a shard whose `layout` differs from the configuration's `replacement`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Restated(pub Shard);
+
+impl fmt::Display for Restated {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let shard = self.0.get();
+        write!(
+            f,
+            "shard {shard} states a layout other than the configuration's `replacement`"
+        )
+    }
+}
+
 #[derive(Debug)]
 pub enum DirectoryError {
     File(FileError),

@@ -8309,6 +8309,24 @@ fn without_the_request_the_impairment_latches_the_created_receipt_until_the_rele
     cell.clean();
 }
 
+#[test]
+fn a_directory_whose_shards_state_another_layout_than_the_zone_s_replaces_no_lost_volume() {
+    use crate::failover::zone_loop::observe::Source;
+    let (mut cell, lost) = lost_zone();
+    let stated = record_of(&cell, lost.active).layout;
+    let mut config = cell.bounds.config().clone();
+    config.replacement.units = 2 * stated.units;
+    let zone = config.validate().expect("the zone admits the layout");
+    (cell.bounds, cell.zone.bounds) = (zone.clone(), zone);
+    for tick in 0..FLIP_TICKS {
+        let (survey, _) = cell.tick();
+        let refused = Some(Source::Directory);
+        assert_eq!(survey.observation().unobserved(), refused, "tick {tick}");
+    }
+    assert!(!flipped(&cell, &lost));
+    assert_eq!(receipt(&cell, 1), None);
+}
+
 #[path = "replace_attach_host.rs"]
 mod attach_host;
 #[path = "replace_barrier.rs"]

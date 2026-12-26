@@ -728,7 +728,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         directory: Result<Directory<ReconcilerProjection>, Unreachable>,
     ) -> Result<Directory<ReconcilerProjection>, Source> {
         let next = directory.map_err(|Unreachable| Source::Directory)?;
-        if next.zone() != self.bounds.config().zone {
+        let config = self.bounds.config();
+        if next.zone() != config.zone || next.restated(config.replacement).is_some() {
             return Err(Source::Directory);
         }
         if let Some(held) = &self.directory {

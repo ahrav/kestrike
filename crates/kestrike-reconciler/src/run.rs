@@ -35,6 +35,7 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kestrike::failover::reconcile::Reconciler;
+use kestrike::failover::records::Layout;
 use kestrike::failover::report::status::{StatusWriter, StoreAlarm};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::ZoneLoop;
@@ -126,7 +127,7 @@ fn wall_us() -> u64 {
 /// `read_directory` rereads the file each tick and returns `Unreachable` if validation fails or the file's zone
 /// differs from `zone`, naming the failed check on standard error, so an operator's edit takes effect at the next
 /// tick and a broken edit leaves the shards unobserved.
-fn read_directory(path: &Path, zone: Zone) -> Result<Keyed, Unreachable> {
+fn read_directory(path: &Path, zone: Zone, layout: Layout) -> Result<Keyed, Unreachable> {
     let refused = |error: &dyn fmt::Display| {
         cli::report(format_args!("directory file {}: {error}", path.display()));
         Unreachable
@@ -138,6 +139,9 @@ fn read_directory(path: &Path, zone: Zone) -> Result<Keyed, Unreachable> {
             "zone {found}, the configuration's zone is {}",
             zone.0
         )));
+    }
+    if let Some(shard) = keyed.0.restated(layout) {
+        return Err(refused(&directory::Restated(shard)));
     }
     Ok(keyed)
 }
@@ -283,7 +287,7 @@ where
         Err(error) => return Exit::State(StateError::log(error)),
     };
     let config = service.bounds.config();
-    let (zone, tick_us) = (config.zone, config.tick_us);
+    let (zone, tick_us, layout) = (config.zone, config.tick_us, config.replacement);
     let gap_us = tick_us.saturating_mul(LISTING_GAP_TICKS);
     let period = NonZeroU64::new(tick_us).expect("ZoneConfig::validate refuses a zero tick_us");
     let mut writer = match StatusWriter::new(service.writer, service.status_key, period) {
@@ -321,7 +325,7 @@ where
             ));
         }
         let wall_us = wall_us();
-        let (read, keys) = match read_directory(&directory_path, zone) {
+        let (read, keys) = match read_directory(&directory_path, zone, layout) {
             Ok((directory, keys)) => (Ok(directory), Some(keys)),
             Err(unreachable) => (Err(unreachable), None),
         };
