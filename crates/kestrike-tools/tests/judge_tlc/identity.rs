@@ -45,7 +45,7 @@ fn crc32(bytes: &[u8]) -> u32 {
 
 /// `stored` is a zip archive of `members`, each stored with method 0: the local headers with their
 /// data from offset 0, then the central directory, then the end record.
-fn stored(members: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn stored(members: &[(&str, &[u8])]) -> Vec<u8> {
     let mut archive = Vec::new();
     let mut central = Vec::new();
     for (name, data) in members {
