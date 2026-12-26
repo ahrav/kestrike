@@ -2946,6 +2946,10 @@ struct Classifier<'r> {
     places: BTreeMap<String, Standings>,
     holders: Vec<String>,
     pathed: BTreeMap<String, BTreeSet<String>>,
+    /// Each binary root whose exemption stands and the files it reaches. The path attributes
+    /// of these name files of a program outside the crate's source directory, and none lends
+    /// a name to a search.
+    exempt: BTreeSet<String>,
     lexed: BTreeMap<String, bool>,
     /// The included file being classified, which a declaration through a link can load.
     included: String,
@@ -3089,7 +3093,11 @@ impl Classifier<'_> {
                 vec![joined(directory, "mod.rs"), sibling(directory)?]
             };
         let mut names = BTreeSet::new();
-        for module in &named {
+        let lenders: Vec<&String> = named
+            .iter()
+            .filter(|module| !self.exempt.contains(*module))
+            .collect();
+        for module in lenders {
             if let Source::Text(text, None) = self.source(module)?
                 && kept_tokens(&text).is_ok()
             {
@@ -3369,6 +3377,7 @@ pub fn scope_files(
         places: BTreeMap::new(),
         holders: Vec::new(),
         pathed: BTreeMap::new(),
+        exempt: BTreeSet::new(),
         lexed: BTreeMap::new(),
         included: String::new(),
         scope: Scope::default(),
@@ -3419,6 +3428,9 @@ pub fn scope_files(
                 .any(|file| matches!(file, Ok(Some((_, Some(file)))) if overlaps(file)))
         });
     classifier.scope.stop = if exempt { survey.stop } else { survey.kept };
+    if exempt {
+        classifier.exempt.clone_from(&survey.reached);
+    }
     for holder in survey.holders {
         if exempt && survey.reached.contains(&holder) {
             continue;
