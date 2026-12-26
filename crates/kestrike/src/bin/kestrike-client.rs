@@ -47,11 +47,13 @@
 //! records and of their staging names, and refuses, with exit 1 and one
 //! line that names the record's `run` and the stage, a state directory
 //! whose whole `end` record names the stage a release held at: that record
-//! is the word of an unresolved stop, no start removes it, and a start
-//! begins there only once a person has removed it. The refused start
-//! leaves `end`, `ready`, `end.tmp` and `ready.tmp` as they stand. A
-//! `ready` record alone, an `end` record that reads as none and a whole
-//! staged `end.tmp` refuse no start, whatever they name. The lock file of `<dir>`, and of
+//! is the word of an unresolved stop, no start that reads it as whole
+//! removes it, and a start begins there only once a person has removed
+//! it. The refused start leaves `end`, `ready`, `end.tmp` and `ready.tmp`
+//! as they stand. A `ready` record alone, an `end` record that reads as
+//! none and a whole staged `end.tmp` are no cause of this refusal,
+//! whatever they name: a start goes on to its removal over them, where an
+//! entry `end` that is a directory still ends it. The lock file of `<dir>`, and of
 //! `<bind dir>`, is its directory's owner's, with mode 0600. A step opens
 //! the lock file and makes none: where none stands, only a step that runs
 //! as the directory's owner makes it, and any other is refused with

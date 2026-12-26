@@ -120,20 +120,24 @@
 //!   removes a whole or empty file at `ready.tmp` or `end.tmp`, a start
 //!   reads the state directory's end record under its locks, as `check`
 //!   and `stop` read it. A whole end record whose release held is the
-//!   durable word of an unresolved stop, and its only word where the start
-//!   parked behind its attempt at that record, since such a start prints
-//!   no `END` line: the start is refused with one line that names the
-//!   record's run and the stage, and the `end` record, the `ready` record
-//!   and their staged files stand as they are. So no start removes an end
-//!   record that names a held release, and that record stands until a
-//!   person removes it. The locks the refused start took ahead of the read
-//!   can have made the lock file or set its mode, and their acquisition
-//!   swept the bind's staging names, as for every start. No other reading
-//!   refuses: an end record that reads as none, no end record, a whole one
-//!   whose release ran to its end and a `ready` record with no end record
-//!   go on to the sweep and the removal. The read is of the published
-//!   record alone, so a start still sweeps a whole staged end record,
-//!   whatever its `held` reads. A start
+//!   durable word of an unresolved stop. A start that parked behind its
+//!   attempt at that record prints no `END` line, and the one notice it
+//!   attempts names no run and no stage, so the record is the one word
+//!   such a start leaves that names the run and the stage. A start that
+//!   reads such a record is refused with one line that names the record's
+//!   run and the stage, and the `end` record, the `ready` record and
+//!   their staged files stand as they are. So no start removes an end
+//!   record that its read takes as whole and that names a held release,
+//!   and such a record stands until a person removes it. The locks the
+//!   refused start took ahead of the read can have made the lock file or
+//!   set its mode, and their acquisition swept the bind's staging names,
+//!   as for every start. No other reading refuses: an end record that
+//!   reads as none, no end record, a whole one whose release ran to its
+//!   end and a `ready` record with no end record go on to the sweep and
+//!   the removal. The read is of the published record alone, so a start
+//!   still sweeps a whole staged end record, whatever its `held` reads.
+//!   And a whole record whose read fails reads as none: the start goes on
+//!   to the removal, which takes it, whatever its `held` reads. A start
 //!   waits up to `LOCK_WAIT` for the state directory's lock, which a
 //!   `check` beside it holds for one read, and is refused where another
 //!   holder keeps the lock for all of that time; a mappings' directory
@@ -2484,7 +2488,7 @@ pub(crate) fn admitted_on(
     };
     let pin = pinned(&lock, &entry).map_err(|refused| format!("--mappings: {refused}"))?;
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
-    // RECORDS: a whole end record whose release held is the durable word of an unresolved stop, and its only word where the start parked behind its attempt at that record and so printed no `END` line. The sweep and the removal below would take it with its staged file, so a start that reads one is refused here, under its locks, with both records and their staged files as they stand. An end record that reads as none goes on to the removal.
+    // RECORDS: a whole end record whose release held is the durable word of an unresolved stop. A start that parked behind its attempt at that record printed no `END` line, and the one notice it attempted names no run and no stage, so the record is the one word it left that names the run and the stage. The sweep and the removal below would take it with its staged file, so a start that reads one is refused here, under its locks, with both records and their staged files as they stand. An end record that reads as none, a whole one whose read failed among them, goes on to the removal.
     if let Ok(end) = End::read(state, trusted)
         && end.held != "none"
     {

@@ -5587,9 +5587,9 @@ fn a_start_leaves_a_whole_file_at_a_record_s_displaced_name_and_is_admitted_besi
     );
 }
 
-/// RECORDS: a start refuses a state directory whose whole end record names a held release, under its locks and ahead of its sweep and its removal. The refusal is one line that names the record's run and the stage, and the `end` record, the `ready` record and the staged files `end.tmp` and `ready.tmp`, which an admitted start's sweep removes, stand byte for byte. The same directory with the end record of a release that ran to its end admits the start, which sweeps the staged files and removes both records. So does a `ready` record with no end record, which every kill of a served client leaves, and so does a held end record cut behind its `held` pair, which holds no verdict and reads as none.
+/// RECORDS: a start refuses a state directory whose whole end record names a held release, under its locks and ahead of its sweep and its removal. The refusal is one line that names the record's run and the stage, and the `end` record, the `ready` record and the staged files `end.tmp` and `ready.tmp`, which an admitted start's sweep removes, stand byte for byte. A `start-fail` publishes no ready record, so the end record of one whose release held, at another stage, stands alone: the start is refused by that record's run and stage, and the record stands. The first directory with the end record of a release that ran to its end admits the start, which sweeps the staged files and removes both records. So does a `ready` record with no end record, which every kill of a served client leaves, and so does a held end record cut behind its `held` pair, which holds no verdict and reads as none.
 ///
-/// The case rejects a start that removes the records without reading the end record, a refusal that stands behind the sweep or behind the removal, a refusal whose line names no stage, a start that refuses a `ready` record alone, and one that takes the `held` pair of a record its reader refuses.
+/// The case rejects a start that removes the records without reading the end record, a refusal that stands behind the sweep or behind the removal, a refusal whose line names no stage, one that asks a `ready` record of the end record's run, one for the port's stop alone, a start that refuses a `ready` record alone, and one that takes the `held` pair of a record its reader refuses.
 #[test]
 fn a_start_refuses_a_state_directory_whose_end_record_names_a_held_release() {
     let [(_, ready), (_, end)] = published_records();
@@ -5604,22 +5604,55 @@ fn a_start_refuses_a_state_directory_whose_end_record_names_a_held_release() {
     // The held record cut behind its `held` pair: it names the stage and holds no verdict.
     let pair = "\nheld=PortStop\n";
     let cut = &held[..held.find(pair).unwrap() + pair.len()];
-    let named = format!(
-        "the state directory: its end record names run={RUN}, whose release held at PortStop: that stop is \
-         unresolved, and a start begins here only once that record is gone"
+    // A `start-fail`'s own end record, with its release held at another stage than the port's stop.
+    let failed = scratch("held-start-fail");
+    let counts = no_share(free(10), free(6), free(10));
+    let shown = run_start("start-fail", &failed, UNROUTED, (None, None), &counts, true);
+    assert!(shown.ok && !shown.reported, "{:?}", shown.said);
+    let unready = std::fs::read_to_string(failed.join("end")).unwrap();
+    let _ = std::fs::remove_dir_all(&failed);
+    assert!(
+        unready.contains("\nword=start-fail\n")
+            && unready.contains("\nheld=none\n")
+            && unready.ends_with("\nok=true\n"),
+        "the premise, a failed start whose release ran to its end: {unready}"
     );
-    // Each row: what it holds, its end record, where one stands, whether a staged file of each record stands beside the two, and the start's answer.
+    let held_pool = unready
+        .replacen("\nheld=none\n", "\nheld=HeaderPool\n", 1)
+        .replacen("\nok=true\n", "\nok=false\n", 1);
+    let named = |stage: &str| {
+        format!(
+            "the state directory: its end record names run={RUN}, whose release held at {stage}: that stop is \
+             unresolved, and a start begins here only once that record is gone"
+        )
+    };
+    // Each row: what it holds, whether a ready record stands, its end record, where one stands, whether a staged file of each record stands beside them, and the start's answer.
     let rows = [
-        ("a held release", Some(&held[..]), true, Err(named)),
+        (
+            "a held release",
+            true,
+            Some(&held[..]),
+            true,
+            Err(named("PortStop")),
+        ),
+        (
+            "a held release that a start-fail left",
+            false,
+            Some(&held_pool[..]),
+            false,
+            Err(named("HeaderPool")),
+        ),
         (
             "a release that ran to its end",
+            true,
             Some(&freed[..]),
             true,
             Ok(()),
         ),
-        ("a ready record alone", None, false, Ok(())),
+        ("a ready record alone", true, None, false, Ok(())),
         (
             "a held record cut behind its held pair",
+            true,
             Some(cut),
             false,
             Ok(()),
@@ -5632,14 +5665,19 @@ fn a_start_refuses_a_state_directory_whose_end_record_names_a_held_release() {
             .map(|(name, bytes)| (name, String::from_utf8(bytes).unwrap()))
             .collect()
     };
-    for (what, end, staged, answer) in rows {
+    for (what, served, end, staged, answer) in rows {
         let client = Client::new("serve", false);
         mappings(false)
             .write(&client.bound.join("mappings"))
             .unwrap();
         // A `Client` plants an earlier start's records, which these replace, each at a mode a reader takes under any umask.
-        std::fs::remove_file(client.state.join("end")).unwrap();
-        let records = [("ready", Some(&ready[..])), ("end", end.map(str::as_bytes))];
+        for planted in ["end", "ready"] {
+            std::fs::remove_file(client.state.join(planted)).unwrap();
+        }
+        let records = [
+            ("ready", served.then_some(&ready[..])),
+            ("end", end.map(str::as_bytes)),
+        ];
         for (name, bytes) in records {
             let Some(bytes) = bytes else { continue };
             let record = client.state.join(name);

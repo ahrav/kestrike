@@ -115,15 +115,17 @@ whose state directory holds a whole `end` record that names a held stage
 is refused under its locks, at status 1, with one line that names the
 record's `run` and the stage. It removes nothing of the records: `end`,
 `ready` and their staged files `end.tmp` and `ready.tmp` stand, whichever
-boot wrote them, so no start removes such a record. The owner of that
-escalation removes the record, once the host is contained, and a start
-begins in that directory only then. No other reading of the two records
-refuses a start, so the rest of the list is the operator's to hold. A
-start goes on over a `ready` record with no `end` record, which every kill
-of a served client leaves, and over an `end` record that reads as none. It
-sweeps a whole staged `end.tmp`, whatever its `held` reads. It reads no
-journal and no other client's directory, and a service that links the
-library has no state directory.
+boot wrote them, so no start removes an `end` record that it reads as
+whole with a held stage. The owner of that escalation removes the `end`
+record and, with it, the `ready` record of the same run, once the host is
+contained, and a start begins in that directory only then. A `ready`
+record left alone is itself read as an unresolved stop. No other reading
+of the two records refuses a start, so the rest of the list is the
+operator's to hold. A start goes on over a `ready` record with no `end`
+record, which every kill of a served client leaves, and over an `end`
+record that reads as none. It sweeps a whole staged `end.tmp`, whatever
+its `held` reads. It reads no journal and no other client's directory,
+and a service that links the library has no state directory.
 
 ## The directories
 
@@ -193,7 +195,7 @@ ran.
 | `check:first ...`, `check:unequal ...` | Read the fact the line names. Each stands ahead of `check:release`, so read `held` in the `end` record as well. |
 | `check:release ... the release held at <stage>` | The release did not run to its end: the stop is unresolved (see "The stop timeout"). |
 | `check:start ...` | The start did not meet its rule with the host's count as its third count. Read the fact the line names. |
-| `the state directory: its end record names run=<id>, whose release held at <stage>: that stop is unresolved ...` | The start was refused under its locks, at status 1, and removed no record: the `end` record of that run names a held stage, so its stop is unresolved (see "The stop timeout"), whichever boot wrote the record. Start no client again and leave the record where it is: the owner of the escalation of the bind runbook's step 3 removes it, once the host is contained. `check` judges the same record. |
+| `the state directory: its end record names run=<id>, whose release held at <stage>: that stop is unresolved ...` | The start was refused under its locks, at status 1, and removed no record: the `end` record of that run names a held stage, so its stop is unresolved (see "The stop timeout"), whichever boot wrote the record. Start no client again and leave both records where they are: the owner of the escalation of the bind runbook's step 3 removes the `end` record and, with it, the `ready` record of the same run, once the host is contained. A `ready` record left alone is itself read as an unresolved stop. `check` judges the same record. |
 | `the start failed: the mappings: <file>: the file was written on another instance ...` | The file records another instance than this host. Check that `--mappings` names the file this host's bind wrote. |
 | `the start failed: the mappings: <file>: the boot identity the record names differs from the one this host reads now ...` | The boot identity in the file is another text than the one this host reads now, as a reboot behind the bind leaves it. The start compares the two texts and does not tell which boot came first. The line clears no release and no bind. Read the Entry conditions of `docs/runbooks/failover/RB-bind-volume.md`: they say when this host may take either, and they count a start refused for its mappings among the boot's hosted client starts. |
 | Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Two calls attempt no stop. Words the program refuses end at 2 with the usage. `--version` or `-V` ahead of `--` prints the build's revision and formats and ends at that answer's status: 0 where the text went out and the build recorded its revision, 1 otherwise. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
