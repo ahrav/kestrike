@@ -5365,7 +5365,7 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
 }
 
 /// The capture takes the kernel's listing of the IPv6 routes as the kernel's
-/// own, settled, and as it stands behind both `ip` programs. Each row is a
+/// own, settled, and behind the run of both `ip` programs. Each row is a
 /// namespace with no IPv6 address beside empty IPv6 listings, whose kernel
 /// lists the entries at its tables' roots. The first returns the record
 /// beside three root entries, as a namespace with a third, empty table
@@ -5377,9 +5377,11 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
 /// entries. A listing that lacks a route, as the kernel lists the table
 /// when another route leaves between two `read` calls, is not believed
 /// alone: the next two listings show the route, and the capture refuses. A
-/// route the ENI gains while the IPv6 program runs refuses as well, since
-/// the capture reads the kernel's listing behind that program's end, where
-/// a read ahead of the program finds the root entries alone.
+/// route the ENI gains while the IPv6 program runs refuses as well. The
+/// scripted program runs whole where the capture feeds it, so the row
+/// tells the capture's read from one ahead of that feed, which finds the
+/// root entries alone, and from no read between that feed and the
+/// program's finish.
 #[test]
 fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_ip_programs() {
     const OWN6: &str = "ip -6 -o route show table all dev ens6";

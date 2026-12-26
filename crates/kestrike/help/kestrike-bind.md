@@ -238,10 +238,13 @@ program lists the IPv6 routes and looks the word up on its own, so a
 bind judges its IPv6 listings by a route of their own that lists a
 `table`, where the network namespace holds an IPv6 address, and, on a
 host with IPv6, where it holds none and the kernel's own listing of its
-IPv6 routes, `/proc/net/ipv6_route`, holds a route or cannot be read: a
-namespace with no IPv6 address that holds an IPv6 route and none outside
-the main table binds no ENI. In a namespace with no IPv6 address and no
-IPv6 route, and on a host without IPv6, it asks nothing of them.
+IPv6 routes, `/proc/net/ipv6_route`, cannot be read or holds a route: a
+line other than the one the kernel keeps for each table's root, whose
+destination and prefix length read zero, whose metric reads `ffffffff`
+and whose flags read `00200200`. A namespace with no IPv6 address that
+holds an IPv6 route and none outside the main table binds no ENI. In a
+namespace with no IPv6 address and no IPv6 route, and on a host without
+IPv6, a bind asks nothing of its IPv6 listings.
 
 What a release reads and cannot check stays with the host and the
 deployment. Each line states what a release does where it does not

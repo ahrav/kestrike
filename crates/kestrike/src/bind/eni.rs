@@ -1309,10 +1309,10 @@ impl Host {
 
     /// The one pass of [`net_state_from`](Self::net_state_from): the
     /// device's sysfs entries, the IPv6 address table and the `ip`
-    /// listings, each read by the name `netdev`, and behind them, where
-    /// the IPv6 listings hold no witness of their tables in a network
-    /// namespace with no IPv6 address, the kernel's IPv6 route table,
-    /// which decides whether that witness is asked.
+    /// listings, each read by the name `netdev`, and behind them, on a host
+    /// with IPv6, where the IPv6 listings hold no witness of their tables
+    /// in a network namespace with no IPv6 address, the kernel's IPv6 route
+    /// table, which decides whether that witness is asked.
     fn net_state_pass(
         &self,
         shows: IpShows<'_>,
@@ -1657,8 +1657,10 @@ impl Host {
         // shows what the capture judges, and no route in them shows otherwise: this judgment stands last,
         // behind every refusal of what the listings do hold. The IPv6 program looks the word up on its
         // own, in names files it reads on its own, so its listings are judged by a witness of their own:
-        // each address of the namespace has an entry in the local table, so where the namespace holds an
-        // IPv6 address a listing of every table holds a route that lists its table. A namespace with no
+        // an address in use has an entry in the local table, so where the namespace holds an IPv6 address
+        // a listing of every table holds a route that lists its table; where its only addresses have no
+        // such entry, as a tentative address on a device that is down, the capture refuses as beside a
+        // narrowed listing. A namespace with no
         // IPv6 address can hold an IPv6 route all the same, of this device among them. The kernel's own
         // listing of the routes of every IPv6 table takes no table's name, so on a host with IPv6, where
         // no witness stands and the namespace holds no address, that listing decides, read here, behind
