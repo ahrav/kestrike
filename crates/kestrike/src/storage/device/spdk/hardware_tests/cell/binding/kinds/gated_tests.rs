@@ -1,7 +1,3 @@
-macro_rules! unit_test {
-    ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };
-}
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -336,7 +332,7 @@ fn the_start_s_owner_hands_its_unit_the_crash_s_word_behind_the_kind_s_and_names
         }
         assert_eq!(
             owner.case(),
-            "storage::device::spdk::hardware_tests::cell::binding::kinds::gated::owner"
+            "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner"
         );
         assert_eq!(owner.case(), OWNER_CASE);
         assert_eq!(owner.state_dir(), scratch.path());
@@ -388,7 +384,7 @@ fn the_owner_records_its_own_process_once_ahead_of_its_tenure() {
 #[test]
 fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
     let source = include_str!("gated.rs");
-    let (_, run) = source.split_once("\nfn run(").unwrap();
+    let (_, run) = source.split_once("\npub(super) fn run(").unwrap();
     let (run, _) = run.split_once("\n}\n").unwrap();
     let steps = [
         "let _labelled = labelled(",
@@ -399,17 +395,19 @@ fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
         places.is_sorted(),
         "the label is held across the command: {places:?}"
     );
+    let entries = include_str!("../kinds.rs");
     for entry in [
-        "run(\"prepare\", prepare_command);",
-        "run(\"start\", start_command);",
-        "run(\"owner\", owner_command);",
-        "run(\"fill\", fill_command);",
-        "run(\"kill\", kill_command);",
-        "run(\"reuse\", reuse_command);",
-        "run(\"check\", check_command);",
+        "fn gated_prepare() {\n    gated::run(\"prepare\", gated::prepare_command);\n}",
+        "fn gated_start() {\n    gated::run(\"start\", gated::start_command);\n}",
+        "fn gated_owner() {\n    gated::run(\"owner\", gated::owner_command);\n}",
+        "fn gated_fill() {\n    gated::run(\"fill\", gated::fill_command);\n}",
+        "fn gated_kill() {\n    gated::run(\"kill\", gated::kill_command);\n}",
+        "fn gated_reuse() {\n    gated::run(\"reuse\", gated::reuse_command);\n}",
+        "fn gated_check() {\n    gated::run(\"check\", gated::check_command);\n}",
     ] {
-        assert_eq!(source.matches(entry).count(), 1, "{entry}");
+        assert_eq!(entries.matches(entry).count(), 1, "{entry}");
     }
+    assert_eq!(entries.matches("gated::run(").count(), 7);
     assert_eq!(source.matches("systemctl").count(), 0);
     assert_eq!(source.matches("SYS_pidfd_send_signal").count(), 1);
     assert_eq!(source.matches("libc::kill").count(), 0);

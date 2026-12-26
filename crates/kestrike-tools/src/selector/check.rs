@@ -676,6 +676,12 @@ fn cell_cases() -> Vec<String> {
     cases.extend(
         ["measure", "owner", "start", "stop"].map(|case| format!("{CELL}binding::kinds::{case}")),
     );
+    cases.extend(
+        [
+            "prepare", "start", "owner", "fill", "kill", "reuse", "check",
+        ]
+        .map(|case| format!("{CELL}binding::kinds::gated_{case}")),
+    );
     cases
 }
 

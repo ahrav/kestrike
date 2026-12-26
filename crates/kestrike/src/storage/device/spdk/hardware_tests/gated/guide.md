@@ -1275,8 +1275,8 @@ power cut.
 
 The gated owner and the crash exercise's commands also run on a local NVMe disk (kind `nvme`), on an `st1`
 volume (kind `hdd`) and on a directly attached rotating disk (kind `hdd` with a stated serial). Their seven
-cases stand in `storage::device::spdk::hardware_tests::cell::binding::kinds::gated`: `prepare`, `start`,
-`owner`, `fill`, `kill`, `reuse` and `check`. A cell starts each as it starts the gated cases above, with
+cases stand in `storage::device::spdk::hardware_tests::cell::binding::kinds`: `gated_prepare`, `gated_start`,
+`gated_owner`, `gated_fill`, `gated_kill`, `gated_reuse` and `gated_check`. A cell starts each as it starts the gated cases above, with
 the same variables and the three of the kind's own entries:
 
 | Kind | What the cell sets |

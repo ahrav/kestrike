@@ -11,8 +11,9 @@ use super::super::super::super::gated::authority::{based, prepare_command as lay
 use super::super::super::super::gated::commands::{
     Cased, Cast, crash_alone, owner_of, start_with, usage, worded,
 };
-use super::super::super::super::gated::crash::{
-    Signals, check_command, fill_command, kill_by, released_into, reuse_command,
+use super::super::super::super::gated::crash::{Signals, kill_by, released_into};
+pub(super) use super::super::super::super::gated::crash::{
+    check_command, fill_command, reuse_command,
 };
 use super::super::super::super::gated::instants::{line, recorded};
 use super::super::super::commands::{self, Owner, Var, own_euid};
@@ -28,13 +29,13 @@ use super::super::{Binder, Host};
 use super::{Local, Stated, VOLUME, labelled, owned, stopping};
 
 pub(super) const OWNER_CASE: &str =
-    "storage::device::spdk::hardware_tests::cell::binding::kinds::gated::owner";
+    "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";
 
 const NOTE: &str = "\
 The shared usage text names the gated cases of kind ebs. These entries run the gated owner and the crash
 exercise's commands on a local NVMe disk (kind nvme), an st1 volume (kind hdd) or a directly attached rotating
 disk (kind hdd with a stated serial): run
-  <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::binding::kinds::gated::<case> --nocapture
+  <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::binding::kinds::gated_<case> --nocapture
 with that text's variables, the gated guide's and the three of the kind's own entries: KESTRIKE_CELL_VOLUME,
 KESTRIKE_CELL_SERIAL and KESTRIKE_CELL_KIND. The gated guide states the cases under \"The cases on a disk
 that one host reaches\".";
@@ -267,7 +268,7 @@ impl<W: Write> Write for Lined<'_, W> {
     }
 }
 
-fn prepare_command(var: Var<'_>) -> i32 {
+pub(super) fn prepare_command(var: Var<'_>) -> i32 {
     let stated = match Stated::read(var, &Host::system()) {
         Ok(stated) => stated,
         Err(why) => return usage(&why),
@@ -293,7 +294,7 @@ pub(super) fn recording(var: Var<'_>, owner: &dyn Owner, boot: Option<&str>) -> 
     process.lodged(&base.state)
 }
 
-fn owner_command(var: Var<'_>) -> i32 {
+pub(super) fn owner_command(var: Var<'_>) -> i32 {
     let boot = Host::system().instance_and_boot().map(|(_, boot)| boot);
     owner_of(var, &|binder, word| {
         crash_alone(var)?;
@@ -303,7 +304,7 @@ fn owner_command(var: Var<'_>) -> i32 {
     })
 }
 
-fn start_command(var: Var<'_>) -> i32 {
+pub(super) fn start_command(var: Var<'_>) -> i32 {
     start_with(var, &|var, binder, word, crash| {
         crash_alone(var)?;
         let word = word.ok_or("the workload's kind word")?;
@@ -311,7 +312,7 @@ fn start_command(var: Var<'_>) -> i32 {
     })
 }
 
-fn kill_command(var: Var<'_>) -> i32 {
+pub(super) fn kill_command(var: Var<'_>) -> i32 {
     let host = Host::system();
     let caller = (own_euid(), &host);
     let read = Reader(var).stop_base().and_then(|base| {
@@ -367,7 +368,7 @@ fn kill_command(var: Var<'_>) -> i32 {
     }
 }
 
-fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
+pub(super) fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
     super::super::super::said::entered();
     let _labelled = labelled(&|name| std::env::var_os(name));
     let status = match limits_as_errors().and_then(|()| children_awaited()) {
@@ -382,46 +383,4 @@ fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
         super::super::super::said::written(&NOTE.replace("<case>", case));
     }
     std::process::exit(status)
-}
-
-#[test]
-#[ignore = "needs a cell: root, a state directory that holds no host-local record, and the variables KESTRIKE_CELL_STATE, KESTRIKE_CELL_INSTANCE, KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_ATTACHMENT of the gated guide with KESTRIKE_CELL_SERIAL for nvme and for a directly attached HDD, which also states KESTRIKE_CELL_KIND=hdd; the exercise's step prepare runs it once a cycle, ahead of the first start"]
-fn prepare() {
-    run("prepare", prepare_command);
-}
-
-#[test]
-#[ignore = "needs a cell: root, a bound or bindable local NVMe disk, directly attached HDD or st1 volume, a state directory whose host-local record holds the fixture pair, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme and for a directly attached HDD, which also states KESTRIKE_CELL_KIND=hdd"]
-fn start() {
-    run("start", start_command);
-}
-
-#[test]
-#[ignore = "needs a cell: root, a local NVMe disk, directly attached HDD or st1 volume that this entry's start bound, a state directory whose host-local record holds the fixture pair and the KESTRIKE_CELL_* variables of the usage text; this entry's start runs it as a unit"]
-fn owner() {
-    run("owner", owner_command);
-}
-
-#[test]
-#[ignore = "needs a cell: root, a local NVMe disk, directly attached HDD or st1 volume that this entry's start bound, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and the instant and stream variables the start was given"]
-fn fill() {
-    run("fill", fill_command);
-}
-
-#[test]
-#[ignore = "needs a cell: root, a local NVMe disk, directly attached HDD or st1 volume whose owner this entry's start launched, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme and for a directly attached HDD, which also states KESTRIKE_CELL_KIND=hdd"]
-fn kill() {
-    run("kill", kill_command);
-}
-
-#[test]
-#[ignore = "needs a cell: root, a local NVMe disk, directly attached HDD or st1 volume that this entry's start bound behind a kill, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text; a cycle runs it at most once behind one start"]
-fn reuse() {
-    run("reuse", reuse_command);
-}
-
-#[test]
-#[ignore = "needs a cell: root, a local NVMe disk, directly attached HDD or st1 volume that this entry's start bound behind a kill, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
-fn check() {
-    run("check", check_command);
 }
