@@ -47,6 +47,20 @@ fn selected(granted: u32) -> AttachShape {
 }
 
 fn device(registry: &Control, queue_depth: u32, max_transfer: u32) -> (Reserving, SimControl) {
+    device_of(
+        crate::bind::DeviceKind::Ebs,
+        registry,
+        queue_depth,
+        max_transfer,
+    )
+}
+
+fn device_of(
+    kind: crate::bind::DeviceKind,
+    registry: &Control,
+    queue_depth: u32,
+    max_transfer: u32,
+) -> (Reserving, SimControl) {
     let config = SimConfig {
         seed: 7,
         capacity: MEDIA,
@@ -56,7 +70,11 @@ fn device(registry: &Control, queue_depth: u32, max_transfer: u32) -> (Reserving
         mode: Mode::Direct,
         script: SCRIPT,
     };
-    let (disk, control) = sim_attached(config, media(MEDIA), facts_for(MEDIA, max_transfer));
+    let facts = crate::storage::AttachFacts {
+        kind,
+        ..facts_for(MEDIA, max_transfer)
+    };
+    let (disk, control) = sim_attached(config, media(MEDIA), facts);
     (reserving_as(disk, registry, fresh_own(), 1), control)
 }
 
@@ -98,6 +116,14 @@ fn attachment(storage: &Storage<TestPlatform>, depth: u16) -> Attachment<'_, Tes
         depth,
         tick: TICK,
     }
+}
+
+fn label_store() -> crate::storage::store::sim::Shared {
+    fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record())
+}
+
+fn issued(control: &SimControl) -> usize {
+    control.accepted(Operation::Read) + control.accepted(Operation::Write)
 }
 
 fn acquired<'a>(
@@ -345,21 +371,21 @@ fn refused_before_the_attach(
     let (disk, control) = device(&registry, queue_depth, max_transfer);
     let clock = Driving::new(&control, []);
     let tenure = acquired(&gate, disk, arena, &clock);
-    let issued = |control: &SimControl| {
-        control.accepted(Operation::Read) + control.accepted(Operation::Write)
-    };
     let (sequence, medium) = (commands(&registry), issued(&control));
+    let labels = label_store();
+    let (mut held, asked) = (client(&labels), labels.0.borrow().asked());
     let started = start_up(
         &gate,
         tenure,
         attachment(storage, depth),
         endpoint(&wire, &receive),
         &mut budget,
-        None,
+        Some(&mut crate::host::renewal::Renewal::new(&mut held)),
     );
     let Err(unbrought) = started else {
         panic!("the start-up passed the shape's admission");
     };
+    assert_eq!(labels.0.borrow().asked(), asked, "no label request");
     assert_eq!(
         unbrought.exit,
         Exit::Fault(format!("attach shape: {refusal:?}"))
@@ -516,17 +542,22 @@ fn a_device_whose_atomic_unit_exceeds_its_command_is_refused_at_the_volume_attac
     let (disk, control) = device(&registry, u32::from(shape.table_depth), 8192);
     let clock = Driving::new(&control, []);
     let tenure = acquired(&gate, disk, &arena, &clock);
+    let medium = issued(&control);
+    let labels = label_store();
+    let (mut held, asked) = (client(&labels), labels.0.borrow().asked());
     let started = start_up(
         &gate,
         tenure,
         attachment(&storage, shape.table_depth),
         endpoint(&wire, &receive),
         &mut EngineBudget::new(1 << 26),
-        None,
+        Some(&mut crate::host::renewal::Renewal::new(&mut held)),
     );
     let Err(unbrought) = started else {
         panic!("a unit of 16,384 bytes attached over commands of 8,192");
     };
+    assert_eq!(issued(&control), medium, "no medium command");
+    assert_eq!(labels.0.borrow().asked(), asked, "no label request");
     assert_eq!(
         unbrought.exit,
         Exit::Fault(format!(
@@ -677,6 +708,91 @@ fn a_qualified_gate_admits_a_fixture_composition_that_the_serving_gate_refuses()
     );
 }
 
+/// With the EBS shape fixed, `HostGate::serving()` returns `ShapeRefusal::Kind(kind)` for `DeviceKind::Nvme` and
+/// `DeviceKind::Hdd`.
+#[test]
+fn the_serving_gate_refuses_a_driver_of_kind_nvme_or_hdd_by_its_kind_before_the_attach() {
+    use crate::bind::DeviceKind;
+    let (queue, grant) = (u32::from(EBS.table_depth), EBS.buffer_bytes);
+    let (storage, arena) = (storage_of(EBS), arena(grant, grant));
+    let depth = EBS.table_depth;
+    let registry = shared_table(Vec::new());
+    let (ebs, _control) = device_of(DeviceKind::Ebs, &registry, queue, grant);
+    assert_eq!(
+        HostGate::serving().admit(&storage, &arena, &ebs, depth),
+        Ok(()),
+        "premise: the composition holds the ebs shape"
+    );
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let registry = shared_table(Vec::new());
+        let (disk, _control) = device_of(kind, &registry, queue, grant);
+        let refusal = ShapeRefusal::Kind(kind);
+        assert_eq!(
+            HostGate::serving().admit(&storage, &arena, &disk, depth),
+            Err(refusal),
+            "{kind}: a gate that admits by the attach shape alone passes this driver"
+        );
+        assert!(
+            matches!(
+                HostGate::serving().admit(&storage, &arena, &ebs, depth - 1),
+                Err(ShapeRefusal::Departs { .. })
+            ),
+            "premise: one slot below the shape's depth the shape refuses the ebs driver"
+        );
+        assert_eq!(
+            HostGate::serving().admit(&storage, &arena, &disk, depth - 1),
+            Err(refusal),
+            "{kind}: a gate that checks the shape ahead of the kind reads the shape's refusal here"
+        );
+        assert_eq!(
+            HostGate::qualified().admit(&storage, &arena, &disk, depth),
+            Ok(()),
+            "{kind}: the fixture gate"
+        );
+
+        let gate = HostGate::serving();
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let registry = shared_table(Vec::new());
+        let (disk, control) = device_of(kind, &registry, queue, grant);
+        let clock = Driving::new(&control, []);
+        let tenure = acquired(&gate, disk, &arena, &clock);
+        let issued = |control: &SimControl| {
+            control.accepted(Operation::Read) + control.accepted(Operation::Write)
+        };
+        let (sequence, medium) = (commands(&registry), issued(&control));
+        let started = start_up(
+            &gate,
+            tenure,
+            attachment(&storage, depth),
+            endpoint(&wire, &receive),
+            &mut budget,
+            None,
+        );
+        let Err(unbrought) = started else {
+            panic!("{kind}: the start-up passed the serving gate and reached the volume's attach");
+        };
+        let named = match kind {
+            DeviceKind::Nvme => "attach shape: Kind(nvme)",
+            _ => "attach shape: Kind(hdd)",
+        };
+        assert_eq!(unbrought.exit, Exit::Fault(named.to_owned()), "{kind}");
+        assert!(
+            matches!(unbrought.custody, Custody::Driver { .. }),
+            "{kind}: the driver comes back"
+        );
+        assert_eq!(
+            (commands(&registry), issued(&control)),
+            (sequence, medium),
+            "{kind}: no device command after the sequence's"
+        );
+        assert_eq!(budget.used(), 0, "{kind}");
+        assert!(!storage.is_issued(), "{kind}");
+        drop(release(unbrought.custody, &control));
+    }
+}
+
 /// The serving gate's shape check reads the driver's geometry, and that read is the driver's code. Where it
 /// unwinds, the start-up catches the unwind, drops what the tenure held beside its driver once inside an unwind
 /// boundary, and resumes the same payload: the caller of `bring_up` receives the geometry's own payload and no
@@ -798,6 +914,9 @@ fn reservation_limits_that_unwind_inside_the_attach_reach_the_caller_behind_the_
         let wire = Wire::new();
         let receive = wire.pool();
         let mut budget = EngineBudget::new(1 << 26);
+        let medium = issued(&control);
+        let labels = label_store();
+        let (mut held, asked) = (client(&labels), labels.0.borrow().asked());
         LIMITS_UNWIND_BEHIND.set(Some(passes));
         let started = catch_unwind(AssertUnwindSafe(|| {
             start_up(
@@ -806,12 +925,14 @@ fn reservation_limits_that_unwind_inside_the_attach_reach_the_caller_behind_the_
                 attachment(&storage, EBS.table_depth),
                 endpoint(&wire, &receive),
                 &mut budget,
-                None,
+                Some(&mut crate::host::renewal::Renewal::new(&mut held)),
             )
             .is_ok()
         }));
         let left = LIMITS_UNWIND_BEHIND.replace(None);
         let at = format!("{passes} {unwinds}");
+        assert_eq!(issued(&control), medium, "{at}: no medium command");
+        assert_eq!(labels.0.borrow().asked(), asked, "{at}: no label request");
         assert_eq!(
             left,
             Some(0),

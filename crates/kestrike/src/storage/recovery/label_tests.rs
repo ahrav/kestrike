@@ -1,7 +1,8 @@
 use super::block::FormatId;
 use super::block::Layout;
 use super::root::{
-    self, Decision, Labeled, Probed, Root, decide, decide_under, warm_gate, warm_gate_under,
+    self, Decision, Labeled, Probed, Root, StoreLabel, decide, decide_kept, decide_under,
+    warm_gate, warm_gate_under,
 };
 use super::unwritten_tests::{armed, atomic_area, led_root, probed, seed};
 use super::{MetadataOutcome, Slot, Undecodable};
@@ -536,3 +537,42 @@ fn two_slots_of_arbitrary_bytes_read_blank_under_a_committed_label_as_zeroed_slo
 
 #[path = "label_position_tests.rs"]
 mod positions;
+
+#[test]
+fn every_row_of_the_store_label_table_holds() {
+    use MetadataOutcome::{FormatMismatch, OtherDevice, StaleSession};
+    use StoreLabel::{Committed, Nothing, Pending, Unrecorded, Unstated};
+    let own = valid(OWN, session().get() - 2);
+    let odd = valid(OWN, session().get() - 1);
+    let elder = valid(OWN, session().get() - (1 << 32));
+    let stale = above(OWN);
+    let opens = reset(OWN, Slot::B);
+    let rows = [
+        (Unstated, &own, opens),
+        (Unstated, &stale, refused(StaleSession)),
+        (Nothing, &own, refused(OtherDevice)),
+        (Nothing, &stale, refused(OtherDevice)),
+        (Pending(OWN), &own, opens),
+        (Pending(OTHER), &own, refused(OtherDevice)),
+        (Committed(OWN), &own, opens),
+        (Committed(OWN), &stale, refused(StaleSession)),
+        (Committed(OTHER), &stale, refused(OtherDevice)),
+        (Unrecorded, &own, opens),
+        (Unrecorded, &odd, refused(OtherDevice)),
+        (Unrecorded, &elder, refused(OtherDevice)),
+        (Unrecorded, &stale, refused(StaleSession)),
+    ];
+    let blank = invalid();
+    for (label, a, cold) in rows {
+        let decided = decide(a, &blank, &session());
+        let kept = decide_kept(decided, (a, &blank), &session(), label);
+        assert_eq!(kept, cold, "{label:?} over {a:?}");
+    }
+    for label in [Unstated, Unrecorded, Nothing, Pending(OWN), Committed(OWN)] {
+        let kept = decide_kept(Decision::Unformatted, (&blank, &blank), &session(), label);
+        assert_eq!(kept, Decision::Unformatted, "{label:?}");
+        let two = (&own, &valid(OTHER, session().get() - 4));
+        let kept = decide_kept(refused(FormatMismatch), two, &session(), label);
+        assert_eq!(kept, refused(FormatMismatch), "{label:?}");
+    }
+}

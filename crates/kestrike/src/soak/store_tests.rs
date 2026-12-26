@@ -320,7 +320,7 @@ fn a_whole_watermark_of_an_unread_version_names_the_version_and_its_writer_and_a
         let class_of = |lock: &Held| {
             let (dir, owner) = store_dir(lock).unwrap();
             let volume = VolumeId::new("vol-0a").unwrap();
-            match open_typed(dir, owner, &volume, Reach::Shared) {
+            match open_typed(dir, owner, &volume, (Reach::Shared, false)) {
                 Err(Unopened::Records(_)) => "records",
                 Err(Unopened::Other(_)) => "other",
                 Ok(_) => "opened",
@@ -581,7 +581,7 @@ fn refusal_after_rewrite(name: &str, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) -> 
     error
 }
 
-fn rewrite_shard(lock: &OwnerLock, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) {
+pub(in crate::soak) fn rewrite_shard(lock: &OwnerLock, rewrite: impl FnOnce(&[u8]) -> Vec<u8>) {
     let (dir, owner) = store_dir(lock).unwrap();
     let mut store = LocalStore::over(dir, owner).unwrap();
     let key = Key::Shard(Shard::new(SHARD).unwrap());
@@ -618,6 +618,65 @@ fn a_shard_record_of_another_owner_refuses_without_a_bump() {
     });
     assert!(error.contains("owner"), "{error}");
     assert!(error.contains(RESTORE), "{error}");
+}
+
+#[test]
+fn a_shard_record_at_its_last_attempt_or_generation_refuses_at_the_open_and_keeps_its_bytes() {
+    use crate::failover::records::ATTEMPTS_MAX;
+    use crate::net::ownership::ShardGeneration;
+    type Spent = fn(ShardRecord) -> ShardRecord;
+    let rows: [(&str, Spent, Result<(), &str>); 3] = [
+        (
+            "exhausted-attempts",
+            |record| ShardRecord {
+                attempts: ATTEMPTS_MAX,
+                ..record
+            },
+            Err("soak store: AttemptsExhausted"),
+        ),
+        (
+            "exhausted-generation",
+            |record| ShardRecord {
+                generation: ShardGeneration::new(u64::from(u32::MAX)).unwrap(),
+                ..record
+            },
+            Err("soak store: GenerationExhausted"),
+        ),
+        (
+            "one-attempt-left",
+            |record| ShardRecord {
+                attempts: ATTEMPTS_MAX - 1,
+                ..record
+            },
+            Ok(()),
+        ),
+    ];
+    for (name, spent, expected) in rows {
+        let state = state(name);
+        let mut lock = lock(&state);
+        volume_session(&mut lock, "vol-0a").unwrap();
+        let key = Key::Shard(Shard::new(SHARD).unwrap());
+        rewrite_shard(&lock, |value| {
+            spent(ShardRecord::decode(value).unwrap())
+                .encoded(&key)
+                .unwrap()
+        });
+        let shard = state.join("soak-store/shard-1");
+        let held = fs::read(&shard).unwrap();
+        let (dir, owner) = store_dir(&lock).unwrap();
+        let volume = VolumeId::new("vol-0a").unwrap();
+        let opened = open_typed(dir, owner, &volume, (Reach::Shared, false))
+            .map(drop)
+            .map_err(Unopened::text);
+        assert_eq!(
+            opened,
+            expected.map_err(str::to_owned),
+            "{name}: the open refuses a record whose next bump has no value, and no other"
+        );
+        assert_eq!(fs::read(&shard).unwrap(), held, "{name}");
+        drop(lock);
+        remove(&state);
+    }
 }
 
 /// For `Reach::Instance` and `Reach::Attached`, the session refuses the decodable shard record before the bump,
@@ -704,7 +763,7 @@ fn a_rolled_back_shard_record_refuses() {
     let volume = VolumeId::new("vol-0a").unwrap();
     assert!(
         matches!(
-            open_typed(dir, owner, &volume, Reach::Shared),
+            open_typed(dir, owner, &volume, (Reach::Shared, false)),
             Err(Unopened::Other(_))
         ),
         "a regressed record keeps the class of a refused store result"
@@ -925,7 +984,7 @@ fn a_record_and_a_watermark_of_another_mode_are_refusals_of_the_store_s_own_reco
         let path = state.join("soak-store").join(name);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         let (dir, owner) = store_dir(&held).unwrap();
-        let refused = open_typed(dir, owner, &volume, Reach::Shared).err();
+        let refused = open_typed(dir, owner, &volume, (Reach::Shared, false)).err();
         let Some(Unopened::Records(text)) = refused else {
             panic!("{name}: the refusal is of another class");
         };
@@ -2104,29 +2163,35 @@ fn a_failed_directory_sync_refuses_every_key_whose_create_ended_ahead_of_its_syn
 
 #[test]
 fn a_create_whose_look_at_its_name_and_directory_sync_both_fail_is_refused_as_unsynced() {
+    use crate::bind::STAND_IN_READ;
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};
-    use crate::bind::{INTERRUPTED, OPEN_RETRIES};
 
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let mut seen = Vec::new();
     for (case, faulted) in [("look and sync", true), ("look", false)] {
         let state = state(&format!("unlooked-{}", case.replace(' ', "-")));
         let fault = sync_fault(&state);
+        let looked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let failed = std::rc::Rc::clone(&looked);
         SCRIPT.set(Some(Script {
             outcomes: Vec::from_iter(faulted.then_some((RecordStep::DirectorySync, fault))),
             reached: Vec::new(),
-            observe: Box::new(|step| {
+            observe: Box::new(move |step| {
                 if step == RecordStep::Rename {
-                    INTERRUPTED.set(OPEN_RETRIES + 1);
+                    let failed = std::rc::Rc::clone(&failed);
+                    STAND_IN_READ.set(Some(Box::new(move |operation, opened| {
+                        let look = operation == "fstat" && opened.to_string() == "shard-1";
+                        (look && !failed.replace(true)).then_some(libc::EINTR)
+                    })));
                 }
             }),
         }));
         let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
         let created = store.write(&key, &Write::Create(b"one".to_vec()));
-        assert_eq!(
-            INTERRUPTED.replace(0),
-            0,
-            "premise, {case}: the look at the record's name took every interrupted open"
+        drop(STAND_IN_READ.take());
+        assert!(
+            looked.get(),
+            "premise, {case}: the look at the record's name took the scripted failure"
         );
         let text = |item: Item| String::from_utf8(item.value).unwrap();
         let read = store.read(&key).map(|item| item.map(text));
@@ -3522,11 +3587,13 @@ fn locked_under(root: &Path) -> Result<OwnerLock, i32> {
 }
 
 fn refused_on_another_mount(lock: &OwnerLock, admitted: i32) -> Result<(), i32> {
+    let other = format!(
+        "soak store: {} stands on another mount than the state directory",
+        lock.state_dir().join(STORE_DIR).display()
+    );
     match store_dir(lock) {
         Ok(_) => Err(admitted),
-        Err(refusal) if refusal.ends_with("stands on another mount than the state directory") => {
-            Ok(())
-        }
+        Err(refusal) if refusal == other => Ok(()),
         Err(_) => Err(OTHER_REFUSAL),
     }
 }
@@ -3887,6 +3954,45 @@ fn a_created_store_directory_is_listed_behind_its_mount_link_count_owner_and_mod
         "(what stands at the store's name at the open behind its create; premise: a hook was left unrun; the \
          refusal; the directory steps the call reached, the state directory's open and sync for the directory \
          it made and none ahead of a refusal; the bytes of the record under the store's name)"
+    );
+}
+
+#[test]
+fn a_created_store_directory_removed_or_opened_to_its_group_behind_its_listing_is_refused_ahead_of_the_sync()
+ {
+    const REMOVED: &str = "removed";
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for row in [REMOVED, "opened to its group"] {
+        let state = state("hold-made-listed");
+        let lock = lock(&state);
+        let named = state.join(STORE_DIR);
+        let change = move || match row {
+            REMOVED => fs::remove_dir(&named).unwrap(),
+            _ => fs::set_permissions(&named, fs::Permissions::from_mode(0o750)).unwrap(),
+        };
+        let judged = scripted_run(
+            &[],
+            |_| {},
+            || behind_step(Admission::Listed, change, || store_dir(&lock).map(drop)),
+        );
+        let path = lock.state_dir().join(STORE_DIR);
+        drop(lock);
+        remove(&state);
+        seen.push((row, judged));
+        let path = path.display();
+        let refusal = match row {
+            REMOVED => format!("soak store: the directory this run holds at {path} was removed"),
+            _ => format!(
+                "soak store: {path} is not a private directory of this user; {PRIVATE_STORE}"
+            ),
+        };
+        expected.push((row, (Err(refusal), Vec::new())));
+    }
+    assert_eq!(
+        seen, expected,
+        "(what happens to the directory the call made behind its listing; (the refusal; the directory steps \
+         the call reached, none ahead of a refusal))"
     );
 }
 
@@ -6426,4 +6532,111 @@ fn the_store_s_open_keeps_a_staged_slot_of_a_later_version_and_one_with_bytes_be
         left, planted,
         "the staged bytes, and no file where the create was removed"
     );
+}
+
+#[test]
+fn a_reset_removes_the_label_record_and_refuses_one_it_cannot_open_with_nothing_removed() {
+    let state = state("reset-label");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let store = state.join(STORE_DIR);
+    Mappings::write_private(&store.join("label"), b"kestrike-soak-label 1\nnone ").unwrap();
+    let all = ["label", "page-1-0", "shard-1", "watermark"];
+    assert_eq!(names(&store), all);
+    let listed = fs::read(store.join("label")).unwrap();
+    fs::set_permissions(store.join("label"), fs::Permissions::from_mode(0o644)).unwrap();
+    let refused = emptied(&mut lock, &[]).unwrap_err();
+    assert!(
+        refused.contains("the label record") && refused.contains("nothing is removed"),
+        "{refused}"
+    );
+    assert_eq!(names(&store), all, "the refusal removed no entry");
+    assert_eq!(fs::read(store.join("label")).unwrap(), listed);
+    fs::set_permissions(store.join("label"), fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(emptied(&mut lock, &[]), Ok(4));
+    assert!(
+        names(&store).is_empty(),
+        "the reset removed the label record"
+    );
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_label_record_reads_in_its_one_form_and_a_format_beside_no_shard_record_refuses_the_open() {
+    let state = state("label-forms");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let label = state.join(STORE_DIR).join("label");
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let read = |text: &str| {
+        Mappings::write_private(&label, text.as_bytes()).unwrap();
+        VolumeLabel::read(&dir, owner).map_err(|error| error.kind())
+    };
+    let (id, held) = ("ab".repeat(16), FormatId([0xAB; 16]));
+    let forms = [
+        (format!("none {}", "0".repeat(32)), StoreLabel::Nothing),
+        (format!("pending {id}"), StoreLabel::Pending(held)),
+        (format!("committed {id}"), StoreLabel::Committed(held)),
+    ];
+    for (line, kept) in forms {
+        let text = format!("kestrike-soak-label 1\n{line}\n");
+        assert_eq!(read(&text), Ok(Some(kept)), "{line}");
+    }
+    let whole = format!("kestrike-soak-label 1\ncommitted {id}\n");
+    let refused = [
+        whole.to_uppercase(),
+        whole.replace(&id, &id.to_uppercase()),
+        whole.replace(&id, &format!("+{}", &id[1..])),
+        whole.replace(&id, &id[2..]),
+        whole.replace(&id, &"0".repeat(32)),
+        whole.replace("committed", "none"),
+        whole.replace("committed", "adopted"),
+        whole.replace("committed ", "committed  "),
+        whole.replace("label 1", "label 2"),
+        whole.trim_end().to_owned(),
+        format!("{whole}\n"),
+        format!("{whole}{}", "x".repeat(64)),
+        String::new(),
+    ];
+    for text in refused {
+        let read = read(&text);
+        assert_eq!(read, Err(io::ErrorKind::InvalidData), "{text:?}");
+    }
+    drop(lock);
+    remove(&state);
+    let state = self::state("label-no-shard");
+    let mut lock = self::lock(&state);
+    let store = state.join(STORE_DIR);
+    DirBuilder::new().mode(0o700).create(&store).unwrap();
+    let label = store.join("label");
+    Mappings::write_private(&label, whole.as_bytes()).unwrap();
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let volume = VolumeId::new("vol-0a").unwrap();
+    let opened = open_typed(dir, owner, &volume, (Reach::Shared, true));
+    assert_eq!(
+        opened.map_err(Unopened::text).err(),
+        Some(format!(
+            "soak store: the label record names a format while shard {SHARD} is absent; {RESTORE}"
+        ))
+    );
+    assert_eq!(fs::read_to_string(&label).unwrap(), whole);
+    assert!(
+        !store.join("shard-1").exists(),
+        "the refused open made a shard record"
+    );
+    let refused = emptied(&mut lock, &[]).unwrap_err();
+    assert!(
+        refused.contains("the next open refuses this store for its label record")
+            && refused.contains("nothing is removed")
+            && refused.ends_with(RESTORE),
+        "{refused}"
+    );
+    assert_eq!(fs::read_to_string(&label).unwrap(), whole);
+    let none = format!("kestrike-soak-label 1\nnone {}\n", "0".repeat(32));
+    Mappings::write_private(&label, none.as_bytes()).unwrap();
+    assert!(emptied(&mut lock, &[]).is_ok());
+    assert!(names(&store).is_empty(), "the reset removed the label");
+    drop(lock);
+    remove(&state);
 }

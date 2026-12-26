@@ -2132,6 +2132,41 @@ fn file_log_refuses_a_path_that_an_open_by_path_cannot_take() {
     );
 }
 
+#[test]
+fn file_log_refuses_a_name_with_a_nul_byte_at_its_construction() {
+    use super::store::FileLog;
+    use std::os::unix::ffi::OsStrExt;
+
+    let directory = fresh_directory("watermark-nul");
+    let kind = |name: &[u8]| {
+        FileLog::new(directory.join(std::ffi::OsStr::from_bytes(name)))
+            .map(drop)
+            .map_err(|error| error.kind())
+    };
+    let logs = [
+        kind(b"water\0mark"),
+        kind(b"\0"),
+        kind(b"watermark"),
+        kind(b"absent/water\0mark"),
+        kind(b"absent/watermark"),
+    ];
+    let entries = std::fs::read_dir(&directory)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+        .len();
+    std::fs::remove_dir_all(&directory).unwrap();
+
+    let refused = Err(std::io::ErrorKind::InvalidInput);
+    let unopened = Err(std::io::ErrorKind::NotFound);
+    assert_eq!(
+        (logs, entries),
+        ([refused, refused, Ok(()), refused, unopened], 0),
+        "(a log at a name with a NUL byte inside, at a name of one NUL byte, at a plain name, at a name with a \
+         NUL byte under an absent parent, at a plain name under that parent; the directory's entries)"
+    );
+}
+
 /// The file log raises a mark by rewriting its slot in place: across a fence of every page and repeated proofs the
 /// file keeps its length until the marks outgrow its free slots, when the log replaces it whole with twice as many
 /// slots as marks, and after every call the log loads the client's watermark. A raise before the log's first record
@@ -5014,6 +5049,52 @@ fn a_read_step_whose_caller_unwinds_after_a_raise_withdraws_the_client() {
             "the log does not hold the mark the unwound step raised"
         );
     }
+}
+
+#[test]
+fn a_read_whose_check_refuses_leaves_the_log_as_it_stood_and_withdraws_the_client() {
+    use super::store::Alarm;
+    let mut seen = Vec::new();
+    for verdict in ["admits", "refuses", "unwinds"] {
+        let store = Shared::new();
+        let keys = paged(&store, 1);
+        let log = MemLog::default();
+        let mut reader = Client::open(store.clone(), log.clone()).unwrap();
+        let held = log.held();
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let check = |_: &CoveragePage| match verdict {
+                "admits" => Ok(()),
+                "refuses" => Err("refused"),
+                _ => panic!("the caller's check unwinds"),
+            };
+            reader.read_where(keys[0], check).map(|read| read.map(drop))
+        }));
+        let alarm = reader.alarm();
+        let later = reader.read::<CoveragePage>(keys[0]).map(drop);
+        seen.push((verdict, read.ok(), alarm, later, log.held() == held));
+    }
+    assert_eq!(
+        seen,
+        [
+            ("admits", Some(Ok(Ok(()))), Alarm::Clear, Ok(()), false),
+            (
+                "refuses",
+                Some(Ok(Err("refused"))),
+                Alarm::Log,
+                Err(StoreError::Withdrawn),
+                true
+            ),
+            (
+                "unwinds",
+                None,
+                Alarm::Log,
+                Err(StoreError::Withdrawn),
+                true
+            ),
+        ],
+        "a read whose check admits, refuses and unwinds: the read, the alarm behind it, the next read of the \
+         key, and whether the log holds the watermark it held ahead of both reads"
+    );
 }
 
 /// The batch write as the batch read above (WATERMARK): the first acknowledged write raised its mark in memory and

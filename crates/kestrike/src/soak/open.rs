@@ -1,12 +1,15 @@
 //! During soak startup, enrolled volumes use record labels to coordinate formatting and replay.
 
 use super::SoakFailure;
+use super::store::VolumeLabel;
 use crate::entropy::{nonce_from, os_entropy};
 use crate::failover::records::{Label, LabelState};
 use crate::failover::report::StoreClass;
 use crate::host::renewal::{Own, Renewal};
 use crate::storage::store::StoreError;
-use crate::storage::{Basis, Disk, FormatId, MetadataOutcome, Platform, Readiness, Volume};
+use crate::storage::{
+    Basis, Disk, FormatId, MetadataOutcome, Platform, Readiness, StoreLabel, Volume,
+};
 
 fn records(error: &StoreError) -> SoakFailure {
     SoakFailure::Records {
@@ -230,4 +233,58 @@ fn commit<P: Platform, D: Disk>(
         .write_label(volume.tenure(), id, LabelState::Committed)
         .map(|()| Some(true))
         .map_err(|error| self::records(&error))
+}
+
+pub(super) fn digits(format: FormatId) -> String {
+    format.0.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub(super) fn unwritten(error: &std::io::Error) -> SoakFailure {
+    super::bound::complain(format_args!(
+        "kestrike-soak: soak store: the label record: {error}"
+    ));
+    SoakFailure::Label
+}
+
+pub(super) fn unmarked(error: &std::io::Error) {
+    super::bound::complain(format_args!(
+        "kestrike-soak: soak store: the label record could not be marked behind this refusal: {error}. A store that stays unmarked can take the volume at a further run: start no run under this state directory while its soak-store/label reads otherwise than `none`, and escalate with this line and the failure's lines"
+    ));
+}
+
+pub(super) fn format_kept<P: Platform, D: Disk>(
+    volume: &mut Volume<'_, '_, P, D>,
+    label: &mut VolumeLabel,
+) -> Result<(), SoakFailure> {
+    if !volume.format_admitted() {
+        return Err(metadata(volume.metadata_outcome()));
+    }
+    let id = match label.kept() {
+        StoreLabel::Pending(id) => id,
+        _ => match nonce_from(os_entropy) {
+            Ok(id) => FormatId(id),
+            Err(error) => return volume.format_from(|_| Err(error)).map_err(metadata),
+        },
+    };
+    label
+        .write(StoreLabel::Pending(id))
+        .map_err(|error| unwritten(&error))?;
+    let formatted = volume.format_from(|bytes| {
+        *bytes = id.0;
+        Ok(())
+    });
+    formatted.map_err(metadata)
+}
+
+pub(super) fn commit_kept<P: Platform, D: Disk>(
+    volume: &Volume<'_, '_, P, D>,
+    label: &mut VolumeLabel,
+) -> Result<(), SoakFailure> {
+    match label.kept() {
+        StoreLabel::Pending(id) if volume.format_id() == Some(id) => label
+            .write(StoreLabel::Committed(id))
+            .map_err(|error| unwritten(&error)),
+        StoreLabel::Pending(_) => Err(SoakFailure::Label),
+        _ => Ok(()),
+    }
 }

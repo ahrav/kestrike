@@ -1,17 +1,20 @@
 //! ```text
-//! kestrike-inspect --image <path> [--range <start>:<end>]
+//! kestrike-inspect --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
 //! kestrike-inspect clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped>
 //!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>
 //! kestrike-inspect clock-writer --pid <n> [--segment <path>]
 //! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
 //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
+//! kestrike-inspect format-set
+//! kestrike-inspect format-compare --present <file> --target <file>
 //! kestrike-inspect --version
 //! ```
 //!
 //! `main` answers `--version` or `-V` anywhere among the arguments through `version::answer` and returns its
 //! status. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
-//! `bind_words::starts`. The image scan runs for every other command line.
+//! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
+//! The image scan runs for every other command line.
 //!
 //! The scan covers the whole image by default. Each candidate verifies under
 //! the chunk length its own header states, and its line prints that length:
@@ -22,27 +25,49 @@
 //! Arguments are read as OS strings: `--image` takes any path the OS can
 //! name, its bytes passed through unchanged. Option names must be UTF-8,
 //! and `--range` is two decimal `u64` offsets with `start <= end <=` the
-//! image length.
+//! image length. Each option is given once: a second `--image` or `--range`
+//! is refused. The usage behind a refused command line names the command
+//! words a first argument selects.
 //! Messages quote the path with its non-UTF-8 bytes escaped, so they name it
 //! exactly. The image is only read.
+//!
+//! `--serial <serial>` and `--sha256 <digest>` state the image the caller expects. The scan exits 2 when
+//! the opened image differs from the stated value, and when a file's length changes between its digest
+//! and the scan's end.
+//!
+//! The scan writes the image's line ahead of its first read. It writes the
+//! lines it holds at a reading of its clock that stands `LONGEST_HOLD` or
+//! more behind the last write a reading called for, and takes a reading
+//! where a read stands `CLOCK_STRIDE` past the last one, as `Hold` states:
+//! a line is held for one hold and the time the reads take to the next
+//! reading, and for as long as one read takes. A scan that is stopped has
+//! so written what it found up to its last write. A read that fails ends
+//! the scan with exit status 2 and a line that names the read's length and
+//! offset; the scan reads no further unit and prints no closing line.
 
+use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Seek, SeekFrom, Write};
-use std::os::fd::AsFd;
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
-use std::path::PathBuf;
+use std::io::{self, BufWriter, Write};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
+use kestrike::bind::Host;
 use kestrike::failover::rollout::Family;
-use kestrike::storage::{Crc32c, Window, inspect};
+use kestrike::storage::{
+    Crc32c, Image, Node, Opened, Report, Stated, Target, Window, Withheld, inspect, withheld,
+};
 use kestrike::version::{self, Access, Format};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
 
-const FORMATS: [Format; 2] = [
+const FORMATS: [Format; 3] = [
     Format::Family(Family::RecordHeader, Access::Reads),
+    Format::Family(Family::RecoveryBlock, Access::Reads),
     Format::Family(Family::Mappings, Access::Reads),
 ];
 
@@ -83,22 +108,15 @@ mod clock_probe {
     //!
     //! The word takes one of two modes. `--wait-ms <n>` gives a bound, and `--no-wait-bound`, which takes no value
     //! and is refused beside `--wait-ms`, says that the change supplied none. With no bound the word takes one
-    //! reading and prints reads 1 and 2 as that reading observed them. On x86-64 with both inputs open, where a
-    //! wait applies, it prints read 3 as blocked and its exit status is 1, whatever the sample shows, a fresh
-    //! trusted reading inside the width among them: one sample is no verdict of a wait that was given no bound.
-    //! Where an input did not open, and on AArch64, read 3 is printed as the reading with its cause, as in a run
-    //! with a bound, and the status is 1. `--wait-ms 0` is a bound of zero, the numeric one-shot: one reading,
+    //! reading and prints reads 1 and 2 as that reading observed them. `--wait-ms 0` is a bound of zero, the numeric one-shot: one reading,
     //! which stands and can end 0.
     //!
-    //! On x86-64 the word reads again, one pause apart, until a trusted reading inside the width stands or `--wait-ms`
-    //! has passed from its start on the monotonic clock; a wider trusted reading does not end the wait. Where
+    //! Where
     //! `--wait-ms` is above zero, a reading that ends past it is counted and is no verdict inside the wait, the first
     //! included: a run that stands on such a first reading prints it, with a waited time above `--wait-ms`, and its
     //! exit status is 1. Reads 1 and 2 are taken with each reading and are kept or dropped with it: the three lines
     //! of a report are of the one reading the run stands on, and the count of readings and the time waited are
-    //! the whole run's. At `--wait-ms 0` the word takes one reading, which stands. On AArch64, where the reader
-    //! trusts no reading, and where the segment or the marker device did not open at the reader's construction, it
-    //! takes one reading and waits for none.
+    //! the whole run's. At `--wait-ms 0` the word takes one reading, which stands.
     //!
     //! Exit status: 0 where reads 1 and 2 pass and read 3 is a trusted reading inside the width that ended inside
     //! the wait, in a run that was given a bound; 1 for every other reading; 2 for a refused command line, an input that opens as a pipe, a reader
@@ -112,14 +130,12 @@ mod clock_probe {
     //! without it where that open fails; an input whose open fails stays absent for the reader's life, and the
     //! reader opens no path. A path that opens as a pipe is refused by the kind of the opened descriptor, ahead of
     //! the first line: the word ends 2 at once with a sentence on standard error that names the input and with no
-    //! line on standard output. An owner's open of such a path waits for a writer, and the reader reads no pipe.
-    //! Every other kind of file is handed to the reader, a device among them, and is read as an owner's reader
-    //! reads it.
+    //! line on standard output. The reader reads no pipe.
 
     use std::ffi::{OsStr, OsString};
     use std::fs::{File, OpenOptions};
     use std::io::{self, Write};
-    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
@@ -151,7 +167,7 @@ mod clock_probe {
     }
 
     /// Puts `value` into `slot`, or names a word given twice.
-    fn set<T>(slot: &mut Option<T>, name: &str, value: T) -> Result<(), String> {
+    pub(super) fn set<T>(slot: &mut Option<T>, name: &str, value: T) -> Result<(), String> {
         match slot.replace(value) {
             None => Ok(()),
             Some(_) => Err(format!("{name} is given twice")),
@@ -159,10 +175,8 @@ mod clock_probe {
     }
 
     /// The decimal count `value` holds for the word `name`.
-    fn count<T: FromStr>(name: &str, value: &OsStr) -> Result<T, String> {
-        value
-            .to_str()
-            .and_then(|text| text.parse().ok())
+    fn count<T: FromStr + ToString>(name: &str, value: &OsStr) -> Result<T, String> {
+        kestrike::bind::canonical_number(value.as_encoded_bytes())
             .ok_or_else(|| format!("{name} needs a decimal count"))
     }
 
@@ -471,10 +485,8 @@ mod clock_probe {
     /// each open the function tries, in order, each beside `O_NONBLOCK`, under which the open of a FIFO with no
     /// writer returns at once. The input is `None` where every open fails, as for an absent file.
     ///
-    /// A FIFO is refused, by the kind of the opened descriptor and never by the path's, with a sentence that names
-    /// the input as `named`: an owner's open of that path waits for a writer, and the reader's positioned reads
-    /// take no pipe. Every other kind is admitted. An admitted descriptor is set to wait again, so the reads the
-    /// reader makes through it are the reads an owner's reader makes.
+    /// `admitted` returns an error naming `named` when the opened descriptor's metadata identifies a FIFO. It
+    /// admits a descriptor of every other kind and clears `O_NONBLOCK` on it.
     fn admitted(path: &Path, named: &str, flags: &[libc::c_int]) -> Result<Option<File>, String> {
         let open = |flags: &libc::c_int| {
             OpenOptions::new()
@@ -569,8 +581,8 @@ mod clock_probe {
         // The report goes out through a duplicate of standard output. The process's own handle reports a write that
         // fails with a bad descriptor as done, as on a descriptor open for reading alone; a write through the
         // duplicate returns its error.
-        let mut out = match io::stdout().as_fd().try_clone_to_owned() {
-            Ok(out) => File::from(out),
+        let mut out = match super::standard_output() {
+            Ok(out) => out,
             Err(error) => return refused(format!("standard output: {error}")),
         };
         let standing = Standing {
@@ -656,9 +668,7 @@ mod clock_probe {
 
 mod clock_writer {
     use std::ffi::OsString;
-    use std::fs::File;
     use std::io::{self, Write};
-    use std::os::fd::AsFd;
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
     use std::time::Instant;
@@ -731,14 +741,10 @@ mod clock_writer {
             Ok(record) => record,
             Err(sentence) => return said(1, sentence),
         };
-        let written = io::stdout()
-            .as_fd()
-            .try_clone_to_owned()
-            .map(File::from)
-            .and_then(|mut out| {
-                out.write_all(format!("{record}\n").as_bytes())?;
-                out.flush()
-            });
+        let written = super::standard_output().and_then(|mut out| {
+            out.write_all(format!("{record}\n").as_bytes())?;
+            out.flush()
+        });
         match written {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => said(2, format!("writing the record: {error}")),
@@ -761,12 +767,12 @@ mod bind_words {
     const RECORD: &str =
         "give bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]";
 
-    fn refused(word: &str, sentence: &str) -> ExitCode {
+    pub(super) fn refused(word: &str, sentence: &str) -> ExitCode {
         let _ = writeln!(io::stderr(), "kestrike-inspect: {word}: {sentence}");
         ExitCode::from(2)
     }
 
-    fn options<const N: usize>(
+    pub(super) fn options<const N: usize>(
         names: [&str; N],
         mut args: impl Iterator<Item = OsString>,
     ) -> Result<[Option<OsString>; N], String> {
@@ -789,7 +795,7 @@ mod bind_words {
         Ok(values)
     }
 
-    fn text<'v>(name: &str, value: &'v OsString) -> Result<&'v str, String> {
+    pub(super) fn text<'v>(name: &str, value: &'v OsString) -> Result<&'v str, String> {
         value.to_str().ok_or_else(|| format!("{name} needs UTF-8"))
     }
 
@@ -816,6 +822,9 @@ mod bind_words {
         reason = "the word reads the host's clock and pauses on its own thread"
     )]
     pub(super) fn starts(args: impl Iterator<Item = OsString>) -> ExitCode {
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
         let refused = |sentence: String| refused("bind-starts", &sentence);
         let [ran, span] = match options(["--ran", "--span"], args) {
             Ok(values) => values,
@@ -860,17 +869,20 @@ mod bind_words {
                 ));
             }
         };
-        let mut out = io::stdout();
-        match out
-            .write_all(found.report(ran).as_bytes())
-            .and_then(|()| out.flush())
-        {
+        let written = super::standard_output().and_then(|mut out| {
+            out.write_all(found.report(ran).as_bytes())?;
+            out.flush()
+        });
+        match written {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => refused(format!("writing the report: {error}")),
         }
     }
 
     pub(super) fn record(args: impl Iterator<Item = OsString>) -> ExitCode {
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
         let refused = |sentence: String| refused("bind-record", &sentence);
         let names = ["--state-dir", "--volume", "--address", "--eni"];
         let [dir, volume, address, eni] = match options(names, args) {
@@ -894,13 +906,14 @@ mod bind_words {
             Ok(asked) => asked,
             Err(message) => return refused(format!("{message}; {RECORD}")),
         };
-        let mut out = io::stdout();
-        let read = record_reads(
-            &Host::system(),
-            &asked,
-            |read| bounded(&SysfsKernel, read),
-            &mut out,
-        );
+        let read = super::standard_output().and_then(|mut out| {
+            record_reads(
+                &Host::system(),
+                &asked,
+                |read| bounded(&SysfsKernel, read),
+                &mut out,
+            )
+        });
         match read {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => refused(format!("writing the report: {error}")),
@@ -908,17 +921,125 @@ mod bind_words {
     }
 }
 
-const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
-  the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
+mod format_words {
+    use std::ffi::OsString;
+    use std::fs::{File, OpenOptions};
+    use std::io::{self, Write};
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::process::ExitCode;
+
+    use kestrike::failover::report::BuildIdentity;
+    use kestrike::failover::rollout::compatible;
+    use kestrike::version::{self, Declared};
+
+    use super::bind_words::{options, refused};
+
+    const SET: &str = "give format-set
+  prints format-set=<form>, then executable-sha256= with the SHA-256 of the file this process runs from, the kestrike-inspect executable, then one line for each format family of this build: family=<name> reads=<low>-<high> writes=<low>-<high>
+  the digest is of the kestrike-inspect file alone: a release lists a set under the digest of the executable that seals a host's report
+  exit 0: the set is printed
+  exit 2: an argument, an executable that cannot be read or a set that cannot be written";
+
+    const COMPARE: &str = "give format-compare --present <file> --target <file>
+  each file holds one set as format-set prints it, and each row is read by its family's name
+  exit 0: compatible: each of the two builds reads every version the other writes, in every family
+  exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
+  exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
+
+    fn put(word: &str, text: &str, status: u8) -> ExitCode {
+        let written = (io::stdout().as_fd().try_clone_to_owned())
+            .map(File::from)
+            .and_then(|mut out| out.write_all(text.as_bytes()));
+        match written {
+            Ok(()) => ExitCode::from(status),
+            Err(error) => refused(word, &format!("writing the answer: {error}")),
+        }
+    }
+
+    pub(super) fn set(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
+        if let Some(arg) = args.next() {
+            let sentence = format!("unknown argument {}; {SET}", arg.display());
+            return refused("format-set", &sentence);
+        }
+        match BuildIdentity::running().digest {
+            Some(digest) => put("format-set", &version::set_text(&digest), 0),
+            None => refused("format-set", "reading /proc/self/exe failed: no set"),
+        }
+    }
+
+    fn read(name: &str, path: &OsString) -> Result<Declared, String> {
+        let refusal = |cause: &dyn std::fmt::Display| format!("{name} {path:?}: {cause}");
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|error| refusal(&error))?;
+        match file.metadata() {
+            Ok(kind) if kind.is_file() => {}
+            Ok(_) => return Err(refusal(&"not a regular file")),
+            Err(error) => return Err(refusal(&error)),
+        }
+        match Declared::text(file) {
+            Ok(Some(text)) => Declared::read(&text).map_err(|refused| refusal(&refused)),
+            Ok(None) => Err(refusal(&format_args!(
+                "longer than {} bytes",
+                version::SET_BYTES
+            ))),
+            Err(error) => Err(refusal(&error)),
+        }
+    }
+
+    pub(super) fn compare(args: impl Iterator<Item = OsString>) -> ExitCode {
+        let refused = |sentence: String| refused("format-compare", &sentence);
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
+        let [present, target] = match options(["--present", "--target"], args) {
+            Ok(values) => values,
+            Err(message) => return refused(format!("{message}; {COMPARE}")),
+        };
+        let (Some(present), Some(target)) = (present, target) else {
+            return refused(format!("--present and --target are required; {COMPARE}"));
+        };
+        let sets = read("--present", &present)
+            .and_then(|present| Ok((present, read("--target", &target)?)));
+        let (present, target) = match sets {
+            Ok(sets) => sets,
+            Err(sentence) => return refused(sentence),
+        };
+        match compatible(&present.set, &target.set) {
+            Ok(()) => put("format-compare", "compatible\n", 0),
+            Err(refusal) => put(
+                "format-compare",
+                &format!("incompatible refusal={refusal:?}\n"),
+                1,
+            ),
+        }
+    }
+}
+
+const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
+  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set or format-compare runs that command in place of the scan
+  the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
+  --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
+  a file must stay unwritten while a scan with --sha256 runs: the scan holds its length and its modification and change times at its end, which is no snapshot of its bytes
   exit 0: a record found, every record valid and, where the root slots are read, one whole
   exit 1: a record failed, no record found, or the root slots read and none whole
-  exit 2: a usage, open, size, read or write error";
+  exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that takes no line: the image, a block device, or a file beside an image that could not be compared";
 
 /// `refused` returns status 2 even when writing to stderr fails.
 fn refused(sentence: std::fmt::Arguments<'_>) -> ExitCode {
     let _ = writeln!(io::stderr(), "kestrike-inspect: {sentence}");
     ExitCode::from(2)
+}
+
+fn standard_output() -> io::Result<File> {
+    io::stdout().as_fd().try_clone_to_owned().map(File::from)
 }
 
 fn usage(message: &str) -> ExitCode {
@@ -927,6 +1048,21 @@ fn usage(message: &str) -> ExitCode {
 
 fn main() -> ExitCode {
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let scanning = !matches!(
+        words.first().and_then(|word| word.to_str()),
+        Some(
+            "bind-record"
+                | "bind-starts"
+                | "clock-probe"
+                | "clock-writer"
+                | "format-compare"
+                | "format-set"
+        )
+    );
+    let image = match scanning.then(|| images(&words)).transpose() {
+        Ok(image) => image.flatten(),
+        Err(code) => return code,
+    };
     if version::asked(&words) {
         return ExitCode::from(version::answer("kestrike-inspect", REVISION, &FORMATS));
     }
@@ -945,90 +1081,157 @@ fn main() -> ExitCode {
             args.next();
             clock_probe::run(args)
         }
+        Some("format-compare") => {
+            args.next();
+            format_words::compare(args)
+        }
+        Some("format-set") => {
+            args.next();
+            format_words::set(args)
+        }
         Some("clock-writer") => {
             args.next();
             clock_writer::run(args)
         }
-        _ => scan(args),
+        _ => scan(args, image),
     }
 }
 
+struct Words {
+    range: Option<(u64, u64)>,
+    stated: Option<Stated>,
+}
+
+fn words(args: impl Iterator<Item = OsString>) -> Result<Words, String> {
+    let names = ["--image", "--range", "--serial", "--sha256"];
+    let [_image, range, serial, sha256] = bind_words::options(names, args)?;
+    let range = match range {
+        None => None,
+        Some(value) => Some(
+            bind_words::text("--range", &value)?
+                .split_once(':')
+                .and_then(|(start, end)| {
+                    let offset = |text: &str| kestrike::bind::canonical_number(text.as_bytes());
+                    Some((offset(start)?, offset(end)?))
+                })
+                .ok_or("--range needs <start>:<end> byte offsets")?,
+        ),
+    };
+    let stated = match (serial, sha256) {
+        (Some(_), Some(_)) => return Err("--serial and --sha256 are given together".to_owned()),
+        (Some(serial), None) => {
+            let serial = serial.to_str().and_then(Stated::serial);
+            Some(serial.ok_or("--serial needs 1 to 20 printable characters, no space or =")?)
+        }
+        (None, Some(digest)) => {
+            let digest = digest.to_str().and_then(Stated::sha256);
+            Some(digest.ok_or("--sha256 needs 64 hexadecimal digits in lowercase")?)
+        }
+        (None, None) => None,
+    };
+    if range.is_some() && stated.as_ref().is_some_and(Stated::is_digest) {
+        return Err("--sha256 and --range are given together".to_owned());
+    }
+    Ok(Words { range, stated })
+}
+
+fn apart(named: &[(String, Target)]) -> Result<(), ExitCode> {
+    let reason = |name: &str, stream: io::Result<OwnedFd>| {
+        let node = stream
+            .and_then(|stream| File::from(stream).metadata())
+            .map(|stream| Node::of(&stream));
+        let held = |node| {
+            named
+                .iter()
+                .find_map(|(shown, target)| Some((shown, withheld(*target, node)?)))
+        };
+        match node.map(held) {
+            Ok(None) => None,
+            Ok(Some((shown, Withheld::Image))) => Some(format!(
+                "{name} is the image {shown}: the scan writes no line to its image"
+            )),
+            Ok(Some((shown, why))) => Some(format!(
+                "{name} {why} {shown}: the scan writes no line to it"
+            )),
+            Err(error) => Some(format!("{name}: {error}")),
+        }
+    };
+    let out = reason("standard output", io::stdout().as_fd().try_clone_to_owned());
+    let err = reason("standard error", io::stderr().as_fd().try_clone_to_owned());
+    if (out.is_some() || err.is_some()) && kestrike::soak::limits_as_errors().is_err() {
+        return Err(ExitCode::from(2));
+    }
+    match (out, err) {
+        (None, None) => return Ok(()),
+        (Some(out), None) => {
+            let _ = refused(format_args!("{out}"));
+        }
+        (None, Some(err)) => {
+            let _ = writeln!(io::stdout(), "kestrike-inspect: {err}");
+        }
+        (Some(_), Some(_)) => {}
+    }
+    Err(ExitCode::from(2))
+}
+
+type Read = Result<Opened, (&'static str, io::Error)>;
+
+fn images(args: &[OsString]) -> Result<Option<(String, Read)>, ExitCode> {
+    let (mut image, mut named) = (None, Vec::new());
+    for (at, word) in args.iter().enumerate() {
+        let Some(path) = args.get(at + 1).filter(|_| word == "--image") else {
+            continue;
+        };
+        let path = Path::new(path);
+        // `Debug` escapes the bytes a path holds that are not UTF-8, so the
+        // message names the path exactly.
+        let shown = format!("{path:?}");
+        // `O_NONBLOCK` keeps a FIFO with no writer from blocking the open, so
+        // the file-type check below refuses it. Reads of a regular file or a
+        // block device are unaffected by the flag.
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path);
+        let target = Target::of(match &file {
+            Ok(file) => file.metadata(),
+            Err(_) => std::fs::metadata(path),
+        });
+        named.push((shown.clone(), target));
+        if at % 2 == 0 && image.is_none() {
+            let opened = file.map_err(|error| ("opening", error)).and_then(|file| {
+                Opened::of(file, &Host::system()).map_err(|error| ("sizing", error))
+            });
+            image = Some((shown, opened));
+        }
+    }
+    apart(&named)?;
+    Ok(image)
+}
+
 /// The image scan over `args`, the command line behind the program's name.
-fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the scan runs on an operator's host and on no simulated path: it reads the host's monotonic clock to bound how long it holds a line"
+)]
+fn scan(args: impl Iterator<Item = OsString>, image: Option<(String, Read)>) -> ExitCode {
     // `limits_as_errors` makes writes at the process's file size limit return an error.
     if kestrike::soak::limits_as_errors().is_err() {
         return ExitCode::from(2);
     }
-    let (mut image, mut range) = (None::<PathBuf>, None);
-    while let Some(arg) = args.next() {
-        let Some(name) = arg.to_str() else {
-            return usage(&format!("unknown argument {}", arg.display()));
-        };
-        if !matches!(name, "--image" | "--range") {
-            return usage(&format!("unknown argument {name}"));
-        }
-        let Some(value) = args.next() else {
-            return usage(&format!("{name} needs a value"));
-        };
-        let text = || {
-            value
-                .to_str()
-                .ok_or_else(|| usage(&format!("{name} needs UTF-8")))
-        };
-        let parsed = match name {
-            "--image" => {
-                image = Some(PathBuf::from(&value));
-                Ok(())
-            }
-            "--range" => text().and_then(|text| {
-                match text
-                    .split_once(':')
-                    .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)))
-                {
-                    Some(bounds) => {
-                        range = Some(bounds);
-                        Ok(())
-                    }
-                    None => Err(usage("--range needs <start>:<end> byte offsets")),
-                }
-            }),
-            _ => unreachable!("the name check above admits only these two"),
-        };
-        if let Err(code) = parsed {
-            return code;
-        }
-    }
-    let Some(path) = image else {
+    let words = match words(args) {
+        Ok(words) => words,
+        Err(message) => return usage(&message),
+    };
+    let Some((shown, opened)) = image else {
         return usage("--image is required");
     };
-    // `Debug` escapes the bytes a path holds that are not UTF-8, so the
-    // message names the path exactly.
-    let shown = format!("{path:?}");
-    // `O_NONBLOCK` keeps a FIFO with no writer from blocking the open, so
-    // the file-type check below refuses it. Reads of a regular file or a
-    // block device are unaffected by the flag.
-    let mut file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&path)
-    {
-        Ok(file) => file,
-        Err(error) => return refused(format_args!("opening {shown}: {error}")),
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err((step, error)) => return refused(format_args!("{step} {shown}: {error}")),
     };
-    match file.metadata().map(|meta| meta.file_type()) {
-        Ok(kind) if kind.is_file() || kind.is_block_device() => {}
-        Ok(_) => {
-            return refused(format_args!(
-                "sizing {shown}: not a regular file or block device"
-            ));
-        }
-        Err(error) => return refused(format_args!("sizing {shown}: {error}")),
-    }
-    let len = match file.seek(SeekFrom::End(0)) {
-        Ok(len) => len,
-        Err(error) => return refused(format_args!("sizing {shown}: {error}")),
-    };
-    let (start, end) = range.unwrap_or((0, len));
+    let len = opened.identity().bytes();
+    let (start, end) = words.range.unwrap_or((0, len));
     let window = match Window::new(start, end, len) {
         Ok(window) => window,
         Err(error) => {
@@ -1037,33 +1240,199 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             ));
         }
     };
-    let mut out = match io::stdout().as_fd().try_clone_to_owned() {
-        Ok(out) => BufWriter::new(File::from(out)),
+    let compared = match &words.stated {
+        None => "nothing compared".to_owned(),
+        Some(stated) => match opened.differs(stated) {
+            Ok(None) => format!("{stated} as stated"),
+            Ok(Some(differs)) => return refused(format_args!("{shown}: {differs}")),
+            Err(error) => return refused(format_args!("reading {shown}: {error}")),
+        },
+    };
+    let out = match standard_output() {
+        Ok(out) => held(out),
         Err(error) => return refused(format_args!("standard output: {error}")),
     };
-    let mut output_failed = false;
-    let mut emit =
-        |line: &dyn Display| writeln!(out, "{line}").inspect_err(|_| output_failed = true);
-    let result = emit(&format_args!("image {shown} ({len} bytes)"))
-        .and_then(|()| inspect(&file, window, Crc32c::detect(), |f| emit(&f)))
-        .and_then(|report| emit(&report).map(|()| report));
-    let result = result.and_then(|report| {
-        out.flush()
-            .inspect_err(|_| output_failed = true)
-            .map(|()| report)
-    });
-    match result {
+    let changed = RefCell::new(None);
+    let closing = || match words.stated.as_ref().map(|_| opened.moved()) {
+        None | Some(Ok(None)) => Ok(()),
+        Some(Ok(Some(differs))) => {
+            let error = io::Error::other(differs.to_string());
+            changed.replace(Some(differs));
+            Err(("comparing".to_owned(), error))
+        }
+        Some(Err(error)) => Err(("reading".to_owned(), error)),
+    };
+    let identity = opened.identity();
+    let start = Instant::now();
+    // `out` lives to the end of this function. Behind an error the diagnostic so goes to standard error
+    // first, and the drop of `out` then offers the lines it holds to standard output once more and drops
+    // that write's error: an output that takes no byte holds no diagnostic back.
+    match scanned(
+        opened.file(),
+        window,
+        &format_args!("image {shown}: {identity}; {compared}"),
+        &out,
+        || start.elapsed(),
+        closing,
+    ) {
         Ok(report) if report.whole() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
-        Err(error) => {
-            let step = if output_failed {
-                "writing the report of"
-            } else {
-                "reading"
-            };
-            refused(format_args!("{step} {shown}: {error}"))
-        }
+        Err((step, error)) => match changed.take() {
+            Some(differs) => refused(format_args!("{shown}: {differs}")),
+            None => refused(format_args!("{step} {shown}: {error}")),
+        },
     }
+}
+
+/// The age of the rule's last write at which a reading of the scan's clock sends the held lines out: a working
+/// value. A line is held for this long and the time the reads take to the next reading, as [`Hold`] states.
+const LONGEST_HOLD: Duration = Duration::from_secs(1);
+
+/// The distance the image scan's reads advance between two readings of its clock: sixteen units.
+const CLOCK_STRIDE: u64 = 65_536;
+
+/// The bytes of lines the image scan holds before it writes them out whatever its clock reads: eight times the
+/// writer's default of 8,192. A scan of records that verify fills them many times a second and so makes about
+/// an eighth of the writes it makes at the default, which a scan onto a file or a pipe shows in its time.
+const HELD_BYTES: usize = 65_536;
+
+/// When the image scan writes out the lines it holds.
+///
+/// The scan asks ahead of each read. A read takes a reading of the clock only where it stands [`CLOCK_STRIDE`]
+/// or more past the read that took the last one, or behind that read, as a unit's read behind a record that
+/// failed at a later chunk stands; so a scan pays one reading for each stride its reads advance and none for
+/// each unit or record inside one. The lines go out at a reading that stands [`LONGEST_HOLD`] or more behind
+/// the last write the rule called for, or behind the scan's start until it calls for one: the write of the
+/// image's line and a write of a full buffer leave that reading as it is. A scan that is stopped has so
+/// written each line it had one hold, and the time its reads took to the next reading, ahead of its stop. A
+/// read holds the lines for as long as it takes: one that does not return, or one of a chunk longer than a
+/// stride, holds them that long.
+#[derive(Debug, Default)]
+struct Hold {
+    /// The offset of the read that took the last reading of the clock, zero until a read takes one.
+    last: Cell<u64>,
+    /// The clock's reading at the last write the rule called for, zero until it calls for one.
+    written: Cell<Duration>,
+}
+
+impl Hold {
+    /// Whether the read at `offset` takes a reading of the clock, which costs a read one comparison.
+    #[inline]
+    fn reads(&self, offset: u64) -> bool {
+        offset.wrapping_sub(self.last.get()) >= CLOCK_STRIDE
+    }
+
+    /// Takes the clock's reading `now` at the read at `offset`: whether the held lines go out ahead of it.
+    fn due(&self, offset: u64, now: Duration) -> bool {
+        self.last.set(offset);
+        let due = now.saturating_sub(self.written.get()) >= LONGEST_HOLD;
+        if due {
+            self.written.set(now);
+        }
+        due
+    }
+}
+
+/// The image as the scan reads it. Ahead of each read the held lines go out where [`Hold`] says so, and a
+/// read that fails is kept for its line.
+struct Watched<'a, I: ?Sized, F, C> {
+    image: &'a I,
+    /// Writes the held lines out.
+    write: F,
+    /// Reads the scan's clock.
+    elapsed: C,
+    hold: Hold,
+    /// The offset and the length of the read that failed.
+    failed: Cell<Option<(u64, usize)>>,
+}
+
+impl<I, F, C> Watched<'_, I, F, C>
+where
+    I: ?Sized,
+    F: Fn() -> io::Result<()>,
+    C: Fn() -> Duration,
+{
+    /// Takes the clock's reading at the read at `offset` and writes the held lines out where they are due.
+    /// The clock's call, the rule's arithmetic and the write stand out of line here, apart from `read_into`,
+    /// which is marked to be inlined at each of the scan's reads: with them inline there a scan of records that
+    /// verify is slower.
+    #[cold]
+    #[inline(never)]
+    fn reading(&self, offset: u64) -> io::Result<()> {
+        if self.hold.due(offset, (self.elapsed)()) {
+            (self.write)()?;
+        }
+        Ok(())
+    }
+}
+
+impl<I, F, C> Image for Watched<'_, I, F, C>
+where
+    I: Image + ?Sized,
+    F: Fn() -> io::Result<()>,
+    C: Fn() -> Duration,
+{
+    #[inline]
+    fn read_into(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        if self.hold.reads(offset) {
+            self.reading(offset)?;
+        }
+        let len = buf.len();
+        self.image
+            .read_into(buf, offset)
+            .inspect_err(|_| self.failed.set(Some((offset, len))))
+    }
+}
+
+/// The buffer the scan writes its lines through: [`HELD_BYTES`] of them over `out`, shared by the scan's lines
+/// and the rule's writes. Each caller of [`scanned`] builds its buffer here, so its size stands in one place.
+fn held<W: Write>(out: W) -> RefCell<BufWriter<W>> {
+    RefCell::new(BufWriter::with_capacity(HELD_BYTES, out))
+}
+
+/// Scans `image` over `window` and writes through `out`, a buffer of [`held`], the line `first`, each
+/// finding's line and the report. `first` goes out ahead of the first read, each later line as [`Hold`] says
+/// ahead of a read or where [`HELD_BYTES`] of lines are held, and what is held behind the report with it.
+/// `elapsed` reads the scan's clock, and `closing` judges the image behind the last read and ahead of the report.
+///
+/// # Errors
+///
+/// The error that ended the scan, behind the words that name its step in the scan's diagnostic: the write of
+/// the report, the failed read with its length and its offset, or what `closing` returns. The scan makes no read behind that error,
+/// and behind a failed read it writes no report. The lines it holds at the error stay in `out`: the caller
+/// writes its diagnostic and then drops `out`, which offers them to the output as far as it takes them.
+fn scanned<I: Image + ?Sized, W: Write>(
+    image: &I,
+    window: Window,
+    first: &dyn Display,
+    out: &RefCell<BufWriter<W>>,
+    elapsed: impl Fn() -> Duration,
+    closing: impl FnOnce() -> Result<(), (String, io::Error)>,
+) -> Result<Report, (String, io::Error)> {
+    let keep = |line: &dyn Display| writeln!(out.borrow_mut(), "{line}");
+    let write = || out.borrow_mut().flush();
+    let watched = Watched {
+        image,
+        write,
+        elapsed,
+        hold: Hold::default(),
+        failed: Cell::default(),
+    };
+    let named = |error| {
+        // The scan's one other source of an error is a write of its lines.
+        let step = match watched.failed.get() {
+            Some((offset, len)) => format!("reading {len} bytes at {offset} of"),
+            None => "writing the report of".to_owned(),
+        };
+        (step, error)
+    };
+    let report = keep(first)
+        .and_then(|()| write())
+        .and_then(|()| inspect(&watched, window, Crc32c::detect(), |finding| keep(&finding)))
+        .map_err(named)?;
+    closing()?;
+    keep(&report).and_then(|()| write()).map_err(named)?;
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -1990,6 +2359,54 @@ mod clock_probe_tests {
         }
     }
 
+    #[test]
+    fn each_count_takes_the_one_decimal_spelling_of_its_number() {
+        let parsed = |name: &str, value: &str| {
+            let mut settings = [
+                ("--scale", "utc-smeared"),
+                ("--read-attempts", "4"),
+                ("--bracket-limit-ns", "5"),
+                ("--max-uncertainty-ns", "6"),
+                ("--wait-ms", "7"),
+            ];
+            let given = settings.iter_mut().find(|(word, _)| *word == name);
+            given.expect("a word of the settings").1 = value;
+            let args = settings.iter().flat_map(|(word, value)| [*word, *value]);
+            words(args.map(OsString::from)).map(|words| match name {
+                "--read-attempts" => u64::from(words.read_attempts),
+                "--bracket-limit-ns" => words.bracket_limit_ns,
+                "--max-uncertainty-ns" => words.max_uncertainty_ns,
+                _ => words.wait_ms.expect("a bound"),
+            })
+        };
+        const U32: (&str, &str) = ("4294967295", "4294967296");
+        const U64: (&str, &str) = ("18446744073709551615", "18446744073709551616");
+        for (name, (greatest, above)) in [
+            ("--read-attempts", U32),
+            ("--bracket-limit-ns", U64),
+            ("--max-uncertainty-ns", U64),
+            ("--wait-ms", U64),
+        ] {
+            let refusal = format!("{name} needs a decimal count");
+            for value in ["+3", "003", "00", above] {
+                assert_eq!(parsed(name, value), Err(refusal.clone()), "{name} {value}");
+            }
+            assert_eq!(
+                parsed(name, greatest),
+                Ok(greatest.parse().unwrap()),
+                "{name}"
+            );
+            // `count` accepts "0"; `--max-uncertainty-ns` requires a positive width.
+            let zero = match name {
+                "--max-uncertainty-ns" => {
+                    Err("--max-uncertainty-ns needs a width above zero".to_owned())
+                }
+                _ => Ok(0),
+            };
+            assert_eq!(parsed(name, "0"), zero, "{name} 0");
+        }
+    }
+
     /// Two inputs that opened and gave nothing and two that did not open print the same three reads under a bound,
     /// and differ in the first line's word `inputs`, which names each input that did not open. In a run with no
     /// bound on x86-64 the pair that opened reads read 3 blocked, and a pair with an input unopened reads it
@@ -2197,5 +2614,450 @@ mod clock_probe_tests {
                 assert_eq!(status, 1);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod scan_tests {
+    //! What the image scan writes and when, over images the cases hold in memory, a clock that only the cases
+    //! move and an output the cases read while the scan runs: the readings `Hold` takes and the writes it calls
+    //! for, the lines a scan has written at each of its reads, and the words that name a failed read or write.
+
+    use std::cell::{Cell, RefCell};
+    use std::io::{self, Write};
+    use std::ops::Range;
+    use std::time::Duration;
+
+    use kestrike::storage::{Image, Window};
+
+    use crate::{CLOCK_STRIDE, Hold, LONGEST_HOLD, held, scanned};
+
+    /// The one-record fixture, which fills less than a unit.
+    const BODY: &[u8] = include_bytes!("../storage/record/fixtures/body.rec");
+    const UNIT: usize = 4096;
+
+    /// The scan's output: each write lands in the bytes the case shares with its image, but the writes whose
+    /// numbers, counted from zero, stand in `refuses`.
+    struct Sink<'a> {
+        written: &'a RefCell<Vec<u8>>,
+        /// How many writes the scan has asked.
+        asked: usize,
+        refuses: Range<usize>,
+    }
+
+    impl Write for Sink<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let number = self.asked;
+            self.asked += 1;
+            if self.refuses.contains(&number) {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            self.written.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// An image over `bytes` that notes each read with what the scan has written by then, moves the clock by
+    /// `step` behind it, and refuses the read at `refuse`.
+    struct Noting<'a> {
+        bytes: &'a [u8],
+        written: &'a RefCell<Vec<u8>>,
+        clock: &'a Cell<Duration>,
+        step: Duration,
+        refuse: Option<u64>,
+        reads: RefCell<Vec<(u64, usize, String)>>,
+    }
+
+    impl Image for Noting<'_> {
+        fn read_into(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+            let written = String::from_utf8(self.written.borrow().clone()).unwrap();
+            self.reads.borrow_mut().push((offset, buf.len(), written));
+            self.clock.set(self.clock.get() + self.step);
+            if self.refuse == Some(offset) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.bytes.read_into(buf, offset)
+        }
+    }
+
+    /// What one scan gave.
+    struct Scanned {
+        /// How the scan ended: the words and the kind of the error that ended it.
+        ended: Result<(), (String, io::ErrorKind)>,
+        /// Each read asked, in order: its offset, its length and the scan's output at it.
+        reads: Vec<(u64, usize, String)>,
+        /// The scan's output when `scanned` returned, ahead of the drop of its buffer.
+        returned: String,
+        /// The scan's whole output, behind that drop.
+        written: String,
+        /// How many readings the scan took of its clock.
+        readings: u32,
+    }
+
+    /// Scans the whole of `bytes` under the first line `image`, with the clock at zero ahead of the first read,
+    /// into an output that refuses the writes numbered in `refuses`: none for `0..0`, and each write behind
+    /// the first for `1..usize::MAX`.
+    fn scan(bytes: &[u8], step: Duration, refuse: Option<u64>, refuses: Range<usize>) -> Scanned {
+        let (written, clock) = (RefCell::new(Vec::new()), Cell::new(Duration::ZERO));
+        let readings = Cell::new(0);
+        let image = Noting {
+            bytes,
+            written: &written,
+            clock: &clock,
+            step,
+            refuse,
+            reads: RefCell::new(Vec::new()),
+        };
+        let window = Window::new(0, bytes.len() as u64, bytes.len() as u64).unwrap();
+        let out = held(Sink {
+            written: &written,
+            asked: 0,
+            refuses,
+        });
+        let elapsed = || {
+            readings.set(readings.get() + 1);
+            clock.get()
+        };
+        let ended = scanned(&image, window, &"image", &out, elapsed, || Ok(()))
+            .map(|_| ())
+            .map_err(|(step, error)| (step, error.kind()));
+        let returned = String::from_utf8(written.borrow().clone()).unwrap();
+        drop(out);
+        Scanned {
+            ended,
+            reads: image.reads.into_inner(),
+            returned,
+            written: String::from_utf8(written.into_inner()).unwrap(),
+            readings: readings.get(),
+        }
+    }
+
+    /// One record and zeros to four strides.
+    fn record_and_zeros() -> Vec<u8> {
+        let mut bytes = BODY.to_vec();
+        bytes.resize(4 * CLOCK_STRIDE as usize, 0);
+        bytes
+    }
+
+    /// The rule takes a reading of the clock where a read stands a stride or more past the read that took the
+    /// last one, or behind it, and calls for a write at a reading one hold or more behind the last write it
+    /// called for. Each row is a read: its offset, the clock at it, whether the rule takes a reading there and
+    /// whether the lines go out. A rule that read the clock at every read fails the rows inside a stride, where
+    /// the clock stands seconds on. One that wrote at every reading fails the readings a nanosecond short of
+    /// the hold. One that wrote once for two strides or more, whatever its clock read, fails one of the two
+    /// writes one stride apart, at 262,144 and at 327,680. One that took no reading behind a read it had passed
+    /// fails the unit's read behind a failed record's chunk, at 266,240, and the root slots' read at offset 0.
+    /// One that kept the farthest read as the last reading's fails the row between those two, a read one unit
+    /// on that takes none. The last three rows stand behind the reading at offset 0. One that took a reading
+    /// only where a read stood a stride's exact length on fails the first, which stands 73,728 on. One that
+    /// took a reading where a read's offset had passed a multiple of the stride fails the second, 61,440 past
+    /// the last reading and across 131,072. One that wrote where the clock's whole second had moved fails the
+    /// third, a tenth of a second behind the write at the first.
+    #[test]
+    fn a_write_is_due_one_hold_behind_the_last_at_a_clock_reading_taken_once_a_stride() {
+        assert_eq!(
+            (LONGEST_HOLD, CLOCK_STRIDE),
+            (Duration::from_secs(1), 65_536),
+            "the working values"
+        );
+        let second = Duration::from_secs(1);
+        let short = Duration::from_nanos(999_999_999);
+        let tenth = Duration::from_millis(100);
+        let rows = [
+            (0, Duration::ZERO, false, false),
+            (4_096, 5 * second, false, false),
+            (65_535, 5 * second, false, false),
+            (65_536, short, true, false),
+            (69_632, 5 * second, false, false),
+            (131_072, second, true, true),
+            (196_608, second + short, true, false),
+            (262_144, 2 * second, true, true),
+            (327_680, 3 * second, true, true),
+            (266_240, 3 * second + short, true, false),
+            (270_336, 9 * second, false, false),
+            (0, 9 * second, true, true),
+            (73_728, 11 * second - tenth, true, true),
+            (135_168, 11 * second, false, false),
+            (139_264, 11 * second, true, false),
+        ];
+        let hold = Hold::default();
+        for (offset, clock, reads, due) in rows {
+            let read = hold.reads(offset);
+            assert_eq!(
+                (read, read && hold.due(offset, clock)),
+                (reads, due),
+                "the read at {offset} with the clock at {clock:?}"
+            );
+        }
+    }
+
+    /// A scan that stops at any of its reads has written what the rule says. The image is a record at offset 0,
+    /// a second record at the first stride and zeros to four strides, and each read moves the clock one second.
+    /// At each read inside the first stride the output holds the image's line alone, written ahead of the first
+    /// read. From the first read at the stride on it holds the first record's line as well, and from the first
+    /// read at the second stride on the second record's: a scan that kept its lines to its end fails at the
+    /// first stride, one that wrote each line when it had it fails inside the first stride and inside the
+    /// second, and one that wrote at its first due reading alone fails at the second stride. With the clock
+    /// still, no read finds a record's line written, and the whole output is the same. Each scan takes four
+    /// readings of its clock, at the three strides and at the root slots' read behind them: a scan that read
+    /// its clock at every read takes one for each read.
+    #[test]
+    fn a_scan_has_written_at_each_read_the_lines_it_held_one_hold_and_one_stride_before() {
+        let mut bytes = record_and_zeros();
+        let stride = CLOCK_STRIDE as usize;
+        bytes[stride..stride + BODY.len()].copy_from_slice(BODY);
+        // Whether `written` is the image's line and the lines of the first `records` records, in order.
+        let holds = |written: &str, records: usize| {
+            let lines: Vec<&str> = written.lines().collect();
+            let found = ["record at 0 ", "record at 65536 "];
+            lines.len() == 1 + records
+                && lines[0] == "image"
+                && lines[1..]
+                    .iter()
+                    .zip(found)
+                    .all(|(line, record)| line.starts_with(record))
+        };
+
+        let moving = scan(&bytes, Duration::from_secs(1), None, 0..0);
+        assert_eq!(moving.ended, Ok(()));
+        let at = |from: u64| {
+            moving
+                .reads
+                .iter()
+                .position(|(offset, ..)| *offset >= from)
+                .expect("a read at the stride")
+        };
+        let (first, second) = (at(CLOCK_STRIDE), at(2 * CLOCK_STRIDE));
+        assert!(
+            first > 1 && second > first + 1,
+            "premise: each record's reads stand ahead of the stride behind it"
+        );
+        for (offset, _, held) in &moving.reads[..first] {
+            assert_eq!(
+                held, "image\n",
+                "at the read at {offset}, inside the first stride"
+            );
+        }
+        for (offset, _, held) in &moving.reads[first..second] {
+            assert!(
+                holds(held, 1),
+                "at the read at {offset}, a second and a stride on, inside the second stride: {held}"
+            );
+        }
+        for (offset, _, held) in &moving.reads[second..] {
+            assert!(
+                holds(held, 2),
+                "at the read at {offset}, from the second stride on: {held}"
+            );
+        }
+        assert!(
+            holds(
+                &moving
+                    .written
+                    .lines()
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                2
+            ),
+            "{}",
+            moving.written
+        );
+        assert!(
+            moving
+                .written
+                .lines()
+                .nth(3)
+                .is_some_and(|line| line.starts_with("scanned [0, 262144) ")),
+            "{}",
+            moving.written
+        );
+
+        let still = scan(&bytes, Duration::ZERO, None, 0..0);
+        assert_eq!(still.ended, Ok(()));
+        for (offset, _, held) in &still.reads {
+            assert_eq!(
+                held, "image\n",
+                "at the read at {offset}, with the clock still"
+            );
+        }
+        assert_eq!(
+            still.written, moving.written,
+            "the lines are the same whenever they go out"
+        );
+        assert_eq!((moving.readings, still.readings), (4, 4));
+    }
+
+    /// A read that fails is named by its own length and offset, the scan asks no read behind it, and the
+    /// line it held goes out with no line of a report behind it. The image is two records, and the refused
+    /// read is the last read of the second, which stands at no unit's start and has another length than a
+    /// unit's first read, so a scan that named its first read, its last whole one or the unit fails the
+    /// words. The reads the scan asks are the whole scan's reads up to the refused one: a scan that asked
+    /// the refused read again fails them. The first record's line is held at the refused read, the clock
+    /// being still: a scan that dropped what it held behind a failed read fails the output. The line is
+    /// still held when `scanned` returns, so that the caller's diagnostic goes ahead of it, and leaves at the
+    /// drop of the buffer: a `scanned` that wrote it out itself fails what the output held at its return. Over
+    /// an output that refuses the held line the scan ends by the read all the same: a scan that let the error
+    /// of that last write through under the read's words fails the error's kind.
+    #[test]
+    fn a_failed_read_is_named_by_its_own_length_and_offset_and_ends_the_scan() {
+        let mut bytes = vec![0; 3 * UNIT];
+        bytes[..BODY.len()].copy_from_slice(BODY);
+        bytes[UNIT..UNIT + BODY.len()].copy_from_slice(BODY);
+        let whole = scan(&bytes, Duration::ZERO, None, 0..0);
+        assert_eq!(whole.ended, Ok(()));
+        let &(offset, len, _) = whole
+            .reads
+            .iter()
+            .rfind(|(offset, ..)| (UNIT..2 * UNIT).contains(&(*offset as usize)))
+            .unwrap();
+        assert!(
+            !(offset as usize).is_multiple_of(UNIT) && len != whole.reads[0].1,
+            "premise: the record's last read is no read of a unit's start: {len} bytes at {offset}"
+        );
+
+        let ended = scan(&bytes, Duration::ZERO, Some(offset), 0..0);
+        assert_eq!(
+            ended.ended,
+            Err((
+                format!("reading {len} bytes at {offset} of"),
+                io::ErrorKind::TimedOut
+            ))
+        );
+        let asked = |reads: &[(u64, usize, String)]| -> Vec<(u64, usize)> {
+            reads
+                .iter()
+                .map(|&(offset, len, _)| (offset, len))
+                .collect()
+        };
+        let refused = whole
+            .reads
+            .iter()
+            .position(|read| read.0 == offset)
+            .unwrap();
+        assert_eq!(
+            asked(&ended.reads),
+            asked(&whole.reads[..=refused]),
+            "the whole scan's reads up to the refused one, and no read behind it"
+        );
+        assert_eq!(
+            ended.reads.last(),
+            Some(&(offset, len, "image\n".to_owned())),
+            "the refused read is the last, and the first record's line is held at it"
+        );
+        assert_eq!(
+            ended.returned, "image\n",
+            "the first record's line is held when `scanned` returns"
+        );
+        let lines: Vec<&str> = ended.written.lines().collect();
+        assert_eq!(lines.len(), 2, "{}", ended.written);
+        assert!(
+            lines[0] == "image"
+                && lines[1].starts_with("record at 0 ")
+                && lines[1].ends_with(" valid"),
+            "{}",
+            ended.written
+        );
+
+        let unwritten = scan(&bytes, Duration::ZERO, Some(offset), 1..usize::MAX);
+        assert_eq!(
+            unwritten.ended, ended.ended,
+            "the read's words and its error, over an output that refuses the held line"
+        );
+        assert_eq!(unwritten.written, "image\n");
+    }
+
+    /// A write that fails behind the image's line ends the scan at that write, in the words of a write. The
+    /// output takes the image's line and refuses each later write. With the clock moving a second a read,
+    /// the record's line is due at the first read past the stride, the write ahead of that read is refused
+    /// and the read is not asked: a scan that dropped that error reads on. With the clock still, the refused
+    /// write is the last one, behind every read: a scan that dropped that error ends with a report. Over 300
+    /// records with the clock still, the refused write is the first of a full buffer, inside a record's line:
+    /// the last read asked is of the first record whose line does not fit 65,536 bytes of lines, counted in
+    /// the whole scan's output. A scan that dropped a line's error reads on, and a scan under a buffer a line
+    /// or more smaller or larger, the writer's default of 8,192 bytes among them, stops at another record. Over
+    /// as many records as fit the buffer, the write the output refuses, once, is the one the closing report
+    /// makes as it passes the buffer's end, behind every read: a scan that dropped that error and made its
+    /// last write ends with a report. A
+    /// scan that kept each read it asked as the failed one names a read in each. An output that refuses its
+    /// first write ends the scan ahead of its first read.
+    #[test]
+    fn a_write_that_fails_behind_the_first_line_ends_the_scan_as_a_write() {
+        let bytes = record_and_zeros();
+        let refused = Err((
+            "writing the report of".to_owned(),
+            io::ErrorKind::StorageFull,
+        ));
+        let whole = scan(&bytes, Duration::ZERO, None, 0..0);
+        assert_eq!(whole.ended, Ok(()));
+
+        let due = scan(&bytes, Duration::from_secs(1), None, 1..usize::MAX);
+        assert_eq!(due.ended, refused);
+        assert_eq!(
+            due.reads.last().map(|read| read.0),
+            Some(CLOCK_STRIDE - UNIT as u64),
+            "the read at the stride is not asked"
+        );
+        assert_eq!(due.written, "image\n");
+
+        let last = scan(&bytes, Duration::ZERO, None, 1..usize::MAX);
+        assert_eq!(last.ended, refused);
+        assert_eq!(
+            last.reads.len(),
+            whole.reads.len(),
+            "every read is asked ahead of the last write"
+        );
+        assert_eq!(last.written, "image\n");
+
+        let mut unit = BODY.to_vec();
+        unit.resize(UNIT, 0);
+        let dense = scan(&unit.repeat(300), Duration::ZERO, None, 0..0);
+        assert_eq!(dense.ended, Ok(()));
+        // How many records' lines the buffer holds behind the image's line, which is written by itself.
+        let mut lines = 0;
+        let fit = dense
+            .written
+            .lines()
+            .skip(1)
+            .take_while(|line| {
+                lines += line.len() + 1;
+                line.starts_with("record at ") && lines <= 65_536
+            })
+            .count();
+        assert!(
+            (1..299).contains(&fit),
+            "premise: the lines of 300 records pass 65,536 bytes: those of {fit} fit"
+        );
+        let full = scan(&unit.repeat(300), Duration::ZERO, None, 1..usize::MAX);
+        assert_eq!(full.ended, refused);
+        assert_eq!(
+            full.reads.last().map(|read| read.0 as usize / UNIT),
+            Some(fit),
+            "the last read asked is of the first record whose line does not fit 65,536 bytes"
+        );
+        assert_eq!(full.written, "image\n");
+
+        let fitting = scan(&unit.repeat(fit), Duration::ZERO, None, 0..0);
+        assert_eq!(fitting.ended, Ok(()));
+        assert!(
+            fitting.reads.iter().all(|read| read.2 == "image\n")
+                && fitting.written.len() - "image\n".len() > 65_536,
+            "premise: the lines of {fit} records are held at every read, and the closing report passes 65,536 bytes behind them"
+        );
+        let closing = scan(&unit.repeat(fit), Duration::ZERO, None, 1..2);
+        assert_eq!(closing.ended, refused);
+        assert_eq!(
+            closing.reads.len(),
+            fitting.reads.len(),
+            "every read is asked ahead of the closing report"
+        );
+
+        let first = scan(&bytes, Duration::ZERO, None, 0..usize::MAX);
+        assert_eq!(first.ended, refused);
+        assert!(first.reads.is_empty() && first.written.is_empty());
     }
 }

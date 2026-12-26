@@ -66,6 +66,7 @@
 //!   It does so before any clock verdict on the entry, so every load omits the entry at any reading.
 //!   Every later loader omits each entry whose stored pair is [`PortableExpiry::ABSENT`], whatever lifetime it
 //!   could assign: a checkpoint stays readable after a later fill reuses the units it names.
+//!   Incarnation 0 in a kept checkpoint entry indicates corrupt saved data.
 //!   Every other admitted entry restores, or the attempt refuses before any table write:
 //!   a sequence entry, a record length or session the tenure does not admit, a malformed pair other than the absent
 //!   one, a pair the clock withholds, or an entry the slot decode or the suffix withheld, whatever its expiry or
@@ -453,6 +454,8 @@ pub(super) struct Converted {
     late: Vec<Placed>,
     extents: Vec<Vec<u64>>,
     omitted: u64,
+    /// Entries outside the fence's coverage whose deadline is `Err(Withheld::Expired)`.
+    expired: u64,
     units: usize,
     payload: usize,
     refusal: Option<MetadataOutcome>,
@@ -518,6 +521,7 @@ pub(super) fn convert(job: Convert) -> Converted {
         late: Vec::new(),
         extents: vec![Vec::new(); split.lanes],
         omitted: 0,
+        expired: 0,
         units: 0,
         payload: 0,
         refusal: None,
@@ -543,8 +547,7 @@ pub(super) fn convert(job: Convert) -> Converted {
                 break;
             }
             // The stored absent pair identifies a live-only binding at every clock reading, so every load omits its
-            // entry. `retained` returns `Expired` only if every later load omits the entry or keeps it expired, so a
-            // later fill can reuse the units either omission frees.
+            // entry.
             let pair = (entry.deadline_ns, entry.lifetime_ms);
             if live_only(pair) {
                 out.omitted += 1;
@@ -556,13 +559,21 @@ pub(super) fn convert(job: Convert) -> Converted {
                 true => Ok(u32::MAX - 1),
                 false => deadline,
             };
-            if deadline == Err(Withheld::Expired)
-                || job
-                    .coverage
-                    .excludes(&named.key, CacheVersion(named.version))
+            // A fence exclusion takes precedence over deadline expiry in the omission count.
+            if job
+                .coverage
+                .excludes(&named.key, CacheVersion(named.version))
             {
                 out.omitted += 1;
                 continue;
+            }
+            if deadline == Err(Withheld::Expired) {
+                out.expired += 1;
+                continue;
+            }
+            if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {
+                out.refuse(LoadRefusal::Unrestorable, Some(LoadCause::Saved));
+                break;
             }
             let (1, Some(&bits), Ok(expires_at_s)) = (extents.len(), extents.first(), deadline)
             else {
@@ -1183,6 +1194,7 @@ pub(super) struct Warm {
     units: usize,
     payload: usize,
     omitted: u64,
+    expired: u64,
     /// Each lane's install merge, each destination's pairs grouped for its publication at the marks and the pairs it
     /// published, the first publication group of each enabled shard with the group count, and the publication ticks
     /// taken.
@@ -1279,9 +1291,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // Entries in unread suffix blocks can change the final set's counts, so a final-set refusal reads `Unreadable`
         // when `suffix.missed > 0`.
         let refused = match load.verdict {
-            Err(LoadRefusal::Entries | LoadRefusal::Units)
-                if load.refused_by_final_set() && suffix.missed > 0 =>
-            {
+            Err(LoadRefusal::Entries) if load.refused_by_final_set() && suffix.missed > 0 => {
                 Some((LoadRefusal::Unreadable, overlong))
             }
             Err(refusal) => Some((refusal, load.cause)),
@@ -1366,6 +1376,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             units: 0,
             payload: 0,
             omitted: 0,
+            expired: 0,
             merges: vec![
                 Merge {
                     taken: vec![0; runs],
@@ -1727,10 +1738,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             warm.payload + converted.payload,
         );
         warm.omitted += converted.omitted;
+        warm.expired += converted.expired;
         warm.converted.push(converted);
         if warm.queued.is_empty() && warm.converting == 0 {
             warm.stage = Stage::Mark;
-            self.recovery.warm_converted(warm.omitted);
+            self.recovery.warm_converted(warm.omitted, warm.expired);
         }
     }
 
@@ -1746,9 +1758,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// publication. The bitmap is the attempt's own, so no gate is held.
     fn mark(&mut self) {
         let cpus = self.storage.recovery.cpus;
+        let reserve = (self.storage.live_pool()).map_or(0, |pool| pool.image.reserve_units);
         let Some(warm) = self.metadata.warm.as_mut() else {
             return;
         };
+        if warm.units as u64 > warm.split.payload_units.saturating_sub(reserve) {
+            return self.refuse(LoadRefusal::Units, Some(LoadCause::Limit), None);
+        }
         let mut routed = vec![0; warm.destinations];
         for piece in &warm.converted {
             routed[piece.destination] += piece.placed.len() + piece.late.len();

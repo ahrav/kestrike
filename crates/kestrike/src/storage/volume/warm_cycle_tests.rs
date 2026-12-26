@@ -465,7 +465,7 @@ pub(crate) fn after<'a, R: Rig<'a>>(
         reserved: 0,
         overlapping: 0,
         first_hit: None,
-        omitted: warm.omitted,
+        omitted: warm.left_out(),
         installed: warm.installed,
         session,
         checkpoint_session: captured.named.session,

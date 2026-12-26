@@ -2972,6 +2972,7 @@ impl<'w> Serving<'w> {
                 commands_step(steps, control, tenure, deposed);
                 withdrawal_step(steps, withdrawn, tenure, owner.authority_report().state);
             }
+            owe_when_due(duties, at);
             let named = duties.turn(owner, at);
             sample_units(records, shard, landed);
             let state = owner.authority_report().state;
@@ -3511,6 +3512,34 @@ impl Drop for Unarmed {
     }
 }
 
+thread_local! {
+    static OWING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While `OWING` is set, a serving turn owes publication when `duties.capture_due(at)` returns `Some(true)`.
+struct Owing(bool);
+
+impl Owing {
+    fn set() -> Self {
+        Self(OWING.with(|owing| owing.replace(true)))
+    }
+}
+
+impl Drop for Owing {
+    fn drop(&mut self) {
+        OWING.with(|owing| owing.set(self.0));
+    }
+}
+
+fn owe_when_due<S: Store, L: WatermarkLog>(
+    duties: &mut crate::host::Duties<'_, S, L, TestPlatform>,
+    at: u64,
+) {
+    if OWING.with(Cell::get) && duties.capture_due(at) == Some(true) {
+        duties.owe_publication();
+    }
+}
+
 /// Each serving tenure borrows its storage, device buffers, two packet arenas, and release table for its lifetime,
 /// so several tenures serve at once only over grounds that outlive them all.
 struct Grounds {
@@ -3745,6 +3774,7 @@ fn open<'w>(
         readings.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
     }
     let attached = (authority, own);
+    let clock = (clock, crate::storage::volume_fixture::TICK);
     let (volume, control, registry) =
         attach_successor_with(storage, &grounds.buffers, &world.a.media, attached, clock);
     if let Some(bound) = world.capture_bound {
@@ -3799,11 +3829,10 @@ fn open<'w>(
 fn boot_nonce(
     served: u8,
     side: u8,
-) -> impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError> {
-    move |nonce: &mut [u8; 16]| {
-        nonce[..2].copy_from_slice(&[served, side]);
-        Ok(())
-    }
+) -> impl FnMut(&mut [u8; 16]) -> Result<(), super::auth::EntropyError> {
+    let mut nonce = [0; 16];
+    nonce[..2].copy_from_slice(&[served, side]);
+    crate::entropy::fixed_draws(nonce)
 }
 
 impl<'w> Serving<'w> {
