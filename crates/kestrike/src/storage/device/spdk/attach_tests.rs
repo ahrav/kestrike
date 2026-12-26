@@ -3034,16 +3034,41 @@ fn a_test_s_write_of_its_identify_fixtures_during_a_paused_call_leaves_the_attac
             if let Some(paused) = paused {
                 Scripted::entering(Call::Pci, paused);
             }
-            (attach_refusal(&setup), calls())
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let mut registration = registration_tests::ready(&env, &arena);
+            let attached = SpdkDisk::<Scripted>::attach_without_authority(
+                setup.host(),
+                &setup.lock,
+                &mut registration,
+                CONFIG,
+                own(),
+                crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+            );
+            let log = calls();
+            let refusal = match attached {
+                Ok(disk) => {
+                    stop(disk, registration);
+                    None
+                }
+                Err(refusal) => Some(refusal),
+            };
+            (refusal, log)
         })
     };
+    SCRIPT.with_borrow_mut(|script| {
+        script.controller = Some(Box::default());
+        script.namespace_data = Some(Box::default());
+    });
     let plain = attach("0000:ae:0d.0", None).join().unwrap();
+    assert_eq!(plain.0, None, "the unpaused attach connects");
     let (pause, paused) = super::disk_tests::pause();
     let attaching = attach("0000:ae:0d.1", Some(paused));
     pause.entered();
     SCRIPT.with_borrow_mut(|script| {
-        script.controller = None;
-        script.namespace_data = None;
+        assert!(
+            script.controller.take().is_some() && script.namespace_data.take().is_some(),
+            "this thread's script held both fixtures"
+        );
     });
     assert_eq!(calls(), [], "this thread's script logged no call");
     pause.resume();

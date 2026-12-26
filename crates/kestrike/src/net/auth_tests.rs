@@ -147,6 +147,28 @@ pub(super) fn sealed(
     datagram
 }
 
+/// For reverse-direction DATA and PUT DATA tests, `zero_digest_sealed` uses sixteen zero bytes as the body digest in `MacInput` and preserves `body` in the datagram.
+fn zero_digest_sealed(
+    ring: &KeyRing,
+    header: &Header,
+    body: &[u8],
+    direction: Direction,
+) -> Vec<u8> {
+    let mut out = [0u8; HEADER_LEN];
+    encode(crc(), header, [body, &[]], &mut out).unwrap();
+    let input = MacInput {
+        endpoint: ENDPOINT,
+        direction,
+        header: out.first_chunk().unwrap(),
+        body: [&[0; 16], &[]],
+    };
+    let tag = ring.tag(PeerId(0), &input).unwrap();
+    seal(&mut out, tag);
+    let mut datagram = out.to_vec();
+    datagram.extend_from_slice(body);
+    datagram
+}
+
 /// Bootstrap step `step` from [`CLIENT`] carrying its [`bootstrap_body`](super::frame_tests::bootstrap_body), tagged
 /// as `direction` sends it under `ring`'s key for `peer`.
 pub(super) fn bootstrap_datagram(
@@ -309,10 +331,12 @@ fn frame_tags_are_exact_truncated_hmacs_of_the_mac_input() {
     };
     for direction in [Direction::ClientToOwner, Direction::OwnerToClient] {
         let bytes = bootstrap_datagram(&client_ring, PeerId(0), &hello, direction);
-        let mut input = vec![0x00, 0xE1, 0x00, 0x01, direction as u8];
-        input.extend_from_slice(&[0; 11]);
-        input.extend_from_slice(&bytes[..176]);
-        input.extend_from_slice(&bytes[192..200]);
+        let input = super::tag_reference::mac_input(
+            ENDPOINT,
+            direction as u8,
+            &bytes[..176],
+            &bytes[192..200],
+        );
         assert_eq!(
             bytes[176..192],
             hand_hmac(&KEY, &input)[..16],
@@ -327,9 +351,7 @@ fn frame_tags_are_exact_truncated_hmacs_of_the_mac_input() {
         &[],
         Direction::ClientToOwner,
     );
-    let mut input = vec![0x00, 0xE1, 0x00, 0x01, 1];
-    input.extend_from_slice(&[0; 11]);
-    input.extend_from_slice(&datagram[..176]);
+    let input = super::tag_reference::mac_input(ENDPOINT, 1, &datagram[..176], &[]);
     assert_eq!(datagram[176..192], hand_hmac(&KEY, &input)[..16]);
 }
 
@@ -368,15 +390,12 @@ fn a_frame_tagged_and_authenticated_alone_runs_the_one_chain_kernel() {
         if present { [2, 2] } else { [0, 0] },
         "a lone header-only chain compresses its first block and ends in one pass, to tag and to authenticate"
     );
-    let mut input = vec![0x00, 0xE1, 0x00, 0x01, 1];
-    input.extend_from_slice(&[0; 11]);
-    input.extend_from_slice(&datagram[..176]);
+    let input = super::tag_reference::mac_input(ENDPOINT, 1, &datagram[..176], &[]);
     assert_eq!(datagram[176..192], hand_hmac(&KEY, &input)[..16]);
 }
 
-/// Tagging a 16-byte single-slice body or authenticating a DATA or PUT DATA frame reuses the memoized first block. When `one.present` is true, each operation makes a single kernel call to `Sha2OneTail`. PUT DATA authentication hints the body line once.
 #[test]
-fn a_sixteen_byte_body_tagged_or_authenticated_alone_ends_in_one_pass() {
+fn a_digest_frame_tagged_or_authenticated_alone_ends_in_one_pass() {
     use crate::isa_witness::{Kernel, detected, runs};
     let (owner_ring, client_ring) = rings();
     let mut one = detected!(aarch64: "sha2", "sha3");
@@ -389,27 +408,6 @@ fn a_sixteen_byte_body_tagged_or_authenticated_alone_ends_in_one_pass() {
         std::array::from_fn(|at| runs(kernels[at]) - before[at])
     };
     let hints = || crate::storage::prefetch::READ_HINTS.with(std::cell::Cell::get);
-    let sealed_get = sealed(
-        &client_ring,
-        PeerId(0),
-        &get(3, 1, CLIENT_NONCE),
-        &[],
-        Direction::ClientToOwner,
-    );
-    let digest = [0xD1u8; 16];
-    let input = MacInput {
-        endpoint: ENDPOINT,
-        direction: Direction::ClientToOwner,
-        header: sealed_get.first_chunk().unwrap(),
-        body: [&digest, &[]],
-    };
-    let tagging = || {
-        assert_eq!(
-            client_ring.tag(PeerId(0), &input),
-            Some(hand_tag(&KEY, &input))
-        );
-    };
-    assert_eq!(counted(&tagging), ends, "a 16-byte slice tagged alone");
     let data = sealed(
         &owner_ring,
         PeerId(0),
@@ -417,6 +415,31 @@ fn a_sixteen_byte_body_tagged_or_authenticated_alone_ends_in_one_pass() {
         &[7; 20],
         Direction::OwnerToClient,
     );
+    assert_eq!(
+        data[176..192],
+        super::tag_reference::data_tag(&KEY, ENDPOINT, &data[..176], &[7; 20]),
+        "the DATA frame carries the reference tag"
+    );
+    let digest = [0xD1u8; 16];
+    let input = MacInput {
+        endpoint: ENDPOINT,
+        direction: Direction::OwnerToClient,
+        header: data.first_chunk().unwrap(),
+        body: [&digest, &[]],
+    };
+    let tagging = || {
+        assert_eq!(
+            owner_ring.tag(PeerId(0), &input),
+            Some(super::tag_reference::tag(
+                &KEY,
+                ENDPOINT,
+                2,
+                &data[..176],
+                &digest
+            ))
+        );
+    };
+    assert_eq!(counted(&tagging), ends, "a DATA digest tagged alone");
     let data = parsed(&data);
     let verifying =
         || assert!(authenticate(&client_ring, &data, PeerId(0), Direction::OwnerToClient).is_ok());
@@ -426,18 +449,51 @@ fn a_sixteen_byte_body_tagged_or_authenticated_alone_ends_in_one_pass() {
         ends,
         "a DATA frame authenticated alone"
     );
-    let put = put_datagram(&client_ring, 16, 2, false);
-    let put = parsed(&put);
-    let verifying =
-        || assert!(authenticate(&owner_ring, &put, PeerId(0), Direction::ClientToOwner).is_ok());
-    verifying();
-    let hinted = hints();
-    assert_eq!(
-        counted(&verifying),
-        ends,
-        "a PUT DATA frame of 16 bytes authenticated alone"
-    );
-    assert_eq!(hints() - hinted, 1, "its one body line is hinted once");
+    for len in [16, 8192] {
+        let put = put_datagram(&client_ring, len, 2, false);
+        assert_eq!(
+            put[176..192],
+            super::tag_reference::put_data_tag(&KEY, ENDPOINT, &put[..176], &put[192..]),
+            "the PUT DATA frame of {len} bytes carries the reference tag"
+        );
+        let mut digest = [0; 16];
+        let put_input = client_ring
+            .mac_input(
+                PeerId(0),
+                put.first_chunk().unwrap(),
+                [&put[HEADER_LEN..], &[]],
+                (ENDPOINT, Direction::ClientToOwner),
+                &mut digest,
+            )
+            .unwrap();
+        let tagging = || {
+            assert_eq!(
+                client_ring
+                    .tag(PeerId(0), &put_input)
+                    .as_ref()
+                    .map(|tag| &tag[..]),
+                Some(&put[176..192])
+            );
+        };
+        tagging();
+        assert_eq!(
+            counted(&tagging),
+            ends,
+            "a PUT DATA digest of {len} bytes tagged alone"
+        );
+        let put = parsed(&put);
+        let verifying = || {
+            assert!(authenticate(&owner_ring, &put, PeerId(0), Direction::ClientToOwner).is_ok());
+        };
+        verifying();
+        let hinted = hints();
+        assert_eq!(
+            counted(&verifying),
+            ends,
+            "a PUT DATA frame of {len} bytes authenticated alone"
+        );
+        assert_eq!(hints() - hinted, 0, "the digest read its body");
+    }
 }
 
 /// The ring caches first-block SHA-256 states per peer, direction, and kind parity. Tags must match full-input HMACs across cache reuse, same-parity eviction by CANCEL, and switches between directions, peers and endpoints.
@@ -510,9 +566,8 @@ fn memoized_first_blocks_serve_only_the_frames_they_came_from() {
     ];
     for (at, (peer, key, header, direction)) in runs.iter().enumerate() {
         let datagram = sealed(&owner_ring, *peer, header, &[], *direction);
-        let mut input = vec![0x00, 0xE1, 0x00, 0x01, *direction as u8];
-        input.extend_from_slice(&[0; 11]);
-        input.extend_from_slice(&datagram[..176]);
+        let input =
+            super::tag_reference::mac_input(ENDPOINT, *direction as u8, &datagram[..176], &[]);
         assert_eq!(
             datagram[176..192],
             hand_hmac(*key, &input)[..16],
@@ -522,9 +577,7 @@ fn memoized_first_blocks_serve_only_the_frames_they_came_from() {
     }
     let mut encoded = [0u8; HEADER_LEN];
     encode(crc(), &get(3, 7, CLIENT_NONCE), [&[], &[]], &mut encoded).unwrap();
-    let mut input = vec![0x00, 0xE1, 0x00, 0x02, 1];
-    input.extend_from_slice(&[0; 11]);
-    input.extend_from_slice(&encoded[..176]);
+    let input = super::tag_reference::mac_input(ENDPOINT + 1, 1, &encoded[..176], &[]);
     let other_endpoint =
         mac_input_for(&encoded, [&[], &[]], ENDPOINT + 1, Direction::ClientToOwner).unwrap();
     assert_eq!(
@@ -1979,12 +2032,17 @@ fn tagging_authentication_and_admission_allocate_nothing() {
     let allocations = crate::instrument::allocations();
     for bytes in &datagrams {
         let frame = parse(crc(), bytes, false).unwrap();
-        let tag = client_ring
-            .tag(
+        let mut digest = [0; 16];
+        let input = client_ring
+            .mac_input(
                 PeerId(0),
-                &frame.mac_input(ENDPOINT, Direction::ClientToOwner).unwrap(),
+                bytes.first_chunk().unwrap(),
+                [frame.raw_body(), &[]],
+                (ENDPOINT, Direction::ClientToOwner),
+                &mut digest,
             )
             .unwrap();
+        let tag = client_ring.tag(PeerId(0), &input).unwrap();
         assert_eq!(tag, frame.header().tag);
         let frame = owner_ring
             .authenticate(&frame, PeerId(0), ENDPOINT, Direction::ClientToOwner)
@@ -2318,7 +2376,11 @@ fn each_put_kind_is_admitted_in_one_direction_only() {
             Direction::ClientToOwner => (client_ring, owner_ring),
             Direction::OwnerToClient => (owner_ring, client_ring),
         };
-        let bytes = sealed(sender, PeerId(0), header, body, direction);
+        let bytes = if header.kind == Kind::PutData && direction == Direction::OwnerToClient {
+            zero_digest_sealed(sender, header, body, direction)
+        } else {
+            sealed(sender, PeerId(0), header, body, direction)
+        };
         sessions.admit(&authenticate(receiver, &parsed(&bytes), PeerId(0), direction).unwrap())
     };
     let toward_owner = [
@@ -2391,9 +2453,7 @@ fn put_tags_match_an_independent_hmac_over_every_body_length() {
     for len in lengths {
         let covered = &body[..len];
         let whole = input([covered, &[]]);
-        let mut message = whole.domain().to_vec();
-        message.extend_from_slice(&header);
-        message.extend_from_slice(covered);
+        let message = super::tag_reference::mac_input(ENDPOINT, 1, &header, covered);
         let expected = hand_hmac(&KEY, &message);
         let tag = client_ring.tag(PeerId(0), &whole).unwrap();
         assert_eq!(tag[..], expected[..16], "length {len}");
@@ -2923,30 +2983,10 @@ fn reference_polyval(key: [u8; 16], body: &[u8]) -> [u8; 16] {
     hash.finalize().into()
 }
 
-/// A session's data key by its definition: the leftmost 16 bytes of HMAC-SHA256 under `key` over the owner-to-client domain block and a 176-byte block of the label, the owner nonce, the client nonce and zeros.
 fn reference_data_key(key: &[u8], owner: [u8; 16], client: [u8; 16]) -> [u8; 16] {
-    reference_data_key_for(ENDPOINT, key, owner, client)
+    super::tag_reference::data_key(key, ENDPOINT, owner, client)
 }
 
-/// [`reference_data_key`] for owner `endpoint`, whose identifier opens the domain block.
-fn reference_data_key_for(
-    endpoint: u32,
-    key: &[u8],
-    owner: [u8; 16],
-    client: [u8; 16],
-) -> [u8; 16] {
-    let mut input = endpoint.to_be_bytes().to_vec();
-    input.push(2);
-    input.extend_from_slice(&[0; 11]);
-    let mut block = [0u8; 176];
-    block[..16].copy_from_slice(b"IMGNET01DATA KEY");
-    block[16..32].copy_from_slice(&owner);
-    block[32..48].copy_from_slice(&client);
-    input.extend_from_slice(&block);
-    hand_hmac(key, &input)[..16].try_into().unwrap()
-}
-
-/// A DATA frame's tag covers its body through the body digest: the tag equals the hand-built HMAC over the domain block, the header's first 176 bytes and the reference POLYVAL of the body under the reference data key, and a changed body fails the tag.
 #[test]
 fn a_data_frame_tag_covers_its_body_through_the_digest() {
     let (owner_ring, client_ring) = rings();
@@ -2971,10 +3011,12 @@ fn a_data_frame_tag_covers_its_body_through_the_digest() {
         Direction::OwnerToClient,
     );
     let data_key = reference_data_key(&KEY, OWNER_NONCE, CLIENT_NONCE);
-    let mut input = vec![0x00, 0xE1, 0x00, 0x01, 2];
-    input.extend_from_slice(&[0; 11]);
-    input.extend_from_slice(&bytes[..176]);
-    input.extend_from_slice(&reference_polyval(data_key, &body));
+    let input = super::tag_reference::mac_input(
+        ENDPOINT,
+        2,
+        &bytes[..176],
+        &reference_polyval(data_key, &body),
+    );
     assert_eq!(bytes[176..192], hand_hmac(&KEY, &input)[..16]);
     let mut changed = bytes.clone();
     changed[HEADER_LEN + 3] ^= 1;
@@ -3030,7 +3072,7 @@ fn owner_and_client_derive_the_same_data_key_per_session() {
     assert_eq!(
         elsewhere,
         Some(reference_polyval(
-            reference_data_key_for(ENDPOINT + 1, &KEY, sessions[0].0, sessions[0].1),
+            super::tag_reference::data_key(&KEY, ENDPOINT + 1, sessions[0].0, sessions[0].1),
             &body
         )),
         "another endpoint's session of the same nonces derives its own key"
@@ -3260,10 +3302,7 @@ fn data_tags_match_the_reference_composition_for_every_length_and_split() {
             &body,
             Direction::OwnerToClient,
         );
-        let mut input = vec![0x00, 0xE1, 0x00, 0x01, 2];
-        input.extend_from_slice(&[0; 11]);
-        input.extend_from_slice(&bytes[..176]);
-        input.extend_from_slice(&expected);
+        let input = super::tag_reference::mac_input(ENDPOINT, 2, &bytes[..176], &expected);
         assert_eq!(
             bytes[176..192],
             hand_hmac(&KEY, &input)[..16],
@@ -3637,8 +3676,7 @@ fn tags_follow_entries(ring: &KeyRing, peers: &[u32], entries: &[KeyEntry<'_>]) 
     let mut encoded = [0u8; HEADER_LEN];
     encode(crc(), &get(3, 1, CLIENT_NONCE), [&[], &[]], &mut encoded).unwrap();
     let input = mac_input_for(&encoded, [&[], &[]], ENDPOINT, Direction::ClientToOwner).unwrap();
-    let mut data = input.domain().to_vec();
-    data.extend_from_slice(input.header);
+    let data = super::tag_reference::mac_input(ENDPOINT, 1, input.header, &[]);
     for (at, principal) in peers.iter().enumerate() {
         let key = entries
             .iter()
@@ -3799,12 +3837,12 @@ pub(super) fn session_header(
 
 /// The bytes a MAC input covers, as one buffer.
 fn mac_bytes(input: &MacInput<'_>) -> Vec<u8> {
-    let mut bytes = input.domain().to_vec();
-    bytes.extend_from_slice(input.header);
-    for piece in input.body {
-        bytes.extend_from_slice(piece);
-    }
-    bytes
+    super::tag_reference::mac_input(
+        input.endpoint,
+        input.direction as u8,
+        input.header,
+        &input.body.concat(),
+    )
 }
 
 /// Tags stay the exact truncated HMAC through the memo: frames of every session kind, both directions, two owner and two client boot nonces and three peers, in an order that alternates memoized and fresh first blocks, tag and verify as the hand-built HMAC predicts, and an input that differs from a memoized first block in one byte of any of its four words takes a fresh block.
@@ -3959,7 +3997,11 @@ fn each_put_kind_from_begin_through_result_keeps_its_own_first_block() {
     for (at, kind) in kinds.into_iter().enumerate() {
         tagged(kind, 7, 1 + at as u64);
     }
-    assert_eq!(fresh() - before, kinds.len(), "one first block a kind");
+    assert_eq!(
+        fresh() - before,
+        kinds.len() + 1,
+        "one first block a kind, and one of the session's data key behind the first PUT DATA"
+    );
     // Two more uploads, their frames interleaved and in reverse kind order.
     for (at, kind) in kinds.into_iter().rev().enumerate() {
         tagged(kind, 8, 20 + at as u64);
@@ -3967,8 +4009,8 @@ fn each_put_kind_from_begin_through_result_keeps_its_own_first_block() {
     }
     assert_eq!(
         fresh() - before,
-        kinds.len(),
-        "every later frame found its kind's block memoized"
+        kinds.len() + 1,
+        "every later frame found its kind's block memoized and the data key kept"
     );
     let before = fresh();
     for (at, kind) in [Kind::PutError, Kind::Error, Kind::PutError]
@@ -4127,8 +4169,8 @@ fn a_session_after_a_rekey_starts_with_an_empty_replay_window() {
     );
 }
 
-/// `count` canonical full-fragment PUT DATA headers, each with its own sequence, index and offset, alternating between two sessions' owner nonces so consecutive inputs differ in their first block; a MAC input pairs one with a body of another length, which the tag covers as given.
-fn put_data_headers(count: usize) -> Vec<[u8; HEADER_LEN]> {
+/// Each header uses READY's kind byte with full-fragment PUT DATA fields so the MAC covers the entire body at any length. Each header has a distinct sequence, index, and offset. Alternating owner nonces from two sessions give consecutive MAC inputs different first blocks.
+fn covered_body_headers(count: usize) -> Vec<[u8; HEADER_LEN]> {
     let fragment = [0; 8192];
     (0..count)
         .map(|at| {
@@ -4151,6 +4193,7 @@ fn put_data_headers(count: usize) -> Vec<[u8; HEADER_LEN]> {
             };
             let mut out = [0; HEADER_LEN];
             encode(crc(), &header, [&fragment, &[]], &mut out).unwrap();
+            out[10] = Kind::Ready as u8;
             out
         })
         .collect()
@@ -4162,9 +4205,12 @@ fn hmac_tags(inputs: &[MacInput<'_>], bodies: &[Vec<u8>]) -> Vec<[u8; 16]> {
         .iter()
         .zip(bodies)
         .map(|(input, body)| {
-            let mut bytes = input.domain().to_vec();
-            bytes.extend_from_slice(input.header);
-            bytes.extend_from_slice(body);
+            let bytes = super::tag_reference::mac_input(
+                input.endpoint,
+                input.direction as u8,
+                input.header,
+                body,
+            );
             hand_hmac(&KEY, &bytes)[..16].try_into().unwrap()
         })
         .collect()
@@ -4183,7 +4229,7 @@ fn many_tags_equal_the_hmac_of_each_input() {
             (0..len).map(|byte| (byte * 7 + at) as u8).collect()
         })
         .collect();
-    let encoded = put_data_headers(bodies.len());
+    let encoded = covered_body_headers(bodies.len());
     for split in [false, true] {
         let inputs: Vec<MacInput<'_>> = bodies
             .iter()
@@ -4302,7 +4348,7 @@ fn many_tags_equal_the_hmac_of_each_input() {
     }
 }
 
-/// Tags `count` PUT DATA inputs through `tag`, each with its own header and a body whose length cycles through empty, short, block and padding boundaries, a whole fragment and one byte short of it, 64 bytes longer on each later cycle, as whole and as split slices; every tag must equal the hand-built HMAC of the input at its position.
+/// The test passes `count` inputs from [`covered_body_headers`] to `tag` with whole and split body slices. Body lengths cover empty and short bodies, block and padding boundaries, and fragments both full and one byte short. Each cycle adds 64 bytes to each length. Each tag must match the hand-built HMAC for the corresponding input.
 fn tags_in_place_match_the_hmac(count: usize, tag: impl Fn(&[MacInput<'_>], &mut [[u8; 16]])) {
     let lengths = [
         0, 1, 16, 55, 56, 63, 64, 65, 119, 120, 100, 4096, 8191, 8192,
@@ -4313,7 +4359,7 @@ fn tags_in_place_match_the_hmac(count: usize, tag: impl Fn(&[MacInput<'_>], &mut
             (0..len).map(|byte| (byte * 5 + at * 11) as u8).collect()
         })
         .collect();
-    let encoded = put_data_headers(count);
+    let encoded = covered_body_headers(count);
     for split in [false, true] {
         let inputs: Vec<MacInput<'_>> = bodies
             .iter()
@@ -4403,7 +4449,7 @@ fn sixteen_full_fragments_tag_in_four_groups_of_four_chains() {
     let bodies: Vec<Vec<u8>> = (0..16)
         .map(|at| (0..8192).map(|byte| (byte * 13 + at) as u8).collect())
         .collect();
-    let encoded = put_data_headers(bodies.len());
+    let encoded = covered_body_headers(bodies.len());
     let inputs: Vec<MacInput<'_>> = bodies
         .iter()
         .zip(&encoded)
@@ -4445,7 +4491,7 @@ fn sixteen_full_fragments_tag_in_four_groups_of_four_chains() {
     );
 }
 
-/// Header-only batches, the shape a poll's control frames take, tag as the hand-built HMAC of each input and allocate nothing. [`KeyRing::tags`] dispatches two GET headers as one pair, three as one group of three chains, five as a group of three chains and a pair, nine as a group of four, a group of three and a pair, and sixteen as four groups of four chains, or as one vector pass on x86_64 with `avx512f`, `avx512bw` and `vpclmulqdq`. Each group runs four steps of its kernel, over two middle blocks, the padding block and the outer block, so on aarch64 with `sha2` the two-, three- and four-chain step counts name the grouping, and a count that hashed one header alone would leave a kernel's steps short. Headers of four kinds in their own memo slots, five in all, tag as a group of three and a pair, and a group mixing GET headers with PUT DATA bodies of 8192 and 1 bytes ends each GET chain on the padding block its empty body assembles.
+/// Poll control frames form header-only batches. On aarch64 with `sha2`, each group runs three kernel steps: one for the middle block, one for the last inner block, and one for the outer block. Dividing the three counters by three gives the numbers of two-, three-, and four-chain groups, respectively. On x86_64 with `avx512f`, `avx512bw`, and `vpclmulqdq`, [`KeyRing::tags`] handles sixteen GET headers in one vector pass.
 #[test]
 fn header_only_batches_tag_as_the_hmac_of_each_input() {
     let (_, client_ring) = rings();
@@ -4462,11 +4508,11 @@ fn header_only_batches_tag_as_the_hmac_of_each_input() {
         .collect();
     let expected = hmac_tags(&inputs, &vec![Vec::new(); inputs.len()]);
     for (count, steps) in [
-        (2, [4, 0, 0]),
-        (3, [0, 4, 0]),
-        (5, [4, 4, 0]),
-        (9, [4, 4, 4]),
-        (16, [0, 0, 16]),
+        (2, [3, 0, 0]),
+        (3, [0, 3, 0]),
+        (5, [3, 3, 0]),
+        (9, [3, 3, 3]),
+        (16, [0, 0, 12]),
     ] {
         let mut tags = vec![[0xA5; 16]; count];
         let allocations = crate::instrument::allocations();
@@ -4509,7 +4555,7 @@ fn header_only_batches_tag_as_the_hmac_of_each_input() {
         hmac_tags(&inputs, &vec![Vec::new(); inputs.len()]),
         "headers of four kinds"
     );
-    let put = put_data_headers(2);
+    let put = covered_body_headers(2);
     let bodies = [Vec::new(), vec![0x3C; 8192], Vec::new(), vec![0x3C]];
     let inputs: Vec<MacInput<'_>> = [&encoded[0], &put[0], &encoded[1], &put[1]]
         .iter()
@@ -4528,7 +4574,7 @@ fn header_only_batches_tag_as_the_hmac_of_each_input() {
     assert_eq!(
         tags.to_vec(),
         hmac_tags(&inputs, &bodies),
-        "GET headers grouped with PUT DATA bodies"
+        "GET headers grouped with covered bodies"
     );
 }
 
@@ -4825,14 +4871,14 @@ pub(super) fn hand_tag(key: &[u8], input: &MacInput<'_>) -> [u8; 16] {
     hand_hmac(key, &mac_bytes(input))[..16].try_into().unwrap()
 }
 
-/// Four PUT DATA headers with bytes distinct by position, so equal bodies at two positions still give distinct MAC inputs.
+/// Position-specific READY headers keep MAC inputs distinct even when bodies match.
 fn positioned_headers() -> [[u8; 176]; 4] {
     std::array::from_fn(|position| {
         let mut header = [0u8; 176];
         for (at, byte) in header.iter_mut().enumerate() {
             *byte = (at as u8).wrapping_mul(37) ^ 0xC3 ^ (position as u8).wrapping_mul(0x4D);
         }
-        header[10] = Kind::PutData as u8;
+        header[10] = Kind::Ready as u8;
         header
     })
 }
@@ -5016,7 +5062,6 @@ fn group_tags_match_both_oracles_over_tail_classes_splits_and_peers() {
     }
 }
 
-/// Two-, three- and four-chain group steps on the aarch64 `sha2` host, counted beside a check against [`KeyRing::tag`] and the hand-built HMAC. After each chain's first block, every chain compresses its two middle header blocks, its body's blocks and padding, then one outer block. Four 8192-byte bodies share 2 + 128 + 1 + 1 = 132 four-chain steps. Four header-only GET inputs share 2 + 1 + 1 = 4, their last inner block the fixed padding block. Four 64-byte bodies share 2 + 1 + 1 + 1 = 5, one whole block and one padding block each. Bodies of 1, 16, 55 and 0 bytes each take one last inner block, 2 + 1 + 1 = 4. Bodies of 8192, 64, 0 and 0 bytes share the two middle blocks, then the long body's first whole block runs beside the 64-byte block for 1 two-chain step and its other 127 run alone through `sha_lanes::lone`; the four padding blocks and the outer blocks then share 2 four-chain steps, 4 in all. Bodies of 8192, 8192, 64 and 0 bytes share the two middle blocks, run their first whole blocks three chains wide for 1 step and the two long bodies' other 127 two chains wide, then share the four padding blocks and the outer blocks: 4 four-chain steps.
 #[test]
 fn four_chain_groups_count_the_steps_their_chains_share() {
     let (owner_ring, _) = rings();
@@ -5037,13 +5082,13 @@ fn four_chain_groups_count_the_steps_their_chains_share() {
         tags = owner_ring.tag_group(std::array::from_fn(|at| (PeerId(0), &get_inputs[at])));
     });
     assert_eq!(tags, Some(expected), "four GET headers");
-    assert_eq!(steps, on_sha2([0, 0, 4]), "four GET headers");
+    assert_eq!(steps, on_sha2([0, 0, 3]), "four GET headers");
     for (lens, want) in [
         ([8192, 8192, 8192, 8192], [0, 0, 132]),
         ([64, 64, 64, 64], [0, 0, 5]),
-        ([8192, 64, 0, 0], [1, 0, 4]),
-        ([8192, 8192, 64, 0], [127, 1, 4]),
-        ([1, 16, 55, 0], [0, 0, 4]),
+        ([8192, 64, 0, 0], [2, 0, 3]),
+        ([8192, 8192, 64, 0], [127, 2, 3]),
+        ([1, 16, 55, 0], [0, 1, 3]),
     ] {
         let inputs: [MacInput<'_>; 4] = std::array::from_fn(|at| MacInput {
             endpoint: ENDPOINT,
@@ -5100,9 +5145,10 @@ fn a_group_of_one_frame_runs_the_one_chain_kernel() {
     );
 }
 
-/// A DATA frame's 16-byte digest body, the shape every GET DATA reply tags, pairs with a header-only START or COMPLETE in either order, and each pair tag equals [`KeyRing::tag`] and the hand-built HMAC. On the aarch64 `sha2` host each pair runs 4 two-chain steps: the two middle header blocks, one last inner block per chain (the digest block beside the empty body's padding block) and the outer block.
+/// Every GET DATA reply carries a 16-byte digest body. On aarch64 with `sha2`, the DATA frame and a header-only START or COMPLETE share three two-chain steps in either order: the first middle header block, the last inner block and the outer block.
 #[test]
 fn a_digest_frame_pairs_with_a_header_only_frame_through_two_chains() {
+    use crate::isa_witness::{Kernel, runs};
     let (owner_ring, _) = rings();
     let encoded = |header: &Header, body: &[u8]| {
         let mut out = [0u8; HEADER_LEN];
@@ -5140,13 +5186,19 @@ fn a_digest_frame_pairs_with_a_header_only_frame_through_two_chains() {
             "{case} alone"
         );
         let mut pair = None;
+        let tails = runs(Kernel::Sha2Tail);
         let steps = lane_steps(|| pair = owner_ring.tag_pair([PeerId(0); 2], [first, second]));
         assert_eq!(pair, Some(expected), "{case}");
-        assert_eq!(steps, on_sha2([4, 0, 0]), "{case}: two-chain steps");
+        assert_eq!(steps, on_sha2([3, 0, 0]), "{case}: two-chain steps");
+        assert_eq!(
+            runs(Kernel::Sha2Tail) - tails,
+            on_sha2([1, 0, 0])[0],
+            "{case}: one tail kernel pass"
+        );
     }
 }
 
-/// Pairs tag as [`KeyRing::tag`] and the hand-built HMAC do, and on the aarch64 `sha2` host count their two-chain steps: two digest bodies and two header-only GET inputs take the two middle header blocks, one last inner block and the outer block, 4 steps; two 8192-byte bodies take 2 + 128 + 1 + 1 = 132. A body of 8192 bytes beside a header-only GET shares the middle blocks, then runs its whole blocks alone, then pairs its padding block with the GET's padding block and the outer blocks: 4 steps.
+/// On aarch64 with `sha2`, each three-step pair shares the first middle header block, the last inner block and the outer block. Two 8192-byte bodies share 132 two-chain steps: two middle header blocks, 128 body blocks, the last inner block and the outer block.
 #[test]
 fn pairs_of_shared_shapes_count_their_two_chain_steps() {
     let (owner_ring, _) = rings();
@@ -5185,22 +5237,26 @@ fn pairs_of_shared_shapes_count_their_two_chain_steps() {
         header: &headers[at],
         body: [&bodies[at], &[]],
     });
-    for (pair, steps, case) in [
+    use crate::isa_witness::{Kernel, runs};
+    for (pair, steps, tails, case) in [
         (
             [&digest_inputs[0], &digest_inputs[1]],
-            4,
+            3,
+            1,
             "two digest bodies",
         ),
-        ([&get_inputs[0], &get_inputs[1]], 4, "two GET headers"),
-        ([&long[0], &long[1]], 132, "two 8192-byte bodies"),
+        ([&get_inputs[0], &get_inputs[1]], 3, 1, "two GET headers"),
+        ([&long[0], &long[1]], 132, 0, "two 8192-byte bodies"),
         (
             [&long[0], &get_inputs[1]],
-            4,
+            3,
+            0,
             "8192 bytes beside a GET header",
         ),
         (
             [&get_inputs[0], &long[1]],
-            4,
+            3,
+            0,
             "a GET header beside 8192 bytes",
         ),
     ] {
@@ -5211,9 +5267,15 @@ fn pairs_of_shared_shapes_count_their_two_chain_steps() {
             "{case} alone"
         );
         let mut tags = None;
+        let passes = runs(Kernel::Sha2Tail);
         let counted = lane_steps(|| tags = owner_ring.tag_pair([PeerId(0); 2], pair));
         assert_eq!(tags, Some(expected), "{case}");
         assert_eq!(counted, on_sha2([steps, 0, 0]), "{case}: two-chain steps");
+        assert_eq!(
+            runs(Kernel::Sha2Tail) - passes,
+            on_sha2([tails, 0, 0])[0],
+            "{case}: tail kernel passes"
+        );
     }
 }
 
@@ -5242,7 +5304,7 @@ fn put_datagram(ring: &KeyRing, len: u32, sequence: u64, forged: bool) -> Vec<u8
     bytes
 }
 
-/// When either frame of a pair, or any frame of a group, fails its principal or key-epoch check, each frame gets the result [`KeyRing::authenticate`] gives it alone and no frame reaches a two-, three- or four-chain kernel; a pair of admitted GET headers runs 4 two-chain steps on the aarch64 `sha2` host.
+/// When either frame of a pair, or any frame of a group, fails its principal or key-epoch check, each frame gets the result [`KeyRing::authenticate`] gives it alone and no frame reaches a two-, three- or four-chain kernel; a pair of admitted GET headers runs 3 two-chain steps on the aarch64 `sha2` host.
 #[test]
 fn a_refused_frame_sends_its_pair_or_group_through_single_verification() {
     let (owner_ring, client_ring) = rings();
@@ -5330,14 +5392,13 @@ fn a_refused_frame_sends_its_pair_or_group_through_single_verification() {
     assert!(ra.is_ok() && rb.is_ok());
     assert_eq!(
         steps,
-        on_sha2([4, 0, 0]),
+        on_sha2([3, 0, 0]),
         "the admitted pair runs two chains"
     );
 }
 
-/// Verification hints every line of each PUT DATA frame's body once, alone, in a pair and in a group: 128 lines for 8192 bytes and 1 for a single byte alone, 128 + 1 = 129 for that pair, and 128 + 1 + 1 + 64 = 194 for a group of 8192, 1, 64 and 4096 bytes. Groups of two over every ordered pair of honest and forged frames, and groups of four drawn from them, give each frame the result [`KeyRing::authenticate`] gives it, and each forged frame, its last body byte flipped after sealing, fails alone with `AuthError::Tag`.
 #[test]
-fn verification_hints_each_body_line_once_and_groups_match_single_results() {
+fn verification_hints_only_a_hashed_body_and_groups_match_single_results() {
     let (owner_ring, client_ring) = rings();
     let hints = || crate::storage::prefetch::READ_HINTS.with(std::cell::Cell::get);
     let lens = [8192u32, 1, 64, 4096];
@@ -5350,7 +5411,7 @@ fn verification_hints_each_body_line_once_and_groups_match_single_results() {
         .map(|(sequence, len)| put_datagram(&client_ring, len, sequence, true))
         .collect();
     let frames: Vec<Frame<'_>> = honest.iter().map(|bytes| parsed(bytes)).collect();
-    for (frame, lines) in frames.iter().zip([128, 1]) {
+    for frame in &frames[..2] {
         let before = hints();
         assert!(
             owner_ring
@@ -5359,7 +5420,7 @@ fn verification_hints_each_body_line_once_and_groups_match_single_results() {
         );
         assert_eq!(
             hints() - before,
-            lines,
+            0,
             "{} bytes alone",
             frame.header().body_len
         );
@@ -5372,7 +5433,7 @@ fn verification_hints_each_body_line_once_and_groups_match_single_results() {
         Direction::ClientToOwner,
     );
     assert!(ra.is_ok() && rb.is_ok());
-    assert_eq!(hints() - before, 129, "8192 and 1 bytes in a pair");
+    assert_eq!(hints() - before, 0, "8192 and 1 bytes in a pair");
     let before = hints();
     let results = owner_ring.authenticate_group(
         std::array::from_fn::<_, 4, _>(|at| (&frames[at], PeerId(0))),
@@ -5380,11 +5441,29 @@ fn verification_hints_each_body_line_once_and_groups_match_single_results() {
         Direction::ClientToOwner,
     );
     assert!(results.iter().all(Result::is_ok));
-    assert_eq!(
-        hints() - before,
-        194,
-        "8192, 1, 64 and 4096 bytes in a group"
+    assert_eq!(hints() - before, 0, "8192, 1, 64 and 4096 bytes in a group");
+    let hello = Bootstrap {
+        tenure: None,
+        peer: PeerId(0),
+        kind: Kind::Hello,
+        owner_nonce: [0; 16],
+        client_nonce: CLIENT_NONCE,
+        epoch: 0,
+        caps: CAPS,
+        sequence: 1,
+    };
+    let hello = bootstrap_datagram(&client_ring, PeerId(0), &hello, Direction::ClientToOwner);
+    let before = hints();
+    assert!(
+        authenticate(
+            &owner_ring,
+            &parsed(&hello),
+            PeerId(0),
+            Direction::ClientToOwner
+        )
+        .is_ok()
     );
+    assert_eq!(hints() - before, 1, "a HELLO's eight body bytes");
     let cases: Vec<Frame<'_>> = honest
         .iter()
         .chain(&forged)
@@ -5461,9 +5540,9 @@ fn group_and_pair_tagging_and_verification_allocate_nothing() {
     assert!(verified.iter().all(Result::is_ok) && ra.is_ok() && rb.is_ok());
 }
 
-/// Every version 3 vector's tag is the truncated HMAC-SHA256 of the domain block, the header and the whole body (DATA: its digest), which single authentication and the sender's MAC input reproduce. Changing one body byte of READY or an ownership kind, to a value that still parses, fails the tag through both single and grouped authentication.
+/// Each version 4 vector carries the reference tag. For READY, DATA, and ownership vectors, single and grouped authentication both return `AuthError::Tag` after a one-byte body change that preserves parseability.
 #[test]
-fn v3_fixed_tags_cover_ready_tenure_and_every_ownership_body_in_single_and_group_paths() {
+fn v4_fixed_tags_cover_ready_tenure_and_every_ownership_body_in_single_and_group_paths() {
     for (name, bytes) in super::frame::tests::vectors() {
         let frame = parsed(&bytes);
         let direction = frame.header().kind.direction();
@@ -5478,26 +5557,29 @@ fn v3_fixed_tags_cover_ready_tenure_and_every_ownership_body_in_single_and_group
             &mut budget,
         )
         .unwrap();
-        if frame.header().kind == Kind::Data {
-            let mut h = frame.header();
-            h.tag = [0; 16];
-            let data = sealed(&ring, PeerId(0), &h, frame.raw_body(), direction);
-            let data = parsed(&data);
-            let digest = reference_polyval(
-                reference_data_key_for(ENDPOINT, &KEY, h.owner_nonce, h.client_nonce),
-                data.raw_body(),
-            );
-            let mut input = vec![0x00, 0xe1, 0x00, 0x01, direction as u8];
-            input.extend_from_slice(&[0; 11]);
-            input.extend_from_slice(data.authenticated());
-            input.extend_from_slice(&digest);
-            assert_eq!(data.header().tag, &hand_hmac(&KEY, &input)[..16], "{name}");
+        let digested = match frame.header().kind {
+            Kind::Data => Some(super::tag_reference::data_tag(
+                &KEY,
+                ENDPOINT,
+                frame.authenticated(),
+                frame.raw_body(),
+            )),
+            Kind::PutData => Some(super::tag_reference::put_data_tag(
+                &KEY,
+                ENDPOINT,
+                frame.authenticated(),
+                frame.raw_body(),
+            )),
+            _ => None,
+        };
+        if let Some(reference) = digested {
+            assert_eq!(frame.header().tag, reference, "{name}");
             assert!(
-                ring.authenticate(&data, PeerId(0), ENDPOINT, direction)
+                ring.authenticate(&frame, PeerId(0), ENDPOINT, direction)
                     .is_ok(),
                 "{name}"
             );
-            let mut changed = sealed(&ring, PeerId(0), &h, frame.raw_body(), direction);
+            let mut changed = bytes.clone();
             changed[HEADER_LEN] ^= 1;
             let altered = parsed(&changed);
             assert_eq!(
@@ -5507,7 +5589,7 @@ fn v3_fixed_tags_cover_ready_tenure_and_every_ownership_body_in_single_and_group
                 "{name}"
             );
             let group = ring.authenticate_group(
-                [(&data, PeerId(0)), (&altered, PeerId(0))],
+                [(&frame, PeerId(0)), (&altered, PeerId(0))],
                 ENDPOINT,
                 direction,
             );
@@ -5515,10 +5597,12 @@ fn v3_fixed_tags_cover_ready_tenure_and_every_ownership_body_in_single_and_group
             assert_eq!(group[1].as_ref().err(), Some(&AuthError::Tag), "{name}");
             continue;
         }
-        let mut input = vec![0x00, 0xe1, 0x00, 0x01, direction as u8];
-        input.extend_from_slice(&[0; 11]);
-        input.extend_from_slice(frame.authenticated());
-        input.extend_from_slice(frame.raw_body());
+        let input = super::tag_reference::mac_input(
+            ENDPOINT,
+            direction as u8,
+            frame.authenticated(),
+            frame.raw_body(),
+        );
         assert_eq!(frame.header().tag, &hand_hmac(&KEY, &input)[..16], "{name}");
         assert!(
             ring.authenticate(&frame, PeerId(0), ENDPOINT, direction)
@@ -5565,23 +5649,28 @@ fn v3_fixed_tags_cover_ready_tenure_and_every_ownership_body_in_single_and_group
     }
 }
 
-/// HELLO, CHALLENGE, CONFIRM, READY, a GET and an ERROR each refuse at parse as an unknown version in their
-/// authentic version 2 copy, so no frame exists to hand to either session table; the version 3 copy of each then runs
-/// the handshake and admits the GET and the ERROR, and both reports count one activation and nothing else.
 #[test]
-fn version_2_frames_refuse_at_parse_before_either_session_table() {
+fn frames_of_another_version_refuse_at_parse_before_either_session_table() {
     let (owner_ring, client_ring) = rings();
     let mut owner = sessions(Role::Owner, OWNER_NONCE, 2);
     let mut client = sessions(Role::Client, CLIENT_NONCE, 1);
     let to_owner = Direction::ClientToOwner;
     let to_client = Direction::OwnerToClient;
     let refused = |ring: &KeyRing, bytes: &[u8], direction: Direction| {
-        let recast =
-            super::frame_tests::recast_to_version_2(ring, PeerId(0), ENDPOINT, bytes, direction);
-        assert_eq!(
-            parse(crc(), &recast, false).err(),
-            Some(FrameError::Version { found: 2 })
-        );
+        for version in [2, 3, 5] {
+            let recast = super::frame_tests::recast_to_version(
+                ring,
+                PeerId(0),
+                ENDPOINT,
+                bytes,
+                direction,
+                version,
+            );
+            assert_eq!(
+                parse(crc(), &recast, false).err(),
+                Some(FrameError::Version { found: version })
+            );
+        }
     };
 
     let hello = client.hello(PeerId(0)).unwrap();
@@ -5830,12 +5919,12 @@ fn admit_newest_takes_only_the_newest_frame_and_a_client_admits_wrong_owner_alon
 /// The signed INVALIDATE, INVALIDATED and versioned PUT BEGIN vectors authenticate, and a flipped interval or
 /// version byte, resealed so the header crc holds, fails the tag.
 #[test]
-fn v3_tags_cover_the_version_and_interval_fields() {
+fn v4_tags_cover_the_version_and_interval_fields() {
     let mut budget = EngineBudget::new(1 << 20);
     for (name, flips) in [
-        ("v3-invalidate", &[79, 111][..]),
-        ("v3-invalidated", &[79, 111][..]),
-        ("v3-put-begin-versioned", &[111][..]),
+        ("v4-invalidate", &[79, 111][..]),
+        ("v4-invalidated", &[79, 111][..]),
+        ("v4-put-begin-versioned", &[111][..]),
     ] {
         let bytes = super::frame::tests::vector(name);
         let frame = parsed(&bytes);
