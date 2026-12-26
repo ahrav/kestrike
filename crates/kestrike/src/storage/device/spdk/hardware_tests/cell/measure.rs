@@ -1016,10 +1016,42 @@ fn unmarked(state: &Path, mark: Result<Option<File>, Unclaimed>) -> Result<(), U
 
 const ANOTHER_RUN: &str = "the state directory is of another run, cycle, size or device";
 
+/// `displaced` scans up to `budget` entries in `state` and returns the first qualifying `cell-identity.<pid>.aside`
+/// name. `<pid>` is a positive decimal `u32` without leading zeros. With `Some(mark)`, a matching name qualifies when
+/// `state::installed(&state.join(name), mark)` returns an error; with `None`, every matching name qualifies.
+///
+/// # Errors
+///
+/// `displaced` propagates errors from `fs::read_dir` and the budgeted iterator.
+pub(crate) fn displaced(
+    state: &Path,
+    mark: Option<&File>,
+    budget: usize,
+) -> io::Result<Option<String>> {
+    let taken = |name: &str| {
+        let pid = name.strip_prefix(super::record::IDENTITY)?;
+        let pid = pid.strip_prefix('.')?.strip_suffix(".aside")?;
+        let plain = !pid.starts_with('0') && pid.bytes().all(|byte| byte.is_ascii_digit());
+        plain.then(|| pid.parse::<u32>().ok()).flatten()
+    };
+    for entry in super::exercise::budgeted(fs::read_dir(state)?, budget) {
+        let name = entry?.file_name();
+        let Some(name) = name.to_str().filter(|name| taken(name).is_some()) else {
+            continue;
+        };
+        if !mark.is_some_and(|mark| state::installed(&state.join(name), mark).is_ok()) {
+            return Ok(Some(name.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
 /// `admitted_by` reads the mark by [`claim_mark`] before it reads the identity. An error from `held()`, an identity of
 /// another line and a reused binding with no identity take precedence over the mark's result and leave the mark
-/// untouched. `admitted_by` calls [`unmarked`] when the identity matches `line` or when the identity is absent and
-/// `step != Binding::Reuse`.
+/// untouched. When [`claim_mark`] returns `Ok`, `admitted_by` returns `Refused` before it calls [`unmarked`] if
+/// [`displaced`] returns a name or an error. For an eligible identity (a match for `line`, or an absent identity with
+/// `step != Binding::Reuse`), `admitted_by` calls [`unmarked`] if [`claim_mark`] returns an error or [`displaced`]
+/// returns `Ok(None)`.
 pub(crate) fn admitted_by(
     state: &Path,
     line: &str,
@@ -1040,6 +1072,13 @@ pub(crate) fn admitted_by(
             return Err(Unclaimed::Refused(why.to_owned()));
         }
         _ => {}
+    }
+    if let Ok(mark) = &mark {
+        let budget = super::exercise::SCAN_ENTRIES;
+        if let Some(name) = displaced(state, mark.as_ref(), budget).map_err(failed)? {
+            let why = "holds an identity that a removal took aside and did not return";
+            return Err(stated(format!("{name} {why}")));
+        }
     }
     unmarked(state, mark)?;
     if standing.is_some() {

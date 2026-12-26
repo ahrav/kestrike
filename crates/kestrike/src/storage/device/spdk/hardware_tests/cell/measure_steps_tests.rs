@@ -3507,6 +3507,80 @@ fn killed(dir: &Path, line: &str) {
     assert_eq!(killed_at(ended), "killed behind the identity's link");
 }
 
+/// When a removal fails to rename an identity back, the distinct identity at the aside name blocks admission regardless of whether `cell-identity.tmp` exists. Admission preserves the single-link mark if present and succeeds once both entries are gone.
+#[test]
+fn the_admission_refuses_beside_an_identity_that_a_removal_took_aside_and_keeps_the_mark() {
+    use super::measure::displaced;
+    let inputs = inputs(Scratch::new().path());
+    let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
+    let other = identity(&inputs.base(), "vol0abd", "nvme1n1");
+    let aside = "cell-identity.4194304.aside";
+    let refused = |name: &str| {
+        let why = "holds an identity that a removal took aside and did not return";
+        Err(Unclaimed::Refused(format!(
+            "KESTRIKE_CELL_STATE: {name} {why}"
+        )))
+    };
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    cut(dir, &line);
+    let mark = identity_of(&dir.join("cell-identity.tmp"));
+    std::fs::write(dir.join(aside), &other).unwrap();
+    assert_eq!(
+        admitted(dir, &line, Binding::Bind),
+        refused(aside),
+        "a mark of one link"
+    );
+    assert_eq!(entries(dir), [aside, "cell-identity.tmp"]);
+    assert_eq!(
+        identity_of(&dir.join("cell-identity.tmp")),
+        mark,
+        "the mark stays"
+    );
+    std::fs::remove_file(dir.join("cell-identity.tmp")).unwrap();
+    assert_eq!(
+        admitted(dir, &line, Binding::Bind),
+        refused(aside),
+        "no mark"
+    );
+    assert_eq!(entries(dir), [aside], "and nothing is claimed");
+    std::fs::remove_file(dir.join(aside)).unwrap();
+    assert_eq!(admitted(dir, &line, Binding::Bind), Ok(()));
+    assert_eq!(entries(dir), ["cell-identity"]);
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    cut(dir, &line);
+    for unformed in [
+        "cell-identity.aside",
+        "cell-identity.04.aside",
+        "cell-identity.4294967296.aside",
+    ] {
+        std::fs::write(dir.join(unformed), &other).unwrap();
+    }
+    let held = File::open(dir.join("cell-identity.tmp")).unwrap();
+    assert_eq!(
+        displaced(dir, Some(&held), 4).unwrap(),
+        None,
+        "no removal's name"
+    );
+    std::fs::hard_link(dir.join("cell-identity.tmp"), dir.join(aside)).unwrap();
+    assert_eq!(
+        displaced(dir, Some(&held), 5).unwrap(),
+        None,
+        "a link of the mark"
+    );
+    assert_eq!(displaced(dir, None, 5).unwrap().as_deref(), Some(aside));
+    let over = displaced(dir, Some(&held), 4).unwrap_err();
+    assert_eq!(over.kind(), io::ErrorKind::QuotaExceeded, "{over}");
+    assert_eq!(
+        admitted(dir, &line, Binding::Bind),
+        unresolved(),
+        "the mark's own second link"
+    );
+}
+
 #[test]
 fn a_custody_mark_s_cleanup_behind_a_failed_directory_sync_removes_its_own_mark_alone() {
     use super::binding::{RecordStep, Scripted};

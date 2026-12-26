@@ -305,6 +305,10 @@ device that reaches the mark exits 1 the same way, until the operator on the rig
 mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A cell-identity
 of another device or inode number stays, and where a mappings record of this boot stands the operator removes the
 mark alone: a start that finds a bound volume and no identity record exits 2.
+Ahead of a one-link mark's removal, and where no mark stands, start lists the state directory, at most 16384
+entries, and exits 2 while an entry cell-identity.<pid>.aside stands that is another file than the mark, an
+identity that a removal took from cell-identity and did not return, and where that listing fails or holds more
+entries; the mark and the entry stay until the operator on the rig at rest removes that entry.
 start exits 1 where the test executable's path is unreadable or not UTF-8.
 start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
 SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.

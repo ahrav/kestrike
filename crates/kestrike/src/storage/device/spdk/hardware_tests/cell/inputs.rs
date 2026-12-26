@@ -400,7 +400,12 @@ directory, or the operator on the rig at rest, removes the entry of the mark's d
 those two names and then the mark. A cell-identity of another device or inode number stays. Where a mappings
 record of this boot stands in the state directory, the operator removes the mark alone and leaves cell-identity:
 a command that finds a bound volume and no identity record refuses the state directory with exit 2. The next
-command that goes on to claim or admit removes a mark with one link.";
+command that goes on to claim or admit removes a mark with one link.
+Ahead of that removal, and where no mark stands, the command lists the state directory, at most 16384 entries,
+and refuses it with exit 2 while an entry cell-identity.<pid>.aside stands that is another file than the mark:
+an identity that a removal took from cell-identity and did not return. A listing that fails or holds more
+entries refuses the same way. The mark and the entry stay until the cell's pass that empties the state
+directory, or the operator on the rig at rest, removes that entry.";
 
 pub(crate) const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const MAX_LIMIT_S: u64 = 604_800;
