@@ -3095,8 +3095,8 @@ What the read does not see:
   A release needs step 3's verified result for this binding as well: on the present boot
   the bind of `{bind_state_dir}` printed `bound` and exited 0, its read of the record and its devices printed
   the lines of step 3's Expected invariant for this volume and this address, each with the value it read, no
-  item of step 3's Deviation
-  stands open on it, and no bind and no release of `{bind_state_dir}` ran since that read. A line of that
+  item of step 3's Deviation other than the one that sent the refused attach here
+  stands open on the binding, and no bind and no release of `{bind_state_dir}` ran since that read. A line of that
   read that holds `no answer inside the read's bound` or `unread:` in a value's place is a read that was not
   made, under its `driver:` or `override:` label and at the inspector's exit 0 as well. It needs as well
   that the directory, its record and the device's assignment are vouched unreplaced from that read through
@@ -3178,7 +3178,7 @@ What the read does not see:
   - No custody notice and no owner process, a refusal this step makes a release for, and step 3's verified
     result does not stand for this binding: its read of the record and its devices was not made on the present
     boot, printed other lines than the Expected invariant's or a line of no answer in a value's place, an item
-    of step 3's Deviation stands open,
+    of step 3's Deviation other than the one that sent the refused attach here stands open on the binding,
     a bind or a release of `{bind_state_dir}` ran since that read, or the directory, its record and the
     device's assignment are not vouched unreplaced, inside the clock's bound, from that read through the
     release's return. Run no
