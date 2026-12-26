@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-attempt-over-dated-by-the-next-survey",
+  "kind": "contract-change",
+  "changed": "The count behind a loss attempt starts at the start of the survey that follows the one that saw the attempt's end, where it started at the start of the survey that saw it. A shard whose records a loop first reads behind an attempt takes the same count, and the count lasts while the volume is active, behind a takeover and a transfer as well. No attach entry goes out while the end is pending. An attach entry and a designation refuse where the receipt moved behind the survey that planned them, and a host takes no role ahead of that count on an entry that stood when the end was dated.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "A survey that stands still ahead of its receipt read could spend the whole count before a peer's detach went out, a first read behind an attempt had no count, and an owner that a batch detached with no end of his entry could take his shard back on that entry with the detach outstanding. a_new_entry_behind_an_attempt_waits_from_the_survey_behind_the_one_that_saw_its_end measures the gap behind the request for a whole watch, an omitted shard, an unread record and a survey that stands still. an_owner_whose_instance_an_attempt_detached_takes_no_role_ahead_of_the_settle_behind_it hands a shard over and back under a late detach, for a planted listing and for a tick with one call left. That a request acts within the settle time is REQUEST-SETTLE of docs/storage-assumptions.md, which no run proves."
+  }
+}

@@ -1099,7 +1099,8 @@ of either loop outlast its tick, with no restart, no abandon and no wait
 ahead of the fence (`LOSS_FENCE_STALLED`). `loss-fence-late` lets a step
 outlast it ahead of its witness's read as well (`Lates`), holds each new origin
 pending (`Pends`) and runs the clock to tick 4, with no binder, no abandon and
-no wait ahead of the fence (`LOSS_FENCE_LATE`). `loss-fence-turning` checks the
+no wait ahead of the fence (`LOSS_FENCE_LATE`); it also checks
+`LfNoFlipBehindLateWitness`, which holds at that bound. `loss-fence-turning` checks the
 same bounds with the loss evidence turning (`LOSS_FENCE_TURNING`), the
 configuration under which the model's earlier origin on a moved read, that
 survey's time, violates `FlipBehindDetaches` in 27 states. The liveness pair
@@ -1297,9 +1298,9 @@ The model abstracts these things, and each bounds what a pass shows:
     that stands still between that last read and the send is held by no check,
     and the request's one deadline starts just before its send
     (`fn send` in `crates/kestrike-aws/src/ec2/actions.rs`).
-  - `Reconciler::barred_stands` rereads the receipt and the shard record, and
-    the displaced volume's record for a takeover's mark, ahead of each request,
-    and stops the batch where either version moved or the mark stands. A loop
+  - `Reconciler::barred_stands` rereads the receipt, the shard record and the
+    displaced volume's record ahead of each request, and stops the batch where
+    one of the three stands past the version the barrier wrote. A loop
     can settle over clean listings with no write of any of the three, so the
     reread passes until that loop's flip commits. At most one request of the
     paused batch goes out behind the commit, the one whose reread stood ahead
@@ -1516,9 +1517,11 @@ The model abstracts these things, and each bounds what a pass shows:
   `loss-fence-late`, to tick 4, reaches a flip behind the flipping loop's own
   detach of tick 1, and none behind a detach of tick 2 or later. It reaches no
   flip whose fence read its witness later than its survey and behind another
-  loop's detach: the pending origin puts the earliest one at tick 5. So the
-  case shows that no such flip stands inside that detach's settle by tick 4,
-  and nothing of a flip behind it.
+  loop's detach: the case checks `LfNoFlipBehindLateWitness`, whose ghost
+  `behind` records each such read, and the property holds to tick 4. The
+  pending origin puts the earliest such flip at tick 5. So the case shows
+  that no such flip stands inside that detach's settle by tick 4, and nothing
+  of a flip behind it.
 - A pending origin stands in `loss-fence-late` alone. A fence made fresh, or
   made again over a moved version, takes no first listing until its loop's
   next survey raises the origin to that survey's time plus a tick (`Unkept`,
@@ -1527,10 +1530,10 @@ The model abstracts these things, and each bounds what a pass shows:
   reaches such a flip and keeps `Safety`; no lane holds it, since the loss
   fence's cases already pass the lane's allowance on its runner class. The
   configuration is the one the runner writes for `loss-fence-late`, with
-  `MaxTime = 5`; with the line `PROPERTY LfNoFlipBehindLateWitness` added, TLC
-  reports that property violated by a trace of 27 states whose last step is
-  `Land`, and without the line it finds no error in 9,085,804 distinct states
-  (the tlaplus `v1.8.0` build of 2026-12-24). The other cases leave it out
+  `MaxTime = 5`: TLC reports `LfNoFlipBehindLateWitness` violated by a trace of
+  27 states whose last step is `Land`, and without that property it finds no
+  error in 9,085,804 distinct states (the tlaplus `v1.8.0` build of
+  2026-12-24). The other cases leave the pending origin out
   (`Pends = 0`): their fences take a first listing a survey ahead of the
   code's, and a flip falls inside tick 3. A step that outlasts its tick
   between the survey and its witness's read is outside every other case. No

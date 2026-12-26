@@ -270,9 +270,9 @@ At(l) == now - late[l]
 
 Settled(l) == kept[l] \in Nat /\ At(l) >= kept[l] + Settle
 
-\* The earliest flip behind such a read stands at tick 5, so a run whose
-\* clock ends before that tick keeps the ghost false.
-Behind(l) == MaxTime > 4 /\ dmax > At(l)
+\* The time of the last detach any loop sent is later than the time of the
+\* survey loop `l`'s step belongs to.
+Behind(l) == dmax > At(l)
 
 \* The loss stage's bound has passed for loop `l` (FENCE-STAGE,
 \* `ZoneLoop::stage_past`): a wait ahead of the fence and a return behind
