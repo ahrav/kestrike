@@ -570,9 +570,9 @@ pub(crate) fn predecessors<'a>(
     }
 }
 
-/// The variables the lane sets in a case's environment itself, in the order the check refuses them:
-/// the episode's name, and the SHA-256 the lane recorded of the case's mappings file ahead of the
-/// case.
+/// The variables the lane sets in a case's environment and takes as no input, in the order the check
+/// refuses them: the episode's name, and the SHA-256 the lane recorded of the case's mappings file
+/// ahead of the case.
 const LANE_SET: [&str; 2] = ["KESTRIKE_EPISODE", "KESTRIKE_RECORD_SHA256"];
 
 /// The checks of one case, in order; `env` is its role's `env`, where the role holds one.

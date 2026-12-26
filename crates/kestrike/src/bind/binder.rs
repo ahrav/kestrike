@@ -26,12 +26,12 @@
 //! expects. The release compares it with the digest of its locked read
 //! directly behind that read. Where the two differ, the release returns
 //! `BindError::RecordChanged` with its own state directory, ahead of every
-//! device lock, driver write, network restore and unlink: a release that is
-//! given an expected digest changes no driver, network state or record
-//! unless the record it decoded under the owner lock has that digest.
-//! `release`, `release_kept` and `kestrike-bind` give no expected digest,
-//! and each releases the record its state directory holds at its locked
-//! read.
+//! device lock, driver write, network restore and the record's unlink: a
+//! release that is given an expected digest changes no driver, network
+//! state or record unless the record it decoded under the owner lock has
+//! that digest. `release`, `release_kept` and `kestrike-bind` give no
+//! expected digest, and each releases the record its state directory holds
+//! at its locked read.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
@@ -2017,9 +2017,11 @@ impl<K: Kernel> Binder<K> {
     ///
     /// A caller that gives the digest of its own read as `expected` has the release hold the two equal:
     /// the release compares `expected` with the digest of its locked read directly behind that read, ahead
-    /// of the host's instance and boot, of every device lock and of every write. Where they differ it
-    /// returns `RecordChanged` with this binder's state directory and leaves each driver, the network
-    /// state and the record as they were, so it restores or clears no record but the one its caller read.
+    /// of the host's instance and boot, of every device lock, driver write and network restore and of the
+    /// record's unlink. Where they differ it returns `RecordChanged` with this binder's state directory and
+    /// leaves each driver, the network state and the record as they were, so it restores or clears no
+    /// record but the one its caller read. The owner lock's sweep of staging entries stands ahead of that
+    /// read, as for every release, so a release that refuses here has made it.
     pub(crate) fn release_digested(
         &self,
         others: &[PathBuf],

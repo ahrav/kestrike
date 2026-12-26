@@ -7498,10 +7498,13 @@ fn a_release_returns_the_sha256_of_the_record_bytes_it_decoded_under_the_owner_l
     assert!(!path.exists(), "the release removed its record");
 }
 
-/// The hardware release case holds two digests: the one of the read it selects its device from and the one
-/// its release returns. Where other bytes replace the record between such a read and the release's read under
-/// the owner lock, the two differ, and the release's is the digest a read of the replacement's bytes returns.
-/// The replacement is the bound record with its first line last: other bytes that decode to the same record.
+/// A release that is given no expected digest consumes the record its locked read decodes. A caller of such
+/// a release holds two digests: the one of its own read of the record and the one the release returns. Where
+/// other bytes replace the record between such a read and the release's read under the owner lock, the two
+/// differ, and the release's is the digest a read of the replacement's bytes returns. The hardware release
+/// case gives its releases the digest of its own read, and a release that is given one refuses the
+/// replacement. The replacement here is the bound record with its first line last: other bytes that decode
+/// to the same record.
 #[test]
 fn a_record_replaced_behind_a_caller_s_read_gives_the_release_the_replacement_s_sha256() {
     let fixture = Fixture::new(4096);

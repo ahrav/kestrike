@@ -55,12 +55,12 @@ const NOIOMMU_IOMMU: libc::c_ulong = 8;
 /// the digest of its selection read to equal that variable. It gives the
 /// variable's value to both releases as the digest they expect, so each
 /// acts on a record of that digest alone and returns
-/// `BindError::RecordChanged`, with no lock of a device taken and nothing
-/// written, for a record of another: the refusal the case expects is
-/// `VfioInUse` for that record, and the second line's digest is the
-/// variable's. That the variable held the digest the lane recorded, and
-/// that the two events in the observer's log carry it, is left to whoever
-/// judges the lane's record.
+/// `BindError::RecordChanged` for a record of another, ahead of every
+/// device lock, driver write, network restore and the record's unlink: the
+/// refusal the case expects is `VfioInUse` for that record, and the second
+/// line's digest is the variable's. That the variable held the digest the
+/// lane recorded, and that the two events in the observer's log carry it,
+/// is left to whoever judges the lane's record.
 #[test]
 #[ignore = "needs root, the approved kernel and a disposable device bound into KESTRIKE_RELEASE_STATE_DIR"]
 fn a_device_only_holder_refuses_release() {
