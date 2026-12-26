@@ -11,7 +11,8 @@
 use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -478,6 +479,50 @@ fn a_kernel_that_forwards_the_listing_primitive_has_each_listing_form_judged_wit
     assert!(received >= earliest, "{received:?} < {earliest:?}");
     assert_eq!(line, "neigh show\n");
     assert_eq!(children(), before, "each tool is reaped");
+}
+
+/// A kernel that forwards its run that holds a file to the real runner
+/// starts a program that holds that file. The case locks a file of its
+/// own and runs `sh` through [`Forwarding`] with it: the program prints
+/// what its own descriptor of the case's number lists, and that is one
+/// `flock` of the locked file's inode. A program started without the file
+/// has no descriptor of that number, or one of another file, which lists
+/// no lock of that inode.
+#[test]
+fn a_kernel_that_forwards_the_run_that_holds_a_file_starts_a_program_that_holds_it() {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let name = format!("kestrike-held-{}-{}", std::process::id(), stamp.as_nanos());
+    let path = std::env::temp_dir().join(name);
+    let file = fs::File::create_new(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    file.lock().unwrap();
+    let inode = file.metadata().unwrap().ino().to_string();
+    let own = format!(
+        "while read -r line; do echo \"$line\"; done < /proc/$$/fdinfo/{}",
+        file.as_raw_fd()
+    );
+    let before = children();
+    let printed = Forwarding
+        .run_holding("sh", &["-c", &own], "", file.as_fd())
+        .map_err(|error| error.kind());
+    // A lock line reads `lock: <n>: FLOCK ADVISORY WRITE <pid> <major>:<minor>:<inode> 0 EOF`.
+    let flocks = |printed: &String| {
+        let flock = |line: &&str| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let file = words.iter().rev().nth(2);
+            words.first() == Some(&"lock:")
+                && words.get(2) == Some(&"FLOCK")
+                && file.and_then(|file| file.rsplit(':').next()) == Some(inode.as_str())
+        };
+        printed.lines().filter(flock).count()
+    };
+    assert_eq!(
+        printed.as_ref().map(flocks),
+        Ok(1),
+        "(the `flock` lines of the locked file's inode that the program's own descriptor lists): \
+         {printed:?} for inode {inode}"
+    );
+    assert_eq!(children(), before, "the tool is reaped");
 }
 /// each inside the production envelope: 1 MiB of each stream, 30 seconds
 /// from spawn and 5 seconds of reaping after a kill.
