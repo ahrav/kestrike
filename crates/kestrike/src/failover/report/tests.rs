@@ -3272,6 +3272,21 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
         );
     }
     assert_eq!(status_readers(sources), Vec::<String>::new());
+    let stamp_readers: Vec<&str> = sources
+        .iter()
+        .filter(|(path, text)| {
+            let module = path.starts_with("crates/kestrike/src/failover/report/status/");
+            let mut tokens = crate::oracle::guard_tests::tokens(text).into_iter();
+            !test_source(path) && !module && tokens.any(|token| token == "sealed_at")
+        })
+        .map(|(path, _)| path.as_str())
+        .collect();
+    assert_eq!(
+        stamp_readers,
+        ["crates/kestrike-reconciler/src/status.rs"],
+        "the reconciler's read of the last seal stamp in its state directory is the one production call of \
+         StatusKey::sealed_at"
+    );
     let plant = |text: &str| (run.to_owned(), text.to_owned());
     for named in [
         "// a StatusReader in prose",

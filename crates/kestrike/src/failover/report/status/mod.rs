@@ -25,7 +25,7 @@
 //!   [`StatusReader`] drops a status at or below the highest sequence it accepted from that writer.
 //! - REPORTS-CONFER-NO-AUTHORITY: this module holds no store client, device handle or reconciler. The builder reads
 //!   the survey's rows, the records and the reports through shared borrows, and building or sealing a status makes
-//!   no store write, releases no hold and changes no ownership. No production code reads a status, and the store
+//!   no store write, releases no hold and changes no ownership. The store
 //!   client stores no status:
 //!
 //! ```compile_fail,E0277
@@ -79,7 +79,6 @@ const _: () =
 pub struct ReconcilerStatus {
     pub writer: WriterId,
     pub sequence: u64,
-    /// The writer's wall-clock stamp in microseconds since the Unix epoch at the seal, nondecreasing within a boot.
     pub sealed_at_us: u64,
     pub zones: Vec<ZonePart>,
 }
