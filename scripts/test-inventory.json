@@ -8271,7 +8271,7 @@
             "storage::volume::warm::read_tests::a_refused_helper_placement_ends_a_sourced_warm_attach_before_any_slot_read",
             "storage::volume::warm::read_tests::a_root_at_another_layout_s_position_ends_a_labeled_warm_attach_at_an_8192_byte_unit",
             "storage::volume::warm::read_tests::a_root_slot_with_more_than_one_forwarded_verdict_yields_no_single_one",
-            "storage::volume::warm::read_tests::a_sealed_warm_attach_under_a_committed_label_loads_beside_a_lower_root_of_another_id_and_ends_other_device_at_or_above_it",
+            "storage::volume::warm::read_tests::a_sealed_warm_attach_under_a_committed_label_loads_beside_a_lower_root_of_another_id_and_ends_format_mismatch_at_or_above_it",
             "storage::volume::warm::read_tests::a_sealed_warm_attach_under_a_label_reads_a_damaged_version_slot_as_invalid_and_loads_only_beside_its_label_s_root",
             "storage::volume::warm::read_tests::a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_invalid_slots_as_blank",
             "storage::volume::warm::read_tests::a_short_maintenance_buffer_shortens_the_reads_and_the_load_is_unchanged",

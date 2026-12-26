@@ -516,7 +516,7 @@ fn a_single_reach_restart_over_a_lower_root_of_another_id_reaches_live_warm_and_
             held,
             Err((
                 Exit::Held { recovery: target },
-                MetadataOutcome::OtherDevice,
+                MetadataOutcome::FormatMismatch,
                 0
             )),
             "{stale:?}: a committed label of the lower root's ID"

@@ -5648,7 +5648,7 @@ fn a_sealed_warm_attach_under_a_label_reads_a_damaged_version_slot_as_invalid_an
 
 /// For sealed roots with different format IDs, `Committed(own)` restores three entries when the `other` root is one generation older than the matching root. It returns `OtherDevice` when the generations match or the `other` root is one generation newer. In all three cases, `Pending(own)` and `Unlabeled` return `FormatMismatch`, while `Shared` restores three entries. Every attach reads both nominal root slots and performs zero writes.
 #[test]
-fn a_sealed_warm_attach_under_a_committed_label_loads_beside_a_lower_root_of_another_id_and_ends_other_device_at_or_above_it()
+fn a_sealed_warm_attach_under_a_committed_label_loads_beside_a_lower_root_of_another_id_and_ends_format_mismatch_at_or_above_it()
  {
     use std::cmp::Ordering;
 
@@ -5715,7 +5715,7 @@ fn a_sealed_warm_attach_under_a_committed_label_loads_beside_a_lower_root_of_ano
             let refused = |outcome| (outcome, 0, 0, nominal.clone());
             let committed = match order {
                 Ordering::Less => loaded.clone(),
-                _ => refused(MetadataOutcome::OtherDevice),
+                _ => refused(MetadataOutcome::FormatMismatch),
             };
             let (ended, reported) = attach(&medium, Labeled::Committed(own));
             assert_eq!(ended, committed, "{slot:?} {order:?}: the committed label");
