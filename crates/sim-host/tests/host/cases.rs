@@ -4248,7 +4248,7 @@ fn each_refused_download_leaves_no_final_directory() {
                 let tar = tar_of(&source, "archive");
                 case.put(&format!("builds/{build}/archive.tar"), &tar);
             },
-            "archive has mode 755, and campaign takes an archive directory of mode 700 alone",
+            "and campaign takes an archive directory of mode 700 alone",
         ),
         (
             "link",

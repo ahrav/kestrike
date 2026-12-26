@@ -728,9 +728,10 @@ its own thread beside the sweep, one at a time:
 
 Any failed step removes the staging directory, giving its directories
 owner access first when a read-only one blocks the removal, and names the
-cause under `fetch_error`. Ahead of its first store call and of every
-removal, the fetch holds `builds/` to the private-directory check of
-the state directory and names a refusal by that path, a link in its
+cause under `fetch_error`. A fetch that downloads holds `builds/` to
+the private-directory check of the state directory ahead of its first
+store call and of every removal under `builds/`, and names a refusal
+by that path, a link in its
 place included. A step that fails before the replacement
 leaves an existing `builds/<build>/` as it was. The replacement removes
 the old `builds/<build>/` before its rename, so a failed rename leaves no
@@ -858,7 +859,11 @@ and a runner whose build in force fails this check names it as the
 reason of phase `blocked`. `status` and
 [`report`](#report) quote 256 bytes of a reason, and the cure stands
 at the front of the line, so those bytes hold it also behind the words
-of a fetch's wait or the root's name of an upload error. For a build that `current.json` does
+of a fetch's wait or the root's name of an upload error, where that
+reason stands first in its field. The check refuses
+one of the two directories whose mode gives its owner no search
+permission in the same way, with the cure ahead of
+`<path> has mode <mode>, which gives its owner no search permission`. For a build that `current.json` does
 not name, a person does what the line says: `chmod 00700` on a directory
 of the runner's user, and in place of a link or of another user's
 directory a directory that the runner's user made, with the build's
@@ -872,7 +877,9 @@ directory with. Any other mode reads as a build that is not on disk,
 with the same cure ahead of
 `<path> has mode <mode>, and campaign takes an archive directory of mode 700 alone`:
 the fetch of the build `current.json` names replaces the tree, and a
-fetch gives such a tree no `record.json` alone. For that build the
+fetch gives such a tree no `record.json` alone. A stored archive whose
+directory unpacks to another mode fails its fetch with that line and
+no cure. For that build the
 binary's mode also gives its owner execute permission, as a fetch
 leaves it. A binary without it reads as a build that is not on disk in
 the same way, with

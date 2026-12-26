@@ -120,11 +120,9 @@ pub(crate) fn stamp(meta: &fs::Metadata) -> Stamp {
 /// A file whose metadata is unchanged since its last digest is not read
 /// again.
 fn digest(path: &Path, bound: u64) -> Result<String, String> {
-    digest_with(path, bound, hashed)
-}
-
-fn hashed(file: &fs::File, length: u64) -> std::io::Result<String> {
-    file::sha256_open(&mut std::io::Read::take(file, length))
+    digest_with(path, bound, |file, length| {
+        file::sha256_open(&mut std::io::Read::take(file, length))
+    })
 }
 
 /// `digest_with` passes `hash` the open file and its byte length from the
@@ -185,8 +183,7 @@ fn archive_mode(dir: &Path) -> Result<(), String> {
         & 0o7777;
     if mode != 0o700 {
         return Err(format!(
-            "{CURE}: {} has mode {mode:o}, and campaign takes an archive directory of mode 700 \
-             alone",
+            "{} has mode {mode:o}, and campaign takes an archive directory of mode 700 alone",
             archive.display()
         ));
     }
@@ -220,7 +217,20 @@ fn held(dir: &Path) -> Result<(), String> {
                 return Err(format!("{CURE}: {error}"));
             }
             Err(error) => return Err(format!("{}: {error}", held.display())),
-            Ok(()) => {}
+            Ok(()) => {
+                let mode = fs::symlink_metadata(&held)
+                    .map_err(|error| format!("{}: {error}", held.display()))?
+                    .permissions()
+                    .mode()
+                    & 0o7777;
+                if mode & 0o100 == 0 {
+                    return Err(format!(
+                        "{CURE}: {} has mode {mode:o}, which gives its owner no search \
+                         permission",
+                        held.display()
+                    ));
+                }
+            }
         }
     }
     Ok(())
@@ -742,7 +752,10 @@ pub fn absent(state: &Path, commit: &Commit) -> Option<String> {
     match verify_recorded(state, &commit.build) {
         Ok(recorded) if recorded == *commit => {
             let dir = dir(state, &commit.build);
-            archive_mode(&dir).and_then(|()| binary_mode(&dir)).err()
+            archive_mode(&dir)
+                .map_err(|refusal| format!("{CURE}: {refusal}"))
+                .and_then(|()| binary_mode(&dir))
+                .err()
         }
         Ok(recorded) => Some(format!(
             "builds/{}/record.json names another {}",
@@ -1067,11 +1080,15 @@ mod tests {
         let dir = scratch("digest-changed");
         let path = dir.join("campaign");
         crate::file::replace(&path, b"binary").expect("the file");
-        let read = super::hashed;
-        let opened = fs::File::open(&path).expect("the file opens");
+        let read = |file: &fs::File, length: u64| {
+            crate::file::sha256_open(&mut std::io::Read::take(file, length))
+        };
+        // `/proc/self/status` reports a size of 0 but returns data when read.
+        let longer = std::path::Path::new("/proc/self/status");
+        assert!(!fs::read(longer).expect("the status file").is_empty());
         assert_eq!(
-            read(&opened, 3).expect("the read"),
-            crate::file::sha256(b"bin"),
+            super::digest(longer, 1 << 20),
+            Ok(crate::file::sha256(b"")),
             "the read passes the length of the file's first status"
         );
         let changed = Err(format!("{} changed while it was read", path.display()));
@@ -1167,18 +1184,27 @@ mod tests {
             .strip_suffix(" cures this user's directory, another entry gives way to one")
             .expect("the cure opens with its command");
         let (program, mode) = command.split_once(' ').expect("a program and a mode");
-        for refused in [0o2700, 0o4700, 0o1700, 0o6755, 0o2775, 0o755, 0o500] {
-            fs::set_permissions(&archive, fs::Permissions::from_mode(refused)).expect("the mode");
-            let held = fs::metadata(&archive).expect("the archive").permissions();
-            assert_eq!(held.mode() & 0o7777, refused, "the file system took the mode");
+        let tree = super::dir(&state, &build);
+        let refused = [
+            0o2700, 0o4700, 0o1700, 0o6755, 0o2775, 0o755, 0o500, 0o600, 0o400, 0o000,
+        ]
+        .map(|mode| (mode, &archive));
+        for (refused, path) in refused.into_iter().chain([(0o600, &tree)]) {
+            fs::set_permissions(path, fs::Permissions::from_mode(refused)).expect("the mode");
+            let held = fs::symlink_metadata(path).expect("the entry").permissions();
+            assert_eq!(
+                held.mode() & 0o7777,
+                refused,
+                "the file system took the mode"
+            );
             let reason = super::absent(&state, &commit).expect("a mode that campaign refuses");
             assert!(
-                reason.starts_with(&format!("{}: ", super::CURE)),
+                reason.starts_with(&format!("{}: {} ", super::CURE, path.display())),
                 "mode {refused:o}: {reason}"
             );
             let cured = std::process::Command::new(program)
                 .arg(mode)
-                .arg(&archive)
+                .arg(path)
                 .status()
                 .expect("the cure's command starts");
             assert!(cured.success(), "mode {refused:o}: {cured}");

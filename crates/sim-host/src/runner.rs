@@ -1936,18 +1936,7 @@ impl Runner {
         self.record_uploads(&output, &BTreeSet::new());
     }
 
-    fn join_fetch(&mut self) {
-        if let Some(fetching) = self.fetch.take()
-            && matches!(fetching.handle.join(), Ok(Ok(())))
-            && self
-                .current()
-                .is_some_and(|root| root.build == fetching.commit.build)
-        {
-            self.observed = None;
-        }
-    }
-
-    fn stop(&mut self, error: Option<String>) {
+    fn settle(&mut self) -> Instant {
         self.fetch_waits = None;
         if let Some(mut confirming) = self.confirm.take() {
             confirming.child.terminate();
@@ -1963,7 +1952,14 @@ impl Runner {
         if let Some(docs) = self.docs.take() {
             let _ = docs.join();
         }
-        self.join_fetch();
+        if let Some(fetching) = self.fetch.take()
+            && matches!(fetching.handle.join(), Ok(Ok(())))
+            && self
+                .current()
+                .is_some_and(|root| root.build == fetching.commit.build)
+        {
+            self.observed = None;
+        }
         if let Some(probing) = self.probe.take() {
             let _ = probing.handle.join();
         }
@@ -1972,6 +1968,11 @@ impl Runner {
         }
         let (snapshots, until) = stop_deadlines(Instant::now());
         self.final_upload(snapshots);
+        until
+    }
+
+    fn stop(&mut self, error: Option<String>) {
+        let until = self.settle();
         self.phase = Phase::Stopped;
         self.reason = error;
         self.record_error = None;
@@ -2709,6 +2710,25 @@ mod tests {
         }
         std::fs::remove_file(&builds).expect("the link leaves");
         std::fs::rename(&outside, &builds).expect("a directory at builds");
+        let mode = |mode| {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&builds, std::fs::Permissions::from_mode(mode))
+                .expect("the mode");
+        };
+        mode(0o770);
+        runner.finish_deletions().expect("the pass ends");
+        let error = runner.cleanup_error.clone().unwrap_or_default();
+        assert!(
+            error.ends_with("is writable by its group or other users"),
+            "{error:?}"
+        );
+        for entry in &entries {
+            assert!(
+                builds.join(entry).is_dir(),
+                "the pass removed {entry} under a builds directory its group can write"
+            );
+        }
+        mode(0o700);
         runner.finish_deletions().expect("the pass ends");
         assert_eq!(runner.cleanup_error, None);
         for entry in &entries {
@@ -3404,7 +3424,7 @@ mod tests {
         let campaign = unconfirmed_root(&mut runner, "00");
         runner.state.current = Some(campaign.clone());
         let build = runner.state.roots[&campaign].build.clone();
-        let returned = |runner: &mut Runner, build: String, stopping: bool| {
+        let returned = |runner: &mut Runner, build: String| {
             runner.observed = Some(Err("an observation by the binary before".to_owned()));
             runner.fetch = Some(super::Fetching {
                 commit: Commit {
@@ -3415,27 +3435,45 @@ mod tests {
                 },
                 handle: finished(Ok(())),
             });
-            if stopping {
-                runner.join_fetch();
-            } else {
-                runner.poll_fetch().expect("the fetch is joined");
-            }
-            assert!(runner.fetch.is_none(), "the fetch is still held");
+            runner.poll_fetch().expect("the fetch is joined");
             runner.observed.is_some()
         };
-        for stopping in [false, true] {
-            assert!(
-                returned(&mut runner, crate::file::sha256(b"another build"), stopping),
-                "stopping {stopping}: a fetch of another build drops the current root's \
-                 observation"
-            );
-            assert!(
-                !returned(&mut runner, build.clone(), stopping),
-                "stopping {stopping}: an observation by the replaced binary is stored beside \
-                 the new commit"
-            );
-        }
-        runner.observed = Some(Err("an observation by the binary in place".to_owned()));
+        assert!(
+            returned(&mut runner, crate::file::sha256(b"another build")),
+            "a fetch of another build drops the current root's observation"
+        );
+        assert!(
+            !returned(&mut runner, build),
+            "an observation by the replaced binary is stored beside the new commit"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    fn settled_behind_a_fetch(
+        name: &str,
+        of_the_root: bool,
+        returned: Result<(), String>,
+    ) -> String {
+        let dir = crate::file::scratch(name);
+        let mut runner = runner(&dir);
+        let campaign = unconfirmed_root(&mut runner, "00");
+        runner.state.current = Some(campaign.clone());
+        let root = runner.state.roots[&campaign].clone();
+        let tree = crate::state::roots(&dir).join(&campaign);
+        crate::file::private_dir(&tree.join("confirm")).expect("the confirm directory");
+        std::fs::write(tree.join("sweep.json"), "{}").expect("the sweep state");
+        crate::file::replace(&tree.join("confirm/confirmed"), b"5").expect("the cursor");
+        let build = if of_the_root {
+            root.build.clone()
+        } else {
+            crate::file::sha256(b"another build")
+        };
+        runner.observed = Some(Ok(crate::snapshot::Observation {
+            root,
+            sweep_status: serde_json::json!({}),
+            list_length: 0,
+            stamp: crate::snapshot::stamp(&tree),
+        }));
         runner.fetch = Some(super::Fetching {
             commit: Commit {
                 format: 1,
@@ -3443,14 +3481,36 @@ mod tests {
                 build,
                 campaign: crate::file::sha256(b"c"),
             },
-            handle: finished(Err("the download failed".to_owned())),
+            handle: finished(returned),
         });
-        runner.join_fetch();
-        assert!(
-            runner.observed.is_some(),
-            "a fetch that failed at a stop drops the observation of the tree it left in place"
-        );
+        runner.settle();
+        assert!(runner.fetch.is_none(), "the fetch is still held");
+        assert_eq!(runner.bucket.calls(), 0, "the fixture reached the store");
+        let errors = runner.upload_errors.join("; ");
         std::fs::remove_dir_all(&dir).expect("cleanup");
+        errors
+    }
+
+    #[test]
+    fn a_stop_observes_the_current_root_again_behind_a_fetch_that_replaced_its_build() {
+        // The fixture's cursor counts five lines past the observed list, so a
+        // snapshot from the queued observation names the count. A fresh
+        // observation fails at `sweep-status`.
+        let replaced = settled_behind_a_fetch("settle-replaced", true, Ok(()));
+        assert!(
+            replaced.contains("sweep-status") && !replaced.contains("confirm counts 5 lines"),
+            "the stop stores the observation that the replaced binary made: {replaced}"
+        );
+        let other = settled_behind_a_fetch("settle-other", false, Ok(()));
+        assert!(
+            other.contains("confirm counts 5 lines"),
+            "a fetch of another build drops the current root's observation: {other}"
+        );
+        let failed = settled_behind_a_fetch("settle-failed", true, Err("no download".to_owned()));
+        assert!(
+            failed.contains("confirm counts 5 lines"),
+            "a failed fetch drops the observation of the tree it left in place: {failed}"
+        );
     }
 
     #[test]
@@ -4237,41 +4297,57 @@ mod tests {
     }
 
     #[test]
-    fn a_pass_that_starts_beside_a_waiting_fetch_keeps_the_error_of_the_root_it_left_out() {
-        let dir = crate::file::scratch("pass-started-beside-fetch");
-        let mut runner = runner(&dir);
-        let replaced = named_under_another_binary(&mut runner);
-        let build = runner.state.roots[&replaced].build.clone();
-        let other = crate::file::sha256(b"another build");
-        let mut kept = runner.state.roots[&replaced].clone();
-        kept.nonce = "1".repeat(32);
-        kept.build = other.clone();
-        let kept_key = kept.campaign();
-        runner.state.roots.insert(kept_key.clone(), kept);
-        runner.fetch_waits = Some((build, "the fetch waits".to_owned()));
-        runner.upload_errors = vec![
-            format!("{replaced}: its snapshot failed"),
-            format!("{kept_key}: its snapshot failed"),
-        ];
-        runner.start_pass();
-        let passing = runner
-            .pass
-            .as_ref()
-            .expect("a fetch that waits keeps every root's store pass from starting");
-        assert_eq!(passing.builds.iter().collect::<Vec<_>>(), [&other]);
-        assert_eq!(passing.left.iter().collect::<Vec<_>>(), [&replaced]);
-        while !passing.handle.is_finished() {
-            std::thread::yield_now();
+    fn a_pass_that_starts_beside_a_waiting_or_running_fetch_keeps_the_error_of_the_root_it_left_out()
+     {
+        for fetching in [false, true] {
+            let dir = crate::file::scratch(&format!("pass-started-beside-fetch-{fetching}"));
+            let mut runner = runner(&dir);
+            let replaced = named_under_another_binary(&mut runner);
+            let build = runner.state.roots[&replaced].build.clone();
+            let other = crate::file::sha256(b"another build");
+            let mut kept = runner.state.roots[&replaced].clone();
+            kept.nonce = "1".repeat(32);
+            kept.build = other.clone();
+            let kept_key = kept.campaign();
+            runner.state.roots.insert(kept_key.clone(), kept);
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            if fetching {
+                let commit = runner.latest.clone().expect("the latest read").1;
+                let handle = std::thread::spawn(move || {
+                    let _ = released.recv();
+                    Ok(())
+                });
+                runner.fetch = Some(super::Fetching { commit, handle });
+            } else {
+                runner.fetch_waits = Some((build, "the fetch waits".to_owned()));
+            }
+            runner.upload_errors = vec![
+                format!("{replaced}: its snapshot failed"),
+                format!("{kept_key}: its snapshot failed"),
+            ];
+            runner.start_pass();
+            let passing = runner.pass.as_ref().unwrap_or_else(|| {
+                panic!("fetching {fetching}: the fetch keeps every root's store pass from starting")
+            });
+            assert_eq!(passing.builds.iter().collect::<Vec<_>>(), [&other]);
+            assert_eq!(passing.left.iter().collect::<Vec<_>>(), [&replaced]);
+            while !passing.handle.is_finished() {
+                std::thread::yield_now();
+            }
+            runner.poll_pass().expect("the pass is joined");
+            assert!(runner.pass.is_none(), "the pass is still held");
+            assert_eq!(
+                runner.upload_errors,
+                [format!("{replaced}: its snapshot failed")],
+                "fetching {fetching}: the poll clears the error of the root its pass left out, \
+                 or keeps the error of the root its pass read"
+            );
+            drop(release);
+            if let Some(fetch) = runner.fetch.take() {
+                let _ = fetch.handle.join();
+            }
+            std::fs::remove_dir_all(&dir).expect("cleanup");
         }
-        runner.poll_pass().expect("the pass is joined");
-        assert!(runner.pass.is_none(), "the pass is still held");
-        assert_eq!(
-            runner.upload_errors,
-            [format!("{replaced}: its snapshot failed")],
-            "the poll clears the error of the root its pass left out, or keeps the error of \
-             the root its pass read"
-        );
-        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]
