@@ -87,7 +87,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   ([a full registrant table](#a-full-registrant-table)). Beside a shard record of single reach
   (`Reach::Instance` or `Reach::Attached`) the restart issues no reservation command, and two labels name more:
   `driver` also names an attach refusal outside `restart::Driver`, a driver that states reservation limits or
-  no single reach, and a device whose mapped reach differs from the record's; `ready` also names a fence the
+  no single reach, and a driver that states another reach than the record's; `ready` also names a fence the
   device seam did not mint behind the bump (`single_reach_check` in `failover/report/recovery.rs`). The routes from
   here to the end of this Action are for the entry of the owner the shard record names: step L1, RB-blocker step 3, a held owner on a live host and step
   D2 each read the record's owner. The planner raises the blocker for another host as well, on any held entry of
@@ -309,15 +309,17 @@ the device acceptance record, so no hold stands on that record's refusal.
 - **Deviation:** `unobserved` recurs on every rerun: a registration above the bound stands beside this host's
   holding pair, and every takeover refuses at its Report #1 while it does; go to
   [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). `driver` or `ready` recurs on every rerun
-  beside a shard record of single reach: first compare the record's reach with the device the holding host's
+  beside a shard record of single reach: an entry of another reach that the composition hands in is no hold, since
+  `begin` parks it with check `records` ([RB-blocker](RB-blocker.md#a-single-reach-sequence-that-refused)). The mappings
+  can have changed behind that read: first compare the record's reach with the device the holding host's
   mappings name (its recorded kind and PCI identity, which `identity_reach` classifies). The read of the host's
   mappings file: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` for it. Where they differ, a
   refusal recurs until the mapping or the record changes, and a provider case repairs neither: escalate to
   `{escalation_owner}` with the entry and the record's reach. Where they agree, or the mappings cannot be read,
   the label does not tell the cause, and recovery keeps no typed refusal: the hold carries its target and the
   report the label alone. A controller that cannot state single reach, with a fatal controller status or a
-  failed ready wait, reports the same `driver` or `ready` beside a right mapping, and so does a device whose
-  mapped reach differs from the record's. Escalate to `{escalation_owner}` with the entry, the record and the
+  failed ready wait, reports the same `driver` or `ready` beside a right mapping, and so does a driver that
+  states another reach than the record's. Escalate to `{escalation_owner}` with the entry, the record and the
   device evidence the host holds. For a volume of attached reach (`Reach::Attached`), read the volume's EC2
   status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold) and take a confirmed impairment to
   [step V3](#step-v3-open-the-provider-case). Steps V1 to V3 read an EBS volume and do not apply to instance

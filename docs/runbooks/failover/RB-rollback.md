@@ -130,7 +130,7 @@ reconciler sends no replacement step for it. An unheld issued or created receipt
 one of the zone's replacement units (`replacements_inflight_max`), so at a limit of one no other shard's
 replacement starts until a build that writes the record advances that receipt. The sealed status counts the
 shard `silent` where its owner
-publishes no entry, and `zones.budgets.lsn` reads `used` equal to `limit`, so `budget-lsn` fires
+publishes no entry at the record's tenure, as beside the parked entry of single reach, whose tenure is null, and `zones.budgets.lsn` reads `used` equal to `limit`, so `budget-lsn` fires
 ([RB-route-ownership](RB-route-ownership.md)). A waiting host enrolls no pair for such a shard and publishes
 the role `Unrecorded` for it (`standing` of the waiting host's status). It enrolls at its first role read of a
 record its build writes, and publishes `Standby` at the role read that shows its enrolled pair. The gate reads
