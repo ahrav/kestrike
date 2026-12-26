@@ -58,7 +58,8 @@ pub(super) fn dpdk_lines_leave_standard_error() {
 }
 
 /// Gives `port` the writer `lines` for its reset log, as a start gives its port the start's writer.
-fn handed<'l>(port: EnaPort<'l>, _lines: &'l Handoff) -> EnaPort<'l> {
+fn handed<'l>(mut port: EnaPort<'l>, lines: &'l Handoff) -> EnaPort<'l> {
+    port.replay_to(lines);
     port
 }
 

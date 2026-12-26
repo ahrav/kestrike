@@ -1330,7 +1330,7 @@ impl Process {
         fail: Option<Stage>,
         plant: Option<Plant>,
         config: &DataplaneConfig<'_>,
-        _lines: Option<&Handoff>,
+        lines: Option<&Handoff>,
         body: impl for<'b, 'e> FnOnce(
             Dataplane<'b, 'e, TestPlatform>,
             &mut Caller,
@@ -1352,6 +1352,7 @@ impl Process {
             &self.inventory,
             None,
             self.supervisor.clone(),
+            lines,
             platform,
             &mut budget,
             &mut self.caller,
@@ -3250,6 +3251,7 @@ fn a_caller_s_lease_without_a_stop_proof_holds_the_release_at_the_caller_s_stop(
         &mappings(false),
         None,
         process.supervisor.clone(),
+        None,
         TestPlatform::heap(4096),
         &mut EngineBudget::unlimited(),
         &mut (),
@@ -3281,6 +3283,7 @@ fn a_start_without_a_caller_s_stage_or_a_peer_runs_every_other_stage() {
         &mappings(false),
         None,
         process.supervisor.clone(),
+        None,
         TestPlatform::heap(4096),
         &mut EngineBudget::unlimited(),
         &mut (),
@@ -3416,6 +3419,8 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
     crate::exact_child::run(id, CHILD, || {
         let state = native_state();
         let lock = crate::bind::OwnerLock::acquire(&state).unwrap();
+        // No start of this case attaches a port, so the writer takes no line.
+        let lines = Handoff::over(std::io::sink(), "native-binding-lines", 1, 1).unwrap();
         let start = |config: &DataplaneConfig<'_>, inventory: &Mappings| {
             let platform = TestPlatform::heap(4096);
             let log = platform.log();
@@ -3426,6 +3431,7 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
                 inventory,
                 &lock,
                 Arc::new(Recorder::new()),
+                &lines,
                 platform,
                 &mut budget,
                 &mut (),

@@ -48,13 +48,17 @@
 //!   through its patience and ends. The clock keeps whether its failure raised a stop request that did not
 //!   stand: where it did, a stopped end of the incarnation or of its park reads as the clock's fault, and a
 //!   stop that stood ahead of the failure stays a stop.
-//! - LINES-NEVER-WAIT: the open line goes to the handoff in front of standard output, and the recovery line
-//!   and the clock line to the one in front of standard error; no write of the composition's, on an
-//!   incarnation that goes on, reaches a descriptor from the owner's thread. The one line that thread
-//!   writes itself is the line of a kept process (`hold`), behind which it never returns. One write of the
-//!   library's stands outside this: a port's recovery, which the owner's poll runs, replays the driver's
-//!   reset log to the native environment's stream, the process's standard error where it holds none, and
-//!   can wait there on a reader. The body formats no open line: the library writes each open's one line.
+//! - LINES-NEVER-WAIT: the open line goes to the handoff in front of standard output, and the recovery line,
+//!   the clock line and each line of the log the port's driver writes at a re-initialization to the one in
+//!   front of standard error, which the start lends the bring-up for its port; no write of the
+//!   composition's, on an incarnation that goes on, reaches a descriptor from the owner's thread, and a
+//!   recovery of the port inside the owner's poll writes its reset log to none. The one line that thread
+//!   writes itself is the line of a kept process (`hold`), behind which it never returns. The native
+//!   libraries' own log lines stand outside this: DPDK and SPDK write each line of theirs on the thread
+//!   that makes the native call, to their own stream, the process's standard error in this build, and the
+//!   owner's poll makes such calls. The ENA driver's watchdog runs inside the port's service on that
+//!   thread and writes its `Keep alive timeout` and `Trigger reset is on` lines so, and a write of one can
+//!   wait there on a reader. The body formats no open line: the library writes each open's one line.
 
 use std::cell::Cell;
 use std::convert::Infallible;

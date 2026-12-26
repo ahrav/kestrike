@@ -107,10 +107,10 @@ use crate::native::mock::{self, Forged, MockPort, iova};
 use crate::native::registration_tests::Recorder;
 use crate::native::{
     ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Dataplane, DataplaneConfig,
-    DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Link, Native, OpsReport, Port,
-    PortError, RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, Stages, StartError,
-    StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire, bring_up,
-    ignore_write_signals, in_reach, probed, run, watched,
+    DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Handoff, Link, Native, OpsReport,
+    Port, PortError, RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, Stages,
+    StartError, StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire,
+    bring_up, ignore_write_signals, in_reach, probed, run, watched,
 };
 use crate::storage::device::connect::hold;
 use crate::storage::owner_fixture::{
@@ -802,6 +802,7 @@ where
             mappings,
             None,
             supervisor,
+            None,
             platform,
             &mut budget,
             caller,
@@ -1059,11 +1060,16 @@ fn started<C: CallerStage<TestPlatform>>(
     lock: &OwnerLock,
     caller: &mut C,
 ) -> Ended<(), C::Error> {
+    // The writer of the port's reset log stands in front of a duplicate of standard error, as a serving command's does.
+    let error = std::os::fd::AsFd::as_fd(&std::io::stderr()).try_clone_to_owned();
+    let error = std::fs::File::from(error.expect("standard error duplicates"));
+    let lines = Handoff::over(error, "hardware-case-lines", 16, 4096).expect("a drain thread");
     bring_up(
         config,
         mappings,
         lock,
         Arc::new(Unexpected),
+        &lines,
         TestPlatform::linux(),
         &mut EngineBudget::unlimited(),
         caller,

@@ -841,7 +841,7 @@ fn reinitialized_over(log: &str) -> (Result<(), i32>, Option<PortError>, Result<
     (step, error, start)
 }
 
-/// Re-initialization echoes the driver's probe log to standard error and acts on the reset's result, so a standard error that refuses every write changes nothing else: the step returns as it does with a writable one, recording the configure failure of a detached port. Runs in a child of the test executable, whose descriptor 2 the echo writes; the child points it at `/dev/full` for the step and first checks that a write there fails.
+/// A port whose start lent it no writer echoes the log of its re-initialization to standard error and acts on the reset's result, so a standard error that refuses every write changes nothing else: the step returns as it does with a writable one, recording the configure failure of a detached port. Runs in a child of the test executable, whose descriptor 2 the echo writes; the child points it at `/dev/full` for the step and first checks that a write there fails.
 #[test]
 fn reinitialization_returns_its_result_when_standard_error_cannot_be_written() {
     crate::exact_child::run(

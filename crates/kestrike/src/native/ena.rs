@@ -56,6 +56,12 @@
 //!   reconfigures and starts the driver; it requires function-level reset
 //!   and the port's lease. Every stop clears bus mastering before it reports
 //!   proof, so a failed restart is followed by a fresh proof.
+//! - The log a re-initialization wrote leaves the polling thread by the
+//!   port's start. Where the start lent the port a writer, each line goes to
+//!   that writer, which takes a line whole or refuses it without a wait, so
+//!   the thread writes no descriptor. Where the start lent none, as a hosted
+//!   client's start does, the log is echoed to the environment's stream, and
+//!   the thread waits there on that stream's reader.
 //! - At most one live port holds each PCI address: [`EnaPort::attach`] takes
 //!   the address's [`PortClaim`] before its port lookup and refuses an
 //!   address with a live claim. The claim lasts for the port's lifetime, so
@@ -70,7 +76,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_int, c_void};
 use std::fmt;
-use std::io;
+use std::io::{self, Write};
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::ptr::NonNull;
@@ -81,6 +87,7 @@ use spdk_sys as sys;
 
 use super::burst::{Health, Port, PortCounts, Prepared, TxBurst, Unproven};
 use super::env::{Environment, capture, echo};
+use super::handoff::Handoff;
 use super::mempool::PacketMempool;
 use super::pci::Function;
 use super::registration::{
@@ -347,6 +354,8 @@ pub struct EnaPort<'e> {
     lease: Option<DeviceLease>,
     supervisor: Arc<dyn Supervisor>,
     driver: Driver,
+    /// The writer the port's start lent it for the driver's reset log; `None` where the start lent none.
+    lines: Option<&'e Handoff>,
     _env: PhantomData<&'e Environment>,
 }
 
@@ -692,6 +701,7 @@ impl<'e> EnaPort<'e> {
             lease: None,
             supervisor,
             driver: Driver::Native,
+            lines: None,
             _env: PhantomData,
         };
         port.leased_behind(registration, Self::configure, |port| {
@@ -841,6 +851,14 @@ impl<'e> EnaPort<'e> {
     /// The PCI address the port attached at.
     pub fn bdf(&self) -> &str {
         self.address.as_ref().map_or("", PortClaim::address)
+    }
+
+    /// Makes `lines` the writer of the driver's reset log: from here each re-initialization's log goes to it
+    /// and none of it to the environment's stream ([`replay`](Self::replay)). `lines` takes a line whole or
+    /// refuses it without a wait, so a recovery that the polling thread runs waits on no reader of the log.
+    /// The bring-up calls this behind the attach, for a start whose caller lent it a writer.
+    pub(crate) fn replay_to(&mut self, lines: &'e Handoff) {
+        self.lines = Some(lines);
     }
 
     /// Raises the reset flag as the driver's reset event does, for the host-pair recovery test; service reads it on its next counter-read turn.
@@ -1182,7 +1200,7 @@ impl EnaPort<'_> {
             #[cfg(test)]
             Driver::Scripted { reset, .. } => reset(),
         };
-        echo(&log);
+        self.replay(&log);
         native("reset", rc)?;
         if llq(&log) != Some(self.report.llq) {
             return Err(PortError::Llq);
@@ -1199,6 +1217,25 @@ impl EnaPort<'_> {
         }
         self.leased_ready()?;
         self.run()
+    }
+
+    /// Replays `log`, the log the driver's re-initialization wrote, by the port's start. Where the start lent
+    /// the port a writer ([`replay_to`](Self::replay_to)), each line goes to that writer in the log's order,
+    /// one `write` a line, and a last line that ends without a line feed goes with one added, so the
+    /// writer's next line is not joined to it. The writer takes a line whole or refuses it without a wait
+    /// and counts a refusal, so this thread writes to no descriptor and waits on no reader; each answer is
+    /// dropped here, as the step acts on the reset's own result. Where the start lent none, the log goes to
+    /// the environment's stream through [`echo`], whose write waits on that stream's reader.
+    fn replay(&self, log: &str) {
+        let Some(mut lines) = self.lines else {
+            return echo(log);
+        };
+        for line in log.split_inclusive('\n') {
+            let _ = match line.ends_with('\n') {
+                true => lines.write(line.as_bytes()),
+                false => lines.write(format!("{line}\n").as_bytes()),
+            };
+        }
     }
 
     /// `State` without the lease, `NotReady` while the leasing registration
@@ -1288,6 +1325,7 @@ impl EnaPort<'_> {
                 reset: Box::new(|| (-libc::ENODEV, String::new())),
                 close: Box::new(|| 0),
             },
+            lines: None,
             _env: PhantomData,
         }
     }

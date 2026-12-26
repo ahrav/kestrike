@@ -65,8 +65,8 @@ const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the
 /// and of all three words (`ignore_write_signals`). `init` writes its provisioning files while it holds the
 /// owner lock. `init` and `reset` write their lines behind the lock's release, and so does `run` its last
 /// line, but for a run whose release was held, which keeps the lock to its end. Under the lock `run` writes
-/// the lines its incarnation hands to its two handoffs, whose drain threads write them, the one line of a
-/// process it keeps, and the native environment its own log. Each such write can meet a
+/// the lines its incarnation and its port hand to its two handoffs, whose drain threads write them, the one
+/// line of a process it keeps, and the native environment its own log. Each such write can meet a
 /// file at its size limit, a pipe whose reader closed, or a terminal that
 /// stops a background writer. With the three ignored, a write at the limit or to the closed pipe fails as a
 /// write and one to the terminal goes through, the lab line's among them: none of the three signals ends or
