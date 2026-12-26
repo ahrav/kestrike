@@ -161,8 +161,7 @@ impl Dispatch {
     /// `replay_traces` propagates refusals from `family_checks` and the `Bound` function. A replay named
     /// [`DETECT_WITNESS_REPLAY`] requires committed traces unless the table registers `detect` as
     /// `Traces::Bound`. Other replays require committed traces when their family is `Traces::Pending`. A replay that
-    /// binds committed traces is refused where it carries a mutation, a recipe or extra text: its test reads the
-    /// checkout's model and the declared recipes, and would apply none of them.
+    /// binds committed traces is refused by `unaltered`.
     pub fn replay_traces(&self, case: &Case) -> Result<Option<Declaration>, Refusal> {
         let f = case.fields();
         if f.command != Command::Replay {
@@ -184,12 +183,7 @@ impl Dispatch {
                 f.name, f.family
             ))),
             Traces::Bound(declare) => {
-                if !(f.mutations.is_empty() && f.recipe.is_empty() && f.extra.is_empty()) {
-                    return Err(Refusal(format!(
-                        "{}: a replay of committed traces applies no mutation, recipe or extra text",
-                        f.name
-                    )));
-                }
+                unaltered(case)?;
                 declare(case).map(Some)
             }
         }
@@ -212,6 +206,19 @@ impl Dispatch {
                 .collect()
         }))
     }
+}
+
+/// Refuses a replay of committed traces that carries a mutation, a recipe or extra text. Its test reads the checkout's
+/// model and the declared recipes, and would apply none of them.
+pub(super) fn unaltered(replay: &Case) -> Result<(), Refusal> {
+    let f = replay.fields();
+    if f.mutations.is_empty() && f.recipe.is_empty() && f.extra.is_empty() {
+        return Ok(());
+    }
+    Err(Refusal(format!(
+        "{}: a replay of committed traces applies no mutation, recipe or extra text",
+        f.name
+    )))
 }
 
 /// `verify_fixtures` binds the traces in `directory` to `declared`, reading each model under `source` and

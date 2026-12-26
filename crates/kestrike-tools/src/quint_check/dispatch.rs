@@ -11,7 +11,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
 use super::case::property_repr;
-use super::traces::{LIMIT, Traces, verify_fixtures};
+use super::traces::{LIMIT, Traces, unaltered, verify_fixtures};
 use super::{Case, Command, Refusal, Settings, forms};
 use crate::text::newlines;
 
@@ -269,7 +269,8 @@ impl Dispatch {
     }
 
     /// Pass the normalized witness text used for generation. TLC step and recipe checks compare
-    /// only the argument following the first `--step`.
+    /// only the argument following the first `--step`. A replay of a family that binds traces is refused where it
+    /// carries what its test would not apply.
     pub fn command(
         &self,
         case: &Case,
@@ -278,7 +279,13 @@ impl Dispatch {
         port: Option<u16>,
         model: Option<&str>,
     ) -> Result<Vec<OsString>, Refusal> {
-        let argv = (self.family_checks(case)?.argv)(case, quint, directory, port, model)?;
+        let family = self.family_checks(case)?;
+        if case.fields().command == Command::Replay
+            && matches!(family.binds_traces, Traces::Bound(_))
+        {
+            unaltered(case)?;
+        }
+        let argv = (family.argv)(case, quint, directory, port, model)?;
         checked_argv(case, argv)
     }
 

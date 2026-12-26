@@ -202,7 +202,7 @@ fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_dec
 }
 
 /// The replay's test reads the checkout's model and the declared recipes, so a replay that carries a mutation, a recipe
-/// or further definitions of its own is refused ahead of its input texts.
+/// or further definitions of its own gets no input text, no count of steps and no command.
 #[test]
 fn a_replay_of_the_committed_traces_refuses_a_mutation_a_recipe_and_extra_text() {
     let clean = replay().fields().clone();
@@ -210,6 +210,8 @@ fn a_replay_of_the_committed_traces_refuses_a_mutation_a_recipe_and_extra_text()
         let case = Case::try_from(fields).unwrap();
         let refusal = DISPATCH.inputs(&case, &source()).unwrap_err();
         assert_eq!(DISPATCH.replay_steps(&case), Err(refusal.clone()));
+        let command = DISPATCH.command(&case, OsStr::new("quint"), Path::new("/run"), None, None);
+        assert_eq!(command, Err(refusal.clone()));
         refusal.to_string()
     };
     let sentence =
