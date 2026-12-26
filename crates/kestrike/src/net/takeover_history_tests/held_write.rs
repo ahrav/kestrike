@@ -870,6 +870,9 @@ fn judge_the_recovery(name: &str, seen: &Seen) {
 /// load's `WarmReport`, the certified ends, the hits with their bytes and the misses with the sibling's. They are
 /// equal, save the fill of the payload kind: its key answers missing, the load installs one entry fewer, and the
 /// suffix holds no block to certify, where the sibling's load offers the one end past the block of the fill's record.
+/// The load behind the failed fill also issues one suffix read more a second time: a load reads again the suffix
+/// reads at and behind its tail's hole, and the sibling's first read opens the block of the fill's record below that
+/// hole.
 /// Returns the picked unit and the rounds the owner served ahead of its kind's script.
 fn failed_beside_its_sibling(kind: Kind, pick: Pick) -> (u32, u64) {
     let [completed, failed] = [Arm::Completed, Arm::Failed].map(|arm| run(kind, arm, pick));
@@ -911,6 +914,9 @@ fn failed_beside_its_sibling(kind: Kind, pick: Pick) -> (u32, u64) {
     let (mut warm, mut ends, mut hits, mut missed) = read(completed);
     if kind == Kind::Payload {
         warm.installed -= 1;
+        // The sibling's first read opens the block of the fill's record, so its load does not read that block again;
+        // behind the failed fill the same block is the tail's hole, which the load reads a second time.
+        warm.second_reads += 1;
         // A's cut is 0 and no tenure ahead of the owner recorded a suffix, so the owner's first block is LSN 0.
         assert_eq!(
             ends.pop(),
