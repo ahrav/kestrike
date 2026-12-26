@@ -344,6 +344,7 @@ use crate::failover::zone_loop::observe::{
     Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView, active_in,
     debtor,
 };
+use crate::failover::zone_loop::reclaim::rows_of;
 use crate::failover::zone_loop::replace::Unissued;
 use crate::failover::zone_loop::silent::Named;
 use crate::failover::zone_loop::sources::{
@@ -1262,7 +1263,8 @@ impl<'a> Zone<'a> {
 
     /// Only the owner reaches the device of an `Instance` or `Attached` record ([`standbys::need`]). A `Shared` record
     /// needs a live named standby attached to the active volume whose reports show its process waiting
-    /// (SILENT-STANDBY).
+    /// (SILENT-STANDBY). When the survey reads the active volume's listing whole, that listing must include the
+    /// standby host's directory instance (LISTED-STANDBY).
     fn protected(&self, records: &ShardRecords) -> bool {
         let record = &records.record;
         record.reach != Reach::Shared
@@ -1271,7 +1273,23 @@ impl<'a> Zone<'a> {
                     && !standbys::standby_ended(record, &records.active, standby)
                     && !unfinished(records, standby)
                     && self.silent(records).is_none()
+                    && self.omitted(records).is_none()
             })
+    }
+
+    fn resumes(&self, records: &ShardRecords) -> bool {
+        self.verdict(records.record.owner) == HostEvidence::Live || self.omitted(records).is_none()
+    }
+
+    fn omitted(&self, records: &ShardRecords) -> Option<Host> {
+        let record = &records.record;
+        let attached = |standby: Host| {
+            self.verdict(standby) == HostEvidence::Live
+                && !standbys::standby_ended(record, &records.active, standby)
+                && !unfinished(records, standby)
+        };
+        let standby = record.standby.filter(|_| record.reach == Reach::Shared)?;
+        (attached(standby) && self.listed(records, standby) == Some(false)).then_some(standby)
     }
 
     /// SILENT-STANDBY: the record's standby where its shard is in the context's silent set.
@@ -1664,9 +1682,28 @@ impl<'a> Zone<'a> {
         let host_side = self.host_side(records, owner);
         let need = match need_of(records, |host| self.lost(host)) {
             Some(need) => need,
-            None if self.displaced(records).is_some() => Need::Standby,
+            None if self.displaced(records).is_some() && self.resumes(records) => Need::Standby,
             None if self.silent(records).is_some() => Need::Standby,
             None => {
+                // LISTED-STANDBY: a whole listing that omits the standby host's directory instance gives the shard
+                // its `Attach` step while the active volume's health is known.
+                let omitted = (!protected).then(|| self.omitted(records)).flatten();
+                if let Some(host) = omitted {
+                    let need = Need::Standby;
+                    let phase = EnrollPhase::Recorded;
+                    let step = Step::Attach {
+                        shard,
+                        host,
+                        target: Target::of(record),
+                    };
+                    let (blocker, work) = match judged.health {
+                        None => (Some(Blocker::ControlPlaneUnavailable), Work::Idle),
+                        Some(_) => (host_side, Work::InFlight(need, step)),
+                    };
+                    let state = ShardState::Enrolling { need, phase, host };
+                    let (plan, _, silent) = done(state, blocker);
+                    return (plan, work, silent);
+                }
                 return match protected {
                     true => done(
                         ShardState::Protected,
@@ -2184,6 +2221,7 @@ impl<'a> Zone<'a> {
         let held = pending(records).is_some_and(|receipt| receipt.held);
         for host in hosts.filter(|&host| record.standby != Some(host)) {
             let Some((seq, entry)) = volume.latest_entry(host) else {
+                self.awaited.push(Step::ReleaseAttach { shard, host });
                 continue;
             };
             let shown = entry.instance.and_then(|bound| self.shows(records, bound));
@@ -2232,7 +2270,10 @@ impl<'a> Zone<'a> {
         let record = &records.record;
         let volume = &records.active;
         let shard = record.shard;
-        let (seq, event) = volume.latest(host)?;
+        let Some((seq, event)) = volume.latest(host) else {
+            self.deferred.push(Step::ReleaseAttach { shard, host });
+            return None;
+        };
         let (view, peers) = (self.view, &self.peers);
         let shared = || reconcile::owner_shares_instance(volume, host, peers);
         if let Some((_, instance)) = volume.deposed(host) {
@@ -2332,7 +2373,8 @@ impl<'a> Zone<'a> {
                 continue;
             };
             let detach = Step::Detach { shard, host };
-            if !planned.contains(&detach) && self.shows(records, instance) == Some(true) {
+            let sighted = rows_of(self.view, volume.volume).any(|id| id == instance.as_str());
+            if !planned.contains(&detach) && sighted {
                 self.relisted.push(detach);
             }
         }
@@ -3450,8 +3492,11 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         match work {
             Work::InFlight(_, Step::Designate { .. }) | Work::Start(_) if withheld => {}
             // UNITS: a slot that asked and found no unit free takes no attach record and no attach request.
-            Work::InFlight(_, Step::RecordAttach { .. } | Step::Attach { .. })
-                if shards[at].unit == Unit::Waiting => {}
+            Work::InFlight(_, Step::RecordAttach { host, .. } | Step::Attach { host, .. })
+                if shards[at].unit == Unit::Waiting
+                    && census
+                        .slot(shards[at].shard)
+                        .is_some_and(|slot| slot.host == host) => {}
             Work::InFlight(need, step) => flight.push((need, step)),
             Work::Start(start) => queue.push((at, start)),
             Work::Idle => {}
@@ -3806,7 +3851,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let kept = self.losses_kept(observation.zone.as_ref().ok());
         if let Ok(view) = &observation.zone {
             self.keep_stages(view, (started_us, now_us));
-            self.forget_relisted(view);
         }
         let stalled = self.stalled(observation.zone.as_ref().ok(), started_us, now_us);
         let fenced = self.fences_held(observation.zone.as_ref().ok());

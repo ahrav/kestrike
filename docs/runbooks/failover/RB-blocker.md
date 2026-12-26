@@ -546,8 +546,9 @@ are the only signal: follow [RB-route-telemetry](RB-route-telemetry.md) from the
   - `refused` (a write did not commit): the label covers a condition that did not hold, a rejected request, a
     denied principal and a write the client did not send (`Refusal` in `storage/store/contract.rs`), and the
     report does not say which. A lost exact-version race needs no outage: the next rerun reads the record again,
-    and its bump settles it. A write the client did not send ended at the host's credential refresh or at its
-    connect to the store, before its first request byte (`Refusal::Unsent`): that write did not commit, and the
+    and its bump settles it. A write the client did not send ended at the host's credential refresh, name lookup,
+    connect to the store or TLS handshake, before its first request byte (`Refusal::Unsent`): that write did
+    not commit, and the
     rerun reads the record again before its bump. A held restart's entry of this class (`entries.phase` held,
     `entries.ended` `held`, check `bump`, next `hold`) is that hold: the host builds a held final status for no
     other refused bump. A fresh first acquisition whose bump lost its condition or was not sent holds nothing

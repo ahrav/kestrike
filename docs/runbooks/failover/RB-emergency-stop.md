@@ -42,9 +42,7 @@ that holds `OPERATIONS_MAX` (64) accepted operations answers `Full` to every new
 refuses, and nothing inside that tenure clears it: the roll intake keeps one ledger a tenure and acts on `Accept`
 alone (`admit_request` in `host/duties_roll.rs`), so no remote caller sees `Full`, or any other refusal, as a typed
 answer. Inside one open deploy phase the loop sends an operation again, as the same operation under a new
-sequence, only behind a delivery that read `Unknown` and once its resend interval has passed (`Deploy::resend`
-and `Deploy::send` in `failover/zone_loop/deploy.rs`); a delivery the transport accepted is final for that
-phase, also where the owner then refuses the copy. A reopened phase holds no record of an earlier phase's
+  sequence, once its resend interval has passed since the last copy, whatever that delivery read, while the record stands at the admitted tenure, no entry of the owner's report names the operation and the gate reads the action deliverable (`Deploy::resend` and `Deploy::send` in `failover/zone_loop/deploy.rs`); an owner can refuse a copy that the transport accepted, and such a refusal leaves no entry in its report. A reopened phase holds no record of an earlier phase's
 deliveries (`ZoneLoop::open_deploy`), so it can send again an unreleased action that its rebuild restored,
 while the action is deliverable, as the same operation under a higher sequence, whatever the earlier phase's
 delivery read. Each copy meets the ledger as it then stands: a repeat of the latest accepted operation is answered as that
@@ -140,8 +138,7 @@ abandoned action is accounted for.
   `observed_us` reads at or above the `until_us` of the authorization the gate holds, with the decision of every
   command sent before the stop read (the Precondition), the gate admits no wave action and delivers no restart
   request of that release (`Authorization` and `fn deliverable` in `failover/rollout/gate.rs`). Where a `Start`
-  or a `Rollback` of the release sent before the stop installed a later authorization (`Gate::start`), the gate
-  holds that one, and the `until_us` step 1 recorded is not the end. The document and the authorization must
+  or a `Rollback` of the release sent before the stop installed a later authorization (`Gate::start`), the gate holds that one, and the `until_us` step 1 recorded is not the end. A `Start` or a `Rollback` of the held release for the held color under a current authorization that expires no later than the held one reads `Accepted` and installs nothing (`Gate::start_head`), so the end is the expiry of the present installation, with its renewals. The document and the authorization must
   come from one run of the loop. The loop's clock starts again with each run of the reconciler's process, and
   `status.json` stays as the last tick that published left it (`fn publish` in
   `crates/kestrike-reconciler/src/status.rs`), so a document that an earlier run or a stopped loop left can
@@ -324,9 +321,7 @@ abandoned action is accounted for.
   and no entry of the owner naming the operation (`ZoneLoop::deploy` and `Deploy::resend` in
   `failover/zone_loop/deploy.rs`). `Gate::tick` takes a queued `Abandon` ahead of that phase's sends, so the
   phase whose decision of the `Abandon` reads `Accepted` and each later phase of that gate send none; a
-  `Refused` decision releases nothing and starts no bound. A rebuild that restores the action from a
-  controller's log that still counts it in flight, on a reopened phase's gate or a successor's, makes it
-  unreleased again (`Gate::rebuild`): the action returns to step 2 for a new `Abandon`, and its copies can leave
+  `Refused` decision releases nothing and starts no bound. A rebuild that takes a controller's log that still counts the action in flight, and no handover that holds its row abandoned, on a gate without that row, makes it unreleased again (`Gate::rebuild`): the action returns to step 2 for a new `Abandon`, and its copies can leave
   again, a restored first copy that waits behind a hold among them. The bound therefore starts at the tick
   whose decision of the `Abandon` reads `Accepted` on the last gate that held the action unreleased, and only
   once the controller's log holds the action no longer, so that no rebuild can restore it. That tick is a

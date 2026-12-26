@@ -702,6 +702,10 @@ impl Agent {
         let credited = tests::early_credit();
         #[cfg(not(test))]
         let credited = false;
+        #[cfg(test)]
+        let held_credited = tests::held_credit();
+        #[cfg(not(test))]
+        let held_credited = false;
         let ended_early = |entry: &VolumeEntry| {
             let stands = matches!(
                 entry.phase,
@@ -714,7 +718,11 @@ impl Agent {
                 (entries.iter()).any(|entry| {
                     (entry.shard, entry.volume) == (shard, volume)
                         && entry.phase != Some(Phase::Standby)
-                        && entry.held_shape().is_none()
+                        && match entry.held_shape() {
+                            None => true,
+                            Some(HeldShape::BumpUnsent | HeldShape::Load) => held_credited,
+                            Some(_) => false,
+                        }
                         && !ended_early(entry)
                 })
             }))
