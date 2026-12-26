@@ -17,7 +17,7 @@ use crate::storage::{INTERPOSE, Pause};
 
 use super::frame::{Header, Kind, Status};
 use super::owner::OwnerConfig;
-use super::owner_tests::OWNER;
+use super::owner_tests::{FOUR_SLOTS, OWNER};
 use super::put_tests::{Scene, request, scene_over};
 
 /// The window counts of `prepared` windows holding `gets` GETs.
@@ -52,13 +52,7 @@ pub(super) fn submitted(control: &SimControl) -> usize {
 pub(super) fn config(batch: u32) -> OwnerConfig {
     OwnerConfig {
         batch,
-        request_slots: 8,
-        peer_requests: 4,
-        serve: super::serve::ServeConfig {
-            slots: 4,
-            ..OWNER.serve
-        },
-        ..OWNER
+        ..FOUR_SLOTS
     }
 }
 

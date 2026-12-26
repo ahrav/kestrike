@@ -977,6 +977,10 @@ pub(super) fn error(header: &Header) -> Option<Status> {
 impl<'s, 'm> Scene<'s, 'm> {
     pub(super) fn refresh(&mut self, peer: usize) {
         let crc = Crc32c::detect();
+        // An earlier template whose session ended leaves the client's table, so each refresh holds one wire slot of the session.
+        if let Some(ended) = self.template_ids[peer].take() {
+            let _ = self.clients[peer].retire(ended);
+        }
         let id = self.clients[peer]
             .get(key(9), 0, 1 << 20, self.turn * 100, 30_000_000)
             .unwrap();

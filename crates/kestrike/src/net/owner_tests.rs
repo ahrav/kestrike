@@ -117,6 +117,14 @@ pub(crate) const WIDE_OWNER: OwnerConfig = OwnerConfig {
     ..OWNER
 };
 
+/// [`OWNER`] for sessions of four wire slots: a share of four records a peer over eight request slots, under a session slot cap at that share. Its start needs a volume of six read operation records or more.
+pub(crate) const FOUR_SLOTS: OwnerConfig = OwnerConfig {
+    caps: CAPS,
+    request_slots: 8,
+    peer_requests: 4,
+    ..OWNER
+};
+
 pub(super) fn client_config(peer: usize) -> ClientConfig {
     ClientConfig {
         endpoint: ENDPOINT,
