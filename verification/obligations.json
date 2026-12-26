@@ -20668,6 +20668,7 @@
       "job": "workspace",
       "tests": [
         "failover::report::tests::accept_boot_names_the_slot_the_reader_keeps_the_boot_in",
+        "failover::report::tests::two_boots_of_one_writer_that_both_seal_are_each_admitted_at_their_own_sequence",
         "failover::zone_loop::tests::evidence::each_earlier_boot_holds_its_own_rise_until_a_stamp",
         "failover::zone_loop::tests::evidence::two_earlier_boots_that_alternate_keep_the_running_host_live",
         "failover::zone_loop::tests::evidence::a_delayed_report_of_a_boot_the_reader_keeps_stamps_no_advance",
