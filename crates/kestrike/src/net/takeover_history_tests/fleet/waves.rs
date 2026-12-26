@@ -747,8 +747,10 @@ impl<'c> Fleet<'c> {
             && (self.reconcilers[r].zone_loop.as_ref())
                 .and_then(|zone_loop| zone_loop.deployed())
                 .is_some_and(|outcome| outcome.state == State::Done);
-        let swept = !(self.flights.iter())
-            .any(|flight| flight.at == APART && matches!(flight.purpose, super::Purpose::Sweep));
+        let swept = self.restart_in_sweep
+            || !(self.flights.iter()).any(|flight| {
+                flight.at == APART && matches!(flight.purpose, super::Purpose::Sweep)
+            });
         let risen = !self.rising_at(APART) && swept;
         if apart && first_done && !self.controller(zone).injected && risen {
             self.inject(APART);

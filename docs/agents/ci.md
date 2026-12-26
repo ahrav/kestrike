@@ -1825,7 +1825,7 @@ when the step's test selection or the nightly pin changes.
   envelope writer takes that copy, so a reference replaced during a run
   changes no field of that run's `pins.txt` or envelope. The evidence
   directory holds no copy of the reference, and a refusal names the
-  provisioned path. The lane removes thirteen files of an earlier attempt
+  provisioned path. The lane removes eighteen files of an earlier attempt
   from the evidence directory at its start, `envelope.txt` among them. An
   inputs file or a reference at one of those files, by its name or through
   a symbolic link on the way to its target, ends the lane ahead of that
@@ -1833,7 +1833,7 @@ when the step's test selection or the nightly pin changes.
   file stays in place; the script's own start has by then removed
   `report.json` and `failure.txt`, so a file at either name reads as
   missing. Where a start of `provisioned-apart` ends with another status
-  than 0 or 1, the lane removes the thirteen files and then fails with a
+  than 0 or 1, the lane removes the eighteen files and then fails with a
   sentence that names the status. A start of `artifact-rows` that ends so
   fails the lane with such a sentence, in place of a refusal's. Its member
   `archives_sha256` is a JSON string of 64 lowercase hexadecimal digits: the
@@ -4545,7 +4545,8 @@ entry of the base's as it is written, or where the base's `project.yaml`
 gives no list to compare, which a repair of the head's file does not lift;
 a ledger that comes to hold the other kind of entries over an
 entry under a credit; a row or a lane-backed property that enters above
-`open` or `unchecked`; and a status that rises beside another edit of an
+`open` or `unchecked`; a row of the base that comes to read neither `open`
+nor `credited`; and a status that rises beside another edit of an
 entry of a ledger the run reads. A property with no link is the formal
 validator's where its `intent.ref` does not name the catalog and its `check`
 has no lane's form; one that does either is refused. A verification ledger
@@ -4566,11 +4567,16 @@ it. A row whose judge holds an absolute path among its words, as the id
 of a record or of a row that opens with `/` or holds a `/` behind a `:`,
 is refused by name, and so is a row of exact tests of a `lib` for whose
 package `scripts/test-inventory.json` lists no target of its own:
-the command `row` gives no verdict on either. The rule holds no row to
-that command's checks of its statement and its mutant: a row with no
-statement path, or whose mutant lacks a member, holds an old or a new text
-of two lines or states its expected text as no text, passes the
-admission, and `row` ends on it at exit 2 with no receipt. The
+the command `row` gives no verdict on either. The rule holds a row to
+that command's reading of its five members and of its mutant's one line:
+a row that lacks `statement.path`, `mutant.path`, `mutant.old`,
+`mutant.new` or `mutant.expect`, states one of them as no text or a path
+as none below the top or with white space in it, or holds an old or a new
+text with a line feed, an empty old text or a new text that is the old
+one, is refused by the member's name, as `row` refuses it. The rule reads no file
+at a row's two paths: a `statement.path` or a `mutant.path` that names no
+regular file of the judged commit passes the admission, and `row` ends on
+it at exit 2, naming the member. The
 hosted admission step runs `admit` with a base and no
 `--ledger` on every pull request of this repository and every push to
 `main`, so it reads the listed ledgers.
@@ -4601,7 +4607,20 @@ record of one. `row` reads the lane run whose evidence
 directory `EVIDENCE` names, with the receipt the lane's receipt step saved
 there, through the read-only path of `credit`; with no `EVIDENCE` it runs
 the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
-lane's whole time. A scratch copy stands under `TMPDIR`, which names a
+lane's whole time. A stored run of the `workspace` lane is made outside
+the workflow at the commit that `row` judges, in a clean checkout, by the
+commands of the workflow's `workspace` job under one `EVIDENCE` and the
+workflow's `env` values, with `SPDK_PKG_CONFIG_PATH` naming the host's own
+install: `bash scripts/rust-lane.sh toolchains` where the host lacks a
+pinned toolchain, `bash scripts/rust-lane.sh workspace` with
+`CARGO_BUILD_JOBS=2`, `bash scripts/rust-lane.sh summary workspace`, and
+`bash scripts/tool.sh verify-receipts credit --job workspace --evidence <that directory>`,
+which saves the receipt there. The evidence names no commit: the receipt
+takes the `HEAD` of the `credit` step, and neither `credit` nor `row` sees
+that the lane ran on another commit or on changed files. Make no edit,
+commit or checkout between the lane's start and the `credit` step. Each
+`workspace` row of a ledger is then judged with `EVIDENCE` naming that
+directory, so those rows cost one lane run. A scratch copy stands under `TMPDIR`, which names a
 directory that the caller alone controls: one that another user owns or
 can write, a plain `/tmp` among them, is exit 2. Every run, one on a stored
 lane run among them, stages the files of the admission's census under
@@ -5226,7 +5245,8 @@ files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
 A tip gets its worktree under `target/pre-push.d` on Linux when its checks include the chaos
 libraries', game-day judge, host stop controller, suite tool, links, TLC runner and judge, or cell
-start scan cases. Every check of that tip runs there. The Linux-only rows are skipped on another host.
+start scan cases. Every check of that tip runs there. On a host without `/proc`, macOS among them, the
+hook refuses the push.
 A tip without a remaining Cargo row keeps its worktree under the scratch directory. CI
 runs the selection and reconciliation checks on every PR; the model links check
 runs in the hook. The chaos contract check, the receipt
@@ -6264,7 +6284,11 @@ the remote commit of the ref line and each commit that a remote-tracking ref
 of REMOTE reaches, as of this clone's last fetch or push. REMOTE is the hook's
 first argument, the name of the remote the push goes to; a URL or a missing
 name selects no remote-tracking ref, and the remote commit alone bounds the
-history. The refs of another remote whose name starts with `REMOTE/` are left
+history. The first push of a new branch by a URL has no remote commit either,
+so the guard reads the tip's whole history and refuses the push for records of
+the root import that hold absolute paths; fetch the remote and push by its
+name, and its remote-tracking refs bound the history. The refs of another
+remote whose name starts with `REMOTE/` are left
 out, and a REMOTE whose own name starts with another remote's name and `/`
 selects no remote-tracking ref either. A refused record in a commit the
 destination holds therefore refuses no later push. The tool refuses the push
@@ -6526,7 +6550,9 @@ a clone of this repository whose URL names the host with a port or a trailing
 dot, or the path in another case: the destination's remote-tracking refs then
 bound its ranges, with the limit stated for them above, and
 `git remote set-url origin` with the manifest's spelling of the URL makes it a
-clone of this repository again. The test
+clone of this repository again. Fetch `main` from `origin` ahead of the first
+push behind that change: the tool then takes `refs/remotes/origin/main`, which
+still names what the earlier URL held, as a commit the project holds. The test
 reads this clone's configuration and makes no network read, so it shows where
 this clone records `origin` to point and nothing of what that remote holds. A
 tip a bound reaches sends nothing.
@@ -6590,8 +6616,10 @@ the weakened-test scan. A Git read of the sent commits that exits nonzero ends
 the push with exit 2 and Git's words, as the reads of the plan do apart from
 those the list of exit 2 below sets aside, `git remote get-url origin` among
 them; with
-`refs/remotes/origin/main` at an object the clone lacks, that read fails
-where the ref is a bound. A
+`refs/remotes/origin/main` at an object the clone lacks, the first read that
+names the object fails where the ref is a bound: the guard's list of record
+commits for a push to `origin`, whose remote-tracking refs hold it, and the
+sent commits' `git rev-list --max-count=1` for another destination. A
 scan in flight runs to its end before a recorded signal ends the push with
 `128 + n`. The scan reads commits through Git alone and no
 file's content by its path; Git tests one name at the work tree's top, the
