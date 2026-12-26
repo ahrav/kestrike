@@ -46,6 +46,9 @@ use crate::storage::{
 #[path = "duties_power_cut_tests.rs"]
 pub(crate) mod power_cut_tests;
 
+#[path = "duties_slot_return_tests.rs"]
+mod slot_return_tests;
+
 /// `NEVER` puts the time ceiling beyond the test duration, so only a due publication starts a capture pass.
 pub(crate) const NEVER: u64 = 1 << 60;
 

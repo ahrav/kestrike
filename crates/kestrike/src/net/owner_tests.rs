@@ -94,6 +94,17 @@ pub(super) const ONE_REPLY_RING: OwnerConfig = OwnerConfig {
     ..OWNER
 };
 
+pub(crate) fn composed_owner() -> OwnerConfig {
+    if crate::storage::warm_sim::never_maintained() {
+        OwnerConfig {
+            maintain_work: 0,
+            ..OWNER
+        }
+    } else {
+        OWNER
+    }
+}
+
 /// [`OWNER`] at the width of 32 PUTs in flight from one principal: a table of 40 request slots, all of them the peer's share, of which each GET reserve keeps 8 from PUTs, under session and serve slots of the table's width.
 pub(crate) const WIDE_OWNER: OwnerConfig = OwnerConfig {
     caps: Caps {

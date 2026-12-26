@@ -2827,6 +2827,9 @@ fn block_pairs(rows: &[Row]) -> Result<Vec<(&Row, &Row)>, String> {
 /// A record from [`GROWN_SEED`] spans two delta blocks.
 #[test]
 fn a_cut_between_the_two_blocks_of_a_record_restarts_on_a_prefix_that_ends_ahead_of_the_record() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the seed's two-block record lands its full block in a round of a tenure that reuses no slot",
+    );
     let swept = swept(GROWN_SEED, 0, GROWN_DRAWS, GROWN, Base::Warm);
     unmarked("grown", &swept);
     let pairs = block_pairs(&swept.rows).unwrap_or_else(|failure| panic!("{failure}"));
@@ -2917,6 +2920,12 @@ fn a_delayed_drop_that_lands_on_the_restart_s_first_read_is_judged_by_the_record
 
 #[test]
 fn control_a_replay_that_excludes_nothing_fails_the_warm_sweep() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the planted replay restores a removed entry over units that no later object took",
+    );
+    for prior in [0, 1] {
+        unmarked("warm", &swept(1, prior, 4, PLAIN, Base::Warm));
+    }
     let plant = Planted::Replay(ReplayPlant::NoExclusion);
     let unexcluded = under(plant, PLAIN);
     let failure = failure_of("warm", &unexcluded);
@@ -2972,6 +2981,13 @@ fn control_coverage_pages_rolled_back_behind_a_cut_fail_the_covered_sweep() {
 
 #[test]
 fn control_a_replace_excluded_by_its_first_block_alone_fails_the_grown_sweep() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the planted partial record changes the served set of a tenure that reuses no slot",
+    );
+    unmarked(
+        "grown",
+        &swept(GROWN_SEED, 0, GROWN_DRAWS, GROWN, Base::Warm),
+    );
     let plant = Planted::Replay(ReplayPlant::PartialRecord);
     let partial = planted(plant, || {
         swept(GROWN_SEED, 0, GROWN_DRAWS, GROWN, Base::Warm)
@@ -3368,21 +3384,47 @@ pub(crate) fn single_reach_cuts(
     Ok(lines)
 }
 
+const INSTANCE_COUNTS: [&str; 5] = [
+    " 27 short of the ledger and 20 over a durable floor;",
+    " 76 that changed payload bytes under a waiting two-unit write;",
+    " 70 behind an acknowledged cover;",
+    " 73 ahead of the first named checkpoint and 33 behind it over a served object;",
+    " chain 8 cuts, 1 over a ledger;",
+];
+
+const ATTACHED_COUNTS: [&str; 5] = [
+    " 14 short of the ledger and 12 over a durable floor;",
+    " 18 that changed payload bytes under a waiting two-unit write;",
+    " 45 behind an acknowledged cover;",
+    " 46 ahead of the first named checkpoint and 18 behind it over a served object;",
+    " chain 8 cuts, 1 over a ledger;",
+];
+
+#[test]
+fn a_maintained_single_reach_sweep_restarts_on_a_durable_prefix_at_each_count_of_the_pinned_lines()
+{
+    for (kind, counts) in [(INSTANCE, INSTANCE_COUNTS), (ATTACHED, ATTACHED_COUNTS)] {
+        let cuts = single_reach(kind, 1).unwrap_or_else(|failure| panic!("{failure}"));
+        let (line, _) = cuts.line(1).unwrap_or_else(|failure| panic!("{failure}"));
+        for reached in counts {
+            assert!(line.contains(reached), "{reached}: {line}");
+        }
+    }
+}
+
 #[test]
 fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_on_a_durable_prefix_of_the_ledger()
  {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the pinned identity folds every cut's line, which names the payload units its writes take",
+    );
     let cuts = single_reach(INSTANCE, 1).unwrap_or_else(|failure| panic!("{failure}"));
     let (line, _) = cuts.line(1).unwrap_or_else(|failure| panic!("{failure}"));
     for region in ["payload", "delta", "slot"] {
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
-    for reached in [
-        " 27 short of the ledger and 20 over a durable floor;",
-        " 76 that changed payload bytes under a waiting two-unit write;",
-        " 70 behind an acknowledged cover;",
-        " 73 ahead of the first named checkpoint and 33 behind it over a served object;",
-        " chain 8 cuts, 1 over a ledger; identity 868ff61cbde43c40",
-    ] {
+    let identity = " chain 8 cuts, 1 over a ledger; identity 868ff61cbde43c40";
+    for reached in INSTANCE_COUNTS.into_iter().chain([identity]) {
         assert!(line.contains(reached), "{reached}: {line}");
     }
 }
@@ -3390,18 +3432,16 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
 #[test]
 fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts_on_a_durable_prefix_of_the_ledger()
  {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the pinned identity folds every cut's line, which names the payload units its writes take",
+    );
     let cuts = single_reach(ATTACHED, 1).unwrap_or_else(|failure| panic!("{failure}"));
     let (line, _) = cuts.line(1).unwrap_or_else(|failure| panic!("{failure}"));
     for region in ["payload", "delta", "slot"] {
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
-    for reached in [
-        " 14 short of the ledger and 12 over a durable floor;",
-        " 18 that changed payload bytes under a waiting two-unit write;",
-        " 45 behind an acknowledged cover;",
-        " 46 ahead of the first named checkpoint and 18 behind it over a served object;",
-        " chain 8 cuts, 1 over a ledger; identity b320d761e4972b57",
-    ] {
+    let identity = " chain 8 cuts, 1 over a ledger; identity b320d761e4972b57";
+    for reached in ATTACHED_COUNTS.into_iter().chain([identity]) {
         assert!(line.contains(reached), "{reached}: {line}");
     }
 }
@@ -3425,6 +3465,10 @@ fn single_reach_under(plant: Planted, prior: usize, shape: Shape) -> Swept {
 #[test]
 fn control_a_replay_that_excludes_nothing_serves_an_invalidated_version_behind_a_cut_of_the_instance_reach_sweep()
  {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the planted replay restores a removed entry over units that no later object took",
+    );
+    unmarked("plain", &swept(1, 1, 4, PLAIN, Base::Single(INSTANCE)));
     let plant = Planted::Replay(ReplayPlant::NoExclusion);
     let unexcluded = single_reach_under(plant, 1, PLAIN);
     let failure = failure_of("plain", &unexcluded);

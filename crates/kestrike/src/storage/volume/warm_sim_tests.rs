@@ -214,7 +214,14 @@ pub(crate) fn storage_of(slots: usize, shards: [usize; 2]) -> Storage<TestPlatfo
 pub(crate) fn storage_changed(
     change: impl FnOnce(&mut super::super::super::config::StorageConfig),
 ) -> Storage<TestPlatform> {
-    storage_shaped(1, None, None, (65, [32, 32]), change)
+    storage_sized(65, change)
+}
+
+pub(crate) fn storage_sized(
+    payload_units: usize,
+    change: impl FnOnce(&mut super::super::super::config::StorageConfig),
+) -> Storage<TestPlatform> {
+    storage_shaped(1, None, None, (payload_units, [32, 32]), change)
 }
 
 /// [`storage_changed`] whose two index shards keep `fills` fill records each, where [`storage`]'s keep four.
@@ -226,7 +233,7 @@ pub(crate) fn storage_with_fills(
 }
 
 /// The payload units of [`sequence_storage`].
-const SEQUENCE_UNITS: u64 = 256;
+const SEQUENCE_UNITS: u64 = 512;
 
 /// [`storage`] over [`SEQUENCE_UNITS`] payload units with a sequence arena of one root and a body cap one unit past
 /// [`EXTENT_PAYLOAD`](super::super::super::EXTENT_PAYLOAD), so a FILL whose body passes one extent's payload is
@@ -279,6 +286,58 @@ fn storage_shaped(
     storage_built(commands, maintenance, io, sizes, shape)
 }
 
+thread_local! {
+    static CALLER_NEVER_MAINTAINS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The guard of [`caller_never_maintains`]; its drop restores the thread's earlier setting.
+#[must_use]
+pub(crate) struct CallerNeverMaintains(bool, std::marker::PhantomData<*const ()>);
+
+impl Drop for CallerNeverMaintains {
+    fn drop(&mut self) {
+        CALLER_NEVER_MAINTAINS.set(self.0);
+    }
+}
+
+/// The call sets [`never_maintained`] to true on this thread. Dropping the guard restores the value saved by the
+/// call.
+pub(crate) fn caller_never_maintains(why: &'static str) -> CallerNeverMaintains {
+    assert!(!why.is_empty(), "a case under this guard states its reason");
+    CallerNeverMaintains(
+        CALLER_NEVER_MAINTAINS.replace(true),
+        std::marker::PhantomData,
+    )
+}
+
+pub(crate) fn never_maintained() -> bool {
+    CALLER_NEVER_MAINTAINS.get()
+}
+
+/// Target retired allowance for [`owner_marks`], in units, before the largest-charge and `room` bounds apply.
+const ALLOWANCE: u64 = 5;
+
+/// When `config.volume.maintenance` is `None`, [`owner_marks`] computes default watermarks for [`storage_built`]
+/// from the owner fixture's `PUTS` through `floor_marks`. `room` is the largest retired allowance whose floor
+/// stays within the placeable ceiling. The allowance is the larger of one largest charge and [`ALLOWANCE`]
+/// units, capped at `room`. When [`never_maintained`] reads true, the allowance equals `room`. [`owner_marks`]
+/// returns `None` when `room` is below one largest charge.
+fn owner_marks(
+    config: &super::super::super::config::StorageConfig,
+) -> Option<super::super::config::VolumeWatermarks> {
+    use super::super::super::owner_fixture::{PUTS, floor_marks, largest_charge};
+    let largest = largest_charge(config);
+    let ceiling = (config.validate().expect("a valid configuration")).placeable_ceiling();
+    let promised = u64::from(PUTS).checked_mul(largest)?;
+    let room = ceiling.checked_sub(config.volume.reserve_units.checked_add(promised)?)?;
+    let allowance = if never_maintained() {
+        room
+    } else {
+        room.min(largest.max(ALLOWANCE))
+    };
+    (room >= largest).then(|| floor_marks(config, PUTS, allowance))
+}
+
 /// [`storage_shaped`] whose index shards keep `fills` fill records.
 fn storage_built(
     commands: u32,
@@ -316,6 +375,9 @@ fn storage_built(
         ..storage_config(64)
     };
     shape(&mut config);
+    if config.volume.maintenance.is_none() {
+        config.volume.maintenance = owner_marks(&config);
+    }
     let mut storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
     storage.install_hasher(crate::index::KeyHasher::with_key_pair(PAIR.0, PAIR.1));
     let owner = storage.index().expect("an indexed storage");
