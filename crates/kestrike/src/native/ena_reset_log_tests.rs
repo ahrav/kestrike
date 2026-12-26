@@ -247,7 +247,7 @@ const COUNTED: &str = "native::ena_reset_log_tests::\
 /// refused, each counted: four is the queue's room and five the rest of nine. Descriptor 2, a pipe of the
 /// case's own with room for all nine, takes no byte of a refused line. Once the stream takes bytes it
 /// holds the case's line and those four in order, and no later line. A hand-over that ends at its first
-/// refused line counts one refusal, and one that waits for room stands on the stream.
+/// refused line counts one refusal.
 #[test]
 fn a_reset_log_past_its_writer_s_bound_is_refused_line_by_line_and_counted() {
     exact_child::run(COUNTED, 4 * DEADLINE, || {

@@ -3599,11 +3599,11 @@ fn the_stages_charge_the_caller_s_budget_to_its_limit() {
 /// A start gives the port it attaches the start's writer, and a start that has none leaves the port its
 /// replay. Each start runs one recovery of its port through the lent transport's reclaim, over a function
 /// that resets and a driver whose re-initialization writes a two-line log, the last line without its line
-/// feed, and fails. With a writer, the writer's stream holds the log line for line, its last line with a
-/// feed added, and descriptor 2 takes no byte: a bring-up that kept the writer to itself leaves the log on
-/// descriptor 2, where the polling thread can wait on a reader. With none, descriptor 2 takes the log's own
-/// bytes, no feed added, as the environment's replay writes them. The case runs in a child, since
-/// descriptor 2 and DPDK's log stream are the process's.
+/// feed, and fails. With a writer, the writer takes the log's two lines, its stream holds them line for
+/// line, the last with a feed added, and descriptor 2 takes no byte: a bring-up that kept the writer to
+/// itself gives the writer no line. With none, descriptor 2 takes the log's own bytes, no feed added, as
+/// the environment's replay writes them. The case runs in a child, since descriptor 2 and DPDK's log stream
+/// are the process's.
 #[test]
 fn a_start_gives_its_port_its_writer_for_the_reset_log_and_a_start_with_none_leaves_the_replay() {
     const LOG: &str = "ENA_DRIVER: eth_ena_dev_init(): LLQ entry size 128B\n\
