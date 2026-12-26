@@ -106,8 +106,7 @@ impl<'p> Seam<'p> {
     /// judgment, with the `Book` that holds that lock. The rows that the judgment itself appended, one for
     /// each refill that its owner acknowledged, stand in the file and not in that ledger. The lock is the
     /// caller's from there: no other command opens the ledger until the caller drops the `Book`. Where
-    /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns. The crash
-    /// exercise's `check` is the one caller, and it compiles in tests alone.
+    /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns.
     pub(crate) fn keeping(publisher: Publish<'p>, kept: &'p mut Option<(Ledger, Book)>) -> Self {
         let (publisher, kept) = (Some(publisher), Some(kept));
         Self { publisher, kept }

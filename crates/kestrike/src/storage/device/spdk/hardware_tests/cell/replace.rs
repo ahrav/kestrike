@@ -225,7 +225,7 @@ pub(crate) fn changed(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Ch
         })
 }
 
-/// `recorded` returns `None` for an event other than `Replace`, for a refused `open` and for `Arm::Control`.
+/// `recorded` returns `None` for an event other than `Replace` and for `Arm::Control`.
 ///
 /// # Errors
 ///
