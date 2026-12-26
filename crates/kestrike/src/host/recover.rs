@@ -1146,11 +1146,12 @@ where
                         }
                         Next::Restart(_) => {
                             let class = RecoveryRefusal::from(&refused);
+                            let rerun = match refused.recovery {
+                                Some(_) => Rerun::Takeover,
+                                None => settling.changed(),
+                            };
                             let cause = Cause::Takeover(refused.check.clone());
-                            Some(Ok(Err((
-                                Exit::Rerun(Rerun::Takeover),
-                                Some((class, cause)),
-                            ))))
+                            Some(Ok(Err((Exit::Rerun(rerun), Some((class, cause))))))
                         }
                     },
                     Err(_) => Some(Err(Exit::Rerun(Rerun::Unwound))),

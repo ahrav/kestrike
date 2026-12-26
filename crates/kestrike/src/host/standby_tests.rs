@@ -361,7 +361,8 @@ fn stood(
         ),
     };
     // Only a takeover refusal that ends the incarnation carries a class; every other exit of the wait carries none.
-    if exit != Some(Exit::Rerun(Rerun::Takeover)) {
+    let refused = matches!(cause, Some(super::cause::Cause::Takeover(_)));
+    if exit != Some(Exit::Rerun(Rerun::Takeover)) && !refused {
         assert_eq!(class, None, "{exit:?} carries no refusal class");
     }
     Stood {
@@ -994,6 +995,41 @@ fn an_unknown_takeover_write_reruns_with_no_device_command() {
             standby_role(&store)
         };
         assert_eq!(next, Ok(expected), "{commit}");
+    }
+}
+
+#[test]
+fn a_takeover_whose_first_read_names_this_host_owner_writes_nothing_and_ends_as_its_wait_settled() {
+    use super::cause::Cause;
+    use crate::failover::takeover::Check;
+    for (unsettled, rerun) in [(false, Rerun::RoleChanged), (true, Rerun::RoleUnsettled)] {
+        let store = store(shard_record(), with_c());
+        fence_owner(&store);
+        let registry = own_holds();
+        let witness = witness_of(&store);
+        let (handed, committed) = (Cell::new(false), store.clone());
+        let transferred = |_: u64| {
+            let first = !handed.replace(true);
+            if first {
+                rewrite(&committed, |record| taken(&record, c_host()));
+            }
+            first.then_some(witness)
+        };
+        let now = Cell::new(0);
+        let run = Standby {
+            sends: Some(&transferred),
+            unsettled,
+            ..standby(c_host(), c_record(), &registry, &now)
+        };
+        let stood = stood(&store, &run, &mut |_, _| None, &no_persist);
+        assert_eq!(stood.exit, Some(Exit::Rerun(rerun)), "{unsettled}");
+        let restart = Some(Cause::Takeover(Check::Restart));
+        assert_eq!(stood.cause, restart, "{unsettled}: the refusal's cause");
+        assert!(stood.class.is_some(), "{unsettled}: the refusal's class");
+        assert_eq!(stood.periods, 1, "{unsettled}");
+        assert_eq!(writes(&stood.calls), [], "{unsettled}: no store write");
+        assert!(stood.device == "unconnected" && commands(&registry).is_empty());
+        assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
     }
 }
 
