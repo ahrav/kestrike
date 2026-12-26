@@ -1329,7 +1329,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 7`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 8`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -1493,7 +1493,7 @@ The files:
   `observed_at_us` ahead of its read of the directory file: a file that
   stands at the path when the stamp is taken, or one that replaces it
   behind the stamp and ahead of the read, is the file that this tick
-  reads. A document carries `run` and `directory_read` from format 7 on,
+  reads. A document carries `run` and `directory_read` from format 8 on,
   and a reader that requires them refuses a document of a lower format by
   its `format`. The document is a report: the zone loop, the gates and a
   takeover read the store and the loop's sources, and `status.sealed`, the
@@ -1637,9 +1637,9 @@ writing build seals: a build of schema 7 prints
 a build of schema 6 prints neither. A document that lacks them was
 written by a build of an earlier schema, between an upgrade and the new
 run's first publish or behind a rollback, so a reader takes an absent
-member as unread and never as zero. Builds of both schemas write `format`
-7: the `format` of `status.json` numbers the document's other members and
-does not step with the schema.
+member as unread and never as zero. Builds of both schemas wrote `format`
+7, and a build of schema 7 writes `format` 8: the `format` of `status.json`
+numbers the document's other members and does not step with the schema.
 
 Each run prints the schema it seals once, as the line `status_schema=<n>`
 on standard output, ahead of the status line of the first tick whose

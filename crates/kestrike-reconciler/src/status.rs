@@ -44,7 +44,7 @@ use crate::file::FileError;
 use crate::part;
 use crate::state::within;
 
-pub const FORMAT: u32 = 7;
+pub const FORMAT: u32 = 8;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
 /// The service manager sets this variable to one invocation ID for every process of a unit's invocation.

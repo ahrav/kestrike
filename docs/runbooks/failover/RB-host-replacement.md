@@ -574,7 +574,7 @@ For the shard of each role, the named host:
    another: each run counts both from its own start.
    Tell a run by `run.invocation`: take a document only where that member equals the `InvocationID` of an
    `active` reply read ahead of it and of one read behind it, and order two documents of that run by their
-   `tick`. A document whose `run.invocation` reads `null` or another value, as a document below format 7
+   `tick`. A document whose `run.invocation` reads `null` or another value, as a document below format 8
    does, counts for nothing. Read a
    run's start from a document's own pair: `started_us` and `observed_us` count on that run's clock, so
    `observed_us - started_us` is the run's age at that tick on any wall clock. Compare no start across a wall
@@ -637,7 +637,7 @@ For the shard of each role, the named host:
    [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
    compares them. This item reads no `{config}` for the value. Behind a restart read it again, from a document
    of the new run that counts. Where the document does not count, or prints `null` for
-   `run.debt_max_us`, as a document below format 7 does, stop the capacity proof and
+   `run.debt_max_us`, as a document below format 8 does, stop the capacity proof and
    escalate to `{escalation_owner}`: the count of each replacement that this item states above takes the same
    value. The hold's
    deadline is

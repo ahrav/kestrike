@@ -495,7 +495,7 @@ the two bounds as the loop uses them. `directory_read` states what became of the
 `admitted` with the `version`, `refused` with the `check` or the `succession` rule that refused it, or `unread`
 with the `kind` of the failed open or read
 ([the reconciler guide](../../agents/reconciler.md#status-output) states both). A document carries `run` and
-`directory_read` from `"format": 7` on; a document below it prints `null` for both, and `null` counts for
+`directory_read` from `"format": 8` on; a document below it prints `null` for both, and `null` counts for
 nothing. `status.json` prints variant names
 (`StoreUnavailable`, `Halted`, `ProgressUnverified`, `Blocked`); the sealed
 status and the alarm rows read the same values as kebab-case labels
@@ -1056,11 +1056,11 @@ The rules below state what each part shows and where the edit stops:
   contact that the runbook's Escalation row names, with the readings. Record the document's `tick` and its
   whole seconds with their time in UTC, which part 2's `jq` line prints; the seconds order no document. This
   proof does not cover a writer that ignores `{directory_lock}`, or the first directory a restarted run
-  admits. A unit whose build writes a format below 7, one not yet upgraded or one rolled back, publishes no
+  admits. A unit whose build writes a format below 8, one not yet upgraded or one rolled back, publishes no
   document that this proof takes, for as long as that build runs. Where the first document read under the
-  lock and the next tick's document both read a format below 7, stop without the further wait: no edit of
+  lock and the next tick's document both read a format below 8, stop without the further wait: no edit of
   the directory file, a zone hold among them, has a proof under that build, so escalate for the upgrade. One
-  document below format 7 behind an upgrade is the earlier run's, which the new run's first publish replaces.
+  document below format 8 behind an upgrade is the earlier run's, which the new run's first publish replaces.
   Part 2 prints the file's `zone` and `version`
   only where each is a number, and `"not a number"` in the place of any other
   value, a missing member among them: the file holds every host's keys, and a

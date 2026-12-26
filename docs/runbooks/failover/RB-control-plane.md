@@ -110,7 +110,7 @@
 
   The document counts as the running unit's only where both replies read `ActiveState=active` and print one
   `InvocationID`, and the document's `run.invocation` equals that ID. A `run.invocation` that reads `null` or
-  another value counts for nothing, and a document below format 7 prints `null` in that place. Equal values
+  another value counts for nothing, and a document below format 8 prints `null` in that place. Equal values
   show that the environment of the process that wrote the document held the ID of the running invocation, as
   the unit's main process and each child of it do
   ([the reconciler guide](../../agents/reconciler.md#status-output)).
@@ -148,7 +148,7 @@
     identifies the unit at its read and no longer. This step's boundaries are ahead of the document's read and behind
     it. A document whose `run.invocation` differs from the replies' is another process's: an earlier run's, where the
     unit has started again since, or one that a process outside the unit's invocation published. A document whose
-    `run.invocation` reads `null` names no invocation. A unit whose build writes a format below 7 publishes no other
+    `run.invocation` reads `null` names no invocation. A unit whose build writes a format below 8 publishes no other
     document, and the closing reading below stands for it. This step holds a document to the unit by those two words alone
     and compares no time of a document with the unit's start. A date that this step's Action prints for a time, from
     `systemctl status` or from `journalctl`, stands in the time zone of the shell that asks: hold no such text against a
