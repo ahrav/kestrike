@@ -70,6 +70,8 @@ fn a_stopped_child_is_named_with_the_bound_it_passed() {
 /// JSON ahead of its wide array, which is the crash of an output with no result under the
 /// limit, on no refused request, and without it. A reader on the parser that takes no refusal
 /// ends the test executable at the refused reservation, through the allocation error handler.
+/// The crash carries the mark of a refused reservation (`Crash::found_no_room`) and the
+/// control's carries none; a reader that builds its crash with no mark fails.
 #[test]
 fn a_document_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_missing_result() {
     use crate::heap::{limited, refusals};
@@ -81,7 +83,7 @@ fn a_document_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_missing_re
         let value = child_value(&what, 0, printed.as_bytes());
         value
             .map(|value| matches!(value, Value::Array(_)))
-            .map_err(|crash| crash.to_string())
+            .map_err(|crash| (crash.to_string(), crash.found_no_room()))
     };
 
     let valid = document("0");
@@ -89,11 +91,13 @@ fn a_document_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_missing_re
         "judging evidence-x printed an output whose read found no room: {}",
         no_room(&valid)
     );
-    assert_eq!(refusals(|| limited(ROOM, || read(&valid))), (Err(fault), 1));
+    let under = refusals(|| limited(ROOM, || read(&valid)));
+    assert_eq!(under, (Err((fault, true)), 1));
     assert_eq!(read(&valid), Ok(true));
 
     let no_json = document("nope");
-    let blamed = Err("judging evidence-x ended with wait status 0 and no result".to_owned());
+    let blamed = "judging evidence-x ended with wait status 0 and no result".to_owned();
+    let blamed = Err((blamed, false));
     let under = refusals(|| limited(ROOM, || read(&no_json)));
     assert_eq!(under, (blamed.clone(), 0));
     assert_eq!(read(&no_json), blamed);

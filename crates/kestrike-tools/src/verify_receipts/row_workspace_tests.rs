@@ -1641,6 +1641,9 @@ fn a_record_s_test_is_rerun_in_the_one_target_of_its_package_that_bears_the_inve
 /// an output that is no JSON ahead of its wide array, which is the parser's refusal under the
 /// limit, on no refused request, and without it. A reader on the parser that takes no refusal
 /// ends the test executable at the refused reservation, through the allocation error handler.
+/// The crash carries the mark of a refused reservation (`Fault::found_no_room`); a reader
+/// that builds its crash with no mark fails. The control is no fault, so it has no mark to
+/// hold.
 #[test]
 fn a_listing_of_cargo_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_empty_listing() {
     use super::super::test_support::{ROOM, no_room, wide};
@@ -1651,7 +1654,7 @@ fn a_listing_of_cargo_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_em
         let parsed = super::metadata(printed.as_bytes());
         parsed
             .map(|parsed| parsed.is_ok())
-            .map_err(|fault| fault.to_string())
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
     };
 
     let valid = printed("0");
@@ -1659,7 +1662,8 @@ fn a_listing_of_cargo_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_em
         "Crash: cargo metadata printed an output whose read found no room: {}",
         no_room(&valid)
     );
-    assert_eq!(refusals(|| limited(ROOM, || read(&valid))), (Err(fault), 1));
+    let under = refusals(|| limited(ROOM, || read(&valid)));
+    assert_eq!(under, (Err((fault, true)), 1));
     assert_eq!(read(&valid), Ok(true));
 
     let no_json = printed("nope");

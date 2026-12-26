@@ -1,8 +1,9 @@
 //! Family lookup follows name order. Case generation follows module order and trusts the caller's source directory.
 //! A reservation that is refused leaves a note on its thread through [`no_room`]: the buffer of a
 //! read of a model's text through [`read_opened`] or [`read_sized`], the buffer of a read of a
-//! replay's model or trace through the trace binder's reader, and the standbys reducer's line
-//! table and blanked copy of a model's text. The listing takes the note through [`unreserved`].
+//! replay's model or trace through the trace binder's reader, the JSON parse of a replay's trace
+//! (`check` of `traces.rs`), and the standbys reducer's line table and blanked copy of a model's
+//! text. The listing takes the note through [`unreserved`].
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
@@ -501,7 +502,8 @@ thread_local! {
     /// [`no_room`] sets the note on the calling thread: for [`read_between`], which reads a
     /// model's text for [`read_opened`] and [`read_sized`], for the reader of a replay's
     /// fixtures in `traces.rs`, which reads a replay's models and traces into a buffer of its
-    /// own, and for the standbys reducer's line table and blanked copy of a model's text.
+    /// own, for the JSON parse of a trace in `check` of `traces.rs`, and for the standbys
+    /// reducer's line table and blanked copy of a model's text.
     /// Each of the two readers leaves the note only where it returns that refused
     /// reservation, behind a close that succeeded. The listing takes it through
     /// [`unreserved`] where it starts to gather its cases and where it turns a [`Refusal`]

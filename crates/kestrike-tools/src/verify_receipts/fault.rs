@@ -5,9 +5,10 @@
 //! A fault holds one mark beside its class and its reason: whether it stands for a reservation
 //! that the allocator refused. Such a fault says nothing of the input it was read from, so a
 //! judgment that turns other faults into a refusal of a lane or an entry, or judges again
-//! behind them, passes this one on unchanged. The mark changes neither the text the report
-//! prints, `<class>: <reason>` with the reservation in the reason, nor the exit, 2, which are
-//! those of every other fault. [`Fault::no_room`] alone sets the mark and
+//! behind them, passes this one on unchanged. The aggregate's advisory lane alone keeps it as
+//! the lane's entry, which never makes the aggregate incomplete. The mark changes neither the
+//! text the report prints, `<class>: <reason>` with the reservation in the reason, nor the
+//! exit, 2, which are those of every other fault. [`Fault::no_room`] alone sets the mark and
 //! [`Fault::found_no_room`] alone reads it.
 
 use std::fmt;

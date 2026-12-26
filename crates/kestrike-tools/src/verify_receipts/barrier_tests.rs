@@ -588,7 +588,9 @@ fn a_report_that_is_no_object_and_a_failed_callers_start_are_faults() {
 /// limit lifted the same output is the list. The control is an output that is no JSON ahead
 /// of its wide array, which is the crash of a run that printed no list under the limit, on no
 /// refused request, and without it. A reader on the parser that takes no refusal ends the
-/// test executable at the refused reservation, through the allocation error handler.
+/// test executable at the refused reservation, through the allocation error handler. The
+/// crash carries the mark of a refused reservation (`Crash::found_no_room`) and the
+/// control's carries none; a start that builds its crash with no mark fails.
 #[test]
 fn a_list_of_gaps_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_list() {
     use crate::heap::{limited, refusals};
@@ -604,7 +606,7 @@ fn a_list_of_gaps_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_
     let read = || {
         let gaps = super::callers_gaps(&starts, &evidence, &names);
         gaps.map(|gaps| gaps.len())
-            .map_err(|crash| crash.to_string())
+            .map_err(|crash| (crash.to_string(), crash.found_no_room()))
     };
 
     fs::write(&printed, gaps(r#""a""#)).unwrap();
@@ -614,11 +616,12 @@ fn a_list_of_gaps_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_
         evidence.display(),
         no_room(&gaps(r#""a""#))
     );
-    assert_eq!(refusals(|| limited(ROOM, read)), (Err(fault), 1));
+    assert_eq!(refusals(|| limited(ROOM, read)), (Err((fault, true)), 1));
     assert_eq!(read(), Ok(WIDE));
 
     fs::write(&printed, gaps("NaN")).unwrap();
-    let blamed = Err("scan-tag-compare callers-gaps printed no list of gaps".to_owned());
+    let blamed = "scan-tag-compare callers-gaps printed no list of gaps".to_owned();
+    let blamed = Err((blamed, false));
     assert_eq!(refusals(|| limited(ROOM, read)), (blamed.clone(), 0));
     assert_eq!(read(), blamed);
 }

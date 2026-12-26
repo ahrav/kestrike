@@ -245,7 +245,8 @@ fn receipt_and_credit_take_the_last_of_two_modules_and_admit_a_line_with_two() {
 /// and without it. An import that parsed with the form that takes no refusal would end the
 /// test executable at the refused reservation, through the allocation error handler, and one
 /// that worded the refused reservation as a receipt that is no document would fail the
-/// sentence.
+/// sentence. The crash carries the mark of a refused reservation (`Fault::found_no_room`)
+/// and the control's carries none; an import that builds its crash with no mark fails.
 #[test]
 fn an_imported_receipt_whose_parse_finds_no_room_is_the_crash_of_the_file_and_the_reservation() {
     let scratch = Scratch::new("verify-receipts-import-no-room");
@@ -255,19 +256,20 @@ fn an_imported_receipt_whose_parse_finds_no_room_is_the_crash_of_the_file_and_th
     let read = || {
         let read = imported(path.as_os_str());
         read.map(|read| matches!(read, Value::Object(_)))
-            .map_err(|fault| fault.to_string())
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
     };
 
     fs::write(&path, receipt("0")).expect("the receipt is written");
     let fault = format!("Crash: unreadable {shown}: {}", no_room(&receipt("0")));
-    assert_eq!(refusals(|| heap::limited(ROOM, read)), (Err(fault), 1));
+    let under = refusals(|| heap::limited(ROOM, read));
+    assert_eq!(under, (Err((fault, true)), 1));
     assert_eq!(read(), Ok(true));
 
     fs::write(&path, receipt("nope")).expect("the receipt is written");
     let blamed = read();
     let opens = format!("Crash: unreadable {shown}: ");
     assert!(
-        matches!(&blamed, Err(fault) if fault.starts_with(&opens) && !fault.contains("fit in memory")),
+        matches!(&blamed, Err((fault, false)) if fault.starts_with(&opens) && !fault.contains("fit in memory")),
         "{blamed:?}"
     );
     assert_eq!(refusals(|| heap::limited(ROOM, read)), (blamed, 0));

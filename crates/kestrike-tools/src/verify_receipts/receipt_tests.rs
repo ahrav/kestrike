@@ -1223,7 +1223,9 @@ fn declared_lanes_are_the_selector_s_lists_and_fault_on_a_malformed_qualified_en
 /// the judgment. The control is a document that is no JSON ahead of its wide array, which is
 /// the fault of a judge that wrote no judged document under the limit, on no refused request,
 /// and without it. A reader on the parser that takes no refusal ends the test executable at
-/// the refused reservation, through the allocation error handler.
+/// the refused reservation, through the allocation error handler. The crash carries the mark
+/// of a refused reservation (`Fault::found_no_room`) and the control's fault carries none; a
+/// reader that builds its crash with no mark fails.
 #[test]
 fn a_judged_document_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_document() {
     use crate::heap::{limited, refusals};
@@ -1241,7 +1243,9 @@ fn a_judged_document_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_oth
             let summaries = judged.summaries.expect("the document holds summaries");
             names(&Value::Object(summaries), &["lib", "ok"]).len()
         };
-        judged.map(counted).map_err(|fault| fault.to_string())
+        judged
+            .map(counted)
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
     };
 
     let valid = document(r#""a""#);
@@ -1249,11 +1253,13 @@ fn a_judged_document_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_oth
         "Crash: the selection judge wrote a document whose read found no room: {}",
         no_room(&valid)
     );
-    assert_eq!(refusals(|| limited(ROOM, || read(&valid))), (Err(fault), 1));
+    let under = refusals(|| limited(ROOM, || read(&valid)));
+    assert_eq!(under, (Err((fault, true)), 1));
     assert_eq!(read(&valid), Ok(WIDE));
 
     let no_json = document("nope");
-    let blamed = Err("ValueError: the selection judge wrote no judged document".to_owned());
+    let blamed = "ValueError: the selection judge wrote no judged document".to_owned();
+    let blamed = Err((blamed, false));
     let under = refusals(|| limited(ROOM, || read(&no_json)));
     assert_eq!(under, (blamed.clone(), 0));
     assert_eq!(read(&no_json), blamed);

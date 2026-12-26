@@ -317,7 +317,7 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
 /// binder's own reader, and two reads of the loss replay are held to the same status: its
 /// model, padded as the others are, for which that reader is refused its one reservation of
 /// the file's size, and its first declared trace with an array wide enough that the JSON
-/// reader is refused the room for one more value. A binder whose reader leaves no note ends
+/// reader is refused the room for its next eighth. A binder whose reader leaves no note ends
 /// each as the runner's refusal, exit 2. With the limit lifted the padded model is read whole
 /// and refused as a model that drifted from its traces, and the widened trace binds, since the
 /// binding reads none of a trace's other members.

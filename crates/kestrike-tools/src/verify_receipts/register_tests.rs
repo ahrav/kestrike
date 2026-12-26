@@ -229,7 +229,9 @@ fn the_strict_read_refuses_the_first_fault_in_the_text_s_order() {
 /// scan ends with the crash that names the entry and that reservation, and the sink receives
 /// nothing for it, in the register and in its exclusions alike. With the limit lifted the same
 /// file is a row. The control is a file that is no JSON ahead of its wide array: it is refused
-/// as no JSON object under the limit, on no refused request, and without it.
+/// as no JSON object under the limit, on no refused request, and without it. The scan's fault
+/// carries the mark of a refused reservation (`Fault::found_no_room`), which a reader that
+/// builds its crash with no mark fails.
 #[test]
 fn an_entry_whose_parse_finds_no_room_is_a_fault_of_the_scan_and_no_refused_entry() {
     let row = |first: &str| format!(r#"{{"id": "wide", "samples": {}}}"#, wide(first, "0"));
@@ -239,11 +241,13 @@ fn an_entry_whose_parse_finds_no_room_is_a_fault_of_the_scan_and_no_refused_entr
             refused.push((record.to_string(), reason.to_string()));
         });
         let stems = read.map(|(rows, exclusions)| (stems(&rows), stems(&exclusions)));
-        (stems.map_err(|fault| fault.to_string()), refused)
+        let stems = stems.map_err(|fault| (fault.to_string(), fault.found_no_room()));
+        (stems, refused)
     };
     let fault = |entry: &str| {
         let room = no_room(&row("0"));
-        Err(format!("Crash: unreadable register entry {entry}: {room}"))
+        let crash = format!("Crash: unreadable register entry {entry}: {room}");
+        Err((crash, true))
     };
     let wide_stem = || vec!["wide".to_owned()];
 
@@ -287,7 +291,8 @@ fn an_entry_whose_parse_finds_no_room_is_a_fault_of_the_scan_and_no_refused_entr
 /// the limit, ahead of any parse. The scan ends with the crash that names the entry and that
 /// reservation, and the sink receives nothing; with the limit lifted the same file is a row.
 /// A reader that words the refused reservation as the entry's own fault refuses the row as no
-/// JSON object and ends the scan well.
+/// JSON object and ends the scan well. The scan's fault carries the mark of a refused
+/// reservation, which a reader that builds its crash with no mark fails.
 #[test]
 fn an_entry_whose_read_buffer_finds_no_room_is_a_fault_of_the_scan_and_no_refused_entry() {
     let scratch = Scratch::new("register-buffer-no-room");
@@ -301,11 +306,12 @@ fn an_entry_whose_read_buffer_finds_no_room_is_a_fault_of_the_scan_and_no_refuse
             refused.push((record.to_string(), reason.to_string()));
         });
         let rows = read.map(|(rows, _)| stems(&rows));
-        (rows.map_err(|fault| fault.to_string()), refused)
+        let rows = rows.map_err(|fault| (fault.to_string(), fault.found_no_room()));
+        (rows, refused)
     };
     let fault = format!("Crash: unreadable register entry wide.json: {BUFFER_NO_ROOM}");
     let under = refusals(|| limited(ROOM, scan));
-    assert_eq!(under, ((Err(fault), Vec::new()), 1));
+    assert_eq!(under, ((Err((fault, true)), Vec::new()), 1));
     assert_eq!(scan(), (Ok(vec!["wide".to_owned()]), Vec::new()));
 }
 
@@ -316,7 +322,8 @@ fn an_entry_whose_read_buffer_finds_no_room_is_a_fault_of_the_scan_and_no_refuse
 /// directory and the room for one more name, and the sink receives nothing, for the register
 /// and for its exclusions alike; with the limit lifted each row is read. A listing that words
 /// the refused reservation as its own failure refuses the directory, ends the scan well and
-/// gives no row.
+/// gives no row. The scan's fault carries the mark of a refused reservation, which a listing
+/// that builds its crash with no mark fails.
 ///
 /// The control is a register that cannot be read for another cause, a name at which no entry
 /// stands: under the same limit it is the refusal under `.` that it is without one, on no
@@ -337,14 +344,14 @@ fn a_directory_whose_listing_finds_no_room_is_a_fault_of_the_scan_and_no_refused
             refused.push((record.to_string(), reason.to_string()));
         });
         let counts = read.map(|(rows, exclusions)| (rows.len(), exclusions.len()));
-        (counts.map_err(|fault| fault.to_string()), refused)
+        let counts = counts.map_err(|fault| (fault.to_string(), fault.found_no_room()));
+        (counts, refused)
     };
     let fault = |listed: &str| {
         let one = size_of::<CString>();
         let room = format!("{one} more bytes do not fit in memory");
-        Err(format!(
-            "Crash: unreadable register directory {listed}: {room}"
-        ))
+        let crash = format!("Crash: unreadable register directory {listed}: {room}");
+        Err((crash, true))
     };
 
     let scratch = Scratch::new("register-listing-no-room");
