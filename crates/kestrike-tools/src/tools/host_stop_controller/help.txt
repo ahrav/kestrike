@@ -78,10 +78,13 @@ The snapshot directory, written by the store's reader:
      `package.json` directly under the directory, or is written outside the directory and leads to that file; one of
      those paths that, as written, leads through an entry below the directory, whatever that entry is and whether
      the path then leaves the directory by `..` or returns to its `package.json`: each prefix of the path that ends
-     ahead of a slash is made absolute by its text and compared with the directory in both forms, and a path through
+     ahead of a slash is made absolute by its text and compared with the directory in both forms, a relative path
+     takes the working directory as its first prefix, so `../../operator.json` given from a directory below the
+     evidence directory is refused, and a path through
      the directory itself, as `DIR/../operator.json`, passes. The rule exists for a link or another entry that the
      judge refuses there, which the operator removes; a path through `records/` or `injection/` is refused as well
-     and is named again without them; one of those paths that cannot be resolved; a snapshot path or alarm name with a
+     and is named again without them; one of those paths longer than the 4095 bytes the system opens, refused ahead
+     of the comparison; one of those paths that cannot be resolved; a snapshot path or alarm name with a
      control character or no UTF-8 form.
   2. Refuse unless `sts get-caller-identity` names `identity`. From here each call is cut at the run's deadline, and a
      deadline that a check ahead of the `mkdir` of `injection/` finds passed is a refusal.
@@ -180,7 +183,7 @@ not show this stop read from the request's time to restore's start; with no abor
 standing, an abort dated before the stop, an abort mark whose detail does not end with its run's steps digest, a
 missing, mismatched or future `--reviewed`, or one inside DIR in either of the two forms step 1 of `run` compares, as
 its path is written and made absolute by its text or once it is resolved with its links, or one whose path as written
-leads through an entry below DIR, as step 1 refuses it; and a wrong caller. It reads
+leads through an entry below DIR, as step 1 refuses it, or is longer than 4095 bytes; and a wrong caller. It reads
 `stopped.json` before
 `abort.json`, since the abort path writes `abort.json` first. The reviewed record is the operator's {abort_sha256,
 steps, reviewer, time}, kept outside DIR, since the judge admits no file outside its layout: GD-2's restoration steps as

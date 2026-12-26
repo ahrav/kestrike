@@ -179,7 +179,11 @@ fn a_restore_after_the_seal_refuses_a_stop_request_the_sealed_evidence_lacks() {
     assert!(!root.join("injection/stop.json").exists());
     let abort = parse(&root.join("injection/abort.json"));
     let mut request = value(r#"{"instance": "", "identity": "", "time": 0}"#);
-    set(&mut request, &["instance"], Value::String(Text::from(TARGET)));
+    set(
+        &mut request,
+        &["instance"],
+        Value::String(Text::from(TARGET)),
+    );
     let identity = member(&case.operator, "identity").clone();
     set(&mut request, &["identity"], identity);
     let at = value(&format!("{}", time(&abort) - 1.0));

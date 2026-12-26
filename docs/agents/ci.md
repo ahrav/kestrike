@@ -3461,11 +3461,15 @@ path passes where it is written as `DIR/package.json`, or is written outside
 written, leads through an entry below `DIR`, whatever that entry is and
 whether the path then leaves `DIR` by `..` or returns to its `package.json`:
 each prefix of the path that ends ahead of a slash is made absolute by its
-text and compared with `DIR` in both forms, and a path through `DIR` itself,
+text and compared with `DIR` in both forms, a relative path takes the working
+directory as its first prefix, so `../../operator.json` given from a
+directory below `DIR` is refused, and a path through `DIR` itself,
 as `DIR/../operator.json`, passes. The rule exists for a link or another
 entry that the judge refuses there, which the operator removes; a path
 through `records/` or `injection/` is refused as well and is named again
-without them. The judge admits no file
+without them. Ahead of that comparison it refuses one of those paths longer
+than 4095 bytes, the longest the system opens, which bounds the comparison's
+work. The judge admits no file
 outside its layout there. It
 aborts on the judge's pre-stop reach conditions (`roles_reach`) and on an
 alarm that is not
@@ -3512,8 +3516,8 @@ the end of `detail` because the layout fixes the mark's four keys. After an
 abort, `restore` needs the operator's reviewed record of those steps, the text
 with that digest whatever the catalog holds when `restore` runs,
 kept outside `DIR` since the judge admits no file outside its layout,
-in both of the forms the run's inputs are compared in, and named by a path
-that leads through no entry below `DIR`,
+in both of the forms the run's inputs are compared in, named by a path
+that leads through no entry below `DIR`, and of at most 4095 bytes,
 and keeps its digest in `restoration.json`. A `restore` of an abort with no
 `--reviewed` ends its refusal with the form of that record,
 `{"abort_sha256": ..., "steps": ..., "reviewer": "<the reviewer's name>", "time": <the POSIX second the steps were done, from the abort's time T to the start of the restore that reads this record>}`,

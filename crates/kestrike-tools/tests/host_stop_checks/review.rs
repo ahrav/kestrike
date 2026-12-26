@@ -988,6 +988,42 @@ fn an_evidence_directory_named_through_a_link_is_compared_in_both_of_its_spellin
         .expect("a link outside the directory that leads to its copy");
 }
 
+#[test]
+fn a_path_longer_than_the_system_opens_is_refused_ahead_of_the_prefix_walk() {
+    let scratch = scratch("long-paths");
+    let evidence = scratch.0.join("evidence");
+    std::fs::create_dir_all(evidence.join("kept")).expect("the directories are made");
+    std::fs::write(evidence.join("package.json"), b"{}").expect("the copy is written");
+    let away = write(&scratch, "away.json", b"{}");
+    let padded = |path: &std::path::Path, length: usize| {
+        let name = path.to_str().expect("a case's path is UTF-8");
+        let filler = length - name.len();
+        let steps = "./".repeat(filler / 2) + &"/".repeat(filler % 2);
+        PathBuf::from(format!("/{steps}{}", &name[1..]))
+    };
+    let longest = padded(&away, 4095);
+    assert_eq!(longest.as_os_str().len(), 4095);
+    std::fs::read(&longest).expect("the system opens a path of 4095 bytes");
+    kept_outside(&evidence, &[(&longest, "the record")]).expect("a path of 4095 bytes");
+    let long = padded(&away, 4096);
+    std::fs::read(&long).expect_err("the system opens no path of 4096 bytes");
+    let refused = |what: &str| {
+        format!(
+            "{what} has a path of 4096 bytes, and the system opens a path of at most 4095 bytes"
+        )
+    };
+    for what in ["the operator file", "the snapshot", "the reviewed record"] {
+        let refusal = kept_outside(&evidence, &[(&long, what)]).expect_err("a path of 4096 bytes");
+        assert_eq!(*refusal.message(), refused(what).as_str());
+    }
+    let refusal = package_placed(&evidence, &long).expect_err("a path of 4096 bytes");
+    assert_eq!(*refusal.message(), refused("the package").as_str());
+    let through = padded(&evidence.join("kept/../../away.json"), 4096);
+    let refusal = kept_outside(&evidence, &[(&through, "the record")])
+        .expect_err("a path of 4096 bytes through an entry of the directory");
+    assert_eq!(*refusal.message(), refused("the record").as_str());
+}
+
 /// The end of an abort's detail is the SHA-256 of the steps' UTF-8 bytes, outer white space and a
 /// non-ASCII character included, against digests that `sha256sum` printed for those bytes.
 #[test]

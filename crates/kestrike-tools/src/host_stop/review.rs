@@ -31,6 +31,9 @@ const REVIEWED: Schema = Schema::Object(&[
 
 const REVIEWER_OPEN: &str = "<the reviewer's name>";
 
+/// Linux counts the terminating NUL byte in `PATH_MAX`.
+const PATH_BYTES: usize = libc::PATH_MAX as usize - 1;
+
 #[derive(Clone, Copy)]
 enum Mark<'a> {
     Named(&'a Path),
@@ -369,7 +372,9 @@ pub fn kept_outside(evidence: &Path, files: &[(&Path, &str)]) -> Result<(), Refu
 /// absolute and normalized by its text, names an entry below one of `tops`.
 fn leads_through(path: &Path, tops: [&Path; 2]) -> Result<bool, Refusal> {
     let bytes = path.as_os_str().as_bytes();
-    for at in (1..bytes.len()).filter(|at| bytes[*at] == b'/') {
+    let working = (!bytes.starts_with(b"/")).then_some(0);
+    let slashes = (1..bytes.len()).filter(|at| bytes[*at] == b'/');
+    for at in working.into_iter().chain(slashes) {
         let prefix = spelled(Path::new(OsStr::from_bytes(&bytes[..at])))?;
         if tops
             .iter()
@@ -415,11 +420,22 @@ fn spelled(path: &Path) -> Result<PathBuf, Refusal> {
 /// `resolved` follows the links of `path` and returns it absolute. For a path with a NUL byte it
 /// returns `<what> has a path no file can have: <reason>` before any lookup.
 fn resolved(path: &Path, what: &str) -> Result<PathBuf, Refusal> {
-    if path.as_os_str().as_bytes().contains(&0) {
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.contains(&0) {
         return Err(Refusal::new(sentence!(
             what,
             " has a path no file can have: ",
             NUL
+        )));
+    }
+    if bytes.len() > PATH_BYTES {
+        return Err(Refusal::new(sentence!(
+            what,
+            " has a path of ",
+            bytes.len().to_string(),
+            " bytes, and the system opens a path of at most ",
+            PATH_BYTES.to_string(),
+            " bytes"
         )));
     }
     resolve(path)
