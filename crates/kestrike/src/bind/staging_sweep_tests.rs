@@ -1067,18 +1067,25 @@ fn an_acquire_its_lock_check_refuses_leaves_the_staging_files_as_they_stand() {
     let dir = scratch("unchecked");
     drop(OwnerLock::acquire(&dir).unwrap());
     private(&dir.join("mappings.tmp"), b"");
-    let entry = dir.join("bind.lock");
-    let ahead = super::replay_control::ahead_of("ownerLockLook", move || {
-        fs::remove_file(&entry).unwrap();
-        private(&entry, b"");
-    });
-    let refused = OwnerLock::acquire(&dir)
-        .map(drop)
-        .map_err(|error| error.kind());
-    drop(ahead);
+    let (runs, kept) = (std::rc::Rc::default(), std::rc::Rc::default());
+    super::lock_name_tests::replace_ahead_of_each_look(
+        dir.join("bind.lock"),
+        std::rc::Rc::clone(&runs),
+        std::rc::Rc::clone(&kept),
+    );
+    let refused = OwnerLock::acquire(&dir).map(drop);
+    kept.borrow_mut().clear();
+    let named = refused
+        .as_ref()
+        .err()
+        .and_then(super::lock::LockNameRefusal::of);
     let names = listed(&dir);
     fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(refused, Err(std::io::ErrorKind::Other));
+    assert_eq!(
+        (runs.get(), named),
+        (4, Some(super::lock::LockNameRefusal { tries: 4 })),
+        "(replacements of the lock entry, the refusal)"
+    );
     assert_eq!(names, ["bind.lock", "mappings.tmp"]);
 }
 

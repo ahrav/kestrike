@@ -342,7 +342,10 @@ fn a_function_with_no_reset_entry_takes_the_clear_through_its_command_register()
 #[test]
 fn an_unreadable_or_a_malformed_mount_table_is_refused() {
     for (table, said) in [
-        (None, "the mount table is unreadable"),
+        (
+            None,
+            "the mount table is unreadable: No such file or directory (os error 2)",
+        ),
         (
             Some("a record with no separator\n"),
             "the mount table is malformed",

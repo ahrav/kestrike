@@ -682,8 +682,35 @@ takes effect first, a missing, conflicting, unknown or
 malformed argument, a non-UTF-8 textual one, a single-valued option
 given twice, or a bind without `--wc-manifest`, exits 2 with the
 usage line before the privilege check, the PID-namespace check or any
-file, kernel or metadata effect. Every other refusal and failure exits 1;
-a failed driver step, or a recorded address that changed, also prints the
+file, kernel or metadata effect. The exit status tells the kinds of end
+apart:
+
+| Status | Kind | Ends |
+| --- | --- | --- |
+| 0 | go | A bind or a release that completes, a release whose state directory holds no mappings record, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, and `--version` that prints the answer of a build that recorded its revision. |
+| 1 | stop | Every refusal and failure the other rows leave. No caller starts the command again on this status: the printed line names the check or the repair. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike, since the bind reports it before it reads the record, and so is a release that a held lock refuses. |
+| 2 | usage | A request the parser refuses, with the usage line. |
+| 75 | again | A bind that `Lock(Kind(WouldBlock))` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused or found the host or the network unreachable. The refusal comes ahead of every record and driver write, and the same command may pass later. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
+
+Each line that names the state directory, an entry on the way to it, its
+mappings record or an `--other-state-dir` prints the name's bytes with
+each byte outside printable ASCII escaped, as `\xc2\xa0` for a
+non-breaking space, and with a backslash ahead of a quote, an apostrophe
+and a backslash. The line `owner lock: kept the staging entry` prints its
+directory as the command gave it. A remedy line writes a release command
+with a directory's name where that name is printable ASCII, and names
+the command's own arguments for every other name.
+
+The tool writes its last lines through a helper thread and gives each
+stream two seconds. Where that thread cannot start, as at a limit of
+tasks, the tool writes the lines itself through a write that returns
+where the stream has no room: sends that do not wait on a socket, an
+open of its own that does not wait on a pipe or a terminal, and the
+stream's own descriptor on a regular file. A stream of another kind then
+takes no line, and a line that finds no room within the two seconds is
+cut there.
+
+A failed driver step, or a recorded address that changed, also prints the
 device's actual state. Each refusal keeps its exit status whether or not
 standard error takes its line, and a bind or release that completes exits
 0 whether or not standard output takes its `bound` or `released` line, or
@@ -711,7 +738,9 @@ and, as that line does, ahead of the privilege check; a state directory, or
 an entry on the way to it,
 that another user owns or can write, whose owner reads as the overflow user
 ID, that stands on a file system type outside the tool's list or cannot be
-opened, whose path does not resolve, or that is no directory; a manifest
+opened, whose path does not resolve, or that is no directory; a release
+whose state directory does not stand and a bind whose state directory has
+no directory above it; a manifest
 that is absent, a symbolic link or behind more links than the kernel
 follows, a directory, below an entry that is no directory or named with a
 trailing separator, denied permission at its open, `fstat` or read, not
@@ -775,6 +804,15 @@ lines:
   the state directory, or an entry on the way to it, failed its check. A
   state directory the tool could not create prints the error of its
   creation.
+- `the state directory "<directory>" does not stand, and a release makes none`:
+  a release reads the state directory it is given and creates neither it
+  nor a directory above it. The line prints the directory's bytes with
+  each byte outside printable ASCII escaped, as `\xc2\xa0` for a
+  non-breaking space, and with a backslash ahead of a quote, an apostrophe
+  and a backslash, between quotes that show a blank at its end.
+- `the directory "<parent>" above the state directory "<directory>" does not stand, and a bind makes the state directory alone`:
+  a bind makes the state directory with mode 0700 where it is absent and
+  the directory above it stands, and makes no directory above it.
 - `write-combining manifest <file>: Manifest("<what>")`: the manifest
   could not be opened or read (`file`), grants its group or other users
   write permission (`mode`), has another owner than root (`owner`), holds
@@ -786,7 +824,9 @@ lines:
   the manifest lists is absent or unreadable, has another owner than
   root, or grants its group or other users write permission.
 - `instance metadata: <error>`: a bind of an ENI could not open its
-  session with the instance metadata service.
+  session with the instance metadata service; exit 75 where the
+  connection for the token request timed out, was refused or found the
+  host or the network unreachable, and exit 1 for every other error.
 
 Behind a bind or a release that took the state directory's lock, the tool
 prints `owner lock: <report>` on standard error, once for each staging
@@ -811,7 +851,8 @@ these codes:
 
 - `Lock(<error>)`: the state directory's lock or a device's lock was not
   taken. `Lock(Kind(WouldBlock))` stands for a bind, a release or an owner
-  that holds it. Any other error stands for a check, a read or a create
+  that holds it, with exit 75 at a bind and exit 1 at a release. Any
+  other error stands for a check, a read or a create
   that failed on the way to the lock. An error that carries a text
   names the check in it, as a lock directory of another owner does. A
   bare kind or operating system error names none:
@@ -909,6 +950,20 @@ clears, as a tmpfs is, loses its record with the reboot. A state
 directory on persistent storage keeps the record through a reboot: the
 record then names a bind of an earlier boot, and a bind in that directory
 refuses with `AlreadyBound`.
+
+A release of a state directory that holds no mappings record restores
+nothing. The release takes the state directory's lock and reads the
+record under it. Where that read finds no entry at `<state-dir>/mappings`,
+and the lookup of that name under the same lock finds none, the tool
+prints
+`nothing to release: the state directory "<directory>" holds no mappings record`
+on standard output and exits 0, with the directory's bytes outside
+printable ASCII escaped between the quotes. The line shows that the
+directory recorded no binding at that read. It shows no device's driver:
+a device that a bind of another state directory moved stays where that
+bind left it. A link or any other entry at the record's name is refused
+with its `Mappings` line and exit 1, and a state directory that does not
+stand is refused by name with exit 1.
 
 A release of such a directory clears the record. Where the record names
 this instance and a boot ID of the kernel's form other than this boot's,

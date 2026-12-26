@@ -2642,7 +2642,7 @@ fn a_named_spare_whose_host_stands_under_a_move_leaves_both_calls_to_two_attach_
     let moved = vec![(attacher, MoveId::new([7; 16]))];
     let restored = cell
         .zone
-        .rebuild_deploy(Vec::new(), moved, Vec::new(), None, cell.now_us);
+        .rebuild_deploy(Vec::new(), moved, None, cell.now_us);
     assert_eq!(restored, Some(Ok(())));
     for tick in 0..3 {
         let from = cell.fixture.world.events().len();

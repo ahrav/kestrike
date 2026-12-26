@@ -357,6 +357,8 @@ mod lock_file_tests;
 #[cfg(test)]
 mod lock_link_tests;
 #[cfg(test)]
+mod lock_name_tests;
+#[cfg(test)]
 mod lock_state_path_tests;
 mod mappings;
 #[cfg(test)]
@@ -476,8 +478,8 @@ pub(crate) use authority::{
 pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
-    Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
-    private_state_dir, shell_word,
+    Released, StateDirFault, StateDirRefusal, VfioPosture, admit_state_dir, escaped_path,
+    make_state_dir, mappings_path, prepare_state_dir, private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
@@ -504,7 +506,9 @@ pub(crate) use identity::{
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::{DEVICE_LOCKS, LOCK_NAME, OwnerLockShare, open_directory, overflow_uid};
-pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
+pub use lock::{
+    DeviceLock, LockNameRefusal, LockOwnerRefusal, OverflowUserRefusal, OwnerLock, path_still_names,
+};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use mappings::DISPLACED_SUFFIX;
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
