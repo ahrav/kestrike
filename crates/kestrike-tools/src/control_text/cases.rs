@@ -10,10 +10,10 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::classes::{SPACE, WORD, compiled, word_edges};
+use crate::classes::{SPACE, compiled, word_edges};
 use crate::rust_text::code;
 
-use super::declarations::{blank, module_braces, visibility};
+use super::declarations::{blank, inline_modules, visibility};
 use super::generated::{attributed, starts_item};
 use super::items::listed_name;
 use super::roots::LIMIT;
@@ -25,10 +25,6 @@ static TABLE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\bconst{SPA
 /// the blanks between the two as the lexer reads them.
 static VISIBLE: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"\b{}{}*\z", visibility(), blank())));
-
-/// The name that ends a text of masked code, with the `r#` of a raw identifier: the name of
-/// an inline module ahead of the brace that opens it.
-static NAMED: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"((?:r#)?{WORD}+){SPACE}*\z")));
 
 /// A string literal that is the whole of a text: group 1 holds the marks of a raw literal, group
 /// 2 the literal's text and group 3 the marks behind its closing quote.
@@ -301,11 +297,11 @@ pub(crate) fn table_place(text: &str) -> Result<Place, String> {
                      nor opens a scope, so the reader does not read the table's item whole";
         return Err(words.to_owned());
     }
-    let braces = module_braces(&masked);
+    let headers = inline_modules(&masked);
     let mut open = Vec::new();
     for (at, byte) in ahead.bytes().enumerate() {
         match byte {
-            b'{' => open.push(braces.binary_search(&at).is_ok().then_some(at)),
+            b'{' => open.push(headers.binary_search_by_key(&at, |(brace, _)| *brace).ok()),
             b'(' | b'[' => open.push(None),
             b'}' | b')' | b']' => {
                 open.pop();
@@ -316,14 +312,11 @@ pub(crate) fn table_place(text: &str) -> Result<Place, String> {
     let unread = || "declares its table `const CASES` inside a group that is no inline module";
     let mut modules = Vec::new();
     let mut scope = 0..text.len();
-    for brace in open {
-        let brace = brace.ok_or_else(unread)?;
-        let named = NAMED
-            .captures(&masked[..brace])
-            .and_then(|found| found.get(1));
-        let name = named.and_then(|named| listed_name(&text[named.range()]));
+    for header in open {
+        let (brace, named) = &headers[header.ok_or_else(unread)?];
+        let name = listed_name(&text[named.clone()]);
         modules.push(name.ok_or_else(unread)?);
-        scope = brace + 1..group_end(&masked, brace).ok_or_else(unread)? - 1;
+        scope = brace + 1..group_end(&masked, *brace).ok_or_else(unread)? - 1;
     }
     Ok(Place { modules, scope })
 }
@@ -516,8 +509,9 @@ fn cases_within(text: &str, budget: u64) -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::declarations::module_braces;
     use super::{
-        DECLARED, SCANNED, attributed, cases_within, compiled, starts_item, table_cases,
+        DECLARED, SCANNED, attributed, cases_within, code, compiled, starts_item, table_cases,
         table_dispatch, table_place, visibility,
     };
 
@@ -1046,5 +1040,32 @@ mod tests {
         assert!(!lone("let run = decoy;\n    run(&CASES);"));
         assert!(!lone("let (run, rest) = decoys();\n    run(&CASES);"));
         assert!(!lone("prepare(run);\n    run(&CASES);"));
+    }
+
+    /// The module around a table is named by the whole identifier its header writes, as
+    /// libtest lists it: a name with a character that continues an identifier and is no
+    /// letter, one with a combining mark, and a raw identifier. A part of the name names
+    /// no module: the table of `a\u{b7}b` stands in no module `b`. The same scan of the
+    /// header gives the brace that opens each such module, and no brace of a function.
+    #[test]
+    fn the_table_s_place_names_each_module_by_the_whole_identifier_of_its_header() {
+        let headers = "mod cafe\u{301} {\n}\nmod a\u{b7}b {\n}\nfn f() {\n}\nmod r#type {\n}\n";
+        let braces: Vec<usize> = headers.match_indices('{').map(|(at, _)| at).collect();
+        let modules_of = [braces[0], braces[1], braces[3]];
+        assert_eq!(module_braces(&code(headers)), modules_of);
+        let names = [
+            ("a\u{b7}b", "a\u{b7}b"),
+            ("cafe\u{301}", "caf\u{e9}"),
+            ("r#type", "r#type"),
+            ("r#probe", "probe"),
+            ("plain", "plain"),
+        ];
+        let found = names.map(|(written, _)| {
+            modules(&format!(
+                "mod {written} {{\n    const CASES: [Case; 0] = [];\n}}\n"
+            ))
+        });
+        let expected = names.map(|(_, listed)| Ok(vec![listed.to_owned()]));
+        assert_eq!(found, expected);
     }
 }

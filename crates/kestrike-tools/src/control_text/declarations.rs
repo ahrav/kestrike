@@ -44,11 +44,11 @@ static INLINE: LazyLock<Regex> = LazyLock::new(|| {
         header_prefix()
     ))
 });
-/// [`INLINE`] with the `r#` of a raw identifier ahead of the name, as a strict walk reads an
-/// inline module's header.
-static LISTED_INLINE: LazyLock<Regex> = LazyLock::new(|| {
+/// The head of an inline module's header in masked code, from its line's start through the
+/// blanks behind `mod`: the name stands behind it.
+static MODULE_HEAD: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?m)^[ \t]*(?:#\[[^\n]*?\]{SPACE}*)*{}{SPACE}*(?:r#)?{WORD}+{SPACE}*\{{",
+        r"(?m)^[ \t]*(?:#\[[^\n]*?\]{SPACE}*)*{}{SPACE}*",
         header_prefix()
     ))
 });
@@ -380,12 +380,30 @@ pub(super) fn balanced(code: &str) -> bool {
     depth == 0
 }
 
+/// Each inline module of `code`, a text's masked code, in source order, as a strict walk
+/// reads its header: the offset of the brace that opens the module and the span of its
+/// name. The name is the one identifier behind `mod`, with its `r#` where it is raw and
+/// whatever characters continue it, and the brace follows it behind blanks alone.
+pub(super) fn inline_modules(code: &str) -> Vec<(usize, Range<usize>)> {
+    let mut found = Vec::new();
+    for head in MODULE_HEAD.find_iter(code) {
+        let Some((raw, word)) = identifier(&code[head.end()..]) else {
+            continue;
+        };
+        let named = head.end()..head.end() + 2 * usize::from(raw) + word.len();
+        let brace = code[named.end..].trim_start_matches(spaces);
+        if brace.starts_with('{') {
+            found.push((code.len() - brace.len(), named));
+        }
+    }
+    found
+}
+
 /// The offset of the brace that opens each inline module of `code`, a text's masked code, in
-/// source order: the brace that ends a header a strict walk reads, a raw identifier's among
-/// them.
+/// source order, by [`inline_modules`].
 pub(super) fn module_braces(code: &str) -> Vec<usize> {
-    let headers = LISTED_INLINE.find_iter(code);
-    headers.map(|header| header.end() - 1).collect()
+    let modules = inline_modules(code).into_iter();
+    modules.map(|(brace, _)| brace).collect()
 }
 
 /// The delimiters open at increasing offsets of one masked code, read in one pass. Each
