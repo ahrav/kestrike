@@ -30,18 +30,13 @@ mod unit {
         ("Service", "UMask", "0077"),
     ];
 
-    /// The keys that would limit the unit's starts, change what a stop sends or give the unit an environment:
-    /// the unit holds none of them beyond the values [`SETTINGS`] lists.
-    const ABSENT: [&str; 9] = [
-        "StartLimitBurst",
-        "StartLimitAction",
-        "SendSIGKILL",
-        "RestartKillSignal",
-        "FinalKillSignal",
-        "Environment",
-        "EnvironmentFile",
-        "PassEnvironment",
-        "LoadCredential",
+    /// The keys that describe the unit and place it among the host's units, which state no setting of the
+    /// supervisor: the unit holds these and the keys of [`SETTINGS`], and no other key.
+    const DESCRIPTIVE: [(&str, &str); 4] = [
+        ("Unit", "Description"),
+        ("Unit", "Wants"),
+        ("Unit", "After"),
+        ("Install", "WantedBy"),
     ];
 
     /// The drain bound of an owner's teardown in seconds, which the unit's stop timeout stands above.
@@ -76,8 +71,11 @@ mod unit {
     }
 
     /// What `unit` holds otherwise than the supervisor's unit does: a listed setting that is absent, given
-    /// twice or given another value, a key of [`ABSENT`], a stop timeout at or below the owner's teardown, and
-    /// one that, with a status period, passes the policy's bound on a run behind its last status.
+    /// twice or given another value, a key that is neither a listed setting's nor one of [`DESCRIPTIVE`], a
+    /// stop timeout at or below the owner's teardown, and one that, with a status period, passes the policy's
+    /// bound on a run behind its last status. The whole key set is compared, so a key that limits the unit's
+    /// starts or its run time, changes what a stop sends or gives the unit an environment is a finding under
+    /// whatever name it stands.
     fn judged(unit: &str) -> Vec<String> {
         let found = settings(unit);
         let mut findings = Vec::new();
@@ -90,7 +88,9 @@ mod unit {
             }
         }
         for (section, key) in found.keys() {
-            if ABSENT.contains(&key.as_str()) {
+            let pair = (section.as_str(), key.as_str());
+            let listed = |(section, key, _): &(&str, &str, &str)| (*section, *key) == pair;
+            if !SETTINGS.iter().any(listed) && !DESCRIPTIVE.contains(&pair) {
                 findings.push(format!(
                     "[{section}] holds {key}, which the unit leaves out"
                 ));
@@ -141,9 +141,23 @@ mod unit {
 
     /// Control: a fixture unit that limits its starts, by an interval and a burst, fails the judge on both
     /// lines, and so does one whose stop timeout stands at the owner's teardown and one whose stop timeout,
-    /// with a status period, passes the policy's bound.
+    /// with a status period, passes the policy's bound. A fixture unit that gains one key the unit does not
+    /// hold fails on that key: a timeout of both the start and the stop, a bound on the run time, and a start
+    /// limit's interval under its older name in the service's section. A judge that refused a list of named
+    /// keys alone would pass each of the three.
     #[test]
     fn control_a_unit_with_a_start_limit_fails_the_supervisor_s_settings() {
+        for added in [
+            "TimeoutSec=90",
+            "RuntimeMaxSec=86400",
+            "StartLimitInterval=10",
+        ] {
+            let gained = UNIT.replace("[Service]\n", &format!("[Service]\n{added}\n"));
+            assert_ne!(gained, UNIT);
+            let key = added.split('=').next().expect("a key");
+            let finding = format!("[Service] holds {key}, which the unit leaves out");
+            assert_eq!(judged(&gained), [finding]);
+        }
         let limited = UNIT.replace(
             "StartLimitIntervalSec=0",
             "StartLimitIntervalSec=10\nStartLimitBurst=5",
