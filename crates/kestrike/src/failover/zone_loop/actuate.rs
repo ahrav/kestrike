@@ -243,7 +243,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Unlisted, check};
-use crate::failover::loss::{Health, Phase, Provider, Request};
+use crate::failover::loss::{Health, Phase, Provider, Request, settles_by_read};
 use crate::failover::reconcile::{
     Binding, Readiness, ReconcileError, StandbyGate, belongs, bindings_hold, foreign, nameable,
     reservable,
@@ -1371,7 +1371,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let needed = loss_run(self.bounds.config().loss_ticks);
         let admitted = complete_loss(&held.judgement, needed);
         match receipt.phase {
-            Phase::Issued => admitted || provider.admits(&receipt.layout).is_err(),
+            Phase::Issued => admitted || settles_by_read(provider, &receipt.layout),
             Phase::Open => admitted,
             Phase::Created(made) => {
                 let kept_loss = self.loss_kept(shard, held) && held.judgement.complete;

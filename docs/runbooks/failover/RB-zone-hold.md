@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and its deploy gate admits no planned restart, handoff or host move; all resume when it is cleared. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -173,9 +173,11 @@ stays `Enrolling` in that phase until the hold clears.
   that wrote nothing, the document reads the `directory_version` the run found and `holds.operator` as the run
   read the flag.
 - **Timeout:** one tick.
-- **Deviation:** the tick reads `Unobserved` with source `Succession` or `Directory`: the file was refused; leave
+- **Deviation:** a document that counts reads `refused` or `unread` under `directory_read.outcome`: the loop
+  refused the file, or could not read it, and the two take different acts; leave
   the unit running, since a restart admits the file on disk with no comparison, and
   follow the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback asks for it.
+  That rule acts on `directory_read` alone and waits three tick periods where this step's timeout is shorter.
   Check the restore with `--prior` and the kept copy, as that rule's repair states: its line reads from the kept
   version to the restore's, with `zone_hold false -> true` beside it where the restore keeps the hold set over a
   kept copy that reads `false`, and it holds only under the `InvocationID` read at the edit.

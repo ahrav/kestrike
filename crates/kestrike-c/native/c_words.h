@@ -73,14 +73,10 @@ enum word {
 	HUGEPAGE_DIR, ENGINE_BYTES, RECOVERY_MS, TEARDOWN_MS, NO_IOMMU, WORDS
 };
 
-/*
- * The closed table: each word's name and, for a word whose value is a number,
- * the most it takes; zero marks a value read another way. A time in
- * milliseconds is held to the most whose microseconds fit the record.
- */
 static const struct {
 	const char *name;
 	uint64_t most;
+	uint64_t least;
 } WORD[WORDS] = {
 	[STATE] = { "--state", 0 },
 	[MAPPINGS] = { "--mappings", 0 },
@@ -100,8 +96,8 @@ static const struct {
 	[PORT] = { "--port", UINT16_MAX },
 	[HUGEPAGE_DIR] = { "--hugepage-dir", 0 },
 	[ENGINE_BYTES] = { "--engine-bytes", UINT64_MAX },
-	[RECOVERY_MS] = { "--recovery-ms", UINT64_MAX / 1000 },
-	[TEARDOWN_MS] = { "--teardown-ms", UINT64_MAX / 1000 },
+	[RECOVERY_MS] = { "--recovery-ms", 86400000, 1000 },
+	[TEARDOWN_MS] = { "--teardown-ms", 86400000, 1000 },
 	[NO_IOMMU] = { "--no-iommu", 0 },
 };
 
@@ -138,9 +134,9 @@ struct start {
 };
 
 /*
- * Reads `text` as a decimal number of at most `most`, as the hosted client's
- * reader of words reads one: digits alone, behind an optional `+`. Returns
- * whether it is one, and writes it only then.
+ * `number` reads `text` as a decimal number of at most `most`: digits alone,
+ * behind an optional `+`. `number` returns 1 on success and 0 on failure. It
+ * writes `*read` only on success.
  */
 static int number(const char *text, uint64_t most, uint64_t *read)
 {
@@ -161,6 +157,17 @@ static int number(const char *text, uint64_t most, uint64_t *read)
 	return 1;
 }
 
+/*
+ * `worded` accepts `0` or a decimal digit string starting with `1` through
+ * `9`, with value at most `most`.
+ */
+static int worded(const char *text, uint64_t most, uint64_t *read)
+{
+	if (*text == '+' || (*text == '0' && text[1] != '\0'))
+		return 0;
+	return number(text, most, read);
+}
+
 /* Reads a pool as `<kind>:<count>x<bytes>`, cutting `word` at its two marks. */
 static int pool_read(char *word, kestrike_pool *pool)
 {
@@ -175,8 +182,8 @@ static int pool_read(char *word, kestrike_pool *pool)
 	*bytes++ = '\0';
 	while (kind < POOLS && strcmp(word, KIND[kind].name) != 0)
 		kind++;
-	if (kind == POOLS || !number(count, UINT32_MAX, &counted) ||
-	    !number(bytes, UINT32_MAX, &length))
+	if (kind == POOLS || !worded(count, UINT32_MAX, &counted) ||
+	    !worded(bytes, UINT32_MAX, &length))
 		return 0;
 	pool->kind = KIND[kind].kind;
 	pool->count = (uint32_t)counted;
@@ -197,7 +204,7 @@ static int peer_read(const char *word, kestrike_peer *peer)
 	memcpy(address, word, length);
 	address[length] = '\0';
 	if (inet_pton(AF_INET, address, peer->address) != 1 ||
-	    !number(port + 1, UINT16_MAX, &numbered))
+	    !worded(port + 1, UINT16_MAX, &numbered))
 		return 0;
 	peer->port = (uint16_t)numbered;
 	return 1;
@@ -240,7 +247,9 @@ static int start_read(int count, char **given, struct start *start)
 		     !pool_read(given[at + 1], &start->pools[config->pools_count++])))
 			return 0;
 	for (word = 0; word < WORDS; word++)
-		if (WORD[word].most != 0 && !number(value[word], WORD[word].most, &read[word]))
+		if (WORD[word].most != 0 &&
+		    (!worded(value[word], WORD[word].most, &read[word]) ||
+		     read[word] < WORD[word].least))
 			return 0;
 	if (strcmp(value[PAGE], "2M") == 0)
 		config->page = KESTRIKE_PAGE_2M;

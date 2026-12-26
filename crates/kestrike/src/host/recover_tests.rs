@@ -674,8 +674,10 @@ fn each_restart_refusal_class_ends_in_one_exit_with_no_later_device_command() {
 #[test]
 fn a_restart_over_a_chain_past_the_last_lsn_parks_with_no_bump_and_no_device_command() {
     use crate::failover::restart::tests::{past_limit, writes};
-    use crate::storage::LSN_LIMIT;
-    use crate::storage::store_tests::{ending_at, plant_chain};
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
+    let narrow = narrow_writer();
     let store = store(shard_record(4), with_c());
     let past = ending_at(shard_record(4), LSN_LIMIT + 9);
     plant_chain(&store, &past);
@@ -725,6 +727,30 @@ fn a_restart_over_a_chain_past_the_last_lsn_parks_with_no_bump_and_no_device_com
         (5, 5),
         "a chain that ends at the last LSN's successor bumps and acquires its tenure"
     );
+
+    drop(narrow);
+    let store = self::store(shard_record(4), with_c());
+    plant_chain(&store, &past);
+    let registry = shared_table(vec![registrant(own(), 1, true)]);
+    let next = tenure(recovered(
+        Role::Restart,
+        &store,
+        driver(&registry).0,
+        &arena,
+        &clock,
+    ));
+    let bumped = shard_now(&store);
+    assert_eq!(
+        (next.authority.session().target().attempts, bumped.attempts),
+        (5, 5),
+        "this build bumps the same chain and acquires its tenure"
+    );
+    assert_eq!(
+        (bumped.version(), bumped.cut, bumped.ancestry),
+        (past.version(), past.cut, past.ancestry),
+        "the bump stores the chain in its wide version"
+    );
+    assert!(past.version() > 4, "premise: the chain is wide");
 }
 
 /// The lineage arm through the host fencer: Report #1 shows C's recorded pair holding while the record names this
