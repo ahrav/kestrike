@@ -2420,16 +2420,26 @@ impl Host {
     /// The answer assumes of its caller a base spelled as [`Host::system`]
     /// spells it and an entry that is absolute, names no `..` and passes on
     /// its lookup no link whose text leads outside its base, as an absolute
-    /// text does, and no link of `proc` that leads to a held place and not
-    /// along a path, as a descriptor link and a process's `cwd`, `root` and
-    /// `exe` links do. The rule walks the entry from its base's canonical
-    /// name and a link by its text, and it counts the places where a name
-    /// is looked up below that name alone. The kernel starts an entry that
-    /// is not absolute at the working directory, steps up at a `..` into a
-    /// mount on the thread's root directory, looks a name up outside the
-    /// base in the mount that stands there, and follows such a link of
-    /// `proc` to the place it holds, not along the path it prints for that
-    /// place.
+    /// text does, and no descriptor link of `proc`, which leads to the file
+    /// a descriptor holds and not along the path it prints. The rule walks
+    /// the entry from its base's canonical name and a link by its text,
+    /// where the kernel starts an entry that is not absolute at the working
+    /// directory, steps up at a `..` into a mount on the thread's root
+    /// directory, looks a name up outside the base in the mount that stands
+    /// there, and follows a descriptor link to the file it holds.
+    ///
+    /// The rule refuses part of what that premise sets aside. An entry
+    /// whose lookup passes a task's `cwd`, `root` or `exe` link, which the
+    /// kernel follows to a held place as well, counts as covered. So does
+    /// an entry on whose way a name is looked up at a place outside its
+    /// base, under neither name the rule holds for the base. Under the bind
+    /// that [`procfs_covered`](Self::procfs_covered) admits, an entry
+    /// counts as covered where any step of its lookup puts it outside
+    /// `proc`. What stays assumed of a link whose text leads outside the
+    /// base is a lookup that comes straight back below it under the whole
+    /// mount: the rule judges it by its places below the base, also where
+    /// a parent step on its way reaches the thread's root directory and a
+    /// mount stands on that directory.
     ///
     /// # Errors
     ///
