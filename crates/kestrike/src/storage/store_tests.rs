@@ -266,9 +266,11 @@ pub(crate) fn page(store: &Shared, page: u16) -> CoveragePage {
     CoveragePage::decode(&item.value).unwrap()
 }
 
-/// A directory of the caller's own under the temporary directory. Mode `0o700` reserves entry creation for the owner.
+/// Root and the test's effective user alone can rename or remove an entry along the scratch base path. Mode
+/// `0o700` reserves entry creation in the returned directory for its owner.
 pub(crate) fn fresh_directory(name: &str) -> std::path::PathBuf {
-    crate::scratch::own_dir(&std::env::temp_dir(), name, 0o700)
+    let base = crate::scratch::temp_base(crate::bind::fixture::euid());
+    crate::scratch::own_dir(&base, name, 0o700)
 }
 
 /// The re-read control: after an unknown bump, re-read and take the attempt the record shows consumed, `E - 1`.
@@ -2138,7 +2140,7 @@ fn file_log_refuses_a_path_that_an_open_by_path_cannot_take() {
 fn file_log_raises_each_mark_in_place() {
     use super::store::{FileLog, Watermark, WatermarkLog};
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-raise", 0o777);
+    let directory = fresh_directory("watermark-raise");
     let path = directory.join("mark");
     FileLog::new(path.clone())
         .unwrap()
@@ -2206,7 +2208,7 @@ fn file_log_crash_leaves_previous_or_new_slot() {
 
     use super::store::{FileLog, Watermark, WatermarkLog};
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-crash", 0o777);
+    let directory = fresh_directory("watermark-crash");
     let path = directory.join("mark");
     FileLog::new(path.clone())
         .unwrap()

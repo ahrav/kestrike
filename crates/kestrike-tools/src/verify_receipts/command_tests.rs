@@ -207,6 +207,13 @@ fn the_lane_script_s_read_waits_for_no_writer_and_stops_at_the_read_limit() {
             "ValueError: {shown}: it holds more than {READ_LIMIT} bytes"
         ))
     );
+    fs::write(&path, b"\xff\n").expect("the script is written");
+    assert_eq!(
+        read(&scratch.0),
+        Err(format!(
+            "UnicodeDecodeError: {shown}: invalid utf-8 sequence of 1 bytes from index 0"
+        ))
+    );
 }
 
 /// `receipt` and `credit` take the last of two modules, and `admit` takes a line with two:

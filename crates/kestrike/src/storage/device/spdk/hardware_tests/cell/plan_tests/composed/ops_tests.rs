@@ -11,9 +11,10 @@ use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, counted};
 use super::ops::{Counted, Ended, Reporting, Word, taken};
 use super::rig::substitute;
 use super::rig_tests::member;
-use crate::storage::DeviceStatus;
 use crate::storage::device::sim::{Fault, Stage};
+use crate::storage::maintain::INTERPOSE_BEFORE_STAGE;
 use crate::storage::test_platform::TestPlatform;
+use crate::storage::{DeviceStatus, MaintainStage};
 
 #[derive(Clone, Copy)]
 enum Answer {
@@ -89,10 +90,16 @@ fn named(request: &Request) -> String {
     format!("{} {key} v{version} c{class}", op.word())
 }
 
-const CLASSES: [Class; 1] = [Class {
-    metadata: 8,
-    body: 64,
-}];
+const CLASSES: [Class; 2] = [
+    Class {
+        metadata: 8,
+        body: 64,
+    },
+    Class {
+        metadata: 8,
+        body: 128,
+    },
+];
 
 fn fill(key: u64, version: u64) -> Row {
     row(Op::Fill, key, version)
@@ -127,9 +134,19 @@ struct Looped {
     ran: Result<u64, Cut>,
     samples: Vec<(Word, Sample)>,
     calls: Vec<(u64, u64)>,
+    /// Each pair holds the count of `INTERPOSE_BEFORE_STAGE` calls at a maintenance call's two clock readings.
+    stages: Vec<(usize, usize)>,
     log: Vec<String>,
     tally: super::ops::Tally,
     unread: bool,
+}
+
+thread_local! {
+    static STAGES: Cell<usize> = const { Cell::new(0) };
+}
+
+fn staged(_: MaintainStage) {
+    STAGES.set(STAGES.get() + 1);
 }
 
 fn looped(rows: &[Row], answers: &[(u64, &[Answer])], filling: bool) -> Looped {
@@ -143,6 +160,16 @@ fn cut(
     filling: bool,
     late: Option<(usize, Option<u64>)>,
 ) -> Looped {
+    over(rows, answers, filling, late, false)
+}
+
+fn over(
+    rows: &[Row],
+    answers: &[(u64, &[Answer])],
+    filling: bool,
+    late: Option<(usize, Option<u64>)>,
+    closed: bool,
+) -> Looped {
     let storage = substitute(&shape(), false, member(ENGINE_BUDGET).retired_units).unwrap();
     let log = Rc::new(RefCell::new(Vec::new()));
     let now = Cell::new(0u64);
@@ -151,6 +178,7 @@ fn cut(
         Some(now.get())
     };
     let readings = RefCell::new(Vec::new());
+    let stages = RefCell::new(Vec::new());
     let read = Cell::new(0usize);
     let mut call_clock = || {
         log.borrow_mut().push("read".to_owned());
@@ -163,6 +191,7 @@ fn cut(
         };
         read.set(read.get() + 1);
         readings.borrow_mut().extend(at);
+        stages.borrow_mut().extend(at.map(|_| STAGES.get()));
         at
     };
     let mut turn_clock = tick;
@@ -171,6 +200,10 @@ fn cut(
     let cut_us = late.map_or(u64::MAX, |_| CUT_US);
     let of = (storage, CLASSES.as_slice(), cut_us);
     let mut ops = Counted::over(scripted, of, &mut call_clock, &ended, filling).unwrap();
+    if closed {
+        storage.close();
+    }
+    INTERPOSE_BEFORE_STAGE.set(Some(staged));
     let mut samples = Vec::new();
     let mut take = |sample: Sample| {
         let word = taken(&ended, sample.op, sample.key).ok_or_else(|| Cut::new("no word"))?;
@@ -188,11 +221,16 @@ fn cut(
     );
     let (tally, unread) = (ops.tally.clone(), ops.unread());
     drop(ops);
+    INTERPOSE_BEFORE_STAGE.set(None);
     let readings = readings.into_inner();
+    let stages = stages.into_inner();
     Looped {
         ran: ran.map(|(end_us, _)| end_us),
         samples,
         calls: (readings.as_chunks().0.iter())
+            .map(|&[from, to]| (from, to))
+            .collect(),
+        stages: (stages.as_chunks().0.iter())
             .map(|&[from, to]| (from, to))
             .collect(),
         log: Rc::try_unwrap(log).unwrap().into_inner(),
@@ -223,6 +261,26 @@ fn a_maintenance_call_stands_outside_the_span_of_each_operation_that_ends_in_the
             to,
             from + 1,
             "the loop reads the clock between no call's two readings"
+        );
+    }
+    assert_eq!(ran.stages.len(), ran.calls.len());
+    for &(from, to) in &ran.stages {
+        assert!(
+            to > from,
+            "the storage enters its maintenance stages between a call's two readings: {:?}",
+            ran.stages
+        );
+    }
+    for (at, event) in ran.log.iter().enumerate() {
+        let Some(request) = event.strip_prefix("start ") else {
+            continue;
+        };
+        let ahead = ran.log[..at].iter().rev().find(|event| *event != "read");
+        assert_eq!(
+            ahead,
+            Some(&format!("prepare {request}")),
+            "each start follows the preparation of its own row: {:?}",
+            ran.log
         );
     }
     for (_, sample) in &ran.samples {
@@ -314,11 +372,18 @@ fn a_refused_fill_of_the_load_starts_again_behind_the_next_call_and_an_error_cut
 
 #[test]
 fn a_replace_is_a_fill_of_version_two_or_more_and_each_refusal_is_counted_by_its_cause() {
+    let second_class = Row {
+        request: Request {
+            class: 1,
+            ..fill(2, 9).request
+        },
+        ..fill(2, 9)
+    };
     let rows = [
         fill(0, 1),
         row(Op::Invalidate, 0, 1),
         fill(1, 7),
-        fill(2, 9),
+        second_class,
         fill(3, 1),
         row(Op::Get, 5, 1),
         row(Op::Invalidate, 4, 1),
@@ -362,16 +427,96 @@ fn a_replace_is_a_fill_of_version_two_or_more_and_each_refusal_is_counted_by_its
         Some(Outcome::Error),
         "an invalidation that ended ahead of the fill's start revokes nothing"
     );
-    for replace in ["start fill 1 v7 c0", "start fill 2 v9 c0"] {
-        let forwarded = ran.log.iter().filter(|event| *event == replace).count();
-        assert_eq!(forwarded, 1, "{replace}: {:?}", ran.log);
+    for replace in ["fill 1 v7 c0", "fill 2 v9 c1"] {
+        for step in ["prepare", "start"] {
+            let forwarded = format!("{step} {replace}");
+            let times = ran.log.iter().filter(|event| **event == forwarded).count();
+            assert_eq!(times, 1, "{forwarded}: {:?}", ran.log);
+        }
     }
+    let sized = |key: u64| {
+        let found = ran.samples.iter().find(|(_, sample)| sample.key == key);
+        found.map(|(_, sample)| sample.bytes)
+    };
+    assert_eq!(
+        (sized(1), sized(2)),
+        (Some(64), Some(128)),
+        "a row's sample holds the body of the row's own class"
+    );
     let causes: Vec<(&str, u64)> = (ran.tally.refused.iter())
         .map(|(cause, &times)| (cause.as_str(), times))
         .collect();
     assert_eq!(causes, [("publication", 1), ("revoked", 1)]);
     assert_eq!(ran.tally.issued, [1, 3, 2, 2]);
     assert_eq!((ran.tally.history, ran.tally.absent), (0, 2));
+}
+
+#[test]
+fn an_invalidation_of_an_absent_key_counts_as_absent_where_it_is_acknowledged_alone() {
+    let rows = [
+        row(Op::Invalidate, 0, 1),
+        row(Op::Invalidate, 1, 1),
+        row(Op::Invalidate, 2, 1),
+        row(Op::Invalidate, 3, 1),
+    ];
+    let answers: [(u64, &[Answer]); 4] = [
+        (0, &[Answer::Later(1, Outcome::Acked)]),
+        (1, &[Answer::Later(1, Outcome::Refused)]),
+        (2, &[Answer::Now(Outcome::Refused)]),
+        (3, &[Answer::Later(1, Outcome::Error)]),
+    ];
+    let ran = looped(&rows, &answers, false);
+    assert_eq!(ran.ran.as_ref().err(), None);
+    let outcomes: Vec<(u64, Outcome)> = (ran.samples.iter())
+        .map(|(word, sample)| {
+            assert_eq!(*word, Word::Invalidate);
+            (sample.key, sample.outcome)
+        })
+        .collect();
+    let mut by_key = outcomes.clone();
+    by_key.sort_by_key(|&(key, _)| key);
+    assert_eq!(
+        by_key,
+        [
+            (0, Outcome::Acked),
+            (1, Outcome::Refused),
+            (2, Outcome::Refused),
+            (3, Outcome::Error)
+        ]
+    );
+    assert_eq!(ran.tally.issued, [0, 0, 4, 0]);
+    assert_eq!(
+        ran.tally.absent, 1,
+        "the storage holds none of the four keys, and one invalidation is acknowledged"
+    );
+}
+
+#[test]
+fn two_pending_writes_of_one_key_that_settle_in_reverse_order_each_keep_their_word() {
+    let rows = [fill(0, 1), fill(0, 7)];
+    let answers: [(u64, &[Answer]); 1] = [(
+        0,
+        &[
+            Answer::Later(2, Outcome::Acked),
+            Answer::Later(1, Outcome::Refused),
+        ],
+    )];
+    let ran = looped(&rows, &answers, false);
+    assert_eq!(ran.ran.as_ref().err(), None);
+    let handed: Vec<(Word, Outcome)> = (ran.samples.iter())
+        .map(|(word, sample)| (*word, sample.outcome))
+        .collect();
+    assert_eq!(
+        handed,
+        [
+            (Word::Replace, Outcome::Refused),
+            (Word::Fill, Outcome::Acked)
+        ],
+        "the replace, started second, settles first"
+    );
+    let (first, second) = (&ran.samples[0].1, &ran.samples[1].1);
+    assert!(first.start_us > second.start_us && first.end_us < second.end_us);
+    assert_eq!(ran.tally.issued, [0, 1, 0, 1]);
 }
 
 #[test]
@@ -469,6 +614,76 @@ fn an_invalidation_that_ends_in_error_at_its_start_revokes_no_write_of_its_key()
 }
 
 #[test]
+fn an_invalidation_of_another_key_or_one_refused_at_its_start_revokes_no_write() {
+    let ended = |ran: &Looped, word: Word| -> Vec<Outcome> {
+        let of_the_word = (ran.samples.iter()).filter(|(held, _)| *held == word);
+        of_the_word.map(|(_, sample)| sample.outcome).collect()
+    };
+    for (older, word) in [(fill(1, 1), Word::Fill), (fill(1, 2), Word::Replace)] {
+        let rows = [older, row(Op::Invalidate, 2, 1)];
+        let of_another_key: [(u64, &[Answer]); 2] = [
+            (1, &[Answer::Later(3, Outcome::Error)]),
+            (2, &[Answer::Later(1, Outcome::Acked)]),
+        ];
+        let ran = looped(&rows, &of_another_key, false);
+        assert_eq!(ran.ran.as_ref().err(), None, "{word:?}");
+        assert_eq!(ended(&ran, Word::Invalidate), [Outcome::Acked], "{word:?}");
+        assert_eq!(
+            ended(&ran, word),
+            [Outcome::Error],
+            "the accepted invalidation is of key 2, and the write of key 1 keeps its error"
+        );
+        assert!(ran.tally.refused.is_empty(), "{:?}", ran.tally.refused);
+
+        let rows = [older, row(Op::Invalidate, 1, 1)];
+        let refused_at_its_start: [(u64, &[Answer]); 1] = [(
+            1,
+            &[
+                Answer::Later(2, Outcome::Error),
+                Answer::Now(Outcome::Refused),
+            ],
+        )];
+        let ran = looped(&rows, &refused_at_its_start, false);
+        assert_eq!(ran.ran.as_ref().err(), None, "{word:?}");
+        assert_eq!(
+            ended(&ran, Word::Invalidate),
+            [Outcome::Refused],
+            "{word:?}"
+        );
+        assert_eq!(
+            ended(&ran, word),
+            [Outcome::Error],
+            "an invalidation that its start refuses is not accepted"
+        );
+        assert_eq!(causes(&ran.tally), [("invalidate", 1)], "{word:?}");
+    }
+}
+
+#[test]
+fn a_refused_invalidation_whose_second_lookup_ends_closed_counts_as_that_lookup() {
+    let rows = [row(Op::Invalidate, 1, 1), row(Op::Get, 2, 1)];
+    let answers: [(u64, &[Answer]); 2] = [
+        (1, &[Answer::Now(Outcome::Refused)]),
+        (2, &[Answer::Now(Outcome::Refused)]),
+    ];
+    let open = looped(&rows, &answers, false);
+    assert_eq!(open.ran.as_ref().err(), None);
+    assert_eq!(
+        causes(&open.tally),
+        [("invalidate", 1), ("lookup Missing", 1)],
+        "the control: the storage holds neither key, and its lookups end missing"
+    );
+    let closed = over(&rows, &answers, false, None, true);
+    assert_eq!(closed.ran.as_ref().err(), None);
+    assert_eq!(
+        causes(&closed.tally),
+        [("lookup Closed", 2)],
+        "a lookup that ends closed shows neither a held key nor an absent one"
+    );
+    assert_eq!((closed.tally.history, closed.tally.absent), (0, 0));
+}
+
+#[test]
 fn an_error_of_a_restarted_fill_cuts_the_load_behind_an_invalidation_accepted_ahead_of_the_restart()
 {
     let rows = [fill(1, 1), row(Op::Invalidate, 1, 1)];
@@ -561,7 +776,7 @@ enum Step {
     Start(Request),
     Turn,
     Hold,
-    Release { fail: bool },
+    Release { fail: usize },
     Drain,
 }
 
@@ -605,8 +820,8 @@ fn volume(phases: &[&[Step]]) -> Vec<Phase> {
                     held.iter().for_each(|&token| control.hold(token));
                 }
                 Step::Release { fail } => {
-                    if fail {
-                        control.fault(held[0], Fault::Status(DeviceStatus::Kernel(-5)));
+                    for &token in held.iter().take(fail) {
+                        control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
                     }
                     held.drain(..).for_each(|token| control.release(token));
                 }
@@ -645,7 +860,7 @@ fn a_phase_counts_the_write_commands_that_failed_in_it_beside_a_fill_reported_as
         version: 1,
         class: 0,
     };
-    let revoked = |key: u64, fail: bool| {
+    let revoked = |key: u64, fail: usize| {
         [
             Step::Start(request(Op::Fill, key)),
             Step::Turn,
@@ -655,7 +870,15 @@ fn a_phase_counts_the_write_commands_that_failed_in_it_beside_a_fill_reported_as
             Step::Drain,
         ]
     };
-    let ran = volume(&[&revoked(0, true), &revoked(2, false)]);
+    let two_failed = [
+        Step::Start(request(Op::Fill, 4)),
+        Step::Start(request(Op::Fill, 6)),
+        Step::Turn,
+        Step::Hold,
+        Step::Release { fail: 2 },
+        Step::Drain,
+    ];
+    let ran = volume(&[&revoked(0, 1), &revoked(2, 0), &two_failed]);
     for (phase, failed) in ran.iter().zip([1, 0]) {
         let mut ended = phase.ended.clone();
         ended.sort_unstable_by_key(|&(id, _)| id);
@@ -663,11 +886,18 @@ fn a_phase_counts_the_write_commands_that_failed_in_it_beside_a_fill_reported_as
         assert_eq!(causes(&phase.tally), [("revoked", 1)], "{failed}");
         assert_eq!(phase.tally.writes_failed, failed);
     }
+    let mut ended = ran[2].ended.clone();
+    ended.sort_unstable_by_key(|&(id, _)| id);
+    assert_eq!(ended, [(0, Outcome::Error), (1, Outcome::Error)]);
+    assert_eq!(
+        ran[2].tally.writes_failed, 2,
+        "each of the phase's two failed write commands is counted"
+    );
     let lifetime = ran.iter().map(|phase| phase.volume_writes_failed);
     assert_eq!(
         lifetime.collect::<Vec<_>>(),
-        [1, 1],
-        "the second phase reads the first one's failed command in the volume's count"
+        [1, 1, 3],
+        "a later phase reads the earlier ones' failed commands in the volume's count"
     );
 }
 
