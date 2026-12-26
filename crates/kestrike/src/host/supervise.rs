@@ -515,7 +515,6 @@ pub struct Core {
     streak: u32,
     ended: Option<Ended>,
     carry: Carry,
-    waited: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -536,7 +535,6 @@ impl Core {
             streak: 0,
             ended: None,
             carry: Carry::Unknown,
-            waited: false,
         }
     }
 
@@ -617,7 +615,6 @@ impl Core {
         }
         let incarnation = Incarnation::next(self.last, now_us)?;
         self.last = Some(incarnation);
-        self.waited = false;
         self.state = State::Running {
             incarnation,
             started_us: now_us,
@@ -645,8 +642,8 @@ impl Core {
                     *served = true;
                     self.carry = Carry::Settled;
                 }
-                Phase::Standby => self.waited = true,
                 Phase::Starting
+                | Phase::Standby
                 | Phase::Recovering
                 | Phase::Held
                 | Phase::Withdrawn
@@ -691,12 +688,12 @@ impl Core {
         self.carry = match (label, self.carry) {
             (Some(Ended::RoleChanged), _) => Carry::Settled,
             (Some(Ended::Takeover), _) => Carry::Takeover,
-            (None, Carry::Settled) if self.waited && !served => Carry::Unknown,
+            (None | Some(Ended::Rerun), Carry::Settled) if !served => Carry::Unknown,
             (_, carry) => carry,
         };
         self.ended = match (self.carry, label) {
-            (Carry::Takeover, Some(Ended::Held)) | (Carry::Settled | Carry::Unknown, _) => label,
-            (Carry::Takeover, _) => Some(Ended::Takeover),
+            (Carry::Takeover, None | Some(Ended::Rerun)) => Some(Ended::Takeover),
+            _ => label,
         };
         let until_us = now_us
             .max(started_us)

@@ -44,7 +44,6 @@ struct Model {
     stop: Stop,
     sent: bool,
     unknown: bool,
-    stood: bool,
 }
 
 impl Model {
@@ -60,7 +59,6 @@ impl Model {
             stop: Stop::Unasked,
             sent: false,
             unknown: true,
-            stood: false,
         }
     }
 
@@ -92,7 +90,6 @@ impl Model {
                         *served = true;
                         (self.sent, self.unknown) = (false, false);
                     }
-                    self.stood |= phase == Phase::Standby;
                 }
                 None
             }
@@ -113,12 +110,11 @@ impl Model {
                 match label {
                     Some(Ended::RoleChanged) => (self.sent, self.unknown) = (false, false),
                     Some(Ended::Takeover) => (self.sent, self.unknown) = (true, false),
-                    None if !self.sent && self.stood && !served => self.unknown = true,
+                    None | Some(Ended::Rerun) if !self.sent && !served => self.unknown = true,
                     _ => {}
                 }
                 self.ended = match label {
-                    Some(Ended::Held) => label,
-                    _ if self.sent => Some(Ended::Takeover),
+                    None | Some(Ended::Rerun) if self.sent => Some(Ended::Takeover),
                     _ => label,
                 };
                 let mut wait_us = self.terms.backoff_us;
@@ -170,7 +166,6 @@ impl Model {
                 let incarnation = Incarnation::new(now_us.max(after))?;
                 self.last = Some(incarnation);
                 self.child = Some((incarnation, now_us, false));
-                self.stood = false;
                 self.due = None;
                 Some(Output::Start {
                     incarnation,

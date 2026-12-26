@@ -267,16 +267,11 @@ fn core(state: State, last: u64, streak: u32, ended: Option<Ended>) -> Core {
         streak,
         ended,
         carry: Carry::Unknown,
-        waited: false,
     }
 }
 
-fn carrying(core: Core, carry: Carry, waited: bool) -> Core {
-    Core {
-        carry,
-        waited,
-        ..core
-    }
+fn carrying(core: Core, carry: Carry) -> Core {
+    Core { carry, ..core }
 }
 
 /// Incarnation 7, started at 7 us.
@@ -451,7 +446,7 @@ fn early_rows() -> Vec<Row> {
             (CELL, Arm::Note),
             (core(running(false), 7, 3, held), serving(7)),
             (
-                carrying(core(running(true), 7, 3, held), Carry::Settled, false),
+                carrying(core(running(true), 7, 3, held), Carry::Settled),
                 None,
             ),
         ),
@@ -475,23 +470,17 @@ fn early_rows() -> Vec<Row> {
             "a status of the running incarnation in a phase other than Serving notes a Standby one alone",
             (CELL, Arm::Note),
             (runs(), Event::Status { incarnation, phase }),
-            (
-                carrying(runs(), Carry::Unknown, phase == Phase::Standby),
-                None,
-            ),
+            (carrying(runs(), Carry::Unknown), None),
         )
     }));
     rows.extend(quiet().map(|phase| {
         let incarnation = inc(7);
-        let served = || carrying(core(running(true), 7, 0, None), Carry::Settled, false);
+        let served = || carrying(core(running(true), 7, 0, None), Carry::Settled);
         row(
             "a status in another phase behind a Serving one leaves the incarnation served",
             (CELL, Arm::Note),
             (served(), Event::Status { incarnation, phase }),
-            (
-                carrying(served(), Carry::Settled, phase == Phase::Standby),
-                None,
-            ),
+            (carrying(served(), Carry::Settled), None),
         )
     }));
     // The streak before the end, whether the incarnation served, the streak behind the end and its backoff in
@@ -527,7 +516,7 @@ fn early_rows() -> Vec<Row> {
             (rules::RESTART, Arm::End),
             (runs(), end(7, 100 * S, label, None)),
             (
-                carrying(core(backoff(Some(U)), 7, 1, label), carried(label), false),
+                carrying(core(backoff(Some(U)), 7, 1, label), carried(label)),
                 wake(U),
             ),
         )
@@ -861,12 +850,11 @@ fn carried(label: Option<Ended>) -> Carry {
 
 fn carry_rows() -> Vec<Row> {
     let (taken, changed) = (Some(Ended::Takeover), Some(Ended::RoleChanged));
-    let (held, fault) = (Some(Ended::Held), Some(Ended::Fault));
-    let ran =
-        |served, ended, carry, waited| carrying(core(running(served), 7, 0, ended), carry, waited);
-    let backed = |streak, ended, carry, waited| {
+    let (held, fault, rerun) = (Some(Ended::Held), Some(Ended::Fault), Some(Ended::Rerun));
+    let ran = |served, ended, carry| carrying(core(running(served), 7, 0, ended), carry);
+    let backed = |streak, ended, carry| {
         let state = State::Backoff { until_us: Some(U) };
-        carrying(core(state, 7, streak, ended), carry, waited)
+        carrying(core(state, 7, streak, ended), carry)
     };
     let ends = |label| end(7, 100 * S, label, None);
     let begun = |ended, carry| {
@@ -875,92 +863,116 @@ fn carry_rows() -> Vec<Row> {
             started_us: U,
             served: false,
         };
-        carrying(core(state, U, 1, ended), carry, false)
+        carrying(core(state, U, 1, ended), carry)
     };
     let rule = (CELL, Arm::End);
     vec![
         row(
             "an end takeover is kept as the label of the starts behind it",
             rule,
-            (ran(false, None, Carry::Settled, false), ends(taken)),
-            (backed(1, taken, Carry::Takeover, false), wake(U)),
+            (ran(false, None, Carry::Settled), ends(taken)),
+            (backed(1, taken, Carry::Takeover), wake(U)),
         ),
         row(
-            "an end of another kind under a kept takeover hands the label on",
+            "a fault end under a kept takeover carries its own label and leaves the takeover kept",
             rule,
-            (ran(false, taken, Carry::Takeover, false), ends(fault)),
-            (backed(1, taken, Carry::Takeover, false), wake(U)),
+            (ran(false, taken, Carry::Takeover), ends(fault)),
+            (backed(1, fault, Carry::Takeover), wake(U)),
         ),
         row(
             "a held end under a kept takeover carries its own label and leaves the takeover kept",
             rule,
-            (ran(false, taken, Carry::Takeover, false), ends(held)),
-            (backed(1, held, Carry::Takeover, false), wake(U)),
+            (ran(false, taken, Carry::Takeover), ends(held)),
+            (backed(1, held, Carry::Takeover), wake(U)),
         ),
         row(
-            "an end of another kind behind a held end under a kept takeover hands the takeover on again",
+            "an end rerun behind a held end under a kept takeover hands the takeover on again",
             rule,
-            (ran(false, held, Carry::Takeover, false), ends(fault)),
-            (backed(1, taken, Carry::Takeover, false), wake(U)),
+            (ran(false, held, Carry::Takeover), ends(rerun)),
+            (backed(1, taken, Carry::Takeover), wake(U)),
+        ),
+        row(
+            "an end with no label behind a fault end under a kept takeover hands the takeover on again",
+            rule,
+            (ran(false, fault, Carry::Takeover), ends(None)),
+            (backed(1, taken, Carry::Takeover), wake(U)),
         ),
         row(
             "an end with no label under a kept takeover keeps the label",
             rule,
-            (ran(false, taken, Carry::Takeover, true), ends(None)),
-            (backed(1, taken, Carry::Takeover, true), wake(U)),
+            (ran(false, taken, Carry::Takeover), ends(None)),
+            (backed(1, taken, Carry::Takeover), wake(U)),
+        ),
+        row(
+            "an end rerun of a run that served under a kept takeover keeps the label",
+            rule,
+            (ran(true, taken, Carry::Takeover), ends(rerun)),
+            (backed(0, taken, Carry::Takeover), wake(U)),
         ),
         row(
             "an end role-changed settles a kept takeover",
             rule,
-            (ran(false, taken, Carry::Takeover, true), ends(changed)),
-            (backed(1, changed, Carry::Settled, true), wake(U)),
+            (ran(false, taken, Carry::Takeover), ends(changed)),
+            (backed(1, changed, Carry::Settled), wake(U)),
         ),
         row(
-            "an end with no label behind a Standby status and no Serving one is a takeover of unknown outcome",
+            "an end with no label of a run that showed no Serving status is a takeover of unknown outcome",
             rule,
-            (ran(false, held, Carry::Settled, true), ends(None)),
-            (backed(1, None, Carry::Unknown, true), wake(U)),
+            (ran(false, held, Carry::Settled), ends(None)),
+            (backed(1, None, Carry::Unknown), wake(U)),
         ),
         row(
-            "an end with no label of a run that published no Standby status leaves the state settled",
+            "an end rerun of a run that showed no Serving status is a takeover of unknown outcome",
             rule,
-            (ran(false, held, Carry::Settled, false), ends(None)),
-            (backed(1, None, Carry::Settled, false), wake(U)),
+            (ran(false, held, Carry::Settled), ends(rerun)),
+            (backed(1, rerun, Carry::Unknown), wake(U)),
         ),
         row(
             "an end with no label of a run that served leaves the state settled",
             rule,
-            (ran(true, held, Carry::Settled, true), ends(None)),
-            (backed(0, None, Carry::Settled, true), wake(U)),
+            (ran(true, held, Carry::Settled), ends(None)),
+            (backed(0, None, Carry::Settled), wake(U)),
+        ),
+        row(
+            "an end rerun of a run that served leaves the state settled",
+            rule,
+            (ran(true, held, Carry::Settled), ends(rerun)),
+            (backed(0, rerun, Carry::Settled), wake(U)),
+        ),
+        row(
+            "an end that names an exit of its own leaves the state settled",
+            rule,
+            (ran(false, changed, Carry::Settled), ends(fault)),
+            (backed(1, fault, Carry::Settled), wake(U)),
         ),
         row(
             "an end of another kind leaves a takeover of unknown outcome standing",
             rule,
-            (ran(false, None, Carry::Unknown, true), ends(held)),
-            (backed(1, held, Carry::Unknown, true), wake(U)),
+            (ran(false, None, Carry::Unknown), ends(held)),
+            (backed(1, held, Carry::Unknown), wake(U)),
         ),
         row(
             "a start behind a kept takeover carries the label and tells the run it is unsettled",
             (CELL, Arm::Start),
-            (backed(1, taken, Carry::Takeover, true), tick(U)),
+            (backed(1, taken, Carry::Takeover), tick(U)),
             (begun(taken, Carry::Takeover), started(U, taken, true)),
         ),
         row(
             "a start behind a held end under a kept takeover carries held and tells the run it is unsettled",
             (CELL, Arm::Start),
-            (backed(1, held, Carry::Takeover, true), tick(U)),
+            (backed(1, held, Carry::Takeover), tick(U)),
             (begun(held, Carry::Takeover), started(U, held, true)),
         ),
         row(
             "a start behind a takeover of unknown outcome tells the run it is unsettled",
             (CELL, Arm::Start),
-            (backed(1, held, Carry::Unknown, true), tick(U)),
+            (backed(1, held, Carry::Unknown), tick(U)),
             (begun(held, Carry::Unknown), started(U, held, true)),
         ),
         row(
             "a start in the settled state tells the run so",
             (CELL, Arm::Start),
-            (backed(1, changed, Carry::Settled, true), tick(U)),
+            (backed(1, changed, Carry::Settled), tick(U)),
             (begun(changed, Carry::Settled), started(U, changed, false)),
         ),
     ]
@@ -1591,12 +1603,12 @@ fn the_event_built_from_a_status_carries_its_incarnation_and_its_phase() {
 
 #[test]
 fn control_a_core_that_drops_a_kept_takeover_fails_the_label_rule() {
-    let fault = Some(Ended::Fault);
+    let rerun = Some(Ended::Rerun);
     let script = [
         tick(3 * S),
         end(3 * S, 5 * S, Some(Ended::Takeover), None),
         tick(6 * S),
-        end(6 * S, 8 * S, fault, None),
+        end(6 * S, 8 * S, rerun, None),
         tick(10 * S),
     ];
     assert_eq!(
@@ -1612,8 +1624,67 @@ fn control_a_core_that_drops_a_kept_takeover_fails_the_label_rule() {
 }
 
 #[test]
+fn an_end_with_no_label_or_the_label_rerun_of_a_run_that_showed_no_serving_unsettles_the_next_start()
+ {
+    let (changed, rerun) = (Some(Ended::RoleChanged), Some(Ended::Rerun));
+    let rows = [
+        (None, false, true),
+        (rerun, false, true),
+        (None, true, false),
+        (rerun, true, false),
+        (Some(Ended::Held), false, false),
+        (Some(Ended::Fault), false, false),
+    ];
+    for (label, serves, unsettled) in rows {
+        let mut run = Run::new(None, None);
+        assert_eq!(run.step(tick(3 * S)), Ok(started(3 * S, None, true)));
+        assert_eq!(run.step(end(3 * S, 5 * S, changed, None)), Ok(wake(6 * S)));
+        assert_eq!(run.step(tick(6 * S)), Ok(started(6 * S, changed, false)));
+        if serves {
+            assert_eq!(run.step(serving(6 * S)), Ok(None));
+        }
+        let at_us = if serves { 9 * S } else { 10 * S };
+        assert_eq!(run.step(end(6 * S, 8 * S, label, None)), Ok(wake(at_us)));
+        let next = run.step(tick(at_us));
+        let named = format!("{label:?}, serving {serves}");
+        assert_eq!(next, Ok(started(at_us, label, unsettled)), "{named}");
+    }
+}
+
+#[test]
+fn an_end_that_names_an_exit_of_its_own_under_a_kept_takeover_labels_one_start_and_the_takeover_stays()
+ {
+    let taken = Some(Ended::Takeover);
+    let own = [
+        Ended::Fault,
+        Ended::Held,
+        Ended::Stopped,
+        Ended::Deposed,
+        Ended::Retire,
+        Ended::Refused,
+        Ended::Retired,
+    ];
+    for label in own.map(Some) {
+        for silent in [None, Some(Ended::Rerun)] {
+            let mut run = Run::new(None, None);
+            assert_eq!(run.step(tick(3 * S)), Ok(started(3 * S, None, true)));
+            assert_eq!(run.step(end(3 * S, 5 * S, taken, None)), Ok(wake(6 * S)));
+            assert_eq!(run.step(tick(6 * S)), Ok(started(6 * S, taken, true)));
+            assert_eq!(run.step(end(6 * S, 8 * S, label, None)), Ok(wake(10 * S)));
+            let behind = run.step(tick(10 * S));
+            assert_eq!(behind, Ok(started(10 * S, label, true)), "{label:?}");
+            let last = run.step(end(10 * S, 12 * S, silent, None));
+            assert_eq!(last, Ok(wake(16 * S)), "{label:?} {silent:?}");
+            let again = run.step(tick(16 * S));
+            let named = format!("{label:?} {silent:?}");
+            assert_eq!(again, Ok(started(16 * S, taken, true)), "{named}");
+        }
+    }
+}
+
+#[test]
 fn a_held_end_under_a_kept_takeover_labels_the_start_behind_it_and_the_takeover_labels_the_next() {
-    let (taken, held, fault) = (Some(Ended::Takeover), Some(Ended::Held), Some(Ended::Fault));
+    let (taken, held, rerun) = (Some(Ended::Takeover), Some(Ended::Held), Some(Ended::Rerun));
     let opening = [
         tick(3 * S),
         end(3 * S, 5 * S, taken, None),
@@ -1632,9 +1703,9 @@ fn a_held_end_under_a_kept_takeover_labels_the_start_behind_it_and_the_takeover_
         // Streak 3 backs off 4 s; an end behind `Phase::Serving` backs off 1 s.
         let (at_us, next) = match serves {
             false => (16 * S, started(16 * S, taken, true)),
-            true => (13 * S, started(13 * S, fault, false)),
+            true => (13 * S, started(13 * S, rerun, false)),
         };
-        assert_eq!(run.step(end(10 * S, 12 * S, fault, None)), Ok(wake(at_us)));
+        assert_eq!(run.step(end(10 * S, 12 * S, rerun, None)), Ok(wake(at_us)));
         assert_eq!(run.step(tick(at_us)), Ok(next), "serves {serves}");
     }
     assert_eq!(
