@@ -2757,12 +2757,15 @@ fn a_control_is_judged_against_the_test_s_text_in_the_builds_that_hold_the_test(
 /// The inventory of [`LIVE_SOURCES`]: the integration target `live` of the crate `far`.
 const LIVE: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
   "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t"]}}, "ignored": {}},
-  "far": {"required": {"live": {"tests": ["commented", "documented", "dead", "spoken"]}},
+  "far": {"required": {"live": {"tests": ["commented", "documented", "dead", "spoken",
+                                           "marked", "opened", "noted", "parted"]}},
           "ignored": {}}}}"#;
 
-/// Four tests: one holds the violation's words in a comment of its body, one in the
-/// documentation above its header, one in a statement under a `cfg`, and one in the message
-/// of an assertion the build compiles.
+/// Tests of the target `live`. Four hold the violation's words in a comment of the body, in
+/// the documentation above the header, in a statement under a `cfg`, and in the message of
+/// an assertion the build compiles. Two hold them in a statement under a `cfg` whose
+/// attribute is written with a mark the lexer reads as white space, and two in a body below
+/// a header whose own run holds a `cfg` behind a comment's line or a blank line.
 const LIVE_SOURCES: [(&str, &str); 4] = [
     ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
     (
@@ -2778,7 +2781,13 @@ const LIVE_SOURCES: [(&str, &str); 4] = [
             "    /* assert!(violated()) */\n    holds();\n}\n\n",
             "#[test]\nfn dead() {\n    #[cfg(any())]\n    assert!(violated());\n",
             "    holds();\n}\n\n",
-            "#[test]\nfn spoken() {\n    assert!(holds(), \"the invariant is violated\");\n}\n",
+            "#[test]\nfn spoken() {\n    assert!(holds(), \"the invariant is violated\");\n}\n\n",
+            "#[test]\nfn marked() {\n    #\u{200e}[cfg(any())]\n    assert!(violated());\n",
+            "    holds();\n}\n\n",
+            "#[test]\nfn opened() {\n    {\n        #!\u{200f}[cfg(any())]\n",
+            "        assert!(violated());\n    }\n    holds();\n}\n\n",
+            "#[test]\n// a note\n#[cfg(test)]\nfn noted() {\n    assert!(violated());\n}\n\n",
+            "#[test]\n\n#[cfg(test)]\nfn parted() {\n    assert!(violated());\n}\n",
         ),
     ),
 ];
@@ -2809,6 +2818,38 @@ fn a_control_s_violation_is_matched_in_the_code_the_build_compiles_and_in_no_com
         assert_eq!(judged("dead", violation), absent("dead", violation));
     }
     assert_eq!(judged("spoken", "the invariant is violated"), []);
+}
+
+/// U+200E and U+200F are white space to the Rust lexer. A statement under a `cfg` whose
+/// attribute holds one behind its `#`, or between the `!` of an inner attribute and its
+/// bracket, may stand in no build of the lane as one written with a space there: the
+/// function gives no text, and a control on it is refused whatever its violation.
+#[test]
+fn a_cfg_in_a_body_written_with_a_lexer_s_mark_between_its_tokens_gives_no_text() {
+    let inventory = json::parse(LIVE).unwrap();
+    for test in ["marked", "opened"] {
+        for violation in ["assert!(violated())", "holds();"] {
+            let records = [cites("a", &[test], &[control(test, violation)])];
+            let found = of_record(&judged_in(&LIVE_SOURCES, &inventory, &records), "a");
+            let reason = format!("'{violation}' is absent from the attributes and body of {test}");
+            assert_eq!(found, [("missing-violation".to_owned(), reason)], "{test}");
+        }
+    }
+}
+
+/// The run of attributes that a function's header owns is no part of its body. A `cfg` of
+/// that run that stands behind a comment's line or behind a blank line is the header's
+/// still: the function gives its text, and a control whose violation the body holds is
+/// admitted. A read that starts the function's own text above that line takes the `cfg`
+/// for one of the body and gives no text.
+#[test]
+fn a_cfg_of_the_header_s_own_run_is_no_cfg_of_the_body_behind_a_comment_or_a_blank_line() {
+    let inventory = json::parse(LIVE).unwrap();
+    for test in ["noted", "parted"] {
+        let records = [cites("a", &[test], &[control(test, "assert!(violated())")])];
+        let found = of_record(&judged_in(&LIVE_SOURCES, &inventory, &records), "a");
+        assert_eq!(found, [], "{test}");
+    }
 }
 
 const KERNEL: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {

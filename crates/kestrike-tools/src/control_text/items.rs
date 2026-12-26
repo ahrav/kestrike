@@ -595,7 +595,8 @@ pub(crate) fn body_opens_inner(code: &str, named: usize) -> bool {
 /// `None` where the body holds an attribute that names `cfg` behind the run the header
 /// owns, on a statement, an expression or a nested item: what stands below such an attribute
 /// is compiled in some builds alone, the reader weighs no attribute of a body, and a text
-/// taken from the function could be one the lane's build never compiles.
+/// taken from the function could be one the lane's build never compiles. The blanks between
+/// the tokens that open an attribute are the lexer's ([`blanks`]).
 #[cfg(target_os = "linux")]
 pub(crate) fn live_text(item: &str) -> Option<String> {
     let masked = rust_text::code(item);
@@ -603,9 +604,9 @@ pub(crate) fn live_text(item: &str) -> Option<String> {
     let mut at = body;
     while let Some(found) = masked[at..].find('#') {
         let open = at + found;
-        let rest = masked[open + 1..].trim_start_matches(spaces);
+        let rest = masked[open + 1..].trim_start_matches(blanks);
         let rest = rest.strip_prefix('!').unwrap_or(rest);
-        let rest = rest.trim_start_matches(spaces);
+        let rest = rest.trim_start_matches(blanks);
         at = open + 1;
         if !rest.starts_with('[') {
             continue;
