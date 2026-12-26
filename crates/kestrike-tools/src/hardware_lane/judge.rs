@@ -276,9 +276,9 @@ const OPTIONS: [Opt; 5] = [
 /// the receipts of one run credit under one artifacts directory and under two, each with the
 /// run's log beside it. A rerun under the first run's episode whose roles append to the first
 /// run's log is not told apart; nor is a log written or joined by hand; and a receipt handed over
-/// beside a copy of the log that was cut ahead of another role's exit event is refused, though
-/// its run was whole. A profile that the receipts' own values leave uncredited keeps the reasons
-/// of [`judge_profile`] alone.
+/// beside a copy of the log that does not hold another role's exit event, as a copy cut ahead of
+/// it or kept to its own role's lines, is refused, though its run was whole. A profile that the
+/// receipts' own values leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:
 /// `<profile>: credited on platform row <row>` and 0, with the platform row the first receipt's

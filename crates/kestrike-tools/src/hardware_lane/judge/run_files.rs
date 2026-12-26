@@ -15,7 +15,9 @@
 //! relative to the role's working directory, which a judge started elsewhere does not share, and is
 //! not read.
 //!
-//! The reads hold a receipt to what stands at those places and to nothing more. A receipt of a
+//! The reads hold a receipt to what stands at those places and, beyond its own record, to the exit
+//! events that the other receipts of its judgment record, which the log at its place must hold as
+//! well. A receipt of a
 //! role that ran with no observer directory, or with one named elsewhere, or whose run directory
 //! stands deeper than directly under the artifacts directory, as a run id, a profile or a role whose
 //! name holds a separator puts it, has no exit event at that place; a receipt whose file stands in
@@ -97,8 +99,8 @@
 //! holds the other role's exit event of its own run, at another reading of the clock, and not the
 //! event the other receipt records. A rerun under the first run's episode whose roles append to
 //! the first run's log is not told apart; nor is a log written or joined by hand; and a receipt
-//! handed over beside a copy of the log that was cut ahead of another role's exit event is
-//! refused, though its run was whole.
+//! handed over beside a copy of the log that does not hold another role's exit event, as a copy
+//! cut ahead of it or kept to its own role's lines, is refused, though its run was whole.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -278,21 +280,26 @@ impl Whole {
 
 impl Judgment {
     /// `apart` returns the reasons the receipts of this judgment whose own files left no defect are
-    /// not receipts of one run, and none where they are. The log each such receipt was held to
-    /// must hold the exit event of every recorded case of every such receipt, equal in every
-    /// member by Python's `==`, and not of its own receipt alone. A receipt whose log lacks one
-    /// has one reason, which names its role, its log, and the role and the case of the first event
-    /// the log lacks. The receipts are taken in the order of their roles' names, for the reasons
-    /// and for the first event alike, and a receipt's cases in the receipt's order, so the reasons
-    /// do not depend on the order in which the receipts were read. Two receipts of one role, of
-    /// which the pass ahead of these reads leaves none, keep the order they were read in.
+    /// not receipts of one run, and none where they are, but for a whole run handed over as the
+    /// third limit below states it. The log each such receipt was held to must hold the exit event
+    /// of every recorded case of every such receipt, equal in every member by Python's `==`, and
+    /// not of its own receipt alone. A receipt whose log lacks one has one reason, which names its
+    /// role, its log, and the role and the case of the first event the log lacks. The receipts are
+    /// taken in the order of their roles' names, for the reasons and for the first event alike, and
+    /// a receipt's cases in the receipt's order. So for one set of receipts whose files left no
+    /// defect, the reasons do not depend on the order in which the receipts were read. Which
+    /// receipts are in that set can depend on it: a pair of transcripts that two receipts of one
+    /// directory claim is decided by the reading order, as [`defect`] states, and the receipt read
+    /// second has the defect. Two receipts of one role, of which the pass ahead of these reads
+    /// leaves none, keep the order they were read in.
     ///
     /// No directory and no log's identity is compared. Receipts under one directory read one log,
     /// which holds each one's own exit events by [`defect`], and receipts under two directories
     /// are of one run where each log holds the run's events. A rerun under the first run's episode
     /// whose roles append to the first run's log is not told apart; nor is a log written or joined
-    /// by hand; and a receipt handed over beside a copy of the log that was cut ahead of another
-    /// role's exit event is refused, though its run was whole.
+    /// by hand; and a receipt handed over beside a copy of the log that does not hold another
+    /// role's exit event, as a copy cut ahead of it or kept to its own role's lines, is refused,
+    /// though its run was whole.
     pub(super) fn apart(&self) -> Vec<Text> {
         let mut whole: Vec<&Whole> = self.whole.iter().collect();
         whole.sort_by(|one, other| one.role.cmp(&other.role));

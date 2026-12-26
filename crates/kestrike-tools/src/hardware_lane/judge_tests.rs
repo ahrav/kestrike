@@ -2665,13 +2665,14 @@ fn a_link_beside_another_run_s_files_is_held_to_the_receipt_s_own_run() {
     assert_eq!(judged_over(&head, [&beside, &client]), refused);
 }
 
-/// The paired set laid twice under the episode `e1`, as two runs of the profile leave it: each run
-/// under an artifacts directory of its own, every receipt `receipt.json` of a run directory of its
-/// own with its run's files, and both roles' exit events in that directory's log. The second run
-/// is the first a second later in each event it records. `two_runs` returns the two scratches,
-/// the judge's arguments ahead of the receipts, and each run's owner's and client's receipt paths,
-/// behind every link.
-fn two_runs() -> ([Written; 2], Vec<OsString>, [[PathBuf; 2]; 2]) {
+/// The paired set laid under two artifacts directories, each time as a run of the profile under
+/// the episode `e1` leaves it: every receipt `receipt.json` of a run directory of its own with its
+/// run's files, and both roles' exit events in that directory's log. The second directory holds
+/// the set as `again` retells it: a second later in each event, as a second run of the same
+/// course leaves it, or as it stands, as a second copy of the one run. `laid_twice` returns the
+/// two scratches, the judge's arguments ahead of the receipts, and each directory's owner's and
+/// client's receipt paths, behind every link.
+fn laid_twice(again: fn(&Value) -> Value) -> ([Written; 2], Vec<OsString>, [[PathBuf; 2]; 2]) {
     let mut first = Written::new();
     let second = Written::new();
     let words = ["--profile", "host-pair", "--manifest", "@manifest:plain"];
@@ -2683,7 +2684,7 @@ fn two_runs() -> ([Written; 2], Vec<OsString>, [[PathBuf; 2]; 2]) {
         laid(&run, "receipt.json", receipt)
     };
     let [owner, client] = ["paired-owner", "paired-client"].map(receipt);
-    let again = [owner, client].map(a_second_later);
+    let again = [owner, client].map(again);
     let receipts = [
         [run(&first, "owner", owner), run(&first, "client", client)],
         [
@@ -2720,7 +2721,7 @@ fn lacking(role: &str, receipt: &Path, other: &str, case: &str) -> String {
 /// for the event the other receipt records.
 #[test]
 fn receipts_of_two_runs_under_one_episode_earn_no_credit_together() {
-    let (_written, head, [first, second]) = two_runs();
+    let (_written, head, [first, second]) = laid_twice(a_second_later);
     let credited = (0, CREDITED.to_owned(), String::new());
     for [owner, client] in [&first, &second] {
         assert_eq!(judged_over(&head, [owner, client]), credited);
@@ -2753,6 +2754,32 @@ fn receipts_of_two_runs_under_one_episode_earn_no_credit_together() {
             "the client's receipt first"
         );
     }
+}
+
+/// One run's pair laid whole under two artifacts directories, as a run of two hosts can be handed
+/// over, keeps its credit with the owner's receipt from the one directory and the client's from
+/// the other. It keeps the credit where the client's log then holds one event more, an event of
+/// kind `end` of the client's role: the judge asks each log for the exit events the receipts
+/// record and compares no log with another. A judge that refuses a receipt whose log differs from
+/// another receipt's log refuses the second judgment.
+#[test]
+fn one_run_s_pair_keeps_its_credit_under_two_directories_whose_logs_differ() {
+    let (_written, head, [[owner, _], [_, client]]) = laid_twice(Value::clone);
+    let credited = (0, CREDITED.to_owned(), String::new());
+    assert_eq!(
+        judged_over(&head, [&owner, &client]),
+        credited,
+        "the two logs hold the same lines"
+    );
+    let log = log_beside(&client);
+    let ended = r#"{"episode": "e1", "kind": "end", "profile": "host-pair", "role": "client"}"#;
+    let events = planted_log(&log);
+    fs::write(&log, format!("{events}{ended}\n")).expect("the log is written");
+    assert_eq!(
+        judged_over(&head, [&owner, &client]),
+        credited,
+        "the client's log holds one event more"
+    );
 }
 
 /// The reads count a witness as the lane's writer counts it, by the rule of Python's `str.count`:
