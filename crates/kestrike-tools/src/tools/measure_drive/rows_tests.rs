@@ -609,7 +609,8 @@ fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
 
 /// A samples writer that refuses the first byte of one line, counted from 0 among the file's
 /// lines, and takes every other byte, so a driver that went on behind the refusal would leave its
-/// later lines here.
+/// later lines here. It takes the bytes ahead of that line also from a write that holds more of
+/// them, and refuses the next write that holds a byte: a write of no byte spends nothing.
 struct Refusing {
     out: Vec<u8>,
     /// The count of line feeds the writer has taken.
@@ -619,18 +620,43 @@ struct Refusing {
 
 impl Write for Refusing {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if self.refuses == Some(self.lines) {
+        // The line feeds ahead of the refused line that the writer has yet to take.
+        let ahead = self
+            .refuses
+            .map_or(usize::MAX, |refused| refused - self.lines);
+        if ahead == 0 && !bytes.is_empty() {
             self.refuses = None;
             return Err(io::Error::other("the writer takes no byte of this line"));
         }
-        self.lines += bytes.iter().filter(|byte| **byte == b'\n').count();
-        self.out.extend_from_slice(bytes);
-        Ok(bytes.len())
+        // It takes the write through the last of those line feeds, or whole.
+        let mut feeds = bytes.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
+        let last = ahead.checked_sub(1).and_then(|last| feeds.nth(last));
+        let taken = &bytes[..last.map_or(bytes.len(), |(at, _)| at + 1)];
+        self.lines += taken.iter().filter(|byte| **byte == b'\n').count();
+        self.out.extend_from_slice(taken);
+        Ok(taken.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// The refusing writer takes the lines ahead of its line from a write that holds that line as
+/// well, spends nothing on a write of no byte, refuses the next byte, and takes every byte
+/// behind the refusal, so the case below refuses its row whatever writes the driver makes.
+#[test]
+fn the_refusing_writer_takes_the_bytes_ahead_of_its_line_and_refuses_the_next_byte() {
+    let mut out = Refusing {
+        out: Vec::new(),
+        lines: 0,
+        refuses: Some(2),
+    };
+    assert_eq!(out.write(b"a\nb\nc\n").ok(), Some(4));
+    assert_eq!(out.write(b"").ok(), Some(0));
+    assert!(out.write(b"c").is_err(), "the third line's first byte");
+    assert_eq!(out.write(b"c\nd\n").ok(), Some(4));
+    assert_eq!(out.out, b"a\nb\nc\nd\n");
 }
 
 /// The rows of a phase are written between the read of its end and its end line. A row the writer
@@ -651,6 +677,7 @@ fn a_row_the_writer_refuses_stops_the_run_with_the_lines_ahead_of_it_and_no_end_
     // The second row of the steady phase: the load stands closed ahead of it, and one row of its
     // own phase.
     let refused = whole.line_of("steady", 1);
+    assert_eq!(whole.lines[refused], whole.span("steady").rows[1].line);
     let mut rig = Rig::default();
     let mut out = Refusing {
         out: Vec::new(),
@@ -658,7 +685,13 @@ fn a_row_the_writer_refuses_stops_the_run_with_the_lines_ahead_of_it_and_no_end_
         refuses: Some(refused),
     };
     let ended = super::drive(&mut rig, &case.tape, false, None, &mut out);
-    assert!(matches!(ended, Err(Stop::Write(_))), "{ended:?}");
+    // The run stops with the error the writer gave, and no other of the driver's own.
+    let Err(Stop::Write(error)) = ended else {
+        panic!("{ended:?}");
+    };
+    let refusal = (error.kind(), error.to_string());
+    let given = "the writer takes no byte of this line".to_owned();
+    assert_eq!(refusal, (io::ErrorKind::Other, given));
     assert_eq!(out.refuses, None, "the writer refused the row");
     let text = String::from_utf8(out.out).expect("the samples file is UTF-8");
     let lines: Vec<&str> = text.lines().collect();
