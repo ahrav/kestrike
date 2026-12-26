@@ -574,7 +574,7 @@ fn the_checkpoint_unit_s_break_ends_at_the_landed_row_and_this_build_stands_besi
         .filter(|each| each.family == name)
         .filter_map(|each| match each.migration {
             Migration::Owed { after, .. } => Some(after),
-            Migration::Telemetry { .. } => None,
+            Migration::Telemetry { .. } | Migration::Crossing { .. } => None,
         })
         .collect();
     assert_eq!(landed.map(|landed| vec![landed]), Some(ends));
