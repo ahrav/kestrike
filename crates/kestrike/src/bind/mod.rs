@@ -117,6 +117,11 @@
 //!   digest and declared `srcversion`, and each loaded module's
 //!   `srcversion`. The tool only reads module state, and runs its network
 //!   tools with a cleared environment and a fixed search path.
+//!   A bind and a release that name an ENI run under an `ip` of iproute2
+//!   6.1.0 or newer alone: a bind refuses an older one ahead of its first
+//!   other `ip` process and a release ahead of its first driver write, and
+//!   a release reads its first link listing in the closed form of the
+//!   tool's JSON that `listing` states, which refuses every other text.
 //!   [`Host::check_wc_mapping`] checks the ENA's write-combining BAR mapping
 //!   once `vfio-pci` holds the ENA and the poll-mode driver has probed it:
 //!   through the kernel's PAT table on x86_64, and through the loaded
@@ -317,6 +322,8 @@ mod expected_identity_tests;
 #[cfg(test)]
 mod fake_disk;
 #[cfg(test)]
+mod fake_links;
+#[cfg(test)]
 mod fault_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod fixture;
@@ -352,6 +359,9 @@ mod kind;
 mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
+mod listing;
+#[cfg(test)]
+mod listing_tests;
 pub(crate) mod local_fs;
 mod lock;
 #[cfg(test)]
@@ -399,6 +409,8 @@ mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
 mod refusal_marker_tests;
+#[cfg(test)]
+mod release_listing_tests;
 #[cfg(test)]
 mod release_record_states_tests;
 #[cfg(test)]
