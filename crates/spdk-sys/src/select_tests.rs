@@ -1380,6 +1380,18 @@ fn the_build_takes_the_commit_s_patch_set_by_the_tool_s_rule_on_every_name() {
     assert_eq!(status, Some(0), "{stderr}");
     let digest = digest.expect("a build hands cargo the digest");
     assert_eq!(word(), (Some(0), std::format!("{digest}\n")));
+    let run = bindings_only_run(&script, NATIVE, &tree.0);
+    let lines = String::from_utf8(run.stdout).unwrap();
+    let mut watched: Vec<&str> = lines
+        .lines()
+        .filter_map(|line| line.strip_prefix("cargo::rerun-if-changed=native/patches/"))
+        .collect();
+    watched.sort_unstable();
+    assert_eq!(
+        watched,
+        ["B.patch", "a.patch", "b\\c.patch", "m.patch", "z.patch"],
+        "{lines}"
+    );
     let unnamed = "the name is no UTF-8 or holds a carriage return";
     for name in [&b"\xff.patch"[..], b"c\rd.patch"] {
         let entry = patches.join(OsStr::from_bytes(name));
@@ -1594,6 +1606,50 @@ fn a_changed_archive_under_unchanged_inputs_keeps_its_lineage() {
         "{refused}"
     );
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_copy_is_held_to_the_one_row_of_its_archive_in_the_lane_s_rows() {
+    let (one, other) = ("1".repeat(64), "2".repeat(64));
+    let rows = std::format!("Archive: {one}  librte_eal.a\nArchive: {other}  libisal.a\n");
+    let lib = Path::new("/opt/spdk/lib");
+    assert_eq!(
+        crate::select::measured(&rows, lib, "librte_eal.a", &one),
+        Ok(())
+    );
+    assert_eq!(
+        crate::select::measured(&rows, lib, "libisal.a", &other),
+        Ok(())
+    );
+    let changed = std::format!(
+        "the copy of /opt/spdk/lib/librte_eal.a has the SHA-256 {other}, and the lane measured \
+         {one} for that archive, so the archive changed behind the lane's measure"
+    );
+    assert_eq!(
+        crate::select::measured(&rows, lib, "librte_eal.a", &other),
+        Err(changed)
+    );
+    for name in [
+        "libspdk_nvme.a",
+        "rte_eal.a",
+        "librte_eal.a\r",
+        "librte_eal",
+    ] {
+        let unnamed = std::format!(
+            "the lane's measure holds no row for /opt/spdk/lib/{name}, which the build copies"
+        );
+        assert_eq!(
+            crate::select::measured(&rows, lib, name, &one),
+            Err(unnamed),
+            "{name:?}"
+        );
+    }
+    let twice = std::format!("{rows}Archive: {one}  librte_eal.a\n");
+    let repeated = "the lane's measure holds two rows for /opt/spdk/lib/librte_eal.a";
+    assert_eq!(
+        crate::select::measured(&twice, lib, "librte_eal.a", &one),
+        Err(repeated.to_string())
+    );
 }
 
 #[test]
@@ -1898,6 +1954,8 @@ fn the_warm_up_starts_the_launcher_in_a_case_s_environment_with_the_inherited_pa
     }
 }
 
+const HOST_PROGRAMS: [&str; 4] = ["meson", "ninja", "autoreconf", "nasm"];
+
 fn pinned(name: &str) -> String {
     let text = std::fs::read_to_string(script()).unwrap();
     text.lines()
@@ -1914,6 +1972,9 @@ fn pinned(name: &str) -> String {
 /// `STUB_WORDS` is nonempty, it appends a `sha256sum` line for the final operand of each
 /// `git apply` call to `$STUB_WORDS/applied`.
 fn build_stubs(stub: &Path, configure: &str, make: &str) {
+    for program in HOST_PROGRAMS {
+        executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
+    }
     let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
     executable(
         stub,
@@ -2012,6 +2073,7 @@ fn read_if_present(path: &Path) -> Option<String> {
 
 struct Built {
     success: bool,
+    code: Option<i32>,
     cloned: bool,
     configure: Option<Vec<String>>,
     make: Option<Vec<String>>,
@@ -2051,6 +2113,20 @@ fn built_at(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>) -> Buil
 }
 
 fn built_as(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>, start: &Start) -> Built {
+    built_under(root, dir, prefix, midr, start, "")
+}
+
+/// With a nonempty `signals`, `setsid` makes the shell the leader of a process group, and
+/// `env --default-signal` resets the dispositions `signals` names, so Bash can trap signals the test
+/// process ignores.
+fn built_under(
+    root: &Path,
+    dir: &Path,
+    prefix: &Path,
+    midr: Option<&[u8]>,
+    start: &Start,
+    signals: &str,
+) -> Built {
     let stub = root.join("stub");
     let register = dir.join("midr_el1");
     if let Some(midr) = midr {
@@ -2068,12 +2144,15 @@ fn built_as(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>, start: 
         _ => {}
     }
     std::os::unix::fs::symlink(dir, &words).unwrap();
+    let text = r#"source "$0" normalize && MIDR_EL1=$1 && build "$2""#;
+    let through = r#"exec setsid --wait env "--default-signal=$0" bash "$@""#;
     let mut command = bash(&stub);
+    if signals.is_empty() {
+        command.args(["-c", text]);
+    } else {
+        command.args(["-c", through, signals, "-c", text]);
+    }
     command
-        .args([
-            "-c",
-            r#"source "$0" normalize && MIDR_EL1=$1 && build "$2""#,
-        ])
         .arg(&start.script)
         .arg(&register)
         .arg(prefix)
@@ -2089,6 +2168,7 @@ fn built_as(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>, start: 
     };
     let built = Built {
         success: output.status.success(),
+        code: output.status.code(),
         cloned: read_if_present(&cloned).is_some(),
         configure: words("configure"),
         make: words("make"),
@@ -2412,6 +2492,9 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
 }
 
 fn recording_git(stub: &Path) -> PathBuf {
+    for program in HOST_PROGRAMS {
+        executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
+    }
     executable(
         stub,
         "git",
@@ -3646,7 +3729,7 @@ fn kept_variables() -> BTreeSet<String> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../kestrike-tools/src/tools/native_install/cleared.rs");
     let text = std::fs::read_to_string(&source).unwrap();
-    let (_, rest) = text.split_once("pub const KEPT: [&str; 7] = [").unwrap();
+    let (_, rest) = text.split_once("pub const KEPT: [&str; 6] = [").unwrap();
     let (names, _) = rest.split_once("];").unwrap();
     names
         .split(',')
@@ -3662,6 +3745,12 @@ fn entries(directory: &Path) -> Vec<OsString> {
         .collect();
     names.sort();
     names
+}
+
+/// `mktemp -d` uses the `tmp.` prefix by default.
+fn scratch_left(root: &Path) -> Vec<OsString> {
+    let made = |name: &OsString| name.to_string_lossy().starts_with("tmp.");
+    entries(root).into_iter().filter(made).collect()
 }
 
 /// The tool judges the directory PREFIX names ahead of the clone and prints its device and inode.
@@ -3849,12 +3938,9 @@ fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_cal
             .filter(|name| !SHELL_SET.contains(name))
             .map(ToString::to_string)
             .collect();
-        let mut expected: BTreeSet<String> = ["CFLAGS", "HOME", "PATH", "TMPDIR"]
+        let expected: BTreeSet<String> = ["CFLAGS", "HOME", "PATH", "TMPDIR"]
             .map(ToString::to_string)
             .into();
-        if name == "PIP_CONFIG_FILE" {
-            expected.insert(name.to_string());
-        }
         if reached != expected {
             let beside: Vec<&String> = reached.symmetric_difference(&expected).collect();
             failed.push(std::format!(
@@ -3869,16 +3955,367 @@ fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_cal
     }
     assert!(failed.is_empty(), "{failed:#?}");
     let kept: Vec<String> = kept_variables().into_iter().collect();
-    let names = [
-        "CC",
-        "CFLAGS",
-        "HOME",
-        "LDFLAGS",
-        "PATH",
-        "PIP_CONFIG_FILE",
-        "TMPDIR",
-    ];
+    let names = ["CC", "CFLAGS", "HOME", "LDFLAGS", "PATH", "TMPDIR"];
     assert_eq!(kept, names);
+}
+
+/// The lines of the pinned SPDK's `python/Makefile` that form its install recipe.
+const PYTHON_MAKEFILE: &str = "setup_cmd = pip install --prefix=$(CONFIG_PREFIX)\n\
+    ifneq ($(DESTDIR),)\n\
+    setup_cmd += --root $(DESTDIR)\n\
+    endif\n\n\
+    install:\n\
+    \t$(Q)$(setup_cmd) $(SPDK_ROOT_DIR)/python\n";
+
+/// The command-line `setup_cmd=true` takes precedence over both the Makefile assignments and the
+/// caller's exported `setup_cmd`.
+#[test]
+fn the_build_s_make_install_starts_no_pip_whatever_its_caller_exports() {
+    let tree = Tree::new("install-no-pip");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let make = std::format!(
+        "printf '%s\\n' \"$*\" >> \"$TMPDIR/words/calls\"\n\
+         {HONORING_MAKE}\
+         real=$(PATH=${{PATH#*:}} command -v make)\n\
+         \"$real\" -f \"$TMPDIR/words/python.mk\" \"$@\" \"CONFIG_PREFIX=$base\" \"SPDK_ROOT_DIR=$PWD\"\n"
+    );
+    build_stubs(&stub, HONORING_CONFIGURE, &make);
+    executable(
+        &stub,
+        "pip",
+        "printf '%s\\n' \"$*\" >> \"$TMPDIR/words/pip\"\n",
+    );
+    let exported: [&[(&str, &OsStr)]; 2] = [&[], &[("setup_cmd", OsStr::new("pip install"))]];
+    for (case, variables) in ["unset", "exported"].into_iter().zip(exported) {
+        let dir = root.join(case);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("python.mk"), PYTHON_MAKEFILE).unwrap();
+        let start = Start {
+            variables,
+            ..Start::plain()
+        };
+        let built = built_as(root, &dir, &dir.join("prefix"), None, &start);
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        assert!(
+            built.prefix.join("lib/libspdk_stub.a").is_file(),
+            "{case}: the stand-in installed no archive: {}",
+            built.stderr
+        );
+        let calls = read_if_present(&dir.join("calls")).unwrap_or_default();
+        let install = calls.lines().last().unwrap_or_default();
+        assert!(
+            install.starts_with("install DESTDIR=") && install.ends_with(" setup_cmd=true"),
+            "{case}: make install started with `{install}`: {}",
+            built.stderr
+        );
+        assert_eq!(
+            read_if_present(&dir.join("pip")),
+            None,
+            "{case}: the install recipe started pip: {}",
+            built.stderr
+        );
+    }
+}
+
+#[test]
+fn the_build_stops_before_git_clone_where_a_program_its_build_starts_prints_no_version() {
+    let tree = Tree::new("install-host-programs");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, "", "");
+    let mut failed = Vec::new();
+    for (machine, program, stops) in [
+        ("aarch64", "meson", true),
+        ("aarch64", "ninja", true),
+        ("aarch64", "autoreconf", true),
+        ("aarch64", "nasm", false),
+        ("x86_64", "meson", true),
+        ("x86_64", "nasm", true),
+    ] {
+        let named = std::format!("[ \"$*\" = -m ] || exit 1\necho {machine}\n");
+        executable(&stub, "uname", &named);
+        for (form, body) in [
+            ("failing", "echo 'stub 1.0'\nexit 1\n"),
+            ("silent", "exit 0\n"),
+            ("blank", "echo\necho 'stub 1.0'\n"),
+        ] {
+            let case = std::format!("{machine}-{program}-{form}");
+            executable(&stub, program, body);
+            let built = built(root, &case, None);
+            executable(&stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
+            if unlisted(root, &built.stderr) {
+                return;
+            }
+            let line = std::format!(
+                "install.sh: the program {program} prints no version, and this build starts it"
+            );
+            let refused = !built.success && !built.cloned && built.stderr.contains(&line);
+            let passed = built.cloned && !built.stderr.contains(&line);
+            if stops != refused || stops == passed {
+                failed.push(std::format!(
+                    "{case}: cloned {}, success {}: {}",
+                    built.cloned,
+                    built.success,
+                    built.stderr
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn a_hangup_that_reaches_the_cleanup_leaves_no_scratch_tree() {
+    let tree = Tree::new("install-cleanup-hangup");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    executable(
+        &stub,
+        "rm",
+        "printf 'rm\\n' >> \"$TMPDIR/words/removals\"\nkill -HUP $$\nPATH=${PATH#*:} exec rm \"$@\"\n",
+    );
+    let dir = root.join("case");
+    std::fs::create_dir(&dir).unwrap();
+    let built = built_at(root, &dir, &dir.join("prefix"), None);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    assert!(built.cloned, "the build made no tree: {}", built.stderr);
+    assert_eq!(
+        read_if_present(&dir.join("removals")).as_deref(),
+        Some("rm\n"),
+        "the build removes its tree with one `rm`: {}",
+        built.stderr
+    );
+    let left = scratch_left(root);
+    assert!(left.is_empty(), "the scratch root holds {left:?}");
+}
+
+/// The shell that runs `build` starts with HUP, INT and TERM at their default action. The stand-in `make`
+/// of the `ignoring` row ignores TERM so the test can check that the build takes at least 5 seconds.
+#[test]
+fn a_signal_of_the_shell_that_runs_the_build_ends_the_job_and_installs_nothing() {
+    let tree = Tree::new("install-term");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let make = std::format!(
+        "printf '%s\\n' \"${{1:-}}\" >> \"$TMPDIR/words/steps\"\n\
+         [ \"${{1:-}}\" != \"$(cat \"$TMPDIR/words/at\")\" ] || . \"$TMPDIR/words/kill\"\n\
+         {HONORING_MAKE}"
+    );
+    build_stubs(&stub, HONORING_CONFIGURE, &make);
+    let kill = "up() { sed -n 's/^PPid:[[:space:]]*//p' \"/proc/$1/status\"; }\n\
+                shell=$PPID\n\
+                while [ \"$(cat \"/proc/$(up \"$shell\")/comm\")\" = bash ]; do shell=$(up \"$shell\"); done\n\
+                echo $$ > \"$TMPDIR/words/make-pid\"\n\
+                kill -s \"$(cat \"$TMPDIR/words/signal\")\" \"$shell\"\n\
+                for _ in $(seq 200); do [ -d \"/proc/$shell\" ] || break; sleep 0.05; done\n\
+                echo > \"$TMPDIR/words/outlived\"\n";
+    for (case, signal, code, at, steps) in [
+        ("compile", "TERM", 143, "-j1", "-j1\n"),
+        ("install", "TERM", 143, "install", "-j1\ninstall\n"),
+        ("hangup", "HUP", 129, "-j1", "-j1\n"),
+        ("interrupt", "INT", 130, "install", "-j1\ninstall\n"),
+        ("ignoring", "TERM", 143, "-j1", "-j1\n"),
+    ] {
+        let dir = root.join(case);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("at"), at).unwrap();
+        std::fs::write(dir.join("signal"), signal).unwrap();
+        let ignoring = case == "ignoring";
+        let kill = match ignoring {
+            true => std::format!("trap '' TERM\n{kill}"),
+            false => kill.to_string(),
+        };
+        std::fs::write(dir.join("kill"), kill).unwrap();
+        let (prefix, start) = (dir.join("prefix"), Start::plain());
+        let began = std::time::Instant::now();
+        let built = built_under(root, &dir, &prefix, None, &start, "HUP,INT,TERM");
+        let took = began.elapsed();
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        let line = std::format!("install.sh: the signal {signal} stops the build");
+        assert_eq!(built.code, Some(code), "{case}: {}", built.stderr);
+        assert!(built.stderr.contains(&line), "{case}: {}", built.stderr);
+        assert!(
+            !ignoring || took >= std::time::Duration::from_secs(5),
+            "{case}: the build ended {took:?} behind its start, ahead of 50 probes 0.1 seconds apart"
+        );
+        assert_eq!(
+            read_if_present(&dir.join("steps")).as_deref(),
+            Some(steps),
+            "{case}: {}",
+            built.stderr
+        );
+        let make = read_if_present(&dir.join("make-pid")).unwrap_or_default();
+        let make = make.trim();
+        let stat = read_if_present(&Path::new("/proc").join(make).join("stat"));
+        let state = stat.as_deref().and_then(|stat| stat.rsplit_once(") "));
+        let ended = state.is_none_or(|(_, state)| state.starts_with('Z'));
+        assert!(
+            !make.is_empty() && ended && read_if_present(&dir.join("outlived")).is_none(),
+            "{case}: the stand-in make `{make}` runs behind the build's exit"
+        );
+        assert!(
+            !built.prefix.exists() || entries(&built.prefix).is_empty(),
+            "{case}: PREFIX holds an entry made behind the signal"
+        );
+        let left = scratch_left(root);
+        assert!(left.is_empty(), "{case}: the scratch root holds {left:?}");
+    }
+}
+
+#[test]
+fn a_step_of_the_build_s_job_that_fails_behind_a_staged_entry_ends_the_build_at_its_status() {
+    let tree = Tree::new("install-failed-step");
+    let root = &tree.0;
+    let (stub, startup) = (root.join("stub"), root.join("startup"));
+    std::fs::create_dir(&stub).unwrap();
+    let child = "case ${BASH_EXECUTION_STRING-} in source*) sleep 120 > /dev/null 2>&1 &\n\
+                 echo $! > \"$TMPDIR/words/child\" ;; esac\n";
+    std::fs::write(&startup, std::format!("declare -i group\n{child}")).unwrap();
+    let staging = "find \"$stage\" -type f -printf '%f\\n' > \"$TMPDIR/words/staged\"\nexit 7\n";
+    build_stubs(
+        &stub,
+        HONORING_CONFIGURE,
+        &std::format!("{HONORING_MAKE}{staging}"),
+    );
+    let under: [&[(&str, &OsStr)]; 2] = [&[], &[("BASH_ENV", startup.as_os_str())]];
+    for (case, variables) in ["plain", "integer"].into_iter().zip(under) {
+        let dir = root.join(case);
+        let prefix = dir.join("prefix");
+        std::fs::create_dir_all(&prefix).unwrap();
+        let start = Start {
+            variables,
+            ..Start::plain()
+        };
+        let built = built_under(root, &dir, &prefix, None, &start, "TERM");
+        let child = read_if_present(&dir.join("child")).unwrap_or_default();
+        let child = child.trim();
+        let stat = Path::new("/proc").join(child).join("stat");
+        let stat = read_if_present(&stat).filter(|_| !child.is_empty());
+        let state = stat.as_deref().and_then(|stat| stat.rsplit_once(") "));
+        let runs = state.is_some_and(|(_, state)| !state.starts_with('Z'));
+        if !child.is_empty() {
+            let _ = Command::new("kill").arg(child).status();
+        }
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        assert_eq!(
+            read_if_present(&dir.join("staged")).as_deref(),
+            Some("libspdk_stub.a\n"),
+            "{case}: the failing step staged no archive: {}",
+            built.stderr
+        );
+        assert_eq!(built.code, Some(7), "{case}: {}", built.stderr);
+        assert_eq!(
+            runs,
+            case == "integer",
+            "{case}: the build's end waits for the child of the startup file, `{child}`"
+        );
+        assert!(
+            entries(&prefix).is_empty(),
+            "{case}: PREFIX holds an entry of a build whose job failed"
+        );
+        let left = scratch_left(root);
+        assert!(left.is_empty(), "{case}: the scratch root holds {left:?}");
+    }
+}
+
+#[test]
+fn an_interrupt_of_the_build_s_process_group_at_the_copy_ends_the_build_behind_a_whole_copy() {
+    let tree = Tree::new("install-copy-interrupt");
+    let root = &tree.0;
+    let (stub, dir) = (root.join("stub"), root.join("case"));
+    for made in [&stub, &dir] {
+        std::fs::create_dir(made).unwrap();
+    }
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    let interrupt = "if [ \"${1:-}\" = -a ]; then\n\
+        up() { sed -n 's/^PPid:[[:space:]]*//p' \"/proc/$1/status\"; }\n\
+        shell=$PPID\n\
+        while [ \"$(cat \"/proc/$(up \"$shell\")/comm\")\" = bash ]; do shell=$(up \"$shell\"); done\n\
+        read -r _ _ _ _ group _ < \"/proc/$shell/stat\"\n\
+        [ \"$group\" = \"$shell\" ] || exit 99\n\
+        printf 'cp\\n' >> \"$TMPDIR/words/copies\"\n\
+        kill -s INT -- \"-$group\"\nfi\n\
+        PATH=${PATH#*:} exec cp \"$@\"\n";
+    executable(&stub, "cp", interrupt);
+    let (prefix, start) = (dir.join("prefix"), Start::plain());
+    let built = built_under(root, &dir, &prefix, None, &start, "INT");
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    let line = "install.sh: the signal INT stops the build";
+    assert_eq!(
+        read_if_present(&dir.join("copies")).as_deref(),
+        Some("cp\n"),
+        "the stand-in sent no INT to the shell's group: {}",
+        built.stderr
+    );
+    assert_eq!(built.code, Some(130), "{}", built.stderr);
+    assert!(built.stderr.contains(line), "{}", built.stderr);
+    assert!(
+        prefix.join("lib/libspdk_stub.a").is_file() && built.inputs.is_some(),
+        "PREFIX holds a part of the copy: {}",
+        built.stderr
+    );
+    let left = scratch_left(root);
+    assert!(left.is_empty(), "the scratch root holds {left:?}");
+}
+
+/// The stand-in `pkg-config` names the core of one of the checkout's install records and answers
+/// every other query with an empty line, a list of no words, so `record` makes its scratch
+/// directory before it refuses that record's target line.
+#[test]
+fn a_hangup_that_reaches_the_cleanup_of_record_leaves_no_scratch_directory() {
+    let tree = Tree::new("record-cleanup-hangup");
+    let root = &tree.0;
+    let (stub, prefix) = (root.join("stub"), root.join("prefix"));
+    let share = prefix.join("share/spdk-sys");
+    for made in [&stub, &prefix.join("include"), &share] {
+        std::fs::create_dir_all(made).unwrap();
+    }
+    let target = std::format!("{}-unknown-linux-gnu-", std::env::consts::ARCH);
+    let installs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated/installs");
+    let named = |name: OsString| name.to_str()?.strip_prefix(&target).map(str::to_string);
+    let core = entries(&installs).into_iter().find_map(named).unwrap();
+    let flags = std::format!(
+        "case \"$*\" in\n  --cflags*) echo \"-I$STUB_PREFIX/include -mcpu={core}\" ;;\n  \
+         --variable=includedir*) echo \"$STUB_PREFIX/include\" ;;\n  *) echo ;;\nesac\n"
+    );
+    executable(&stub, "pkg-config", &flags);
+    let hangup = "printf 'rm\\n' >> \"$(dirname \"$0\")/removals\"\nkill -HUP $$\nPATH=${PATH#*:} exec rm \"$@\"\n";
+    executable(&stub, "rm", hangup);
+    let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
+    let source = std::format!("Source: SPDK {spdk} DPDK {dpdk}\n");
+    std::fs::write(share.join("build.txt"), source).unwrap();
+    let through = r#"exec env --default-signal=HUP bash "$0" record "$1""#;
+    let mut record = bash(&stub);
+    record.args(["-c", through]).arg(script()).arg(&prefix);
+    let recorded = record.env("STUB_PREFIX", &prefix).output().unwrap();
+    let stderr = String::from_utf8_lossy(&recorded.stderr);
+    assert!(
+        stderr.contains(", not this install's `Target: "),
+        "record stops at another line than the record's target line: {stderr}"
+    );
+    assert_eq!(
+        read_if_present(&stub.join("removals")).as_deref(),
+        Some("rm\n"),
+        "record removes its scratch directory with one `rm`: {stderr}"
+    );
+    let left = scratch_left(root);
+    assert!(left.is_empty(), "the scratch root holds {left:?}");
 }
 
 /// `configure` must receive the `LDFLAGS` value recorded in `build-inputs.txt` even when
@@ -4267,6 +4704,7 @@ struct Warm {
     target: PathBuf,
     modules: std::ffi::OsString,
     path: std::ffi::OsString,
+    rows: Option<String>,
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -4553,6 +4991,7 @@ impl Warm {
             headers,
             modules: modules.into_os_string(),
             path: std::env::var_os("PATH").unwrap(),
+            rows: None,
         }
     }
 
@@ -4589,9 +5028,13 @@ impl Warm {
             .env("SPDK_PKG_CONFIG_PATH", &self.modules)
             .env("PATH", &self.path)
             .env_remove("SPDK_SYS_ARCHIVES")
+            .env_remove("SPDK_SYS_ARCHIVE_ROWS")
             .env_remove("SPDK_SYS_BINDINGS_ONLY");
         if let Some(digest) = digest.into() {
             command.env("SPDK_SYS_ARCHIVES", digest);
+        }
+        if let Some(rows) = &self.rows {
+            command.env("SPDK_SYS_ARCHIVE_ROWS", rows);
         }
         for (name, _) in std::env::vars_os() {
             let bytes = name.as_encoded_bytes();
@@ -6130,6 +6573,37 @@ fn the_build_refuses_a_metadata_path_with_an_entry_that_is_no_absolute_path() {
 
 #[cfg(not(spdk_sys_asan))]
 #[test]
+fn the_build_names_the_variable_and_the_install_script_where_its_directory_holds_no_metadata() {
+    let mut warm = Warm::new("no-metadata");
+    let empty = warm.tree.0.join("empty");
+    private(&empty);
+    warm.modules = empty.clone().into_os_string();
+    let refused = warm.cargo(&["build"], None, None);
+    assert!(
+        !refused.passed,
+        "an empty directory builds:\n{}",
+        refused.stderr
+    );
+    for named in [
+        std::format!(
+            "no usable pkg-config metadata in {}, the value of SPDK_PKG_CONFIG_PATH or its default",
+            empty.display()
+        ),
+        "crates/spdk-sys/native/install.sh build PREFIX makes the install, and \
+         SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig names it"
+            .to_string(),
+        "(see crates/spdk-sys/src/lib.rs)".to_string(),
+    ] {
+        assert!(
+            refused.stderr.contains(&named),
+            "{named}: {}",
+            refused.stderr
+        );
+    }
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
 fn a_refused_rerun_leaves_the_copies_and_the_plan_of_the_last_run_that_passed() {
     let warm = Warm::new("refused-rerun");
     let script = warm.built();
@@ -6193,25 +6667,223 @@ fn the_build_refuses_a_thin_archive_of_the_install_by_its_path() {
 
 #[cfg(not(spdk_sys_asan))]
 #[test]
-fn each_symbol_check_reads_the_staged_copy_of_its_archive() {
+fn each_archive_check_reads_the_staged_copy_of_its_archive() {
     let mut warm = Warm::new("checked-copy");
     let stub = warm.tree.0.join("stub");
     std::fs::create_dir(&stub).unwrap();
-    let log = warm.tree.0.join("nm-operands");
-    let body = std::format!(
-        "printf '%s\\n' \"${{@: -1}}\" >> '{}'\nPATH=${{PATH#*:}} exec nm \"$@\"\n",
-        log.display()
-    );
-    executable(&stub, "nm", &body);
+    let log = warm.tree.0.join("operands");
+    for program in ["nm", "objdump"] {
+        let body = std::format!(
+            "printf '{program} %s %s\\n' \"${{LC_ALL-unset}}\" \"${{@: -1}}\" >> '{}'\nPATH=${{PATH#*:}} exec {program} \"$@\"\n",
+            log.display()
+        );
+        executable(&stub, program, &body);
+    }
     let behind = std::env::split_paths(&warm.path);
     warm.path = std::env::join_paths(std::iter::once(stub).chain(behind)).unwrap();
     let staged = warm.built().out.join("archives.staged");
     let operands = std::fs::read_to_string(&log).unwrap();
-    let mut read: Vec<&Path> = operands.lines().map(Path::new).collect();
+    let mut read: Vec<&str> = operands.lines().collect();
     read.sort_unstable();
-    let checked = ["rte_bus_pci", "spdk_env_dpdk", "spdk_nvme"]
-        .map(|archive| staged.join(std::format!("libspdk_sys_checked_{archive}.a")));
-    assert_eq!(read, checked.each_ref().map(PathBuf::as_path), "{operands}");
+    let checked = [
+        ("nm", "rte_bus_pci"),
+        ("nm", "spdk_env_dpdk"),
+        ("nm", "spdk_nvme"),
+        ("objdump", "rte_net_ena"),
+    ]
+    .map(|(program, archive)| {
+        let copy = staged.join(std::format!("libspdk_sys_checked_{archive}.a"));
+        std::format!("{program} C {}", copy.display())
+    });
+    assert_eq!(read, checked.each_ref().map(String::as_str), "{operands}");
+}
+
+/// The single object in `archive` exposes both ENA queue release functions through `ena_ops`.
+/// With `guarded`, each function returns for a null queue slot before reading through it.
+#[cfg(not(spdk_sys_asan))]
+fn ena_archive(scratch: &Path, archive: &Path, guarded: bool) {
+    const SOURCE: &str = "\
+struct ring { void *info; void *refill; int configured; };
+struct data { void **rx_queues; void **tx_queues; };
+struct dev { struct data *data; };
+void rte_free(void *);
+#ifdef GUARDED
+#define GUARD if (!ring) return;
+#else
+#define GUARD
+#endif
+static void ena_rx_queue_release(struct dev *dev, unsigned short qid)
+{
+	struct ring *ring = dev->data->rx_queues[qid];
+	GUARD
+	rte_free(ring->info);
+	ring->info = 0;
+	rte_free(ring->refill);
+	ring->refill = 0;
+	ring->configured = 0;
+}
+static void ena_tx_queue_release(struct dev *dev, unsigned short qid)
+{
+	struct ring *ring = dev->data->tx_queues[qid];
+	GUARD
+	rte_free(ring->info);
+	ring->info = 0;
+	ring->configured = 0;
+}
+void (*const ena_ops[2])(struct dev *, unsigned short) = { ena_rx_queue_release, ena_tx_queue_release };
+";
+    let (source, object) = (scratch.join("ena.c"), scratch.join("ena.o"));
+    let made = scratch.join("ena.a");
+    std::fs::write(&source, SOURCE).unwrap();
+    match std::fs::remove_file(&made) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            std::panic!("{}: {error}", made.display())
+        }
+        _ => {}
+    }
+    let define = if guarded { "-DGUARDED" } else { "-UGUARDED" };
+    let compiled = Command::new("cc")
+        .args(["-c", "-O2", define])
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .status()
+        .unwrap();
+    assert!(compiled.success(), "cc");
+    let archived = Command::new("ar")
+        .arg("rcs")
+        .arg(&made)
+        .arg(&object)
+        .status()
+        .unwrap();
+    assert!(archived.success(), "ar");
+    std::fs::write(archive, std::fs::read(&made).unwrap()).unwrap();
+}
+
+/// The build requires the null test of `native/patches/0002-ena-skip-null-queue-release.patch`
+/// in both queue release functions of the staged `librte_net_ena.a`.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_refuses_an_install_whose_ena_driver_releases_a_queue_without_its_null_test() {
+    let warm = Warm::new("ena-guard");
+    let archive = warm.lib.join("librte_net_ena.a");
+    ena_archive(&warm.tree.0, &archive, false);
+    let refused = warm.cargo(&["build"], "measured", None);
+    assert!(
+        !refused.passed,
+        "the build takes an ENA driver that releases a null queue slot:\n{}",
+        refused.stderr
+    );
+    let named = std::format!(
+        "{}'s ena_rx_queue_release holds no branch on a 64-bit zero test, the null test of a \
+         queue slot that 0002-ena-skip-null-queue-release.patch adds, so the close of a port \
+         that holds a null slot reads through a null pointer; rebuild with \
+         crates/spdk-sys/native/install.sh",
+        archive.display()
+    );
+    assert!(refused.stderr.contains(&named), "{}", refused.stderr);
+    ena_archive(&warm.tree.0, &archive, true);
+    let built = warm.cargo(&["build"], "measured", None);
+    assert!(
+        built.passed,
+        "the build refuses an ENA driver that holds the null test:\n{}",
+        built.stderr
+    );
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_holds_each_copy_it_links_to_the_lane_s_row_of_its_archive() {
+    let mut warm = Warm::new("lane-rows");
+    let rows = archive_rows(&warm.lib);
+    let file = warm.tree.0.join("rows");
+    let summed = |rows: &str| {
+        std::fs::write(&file, rows).unwrap();
+        sha256(&file)
+    };
+    let measure = summed(&rows);
+    warm.rows = Some(rows.clone());
+    let built = warm.cargo(&["build"], measure.as_str(), None);
+    assert!(built.passed, "each copy matches its row:\n{}", built.stderr);
+    let script = built.script.expect("Cargo reports the build script's run");
+    let plan = std::fs::read_to_string(script.out.join("link-plan.txt")).unwrap();
+    let first = |kind: &str| {
+        let line = plan.lines().find_map(|line| line.strip_prefix(kind));
+        PathBuf::from(line.unwrap_or_else(|| std::panic!("no line of {kind}in {plan}")))
+    };
+    let (whole, bundled) = (first("archive "), first("static "));
+    // The build checks each linked archive copy against its lane row whether build.txt is empty,
+    // contains only Patches, or also contains the archive rows.
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    let patches = std::format!("Patches: {}\n", "5".repeat(64));
+    for recorded in [String::new(), std::format!("{patches}{rows}"), patches] {
+        std::fs::write(&record, &recorded).unwrap();
+        for archive in [&whole, &bundled] {
+            let (stood, measured) = (std::fs::read(archive).unwrap(), sha256(archive));
+            archive_of(&warm.tree.0, archive, "changed_behind_the_measure", "rs");
+            let refused = warm.cargo(&["build"], measure.as_str(), None);
+            let named = std::format!(
+                "the copy of {} has the SHA-256 {}, and the lane measured {measured} for that \
+                 archive, so the archive changed behind the lane's measure",
+                archive.display(),
+                sha256(archive)
+            );
+            std::fs::write(archive, stood).unwrap();
+            assert!(
+                !refused.passed && refused.stderr.contains(&named),
+                "{recorded:?}: {}",
+                refused.stderr
+            );
+        }
+        let again = warm.cargo(&["build"], measure.as_str(), None);
+        assert!(again.passed, "{recorded:?}: {}", again.stderr);
+    }
+    let row = std::format!("  {}", whole.file_name().unwrap().to_str().unwrap());
+    let kept = rows.lines().filter(|line| !line.ends_with(&row));
+    let fewer: String = kept.map(|line| std::format!("{line}\n")).collect();
+    let repeated = rows.lines().find(|line| line.ends_with(&row)).unwrap();
+    let twice = std::format!("{rows}{repeated}\n");
+    for (stated, reason) in [
+        (fewer, "the lane's measure holds no row for"),
+        (twice, "the lane's measure holds two rows for"),
+    ] {
+        let measure = summed(&stated);
+        warm.rows = Some(stated);
+        let refused = warm.cargo(&["build"], measure.as_str(), None);
+        let named = std::format!("{reason} {}", whole.display());
+        assert!(
+            !refused.passed && refused.stderr.contains(&named),
+            "{named}: {}",
+            refused.stderr
+        );
+    }
+    warm.rows = None;
+    let alone = warm.cargo(&["build"], measure.as_str(), None);
+    assert!(alone.passed, "the digest alone builds:\n{}", alone.stderr);
+    warm.rows = Some(std::format!("{rows}\n"));
+    let changed = warm.cargo(&["build"], measure.as_str(), None);
+    assert!(
+        !changed.passed
+            && changed
+                .stderr
+                .contains("SPDK_SYS_ARCHIVE_ROWS holds rows with the SHA-256"),
+        "a change of the rows alone reruns the script: {}",
+        changed.stderr
+    );
+    warm.rows = Some(rows);
+    for (stated, named) in [(Some("measured"), "measured"), (None, "none")] {
+        let refused = warm.cargo(&["build"], stated, None);
+        let reason = std::format!(
+            "SPDK_SYS_ARCHIVE_ROWS holds rows with the SHA-256 {measure}, and SPDK_SYS_ARCHIVES \
+             states {named}; a lane exports both from one measure"
+        );
+        assert!(
+            !refused.passed && refused.stderr.contains(&reason),
+            "{reason}: {}",
+            refused.stderr
+        );
+    }
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -6957,22 +7629,16 @@ fn measure_lists_every_archive_under_a_globignore_of_its_caller_s_start_up_file(
     }
 }
 
-/// The stand-in launcher of [`PLANTING_LAUNCHER`] without its plant, which first writes the two
-/// toolchain homes and the pip file it starts under as one line of `started`.
-const HOMES_LAUNCHER: &str = "printf '%s\\n' \"${RUSTUP_HOME-} ${CARGO_HOME-} ${PIP_CONFIG_FILE-}\" >> \"$REPLIES/started\"\n\
+/// The build test uses `HOMES_LAUNCHER` to observe which toolchain homes each invocation inherits.
+const HOMES_LAUNCHER: &str = "printf '%s\\n' \"${RUSTUP_HOME-} ${CARGO_HOME-}\" >> \"$REPLIES/started\"\n\
     case $2 in\n  \
     prefix) printf '%s\\ndirectory %s\\n' \"$3\" \"$(stat -c '%d %i' -- \"$3\")\" ;;\n  \
     identity) stat -L -c '%d %i' -- \"$3\" ;;\n  \
     cleared) shift 3; exec env -i PATH=\"$PATH\" HOME=\"$HOME\" TMPDIR=\"$TMPDIR\" \"$@\" ;;\n\
     esac\n";
 
-/// The script changes directory ahead of each start of the launcher and of `make install`, so it
-/// makes a relative `RUSTUP_HOME`, `CARGO_HOME` and `PIP_CONFIG_FILE` absolute against its
-/// caller's directory, as it does `TMPDIR`. Each start of the stand-in launcher, from the crate,
-/// from the clone and from the directory `build` installs into, sees the three by their full
-/// paths under the caller's directory.
 #[test]
-fn the_build_resolves_its_caller_s_relative_homes_and_pip_file_against_the_caller_s_directory() {
+fn the_build_resolves_its_caller_s_relative_homes_against_the_caller_s_directory() {
     let tree = Tree::new("install-relative-homes");
     let root = &tree.0;
     let stub = root.join("stub");
@@ -6993,7 +7659,6 @@ fn the_build_resolves_its_caller_s_relative_homes_and_pip_file_against_the_calle
             ("REPLIES", replies.as_os_str()),
             ("RUSTUP_HOME", OsStr::new("rustup-home")),
             ("CARGO_HOME", OsStr::new("cargo-home")),
-            ("PIP_CONFIG_FILE", OsStr::new("pip.conf")),
         ],
         directory: Some(&caller),
     };
@@ -7004,10 +7669,7 @@ fn the_build_resolves_its_caller_s_relative_homes_and_pip_file_against_the_calle
         built.stderr
     );
     let started = std::fs::read_to_string(replies.join("started")).unwrap();
-    let line = std::format!(
-        "{0}/rustup-home {0}/cargo-home {0}/pip.conf",
-        caller.display()
-    );
+    let line = std::format!("{0}/rustup-home {0}/cargo-home", caller.display());
     let others: Vec<&str> = started.lines().filter(|seen| *seen != line).collect();
     assert!(others.is_empty(), "a start saw {others:?}, not {line}");
     assert!(

@@ -20,8 +20,10 @@
 //! and reruns when the metadata, a linked archive or an installed header
 //! changes.
 //!
-//! The build checks the installed NVMe and environment archives for
-//! patch-specific symbols.
+//! The build checks the install for three patches of `native/patches`: the
+//! NVMe archive's symbols for `0001`, the ENA driver's code for the
+//! null-queue release branch of `0002`, and the environment archive's
+//! symbols for `0003`.
 //!
 //! The build hands the crate two digests of a patch set, which the library
 //! holds as `INSTALL_PATCHES` and `COMMIT_PATCHES`. The install's is the
@@ -100,6 +102,9 @@
 //! selected entry is no regular file, and where a selected name is no UTF-8
 //! or holds a carriage return, in a bindings-only build as well. The build
 //! compares the two digests with nothing and refuses no install for them.
+//!
+//! When the build receives `SPDK_SYS_ARCHIVE_ROWS`, it requires each linked
+//! archive copy's SHA-256 digest to match the digest in its row.
 //!
 //! Each supported install has a record in `src/generated/installs`, named
 //! `<target triple>-<core>`, or `<target triple>-<core>-asan` for an install
@@ -185,6 +190,7 @@ fn main() {
     println!("cargo::rerun-if-env-changed=SPDK_PKG_CONFIG_PATH");
     println!("cargo::rerun-if-env-changed=SPDK_SYS_BINDINGS_ONLY");
     println!("cargo::rerun-if-env-changed=SPDK_SYS_ARCHIVES");
+    println!("cargo::rerun-if-env-changed=SPDK_SYS_ARCHIVE_ROWS");
     // With only search permission on `native`, Cargo reads the time of that directory alone.
     // A patch rewritten in place then reruns the script through the input `PATCHES`.
     for path in ["build.rs", "native", PATCHES, "regenerate.sh", GENERATED] {
@@ -231,8 +237,13 @@ fn main() {
         spdk_libs,
         dpdk_libs,
         module_dirs,
-    } = metadata::answers(asked)
-        .unwrap_or_else(|reason| fail(&format!("{reason}; the metadata path is `{pc_path}`")));
+    } = metadata::answers(asked).unwrap_or_else(|reason| {
+        fail(&format!(
+            "no usable pkg-config metadata in {pc_path}, the value of SPDK_PKG_CONFIG_PATH or its \
+             default ({reason}); crates/spdk-sys/native/install.sh build PREFIX makes the install, \
+             and SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig names it"
+        ))
+    });
     let record = select::record_directory(&prefix, &libdir);
     let libdir = PathBuf::from(libdir);
     metadata::modules_link_from(&libdir, &module_dirs).unwrap_or_else(|reason| fail(&reason));
@@ -392,11 +403,7 @@ fn main() {
     // plan's copies are. The copy's link name carries the SHA-256 of the copy's bytes, so a file
     // of another build under that name holds the same bytes. Where the record holds `Archive: ` lines, each copy in that directory, the plan's and the
     // bare names', is held to the record's one row of its archive by the SHA-256 of the copy, whatever
-    // the lane states, and a bare name whose archive the record states a row for has a copy. A
-    // bare name's copy that fails, a copy that the record states no such row for or that is not
-    // read, such a row with no copy, and two rows of one name, whatever archive the name is, give
-    // no digest and fail no build: the link then takes the plan's own directory, which holds no
-    // file of that attempt. The digest comes with
+    // the lane states, and each record row for a bare-name archive requires a copy. The digest comes with
     // the bare names whose copies the link then takes, each with its copy's SHA-256.
     let (staged, copies) = staged_archives(&libdir, &plan, sources, &out);
     let attempt = out.join(ATTEMPT);
@@ -431,6 +438,21 @@ fn main() {
     };
     let _ = fs::remove_dir_all(other);
     let (patches, copied) = installed.unwrap_or_default();
+    // When `SPDK_SYS_ARCHIVE_ROWS` is set and the digest is withheld, each linked archive copy
+    // must match the SHA-256 digest in its row.
+    let rows = lane_rows(measured.as_deref()).unwrap_or_else(|reason| fail(&reason));
+    if let Some(rows) = rows.filter(|_| withheld) {
+        for (copy, name) in &copies {
+            let archive = fs::read(copy).unwrap_or_else(|error| {
+                fail(&format!(
+                    "reading the copy of {}: {error}",
+                    libdir.join(name).display()
+                ))
+            });
+            let digest = sha256::hex(&archive);
+            select::measured(&rows, &libdir, name, &digest).unwrap_or_else(|reason| fail(&reason));
+        }
+    }
     println!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={patches}");
     let archive = |name: &str| Archive {
         copy: staged.join(copy_file(name)),
@@ -440,6 +462,11 @@ fn main() {
     let env_archive = archive("spdk_env_dpdk");
     archive_symbols(&env_archive)
         .and_then(|symbols| metadata::check_env_init_log(&env_archive.installed, &symbols))
+        .unwrap_or_else(|reason| fail(&reason));
+    let ena_archive = archive("rte_net_ena");
+    let disassembly = ["--disassemble", "--no-show-raw-insn"];
+    listing("objdump", "code", &ena_archive, &disassembly)
+        .and_then(|code| metadata::check_ena_queue_release(&ena_archive.installed, &code))
         .unwrap_or_else(|reason| fail(&reason));
     let linked = out.join(COPIES);
     println!("cargo::rustc-link-search=native={}", linked.display());
@@ -516,6 +543,25 @@ fn main() {
     println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");
 }
 
+/// `lane_rows` returns `Some(rows)` for validated `SPDK_SYS_ARCHIVE_ROWS` and `None` when the
+/// variable is unset or contains invalid UTF-8. `measured` is the value of
+/// `SPDK_SYS_ARCHIVES`, which must be the SHA-256 of the rows.
+fn lane_rows(measured: Option<&std::ffi::OsStr>) -> Result<Option<String>, String> {
+    let stated = env::var_os("SPDK_SYS_ARCHIVE_ROWS");
+    let Some(rows) = stated.and_then(|rows| rows.into_string().ok()) else {
+        return Ok(None);
+    };
+    let digest = sha256::hex(rows.as_bytes());
+    match measured.and_then(std::ffi::OsStr::to_str) {
+        Some(stated) if stated == digest => Ok(Some(rows)),
+        stated => Err(format!(
+            "SPDK_SYS_ARCHIVE_ROWS holds rows with the SHA-256 {digest}, and SPDK_SYS_ARCHIVES \
+             states {}; a lane exports both from one measure",
+            stated.unwrap_or("none")
+        )),
+    }
+}
+
 fn copy_file(archive: &str) -> String {
     format!("lib{}.a", metadata::checked_name(archive))
 }
@@ -561,6 +607,9 @@ fn commit_patches() -> String {
             Err(error) => unread(&file, &error),
         };
         read.unwrap_or_else(|error| unread(&file, &error));
+        if !name.contains('\n') {
+            println!("cargo::rerun-if-changed={}", file.display());
+        }
         let digest = sha256::hex(&patch);
         let _ = match name.contains(['\\', '\n']) {
             true => {
@@ -1102,34 +1151,44 @@ fn check_nvme_listener(archive: &Archive) -> Result<(), String> {
 /// `archive` on success. A failed run, nonempty stderr and a listing that is
 /// not UTF-8 are errors.
 fn archive_symbols(archive: &Archive) -> Result<String, String> {
-    nm_listing(archive, &["--format=posix"])
+    listing("nm", "symbols", archive, &["--format=posix"])
 }
 
-fn nm_listing(archive: &Archive, options: &[&str]) -> Result<String, String> {
+/// `listing` returns the UTF-8 stdout of GNU `nm` or `objdump` run on the
+/// copy of `archive`. A failed run, nonempty stderr and non-UTF-8 output are
+/// errors. Each error names the installed archive, and `read` names what
+/// `program` lists.
+fn listing(
+    program: &str,
+    read: &str,
+    archive: &Archive,
+    options: &[&str],
+) -> Result<String, String> {
     let installed = archive.installed.display().to_string();
-    let output = Command::new("nm")
+    let output = Command::new(program)
+        .env("LC_ALL", "C")
         .arg(bfd_target())
         .args(options)
         .arg(&archive.copy)
         .output()
-        .map_err(|e| format!("running nm on {installed}: {e}"))?;
+        .map_err(|e| format!("running {program} on {installed}: {e}"))?;
     if !output.status.success() || !output.stderr.is_empty() {
         let said = String::from_utf8_lossy(&output.stderr)
             .replace(&archive.copy.display().to_string(), &installed);
         return Err(format!(
-            "reading symbols of {installed}: {}: {}",
+            "reading {read} of {installed}: {}: {}",
             output.status,
             said.trim(),
         ));
     }
-    String::from_utf8(output.stdout).map_err(|e| format!("reading symbols of {installed}: {e}"))
+    String::from_utf8(output.stdout).map_err(|e| format!("reading {read} of {installed}: {e}"))
 }
 
 /// The size of the exported `rte_pci_bus` object, which the registry
 /// query's view of the PCI bus must match.
 fn pci_bus_size(archive: &Archive) -> Result<String, String> {
     let installed = archive.installed.display();
-    let listing = nm_listing(archive, &["-S", "--defined-only"])?;
+    let listing = listing("nm", "symbols", archive, &["-S", "--defined-only"])?;
     let size = listing
         .lines()
         .find_map(|line| {
@@ -1147,8 +1206,8 @@ fn pci_bus_size(archive: &Archive) -> Result<String, String> {
     }
 }
 
-/// The `--target` option naming the target's object format for `ar` and
-/// `nm`; the build fails for an architecture other than `aarch64` and
+/// The `--target` option naming the target's object format for `ar`, `nm`
+/// and `objdump`; the build fails for an architecture other than `aarch64` and
 /// `x86_64`. With the format named, binutils reads each input as that format
 /// directly and skips the installed linker plugins, of which the LLVM plugin
 /// loads all of LLVM.
