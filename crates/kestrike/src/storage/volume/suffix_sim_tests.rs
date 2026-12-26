@@ -2617,7 +2617,7 @@ fn late_landing(lands: bool) -> LateLanding {
                 margin: 1,
             };
             let target = Own::of(read.value());
-            let (read, opened) = open_suffix(
+            let (read, opened) = open_suffix_under_refused_bounds(
                 &mut host,
                 &mut possible,
                 (read, target),
