@@ -454,3 +454,31 @@ fn a_release_refuses_a_recorded_type_of_service_that_spells_a_number_in_another_
         }
     }
 }
+
+/// A record written by another hand can hold a bad type of service ahead of an attribute that is cut short,
+/// or ahead of a second `tos`: the route reader gives up at the cut attribute, and it keeps the last `tos`
+/// alone. A release judges each word behind `tos` as the reader takes it, and refuses both records ahead of
+/// any command with the record kept.
+#[test]
+fn a_release_judges_a_recorded_type_of_service_where_the_route_reader_takes_it() {
+    for route in ["10.9.0.0/16 tos 10 metric", "10.9.0.0/16 tos 10 tos 0x10"] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        let mut mappings = bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+        (mappings.eni.as_mut().unwrap().net.routes).push(route.into());
+        mappings
+            .write(&mappings_path(&fixture.state_dir()))
+            .unwrap();
+        binder.kernel.runs.borrow_mut().clear();
+        binder.kernel.processes.borrow_mut().clear();
+        binder.kernel.writes.borrow_mut().clear();
+        let answer = binder.release(&[]).map_err(|error| error.to_string());
+        assert_eq!(answer, Err("Mappings(Format(\"eni.routes\"))".to_owned()));
+        let kept = mappings_path(&fixture.state_dir()).exists();
+        assert_eq!(
+            (noted(&binder.kernel), kept),
+            ((Vec::new(), 0, true), true),
+            "{route}"
+        );
+    }
+}
