@@ -457,7 +457,7 @@ fn flr_capable(config: &File) -> io::Result<Option<bool>> {
     Ok(Some(u32::from_le_bytes(caps) & FLR != 0))
 }
 
-/// Walks the capability list to the PCI Express capability and gives its offset in `config`: `None` where the function lists no capabilities, the list holds no such capability, or the list does not end within the entries a well-formed one can hold.
+/// Walks the capability list to the PCI Express capability and gives its offset in `config`: `None` wherever the walk reaches no such capability, each case of which the doc of [`flr_capable`] names.
 fn pci_express(config: &File) -> io::Result<Option<u64>> {
     if read_u16(config, STATUS)? & CAPABILITIES_LISTED == 0 {
         return Ok(None);
