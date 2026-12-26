@@ -1844,23 +1844,27 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
      each of which reads `inactive`, or `failed` beside `MainPID=0`, and whose three values are kept. A unit
      of a hosted client that passes this read and ran in this boot still bars the release and the bind, by
      the rule. Where a read fails, release nothing and escalate with the record and the binding as they
-     were.
+     were. Then the masks, on every unit of `{lock_units}` or on none, each one persistent:
+     `systemctl mask <unit>`, with no `--runtime`; the read-back `systemctl is-enabled <unit>`, which prints
+     `masked`, for each; and `sync -f -- /etc/systemd/system`, which exits 0. Behind the masks, each unit's
+     state is read again, by the same `systemctl show`, which prints `masked` and the state it printed
+     before, and the rule's reads are made again. Where a mask, its read-back, the sync or one of these
+     reads fails, the release does not run: install nothing and bind nothing, leave the masks that were
+     set, keep the services stopped and escalate.
   6. The release, by the build that wrote the record: that build's
      `kestrike-bind --release --state-dir {bind_state_dir}`, with `--other-state-dir {other_state_dir}` for
      each other owner as in its bind, under the conditions of RB-bind-volume step 3's Rollback. It prints
      `released` and exits 0, `readlink /sys/bus/pci/devices/<address>/driver` ends in `/nvme` for the address
      the Target proof kept, and `LC_ALL=C ls -la {bind_state_dir}` lists no entry `mappings`.
-  7. The guard, ahead of the first process of the other build that can take the directory's owner lock, as
-     the Entry conditions of RB-bind-volume state it: a mask on every unit of `{lock_units}` or on none,
-     `systemctl mask <unit>`, each with its read-back, `systemctl is-enabled <unit>`, which prints
-     `masked`; the masks' sync, `sync -f -- /etc/systemd/system`, which exits 0; the four listings, each of
-     which passes with status `0` whether it names an entry or none; the move of each entry a listing names
-     to an unused name that ends in `.legacy`, with its reads; and `sync -- {bind_state_dir}`, which exits 0
-     and is made where no entry moved as well. The four listings run on every crossing, since the build
-     that wrote the record can be older than the line that names a kept entry. The masks stay, and the
-     hand-back that RB-bind-volume's sequence makes behind its sync is not made here. Where the guard
-     fails, install nothing and bind nothing: each entry and each mask stays, the services stay stopped,
-     and the step escalates.
+  7. The guard's listings and moves, ahead of the first process of the other build that can take the
+     directory's owner lock, as the Entry conditions of RB-bind-volume state them: the four listings, each
+     of which passes with status `0` whether it names an entry or none; the move of each entry a listing
+     names to an unused name that ends in `.legacy`, with its reads; and `sync -- {bind_state_dir}`, which
+     exits 0 and is made where no entry moved as well. The four listings run on every crossing, since the
+     build that wrote the record can be older than the line that names a kept entry. The masks of item 5
+     stay, and the hand-back that RB-bind-volume's sequence makes behind its sync is not made here. Where a
+     listing, a move or the sync fails, install nothing and bind nothing: each entry and each mask stays,
+     the services stay stopped, and the step escalates.
   8. The install of the other build. Its command, its bound and the read that the installed files are
      that build's are `TBD - BLOCKS EXECUTION`: the deployment holds them, and this tree names none. An
      install that did not complete, or whose result is unread, stops the step with the masks set.
@@ -1872,9 +1876,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
      `UnitFileState` item 5 kept. It enables no unit and starts none.
 - **Expected invariant:** a release counts on `released` and exit 0, and a bind on `bound` and exit 0, with
   the read of the record and its devices that RB-bind-volume step 3 states. Between items 6 and 9 the
-  directory holds no mappings record and the controller stands on `nvme`. Ahead of item 6 the binding stands:
-  where the step stops there, the services that item 3 stopped start again by their own procedures where
-  the rule admits a start. From item 6 on they stay stopped to the step's end. The step ends with the controller
+  directory holds no mappings record and the controller stands on `nvme`. The services that item 3 stopped
+  stay down until the hand-back of item 9, or until the way out of the Deviation has handed the units
+  back. The step ends with the controller
   bound under the installed build's record and the services of item 3 stopped: it starts none, the start of
   each is that service's own procedure, made where the rule admits a start, and the start of an owner
   process is `TBD - BLOCKS EXECUTION`. The step runs no `reset`, removes no store entry, no local record and
@@ -1888,7 +1892,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   controller's driver link and the directory, `readlink /sys/bus/pci/devices/<address>/driver` and
   `LC_ALL=C ls -la {bind_state_dir}`, and escalate to `{escalation_owner}` with both. A release that prints
   anything but `released`, or exits with another status than 0, follows RB-bind-volume step 3's Rollback for
-  its line, and the step stops there with the build that wrote the record still installed. A release by that
+  its line, and the step stops there with the build that wrote the record still installed and the masks
+  set. A release by that
   build that prints `Wc(Kernel)`, `Wc(Loaded("<name>"))` or `Wc(Interface("<symbol>"))` refused before any
   restore: the host's kernel or modules are no longer the ones its record names, the record stays, and the
   host is withheld and escalated. For a line of a release that the Rollback does not name, run no second
@@ -1900,22 +1905,40 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   bind. Such a run took the directory's owner lock, and a build that sweeps staging names can have removed a
   staging entry with no line printed: keep a listing of the directory behind it, and read no staging name as
   unchanged. Where the build that wrote the record is no longer installed, the host has no crossing by this
-  step and is escalated, and the escalation rules whether that build is installed again. An interruption
-  inside item 7, with a mask set and its sync not returned, with the masks synced and no move made, or with a
-  move made and the directory's sync not returned, stops the step: move nothing further, start no process that
-  takes the lock, keep the units masked and escalate. An interruption inside item 8 stops the step the same
-  way. Behind an interruption between two items, make four reads ahead of the next item: the boot ID equals
-  the one item 1 kept; each mask this step set reads `masked`; behind item 6,
-  `LC_ALL=C ls -la {bind_state_dir}` lists no entry `mappings` and the driver link ends in `/nvme`; and the
-  rule. Where the boot ID differs, a mask is gone, a record stands behind item 6 or the rule bars, stop with
-  the build that is installed and escalate. A bind that returned `bound` with the masks still set leaves the
-  hand-back of item 9 to make.
+  step and is escalated, and the escalation rules whether that build is installed again. A failure behind
+  the release leaves each mask and each staging entry where it is. The way out of a crossing given up ahead
+  of the release: `systemctl unmask <unit>` for each unit this step masked, a unit whose kept
+  `UnitFileState` read `masked` staying masked, each read back one unit at a time:
+  `systemctl is-enabled <unit>` prints the `UnitFileState` item 5 kept. The record and the binding stand as
+  they were, and the services that item 3 stopped start again by their own procedures where the rule admits
+  a start. `{oncall}` gives a crossing up, or the escalation does; a step that stopped on a failed mask,
+  read-back or sync keeps its masks until then. An interruption inside item 5's masks, inside item 7 or
+  inside item 8 stops the step: move nothing further, start no process that takes the lock, keep the units
+  masked and escalate. A boot in any stretch of the step asks for the reads below and an escalation, and
+  for no second try, and so do missing output, an exclusion that was lost and a holder that nobody
+  explains. The reads: the boot ID against the one item 1 kept; `systemctl is-enabled <unit>` for each unit
+  this step masked; `LC_ALL=C ls -la {bind_state_dir}`; the driver link; and the rule. What a boot leaves,
+  by the stretch it falls in. Ahead of the masks' sync: a mask can be gone, and a unit of `{lock_units}`
+  can have started. Behind the masks' sync and ahead of the release: the masks stand. In both, the binding
+  is gone with the boot: a boot between the masks and the release makes the record one of an earlier boot,
+  which the Precondition's rule on such a record alone crosses, and this step releases none. Behind the
+  release, with no listing made: the masks stand, the directory holds no record, and each staging entry
+  stands as the release left it. Around the moves and the directory's sync: a move whose sync had not
+  returned can stand or be undone, so an entry can be back under its staging name. Behind the bind and
+  ahead of the hand-back: the masks stand, and the record is the installed build's and of an earlier boot.
+  A bind that returned `bound` with the masks still set, with no boot between, leaves the hand-back of item
+  9 to make.
 - **Retry or reconcile:** an item is made once, but for the retries of a refused bind that RB-bind-volume step
   3 states inside item 9. Behind an interruption that the Deviation lets go on, an item whose result stands, a
   release that printed `released` or a move whose sync returned 0, is read and not made again.
 - **Rollback or roll-forward:** the return is this sequence run back, under the same Precondition: the build
   installed now wrote the record and releases it, the guard's moves precede the install of the earlier build,
-  and that build binds. It holds only where the earlier build passes steps 2 and 3 of RB-bind-volume. No build
+  and that build binds. On the return the listings and the moves stand ahead of the earlier build's install,
+  as item 7 orders them, and the release of item 6 is the later build's own: it takes the directory's owner
+  lock ahead of those moves, and its sweep there removes its own whole or empty staging files and keeps
+  every other entry and every `.legacy` name. The earlier build's tool names no act for a record of a later
+  format, so this field and [RB-rollback](RB-rollback.md) carry it. The return holds only where the earlier
+  build passes steps 2 and 3 of RB-bind-volume. No build
   of format 3 on main does, so a crossing from such a build has no return by this runbook: decide it as one
   with none. A hosted client that ran on the build crossed to bars the return for that boot, by the rule.
   Behind item 6 the directory holds no record, so a stop there has no release to undo: the step goes on, or
@@ -1929,19 +1952,34 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
 
 ## What has been run of step 9
 
+The crossing ran once on one `ebs` host, on 26 December 2026: the bind and the release of a build of
+format 3 and of a build of format 4, in both directions, seven commands. The build of format 3 is commit
+`a6887b8829ef`, 33 landings ahead of `fb7eb6773d`, the first parent of the merge that moved the format
+to 4; `binder.rs`, `mappings.rs` and `lock.rs` of the bind module and the tool's `kestrike-bind.rs` are
+the same bytes at both. That build released its own record behind the newer build's refusal: `released`, exit 0, the
+controller on `nvme`, no record in the directory. Each build refused the other's record and left the
+record and the device as they were. It was the bind and the release alone: no install, unit stop, mask,
+listing, move or saved state was part of it, and no hosted client had started on that host or that boot.
+It did not show: a release under a namespace that something holds, an ENI in the record, a record of an
+earlier boot, a second owner's directory, a bind without `--allow-no-iommu`, the kinds `nvme` and `hdd`.
+The tool of format 3 was built with another commit's lock file. Step 9 as a whole is unrehearsed at every
+rung.
+
 On one aarch64 worker with no cache device and no VFIO module, as root of a user namespace for
-`kestrike-bind` and as an unprivileged user for the other programs, the release, the bind and the soak of a
-build of format 3 and of a build of format 4 ran over hand-written records of each format, with the
-client's start and the inspector of the build of format 4: 35 runs. Each build's release over its own
-record of this boot passed its format check and refused at `Wc(Loaded("vfio_pci"))` with the record kept,
-so no release ran to its end. Each build refused the other's record and kept it, and the build of format 4
-named both formats. The build of format 3 kept its record of an earlier boot with `Mappings(Boot)`. Each
-build's soak opened the store the other left. An entry named `mappings.tmp.legacy` stood byte for byte
-under both builds, and the build of format 4 removed a whole record of format 3 that stood at
-`mappings.tmp` when it took the directory's lock, which is what item 7's move guards. The Target proof's
-read of the record's lines ran over one record of each format and printed the lines that field states. No
-item of step 9 has run on a device, and no mask was set in those runs. Until a release by the build that
-wrote a record has returned a controller to `nvme` on a device, step 9 is unrehearsed at every rung.
+`kestrike-bind` and as an unprivileged user for the other programs, the release, the bind and the soak of
+those two builds ran over hand-written records of each format, with the client's start and the inspector
+of the build of format 4. Each build's release over its own record of this boot passed its format check
+and refused at `Wc(Loaded("vfio_pci"))` with the record kept. Each build refused the other's record and
+kept it, and the build of format 4 named both formats. The build of format 3 kept its record of an
+earlier boot with `Mappings(Boot)`. Each build's soak opened the store the other left. An entry named
+`mappings.tmp.legacy` stood byte for byte under both builds, and the build of format 4 removed a whole
+record of format 3 that stood at `mappings.tmp` when it took the directory's lock, which is what item 7's
+move guards. Over a fixture kernel, a release of each build ran to its end beside entries at the four
+staging names and under `.legacy` names: the build of format 3 removed its record and no other entry, and
+the build of format 4 removed its record and its own empty staging file and kept each `.legacy` entry
+and the staging entry its sweep keeps. The Target proof's read of the record's lines ran over one record
+of each format and printed the lines that field states. No mask was set in those runs, and no boot fell
+in one.
 
 ## Rehearsal (game day GD-12)
 
