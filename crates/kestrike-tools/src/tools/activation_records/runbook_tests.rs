@@ -1,6 +1,6 @@
 //! Cases of the runbook reader over the fixture runbook of nine steps and texts changed from it.
 
-use super::{MARK, Opened, field_span, names, read, step_span};
+use super::{MARK, Opened, field_span, read, slots, step_span};
 
 const FIXTURE: &str = include_str!("../../../tests/activation_records/fixtures/RB-activation.md");
 const EFFECT_8: &str = "trusted clock\n\n- **Effect:** READ-ONLY\n";
@@ -24,7 +24,6 @@ fn the_mark_is_read_from_the_one_effect_item_and_the_words_other_places_mark_no_
     assert_eq!((all, ahead), ((1..=9).collect(), (1..=8).collect()));
     assert_eq!(runbook.steps[6].title, "A planned request has a bound");
     assert_eq!(runbook.slots, ["escalation_owner", "approver"]);
-    assert!(runbook.persons.is_empty(), "{:?}", runbook.persons);
 
     // Carriage returns ahead of the line feeds and a missing last line feed change no reading.
     let returns = FIXTURE.replace('\n', "\r\n");
@@ -161,18 +160,10 @@ fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_rea
         ("### Step 3: Every host has its storage", "### Step 3: \u{1c}", "is no `### Step N: Title`"),
         (EFFECT_8, "trusted clock\n\n", "the Effect item of step 8: no line opens with it"),
         ("`{approver}` rechecks", "`{approver} rechecks", "step 9: a backtick opens no name"),
-        ("`{approver}` rechecks", "`\u{1c}` rechecks", "is empty, holds a character that is no visible ASCII one"),
-        ("`{approver}` rechecks", "`grace\u{1f}` rechecks", "step 9: the name `grace\u{1f}` is empty, holds a character that is no visible ASCII one"),
         ("`{approver}` rechecks", "`{}` rechecks", "step 9: the name `` is empty"),
         ("`{approver}` rechecks", "`{approver} ` rechecks", "step 9: the name `{approver} ` is empty, holds a character that is no visible ASCII one"),
-        ("`{approver}` rechecks", "`ada\n  lovelace` rechecks", "step 9: the name `ada\n  lovelace` is empty, holds a character that is no visible ASCII one"),
-        ("`{approver}` rechecks", "`ada\u{200b}` rechecks", "is empty, holds a character that is no visible ASCII one"),
-        ("`{approver}` rechecks", "`\u{430}da` rechecks", "is empty, holds a character that is no visible ASCII one"),
         ("`{approver}` rechecks", "`{approver}{oncall}` rechecks", "holds a brace that is no role slot's pair"),
-        ("`{approver}` rechecks", "`{approver}`, here `approver`, rechecks", "step 9: the names `approver` and `approver` are one handle"),
-        ("`{approver}` rechecks", "`ada`, or `Ada `, rechecks", "step 9: the name `Ada ` is empty, holds a character that is no visible ASCII one"),
-        ("`{approver}` rechecks", "`ada`, or `ADA`, rechecks", "step 9: the names `ada` and `ADA` are one handle"),
-        ("`{escalation_owner}` decides whether the change ships; `{approver}` rechecks", "one decides whether the change ships; another rechecks", "step 9: it names no role slot and no person"),
+        ("`{escalation_owner}` decides whether the change ships; `{approver}` rechecks", "one decides whether the change ships; another rechecks", "step 9: it names no role slot"),
     ];
     // Every row is read, so one run names each row that reads otherwise.
     let mut wrong = Vec::new();
@@ -186,26 +177,38 @@ fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_rea
 }
 
 #[test]
-fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_name_is_a_person() {
+fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_span_is_text() {
     let action = "`ada` decides; `{approver}`, here `grace`, signs, and `ada` records it";
-    assert_eq!(names(action), Ok((vec!["approver"], vec!["ada", "grace"])));
-    // The page shows a name padded with a blank at each end without the two: a role slot
-    // written so stays a role slot and binds no person.
+    assert_eq!(slots(action), Ok(vec!["approver"]));
     let padded = "` {approver} ` decides and ` ada ` signs";
-    assert_eq!(names(padded), Ok((vec!["approver"], vec!["ada"])));
-    assert!(names("two persons decide").is_err());
-    // The reader takes 256 names of an Action item and 256 steps, and no more of either.
+    assert_eq!(slots(padded), Ok(vec!["approver"]));
+    assert_eq!(
+        slots("two persons decide"),
+        Err("it names no role slot".to_owned())
+    );
+    let both = Ok(vec!["escalation_owner", "approver"]);
+    for words in [
+        "by `Resume` or `Hold`,",
+        "by a command that reads `TBD - BLOCKS EXECUTION`,",
+        "as `\u{430}da`, `grace\u{1f}`, `ada`, `ADA` or `ada\n  lovelace` would,",
+    ] {
+        let text = changed(
+            "`{approver}` rechecks",
+            &format!("`{{approver}}` {words} rechecks"),
+        );
+        assert_eq!(read(&text).map(|runbook| runbook.slots), both, "{words}");
+    }
+    let spellings = slots("`{approver}` decides and `{Approver}` signs");
+    let one = "the role slots `approver` and `Approver` are one handle in two spellings";
+    assert_eq!(spellings, Err(one.to_owned()));
     let crowd = |count: usize| {
         (0..count)
-            .map(|index| format!("`p{index}` "))
+            .map(|index| format!("`{{p{index}}}` "))
             .collect::<String>()
     };
+    assert_eq!(slots(&crowd(256)).map(|slots| slots.len()), Ok(256));
     assert_eq!(
-        names(&crowd(256)).map(|(_, persons)| persons.len()),
-        Ok(256)
-    );
-    assert_eq!(
-        names(&crowd(257)),
+        slots(&crowd(257)),
         Err("it holds more than 256 backticked names".to_owned())
     );
     // The 256th step is taken: each step behind the fixture's nine holds its Effect item.
@@ -219,12 +222,11 @@ fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_name_is_a_person()
     assert_eq!(taken, Ok((256, 9)));
     let long = format!("{FIXTURE}{}", steps(257));
     assert_eq!(read(&long), Err("it holds more than 256 steps".to_owned()));
-    assert!(names("`` decides").is_err());
-    let persons = changed("`{escalation_owner}` decides", "`ada` decides")
+    assert!(slots("`` decides").is_err());
+    let unbound = changed("`{escalation_owner}` decides", "`ada` decides")
         .replace("`{approver}` rechecks", "`grace` rechecks");
-    let runbook = read(&persons).expect("the runbook of two persons reads");
     assert_eq!(
-        (runbook.persons, runbook.slots),
-        (vec!["ada", "grace"], vec![])
+        read(&unbound),
+        Err("the Action item of step 9: it names no role slot".to_owned())
     );
 }
