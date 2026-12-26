@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::classes::{SPACE, WORD, compiled};
+use crate::classes::{SPACE, WORD, compiled, word_edges};
 use crate::rust_text::code;
 
 use super::declarations::{blank, module_braces, visibility};
@@ -60,13 +60,17 @@ static STRING: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// `CALLEE` matches a plain path at the start of masked input and includes `(` so
-/// `callee.end() - 1` locates the opening delimiter.
-static CALLEE: LazyLock<Regex> = LazyLock::new(|| {
+/// `PATH_HEAD` matches a plain path at the start of masked input with what opens behind
+/// it: group 1 holds the path and group 2 the `(` of its call or the `.` of a method call
+/// on it, at the match's last byte.
+static PATH_HEAD: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"\A(?:::)?{IDENTIFIER}(?:::{IDENTIFIER})*{SPACE}*\("
+        r"\A((?:::)?{IDENTIFIER}(?:::{IDENTIFIER})*){SPACE}*([(.])"
     ))
 });
+
+/// A `let` statement at the start of masked input.
+static LET: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\Alet{SPACE}")));
 
 static WORD_CASES: LazyLock<Regex> = LazyLock::new(|| compiled(r"\bCASES\b"));
 
@@ -328,13 +332,23 @@ pub(crate) fn table_place(text: &str) -> Result<Place, String> {
 /// statement at the body's own depth that is a call by a plain path, such as
 /// `cases::run(..)`. The table's path from the root, `<modules>::CASES` with an optional
 /// leading `&`, is one whole argument of that call, or of a call by a plain path that is
-/// itself one whole argument, at any nesting depth.
+/// itself one whole argument, at any nesting depth. The answer is the path of the call
+/// that takes the table as its argument, as the body writes it: the function that runs
+/// the cases, which a reader resolves from the root.
+///
+/// The paths of the call resolve from the root only where the body binds no name of its
+/// own, so every other statement of the body is one of two forms that bind none a path
+/// could resolve to: a `let`, which binds values alone, and an expression that opens with
+/// a plain path and its call or a method call on it. An import, an item, a macro's call,
+/// a block and an attributed statement are refused, since each can give the table's path
+/// or the callee's another meaning. A callee of one segment is a value's name, which a
+/// `let` can bind, so it stands once in the body.
 ///
 /// # Errors
 ///
 /// `table_dispatch` returns an error containing the expected table path if the body fails
 /// any requirement.
-pub(crate) fn table_dispatch(main: &str, modules: &[String]) -> Result<(), String> {
+pub(crate) fn table_dispatch(main: &str, modules: &[String]) -> Result<String, String> {
     let masked = code(main);
     let segments = modules.iter().map(String::as_str).chain(["CASES"]);
     let path = segments.collect::<Vec<_>>().join("::");
@@ -343,7 +357,9 @@ pub(crate) fn table_dispatch(main: &str, modules: &[String]) -> Result<(), Strin
             "declares a `fn main` that passes its table to no call the reader reads: the \
              body names `CASES` once, and `{path}`, with or without a `&`, is a whole \
              argument of a call by a plain path that is a statement of the body, or of such \
-             a call that is a whole argument of one"
+             a call that is a whole argument of one; each other statement of the body is a \
+             `let` or opens with a plain path and its call or a method call on it, and a \
+             callee of one segment stands once in the body"
         )
     };
     // The final `}` closes the function body, so its matching `{` marks the body start.
@@ -370,19 +386,34 @@ pub(crate) fn table_dispatch(main: &str, modules: &[String]) -> Result<(), Strin
         Some((from + blank, from + masked[from..to].trim_end().len()))
     };
     let statements = parts(&masked, body.start, body.end, b';');
+    let binds_none = |&(from, to): &(usize, usize)| {
+        let written = masked[from..to].trim_start();
+        (from..to).contains(&at) || LET.is_match(written) || PATH_HEAD.is_match(written)
+    };
+    if !statements.iter().all(binds_none) {
+        return Err(unread());
+    }
     let (mut from, mut to) = holding(statements).ok_or_else(unread)?;
     loop {
-        let callee = CALLEE.find(&masked[from..to]).ok_or_else(unread)?;
-        let open = from + callee.end() - 1;
-        if group_end(&masked, open) != Some(to) {
+        let callee = PATH_HEAD.captures(&masked[from..to]).ok_or_else(unread)?;
+        let (called, opener) = (&callee[1], &callee[2]);
+        let open = from + callee.get_match().end() - 1;
+        if opener != "(" || group_end(&masked, open) != Some(to) {
             return Err(unread());
         }
         let arguments = parts(&masked, open + 1, to - 1, b',');
         (from, to) = holding(arguments).ok_or_else(unread)?;
         let written = &masked[from..to];
-        if written.strip_prefix('&').unwrap_or(written) == path {
-            return Ok(());
+        if written.strip_prefix('&').unwrap_or(written) != path {
+            continue;
         }
+        let within = &masked[body.clone()];
+        let places = within.match_indices(called);
+        let places = places.filter(|&(at, _)| word_edges(within, at, at + called.len()));
+        if !called.contains("::") && places.count() != 1 {
+            return Err(unread());
+        }
+        return Ok(called.to_owned());
     }
 }
 
@@ -924,17 +955,22 @@ mod tests {
             "        &cases::IGNORED,\n        &mut out,\n        &mut err,\n    ));\n}",
         );
         let cases = ["cases".to_owned()];
-        assert_eq!(table_dispatch(worker, &cases), Ok(()));
+        let passes = |callee: &str| Ok(callee.to_owned());
+        assert_eq!(table_dispatch(worker, &cases), passes("cases::run"));
         let main = |body: &str| format!("fn main() {{\n    {body}\n}}");
-        for body in [
-            "run(&cases::CASES);",
-            "run(cases::CASES);",
-            "::harness::run(&args, &cases::CASES)",
-            "let args = args(); // &cases::CASES\n    exit(run(&args, &cases::CASES));",
+        for (body, callee) in [
+            ("run(&cases::CASES);", "run"),
+            ("run(cases::CASES);", "run"),
+            ("::harness::run(&args, &cases::CASES)", "::harness::run"),
+            (
+                "let args = args(); // &cases::CASES\n    exit(run(&args, &cases::CASES));",
+                "run",
+            ),
         ] {
-            assert_eq!(table_dispatch(&main(body), &cases), Ok(()), "{body}");
+            let found = table_dispatch(&main(body), &cases);
+            assert_eq!(found, passes(callee), "{body}");
         }
-        assert_eq!(table_dispatch(&main("run(&CASES);"), &[]), Ok(()));
+        assert_eq!(table_dispatch(&main("run(&CASES);"), &[]), passes("run"));
         for body in [
             "",
             "let _ = \"run(&cases::CASES)\";",
@@ -961,5 +997,54 @@ mod tests {
         }
         let outer = table_dispatch(&main("run(&cases::CASES);"), &[]).unwrap_err();
         assert!(outer.contains("and `CASES`,"), "{outer}");
+    }
+
+    /// The names of the call resolve from the root only where the body of `main` binds none
+    /// of its own. A statement of the body, other than the one that passes the table, is a
+    /// `let` or opens with a plain path and its call or its method call: an import, an item,
+    /// a macro's call, a block and an attributed statement can each give the table's path
+    /// or the callee's another meaning, and a body that holds one passes no table. A `let`
+    /// binds a value alone, so it stands beside a path of two segments, and a callee of one
+    /// segment stands once in the body: a second place can bind it.
+    #[test]
+    fn a_main_whose_body_can_bind_a_name_of_its_call_passes_no_table() {
+        let cases = ["cases".to_owned()];
+        let main = |body: &str| format!("fn main() {{\n    {body}\n}}");
+        let call = "cases::run(&cases::CASES);";
+        let passes = |ahead: &str| {
+            let body = format!("{ahead}\n    {call}");
+            table_dispatch(&main(&body), &cases).is_ok()
+        };
+        let bound = [
+            "use crate::other as cases;",
+            "use crate::other::*;",
+            "extern crate other as cases;",
+            "mod cases;",
+            "struct cases;",
+            "const LIMIT: usize = 1;",
+            "rebind!();",
+            "#[allow(unused_imports)] use crate::other as cases;",
+            "mod cases {}",
+            "fn local() {}",
+            "rebind! {}",
+            "if cold() { warm(); }",
+            "unsafe { rebind() }",
+            "{ prepare(); }",
+        ];
+        assert_eq!(bound.map(passes), [false; 14], "{bound:?}");
+        let plain = [
+            "let args: Vec<String> = std::env::args().skip(1).collect();",
+            "let (mut out, mut err) = (std::io::stdout(), std::io::stderr());",
+            "crate::storage::INLINE_RECOVERY.with(|inline| inline.set(true));",
+            "prepare(1, 2);",
+            "let cases = 1;",
+            "let ready = { use crate::other as cases; cases::READY };",
+        ];
+        assert_eq!(plain.map(passes), [true; 6], "{plain:?}");
+        let lone = |body: &str| table_dispatch(&main(body), &[]).is_ok();
+        assert!(lone("let args = args();\n    run(&args, &CASES);"));
+        assert!(!lone("let run = decoy;\n    run(&CASES);"));
+        assert!(!lone("let (run, rest) = decoys();\n    run(&CASES);"));
+        assert!(!lone("prepare(run);\n    run(&CASES);"));
     }
 }

@@ -2890,7 +2890,7 @@ const KERNEL_SOURCES: [(&str, &str); 9] = [
             "const NAMED: &str = \"bundle::by_a_constant\";\n",
             "const CASES: [(&str, fn()); 2] = [\n",
             "    (\"bundle::two_processes_agree\", agree),\n    (NAMED, agree),\n];\n",
-            "fn agree() {\n    let _ = \"bundle::absent\";\n}\nfn main() {\n    run(&CASES);\n}\n",
+            "fn agree() {\n    let _ = \"bundle::absent\";\n}\nfn run() {}\nfn main() {\n    run(&CASES);\n}\n",
         ),
     ),
     (
@@ -3907,13 +3907,15 @@ const HARNESS_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 2] = [(\"m::t\", quiet), (\"held::runs\", held::runs)];\n",
     "fn quiet() {}\n",
     "mod m {\n    pub fn t() {\n        assert!(wide())\n    }\n}\n",
-    "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\nfn main() {\n    run(&CASES);\n}\n",
+    "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\n",
+    "fn run() {}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 /// The root of the target `pro_be` of [`HARNESSES`]: its table of cases names `held::keeps`.
 const HYPHENATED_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 1] = [(\"held::keeps\", held::keeps)];\n",
-    "mod held {\n    pub fn keeps() {\n        assert!(probe())\n    }\n}\nfn main() {\n    run(&CASES);\n}\n",
+    "mod held {\n    pub fn keeps() {\n        assert!(probe())\n    }\n}\n",
+    "fn run() {}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 /// The sources of [`HARNESSES`]: the manifest of `k` declares the test targets `probe` and
@@ -3997,7 +3999,8 @@ const HARNESSED_HOLDER: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}
 const HARNESSED_HOLDER_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 1] = [(\"held::runs\", held::runs)];\n",
     "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\n",
-    "mod m {\n    #[test]\n    fn t() {\n        assert!(wide())\n    }\n}\nfn main() {\n    run(&CASES);\n}\n",
+    "mod m {\n    #[test]\n    fn t() {\n        assert!(wide())\n    }\n}\n",
+    "fn run() {}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 fn held_by_a_harness(harness: &str, tests: &[&str], controls: &[String]) -> Vec<(String, String)> {
@@ -4063,7 +4066,7 @@ const PHANTOM_ROOT: &str = "#[test]\nfn phantom() {\n    assert!(holds())\n}\n\n
 const PHANTOM_TABLE_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 1] = [(\"held::runs\", held::runs)];\n",
     "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\n",
-    "#[test]\nfn phantom() {\n    assert!(holds())\n}\n\nfn main() {\n    run(&CASES);\n}\n",
+    "#[test]\nfn phantom() {\n    assert!(holds())\n}\n\nfn run() {}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 /// The refusals of one workspace record under [`BINARY`] that cites `tests` with `controls`,
@@ -4394,7 +4397,7 @@ const HOLDER_TABLE_ROOT: &str = concat!(
     "const CASES: [(&str, fn()); 1] = [(\"held::runs\", held::runs)];\n",
     "mod held {\n    pub fn runs() {\n        assert!(probe())\n    }\n}\n",
     "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n}\n\n",
-    "fn main() {\n    run(&CASES);\n}\n",
+    "fn run() {}\nfn main() {\n    run(&CASES);\n}\n",
 );
 
 /// The refusals of one workspace record under [`HOLDER_LISTED`] that cites `tests` with
@@ -4777,7 +4780,7 @@ const TABLES: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinar
 fn tabled(gate: &str, case: &str) -> String {
     format!(
         "{gate}\nmod cases {{\n    pub(super) const CASES: [(&str, fn()); 1] = \
-         [(\"{case}\", runs)];\n    fn runs() {{}}\n}}\nfn main() {{\n    run(&cases::CASES);\n}}\n"
+         [(\"{case}\", runs)];\n    fn runs() {{}}\n}}\nfn run() {{}}\nfn main() {{\n    run(&cases::CASES);\n}}\n"
     )
 }
 
@@ -4797,7 +4800,7 @@ fn a_table_of_cases_counts_where_the_lane_s_build_compiles_it() {
     let manifest = format!("[package]\nname = \"k\"\n{manifest}");
     let gated = tabled("#[cfg(any())]", "g::runs");
     let attributed = "#[cfg(any())]\nconst CASES: [(&str, fn()); 1] = [(\"a::runs\", runs)];\n\
-                      fn runs() {}\nfn main() {\n    run(&CASES);\n}\n";
+                      fn runs() {}\nfn run() {}\nfn main() {\n    run(&CASES);\n}\n";
     let linux = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]";
     let placed = tabled(linux, "p::runs");
     let unweighed = tabled("#[cfg(feature = \"extra\")]", "u::runs");
@@ -4855,7 +4858,7 @@ fn a_table_of_cases_counts_where_the_build_s_main_passes_it_to_a_call() {
     let table = |case: &str| {
         format!(
             "mod cases {{\n    pub(super) const CASES: [(&str, fn()); 1] = \
-             [(\"{case}\", runs)];\n    fn runs() {{}}\n}}\n"
+             [(\"{case}\", runs)];\n    fn runs() {{}}\n    pub(super) fn run() {{}}\n}}\n"
         )
     };
     let runs = "fn main() {\n    let args = arguments();\n    \
@@ -4893,7 +4896,9 @@ fn a_table_of_cases_counts_where_the_build_s_main_passes_it_to_a_call() {
     let unpassed = "its root declares a `fn main` that passes its table to no call the reader \
                     reads: the body names `CASES` once, and `cases::CASES`, with or without a \
                     `&`, is a whole argument of a call by a plain path that is a statement of \
-                    the body, or of such a call that is a whole argument of one";
+                    the body, or of such a call that is a whole argument of one; each other \
+                    statement of the body is a `let` or opens with a plain path and its call or \
+                    a method call on it, and a callee of one segment stands once in the body";
     assert_eq!(judged("i::runs"), refused("i::runs", "idle", unpassed));
     assert_eq!(judged("w::runs"), []);
     assert_eq!(judged("s::runs"), refused("s::runs", "swapped", unpassed));
@@ -4926,7 +4931,7 @@ fn a_case_named_by_a_constant_counts_where_its_one_declaration_stands_plain_besi
                    const CASES: [(&str, fn()); 1] = [(NAME, run)];\nfn run() {}\nfn main() {\n    run(&CASES);\n}\n";
     let plain = "mod cases {\n    const NAME: &str = \"plain::case\";\n    \
                  pub(super) const CASES: [(&str, fn()); 1] = [(NAME, run)];\n    \
-                 fn run() {}\n}\nfn main() {\n    run(&cases::CASES);\n}\n";
+                 fn run() {}\n}\nfn run() {}\nfn main() {\n    run(&cases::CASES);\n}\n";
     let sources = [
         ("crates/k/Cargo.toml", manifest),
         (
