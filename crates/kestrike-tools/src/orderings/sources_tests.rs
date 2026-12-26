@@ -10123,7 +10123,9 @@ const ADAPTED: &str = "mod grandchild;\n\npub(crate) fn main() -> std::process::
 /// excludes the leaf in the rows that return into the crate; one that follows a link, takes the
 /// first of two candidate files, or passes over a load it cannot place excludes it in the others.
 /// One that knows `include!` by its own name alone excludes it in the two rows that give the
-/// macro another name, where the compiler loads the leaf into the binary.
+/// macro another name, where the compiler loads the leaf into the binary. One that takes the
+/// bare children of every file but `mod.rs` from the file's stem directory reads, in the row of
+/// a path-loaded `client.rs`, the empty file there and not the child the compiler loads.
 /// In the rows that return to the leaf, the leaf is also a file the package includes; the row that
 /// returns to another file of the crate holds the rule on the crate's source directory by itself.
 #[test]
@@ -10186,6 +10188,18 @@ fn a_load_the_walk_cannot_prove_out_of_the_crate_keeps_the_binary_root_s_stop() 
                     format!("{PROGRAM}#[path = \"../beside.rs\"]\nmod beside;\n"),
                 ),
                 ("../beside.rs", "mod src;\n".to_owned()),
+            ],
+            vec![],
+        ),
+        (
+            "a return from the bare child of a path-loaded file of another name than `mod.rs`",
+            vec![
+                ("../../tools/drive/client.rs", "mod extra;\n".to_owned()),
+                (
+                    "../../tools/drive/extra.rs",
+                    "#[path = \"../../kestrike/src/real/target.rs\"]\nmod live;\n".to_owned(),
+                ),
+                ("../../tools/drive/client/extra.rs", String::new()),
             ],
             vec![],
         ),
@@ -10348,6 +10362,27 @@ fn a_reached_file_the_reader_refuses_keeps_the_binary_root_s_stop() {
     );
 }
 
+/// A path attribute of the program's module file names `leaf.rs`, which is a directory. The
+/// walk follows regular files alone: the root's stop stands, and the check's reader is asked
+/// for the module file and never for the directory. A walk that opens whatever stands at the
+/// name, and reads the failure as the stop, asks the reader for it.
+#[test]
+fn a_reached_directory_keeps_the_binary_root_s_stop_unread() {
+    let declared = format!("{PROGRAM}#[path = \"leaf.rs\"]\nmod leaf;\n");
+    let changes = [(MODULE, declared.as_str()), ("../program/leaf.rs/keep", "")];
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &changes, &[]);
+    let asked = std::cell::RefCell::new(Vec::new());
+    assert_eq!(
+        stopped_through(&root, LEAF, &spying(&root, &asked)),
+        leaf_under(SHIM_PLACE, super::BINARY)
+    );
+    let asked = asked.into_inner();
+    let module = "crates/kestrike/program/mod.rs".to_owned();
+    let directory = "crates/kestrike/program/leaf.rs".to_owned();
+    assert!(asked.contains(&module), "{asked:?}");
+    assert!(!asked.contains(&directory), "{asked:?}");
+}
+
 /// A bare declaration of the program's module file has `locked.rs` beside a directory `locked`.
 /// While that directory holds no `mod.rs`, `locked.rs` is the declaration's one file and the
 /// leaf is excluded. With `mod.rs` in it and every lookup inside it refused, the walk cannot
@@ -10404,7 +10439,10 @@ fn program_scope(beside: &str) -> (Vec<String>, Vec<String>, Option<String>) {
 /// The root's stop stands where the kernel package includes a file the root reaches or the root
 /// itself: the catalog classifies neither through the root's walk. In the control the package
 /// includes a file of the other crate's directory that the root does not reach, and the leaf is
-/// excluded.
+/// excluded. The package's own walk lists both reached files ahead of the leaf, so the last tree
+/// lists a reached file behind the leaf: the leaf, classified first, is production there too
+/// and nothing is excluded. A reader that puts the stop back at the reached file and leaves a
+/// file it has already listed as excluded where it stands excludes the leaf.
 #[test]
 fn a_reached_file_the_kernel_package_includes_keeps_the_binary_root_s_stop() {
     let stop = line_of_stop(SHIM_PLACE, super::BINARY);
@@ -10422,6 +10460,14 @@ fn a_reached_file_the_kernel_package_includes_keeps_the_binary_root_s_stop() {
         program_scope("crates/tools/drive/spare.rs"),
         (vec![], vec![LEAF.to_owned()], None),
         "the control"
+    );
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &[], &[]);
+    let later = [LEAF, "crates/kestrike/program/adapter_tests.rs"];
+    let (included, excluded, _, stopped) = ordered(&root, &later);
+    assert_eq!(
+        (included, excluded, stopped),
+        (vec![LEAF.to_owned()], vec![], Some(stop)),
+        "a reached file listed behind the leaf"
     );
 }
 
