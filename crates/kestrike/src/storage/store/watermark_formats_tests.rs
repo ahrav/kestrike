@@ -3458,6 +3458,8 @@ fn a_load_and_a_reload_name_an_unread_version_behind_the_header_s_digest_and_mag
 /// header precedence over the size error.
 #[test]
 fn a_log_past_the_longest_read_file_names_an_unread_version_from_its_header() {
+    use std::os::fd::AsFd;
+
     use super::UnreadFormat;
 
     let above = "format version 4, this build reads versions 2 and 3";
@@ -3482,12 +3484,31 @@ fn a_log_past_the_longest_read_file_names_an_unread_version_from_its_header() {
         let read = std::fs::File::open(&path).unwrap();
         std::os::unix::fs::FileExt::read_exact_at(&read, &mut head, 0).unwrap();
         let headed = head[..] == header(version, 64)[..SLOT];
+        put(&directory.join("mark.tmp"), V2);
+        let held = std::fs::File::open(&directory).unwrap();
+        let swept: Vec<(String, Option<String>)> = (log.swept(held.as_fd()).iter())
+            .map(|kept| {
+                let cause = kept.cause().and_then(UnreadFormat::of);
+                (kept.to_string(), cause.map(|cause| cause.to_string()))
+            })
+            .collect();
         std::fs::remove_dir_all(&directory).unwrap();
         let refused = Err((std::io::ErrorKind::InvalidData, unread.map(str::to_owned)));
         assert_eq!(
             (loaded, reloaded, length, headed),
             (refused.clone(), refused, LOAD_LIMIT + 1, true),
             "(the load, the reload, the file's length, the header holds its bytes): version {version}"
+        );
+        let report = format!(
+            "kept the staging entry \"mark.tmp\": its read failed: it holds marks and the log \"mark\" beside \
+             it does not load: {}",
+            unread.unwrap_or("invalid data")
+        );
+        assert_eq!(
+            swept,
+            [(report, unread.map(str::to_owned))],
+            "(the sweep's report of a marked stage beside the log, the unread format its cause carries): \
+             version {version}"
         );
         assert!(
             taken < 1 << 20,

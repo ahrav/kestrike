@@ -297,6 +297,7 @@ fn an_unread_shard_record_beside_a_watermark_of_an_unread_version_names_the_vers
     );
 }
 
+/// A failed log load leaves the watermarks unknown, so the open returns `Unopened::Other`.
 #[test]
 fn an_undecodable_shard_record_beside_a_watermark_whose_read_returns_eio_answers_other() {
     let root = state("log-eio");

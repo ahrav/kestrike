@@ -39,6 +39,9 @@
 //! failed directory writeback once and answer the next sync with success while the entry is still off the device.
 //! The store value returns `Unavailable` for each read of an `unsynced` key and `Refusal::Unsent` for each write.
 //!
+//! If a create's directory sync fails, the new entry's crash durability remains uncertain, so the create unlinks
+//! the record name it published.
+//!
 //! The store stays with the volume for the volume's whole life. The first run over a state directory with no
 //! shard record and no watermark creates shard 1 at `g = 1`, `E = 0`, and so does a run that finds an absent shard
 //! record beside a watermark holding no mark for it, the state a first run leaves when it stops before its shard
