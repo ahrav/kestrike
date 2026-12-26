@@ -556,10 +556,12 @@ pub enum Reason {
     /// with this reason for a member the view omits (COMPLETE), answers a refused tick with it (KEPT), and
     /// refuses with it a `Removed` whose shard has a name (REMOVED).
     Inventory,
+    /// The operator's zone hold stands ([`Inputs::operator`]).
+    OperatorHold,
 }
 
 impl Reason {
-    pub const COUNT: usize = 39;
+    pub const COUNT: usize = 40;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Rebuilding,
         Self::NoWave,
@@ -600,6 +602,7 @@ impl Reason {
         Self::HostMove,
         Self::Owns,
         Self::Inventory,
+        Self::OperatorHold,
     ];
 
     /// The reason's place in [`Reason::ALL`]. The exhaustive match binds one of [`Reason::COUNT`] positions per
@@ -645,6 +648,7 @@ impl Reason {
             host_move,
             owns,
             inventory,
+            operator_hold,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::Rebuilding => rebuilding,
@@ -686,6 +690,7 @@ impl Reason {
             Self::HostMove => host_move,
             Self::Owns => owns,
             Self::Inventory => inventory,
+            Self::OperatorHold => operator_hold,
         }
     }
 
@@ -822,6 +827,8 @@ pub struct Inputs {
     pub control_plane: bool,
     /// The zone host hold stands, or a host with a fresh report suspects itself.
     pub hosts: bool,
+    /// The operator's zone hold stands.
+    pub operator: bool,
     /// The reconciler's store client raised a regression alarm.
     pub store_alarm: bool,
     /// The loop is in its warm-up, or has not yet accepted a report of every zone host since its start.
@@ -2793,13 +2800,14 @@ impl Gate {
         })
     }
 
-    /// The first zone hold input: the warm-up, the store, the listings, the hosts, then a designation of this tick.
+    /// The first zone hold input that stands determines the reason the gate reports.
     fn hold(&self, observation: &Observation<'_>) -> Option<Reason> {
         let inputs = observation.inputs;
         let holds = [
             (inputs.warming, Reason::Rebuilding),
             (!inputs.store, Reason::Store),
             (!inputs.control_plane, Reason::ControlPlane),
+            (inputs.operator, Reason::OperatorHold),
             (inputs.hosts, Reason::Hosts),
             (inputs.designating, Reason::Enrolling),
         ];
