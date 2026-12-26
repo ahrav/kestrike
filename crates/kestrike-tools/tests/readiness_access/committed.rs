@@ -794,7 +794,7 @@ fn labelled() -> Vec<(&'static str, String, &'static [&'static str])> {
         (
             "a store-record link behind ./",
             read("[a record](./README.md#reading-a-store-record)"),
-            &["{store_read_role}"],
+            &["{store_read_role}", "kestrike-record"],
         ),
         (
             "a directory-edit link behind ./",
@@ -843,7 +843,7 @@ const ACTIONS: &[(&str, &[&str])] = &[
     ("`aws dynamodb scan`", &["{store_read_role}"]),
     (
         "[a record](README.md#reading-a-store-record)",
-        &["{store_read_role}"],
+        &["{store_read_role}", "kestrike-record"],
     ),
     ("the shard-record\n  read", &["{store_read_role}"]),
     ("read every shard\n  record", &["{store_read_role}"]),
@@ -988,14 +988,14 @@ fn each_committed_guide_declares_the_read_role_of_each_read_its_text_makes() {
         "the shard record's standby",
         "[a record](README.md#reading-a-store-record)",
     );
-    assert_eq!(lacks(&linked), [store]);
+    assert_eq!(lacks(&linked), [store, "kestrike-record"]);
     for spelled in [
         "(./README.md#reading-a-store-record)",
         "(<README.md#reading-a-store-record>)",
         "(README.md#reading-a-store-record \"a record\")",
     ] {
         let respelled = linked.replace("(README.md#reading-a-store-record)", spelled);
-        assert_eq!(lacks(&respelled), [store], "{spelled}");
+        assert_eq!(lacks(&respelled), [store, "kestrike-record"], "{spelled}");
     }
     let declared = table.replace("`{state_dir}`.", "`{state_dir}`; `{store_read_role}`.");
     assert_eq!(lacks(&declared), Vec::<&str>::new());
