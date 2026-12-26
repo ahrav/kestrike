@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 
 use super::super::case_tests::{array, fields, object, text};
 use super::super::dispatch::Family;
-use super::super::{Case, DISPATCH, InputTexts, Refusal, recorded_tests};
+use super::super::{Case, DISPATCH, InputTexts, Refusal, Traces, names_tests, recorded_tests};
 use super::super::{CaseFields, Command, forms};
 use super::FAMILY;
 use crate::json::{self, Value};
@@ -185,8 +185,10 @@ pub(in crate::quint_check) fn holds_recording(
     )
     .unwrap();
     let through = |rows: &[Value]| {
+        let mut listed = DISPATCH.family_cases(&direct[0], None).unwrap();
+        listed.retain(|case| !names_tests::added(&case.fields().name));
         compare(
-            &DISPATCH.family_cases(&direct[0], None).unwrap(),
+            &listed,
             rows,
             holds,
             |case| DISPATCH.inputs(case, &source),
@@ -283,6 +285,7 @@ pub(in crate::quint_check) fn command_failure(
 /// For a `tlc` probe with a nonempty step and no invariant, a family whose argv holds the step
 /// under a named invariant records the script's argv, and a family whose argv drops the step
 /// records the script's refusal. The command rows declare `probes`, each once and in the given order.
+/// The script gave a replay the checker's argv, and a family that binds traces starts its test in that place.
 pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
     recorded: &Recorded,
     family: &str,
@@ -303,6 +306,11 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
         walked.push(declared.clone());
         let case = Case::try_from(declared.clone()).unwrap();
         let result = DISPATCH.command(&case, quint, evidence, Some(1), None);
+        let binds = DISPATCH.family_checks(&case).unwrap().binds_traces;
+        if declared.command == Command::Replay && matches!(binds, Traces::Bound(_)) {
+            assert_eq!(strings(&result.unwrap())[..2], ["cargo", "test"], "{row:?}");
+            continue;
+        }
         let no_invariant = format!("stray: the {family} command names no invariant");
         let unnamed = declared.invariant.as_deref().unwrap_or_default().is_empty();
         let step = declared.step.as_deref().filter(|step| !step.is_empty());
