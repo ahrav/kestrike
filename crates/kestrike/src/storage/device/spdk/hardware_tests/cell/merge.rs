@@ -284,7 +284,7 @@ fn counted(rows: u64, hit_bytes: u64, fill_bytes: u64) -> bool {
 
 pub(crate) const ROW_LINE_MIN: u64 = "[0,0,0,\"get\",0,1,\"hit\"]\n".len() as u64;
 
-/// `given_by` reads `KESTRIKE_CELL_STATE` through `Reader::state`, so a run directory that `placed` classifies as `Overlap::Overlapping` or `Overlap::StateUnread` returns `Err("KESTRIKE_CELL_STATE")`. `Overlap::DeviceUnread(kind)` for the run directory returns `Err(format!("device-directory view {kind:?}"))`. A unit that `placed` classifies as `Overlap::Overlapping` or `Overlap::DeviceUnread` returns the error of `Reader::held("UNITS", ..)`, which holds the variable's value and the units' rule. A unit classified `Overlap::Apart` or `Overlap::StateUnread` stays listed, and `prepared`, the entry rule and `read_units` then read it by its number.
+/// `given_by` reads `KESTRIKE_CELL_STATE` through `Reader::state`, so a run directory that `placed` classifies as `Overlap::Overlapping` or `Overlap::StateUnread` returns the error of `Reader::misplaced`. `Overlap::DeviceUnread(kind)` for the run directory returns `Err(format!("device-directory view {kind:?}"))`. A unit that `placed` classifies as `Overlap::Overlapping` or `Overlap::DeviceUnread` returns the error of `Reader::held("UNITS", ..)`, which holds the variable's value and the units' rule. A unit classified `Overlap::Apart` or `Overlap::StateUnread` stays listed, and `prepared`, the entry rule and `read_units` then read it by its number.
 pub(crate) fn given_by(
     var: &dyn Fn(&str) -> Option<OsString>,
     placed: Placed<'_>,

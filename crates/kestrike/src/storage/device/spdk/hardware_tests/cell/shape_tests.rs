@@ -646,16 +646,31 @@ fn a_malformed_record_is_refused_by_the_variable_s_name_and_its_member() {
     let scratch = Scratch::new();
     let (whole, file) = shaped(&scratch);
     let at = |name: &str| scratch.path().join(name).to_str().unwrap().to_owned();
-    let named = Some(VARIABLE.to_owned());
+    let unread = |path: &str, kind: &str| super::inputs_tests::unread("SHAPE", path, kind);
     let relative = Some(format!("{VARIABLE}: shape.json: an absolute path"));
     assert_eq!(refusal(&whole, &[("SHAPE", "shape.json")]), relative);
-    assert_eq!(refusal(&whole, &[("SHAPE", &at("absent.json"))]), named);
-    assert_eq!(refusal(&whole, &[("SHAPE", &at("."))]), named);
+    let absent = at("absent.json");
+    assert_eq!(
+        refusal(&whole, &[("SHAPE", &absent)]),
+        unread(&absent, "NotFound")
+    );
+    let dot = at(".");
+    assert_eq!(
+        refusal(&whole, &[("SHAPE", &dot)]),
+        unread(&dot, "InvalidData")
+    );
     std::fs::write(&file, DEFAULT).unwrap();
     std::os::unix::fs::symlink(&file, at("link.json")).unwrap();
-    assert_eq!(refusal(&whole, &[("SHAPE", &at("link.json"))]), named);
+    let link = at("link.json");
+    assert_eq!(
+        refusal(&whole, &[("SHAPE", &link)]),
+        unread(&link, "FilesystemLoop")
+    );
     let padded = format!("{DEFAULT}{}", " ".repeat((1 << 20) + 1 - DEFAULT.len()));
-    assert_eq!(refused_as(&scratch, &padded), named);
+    assert_eq!(
+        refused_as(&scratch, &padded),
+        unread(file.to_str().unwrap(), "InvalidData")
+    );
     let edge = format!("{DEFAULT}{}", " ".repeat((1 << 20) - DEFAULT.len()));
     assert_eq!(refused_as(&scratch, &edge), None);
 
@@ -707,7 +722,10 @@ fn a_malformed_record_is_refused_by_the_variable_s_name_and_its_member() {
     std::fs::create_dir(scratch.path().join("state")).unwrap();
     let inside = at("state/cell-record");
     std::fs::write(&inside, DEFAULT).unwrap();
-    assert_eq!(refusal(&whole, &[("SHAPE", &inside)]), named);
+    assert_eq!(
+        refusal(&whole, &[("SHAPE", &inside)]),
+        super::inputs_tests::kept("SHAPE", &inside)
+    );
     assert_eq!(std::fs::read(&inside).unwrap(), DEFAULT.as_bytes());
     let plain = at("state/shape.json");
     std::fs::write(&plain, DEFAULT).unwrap();

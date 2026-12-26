@@ -184,23 +184,21 @@ pub(super) fn held_inputs(given: &Given, held: &Path) -> Result<(), String> {
         now.is_some_and(|(_, now)| now == read)
     };
     let (manifest, workload) = (given.manifest_file, given.workload_file);
-    let rule = "a path that leads to the file the input check opened, by no entry the state directory keeps";
     let manifest = unchanged(&given.base.wc_manifest, manifest);
     Reader::held(
         "WC_MANIFEST",
         given.base.wc_manifest.display(),
-        rule,
+        ROUTE,
         manifest,
     )?;
     let workload = unchanged(&given.workload, workload);
-    Reader::held("WORKLOAD", given.workload.display(), rule, workload)
+    Reader::held("WORKLOAD", given.workload.display(), ROUTE, workload)
 }
 
+const ROUTE: &str =
+    "a path that leads to the file the input check opened, by no entry the state directory keeps";
+
 /// `given` reads the variables through the cell's [`Reader`] and the workload file through [`Workload::parse`]. Of the file it takes the classes, the weights, the population and the concurrency. The state directory is spelled by its components alone, so the cell's checks of its last entry read that entry and not, behind a last slash, the directory a link there names. The manifest and the workload file are each opened by [`Kept::opened`], against the state directory as it stands, and the workload file's bytes are read by the descriptor that walk hands out. The shape holds `cpus` from its plan on: the pair that the command read on its own thread, which runs the owner, ahead of this check. On that pair the shape passes the build's attach checks as the cell's measure command applies them, and row `hit` takes a shape with a warm guard alone, since its second open must read warm.
-///
-/// # Errors
-///
-/// The name of the first variable that is missing or refused, with the reason where the workload file gives one or where the volume's bytes hold no payload behind the shape's metadata; the bytes variable's name alone where the volume holds more units than the format's locators name; `device-directory view` with the error's kind where the cell's device directory cannot be read; the refusal of the shape's attach checks; or `the clock` where the monotonic clock gives no limit.
 pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     let reader = Reader(var);
     let base = reader.base()?;
@@ -212,7 +210,8 @@ pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     let rule = "a path with no doubled slash, no last slash and no component .";
     let plain = spelled.as_os_str() == base.state.as_os_str();
     Reader::held("STATE", &state, rule, plain)?;
-    let row = Row::parse(&reader.text("ROW")?).ok_or_else(|| Reader::name("ROW"))?;
+    let row = reader.text("ROW")?;
+    let row = Row::parse(&row).ok_or_else(|| Reader::refused("ROW", &row, "fill or hit"))?;
     let seed = reader.number("SEED")?;
     let (fills, hits) = (reader.number("FILLS")?, reader.number("HITS")?);
     let rule = format!("1 to {COUNT_MAX}");
@@ -225,7 +224,10 @@ pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     let fits = ceiling.is_some_and(|most| base.bytes <= most);
     Reader::held("BYTES", base.bytes, &rule, fits)?;
     let kept = listed(&base.state, &base, false)?;
-    let opened = |short: &str, path: &Path| kept.opened(path).ok_or_else(|| Reader::name(short));
+    let opened = |short: &str, path: &Path| {
+        let refused = || Reader::refused(short, &path.display().to_string(), ROUTE);
+        kept.opened(path).ok_or_else(refused)
+    };
     let (_, manifest_file) = opened("WC_MANIFEST", &base.wc_manifest)?;
     let (file, workload_file) = opened("WORKLOAD", &path)?;
     let limit_us = clock_us()

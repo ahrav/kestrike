@@ -73,6 +73,8 @@ fn the_walk_reads_a_regular_file_of_the_bound_at_its_final_name_and_follows_the_
     let held = away.join("workload.json");
     symlink(&held, away.join("linked.json")).unwrap();
     std::fs::create_dir(away.join("dir.json")).unwrap();
+    let whole = "KESTRIKE_CELL_WORKLOAD: a regular file of at most 1048576 bytes: the read gave InvalidData";
+    let whole: Result<Vec<u8>, String> = Err(whole.to_owned());
     let mut spelled = held.clone().into_os_string();
     for (case, path) in [
         ("a link at the final name", away.join("linked.json")),
@@ -85,13 +87,17 @@ fn the_walk_reads_a_regular_file_of_the_bound_at_its_final_name_and_follows_the_
             PathBuf::from(&spelled)
         }),
     ] {
-        assert_eq!(read(&state, &path), unread(), "{case}");
+        let refused = match case {
+            "a directory at the final name" => whole.clone(),
+            _ => unread(),
+        };
+        assert_eq!(read(&state, &path), refused, "{case}");
     }
     let bound = usize::try_from(WORKLOAD_BYTES).unwrap();
     std::fs::write(&held, vec![b' '; bound]).unwrap();
     assert_eq!(read(&state, &held).map(|bytes| bytes.len()), Ok(bound));
     std::fs::write(&held, vec![b' '; bound + 1]).unwrap();
-    assert_eq!(read(&state, &held), unread(), "a byte past the bound");
+    assert_eq!(read(&state, &held), whole, "a byte past the bound");
     std::fs::write(&held, b"{}").unwrap();
     symlink("away", at("link-1")).unwrap();
     for link in 2..=LINKS + 1 {

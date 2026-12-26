@@ -31,6 +31,22 @@ use super::state;
 use super::tape::Tape;
 use super::tools::{TAPE as STAGED, sha256_of, sha256_through, taped, tool};
 
+const SHORT: &str = "KESTRIKE_CELL_BYTES: 1073741824: at least 4096 bytes below the device's size, 1073745919 bytes";
+
+fn unpinned(inputs: &Inputs) -> Option<String> {
+    let rule = "a regular file with an execute bit that the command opens";
+    let tools = inputs.tools.display();
+    Some(format!("KESTRIKE_CELL_TOOLS: {tools}: {rule}"))
+}
+
+fn kept(name: &str, path: &Path) -> Option<String> {
+    super::inputs_tests::kept(name, path.to_str().unwrap())
+}
+
+fn unread(name: &str, path: &Path) -> Option<String> {
+    super::inputs_tests::unread(name, path.to_str().unwrap(), "InvalidData")
+}
+
 fn owner(dir: &Path) -> u32 {
     std::fs::metadata(dir).unwrap().uid()
 }
@@ -352,7 +368,7 @@ fn a_reused_binding_needs_its_identity_record_and_a_fresh_bind_writes_one() {
     };
     let refused = freed(|| admit(&inputs.base(), user, |_| Ok(short.clone())));
     let refused = refused.err().unwrap();
-    assert_eq!(refused, "KESTRIKE_CELL_BYTES");
+    assert_eq!(refused, SHORT);
     assert_eq!(held().as_deref(), Some(line.as_str()));
 
     std::fs::write(dir.join("cell-identity"), format!("{line}x")).unwrap();
@@ -475,17 +491,20 @@ fn a_refused_tools_image_ends_the_run_ahead_of_the_bind_with_exit_1_and_no_measu
         given.insert("KESTRIKE_CELL_TOOLS".to_owned(), tools);
         on_low_cpus(|| cell_checked(&|name| given.get(name).cloned().map(Into::into)))
     };
-    let usage = Some("KESTRIKE_CELL_TOOLS".to_owned());
+    let usage = |tools: &Path| {
+        let rule = "a regular file with an execute bit that the command opens";
+        Some(format!("KESTRIKE_CELL_TOOLS: {}: {rule}", tools.display()))
+    };
     let mode = |file: &File, mode| {
         file.set_permissions(std::fs::Permissions::from_mode(mode))
             .unwrap()
     };
     mode(&above, 0o644);
-    assert_eq!(preflight(&sparse).err(), usage);
+    assert_eq!(preflight(&sparse).err(), usage(&sparse));
     let script = scratch.path().join("script");
     std::fs::write(&script, "#!/bin/sh\n").unwrap();
     mode(&File::open(&script).unwrap(), 0o755);
-    assert_eq!(preflight(&script).err(), usage);
+    assert_eq!(preflight(&script).err(), usage(&script));
     mode(&above, 0o755);
     let read = preflight(&sparse).unwrap_or_else(|why| {
         panic!("a refused image ended the preflight with the usage text: {why}")
@@ -981,18 +1000,12 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
     drop(held);
 
     inputs.tools = scratch.path().join("golden");
-    assert_eq!(
-        pinned(&inputs).err().as_deref(),
-        Some("KESTRIKE_CELL_TOOLS")
-    );
+    assert_eq!(pinned(&inputs).err(), unpinned(&inputs));
     let plain = scratch.path().join("plain");
     std::fs::copy("/bin/sh", &plain).unwrap();
     std::fs::set_permissions(&plain, PermissionsExt::from_mode(0o644)).unwrap();
     inputs.tools = plain.clone();
-    assert_eq!(
-        pinned(&inputs).err().as_deref(),
-        Some("KESTRIKE_CELL_TOOLS")
-    );
+    assert_eq!(pinned(&inputs).err(), unpinned(&inputs));
     std::fs::set_permissions(&plain, PermissionsExt::from_mode(0o755)).unwrap();
     let kept = pinned(&inputs).unwrap();
     assert_eq!(kept.sha256(), shell);
@@ -1002,15 +1015,9 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
     let script = scratch.path().join("script");
     std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
     inputs.tools = script;
-    assert_eq!(
-        pinned(&inputs).err().as_deref(),
-        Some("KESTRIKE_CELL_TOOLS")
-    );
+    assert_eq!(pinned(&inputs).err(), unpinned(&inputs));
     inputs.tools = scratch.path().to_owned();
-    assert_eq!(
-        pinned(&inputs).err().as_deref(),
-        Some("KESTRIKE_CELL_TOOLS")
-    );
+    assert_eq!(pinned(&inputs).err(), unpinned(&inputs));
     scratch.held();
 }
 
@@ -1047,7 +1054,7 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     );
     std::fs::write(&workload, &padded).unwrap();
     let long = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
-    assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
+    assert_eq!(long, unread("WORKLOAD", &workload));
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let targets = scratch.path().join("targets.json");
     std::fs::write(&targets, "{}").unwrap();
@@ -1065,11 +1072,11 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     assert!(USAGE.replace('\n', " ").contains(stated));
     std::fs::write(&targets, &padded).unwrap();
     let long = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
-    assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
+    assert_eq!(long, unread("TARGETS", &targets));
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), "/dev/null".to_owned());
     let special =
         on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
-    assert_eq!(special.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
+    assert_eq!(special, unread("WORKLOAD", Path::new("/dev/null")));
     assert!(!state.exists());
 }
 
@@ -1105,7 +1112,8 @@ fn a_targets_copy_that_cannot_be_made_is_refused_as_an_unreadable_targets_file()
         let tools_refused = read(&baseline).map(|preflight| preflight.tools.is_err());
         (tools_refused, read(&candidate).err())
     });
-    let refused = Some("KESTRIKE_CELL_TARGETS".to_owned());
+    let rule = "a file the check copies into a sealed memory file: the copy gave PermissionDenied";
+    let refused = Some(format!("KESTRIKE_CELL_TARGETS: {}: {rule}", path(&targets)));
     assert_eq!(filtered, (Ok(true), refused));
     assert!(!state.exists());
 }
@@ -2096,7 +2104,7 @@ fn a_refused_admission_leaves_the_stop_mark_of_an_earlier_boot() {
     };
     let sized = |_: &OwnerLock| marked(&state, later).map(|()| short.clone());
     let refused = freed(|| admit(&inputs.base(), user, sized)).err().unwrap();
-    assert_eq!(refused, "KESTRIKE_CELL_BYTES");
+    assert_eq!(refused, SHORT);
     let held = std::fs::read_to_string(state.join("cell-unstopped")).unwrap();
     assert_eq!(held, earlier);
     assert!(!state.join("cell-identity").exists());
@@ -2655,14 +2663,14 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
             ),
         ] {
             std::fs::write(&placed, bytes).unwrap();
-            let named = Some(format!("KESTRIKE_CELL_{name}"));
+            let named = kept(name, spelling);
             assert_eq!(refusal(name, spelling), named, "{}", spelling.display());
             assert_eq!(std::fs::read_to_string(&placed).unwrap(), bytes);
         }
         std::fs::remove_file(&placed).unwrap();
         std::fs::copy("/bin/sh", &placed).unwrap();
         let image = std::fs::read(&placed).unwrap();
-        let named = Some("KESTRIKE_CELL_TOOLS".to_owned());
+        let named = kept("TOOLS", spelling);
         assert_eq!(refusal("TOOLS", spelling), named, "{}", spelling.display());
         assert_eq!(std::fs::read(&placed).unwrap(), image);
         std::fs::remove_file(&placed).unwrap();
@@ -2672,12 +2680,12 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     let aside = scratch.path().join("workload.json");
     symlink(&record, &aside).unwrap();
     let through = refusal("WORKLOAD", &aside);
-    assert_eq!(through.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
-    let kept = std::fs::read_to_string(&record).unwrap();
-    assert_eq!(kept, super::measure_tests::WORKLOAD);
+    assert_eq!(through, kept("WORKLOAD", &aside));
+    let stood = std::fs::read_to_string(&record).unwrap();
+    assert_eq!(stood, super::measure_tests::WORKLOAD);
     let top = scratch.path().join("top");
     symlink(state.join("soak-store"), &top).unwrap();
-    assert_eq!(refusal("TOP", &top).as_deref(), Some("KESTRIKE_CELL_TOP"));
+    assert_eq!(refusal("TOP", &top), kept("TOP", &top));
     std::fs::remove_file(&top).unwrap();
     symlink(scratch.path(), &top).unwrap();
     assert_eq!(refusal("TOP", &top), None);
@@ -2700,11 +2708,11 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     for through in [&crossing, &alias, &relative, &slash, &slashdot] {
         let spelling = through.join("workload.json");
         let refused = refusal("WORKLOAD", &spelling);
-        let named = Some("KESTRIKE_CELL_WORKLOAD");
-        assert_eq!(refused.as_deref(), named, "{}", spelling.display());
+        let named = kept("WORKLOAD", &spelling);
+        assert_eq!(refused, named, "{}", spelling.display());
         assert!(crossing.is_symlink());
-        let kept = std::fs::read_to_string(&held).unwrap();
-        assert_eq!(kept, super::measure_tests::WORKLOAD);
+        let stood = std::fs::read_to_string(&held).unwrap();
+        assert_eq!(stood, super::measure_tests::WORKLOAD);
     }
     let direct = scratch.path().join("direct");
     symlink(&away, &direct).unwrap();
@@ -2714,13 +2722,17 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     symlink(away.join("unmade"), &unowned).unwrap();
     let ended = |link: &Path, ending: &str| PathBuf::from(format!("{}{ending}", link.display()));
     for name in ["WC_MANIFEST", "TOP"] {
-        let named = Some(format!("KESTRIKE_CELL_{name}"));
-        assert_eq!(refusal(name, &alias.join("absent/tail")), named);
+        let tail = alias.join("absent/tail");
+        assert_eq!(refusal(name, &tail), kept(name, &tail));
         assert_eq!(refusal(name, &direct.join("absent/tail")), None);
         for ending in ["/", "//", "/.", "/./"] {
-            assert_eq!(refusal(name, &ended(&dangling, ending)), named, "{ending}");
+            let ended = ended(&dangling, ending);
+            assert_eq!(refusal(name, &ended), kept(name, &ended), "{ending}");
         }
         assert_eq!(refusal(name, &ended(&direct, "/")), None);
+        let walk = "a path the check walks against the names this command keeps in the state directory: the walk gave NotFound";
+        let unwalked = format!("KESTRIKE_CELL_{name}: {}: {walk}", unowned.display());
+        assert_eq!(refusal(name, &unowned), Some(unwalked));
     }
     let state = std::fs::canonicalize(&state).unwrap();
     for ending in ["", "/", "//", "/.", "/./", "/tail", "//tail", "/./tail"] {
@@ -5759,7 +5771,7 @@ fn a_refusal_behind_the_state_directory_s_creation_leaves_the_directory_and_its_
         ..device(&inputs, Binding::Bind)
     };
     let refused = freed(|| admit(&inputs.base(), user, |_| Ok(short.clone())).map(drop));
-    assert_eq!(refused, Err("KESTRIKE_CELL_BYTES".to_owned()));
+    assert_eq!(refused, Err(SHORT.to_owned()));
     assert_eq!(listing(&state), ["bind.lock"]);
     let unread = |_: &OwnerLock| Err("the serial is unreadable".to_owned());
     let refused = freed(|| admit(&inputs.base(), user, unread).map(drop));

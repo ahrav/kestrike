@@ -516,7 +516,7 @@ impl Reader<'_> {
         self.base_by(placed).map(|(base, _)| base)
     }
 
-    /// On success, `base_by` pairs the `Base` with `Some(kind)` for `Overlap::DeviceUnread(kind)` and `None` otherwise. It returns `Err(Self::name("STATE"))` for `Overlap::Overlapping`. For `Overlap::StateUnread(InvalidInput)`, it continues validation if the state path contains `Component::ParentDir`. It returns the same error for every other `Overlap::StateUnread`.
+    /// On success, `base_by` pairs the `Base` with `Some(kind)` for `Overlap::DeviceUnread(kind)` and `None` otherwise. For `Overlap::StateUnread(InvalidInput)`, it continues validation if the state path contains `Component::ParentDir`.
     pub(crate) fn base_by(
         &self,
         placed: Placed<'_>,
@@ -538,7 +538,7 @@ impl Reader<'_> {
         Ok((base, unread))
     }
 
-    /// `state` reads `KESTRIKE_CELL_STATE` as an absolute path and returns `Err(Self::name("STATE"))` for `Overlap::Overlapping`. It pairs the path with `Some(kind)` for `Overlap::DeviceUnread(kind)` and with `None` for `Overlap::Apart`. For `Overlap::StateUnread(InvalidInput)` it returns the path with `None` when the path contains `Component::ParentDir`, and it returns the variable's name for every other `Overlap::StateUnread`.
+    /// `state` reads `KESTRIKE_CELL_STATE` as an absolute path. It pairs the path with `Some(kind)` for `Overlap::DeviceUnread(kind)` and with `None` for `Overlap::Apart`. For `Overlap::StateUnread(InvalidInput)` it returns the path with `None` when the path contains `Component::ParentDir`. It returns [`Self::misplaced`] for `Overlap::Overlapping` and for every other `Overlap::StateUnread`.
     pub(crate) fn state(
         &self,
         placed: Placed<'_>,
@@ -549,8 +549,31 @@ impl Reader<'_> {
             Overlap::Apart => Ok((state, None)),
             Overlap::DeviceUnread(kind) => Ok((state, Some(kind))),
             Overlap::StateUnread(std::io::ErrorKind::InvalidInput) if stepped => Ok((state, None)),
-            Overlap::Overlapping | Overlap::StateUnread(_) => Err(Self::name("STATE")),
+            Overlap::Overlapping => Err(Self::misplaced(&state, None)),
+            Overlap::StateUnread(kind) => Err(Self::misplaced(&state, Some(kind))),
         }
+    }
+
+    pub(crate) fn misplaced(state: &Path, unread: Option<std::io::ErrorKind>) -> String {
+        let device = super::device::DEVICE_DIR;
+        let rule = match unread {
+            None => format!(
+                "a directory apart from the device directory {device}: none at, inside or holding it"
+            ),
+            Some(kind) => format!("a path that resolves: the read gave {kind:?}"),
+        };
+        Self::refused("STATE", &state.display().to_string(), &rule)
+    }
+
+    pub(crate) fn socketed(state: &Path) -> Result<(), String> {
+        let socket = state.join(super::channel::SOCKET);
+        let fits = std::os::unix::net::SocketAddr::from_pathname(&socket).is_ok();
+        let rule = format!(
+            "a directory whose {} path fits a Unix socket address: that path is {} bytes, and an address takes at most {SOCKET_ROOM} bytes with no NUL byte",
+            super::channel::SOCKET,
+            socket.as_os_str().len()
+        );
+        Self::held("STATE", state.display(), &rule, fits)
     }
 
     /// `launch` reads the pair [`Launch::passed`] writes, and `None` where neither variable is set.
@@ -564,18 +587,23 @@ impl Reader<'_> {
             (plain.then(|| text.parse::<u64>().ok()).flatten())
                 .filter(|number| number.to_string() == text)
         };
+        let lone = |unset: &str, set: &str| {
+            let (unset, set) = (Self::name(unset), Self::name(set));
+            format!("{unset} is not set: a launch sets it beside {set}, which is set")
+        };
         match (self.set("LAUNCH")?, self.set("STATE_ID")?) {
             (None, None) => Ok(None),
             (Some(id), Some(state)) => {
                 let rule = "32 lowercase hexadecimal digits";
                 Self::held("LAUNCH", &id, rule, Launch::formed(&id))?;
-                let state = (state.split_once(':'))
+                let rule = "<device>:<inode>, two whole numbers of digits alone, each at most 18446744073709551615 with no leading zero";
+                let numbers = (state.split_once(':'))
                     .and_then(|(device, inode)| Some((number(device)?, number(inode)?)));
-                let state = state.ok_or_else(|| Self::name("STATE_ID"))?;
+                let state = numbers.ok_or_else(|| Self::refused("STATE_ID", &state, rule))?;
                 Ok(Some(Launch { id, state }))
             }
-            (None, Some(_)) => Err(Self::name("LAUNCH")),
-            (Some(_), None) => Err(Self::name("STATE_ID")),
+            (None, Some(_)) => Err(lone("LAUNCH", "STATE_ID")),
+            (Some(_), None) => Err(lone("STATE_ID", "LAUNCH")),
         }
     }
 
@@ -706,16 +734,32 @@ impl Inputs {
         let targets = match (class == "candidate", reader.set("TARGETS")?) {
             (true, Some(targets)) => Some(Reader::absolute("TARGETS", targets)?),
             (false, None) => None,
-            _ => return Err(Reader::name("TARGETS")),
+            (true, None) => {
+                let name = Reader::name("TARGETS");
+                return Err(format!(
+                    "{name} is not set: the class candidate takes a targets file"
+                ));
+            }
+            (false, Some(targets)) => {
+                let rule = format!(
+                    "a targets file beside the class candidate alone, and {} reads {class}",
+                    Reader::name("CLASS")
+                );
+                return Err(Reader::refused("TARGETS", &targets, &rule));
+            }
         };
         let shape = reader.set("SHAPE")?;
         let shape = shape.map(|shape| Reader::absolute("SHAPE", shape));
         let shape = shape.transpose()?;
-        let step = reader.set("STEP")?.map(|pair| descriptors(&pair));
-        let step = step.map(|pair| pair.ok_or_else(|| Reader::name("STEP")));
+        let rule = "<go>,<ready>: two different descriptor numbers, each 3 to 2147483647 in digits alone with no leading zero";
+        let step = reader.set("STEP")?;
+        let step =
+            step.map(|pair| descriptors(&pair).ok_or_else(|| Reader::refused("STEP", &pair, rule)));
         let step = step.transpose()?;
-        let hugepages = reader.set("HUGEPAGES")?.map(|count| pages(&count));
-        let hugepages = hugepages.map(|count| count.ok_or_else(|| Reader::name("HUGEPAGES")));
+        let rule = "a whole number of digits alone, 1 to 18446744073709551615";
+        let hugepages = reader.set("HUGEPAGES")?;
+        let hugepages = hugepages
+            .map(|count| pages(&count).ok_or_else(|| Reader::refused("HUGEPAGES", &count, rule)));
         let hugepages = hugepages.transpose()?;
         Ok(Self {
             run,
@@ -744,6 +788,9 @@ pub(crate) fn node_name(name: &str) -> bool {
 }
 
 const SHOWN_BYTES: usize = 200;
+
+/// A Linux Unix socket address holds a path of at most 107 bytes: `sun_path` is 108 bytes with its terminating NUL.
+const SOCKET_ROOM: usize = 107;
 
 /// `shown` escapes control characters in the longest UTF-8 prefix of `value` that fits in `SHOWN_BYTES` bytes. When truncation occurs, `shown` appends ` (the first {kept} of {total} bytes)` using the byte counts before escaping.
 fn shown(value: &str) -> String {

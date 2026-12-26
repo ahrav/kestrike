@@ -2747,7 +2747,6 @@ fn the_merge_takes_64_units_and_refuses_65() {
     assert_eq!(listed(65), Err(refused));
 }
 
-/// `given` returns `Err("KESTRIKE_CELL_STATE")` for a run directory at, inside or holding the device directory, or at or inside a staging name beside it, and `Err("KESTRIKE_CELL_UNITS")` for a unit's directory so placed. `command` exits 2 for such a run directory and calls none of its effects. `given_by` returns `device-directory view <kind>` for a run directory placed `Overlap::DeviceUnread`, the variable's name for one placed `Overlap::StateUnread`, and `Err("KESTRIKE_CELL_UNITS")` for a unit placed `Overlap::Overlapping` or `Overlap::DeviceUnread`; a unit placed `Overlap::StateUnread` stays listed.
 #[test]
 fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_as_the_inputs_are_read()
  {
@@ -2779,7 +2778,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
         staging.join("run"),
     ];
     for row in &rows {
-        let state = Err("KESTRIKE_CELL_STATE".to_owned());
+        let state = Err(super::inputs_tests::overlapped(row));
         assert_eq!(read(row, &unit), state, "{row:?}");
         let units = format!("KESTRIKE_CELL_UNITS: {}: {UNITS_RULE}", row.display());
         assert_eq!(read(&apart, row), Err(units), "{row:?}");
@@ -2807,7 +2806,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     let denied = ErrorKind::PermissionDenied;
     let view = Err("device-directory view PermissionDenied".to_owned());
     assert_eq!(by(&|_| Overlap::DeviceUnread(denied)), view);
-    let state = Err("KESTRIKE_CELL_STATE".to_owned());
+    let state = Err(super::inputs_tests::unresolved(&apart, "PermissionDenied"));
     assert_eq!(by(&|_| Overlap::StateUnread(denied)), state);
     let of_unit = |kind: Overlap| by(&|dir| if dir == unit { kind } else { Overlap::Apart });
     let units = Err(format!(

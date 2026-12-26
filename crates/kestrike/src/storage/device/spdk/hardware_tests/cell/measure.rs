@@ -22,7 +22,7 @@ pub(crate) use super::binding::{cleared, stale_step};
 use super::device::{
     Bound, Lent, bound, cell_arena, finish, held_dir, no_iommu_allowed, reported, state_of, unbound,
 };
-use super::inputs::{Base, Inputs, USAGE, Workload};
+use super::inputs::{Base, Inputs, Reader, USAGE, Workload};
 use super::ops::Pattern;
 use super::owner::{
     Cpus, ENGINE_BUDGET, Shape, cpus, dir_identity, recover_held_store, recover_store, startable,
@@ -194,8 +194,16 @@ pub(crate) fn regular(path: &Path) -> io::Result<Vec<u8>> {
     binding::read_bytes(path, FILE_BYTES, |_| true)
 }
 
+fn unread(short: &str, path: &Path, error: &io::Error) -> String {
+    let kind = error.kind();
+    let rule = format!(
+        "a regular file of at most {FILE_BYTES} bytes, its last name no symbolic link: the read gave {kind:?}"
+    );
+    Reader::refused(short, &path.display().to_string(), &rule)
+}
+
 fn recorded(path: &Path) -> Result<Record, String> {
-    let bytes = regular(path).map_err(|_| super::shape::VARIABLE)?;
+    let bytes = regular(path).map_err(|error| unread("SHAPE", path, &error))?;
     Record::parse(&bytes)
 }
 
@@ -799,6 +807,11 @@ pub(crate) fn fits(bytes: u64, size: u64) -> bool {
         .is_some_and(|end| end <= size)
 }
 
+pub(crate) fn fitted(bytes: u64, size: u64) -> Result<(), String> {
+    let rule = format!("at least {BLOCK} bytes below the device's size, {size} bytes");
+    Reader::held("BYTES", bytes, &rule, fits(bytes, size))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Unclaimed {
     Refused(String),
@@ -1129,9 +1142,7 @@ pub(crate) fn admit_by(
         None => binding::held_state(&lock),
     };
     let device = probe(&lock).map_err(|error| format!("KESTRIKE_CELL_DEVICE: {error}"))?;
-    if !fits(inputs.bytes, device.size) {
-        return Err("KESTRIKE_CELL_BYTES".to_owned());
-    }
+    fitted(inputs.bytes, device.size)?;
     let line = identity(inputs, &device.serial, &device.namespace);
     let claim = || claim(&state, &line);
     let left = match admitted_by(&state, &line, device.step, claim) {
@@ -2498,11 +2509,18 @@ pub(crate) fn persisted_by(
     found.iter().try_for_each(|holder| sync(holder))
 }
 
-/// `tools_of` opens the tools binary once and pins its sealed image; `inputs.tools` keeps the operator's path. The outer `Err` reads `KESTRIKE_CELL_TOOLS`, where the path holds no executable ELF file. The inner `Err` names the refused step of the image.
+/// `tools_of` opens the tools binary once and pins its sealed image; `inputs.tools` retains the operator's path. If the path fails to resolve to an executable ELF file, the outer `Err` identifies `KESTRIKE_CELL_TOOLS`. The inner `Err` identifies the image-processing step that failed.
 fn tools_of(inputs: &Inputs) -> Result<Result<Tools, String>, String> {
     match Tools::pinned(&inputs.tools) {
         Ok(tools) => Ok(Ok(tools)),
-        Err(Unpinned::File) => Err("KESTRIKE_CELL_TOOLS".to_owned()),
+        Err(Unpinned::File) => {
+            let rule = "a regular file with an execute bit that the command opens";
+            Err(Reader::refused(
+                "TOOLS",
+                &inputs.tools.display().to_string(),
+                rule,
+            ))
+        }
         Err(Unpinned::Image(refused)) => Ok(Err(refused)),
     }
 }
@@ -2648,7 +2666,8 @@ pub(crate) fn checked_over(
             inputs.state.display()
         ));
     }
-    let state = located(&inputs.state).map_err(|_| "KESTRIKE_CELL_STATE")?;
+    let state = located(&inputs.state)
+        .map_err(|error| Reader::misplaced(&inputs.state, Some(error.kind())))?;
     let given = [
         ("WC_MANIFEST", Some(&inputs.wc_manifest)),
         ("WORKLOAD", Some(&inputs.workload)),
@@ -2658,33 +2677,55 @@ pub(crate) fn checked_over(
         ("SHAPE", inputs.shape.as_ref()),
     ];
     for (name, path) in given {
-        if path.is_some_and(|path| collides(&state, path).unwrap_or(true)) {
-            return Err(format!("KESTRIKE_CELL_{name}"));
-        }
+        let Some(path) = path else { continue };
+        let rule = match collides(&state, path) {
+            Ok(false) => continue,
+            Ok(true) => {
+                "a path at or below no name this command keeps in the state directory".to_owned()
+            }
+            Err(error) => format!(
+                "a path the check walks against the names this command keeps in the state directory: the walk gave {:?}",
+                error.kind()
+            ),
+        };
+        return Err(Reader::refused(name, &path.display().to_string(), &rule));
     }
     let limit_us = clock_us()
         .and_then(|first| first.checked_add(inputs.limit_s.checked_mul(1_000_000)?))
         .ok_or("the clock")?;
-    let bytes = regular(&inputs.workload).map_err(|_| "KESTRIKE_CELL_WORKLOAD")?;
+    let bytes =
+        regular(&inputs.workload).map_err(|error| unread("WORKLOAD", &inputs.workload, &error))?;
     let workload =
         Workload::parse(&bytes).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
-    if !workload.seeds.contains(&inputs.seed) {
-        return Err("KESTRIKE_CELL_SEED".to_owned());
-    }
+    let seeded = workload.seeds.contains(&inputs.seed);
+    Reader::held(
+        "SEED",
+        inputs.seed,
+        "one of the workload file's seeds",
+        seeded,
+    )?;
     let mut plan = workload.plan(&inputs.run, inputs.bytes, limit_us);
     plan.shape.cpus = Some(cpus);
-    if inputs.bytes != workload.volume_bytes() {
-        return Err("KESTRIKE_CELL_BYTES".to_owned());
-    }
+    let volume = workload.volume_bytes();
+    let rule = format!("the workload's volume size, {volume} bytes");
+    Reader::held("BYTES", inputs.bytes, &rule, inputs.bytes == volume)?;
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
     plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
     super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;
     let tools = tools_of(&inputs)?;
     let targets = (inputs.targets.as_deref())
-        .map(|targets| regular(targets).and_then(|read| Pinned::of(&read)))
-        .transpose()
-        .map_err(|_| "KESTRIKE_CELL_TARGETS")?;
+        .map(|targets| {
+            let read = regular(targets).map_err(|error| unread("TARGETS", targets, &error))?;
+            Pinned::of(&read).map_err(|error| {
+                let kind = error.kind();
+                let rule = format!(
+                    "a file the check copies into a sealed memory file: the copy gave {kind:?}"
+                );
+                Reader::refused("TARGETS", &targets.display().to_string(), &rule)
+            })
+        })
+        .transpose()?;
     // The judge is handed the sealed copy's path, so it reads the bytes this preflight read.
     let inputs = Inputs {
         targets: targets.as_ref().map(Pinned::path),

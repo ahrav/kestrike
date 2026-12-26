@@ -1067,7 +1067,7 @@ fn the_arm_word_event_or_unset_keeps_the_event_s_rule_control_keeps_the_event_an
     for word in ["", "Control", "events", "none"] {
         assert_eq!(
             read(Some(word)),
-            Err("KESTRIKE_CELL_ARM".to_owned()),
+            Err(format!("KESTRIKE_CELL_ARM: {word}: event or control")),
             "{word:?}"
         );
     }

@@ -172,5 +172,8 @@ pub(crate) fn captured(held: &File) -> Result<Vec<u8>, String> {
             false => Ok(bytes),
         }
     };
-    read().map_err(|_: io::Error| Reader::name("WORKLOAD"))
+    read().map_err(|error: io::Error| {
+        let (name, kind) = (Reader::name("WORKLOAD"), error.kind());
+        format!("{name}: a regular file of at most {WORKLOAD_BYTES} bytes: the read gave {kind:?}")
+    })
 }

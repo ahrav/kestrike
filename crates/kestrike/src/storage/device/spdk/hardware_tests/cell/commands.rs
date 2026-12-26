@@ -422,8 +422,7 @@ pub(crate) fn kind_env(passed: Vec<(String, String)>) -> Vec<(String, String)> {
 ///
 /// # Errors
 ///
-/// `chosen` returns the variable's name where it is unset, is not UTF-8 or is not 64 lowercase hexadecimal digits,
-/// and the name with the reason where it holds another digest than `loaded`.
+/// If `CHOSEN` holds a valid digest that differs from `loaded`, `chosen` returns an error naming the variable and identifying start `ordinal` as the start whose owner admitted a different workload.
 pub(crate) fn chosen(var: Var<'_>, ordinal: u64, loaded: &str) -> Result<(), String> {
     let passed = Reader(var).text(CHOSEN)?;
     let rule = "64 lowercase hexadecimal digits";

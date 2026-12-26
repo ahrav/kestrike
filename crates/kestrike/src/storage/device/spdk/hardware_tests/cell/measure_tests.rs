@@ -388,6 +388,9 @@ fn a_missing_or_malformed_variable_is_refused_by_name() {
     }
     let (longest, longer) = ("r".repeat(64), "r".repeat(65));
     let number = Some("a whole number of digits alone, at most 18446744073709551615");
+    let stray = Some(
+        "a targets file beside the class candidate alone, and KESTRIKE_CELL_CLASS reads baseline",
+    );
     let run = Some("1 to 64 of A-Z a-z 0-9 . _ -");
     let node = Some("/dev/<name> with a name of letters and digits");
     let bytes = Some("a multiple of 4096 above 0");
@@ -423,7 +426,7 @@ fn a_missing_or_malformed_variable_is_refused_by_name() {
         ("COMMIT", "0123456789ABCDEF0123456789abcdef01234567", commit),
         ("COMMIT", "0123", commit),
         ("CLASS", "pilot", class),
-        ("TARGETS", "/etc/kestrike/targets.json", None),
+        ("TARGETS", "/etc/kestrike/targets.json", stray),
     ] {
         let mut malformed = whole.clone();
         malformed.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
@@ -436,7 +439,8 @@ fn a_missing_or_malformed_variable_is_refused_by_name() {
     assert_eq!((read_widest.run, read_widest.limit_s), (longest, 604_800));
     let mut candidate = whole.clone();
     candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
-    assert_eq!(read(&candidate), Err("KESTRIKE_CELL_TARGETS".to_owned()));
+    let unset = "KESTRIKE_CELL_TARGETS is not set: the class candidate takes a targets file";
+    assert_eq!(read(&candidate), Err(unset.to_owned()));
     candidate.insert("KESTRIKE_CELL_TARGETS".to_owned(), "t.json".to_owned());
     assert_eq!(
         read(&candidate),
@@ -458,7 +462,7 @@ fn a_missing_or_malformed_variable_is_refused_by_name() {
         ("TOOLS", "kestrike-tools", absolute),
         ("TOP", ".", absolute),
         ("CLASS", "pilot", class),
-        ("TARGETS", "t.json", None),
+        ("TARGETS", "t.json", stray),
         ("SHAPE", "shape.json", absolute),
     ];
     let values = order.map(|(name, value, _)| (name, value));
@@ -1918,9 +1922,12 @@ fn a_refused_input_is_named_before_any_effect() {
         let inside = inside.to_str().unwrap();
         assert_eq!(
             refusal("WORKLOAD", inside),
-            Some("KESTRIKE_CELL_WORKLOAD".to_owned())
+            super::inputs_tests::kept("WORKLOAD", inside)
         );
-        assert_eq!(refusal("TOP", inside), Some("KESTRIKE_CELL_TOP".to_owned()));
+        assert_eq!(
+            refusal("TOP", inside),
+            super::inputs_tests::kept("TOP", inside)
+        );
     }
     let before_us = monotonic_us();
     let read = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)))
@@ -1930,17 +1937,28 @@ fn a_refused_input_is_named_before_any_effect() {
     assert!((before_us..=after_us).contains(&first_us), "{first_us}");
     assert_eq!(read.plan.shape.bytes, 1073741824);
     assert_eq!(read.workload.kind, "made");
-    let named = |name: &str| Some(format!("KESTRIKE_CELL_{name}"));
+    let unread = |name: &str, path: &str| super::inputs_tests::unread(name, path, "NotFound");
+    let tools = |path: &str| {
+        let rule = "a regular file with an execute bit that the command opens";
+        Some(format!("KESTRIKE_CELL_TOOLS: {path}: {rule}"))
+    };
+    let seed = Some("KESTRIKE_CELL_SEED: 9: one of the workload file's seeds".to_owned());
+    let size = "KESTRIKE_CELL_BYTES: 2147483648: the workload's volume size, 1073741824 bytes";
+    let size = Some(size.to_owned());
     let classes = "KESTRIKE_CELL_CLASS: pilot: baseline, noise, characterization or candidate";
     assert_eq!(refusal("CLASS", "pilot"), Some(classes.to_owned()));
-    assert_eq!(refusal("SEED", "9"), named("SEED"));
-    assert_eq!(refusal("BYTES", "2147483648"), named("BYTES"));
+    assert_eq!(refusal("SEED", "9"), seed);
+    assert_eq!(refusal("BYTES", "2147483648"), size);
     assert_eq!(
         refusal("WORKLOAD", "/nonexistent/w.json"),
-        named("WORKLOAD")
+        unread("WORKLOAD", "/nonexistent/w.json")
     );
-    assert_eq!(refusal("TOOLS", workload.to_str().unwrap()), named("TOOLS"));
-    assert_eq!(refusal("TOOLS", "/nonexistent/tools"), named("TOOLS"));
+    let regular = workload.to_str().unwrap();
+    assert_eq!(refusal("TOOLS", regular), tools(regular));
+    assert_eq!(
+        refusal("TOOLS", "/nonexistent/tools"),
+        tools("/nonexistent/tools")
+    );
     let mut candidate = whole.clone();
     candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
     candidate.insert(
@@ -1949,7 +1967,7 @@ fn a_refused_input_is_named_before_any_effect() {
     );
     let refused =
         on_low_cpus(|| cell_checked(&|name| candidate.get(name).cloned().map(Into::into))).err();
-    assert_eq!(refused, named("TARGETS"));
+    assert_eq!(refused, unread("TARGETS", "/nonexistent/t"));
     std::fs::create_dir(scratch.path().join("up")).unwrap();
     let upward = scratch.path().join("up/../state");
     let (kept, absent) = (state.join("cell-tape"), scratch.path().join("absent"));
@@ -1966,16 +1984,23 @@ fn a_refused_input_is_named_before_any_effect() {
         (&classed, ("TARGETS", kept), ("WORKLOAD", absent)),
     ];
     let first_of = |changes: &[(&str, &str)]| super::inputs_tests::refusal(&whole, changes);
+    let worded = |(name, value): (&str, &str)| match name {
+        "SEED" => seed.clone(),
+        "BYTES" => size.clone(),
+        "TOOLS" => tools(value),
+        _ if value == kept => super::inputs_tests::kept(name, value),
+        _ => unread(name, value),
+    };
     for (under, first, later) in pairs {
         let alone = [under, &[later][..]].concat();
-        assert_eq!(first_of(&alone), named(later.0), "{later:?}");
+        assert_eq!(first_of(&alone), worded(later), "{later:?}");
         let both = [under, &[first, later][..]].concat();
         let stepped = format!(
             "KESTRIKE_CELL_STATE: {upward}: the state directory is a path with no .. component"
         );
         let refused = match first {
             ("STATE", _) => Some(stepped),
-            _ => named(first.0),
+            _ => worded(first),
         };
         assert_eq!(first_of(&both), refused, "{first:?}");
     }
@@ -1994,7 +2019,7 @@ fn a_refused_input_is_named_before_any_effect() {
         };
         let mut inside = vec![("CLASS", class)];
         inside.extend(walked[at..].iter().map(|name| (*name, kept)));
-        assert_eq!(first_of(&inside), named(first));
+        assert_eq!(first_of(&inside), super::inputs_tests::kept(first, kept));
     }
     let (last, ahead) = walked.split_last().unwrap();
     let variable = |name: &str| format!("KESTRIKE_CELL_{name}");
@@ -2017,7 +2042,7 @@ fn a_refused_input_is_named_before_any_effect() {
         .err()
         .unwrap();
     assert_eq!(unplaced, "KESTRIKE_CELL_WORKLOAD: keys: the entry cap");
-    assert_eq!(refusal("BYTES", "2147483648"), named("BYTES"));
+    assert_eq!(refusal("BYTES", "2147483648"), size);
     assert_eq!(refusal("SHAPE", absent), Some(unplaced));
     std::fs::write(&workload, "{").unwrap();
     let malformed = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)))
@@ -2052,18 +2077,19 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
     let absent = scratch.path().join("absent");
     let absent = absent.to_str().unwrap();
     let targets = [("CLASS", "candidate"), ("TARGETS", absent)];
+    let tools = format!(
+        "KESTRIKE_CELL_TOOLS: {absent}: a regular file with an execute bit that the command opens"
+    );
+    let unread = super::inputs_tests::unread("TARGETS", absent, "NotFound").unwrap();
     let rows: [(&[(&str, &str)], &str); 5] = [
         (&[("SHAPE", shape)], "shape-record: BurstAboveDepth"),
-        (&[("TOOLS", absent)], "KESTRIKE_CELL_TOOLS"),
-        (&targets, "KESTRIKE_CELL_TARGETS"),
+        (&[("TOOLS", absent)], tools.as_str()),
+        (&targets, unread.as_str()),
         (
             &[("SHAPE", shape), targets[0], targets[1]],
             "shape-record: BurstAboveDepth",
         ),
-        (
-            &[("TOOLS", absent), targets[0], targets[1]],
-            "KESTRIKE_CELL_TOOLS",
-        ),
+        (&[("TOOLS", absent), targets[0], targets[1]], tools.as_str()),
     ];
     on_low_cpus(|| {
         let mask = CpuSet::current().unwrap();

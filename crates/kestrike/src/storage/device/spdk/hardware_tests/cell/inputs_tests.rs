@@ -48,6 +48,28 @@ pub(crate) fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)])
     on_low_cpus(|| cell_checked(&|name| changed.get(name).cloned().map(Into::into)).err())
 }
 
+pub(crate) fn unread(short: &str, path: &str, kind: &str) -> Option<String> {
+    let rule = "a regular file of at most 1048576 bytes, its last name no symbolic link";
+    Some(format!(
+        "KESTRIKE_CELL_{short}: {path}: {rule}: the read gave {kind}"
+    ))
+}
+
+pub(crate) fn kept(short: &str, path: &str) -> Option<String> {
+    let rule = "a path at or below no name this command keeps in the state directory";
+    Some(format!("KESTRIKE_CELL_{short}: {path}: {rule}"))
+}
+
+pub(crate) fn overlapped(state: &Path) -> String {
+    let rule = "a directory apart from the device directory /var/lib/kestrike-cell: none at, inside or holding it";
+    format!("KESTRIKE_CELL_STATE: {}: {rule}", state.display())
+}
+
+pub(crate) fn unresolved(state: &Path, kind: &str) -> String {
+    let state = state.display();
+    format!("KESTRIKE_CELL_STATE: {state}: a path that resolves: the read gave {kind}")
+}
+
 /// On timeout or channel disconnect, `probed` attempts a nonblocking writer open on `fifo` to unblock a waiting reader before panicking.
 fn probed(
     whole: &HashMap<String, String>,
@@ -112,9 +134,8 @@ fn a_special_or_oversized_input_file_is_refused_before_any_effect() {
                 .collect();
             probed(&whole, &pairs, Path::new(&at("fifo")))
         };
-        let named = Some(format!("KESTRIKE_CELL_{name}"));
-        assert_eq!(waited(&special), named);
-        assert_eq!(changes(&long), named);
+        assert_eq!(waited(&special), unread(name, &at("fifo"), "InvalidData"));
+        assert_eq!(changes(&long), unread(name, &at("long"), "InvalidData"));
     }
     let targets = [("CLASS", "candidate"), ("TARGETS", &at("workload.json"))];
     assert_eq!(refusal(&whole, &targets), None);
@@ -1243,7 +1264,7 @@ fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of
         let read = reader.base_by(&placed);
         read.map(|(base, unread)| (base.state, unread))
     };
-    let refused = Err("KESTRIKE_CELL_STATE".to_owned());
+    let (apart, denied) = (overlapped(&state), unresolved(&state, "PermissionDenied"));
     let link = scratch.path().join("looping");
     std::os::unix::fs::symlink(&link, &link).unwrap();
     let looping = std::fs::metadata(&link).unwrap_err().kind();
@@ -1252,16 +1273,16 @@ fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of
     assert_eq!(unread, Overlap::DeviceUnread(looping));
     let rows = [
         (&state, Overlap::Apart, Ok((state.clone(), None))),
-        (&state, Overlap::Overlapping, refused.clone()),
+        (&state, Overlap::Overlapping, Err(apart)),
         (
             &state,
             Overlap::StateUnread(ErrorKind::PermissionDenied),
-            refused.clone(),
+            Err(denied),
         ),
         (
             &state,
             Overlap::StateUnread(ErrorKind::InvalidInput),
-            refused.clone(),
+            Err(unresolved(&state, "InvalidInput")),
         ),
         (
             &state,
@@ -1273,13 +1294,17 @@ fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of
             Overlap::StateUnread(ErrorKind::InvalidInput),
             Ok((stepped.clone(), None)),
         ),
-        (&stepped, Overlap::Overlapping, refused.clone()),
+        (&stepped, Overlap::Overlapping, Err(overlapped(&stepped))),
         (
             &stepped,
             Overlap::StateUnread(ErrorKind::PermissionDenied),
-            refused.clone(),
+            Err(unresolved(&stepped, "PermissionDenied")),
         ),
-        (&stepped, Overlap::StateUnread(looping), refused.clone()),
+        (
+            &stepped,
+            Overlap::StateUnread(looping),
+            Err(unresolved(&stepped, "FilesystemLoop")),
+        ),
         (
             &stepped,
             Overlap::DeviceUnread(looping),
@@ -1299,9 +1324,10 @@ fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of
     let turned = link.join("../state");
     let unread = super::owner::overlap(&turned, &device);
     assert_eq!(unread, Overlap::StateUnread(looping));
+    let looped = unresolved(&turned, "FilesystemLoop");
     assert_eq!(
         read(&turned),
-        refused,
+        Err(looped.clone()),
         "a parent step behind a looping link"
     );
     let unread = super::owner::overlap(&stepped, &device);
@@ -1311,10 +1337,7 @@ fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of
         "KESTRIKE_CELL_STATE: {}: the state directory is a path with no .. component",
         stepped.display()
     );
-    let rows = [
-        (&stepped, upward.as_str()),
-        (&turned, "KESTRIKE_CELL_STATE"),
-    ];
+    let rows = [(&stepped, upward.as_str()), (&turned, looped.as_str())];
     for (state, named) in rows {
         let refused = refusal(&whole, &[("STATE", state.to_str().unwrap())]);
         assert_eq!(refused.as_deref(), Some(named), "{state:?}");
@@ -1373,8 +1396,7 @@ fn the_input_reader_refuses_a_state_path_at_inside_or_above_the_fixed_device_dir
         link.join(".kestrike-cell.staging.7/state"),
     ];
     for state in &overlapping {
-        let refused = Err("KESTRIKE_CELL_STATE".to_owned());
-        assert_eq!(read(state), refused, "{state:?}");
+        assert_eq!(read(state), Err(overlapped(state)), "{state:?}");
     }
 }
 
@@ -1384,7 +1406,7 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
     use std::os::fd::{AsRawFd, IntoRawFd};
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
-    let form = Some("KESTRIKE_CELL_STEP".to_owned());
+    let rule = "<go>,<ready>: two different descriptor numbers, each 3 to 2147483647 in digits alone with no leading zero";
     let forms = [
         "",
         "3",
@@ -1399,6 +1421,7 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
         "3,2147483648",
     ];
     for pair in forms {
+        let form = Some(format!("KESTRIKE_CELL_STEP: {pair}: {rule}"));
         assert_eq!(refusal(&whole, &[("STEP", pair)]), form, "{pair:?}");
     }
     let quiet;
@@ -1500,7 +1523,8 @@ fn a_hugepage_share_of_another_form_is_refused_by_its_name() {
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
     for count in ["", "0", "x", "-1", "+1", " 1", "18446744073709551616"] {
-        let named = Some("KESTRIKE_CELL_HUGEPAGES".to_owned());
+        let rule = "a whole number of digits alone, 1 to 18446744073709551615";
+        let named = Some(format!("KESTRIKE_CELL_HUGEPAGES: {count}: {rule}"));
         assert_eq!(refusal(&whole, &[("HUGEPAGES", count)]), named, "{count:?}");
     }
     assert!(!scratch.path().join("state").exists());
@@ -1528,10 +1552,23 @@ pub(crate) const EMPTIED: [(&str, Option<&str>); 17] = [
         "CLASS",
         Some("baseline, noise, characterization or candidate"),
     ),
-    ("TARGETS", None),
+    (
+        "TARGETS",
+        Some(
+            "a targets file beside the class candidate alone, and KESTRIKE_CELL_CLASS reads baseline",
+        ),
+    ),
     ("SHAPE", ABSOLUTE),
-    ("STEP", None),
-    ("HUGEPAGES", None),
+    (
+        "STEP",
+        Some(
+            "<go>,<ready>: two different descriptor numbers, each 3 to 2147483647 in digits alone with no leading zero",
+        ),
+    ),
+    (
+        "HUGEPAGES",
+        Some("a whole number of digits alone, 1 to 18446744073709551615"),
+    ),
 ];
 
 /// `Inputs::read` reports the first empty variable in `USAGE` order.
@@ -1572,10 +1609,10 @@ fn a_path_below_a_regular_file_is_refused_as_the_input_check_reads_it() {
     let absent = absent.to_str().unwrap();
     let state = std::fs::canonicalize(scratch.path()).unwrap().join("state");
     assert!(!super::measure::collides(&state, &below).unwrap());
-    let named = Some("KESTRIKE_CELL_SHAPE".to_owned());
     let shape = ("SHAPE", below.to_str().unwrap());
-    assert_eq!(refusal(&whole, &[shape]), named);
-    let read = Some("KESTRIKE_CELL_WORKLOAD".to_owned());
+    let read = unread("SHAPE", shape.1, "NotADirectory");
+    assert_eq!(refusal(&whole, &[shape]), read);
+    let read = unread("WORKLOAD", absent, "NotFound");
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), read);
     assert!(!state.exists());
 
@@ -1588,6 +1625,7 @@ fn a_path_below_a_regular_file_is_refused_as_the_input_check_reads_it() {
     let below = reserved.join("below");
     assert!(super::measure::collides(&state, &below).unwrap());
     let shape = ("SHAPE", below.to_str().unwrap());
+    let named = kept("SHAPE", shape.1);
     assert_eq!(refusal(&whole, &[shape]), named);
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), named);
     let walk = "The check walks the longest leading part of the path whose entries it reads, with each symbolic link that part crosses, and joins the rest of the path by its spelling to that part's resolved path; it refuses a path where an entry that walk visits, or the joined path, stands at or below such a name, and a path where that walk or that resolution fails.";
@@ -1613,10 +1651,10 @@ fn a_path_below_a_kept_name_that_no_entry_stands_at_collides_by_its_spelling() {
     assert!(super::measure::collides(&state, &below).unwrap());
     assert!(!super::measure::collides(&state, &beside).unwrap());
     let shape = ("SHAPE", below.to_str().unwrap());
-    let named = Some("KESTRIKE_CELL_SHAPE".to_owned());
+    let named = kept("SHAPE", shape.1);
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), named);
     let shape = ("SHAPE", beside.to_str().unwrap());
-    let read = Some("KESTRIKE_CELL_WORKLOAD".to_owned());
+    let read = unread("WORKLOAD", absent, "NotFound");
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), read);
     assert!(!state.exists());
     let spelled = "The check compares each path's spelling with the state directory's resolved path; an input that reaches an entry at or below such a name through another mount of the state directory, of a directory above it or of an entry under it, or through a hard link to a file under it, is the operator's to keep out of a run.";
@@ -1644,10 +1682,10 @@ fn a_hard_link_outside_the_state_directory_to_a_kept_file_passes_the_collision_c
     assert_eq!(identity(&link), identity(&kept));
     assert!(super::measure::collides(&state, &kept).unwrap());
     assert!(!super::measure::collides(&state, &link).unwrap());
-    let named = Some("KESTRIKE_CELL_SHAPE".to_owned());
     let shape = ("SHAPE", kept.to_str().unwrap());
+    let named = self::kept("SHAPE", shape.1);
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), named);
-    let read = Some("KESTRIKE_CELL_WORKLOAD".to_owned());
+    let read = unread("WORKLOAD", absent, "NotFound");
     let shape = ("SHAPE", link.to_str().unwrap());
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), read);
 }

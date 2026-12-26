@@ -3059,12 +3059,17 @@ fn a_refused_directory_s_entry_is_asked_again_behind_a_guard_that_another_holder
     assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
 }
 
-/// A symlink retarget can invalidate `Overlap::Apart`. `entered_beside` therefore rechecks the directory opened by the guard and returns `Err("KESTRIKE_CELL_STATE")` on overlap before creating the lifecycle lock file or calling the probe.
+/// A symlink retarget can invalidate `Overlap::Apart`. `entered_beside` therefore rechecks the directory opened by the guard and refuses `KESTRIKE_CELL_STATE` on overlap before creating the lifecycle lock file or calling the probe.
 #[test]
 fn a_guarded_directory_that_overlaps_the_device_directory_is_refused_ahead_of_the_lifecycle_lock() {
     use super::super::cell::owner::{Overlap, overlap};
     use super::measure::entered_beside;
-    let refusal = Err("KESTRIKE_CELL_STATE".to_owned());
+    let refusal = |device: &Path| {
+        let device = device.display();
+        Err(format!(
+            "KESTRIKE_CELL_STATE: the directory the run holds: a directory apart from the device directory {device}: none at, inside or holding it"
+        ))
+    };
     let probes = Cell::new(0);
 
     let state = Dir::new();
@@ -3076,7 +3081,11 @@ fn a_guarded_directory_that_overlaps_the_device_directory_is_refused_ahead_of_th
     let before = entries(state.path());
     let user = owner(state.path());
     let refused = entered_beside(&own.base(), user, state.path(), |_| None, probe).map(|_| ());
-    assert_eq!(refused, refusal, "the device directory itself");
+    assert_eq!(
+        refused,
+        refusal(state.path()),
+        "the device directory itself"
+    );
     assert_eq!(entries(state.path()), before, "no lock file is made");
 
     let (first, second, links) = (Dir::new(), Dir::new(), Dir::new());
@@ -3097,7 +3106,11 @@ fn a_guarded_directory_that_overlaps_the_device_directory_is_refused_ahead_of_th
     let before = entries(device);
     let user = owner(&given.state);
     let refused = entered_beside(&given.base(), user, device, |_| None, probe).map(|_| ());
-    assert_eq!(refused, refusal, "a path led to the device directory");
+    assert_eq!(
+        refused,
+        refusal(device),
+        "a path led to the device directory"
+    );
     assert_eq!(entries(device), before, "no lock file is made");
     assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
 }

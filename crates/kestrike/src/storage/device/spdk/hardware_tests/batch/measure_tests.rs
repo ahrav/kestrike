@@ -50,7 +50,9 @@ fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
     );
     assert_eq!(children_awaited(), Ok(()));
     let refusals = || {
-        let named = |short: &str| Some(format!("KESTRIKE_CELL_{short}"));
+        let worded = |short: &str, value: &str, rule: &str| {
+            Some(format!("KESTRIKE_CELL_{short}: {value}: {rule}"))
+        };
         let unset = |short: &str| Some(format!("KESTRIKE_CELL_{short} is not set"));
         let refused = [
             (Inputs::new("ebs").without("ROW"), unset("ROW")),
@@ -59,7 +61,10 @@ fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
             (Inputs::new("ebs").without("HITS"), unset("HITS")),
             (Inputs::new("ebs").without("WORKLOAD"), unset("WORKLOAD")),
             (Inputs::new("ebs").without("STATE"), unset("STATE")),
-            (Inputs::new("ebs").with("ROW", "load"), named("ROW")),
+            (
+                Inputs::new("ebs").with("ROW", "load"),
+                worded("ROW", "load", "fill or hit"),
+            ),
             (
                 Inputs::new("ebs").with("FILLS", "0"),
                 Some("KESTRIKE_CELL_FILLS: 0: 1 to 16777216".to_owned()),
@@ -84,9 +89,10 @@ fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
             let made = Cell::new(0);
             REFUSAL.set(None);
             assert_eq!(measured(&inputs.var(), &counted(&made)), 2, "{short}");
+            let route = "a path that leads to the file the input check opened, by no entry the state directory keeps";
             assert_eq!(
                 REFUSAL.take(),
-                named(short),
+                worded(short, file.to_str().unwrap(), route),
                 "{short}: the refusal returned"
             );
             assert_eq!(made.get(), 0, "{short}: the binder is not asked");

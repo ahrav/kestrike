@@ -444,7 +444,8 @@ fn prepare_refuses_a_word_it_cannot_take_ahead_of_the_owner_lock() {
         let expected = if fits {
             Ok(deep.clone())
         } else {
-            Err(stated_name.clone())
+            let rule = "a directory whose owner.sock path fits a Unix socket address: that path is 108 bytes, and an address takes at most 107 bytes with no NUL byte";
+            Err(format!("{stated_name}: {}: {rule}", deep.display()))
         };
         assert_eq!(read, expected, "{length}");
         if !fits {
@@ -625,9 +626,15 @@ fn prepare_locks_and_lays_in_the_directory_it_holds_whatever_its_path_names_behi
         held_by(&moved, own_euid(), &classifier).map(drop)
     };
     assert_eq!(classified(Overlap::Apart), Ok(()));
-    assert_eq!(classified(Overlap::Overlapping), Err(stated_name.clone()));
+    let apart = "a directory apart from the device directory /var/lib/kestrike-cell: none at, inside or holding it";
+    let overlapping = format!("{stated_name}: {}: {apart}", moved.display());
+    assert_eq!(classified(Overlap::Overlapping), Err(overlapping));
     let unread = Overlap::StateUnread(std::io::ErrorKind::PermissionDenied);
-    assert_eq!(classified(unread), Err(stated_name));
+    let unresolved = format!(
+        "{stated_name}: {}: a path that resolves: the read gave PermissionDenied",
+        moved.display()
+    );
+    assert_eq!(classified(unread), Err(unresolved));
     let unread = Overlap::DeviceUnread(std::io::ErrorKind::PermissionDenied);
     let view = "device-directory view PermissionDenied".to_owned();
     assert_eq!(classified(unread), Err(view));
@@ -798,7 +805,9 @@ fn the_hold_syncs_behind_its_checks_the_holders_of_the_directory_it_opened() {
     led(&first);
     let refusing = |_: &Path| Overlap::Overlapping;
     let refused = held_synced(&path, own_euid(), &refusing, &mut sync).map(drop);
-    assert_eq!(refused, Err(Reader::name("STATE")));
+    let apart = "a directory apart from the device directory /var/lib/kestrike-cell: none at, inside or holding it";
+    let overlapping = format!("KESTRIKE_CELL_STATE: {}: {apart}", path.display());
+    assert_eq!(refused, Err(overlapping));
     assert_eq!(seen.take(), Vec::new(), "a refused hold syncs nothing");
 }
 

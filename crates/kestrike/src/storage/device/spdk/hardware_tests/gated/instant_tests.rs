@@ -94,7 +94,7 @@ fn the_instant_s_word_is_read_under_the_event_arm_alone() {
     }
     assert_eq!(
         read(Some("events"), Some("segment-write")),
-        Err("KESTRIKE_CELL_ARM".to_owned())
+        Err("KESTRIKE_CELL_ARM: events: event or control".to_owned())
     );
     let raw = |name: &str| {
         use std::os::unix::ffi::OsStringExt;

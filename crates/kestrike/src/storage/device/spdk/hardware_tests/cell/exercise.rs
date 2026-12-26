@@ -470,18 +470,29 @@ impl Exercise {
     pub(crate) fn read(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let reader = Reader(var);
         let base = reader.base()?;
-        if std::os::unix::net::SocketAddr::from_pathname(base.state.join(SOCKET)).is_err() {
-            return Err(Reader::name("STATE"));
-        }
+        Reader::socketed(&base.state)?;
         let (workload, seed) = (reader.path("WORKLOAD")?, reader.number("SEED")?);
         let once = |text: String| move |_: &str| Some(OsString::from(text.clone()));
         let keys = match reader.set("KEYS")? {
             Some(text) => Reader(&once(text)).number("KEYS")?,
             None => DEFAULT_KEYS,
         };
-        let event = Event::parse(reader.set("EVENT")?.as_deref()).ok_or(Reader::name("EVENT"))?;
-        let arm = Arm::parse(reader.set("ARM")?.as_deref()).ok_or(Reader::name("ARM"))?;
+        let event = reader.set("EVENT")?;
+        let rule = "replace, return, successor or cut, or unset";
+        let event = Event::parse(event.as_deref())
+            .ok_or_else(|| Reader::refused("EVENT", event.as_deref().unwrap_or(""), rule))?;
+        let arm = reader.set("ARM")?;
+        let arm = Arm::parse(arm.as_deref())
+            .ok_or_else(|| Reader::refused("ARM", arm.as_deref().unwrap_or(""), Arm::WORDS))?;
         let successor = event == Event::Successor;
+        let lone = |short: &str, record: &str| {
+            let name = Reader::name(short);
+            format!("{name} is not set: the event successor takes the peer's {record}")
+        };
+        let stray = |short: &str, path: &str, record: &str| {
+            let rule = format!("the peer's {record} beside the event successor alone");
+            Reader::refused(short, path, &rule)
+        };
         let peer = match (
             successor,
             reader.set("PEER_OPEN")?,
@@ -492,9 +503,11 @@ impl Exercise {
                 Reader(&once(ledger)).path("PEER_LEDGER")?,
             )),
             (false, None, None) => None,
-            (true, None, _) | (false, Some(_), _) => return Err(Reader::name("PEER_OPEN")),
-            (true, Some(_), None) | (false, None, Some(_)) => {
-                return Err(Reader::name("PEER_LEDGER"));
+            (true, None, _) => return Err(lone("PEER_OPEN", "open record")),
+            (false, Some(open), _) => return Err(stray("PEER_OPEN", &open, "open record")),
+            (true, Some(_), None) => return Err(lone("PEER_LEDGER", "ledger")),
+            (false, None, Some(ledger)) => {
+                return Err(stray("PEER_LEDGER", &ledger, "ledger"));
             }
         };
         Ok(Self {
@@ -520,8 +533,14 @@ impl Exercise {
     pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {
         #[cfg(test)]
         SNAPSHOTS.set(SNAPSHOTS.get() + 1);
-        super::binding::read_bytes(&self.workload, WORKLOAD_BYTES, |_| true)
-            .map_err(|_| Reader::name("WORKLOAD"))
+        let unread = |error: std::io::Error| {
+            let rule = format!(
+                "a regular file of at most {WORKLOAD_BYTES} bytes: the read gave {:?}",
+                error.kind()
+            );
+            Reader::refused("WORKLOAD", &self.workload.display().to_string(), &rule)
+        };
+        super::binding::read_bytes(&self.workload, WORKLOAD_BYTES, |_| true).map_err(unread)
     }
 
     #[cfg(test)]
@@ -548,17 +567,19 @@ impl Exercise {
         let classes = workload.classes();
         let pattern = Pattern::new(self.seed, self.keys, classes.clone(), workload.weights())
             .map_err(|error| format!("{}: {error}", Reader::name("KEYS")))?;
+        let rule = format!("a count whose double is at most {}", u64::MAX);
+        let doubled = self.keys.checked_mul(2);
         let shape = Shape {
             bytes: self.base.bytes,
-            keys: self.keys.checked_mul(2).ok_or(Reader::name("KEYS"))?,
+            keys: doubled.ok_or_else(|| Reader::refused("KEYS", &self.keys.to_string(), &rule))?,
             classes,
             concurrency: 1,
             record: None,
             cpus,
         };
-        if self.base.bytes != workload.volume_bytes() {
-            return Err(Reader::name("BYTES"));
-        }
+        let volume = workload.volume_bytes();
+        let rule = format!("the workload's volume size, {volume} bytes");
+        Reader::held("BYTES", self.base.bytes, &rule, self.base.bytes == volume)?;
         let prefix = shape.prefix();
         if prefix
             .as_ref()
