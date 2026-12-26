@@ -610,7 +610,7 @@ impl Operation {
         (dropped, shown)
     }
 
-    /// What the engine request of an ended operation shows the session policy at `turn`, read in every turn until the request retires. A request admitted under an earlier generation than the turn's shows nothing, and neither does one admitted at the generation's last value, where an earlier session's request reads as the standing one's. A get its session ended shows `Lost`. A put ended `Unknown`, so a send call was offered a frame of it, and a get ended by the engine's wait with its first GET frame taken, show `Silent` while the driver's count of the datagrams the client accepted still reads what it read at the admission: a datagram the client dropped since then does not count, and a copy of the standing session's READY or an ownership frame that the shard routes take does. Under the same count, a get the caller's cancel ended with its first GET frame taken shows `GivenUp` with its admission's time and the engine's time of the cancel, which each later reading repeats; the policy weighs that age against its floor.
+    /// What the engine request of an ended operation shows the session policy at `turn`, read in every turn until the request retires. A request admitted under an earlier generation than the turn's shows nothing, and neither does one admitted at the generation's last value, where an earlier session's request reads as the standing one's. A get its session ended shows `Lost`. A put ended `Unknown`, so a send call was offered a frame of it, and a get ended by the engine's wait with its first GET frame taken, show `Silent` while the driver's count of the datagrams the client accepted still reads what it read at the admission: a datagram the client dropped since then does not count, and a copy of the standing session's READY or an ownership frame that the shard routes take does. Under the same count, a get the caller's cancel ended, with its first GET frame taken in a poll ahead of the cancel's turn, shows `GivenUp` with its admission's time and the engine's time of the cancel, which each later reading repeats; the policy weighs that age against its floor.
     fn shown<'m, D: Datagrams<'m>>(&self, client: &Client<'m, D>, turn: Turn) -> Option<Signal> {
         let admission = self.admitted_under(turn.generation)?;
         let silent = Signal::Silent {
@@ -624,10 +624,17 @@ impl Operation {
                     Decider::Wait => silent,
                     #[cfg(test)]
                     Decider::Cancel if planted(Plant::CancelAsWait) => silent,
-                    Decider::Cancel => Signal::GivenUp {
-                        admitted_us: admission.now_us,
-                        ended_us: decided.decided_us,
-                    },
+                    Decider::Cancel => {
+                        // `GivenUp` requires the poll that first took a GET frame for `id` to have a timestamp strictly earlier than `decided.decided_us`.
+                        let taken_us = client.first_taken_us(id)?;
+                        if taken_us >= decided.decided_us {
+                            return None;
+                        }
+                        Signal::GivenUp {
+                            admitted_us: admission.now_us,
+                            ended_us: decided.decided_us,
+                        }
+                    }
                     Decider::Owner => return None,
                 };
                 first_taken(client, id).then_some(ended)

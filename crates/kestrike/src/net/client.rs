@@ -761,6 +761,11 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.fetch.first_taken(&self.requests, id)
     }
 
+    /// The transport's first take of a GET frame for `id` records the poll's `now_us`.
+    pub(crate) fn first_taken_us(&self, id: RequestId) -> Option<u64> {
+        self.fetch.first_taken_us(&self.requests, id)
+    }
+
     /// Ends request `id`. A GET ends at once, its outcome taking the time of the client's latest poll or admission, and sends its CANCEL. A PUT with a control frame in a chunk handed to a send call sends PUT CANCEL and settles on the owner's reply, or `Unknown` once retries run out; any other PUT ends `NotStarted`.
     pub fn cancel(&mut self, id: RequestId) {
         self.fetch.cancel(&mut self.requests, id);

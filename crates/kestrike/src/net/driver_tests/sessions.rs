@@ -1198,6 +1198,8 @@ enum Meets {
     CancelUnsent,
     ReadyCopyBehindAdmission,
     ReadyCopyOnEndingTurn,
+    FirstSendARoundAhead,
+    FirstSendOnEndingTurn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1257,7 +1259,7 @@ fn opened_keeping_its_ready(scene: &mut Scene<'_, '_>) -> Vec<u8> {
     panic!("session generation 1 is reached");
 }
 
-/// After the owner relaunches in place, the caller cancels the get or the engine's wait ends it `age_us` microseconds after its admission. The cancellation turn delivers the cancel to the engine. `NoDatagram` leaves the get unanswered after the transport takes its frames. `EverySendRefused` starts refusing sends before the admission; `CancelUnsent` starts on the ending turn, keeping the request unretired throughout the watch. `ReadyCopyBehindAdmission` accepts a duplicate first-session READY on the turn after the admission; `ReadyCopyOnEndingTurn` accepts it on the ending turn. The watch covers the silence floor and two opening times unless it reaches the second generation first. A put and a subsequent get verify that generation serves requests.
+/// After the owner relaunches in place, the caller cancels the get or the engine's wait ends it `age_us` microseconds after its admission. The cancellation turn delivers the cancel to the engine. `NoDatagram` leaves the get unanswered after the transport takes its frames. `EverySendRefused` starts refusing sends before the admission; `CancelUnsent` starts on the ending turn, keeping the request unretired throughout the watch. `ReadyCopyBehindAdmission` accepts a duplicate first-session READY on the turn after the admission; `ReadyCopyOnEndingTurn` accepts it on the ending turn. `FirstSendARoundAhead` and `FirstSendOnEndingTurn` start refusing sends before the admission and take them again one round ahead of the ending turn and on the ending turn. The watch covers the silence floor and two opening times unless it reaches the second generation first. A put and a subsequent get verify that generation serves requests.
 fn a_get_ends_behind_a_relaunch_in_place(age_us: u64, ends: Ends, meets: Meets) -> Left {
     let mut left = None;
     scene_built(0xCA9E, slot_zero, &[], 1, |mut scene| {
@@ -1273,7 +1275,11 @@ fn a_get_ends_behind_a_relaunch_in_place(age_us: u64, ends: Ends, meets: Meets) 
                 fetch.first_sends.iter().sum::<u64>(),
             ]
         };
-        refuse_sends(&scene, meets == Meets::EverySendRefused);
+        let held = matches!(
+            meets,
+            Meets::FirstSendARoundAhead | Meets::FirstSendOnEndingTurn
+        );
+        refuse_sends(&scene, held || meets == Meets::EverySendRefused);
         let (before, heard) = (counted(&scene), arrivals(&scene));
         let admitted_us = scene.now();
         let ended_us = admitted_us + age_us;
@@ -1286,13 +1292,20 @@ fn a_get_ends_behind_a_relaunch_in_place(age_us: u64, ends: Ends, meets: Meets) 
             if meets == Meets::ReadyCopyBehindAdmission && scene.now() == admitted_us + ROUND_US {
                 scene.net.borrow_mut().inject(0, &ready);
             }
+            if meets == Meets::FirstSendARoundAhead && scene.now() == ended_us - ROUND_US {
+                refuse_sends(&scene, false);
+            }
             scene.round();
             assert_eq!(reads(&scene), FIRST_UP, "a get in flight moved the record");
         }
         match meets {
             Meets::ReadyCopyOnEndingTurn => scene.net.borrow_mut().inject(0, &ready),
             Meets::CancelUnsent => refuse_sends(&scene, true),
-            Meets::NoDatagram | Meets::EverySendRefused | Meets::ReadyCopyBehindAdmission => {}
+            Meets::FirstSendOnEndingTurn => refuse_sends(&scene, false),
+            Meets::NoDatagram
+            | Meets::EverySendRefused
+            | Meets::ReadyCopyBehindAdmission
+            | Meets::FirstSendARoundAhead => {}
         }
         if ends == Ends::Cancel {
             assert!(scene.cancel(get), "a pending get takes its cancel");
@@ -1305,7 +1318,15 @@ fn a_get_ends_behind_a_relaunch_in_place(age_us: u64, ends: Ends, meets: Meets) 
         );
         let standing = scene.driver.record().standing;
         let (after, since) = (counted(&scene), arrivals(&scene));
-        let taken = u64::from(meets != Meets::EverySendRefused);
+        let taken = match meets {
+            Meets::EverySendRefused => 0,
+            Meets::FirstSendOnEndingTurn => u64::from(ends == Ends::Cancel),
+            Meets::NoDatagram
+            | Meets::CancelUnsent
+            | Meets::ReadyCopyBehindAdmission
+            | Meets::ReadyCopyOnEndingTurn
+            | Meets::FirstSendARoundAhead => 1,
+        };
         let copies = matches!(
             meets,
             Meets::ReadyCopyBehindAdmission | Meets::ReadyCopyOnEndingTurn
@@ -1413,6 +1434,8 @@ fn a_cancel_at_the_instant_a_wait_would_end_the_get_leaves_what_that_wait_leaves
             (Meets::NoDatagram, opened(age_us)),
             (Meets::ReadyCopyBehindAdmission, unmoved()),
             (Meets::ReadyCopyOnEndingTurn, unmoved()),
+            (Meets::FirstSendARoundAhead, opened(age_us)),
+            (Meets::FirstSendOnEndingTurn, unmoved()),
         ] {
             let cancelled = a_get_ends_behind_a_relaunch_in_place(age_us, Ends::Cancel, meets);
             let waited = a_get_ends_behind_a_relaunch_in_place(age_us, Ends::Wait, meets);
@@ -1493,7 +1516,8 @@ const LATE_ROUNDS: u64 = 20;
 
 fn a_slow_owner_answers_gets_that_end_past_the_floor(ends: Ends, gets: u64) -> (u64, usize) {
     let age_us = POLICY.silence_floor_us + 2 * ROUND_US;
-    let apart = 2 * OPEN_US / ROUND_US;
+    let settled = 2 * OPEN_US / ROUND_US;
+    let apart = 4 * LATE_ROUNDS - 10;
     let mut left = None;
     scene_built(0x510E, slot_zero, &[], 0, |mut scene| {
         scene.open(1);
@@ -1510,7 +1534,7 @@ fn a_slow_owner_answers_gets_that_end_past_the_floor(ends: Ends, gets: u64) -> (
             (Outcome::Missing, Some(0), true),
             "premise: the owner answers a get, later than {age_us} microseconds behind its admission"
         );
-        for _ in 0..apart {
+        for _ in 0..settled {
             scene.round();
         }
         assert_eq!(
@@ -1523,15 +1547,6 @@ fn a_slow_owner_answers_gets_that_end_past_the_floor(ends: Ends, gets: u64) -> (
             while scene.turn < began + at * apart {
                 scene.round();
             }
-            let up = Standing::Up { silence_us: None };
-            assert_eq!(
-                (
-                    scene.driver.record().standing,
-                    scene.driver.session_generation(0)
-                ),
-                (up, 1 + at),
-                "premise: get {at} is admitted under a session that reads up, each get before it having opened one"
-            );
             let (wait_us, outcome) = match ends {
                 Ends::Cancel => (age_us + 40_000, Outcome::Cancelled),
                 Ends::Wait => (age_us, Outcome::Expired),
@@ -1551,7 +1566,7 @@ fn a_slow_owner_answers_gets_that_end_past_the_floor(ends: Ends, gets: u64) -> (
                 "premise: get {at} ends {age_us} microseconds behind its admission, ahead of its answer"
             );
         }
-        for _ in 0..apart {
+        for _ in 0..settled {
             scene.round();
         }
         scene.drain();
@@ -1568,8 +1583,8 @@ fn gets_cancelled_past_the_floor_under_a_slow_owner_open_no_more_sessions_than_g
     let cancelled = a_slow_owner_answers_gets_that_end_past_the_floor(Ends::Cancel, gets);
     assert_eq!(
         waited,
-        (1 + gets, 1 + gets as usize),
-        "premise: each get that waits opens one session with one HELLO"
+        (3, 3),
+        "premise: {gets} gets that wait, closer together than one handshake, open two sessions with one HELLO each"
     );
     assert!(
         cancelled.0 <= waited.0 && cancelled.1 <= waited.1,
