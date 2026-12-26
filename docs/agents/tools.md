@@ -3506,16 +3506,22 @@ The case `tools::lane_summary::tests::each_recorded_lane_summary_prints_the_prog
 the word's standard output and exit code with 299 rows of `report_recorded.json`, recorded from the
 lane's inline program under Python 3.9.25 over evidence directories, inventories and stand-ins for
 `git`, `cargo` and the launcher. Eight differences stand beside those of
-[The lane's reads](#the-lanes-reads). The tool reads `failure.txt` through one open that fails on a
-symbolic link at the name and returns at once for a FIFO, and it takes a reason of at most 65,536 bytes:
-a `failure.txt` that is a symbolic link, a FIFO or another entry that is no regular file, or that holds
-more bytes, ends the summary with exit 1, where the program read a link's target as the reason, read a
+[The lane's reads](#the-lanes-reads). The tool opens `failure.txt` as the receipt verifier opens a file
+of the evidence: the evidence directory as it is spelled, then the name on that directory's descriptor
+with no link followed, an entry that is no regular file held without a read; on Linux that open reads
+`/proc/self/fd`. It reads the file up to 1,073,741,824 bytes, the verifier's `READ_LIMIT`, and prints a
+reason of at most 65,536 bytes: a longer one prints cut at the last whole character inside that bound,
+without the white space around it, and behind it the mark
+` [the reason is cut here: failure.txt holds N bytes, and the summary prints its first 65536]`.
+A `failure.txt` that is a symbolic link, a FIFO, a socket or another entry that is no regular file, or
+that holds more than the verifier's limit, ends the summary with exit 1, where the program read a link's
+target as the reason, read a
 dangling or looping link as no failure, waited on a FIFO and read a file of any length. Where that open
 finds no entry, the tool reads no failure only in an evidence directory that stands with no entry at the
 name, and an `EVIDENCE` that names no directory ends the summary with exit 1, where the program printed
 the summary of a lane with no failure. The tool reads each other file of the evidence that the
-lane's summary reads through that open as well, up to 1,073,741,824 bytes, the receipt verifier's
-`READ_LIMIT`; a file the lane's lines do not read is not opened. A `pins.txt`, a
+lane's summary reads through one open of its path that fails on a symbolic link at the name and returns
+at once for a FIFO, up to the same limit; a file the lane's lines do not read is not opened. A `pins.txt`, a
 `controls.txt` or a `run.txt` that is a symbolic link, a FIFO or a device whose open passes, or that holds
 more bytes, ends the summary with exit 1 and an empty standard output, where the program printed a
 link's target, read a dangling link as no file, waited on a FIFO and read a file of any length; one
