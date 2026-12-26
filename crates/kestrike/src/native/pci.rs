@@ -328,7 +328,7 @@ impl Command {
     ///
     /// # Errors
     ///
-    /// `TimedOut` where the bit read set at every read. `Unsupported` where the function lists no PCI Express capability, so that its pending transactions cannot be read. Otherwise the I/O error of a read, as of a `config` that ends ahead of the capability.
+    /// `TimedOut` where the bit read set at every read. `Unsupported` where the function shows no PCI Express capability, each case of which the doc of [`flr_capable`] names, so that its pending transactions cannot be read. Otherwise the I/O error of a read, as of a `config` that ends ahead of the capability.
     pub(crate) fn no_request_pending(&self) -> io::Result<()> {
         let Some(express) = pci_express(&self.config)? else {
             return Err(io::ErrorKind::Unsupported.into());
