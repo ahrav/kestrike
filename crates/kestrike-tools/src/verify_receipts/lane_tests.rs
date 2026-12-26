@@ -10,8 +10,7 @@ use std::process::Stdio;
 
 use super::fault::Fault;
 use super::lane::{
-    Arch, LANE_FEATURES_OFF, LANE_OPTIONS, LANE_VALUES, LaneRoot, attributes_hold, cfg_holds,
-    lane_values, no_scope, unweighed,
+    Arch, LANE_FEATURES_OFF, LANE_OPTIONS, LANE_VALUES, LaneRoot, lane_values, no_scope, unweighed,
 };
 use crate::control_text::placed_root;
 #[cfg(target_os = "linux")]
@@ -29,6 +28,14 @@ fn written(scratch: &Scratch, files: &[(&str, &[u8])]) {
 
 fn told(fault: &Fault) -> (&str, &str) {
     (fault.class(), fault.reason().to_str().unwrap())
+}
+
+fn cfg_holds(predicate: &str, arch: Arch) -> Result<bool, Fault> {
+    super::lane::cfg_holds("kestrike", predicate, arch)
+}
+
+fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
+    super::lane::attributes_hold("kestrike", attributes, arch)
 }
 
 fn both<T>(answer: impl Fn(Arch) -> Result<T, Fault>) -> (T, T) {
@@ -180,6 +187,28 @@ fn a_direct_path_attribute_whose_file_name_holds_target_arch_weighs_nothing() {
             assert_eq!(told(&fault).1, reason, "{text}");
             assert!(unweighed(&fault));
         }
+    }
+}
+
+#[test]
+fn a_measure_gate_written_in_a_comment_or_a_doc_literal_excludes_nothing() {
+    let holds = |text: &str| both(|arch| attributes_hold(text, arch));
+    let commented = [
+        "/// `#[cfg(feature = \"measure\")]` gates the binary.\n#[test]\n",
+        "/* #[cfg(feature = \"measure\")] */\n#[test]\n",
+    ];
+    for text in commented {
+        assert_eq!(holds(text), (true, true), "{text}");
+    }
+    let literal = "#[doc = \"#[cfg(feature = \\\"measure\\\")]\"]\n#[test]\n";
+    for arch in Arch::LANE {
+        let fault = attributes_hold(literal, arch).unwrap_err();
+        assert!(unweighed(&fault));
+        let reason = told(&fault).1;
+        assert!(
+            reason.starts_with("an attribute that is no cfg applies one: "),
+            "{reason}"
+        );
     }
 }
 
@@ -2154,6 +2183,9 @@ fn the_measure_feature_reads_false_and_its_gate_holds_in_the_test_build() {
         both(|arch| cfg_holds("not(any(test, feature = \"measure\"))", arch)),
         (false, false)
     );
+    assert_eq!(LANE_FEATURES_OFF, [(PACKAGE, "measure")]);
+    let other = super::lane::cfg_holds("kestrike-tools", "feature = \"measure\"", Arch::X86_64);
+    assert!(other.is_err_and(|fault| unweighed(&fault)));
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
     let mut manifests = vec![("Cargo.toml".to_owned(), read(crates.join("../Cargo.toml")))];
@@ -2168,7 +2200,7 @@ fn the_measure_feature_reads_false_and_its_gate_holds_in_the_test_build() {
     let own = manifests.iter().find(|(name, _)| name == OWN);
     let (_, own) = own.expect("the kestrike manifest");
     let declared = feature_table(&toml::de::DeTable::parse(own).unwrap().into_inner());
-    for feature in LANE_FEATURES_OFF {
+    for (_, feature) in LANE_FEATURES_OFF {
         assert!(declared.contains_key(feature), "{feature}");
     }
     assert!(manifests.len() > 8, "{}", manifests.len());
@@ -2323,7 +2355,8 @@ fn feature_table(
 }
 
 /// `enabled` returns the features that `asked` turn on under `table`: `asked` and each feature
-/// that an enabled feature lists, to a fixed point. An entry `dep:key`, `key/feature` or
+/// that an enabled feature lists, to a fixed point. An entry `key/feature` also turns on the
+/// feature named `key`, as Cargo does for a dependency feature with no `?`. An entry `dep:key` or
 /// `key?/feature` names no feature of the table.
 fn enabled(
     table: &std::collections::BTreeMap<String, Vec<String>>,
@@ -2331,16 +2364,18 @@ fn enabled(
 ) -> BTreeSet<String> {
     let (mut on, mut pending) = (BTreeSet::new(), asked);
     while let Some(entry) = pending.pop() {
-        if !entry.contains('/') && !entry.starts_with("dep:") && on.insert(entry.clone()) {
-            pending.extend(table.get(&entry).into_iter().flatten().cloned());
+        let named = match entry.split_once('/') {
+            Some((key, _)) if !key.ends_with('?') => key.to_owned(),
+            Some(_) => continue,
+            None => entry,
+        };
+        if !named.starts_with("dep:") && on.insert(named.clone()) {
+            pending.extend(table.get(&named).into_iter().flatten().cloned());
         }
     }
     on
 }
 
-/// `names_package` is true for a dependency entry that names `kestrike`: by its `package`, by
-/// its key, or by `workspace = true` under a key of `aliases`, the keys that the root's
-/// `[workspace.dependencies]` binds to the package.
 fn names_package(
     key: &str,
     spec: Option<&toml::de::DeTable<'_>>,
@@ -2350,13 +2385,12 @@ fn names_package(
         spec.and_then(|spec| spec.get(name))
             .map(toml::Spanned::get_ref)
     };
+    if matches!(field("workspace"), Some(toml::de::DeValue::Boolean(true))) {
+        return aliases.contains(key);
+    }
     match field("package") {
         Some(toml::de::DeValue::String(package)) => package.as_ref() == PACKAGE,
-        _ if key == PACKAGE => true,
-        _ => {
-            matches!(field("workspace"), Some(toml::de::DeValue::Boolean(true)))
-                && aliases.contains(key)
-        }
+        _ => key == PACKAGE,
     }
 }
 
@@ -2381,8 +2415,10 @@ fn turned_on(manifests: &[(String, String)]) -> Vec<String> {
     let package = feature_table(&own.expect("the kestrike manifest").1);
     let off = |asked: Vec<String>| -> Vec<String> {
         let on = enabled(&package, asked);
-        let held = LANE_FEATURES_OFF.iter().filter(|name| on.contains(**name));
-        held.map(|name| (*name).to_owned()).collect()
+        let held = LANE_FEATURES_OFF
+            .iter()
+            .filter(|(krate, name)| *krate == PACKAGE && on.contains(*name));
+        held.map(|(_, name)| (*name).to_owned()).collect()
     };
     let none = BTreeSet::new();
     let root = parsed.iter().find(|(name, _)| *name == "Cargo.toml");
@@ -2419,7 +2455,13 @@ fn turned_on(manifests: &[(String, String)]) -> Vec<String> {
         }
         let mut keys = BTreeSet::new();
         for (scope, holder) in holders {
-            for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            for kind in [
+                "dependencies",
+                "dev-dependencies",
+                "dev_dependencies",
+                "build-dependencies",
+                "build_dependencies",
+            ] {
                 let entries = table(holder, kind);
                 for (key, spec) in entries.into_iter().flat_map(|entries| entries.iter()) {
                     let key = key.get_ref().as_ref();
@@ -2550,5 +2592,55 @@ fn a_feature_the_lane_leaves_off_is_found_behind_a_default_a_dependent_and_a_mem
         });
         let found = on(&[root(aliased), own(wide), member(text)]);
         assert_eq!(found, expected, "{text}");
+    }
+}
+
+#[test]
+fn a_strong_entry_an_inherited_key_and_an_underscore_table_are_read_as_cargo_reads_them() {
+    let own = |features: &str| {
+        let text = format!("[package]\nname = \"kestrike\"\n\n[features]\n{features}");
+        (OWN.to_owned(), text)
+    };
+    let member = |text: &str| ("crates/member/Cargo.toml".to_owned(), text.to_owned());
+    let root = |text: &str| ("Cargo.toml".to_owned(), text.to_owned());
+    let named = |place: &str| vec![format!("{place} turns on measure")];
+    let keyed = "measure = []\nhelper = [\"dep:helper\", \"measure\"]\n";
+    let strong = format!("{keyed}timed = [\"helper/x\"]\ndefault = [\"timed\"]\n");
+    assert_eq!(
+        turned_on(&[own(&strong)]),
+        named("crates/kestrike/Cargo.toml: default")
+    );
+    let weak = format!("{keyed}timed = [\"helper?/x\"]\ndefault = [\"timed\"]\n");
+    assert_eq!(turned_on(&[own(&weak)]), Vec::<String>::new());
+
+    let plain = "measure = []\n";
+    let other =
+        "[workspace.dependencies]\nkestrike = { package = \"other\", path = \"crates/other\" }\n";
+    let inherits = "[dependencies]\nkestrike = { workspace = true, features = [\"measure\"] }\n";
+    assert_eq!(
+        turned_on(&[root(other), own(plain), member(inherits)]),
+        Vec::<String>::new()
+    );
+    let direct = "[workspace.dependencies]\nkestrike = { path = \"crates/kestrike\" }\n";
+    assert_eq!(
+        turned_on(&[root(direct), own(plain), member(inherits)]),
+        named("crates/member/Cargo.toml: dependencies.kestrike")
+    );
+
+    for (table, place) in [
+        ("[dev_dependencies]", "dev_dependencies.kestrike"),
+        ("[build_dependencies]", "build_dependencies.kestrike"),
+        (
+            "[target.'cfg(unix)'.dev_dependencies]",
+            "target.cfg(unix).dev_dependencies.kestrike",
+        ),
+    ] {
+        let text =
+            format!("{table}\nkestrike = {{ path = \"../kestrike\", features = [\"measure\"] }}\n");
+        assert_eq!(
+            turned_on(&[own(plain), member(&text)]),
+            named(&format!("crates/member/Cargo.toml: {place}")),
+            "{table}"
+        );
     }
 }

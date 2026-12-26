@@ -86,21 +86,21 @@ fn header() -> Header {
     }
 }
 
-type Ahead = Box<dyn FnMut(&[Value])>;
+pub(super) type Ahead = Box<dyn FnMut(&[Value])>;
 
 /// A journal double: the bytes appended, and how many of them a sync made durable.
 #[derive(Default)]
-struct Kept {
-    bytes: RefCell<Vec<u8>>,
-    durable: Cell<usize>,
+pub(super) struct Kept {
+    pub(super) bytes: RefCell<Vec<u8>>,
+    pub(super) durable: Cell<usize>,
     /// The next append lands this many bytes of its line and fails.
-    torn: Cell<Option<usize>>,
+    pub(super) torn: Cell<Option<usize>>,
     /// While set, a sync fails and the appended bytes stay undurable.
-    unsynced: Cell<bool>,
+    pub(super) unsynced: Cell<bool>,
     /// While set, a sync returns `Ok` and makes nothing durable: the control of the cases that read `durable`.
     idle: Cell<bool>,
     /// Runs at each sync's entry with the lines durable ahead of it. It reads nothing of the wrapper.
-    ahead: RefCell<Option<Ahead>>,
+    pub(super) ahead: RefCell<Option<Ahead>>,
 }
 
 impl Kept {
@@ -116,7 +116,7 @@ impl Kept {
     }
 }
 
-struct Journaled(Rc<Kept>);
+pub(super) struct Journaled(pub(super) Rc<Kept>);
 
 impl Journal for Journaled {
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {

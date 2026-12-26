@@ -9,15 +9,17 @@
 //! through `dlopen`.
 //!
 //! No case starts a runtime: each holds what a process shows without one,
-//! as its own comment states. The service's loop, its steps and its threads
-//! run against a started runtime alone, on the lab's host pair.
+//! as its own comment states. The ready line's case runs a `serve` to its
+//! end over `c_client/scripted.c`, a stand-in for the library whose start
+//! answers with no runtime behind it. The service's loop, its steps and its
+//! threads run against a started runtime alone, on the lab's host pair.
 //!
-//! The cases need `cc`, `readelf`, `/bin/sh` with `flock` and `sleep` on its
-//! default path, and the native install, and a target directory on a file
-//! system of the rule of owner's list that no other user can write, with
-//! the directories above it, under a mask that makes a directory so, and
-//! with no link in its path: the programs hold a key file and a state
-//! directory to that rule.
+//! The cases need `cc`, `readelf`, `/bin/sh` with `flock`, `kill` and `sleep`
+//! on its default path, a procfs at `/proc`, and the native install, and a
+//! target directory on a file system of the rule of owner's list that no
+//! other user can write, with the directories above it, under a mask that
+//! makes a directory so, and with no link in its path: the programs hold a
+//! key file and a state directory to that rule.
 //! They have no skip. The start's answer also needs a CPU below the native
 //! environment's limit on a core's number for the polling thread, as the
 //! `header` target's first program does, and the `stop` case a host whose
@@ -32,10 +34,15 @@ mod shipped;
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{self, ErrorKind, Read};
+use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{self, Command, Output, Stdio};
 use std::sync::OnceLock;
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// The words each program compiles and links under: C11, pedantic, each
 /// warning an error, `-O2`, a run path of the program's own directory, and
@@ -93,6 +100,173 @@ fn entries(directory: &Path) -> Vec<String> {
     let name = |entry: std::io::Result<fs::DirEntry>| entry.expect("an entry is read").file_name();
     let names = listed.map(|entry| name(entry).to_string_lossy().into_owned());
     names.collect::<BTreeSet<_>>().into_iter().collect()
+}
+
+/// The service linked against `c_client/scripted.c`, a stand-in for the
+/// library, each built under [`BUILD`] in the directory `own`: the stand-in
+/// under the library's file name, where the service's run path finds it.
+/// The stand-in's start answers with no runtime behind it, and its `poll`
+/// holds back the answer for the service's first line as a run's script says.
+fn scripted(own: &Path) -> PathBuf {
+    let source = |name: &str| shipped::crate_dir().join(name);
+    let compiler = || {
+        let mut compile = Command::new("cc");
+        compile.args(BUILD.split(' ')).arg("-I");
+        compile.arg(source("include"));
+        compile
+    };
+    let mut library = compiler();
+    library.args(["-shared", "-fPIC"]);
+    library.arg(source("tests/c_client/scripted.c"));
+    shipped::output(library.arg("-o").arg(own.join("libkestrike_c.so")));
+    let mut service = compiler();
+    service.arg(source("native/c_client.c")).arg("-o");
+    service.arg(own.join("c_client")).arg("-L").arg(own);
+    shipped::output(service.args(["-lkestrike_c", "-pthread"]));
+    own.join("c_client")
+}
+
+/// The bound of a line of the service, which its source states as `TOLD_MS`.
+fn bound() -> Duration {
+    let source = fs::read_to_string(shipped::crate_dir().join("native/c_client.c"));
+    let source = source.expect("the service's source is read");
+    let stated = source
+        .lines()
+        .find_map(|line| line.strip_prefix("#define TOLD_MS "));
+    let stated = stated.expect("the line of the bound").parse();
+    Duration::from_millis(stated.expect("the bound is a number"))
+}
+
+/// How far past its bound a late line is held: the service counts the time
+/// of a line in whole microseconds, and the stand-in cuts its half of the
+/// bound to a whole millisecond.
+const PAST: Duration = Duration::from_millis(10);
+/// How long one look at the notify socket waits for a datagram.
+const TURN: Duration = Duration::from_millis(50);
+/// How long a `serve` over the stand-in has to end.
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// What a `serve` over the stand-in left: its status, the lines of its
+/// standard output that hold a byte, its error stream, and each datagram
+/// that reached the notify socket.
+#[derive(Debug)]
+struct Served {
+    status: Option<i32>,
+    lines: Vec<String>,
+    err: String,
+    told: Vec<String>,
+}
+
+/// Sends the process `id` the service manager's stop, SIGTERM, through the
+/// shell's `kill`.
+fn stopped(id: u32) {
+    let mut kill = Command::new("/bin/sh");
+    kill.args(["-c", "kill -TERM \"$1\"", "sh"]);
+    shipped::output(kill.arg(id.to_string()));
+}
+
+/// Runs `service`, the service over the stand-in, with the scene's words as
+/// a service manager runs a unit: its notify socket is a datagram socket of
+/// this call's own, under the first free name of the abstract namespace
+/// among those of this process's id and a count, its standard output is a
+/// pipe that this call reads to its end, and the first datagram is answered
+/// with the stop. A run that told nothing is waited for with no stop: a
+/// start whose ready went unreported ends by itself.
+///
+/// Without `late`, the run's script is `inside`: the stand-in holds back
+/// its answer that standard output has room for a tenth of a second and
+/// fills nothing, so the `READY` line goes out that long behind its start.
+///
+/// With `late`, the run's script is `late`: the stand-in holds that answer
+/// back half the service's bound and then fills the pipe, between the
+/// service's wait for room and its write of the `READY` line. This call
+/// then reads one byte, the filler's first, which frees no room, and reads
+/// on only once `late` has passed on the monotonic clock since that byte.
+/// The service read its clock for the line ahead of the stand-in's half,
+/// so the line's write returns later than that half and `late` behind that
+/// read, whatever the host's load makes of either process.
+///
+/// # Panics
+///
+/// Panics where a step of the run fails, where the first byte of a late
+/// run is no filler's, with what the service left, and where the service
+/// is still up at [`LIMIT`], which ends it.
+fn served(scene: &Scene, service: &Path, late: Option<Duration>) -> Served {
+    let named = |count: u32| {
+        let name = format!("kestrike-c_client-{}-{count}", process::id());
+        let address = SocketAddr::from_abstract_name(&name).expect("an abstract name");
+        match UnixDatagram::bind_addr(&address) {
+            Ok(manager) => Some((name, manager)),
+            Err(error) if error.kind() == ErrorKind::AddrInUse => None,
+            Err(error) => panic!("the notify socket could not be bound: {error}"),
+        }
+    };
+    let (name, manager) = (0..).find_map(named).expect("one of the names is free");
+    let waits = manager.set_read_timeout(Some(TURN));
+    waits.expect("the notify socket's wait is set");
+    let (mut out, room) = io::pipe().expect("a pipe is made");
+    let mut run = Command::new(service);
+    run.args(scene.words(&scene.key)).env_clear();
+    run.env("NOTIFY_SOCKET", format!("@{name}"));
+    let script = if late.is_some() { "late" } else { "inside" };
+    run.env("KESTRIKE_SCRIPT_READY", script);
+    run.stdin(Stdio::null()).stdout(room).stderr(Stdio::piped());
+    let mut unit = run.spawn().expect("the service starts");
+    // The command holds the pipe's write end, and the pipe ends only without it.
+    drop(run);
+    if let Some(late) = late {
+        let mut first = [0];
+        if out.read_exact(&mut first).is_err() || first != *b"\n" {
+            let _ = unit.kill();
+            let left = unit.wait_with_output().expect("the service is waited for");
+            panic!("no filler stood ahead of the line, which began {first:?}: {left:?}");
+        }
+        let held = Instant::now();
+        while held.elapsed() < late {
+            thread::sleep(late.saturating_sub(held.elapsed()));
+        }
+    }
+    let rest = thread::spawn(move || {
+        let mut text = Vec::new();
+        out.read_to_end(&mut text).map(|_| text)
+    });
+    let (began, mut told, mut datagram) = (Instant::now(), Vec::new(), [0; 64]);
+    let mut heard = |manager: &UnixDatagram| {
+        let length = manager.recv(&mut datagram).ok()?;
+        told.push(String::from_utf8_lossy(&datagram[..length]).into_owned());
+        Some(told.len())
+    };
+    let status = loop {
+        if heard(&manager) == Some(1) {
+            stopped(unit.id());
+        }
+        let ended = unit.try_wait().expect("the service is waited for");
+        if let Some(status) = ended {
+            break status;
+        }
+        if began.elapsed() > LIMIT {
+            let _ = unit.kill();
+            panic!("the service was still up {LIMIT:?} behind its line");
+        }
+    };
+    // The service has ended, so the socket's queue holds every datagram it sent.
+    let still = manager.set_nonblocking(true);
+    still.expect("the notify socket's wait is taken off");
+    while heard(&manager).is_some() {}
+    let text = rest.join().expect("the reader ends");
+    let text = text.expect("the service's standard output is read");
+    let lines = String::from_utf8_lossy(&text);
+    let lines = lines.lines().filter(|line| !line.is_empty());
+    let mut err = String::new();
+    let mut stream = unit.stderr.take().expect("the error stream's pipe");
+    let read = stream.read_to_string(&mut err);
+    read.expect("the service's error stream is read");
+    Served {
+        status: status.code(),
+        lines: lines.map(str::to_owned).collect(),
+        err,
+        told,
+    }
 }
 
 /// A whole command line of `serve`, with a scene's three paths for `STATE`,
@@ -258,7 +432,8 @@ mod program {
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
-        OTHER, PROBE, STATED, Scene, client, entries, keyed, ran, reload, shipped, symlink, valued,
+        OTHER, PAST, PROBE, STATED, Scene, Served, bound, client, entries, keyed, ran, reload,
+        scripted, served, shipped, symlink, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -452,6 +627,53 @@ mod program {
         let wide = ended("--state: a mode of its path is open to another user");
         assert_eq!(ran(client(), &words), wide);
         scene.kept(&all[..3], "a state directory its group can write");
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// The service tells the service manager that it is ready only behind
+    /// a `READY` line whose write and flush returned inside the line's
+    /// bound, one bound over its wait for room and its write. Both runs
+    /// are a `serve` over the stand-in for the library, whose start
+    /// answers with no runtime behind it, as a unit whose notify socket
+    /// the case reads. In the control the stand-in holds the answer that
+    /// standard output has room back a tenth of a second, so the line goes
+    /// out far inside the bound and far past a bound of as many
+    /// microseconds: the datagram `READY=1` follows, and behind the stop
+    /// that answers it the `end` record reads `ready=true`. In the late
+    /// run the stand-in holds that answer back half the bound and then
+    /// fills the pipe at standard output, between the service's wait for
+    /// room and its write, and the case reads the pipe on only once the
+    /// other half has passed: the wait and the write each stay inside the
+    /// bound, and the two together pass it. That line goes out whole, past
+    /// its bound, and its start ends as one whose ready went unreported: no
+    /// datagram, no wait for a stop, status 1 and an `end` record of
+    /// `ready=false`. The control's status follows the host's counts of
+    /// free hugepages, so the case leaves it unread, and its line rests on
+    /// a service that runs from its read of the clock to the flush's return
+    /// inside the bound.
+    #[test]
+    fn the_service_manager_is_told_ready_only_behind_a_line_that_went_out_inside_its_bound() {
+        let scene = Scene::made();
+        let service = scripted(&scene.own);
+        let recorded = |pair: &str| {
+            let end = fs::read_to_string(scene.state.join("end"));
+            let end = end.expect("the end record is read");
+            end.lines().any(|held| held == pair)
+        };
+        let lined = |run: &Served| {
+            run.lines
+                .first()
+                .is_some_and(|line| line.starts_with("READY "))
+        };
+        let control = served(&scene, &service, None);
+        assert_eq!(control.told, ["READY=1"], "the control: {control:?}");
+        assert!(lined(&control), "the control's line: {control:?}");
+        assert!(recorded("ready=true"), "the control's record: {control:?}");
+        let late = served(&scene, &service, Some(bound() / 2 + PAST));
+        assert_eq!(late.told, [""; 0], "a late line was told: {late:?}");
+        assert!(lined(&late), "the late line: {late:?}");
+        assert!(recorded("ready=false"), "the late start's record: {late:?}");
+        assert_eq!((late.status, late.err.as_str()), (Some(1), ""));
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 

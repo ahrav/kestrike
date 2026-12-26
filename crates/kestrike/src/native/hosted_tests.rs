@@ -18,7 +18,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -30,10 +30,10 @@ use super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
 use super::ena::PortError;
 use super::hosted::runtime::HELD_IN_REACH;
 use super::hosted::{
-    ACCEPTS, Counts, Credential, Failure, Free, Given, Kind, Locked, PrincipalKey, START_WORDS,
-    Slot, Start, StartError, Step, Stream, Streams, Unserved, answered, check,
-    credential as credential_of, free_hugepages, native, native_stages, notified, parse,
-    run_client, served_run, within,
+    ACCEPTS, Counts, Credential, Failure, Free, Given, HANDOFF, HELPERS, Kind, Locked,
+    PrincipalKey, START_WORDS, Slot, Start, StartError, Step, Stream, Streams, UNBLOCKED, Unserved,
+    answered, check, credential as credential_of, free_hugepages, native, native_stages, notified,
+    parse, printed, run_client, served_run, within,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::record_step::{RecordStep, SCRIPT, Script};
@@ -62,6 +62,10 @@ const UNENDED: &str =
 const DRAINED: &str = "native::hosted_tests::a_served_start_over_a_pipe_that_is_read_prints_both_lines_and_ends_at_zero";
 const LOGGED: &str =
     "native::hosted_tests::the_environment_s_native_log_goes_out_behind_the_end_record";
+const MASKED: &str =
+    "native::hosted_tests::a_served_start_writes_each_line_with_the_write_signals_blocked";
+/// The libtest ID of the case that reads the list of the lines' helpers' handles, under which a child process runs its body, so the list holds that case's helpers alone.
+const KEPT_HELPERS: &str = "native::hosted_tests::a_lines_helper_s_handle_is_kept_from_its_start_and_no_call_joins_a_helper_inside_its_write";
 /// The libtest IDs of the cases with a start that parks its thread for good, or that a wrong form of the rule parks, under which a child process runs each body, so a parked thread ends with that process.
 const HELD_SERVE: &str =
     "native::hosted_tests::a_serve_whose_counts_do_not_return_or_whose_release_holds_ends_at_one";
@@ -509,8 +513,9 @@ fn run_scene(
 }
 
 /// A start's words give every field of the bring-up cases' configuration,
-/// and each step refuses a missing, repeated, unknown or malformed word and
-/// a state directory or mappings file that is no absolute path.
+/// and each step refuses a missing, repeated, unknown or malformed word, a
+/// deadline word of zero and a state directory or mappings file that is no
+/// absolute path.
 #[test]
 fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     let state = Path::new("/var/lib/kestrike/client/state");
@@ -586,6 +591,9 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
         ("--engine-bytes", "16M"),
         ("--port", "70000"),
         ("--recovery-ms", "1s"),
+        // A watched deadline of zero, which each of the two words refuses as the hosted configuration refuses its field.
+        ("--recovery-ms", "0"),
+        ("--teardown-ms", "0"),
         ("--no-iommu", "maybe"),
     ] {
         let refused = with(name, value).expect_err("a word outside its grammar");
@@ -720,11 +728,6 @@ fn each_number_of_the_client_s_words_is_read_in_its_one_decimal_spelling() {
     }
 }
 
-/// Each value a word admits gives its own field: the largest batch, the
-/// 1 GiB page, a host that may run without an IOMMU, each pool kind by its
-/// name, the receive ring's bound from the packet receive pool wherever it
-/// stands among the pools and zero where the words name none, and the
-/// peers in the order given.
 #[test]
 fn each_admitted_value_of_a_word_gives_its_own_field() {
     let state = Path::new("/var/lib/kestrike/client/state");
@@ -732,12 +735,20 @@ fn each_admitted_value_of_a_word_gives_its_own_field() {
         ("--batch", "65535"),
         ("--page", "1G"),
         ("--no-iommu", "allowed"),
+        ("--recovery-ms", "1000"),
+        ("--teardown-ms", "1000"),
     ];
     let (_, start) = start_with("serve", state, ROUTED, &changed);
     assert_eq!(start.batch, 65535);
     assert_eq!(start.page, HugepageSize::OneGiB);
     assert!(start.dma.allow_no_iommu);
     assert!(!start_of("serve", state, ROUTED).1.dma.allow_no_iommu);
+    assert_eq!(start.recovery, Duration::from_millis(1000));
+    assert_eq!(start.teardown, Duration::from_millis(1000));
+    // The configuration a start launches with holds both deadlines as the words gave them.
+    let dataplane = start.hosted(&credential()).dataplane;
+    assert_eq!(dataplane.recovery, Duration::from_millis(1000));
+    assert_eq!(dataplane.teardown, Duration::from_millis(1000));
 
     let good = words("serve", state, ROUTED);
     let pools_at = good.iter().position(|word| word == "--pool").unwrap();
@@ -4683,6 +4694,375 @@ fn a_bound_past_the_clock_s_range_answers_none_and_runs_no_job() {
     assert!(!ran.load(Ordering::SeqCst), "the job did not run");
 }
 
+/// Whether `reached` became true inside [`DEADLINE`], asked once a
+/// millisecond.
+pub(crate) fn reaches(mut reached: impl FnMut() -> bool) -> bool {
+    let began = Instant::now();
+    while !reached() {
+        if began.elapsed() >= DEADLINE {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    true
+}
+
+/// The signals a write can be answered with, which a lines' helper blocks
+/// on itself.
+const WRITE_SIGNALS: [libc::c_int; 3] = [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU];
+
+/// Which of [`WRITE_SIGNALS`] the calling thread's mask blocks, in their
+/// order.
+fn write_signals_masked() -> [bool; 3] {
+    let mut mask = std::mem::MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: with a null new set `pthread_sigmask` only reads the calling thread's mask into `mask`, which is writable storage for one `sigset_t`, and `sigismember` reads that storage behind the read.
+    unsafe {
+        let read = libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), mask.as_mut_ptr());
+        assert_eq!(read, 0, "the thread's mask reads");
+        WRITE_SIGNALS.map(|signal| libc::sigismember(mask.as_ptr(), signal) == 1)
+    }
+}
+
+/// What a masked stream took: the bytes of each write, with which of
+/// [`WRITE_SIGNALS`] the writing thread's mask blocked inside that write.
+type Masks = Arc<Mutex<Vec<(Vec<u8>, [bool; 3])>>>;
+
+/// A stream that keeps what it is written and reads, inside each write,
+/// the mask of the thread that makes it.
+struct Masked(Masks);
+
+impl std::io::Write for Masked {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let write = (bytes.to_vec(), write_signals_masked());
+        self.0.lock().unwrap().push(write);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// In a process of its own, a served start whose starter has SIGXFSZ,
+/// SIGPIPE and SIGTTOU unblocked makes each write of a line with all
+/// three blocked on the writing thread: the ready line, on its helper,
+/// and the end line, on the helper of the last lines. Each stream reads
+/// the mask inside its `write`, and the starter reads its own mask behind
+/// the start: the three are as open on it as they were.
+///
+/// The case rejects a helper that keeps the mask it was started with,
+/// which is its starter's: its write of a line is then answered with a
+/// signal whose default action stops or ends the process. It rejects a
+/// start that blocks the three on its starter for its helpers to inherit
+/// as well: a host's own thread would keep them blocked behind the start.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_served_start_writes_each_line_with_the_write_signals_blocked() {
+    crate::exact_child::run(MASKED, DEADLINE, || {
+        let state = scratch("masked");
+        let (manager, socket) = manager(&state);
+        for signal in WRITE_SIGNALS {
+            let open = crate::net::serving::only(signal);
+            // SAFETY: `open` is an initialized set and a null old mask is valid.
+            let opened =
+                unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()) };
+            assert_eq!(opened, 0, "signal {signal} is open on the starter");
+        }
+        let unblocked = write_signals_masked();
+        assert_eq!(unblocked, [false; 3], "the premise: the starter's mask");
+        let stop = std::thread::spawn(move || {
+            let mut datagram = [0; 64];
+            let read = manager.recv(&mut datagram).expect("the unit reports ready");
+            assert_eq!(&datagram[..read], b"READY=1");
+            stop_the_unit();
+        });
+        let taken = Masks::default();
+        let stream = || -> Stream { Box::new(Masked(Arc::clone(&taken))) };
+        let (out, err) = (stream(), stream());
+        let read = scripted(&served_counts());
+        let status = serve_over(&state, read, Some(&socket), Streams { out, err });
+        let behind = write_signals_masked();
+        assert_eq!(behind, [false; 3], "the starter's mask behind the start");
+        stop.join().expect("the manager's thread saw ready");
+        assert_eq!(status, 0);
+        let taken = taken.lock().unwrap();
+        let line = |(bytes, masked): &(Vec<u8>, [bool; 3])| {
+            let word = bytes.split(|byte| *byte == b' ').next();
+            (
+                String::from_utf8_lossy(word.unwrap_or_default()).into_owned(),
+                *masked,
+            )
+        };
+        let lines: Vec<(String, [bool; 3])> = taken.iter().map(line).collect();
+        let blocked = [
+            ("READY".to_owned(), [true; 3]),
+            ("END".to_owned(), [true; 3]),
+        ];
+        assert_eq!(lines, blocked, "each line's word and its writer's mask");
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+/// A line whose helper cannot block the write signals is not written and
+/// counts as one that did not go out: `printed` answers `TimedOut`, the
+/// stream took no byte and does not come back. The seam `UNBLOCKED`
+/// refuses the block for the first call's helper alone, so the second
+/// call is the control: its helper blocks the three, writes the line
+/// whole with them blocked and gives the stream back.
+///
+/// The case rejects a helper that writes whatever its mask is.
+#[test]
+fn a_line_whose_helper_cannot_block_the_write_signals_is_not_written() {
+    let taken = Masks::default();
+    let stream = || -> Option<Stream> { Some(Box::new(Masked(Arc::clone(&taken)))) };
+    let line = || "READY\n".to_owned();
+    let mut slot = stream();
+    UNBLOCKED.set(true);
+    let unwritten = printed(&mut slot, line(), DEADLINE).map_err(|error| error.kind());
+    assert_eq!(unwritten, Err(std::io::ErrorKind::TimedOut));
+    assert!(slot.is_none(), "the stream does not come back");
+    assert_eq!(*taken.lock().unwrap(), [], "nothing is written");
+    let mut slot = stream();
+    let written = printed(&mut slot, line(), DEADLINE).map_err(|error| error.kind());
+    assert_eq!(
+        written,
+        Ok(()),
+        "the control: a helper that blocks the three"
+    );
+    assert!(slot.is_some(), "the control's stream comes back");
+    let whole = [(line().into_bytes(), [true; 3])];
+    assert_eq!(*taken.lock().unwrap(), whole, "the control's line");
+}
+
+/// What the two steps of a handoff's case share.
+#[derive(Default)]
+struct Order {
+    /// The kernel's ID of the helper's thread, and 0 until its write ran.
+    helper: AtomicI32,
+    /// The thread that ran the stream's write.
+    writer: Mutex<Option<std::thread::ThreadId>>,
+    /// Whether the helper came to its send inside the bound.
+    sending: AtomicBool,
+    /// Whether the starter's wait has ended.
+    waited: AtomicBool,
+}
+
+/// A stream that takes every byte and tells, where it is dropped, which
+/// thread dropped it. With an `order`, its write sets its helper's step
+/// of the handoff: the helper says that it came to its send and holds
+/// that send until the starter's wait has ended. It stays runnable while
+/// it holds, so its thread reads as sleeping only inside its send.
+struct Handed {
+    order: Option<Arc<Order>>,
+    dropped: mpsc::Sender<std::thread::ThreadId>,
+}
+
+impl std::io::Write for Handed {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let Some(order) = self.order.clone() else {
+            return Ok(bytes.len());
+        };
+        *order.writer.lock().unwrap() = Some(std::thread::current().id());
+        // SAFETY: `gettid` takes no argument.
+        let helper = unsafe { libc::gettid() };
+        order.helper.store(helper, Ordering::SeqCst);
+        HANDOFF.set(Some(Box::new(move || {
+            order.sending.store(true, Ordering::SeqCst);
+            let began = Instant::now();
+            while !order.waited.load(Ordering::SeqCst) && began.elapsed() < DEADLINE {
+                std::thread::yield_now();
+            }
+        })));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for Handed {
+    fn drop(&mut self) {
+        // The case has gone on where it failed: its end of the channel is closed then.
+        let _ = self.dropped.send(std::thread::current().id());
+    }
+}
+
+/// The state of this process's thread `thread` as `/proc` shows it: the
+/// letter behind the thread's name in its `stat`, and `None` for a thread
+/// that has exited.
+fn thread_state(thread: i32) -> Option<char> {
+    let stat = std::fs::read_to_string(format!("/proc/self/task/{thread}/stat")).ok()?;
+    let state = stat.rsplit_once(") ")?.1.chars().next()?;
+    (!matches!(state, 'Z' | 'X')).then_some(state)
+}
+
+/// The starter's step of a handoff's case: it says that its wait has
+/// ended, which lets the helper go on to its send, and returns, which
+/// drops the starter's end of the channel, only once that send has come:
+/// the helper's thread sleeps inside a send that waits for its taker, or
+/// has exited behind a send that returned. A helper that came to its
+/// send past the bound sends nothing and exits as well.
+fn waited(order: &Arc<Order>) -> Box<dyn FnOnce()> {
+    let order = Arc::clone(order);
+    Box::new(move || {
+        order.waited.store(true, Ordering::SeqCst);
+        let sent = reaches(|| {
+            let helper = order.helper.load(Ordering::SeqCst);
+            let sending = order.sending.load(Ordering::SeqCst);
+            helper != 0 && thread_state(helper).is_none_or(|state| sending && state == 'S')
+        });
+        assert!(sent, "the helper neither stands in its send nor has exited");
+    })
+}
+
+/// A stream whose result the helper sends behind the end of the starter's
+/// wait and ahead of the drop of the starter's end of the channel is
+/// dropped by the helper, the thread that wrote it, and not by the
+/// starter, which waits on a stream inside its bound alone.
+///
+/// The two steps of the seam `HANDOFF` hold the order. The helper comes
+/// to its send inside the bound and holds there until the starter says
+/// that its wait has ended; the starter then keeps its end of the channel
+/// until the helper's thread sleeps inside its send or has exited
+/// ([`waited`]). Where a helper came to its send past its bound, it sent
+/// nothing, and the case tries again with twice the bound.
+///
+/// The case rejects a channel with a buffered place: the send then
+/// returns with no taker, the helper exits, and the starter drops the
+/// stream with its end of the channel.
+#[test]
+fn a_stream_whose_result_is_sent_behind_the_wait_s_end_is_dropped_by_its_helper() {
+    let starter = std::thread::current().id();
+    let mut bound = Duration::from_millis(50);
+    let (writer, dropper) = loop {
+        let order = Arc::new(Order::default());
+        let (dropped, drops) = mpsc::channel();
+        let handed = Handed {
+            order: Some(Arc::clone(&order)),
+            dropped,
+        };
+        let mut slot: Option<Stream> = Some(Box::new(handed));
+        HANDOFF.set(Some(waited(&order)));
+        let untaken = printed(&mut slot, "READY\n".to_owned(), bound).map_err(|error| error.kind());
+        assert_eq!(untaken, Err(std::io::ErrorKind::TimedOut));
+        assert!(slot.is_none(), "the stream does not come back");
+        let dropper = drops.recv_timeout(DEADLINE).expect("the stream's drop");
+        if order.sending.load(Ordering::SeqCst) {
+            break (*order.writer.lock().unwrap(), dropper);
+        }
+        bound *= 2;
+        assert!(bound < DEADLINE, "no helper came to its send in time");
+    };
+    assert_ne!(dropper, starter, "the starter dropped the stream");
+    assert_eq!(Some(dropper), writer, "the helper that wrote it drops it");
+}
+
+/// The control of the handoff: a stream whose write and flush returned
+/// and whose result the starter's wait took inside the bound is back with
+/// the starter, undropped, and the starter drops it.
+#[test]
+fn a_stream_whose_result_the_starter_took_inside_the_bound_is_the_starter_s_to_drop() {
+    let (dropped, drops) = mpsc::channel();
+    let handed = Handed {
+        order: None,
+        dropped,
+    };
+    let mut slot: Option<Stream> = Some(Box::new(handed));
+    let taken = printed(&mut slot, "READY\n".to_owned(), DEADLINE).map_err(|error| error.kind());
+    assert_eq!(taken, Ok(()));
+    assert!(slot.is_some(), "the stream is back with the starter");
+    let undropped = Err(mpsc::TryRecvError::Empty);
+    assert_eq!(drops.try_recv(), undropped, "no thread dropped it");
+    drop(slot);
+    let starter = std::thread::current().id();
+    assert_eq!(drops.try_recv(), Ok(starter), "the starter drops it");
+}
+
+/// A stream whose write says that it began and then returns only on its
+/// case's word or once the case has dropped the word's sender, as a case
+/// that failed does. The write has no clock of its own: a call that
+/// waited for it stays with it, and the case then ends at the deadline of
+/// its process.
+struct Held {
+    began: mpsc::Sender<()>,
+    release: mpsc::Receiver<()>,
+    returned: Arc<AtomicBool>,
+}
+
+impl std::io::Write for Held {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        // A case that failed has dropped its ends: the write then returns at once.
+        let _ = self.began.send(());
+        let _ = self.release.recv();
+        self.returned.store(true, Ordering::SeqCst);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// In a process of its own, whose list of helpers' handles holds this
+/// case's helpers alone: the handle of a lines' helper stands in the list
+/// behind the call that started it, for a helper whose job has returned
+/// and for one that still stands inside its write. No call joins a helper
+/// inside its write: the call that started it returns at its bound and a
+/// later call returns as well, each while the write stands. Once the
+/// write has returned, a join takes both handles the list still holds.
+///
+/// The case rejects a handle dropped where its thread starts, which
+/// detaches a thread that may be exiting, and a call that joins every
+/// handle it holds.
+#[test]
+fn a_lines_helper_s_handle_is_kept_from_its_start_and_no_call_joins_a_helper_inside_its_write() {
+    crate::exact_child::run(KEPT_HELPERS, DEADLINE, || {
+        let line = || "READY\n".to_owned();
+        let taking = || -> Option<Stream> { Some(Box::new(Masked(Masks::default()))) };
+        assert_eq!(HELPERS.keep([]), 0, "the premise: the list is empty");
+        let mut slot = taking();
+        printed(&mut slot, line(), DEADLINE).expect("the line goes out");
+        assert_eq!(HELPERS.keep([]), 1, "a helper whose job has returned");
+        assert!(reaches(|| HELPERS.unfinished() == 0), "that helper ends");
+        let (began, entered) = mpsc::channel();
+        let (word, release) = mpsc::channel();
+        let returned = Arc::new(AtomicBool::new(false));
+        let held = Held {
+            began,
+            release,
+            returned: Arc::clone(&returned),
+        };
+        let mut slot: Option<Stream> = Some(Box::new(held));
+        let late =
+            printed(&mut slot, line(), Duration::from_millis(50)).map_err(|error| error.kind());
+        assert_eq!(late, Err(std::io::ErrorKind::TimedOut));
+        let inside = entered.recv_timeout(DEADLINE);
+        assert_eq!(inside, Ok(()), "the helper stands inside its write");
+        let mut slot = taking();
+        printed(&mut slot, line(), DEADLINE).expect("a later line goes out");
+        assert!(
+            !returned.load(Ordering::SeqCst),
+            "both calls returned while the write stood"
+        );
+        // The first helper had ended, so the second call joined it; the list holds the second and the third.
+        assert_eq!(HELPERS.keep([]), 2, "the helper inside its write is kept");
+        assert!(HELPERS.unfinished() >= 1, "and it has not finished");
+        drop(word);
+        assert!(reaches(|| HELPERS.unfinished() == 0), "both helpers end");
+        let mut joined = 0;
+        HELPERS.join_finished(|outcome| {
+            joined += 1;
+            kept_threads::forget_payload(outcome);
+        });
+        assert_eq!(joined, 2, "a join takes each finished helper's handle");
+        assert_eq!(HELPERS.keep([]), 0, "the list is empty behind the join");
+    });
+}
+
 /// A served start whose ready goes unreported while its error stream is a
 /// pipe with no room that nothing reads: the start ends with the failed
 /// verdict, its end record is published though the line that says why
@@ -5028,11 +5408,13 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 /// alone and an end record that reads no stage: more than one peer, a base
 /// port whose source ports pass the port numbers, a relative hugepage
 /// directory, a budget of one byte, which the entries' debit passes, no
-/// `read-response` pool, a recovery or a teardown deadline of zero, and a
+/// `read-response` pool, and a
 /// reserve at the receive pool's count, which
 /// the bring-up's own view stage refused behind the first stages. Words
 /// that give the arena no valid configuration read the arena's stage, as
-/// the bring-up names an invalid arena, with no stage called either.
+/// the bring-up names an invalid arena, with no stage called either. A
+/// deadline word of zero is no row here: the words' reader refuses it, so
+/// it reaches no check of the configuration.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -5048,7 +5430,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         }
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
-    let rows: [(&str, Words, &str, &str); 12] = [
+    let rows: [(&str, Words, &str, &str); 10] = [
         ("two peers", Box::new(peers), "unstarted", "Config(Peers)"),
         (
             "a shard number of zero",
@@ -5110,26 +5492,6 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "8")])),
             "unstarted",
             "Config(Endpoint(Receive(Reserve)))",
-        ),
-        (
-            "a recovery deadline of no time, which the words' parser gives no start",
-            Box::new(|state| {
-                let (kind, mut start) = start_of("serve", state, ROUTED);
-                start.recovery = Duration::ZERO;
-                (kind, start)
-            }),
-            "unstarted",
-            "Config(Recovery)",
-        ),
-        (
-            "a teardown deadline of no time, which the words' parser gives no start",
-            Box::new(|state| {
-                let (kind, mut start) = start_of("serve", state, ROUTED);
-                start.teardown = Duration::ZERO;
-                (kind, start)
-            }),
-            "unstarted",
-            "Config(Teardown)",
         ),
         (
             "no valid arena",
