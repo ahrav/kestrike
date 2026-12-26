@@ -2019,23 +2019,21 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   that states why the run failed, and `kestrike-soak: remedy:` with the one act the failure asks for. The act
   is one of three. The run proves nothing and runs again (`Inconclusive`, `Interrupted`, `NeverServing`),
   once this process has exited and with a receipt path of its own, since a run that concludes at the same
-  receipt path replaces the receipt. A root slot whose read failed, `SlotUnreadable`, runs again the
-  same way only where the `soak-store` of this state directory is the one that last attached the volume,
-  neither restored, copied in nor made anew since: the run compared no root of the volume with the session it
-  took from that store, and where that is not established its act is the one of a stale session. Both
-  receipts are kept, since a pass of the second run does not explain the first run's failed read, and the
-  volume goes out of use where a second run ends `SlotUnreadable` as well. A failed receipt line beside a
-  withdrawal keeps the volume. A
-  named step comes first: a format mismatch, a blank device under a committed label, whose act asks for one
-  more run, under the same condition on the `soak-store`, ahead of a restore or a replacement, a stale session, whose
+  receipt path replaces the receipt. A
+  named step comes first: a format mismatch, a blank device under a committed label, a stale session, whose
   act is to restore the `soak-store` of the state directory that last attached the volume or to bind a
   replacement, and a failed receipt line with no withdrawal beside it, whose act is to clear the cause its
   line names (room on the receipt's file system, a receipt that is writable, a reader on the receipt's pipe)
   and to run again once the process has exited, with a receipt path of its own where the receipt is a file: a
-  run at the same path replaces what this run wrote, and it is refused while the partial receipt stands. For every other failure the receipt and the volume stay as they stand until someone has read them,
+  run at the same path replaces what this run wrote, and it is refused while the partial receipt stands. A
+  failed receipt line beside a withdrawal keeps the volume, as every other
+  failure does. For every other failure the receipt and the volume stay as they stand until someone has read them,
   and so does a partial receipt beside the receipt:
   start no run, release, bind or zeroing on the volume, and escalate to `{escalation_owner}` with the three
-  lines, the receipt and that partial receipt. A partial receipt that the run made holds the run's lines, and
+  lines, the receipt and that partial receipt. A root slot whose read failed, `SlotUnreadable`, is such a
+  failure, and the step of a blank device names no run: neither run compared a root of the volume with the
+  session it took from its `soak-store`, and under a store one attempt behind the volume the next run can pass
+  that comparison and rewrite both root slots. A partial receipt that the run made holds the run's lines, and
   the receipt's name then holds what stood before the run: a line
   `kestrike-soak: this run's receipt is not confirmed as its whole receipt`,
   ahead of the three lines of such a failure or of an error, says that the
