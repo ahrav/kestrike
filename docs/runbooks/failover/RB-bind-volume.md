@@ -433,7 +433,16 @@ statements, and what does not:
   1,000 processes and 282 s for each 100,000 descriptors above the 90. That is a fit and no run: the longest row
   that answered took 83.5 s, and the longest refusal 232.7 s. The two counts step 3 names for it,
   `cat /proc/sys/fs/file-nr` and `ls -d /proc/[0-9]* | wc -l`, ran once each on one aarch64 host (Linux 6.12) as an
-  unprivileged user and printed `1632 0 9223372036854775807` and `411`; they ran 0 times on a cache host.
+  unprivileged user and printed `1632 0 9223372036854775807` and `411`; they ran 0 times on a cache host. A later
+  run timed one closing pass of each reading with the check's code as it stands at revision 51, and no wait and no
+  bind: on one aarch64 host with 16 vCPUs (Linux 6.12), as an unprivileged user, over the process table of a PID
+  namespace of that user's session planted with sleeping processes of one thread whose descriptors stood on
+  `/dev/null`, with no ring, 20 passes a row. At 405 processes with 8,800 planted descriptors a ring pass's closing
+  pass took 43.1 ms, 42.7 to 47.0, and the walk's 26.3 ms, 26.2 to 26.4; at 1,005 with 70,000 they took 315.1 ms,
+  312.9 to 325.2, and 193.6 ms, 188.7 to 196.1. The ring pass's times stand under the fit above. The walk's stand
+  above it: a closing pass of the walk reads the table under the ID of a process that shows no thread from before
+  the walk once more, so over processes of one thread its time follows the descriptors too, which the fit's 40
+  microseconds a process leave out.
 - The count: the tool's own sequence (`recount` in `bind/count.rs`, through the kernel's block device requests)
   ran as root on one loop device of 64 MiB with 512-byte blocks and one partition, attached read-only, on one
   aarch64 host (Linux 6.18.62): 31 steps, each with its expected line written ahead of it, 31 as expected.
@@ -1636,14 +1645,19 @@ What the read does not see:
     three, and the time of up to 900 passes comes on top, which the check's code does not bound. A pass's time
     follows the host's table: in the rows of What has been run a ring pass, which the first and the third reading
     make, took about 10 microseconds for each process and 4.7 for each open descriptor, and the walk's pass about 40
-    for each process. So on a host that holds many open descriptors the passes outweigh the waits, and by the fit of
+    for each process. By the later run recorded there, the walk's closing pass over processes of one thread follows
+    the descriptors as well: it took 26.3 ms on 405 processes with 8,800 descriptors and 193.6 ms on 1,005 with
+    70,000, where 40 microseconds a process give 16.2 ms and 40.2 ms. So on a host that holds many open descriptors the passes outweigh the waits, and by the fit of
     those rows a check whose three readings each run to their last window takes 122 s on 400 processes with 8,800
-    descriptors, 307 s on 1,000 with 70,000 and 522 s on 2,000 with 140,000. The tool makes that check again
+    descriptors, 307 s on 1,000 with 70,000 and 522 s on 2,000 with 140,000. With the walk's 300 passes at the
+    later run's times, the first two of those are 3 s and 46 s longer, and no run timed the walk's pass on the
+    third table. The tool makes that check again
     where a device event fell between its two loop readings or a reading of the processes ended on a listing,
     through four whole checks in all, and it waits 10 seconds ahead of each check that follows a listing, three
     waits at the most (the items on the two listing labels and on `what=loops` above). So the fit of the second
     check's closing windows, where each of its four checks runs to its last window, is four times those times,
-    488 s, 1,228 s and 2,088 s, and with its three waits 518 s, 1,258 s and 2,118 s. The first check, which makes
+    488 s, 1,228 s and 2,088 s, and with its three waits 518 s, 1,258 s and 2,118 s, and the later run's times for
+    the walk add four times their 3 s and 46 s to the first two. The first check, which makes
     no closing pass and can be made four times with three waits of its own as well, 30 s, the rounds of each
     reading and the bind's other steps come on top, and no run timed them. A site sets `{bind_wait}` at or above
     the fit of four checks and three waits for the largest table of its
