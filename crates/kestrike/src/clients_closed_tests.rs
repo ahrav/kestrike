@@ -418,7 +418,7 @@ fn words(line: &str) -> Option<Vec<&str>> {
     Some(found)
 }
 
-fn unread(path: &str, manifest: &str) -> Option<String> {
+fn unread(path: &str, manifest: &str, root: bool) -> Option<String> {
     let (mut table, mut open) = (None::<Vec<&str>>, false);
     for line in manifest.lines().map(str::trim) {
         let refused = |reason: &str| {
@@ -465,8 +465,15 @@ fn unread(path: &str, manifest: &str) -> Option<String> {
             if words.iter().any(|word| word.starts_with('\'')) || words.windows(2).any(named) {
                 return refused("a single-quoted text or a quoted name");
             }
+            if table == &["workspace"] && words[0] == "dependencies" {
+                return refused(
+                    "a `dependencies` key under `[workspace]`, where the guard reads the header \
+                     `[workspace.dependencies]` alone",
+                );
+            }
+            let prefix = if root { "\"crates/" } else { "\"../" };
             let sibling = |word: &&str| {
-                let name = word.strip_prefix("\"../");
+                let name = word.strip_prefix(prefix);
                 let name = name.and_then(|name| name.strip_suffix('"'));
                 name.is_some_and(|name| !name.is_empty() && name.chars().all(bare))
             };
@@ -478,7 +485,12 @@ fn unread(path: &str, manifest: &str) -> Option<String> {
             if table.iter().any(|name| name.ends_with("dependencies"))
                 && (0..words.len()).any(strays)
             {
-                return refused("a dependency `path` other than `../NAME`");
+                return refused(if root {
+                    "a dependency `path` other than `crates/NAME`, the form of a path in the root \
+                     manifest"
+                } else {
+                    "a dependency `path` other than `../NAME`"
+                });
             }
             let count = |bracket: &str| words.iter().filter(|word| **word == bracket).count();
             open = count("[") > count("]");
@@ -517,7 +529,7 @@ pub(crate) fn members(files: &Files) -> Result<BTreeMap<String, String>, String>
     if root.lines().any(package) {
         return Err("Cargo.toml: a [package] table, whose targets the guard does not read".into());
     }
-    if let Some(finding) = unread("Cargo.toml", root) {
+    if let Some(finding) = unread("Cargo.toml", root, true) {
         return Err(finding);
     }
     let mut found: BTreeMap<String, String> = BTreeMap::new();
@@ -529,7 +541,7 @@ pub(crate) fn members(files: &Files) -> Result<BTreeMap<String, String>, String>
             .strip_prefix("crates/")
             .is_some_and(|name| !name.contains('/'))
         {
-            if let Some(finding) = unread(path, text) {
+            if let Some(finding) = unread(path, text, false) {
                 return Err(finding);
             }
             let names = string_fields(text, "[package]", "name");
@@ -2385,4 +2397,56 @@ fn a_package_the_census_does_not_read_fails_it_by_the_line_that_declares_it() {
          `x = { path = \"../../extra/x\" }`: a dependency `path` other than `../NAME`",
     ];
     assert_eq!(found, expected.map(|finding| Some(finding.to_owned())));
+}
+#[test]
+fn the_root_manifest_s_dependency_paths_are_held_to_the_members_the_census_reads() {
+    const ROOTED: &str = "a dependency `path` other than `crates/NAME`, the form of a path in the \
+                          root manifest";
+    const KEYED: &str = "a `dependencies` key under `[workspace]`, where the guard reads the \
+                         header `[workspace.dependencies]` alone";
+    let files = workspace();
+    let shared = |line: &str| {
+        edited(files.clone(), "Cargo.toml", |text| {
+            format!("{text}\n[workspace.dependencies]\n{line}\n")
+        })
+    };
+    let keyed = |line: &str| {
+        edited(files.clone(), "Cargo.toml", |text| {
+            assert_eq!(text.matches("[workspace]\n").count(), 1);
+            text.replacen("[workspace]\n", &format!("[workspace]\n{line}\n"), 1)
+        })
+    };
+    let census = members(&files).expect("the census reads the workspace");
+    let refused = |line: &str, reason: &str| {
+        Err(format!(
+            "Cargo.toml: the guard does not read the line `{line}`: {reason}"
+        ))
+    };
+    let rows = [
+        (
+            shared("kept-threads = { path = \"crates/kept-threads\" }"),
+            Ok(census),
+        ),
+        (
+            shared("x = { path = \"extra/x\" }"),
+            refused("x = { path = \"extra/x\" }", ROOTED),
+        ),
+        (
+            shared("x = { path = \"../x\" }"),
+            refused("x = { path = \"../x\" }", ROOTED),
+        ),
+        (
+            keyed("dependencies.x = { path = \"extra/x\" }"),
+            refused("dependencies.x = { path = \"extra/x\" }", KEYED),
+        ),
+        (
+            keyed("dependencies = { x = { path = \"extra/x\" } }"),
+            refused("dependencies = { x = { path = \"extra/x\" } }", KEYED),
+        ),
+    ];
+    let (found, expected): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .map(|(plant, expected)| (members(&plant), expected))
+        .unzip();
+    assert_eq!(found, expected);
 }
