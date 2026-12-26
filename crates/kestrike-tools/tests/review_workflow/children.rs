@@ -1,9 +1,9 @@
 //! The `bash` runs of the review workflow cases. Each call of [`fetch`], [`first_step`] and [`tree`]
 //! builds a new [`Tree`] and writes each stand-in of its `bin/` with [`executable`]; before a child
 //! starts, each of those it needs must be the first program of its name on the child's `PATH` that this
-//! process may execute. [`tree`] writes the stand-in of `scripts/tool.sh` as a plain file, which `bash`
-//! reads by its path. [`bounded`] starts the child with the null device as standard input, pipes for
-//! both output streams and a process group of its own.
+//! process may execute. [`first_step`] writes its body and [`tree`] the stand-in of `scripts/tool.sh` as
+//! a plain file, which `bash` reads by its path. [`bounded`] starts the child with the null device as
+//! standard input, pipes for both output streams and a process group of its own.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -306,24 +306,34 @@ pub fn fetch_under(root: &Path, body: &str, token: &str) -> (Run, Transcript) {
         ("BASE_REF", BASE_REF),
         ("HEAD_SHA", HEAD_SHA),
     ];
-    step_under(root, &args, &env)
+    step_under(root, |_| args.map(OsString::from).into(), &env)
 }
 
-/// `first_step` runs `body` as `bash -e -c <body>`, under the one option with which the hosted runner
-/// starts a step that names no `shell`. The runner hands `bash` the body as a script file, so `$0` and
-/// `$-` read otherwise there. The child gets the environment of [`fetch`] with the two entries of the
-/// first step's `env`, `BASE_BRANCH` as `base` and `DEFAULT_BRANCH` as `default`, in place of the diff
-/// step's `GH_TOKEN`, `BASE_REF` and `HEAD_SHA`, so each process that the body starts inherits both
-/// names.
+/// `first_step` runs `body` as `bash -e <file>`, as the hosted runner starts a step that names no
+/// `shell`: it writes `body` as the plain file `step.sh` of the scratch tree, beside the tree's
+/// `bin/`, and hands `bash` the one option `-e` and that file's path, so `bash` runs the body as a
+/// script. The child gets the environment of [`fetch`] with the two entries of the first step's
+/// `env`, `BASE_BRANCH` as `base` and `DEFAULT_BRANCH` as `default`, in place of the diff step's
+/// `GH_TOKEN`, `BASE_REF` and `HEAD_SHA`, so each process that the body starts inherits both names.
 pub fn first_step(body: &str, base: &str, default: &str) -> (Run, Transcript) {
     let env = [("BASE_BRANCH", base), ("DEFAULT_BRANCH", default)];
-    step_under(scratch_root(), &["-e", "-c", body], &env)
+    let script = |tree: &Path| {
+        let file = tree.join("step.sh");
+        write(&file, body);
+        vec![OsString::from("-e"), file.into_os_string()]
+    };
+    step_under(scratch_root(), script, &env)
 }
 
-/// `step_under` runs `bash` with `args` in a scratch tree under `root`, as [`fetch`] states; `env`
-/// holds the entries of the step's own `env`, and a variable of the harness stands over an entry of
-/// its name.
-fn step_under(root: &Path, args: &[&str], env: &[(&str, &str)]) -> (Run, Transcript) {
+/// `step_under` makes a scratch tree under `root` and runs `bash` in it, as [`fetch`] states, with
+/// the arguments that `args` returns for the tree's path. `args` runs once, before `bash` starts, so
+/// a file that it writes into the tree stands there for the child. `env` holds the entries of the
+/// step's own `env`, and a variable of the harness stands over an entry of its name.
+fn step_under(
+    root: &Path,
+    args: impl FnOnce(&Path) -> Vec<OsString>,
+    env: &[(&str, &str)],
+) -> (Run, Transcript) {
     let scratch = Tree::under(root);
     let root = scratch.path();
     let binaries = root.join("bin");
@@ -339,7 +349,7 @@ fn step_under(root: &Path, args: &[&str], env: &[(&str, &str)]) -> (Run, Transcr
     let asked = root.join("gh-calls");
     let mut command = Command::new("bash");
     command
-        .args(args)
+        .args(args(root))
         .current_dir(root)
         .env_clear()
         .envs(env.iter().copied())

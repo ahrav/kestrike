@@ -1467,6 +1467,11 @@ fn a_base_branch_named_as_the_default_branch_passes_the_first_step() {
 
 /// The step's `env` stands in the environment of the body's process, so a child process reads both
 /// names. It reads no variable of the diff step's `env`: a step's `env` reaches that step alone.
+/// The body is one command: it starts `sh` with the process id of the Bash that runs the body as
+/// its operand. `sh` holds the id of the process that started it in `PPID`, prints its line where
+/// the two ids are equal, and becomes `printenv` by `exec`, so the process that reads the names is
+/// a child of that Bash. Where Bash becomes the command in its own process, as it does for the one
+/// command of a command string, the reader's parent is the test process and the line is missing.
 /// `printenv` prints the value of each variable it finds, in the order of its arguments, and exits 1
 /// where it misses one. Neither name is `main`, the diff step's `BASE_REF`, so each printed value
 /// tells its variable. The base branch's name holds a `$`, as a branch's name may, and the child
@@ -1475,9 +1480,12 @@ fn a_base_branch_named_as_the_default_branch_passes_the_first_step() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_child_process_of_the_first_steps_body_reads_both_names_and_no_variable_of_the_diff_step() {
-    let body = "printenv BASE_BRANCH DEFAULT_BRANCH GH_TOKEN BASE_REF HEAD_SHA";
+    let body = concat!(
+        r#"sh -c '[ "$PPID" = "$1" ] && echo "a child of the shell that runs the body"; "#,
+        r#"exec printenv BASE_BRANCH DEFAULT_BRANCH GH_TOKEN BASE_REF HEAD_SHA' sh "$$""#,
+    );
     let read = End {
-        stdout: "re$lease\ntrunk\n".to_owned(),
+        stdout: "a child of the shell that runs the body\nre$lease\ntrunk\n".to_owned(),
         ..compared(1, "")
     };
     assert_eq!(left(children::first_step(body, "re$lease", "trunk")), read);
@@ -1559,6 +1567,32 @@ fn the_first_steps_body_runs_under_errexit_alone_and_another_steps_body_under_pi
         left(children::fetch(body, "token")),
         on(&format!("{runner}:pipefail"))
     );
+}
+
+/// The runner writes the body of a step that names no `shell` to a file and starts `bash -e` with
+/// that file's path, so Bash runs the body as a script: `$0` and `BASH_SOURCE[0]` name the file, and
+/// `$-` holds `e` beside the `h` and `B` that a noninteractive Bash turns on by itself. Where the
+/// body is the operand of `-c`, `$0` is the name Bash was started under, `BASH_SOURCE[0]` is unset
+/// and `$-` holds a `c` as well, so a body that reads its own file ends at another status there.
+/// The body prints `$0` without the working directory, which is the scratch tree, whether
+/// `BASH_SOURCE[0]` is set, and `$-`; it then ends at exit 0 only where `$0` names a regular file
+/// and `BASH_SOURCE[0]` equals it. The first line is `step.sh`: the file stands in the scratch tree
+/// and outside its `bin/`.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_first_steps_body_runs_as_a_script_file_of_its_scratch_tree_and_as_no_command_string() {
+    let body = concat!(
+        r#"printf '%s\n' "${0#"$PWD"/}" "${BASH_SOURCE[0]+set}" "$-""#,
+        "\n",
+        r#"[ -f "$0" ]"#,
+        "\n",
+        r#"[ "${BASH_SOURCE[0]}" = "$0" ]"#,
+    );
+    let script = End {
+        stdout: "step.sh\nset\nehB\n".to_owned(),
+        ..compared(0, "")
+    };
+    assert_eq!(left(children::first_step(body, "main", "main")), script);
 }
 
 /// The compare of the base branch's name is the job's first step, so it ends the job ahead of the
