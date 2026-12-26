@@ -16362,7 +16362,7 @@
       "id": "outstanding-nvme-stop-witnessed-before-the-register-certificate",
       "property": "P-N-155",
       "transition": "dispatch, the witness pick and the stop calls through the command table over the scripted SPDK driver",
-      "invariant": "after one pick on a running driver that made a native poll with room, delivered nothing and left no loss recorded, the driver holds accepted commands without staged terminals (custody and one doorbell, and no count of the commands the device holds), the first stop call drains with them outstanding, every unproven register read keeps the lease and each outstanding buffer, and only a valid CC.EN = 0, CSTS.RDY = 0 read, kept as the raw-register certificate, ends each command once as Quiesced with its write's outcome unknown; a command the first stop call's pick completes ends once as its completion, and the commands outstanding at that call end once each even when the proving call leaves some to a later delivery call; a pick that drained the commands earns no witness, and neither does a pick on a driver that reported a loss ahead of it, a pick into an output without room or a pick that left a loss recorded: the failed witness names the condition it lacked, and the stop behind such a pick is still proven by its register read with each command ended once",
+      "invariant": "after one pick on a running driver that made a native poll with room, delivered nothing and left no loss recorded, the driver holds accepted commands without staged terminals (custody and one doorbell, and no count of the commands the device holds), the first stop call drains with them outstanding, every unproven register read keeps the lease and each outstanding buffer, and only a valid CC.EN = 0, CSTS.RDY = 0 read, kept as the raw-register certificate, ends each command once as Quiesced with its write's outcome unknown; a command the first stop call's pick completes ends once as its completion, and the commands outstanding at that call end once each even when the proving call leaves some to a later delivery call; a pick that drained the commands earns no witness, and neither does a pick into an output without room, a pick on a driver that reported a loss ahead of it, a pick that left a loss recorded or a pick that the driver does not report drained: the failed witness names what it lacked, and the stop behind each of those four picks is still proven by its register read with each command ended once",
       "job": "workspace",
       "tests": [
         "storage::device::spdk::hardware_tests::the_outstanding_stop_schedule_certifies_the_disable_over_scripted_spdk",
@@ -16389,9 +16389,13 @@
         {
           "test": "storage::device::spdk::hardware_tests::a_failed_poll_in_the_pick_fails_the_outstanding_witness",
           "violation": "StopFailure::Lost"
+        },
+        {
+          "test": "storage::device::spdk::hardware_tests::a_pick_on_a_stopping_driver_fails_the_outstanding_witness",
+          "violation": "StopFailure::Unpolled"
         }
       ],
-      "reference": "the tokens the schedule submitted, the arena's storage counts, the scripted register words and the scripted driver's log of its native completion polls (one for the healthy schedule's witness pick, none for a pick on a driver gone ahead of it or into an output without room, one that failed for a loss recorded behind the pick), read outside the driver; the hardware ID storage::device::spdk::hardware_tests::the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding is evidence only once run on an approved volume, where its witness shows the same custody and one doorbell behind a native poll that it infers from the driver's guard and does not count, and no count of the commands the device holds"
+      "reference": "the tokens the schedule submitted, the arena's storage counts, the scripted register words and the scripted driver's log of its native completion polls (one for the healthy schedule's witness pick, none for a pick into an output without room, on a driver gone ahead of it or on a stopping driver, one that failed for a loss recorded behind the pick), read outside the driver; the hardware ID storage::device::spdk::hardware_tests::the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding is evidence only once run on an approved volume, where its witness shows the same custody and one doorbell behind a native poll that it reads from the driver's report of a drained pick and does not count, and no count of the commands the device holds"
     },
     {
       "id": "overlap-former-owner-window-bounds-admission-model",

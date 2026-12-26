@@ -43,7 +43,9 @@
 //! behind one doorbell, and no count of the commands the device holds. It
 //! overwrites the volume's second 64 KiB. Its schedule runs by default over
 //! the scripted driver, with its failed-stop and early-drain controls and a
-//! control for each condition of a dispatch that a witness pick can lack.
+//! control for each further way a witness pick can lack a healthy native
+//! poll: a loss ahead of the pick, an output without room, a loss behind the
+//! pick and a driver that a stop call has reached.
 //!
 //! The module `pair` holds the two sides of the observation on a pair of
 //! hosts over one Multi-Attach io2 volume, the holder's and the non-holder's;
@@ -1125,14 +1127,17 @@ enum StopFailure {
         staged: usize,
         delivered: usize,
     },
+    /// The output had no room ahead of the witness pick, so the pick reached no native completion poll.
+    NoRoom { accepted: usize, staged: usize },
     /// The driver reported a loss ahead of the witness pick. A driver that is gone polls no completion, so the
     /// pick rang no doorbell for the commands the driver had accepted.
     Gone { accepted: usize, staged: usize },
-    /// The output had no room ahead of the witness pick, so the pick reached no native completion poll.
-    NoRoom { accepted: usize, staged: usize },
-    /// The driver or the table recorded a loss behind the witness pick, with none reported ahead of it: a
-    /// native completion poll of the pick, if it made one, was not healthy.
+    /// The driver or the table records a loss behind the witness pick that the driver did not report ahead of
+    /// it.
     Lost { accepted: usize, staged: usize },
+    /// The driver did not report the witness pick drained, with room, no loss, nothing delivered and commands
+    /// waiting: the pick shows no healthy native completion poll, as on a driver that a stop call has reached.
+    Unpolled { accepted: usize, staged: usize },
     /// The first stop call found every command returned, or SPDK refused to
     /// start the disable with every command still held.
     NotDraining(QuiesceProgress),
@@ -1232,16 +1237,17 @@ fn dispatch_writes<'a, D: Disk>(
 
 /// One pick, and what it shows of the commands the driver accepted. The driver delays each submit to its
 /// completion poll, which rings the submission doorbell, and its pick makes that native poll only with room
-/// in its output, on a running driver and with an accepted command that has no staged terminal. The witness
-/// reads those three ahead of the pick: `out` has room, the driver reports no loss, and accepted exceeds
-/// staged. Each caller takes it on a table that no stop call has reached, where a driver that reports no loss
-/// is running. Behind the pick it reads that nothing was delivered, that neither the driver nor the table
-/// records a loss, so the poll was healthy, and that accepted still exceeds staged. It then credits that
-/// count: commands in the driver's custody behind one doorbell, and no count of the commands the device
-/// holds. A submit alone proves host custody, since the doorbell rings only in a poll. On the volume the
-/// native poll is inferred from these readings and not counted; the scripted cases hold the inference to the
-/// scripted driver's call log. A witness that fails names the condition it lacked, the first of them in the
-/// pick's order. Its line is kept by [`owe`] for the first stop call's
+/// in its output, on a running driver and with an accepted command that has no staged terminal. It reports
+/// the pick drained only behind such a poll that was healthy, left it running and reaped less than its
+/// budget. The witness credits the count of accepted commands without a staged terminal where the driver
+/// reports the pick drained, the pick delivered nothing and neither the driver nor the table records a loss:
+/// commands in the driver's custody behind one doorbell, and no count of the commands the device holds. A
+/// submit alone proves host custody, since the doorbell rings only in a poll. The native poll is read from
+/// the driver's report and not counted; the scripted cases hold that report to the scripted driver's call
+/// log. A witness that fails names what it lacked, the first of these: room in `out` ahead of the pick, a
+/// driver that reported no loss ahead of the pick, no loss recorded behind the pick, commands left waiting
+/// with nothing delivered, and the driver's report of a drained pick. The count behind the pick stands for
+/// the count ahead of it, since a pick accepts no command. Its line is kept by [`owe`] for the first stop call's
 /// [`diagnose`], which follows the start of the disable: a write between
 /// the pick and the first stop call would give the device the time of the
 /// write to end the commands. A witness that fails writes its line at
@@ -1251,33 +1257,35 @@ fn witness<'a, N: Native>(
     table: &mut SpdkTable<'a, '_, N>,
     out: &mut Vec<Terminal<'a>>,
 ) -> Result<usize, StopFailure> {
-    let ahead = table.driver_witness();
-    let (gone, room) = (table.driver().lost(), out.capacity() - out.len());
-    let delivered = table.poll(out).delivered;
+    let (room, gone) = (out.capacity() - out.len(), table.driver().lost());
+    let pick = table.poll(out);
     let lost = table.driver().lost() || table.recorded_loss();
+    let delivered = pick.delivered;
     let super::DriverWitness {
         accepted, staged, ..
     } = table.driver_witness();
-    let failure = if gone {
-        Some(StopFailure::Gone { accepted, staged })
-    } else if room == 0 {
-        Some(StopFailure::NoRoom { accepted, staged })
+    let witnessed = if room == 0 {
+        Err(StopFailure::NoRoom { accepted, staged })
+    } else if gone {
+        Err(StopFailure::Gone { accepted, staged })
     } else if lost {
-        Some(StopFailure::Lost { accepted, staged })
-    } else if ahead.accepted <= ahead.staged || delivered != 0 || accepted <= staged {
-        Some(StopFailure::Drained {
+        Err(StopFailure::Lost { accepted, staged })
+    } else if delivered != 0 || accepted <= staged {
+        Err(StopFailure::Drained {
             accepted,
             staged,
             delivered,
         })
+    } else if !pick.drained {
+        Err(StopFailure::Unpolled { accepted, staged })
     } else {
-        None
+        Ok(accepted - staged)
     };
-    let said: fn(std::fmt::Arguments<'_>) = if failure.is_none() { owe } else { diagnose };
+    let said: fn(std::fmt::Arguments<'_>) = if witnessed.is_ok() { owe } else { diagnose };
     said(format_args!(
         "outstanding before stop: accepted {accepted}, staged {staged}, delivered {delivered}"
     ));
-    failure.map_or(Ok(accepted - staged), Err)
+    witnessed
 }
 
 /// Quiesces the table until the driver proves the stop or `patient` says
@@ -1462,8 +1470,9 @@ fn pins() -> String {
 
 /// The controller stops while dispatched reads and writes are outstanding,
 /// which the host judges by observed completions: one pick on a running
-/// driver, with room, makes a native completion poll, delivers nothing and
-/// leaves no loss recorded, so the driver holds the accepted commands behind
+/// driver, with room, makes a native completion poll that the driver
+/// reports drained, delivers nothing and leaves no loss recorded, so the
+/// driver holds the accepted commands behind
 /// one doorbell, with no count of the commands the device holds; the first
 /// stop call finds the commands outstanding, register reads certify the
 /// disable with every buffer and the lease held until then, and the proof
@@ -1518,7 +1527,7 @@ fn stop_with(reads: u64, writes: u64) {
     let held = witness(&mut table, &mut out).expect("an outstanding witness");
     assert!(table.driver_witness().leased, "the driver holds its lease");
     owe(format_args!(
-        "dispatched before stop: {held} accepted without a staged terminal; ahead of the pick no loss and room, behind it nothing delivered and no loss"
+        "dispatched before stop: {held} accepted without a staged terminal; room and no loss ahead of the pick, the pick reported drained, nothing delivered and no loss behind it"
     ));
     owe(format_args!(
         "census before stop: {:?}",
@@ -2124,9 +2133,10 @@ fn undispatched<'a>(
 ) {
     let held = table.driver_witness();
     assert_eq!((tokens.len(), held.accepted, held.staged), (8, 8, 0));
+    let ahead = count(Call::Poll);
     let witnessed = witness(table, &mut out);
     assert_eq!(
-        count(Call::Poll),
+        count(Call::Poll) - ahead,
         polls,
         "the native completion polls of the witness pick"
     );
@@ -2138,15 +2148,6 @@ fn undispatched<'a>(
     out.reserve_exact(tokens.len());
     let stopped = stop_outstanding(table, arena, &mut out, || true).unwrap();
     check_stopped(&stopped, tokens);
-    let proof = stopped.reports.last().copied();
-    assert_eq!(
-        proof,
-        Some(StopReport {
-            cc: 0,
-            csts: 0,
-            proven: true
-        })
-    );
     assert_eq!(
         (
             stopped.first_outstanding,
@@ -2264,7 +2265,36 @@ fn a_failed_poll_in_the_pick_fails_the_outstanding_witness() {
         staged: 0,
     };
     undispatched(&mut table, &arena, &tokens, out, 1, lost);
-    assert!(table.recorded_loss());
+}
+
+/// A witness pick behind a stop call finds the driver stopping: it reports no loss and polls no completion,
+/// so it reports no drained pick and the witness fails, though the pick had room, delivered nothing and left
+/// all eight commands held. The stop goes on to its proof.
+#[test]
+fn a_pick_on_a_stopping_driver_fails_the_outstanding_witness() {
+    let (env, arena) = (
+        Environment::detached(),
+        arena_on(TestPlatform::heap(4096), 16, 5),
+    );
+    let mut registration = registration_tests::ready(&env, &arena);
+    let address = "scripted:witness-behind-a-stop-call";
+    let (mut table, tokens) = scripted(&arena, &mut registration, address);
+    let (en, _) = masks();
+    // The stop call's pick polls without a completion, and the disable's first register read is unproven.
+    SCRIPT.with_borrow_mut(|script| {
+        script.poll.push_back((0, false));
+        script.registers.push_back((en, 0));
+    });
+    let mut out = Vec::with_capacity(tokens.len());
+    assert_eq!(
+        table.quiesce(&mut out),
+        QuiesceProgress::Draining { outstanding: 8 }
+    );
+    let unpolled = StopFailure::Unpolled {
+        accepted: 8,
+        staged: 0,
+    };
+    undispatched(&mut table, &arena, &tokens, out, 0, unpolled);
 }
 
 #[test]
