@@ -1181,7 +1181,7 @@ fn the_exercises_variables_are_refused_by_name() {
         let name = format!("KESTRIKE_CELL_{name}");
         let mut vars = all.clone();
         vars.remove(&name);
-        assert_eq!(read(&vars), Err(name));
+        assert_eq!(read(&vars), Err(format!("{name} is not set")));
     }
     let with = |extra: &[(&str, &str)]| {
         let mut vars = all.clone();
@@ -1191,9 +1191,10 @@ fn the_exercises_variables_are_refused_by_name() {
         read(&vars)
     };
     assert_eq!(with(&[("KEYS", "64")]).unwrap().keys, 64);
+    let number = "a whole number of digits alone, at most 18446744073709551615";
     assert_eq!(
         with(&[("KEYS", "0x40")]),
-        Err("KESTRIKE_CELL_KEYS".to_owned())
+        Err(format!("KESTRIKE_CELL_KEYS: 0x40: {number}"))
     );
     assert_eq!(with(&[("EVENT", "cut")]).unwrap().event, Event::Cut);
     assert_eq!(
@@ -1207,7 +1208,8 @@ fn the_exercises_variables_are_refused_by_name() {
             true => Some(std::ffi::OsString::from_vec(vec![0xff])),
             false => all.get(asked).map(Into::into),
         });
-        assert_eq!(undecodable, Err(name.clone()), "a value of no UTF-8");
+        let lossy = format!("{name}: \u{fffd}: a value in UTF-8");
+        assert_eq!(undecodable, Err(lossy), "a value of no UTF-8");
     }
     let peer = [
         ("PEER_OPEN", "/var/lib/peer/open"),
@@ -3599,26 +3601,39 @@ fn each_optional_exercise_variable_is_read_once() {
     let all: HashMap<String, String> = (pairs.iter())
         .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), (*value).to_owned()))
         .collect();
+    let number = "a whole number of digits alone, at most 18446744073709551615";
+    let absolute = "an absolute path";
     let changing = [
-        ("KESTRIKE_CELL_KEYS", "6x", "64"),
-        ("KESTRIKE_CELL_PEER_OPEN", "relative", "/peer/open"),
-        ("KESTRIKE_CELL_PEER_LEDGER", "relative", "/peer/ledger"),
+        ("KESTRIKE_CELL_KEYS", "6x", "64", number),
+        (
+            "KESTRIKE_CELL_PEER_OPEN",
+            "relative",
+            "/peer/open",
+            absolute,
+        ),
+        (
+            "KESTRIKE_CELL_PEER_LEDGER",
+            "relative",
+            "/peer/ledger",
+            absolute,
+        ),
     ];
-    for (refused, ..) in changing {
+    for (refused, value, _, rule) in changing {
         let asked = std::cell::RefCell::new(HashMap::<String, u32>::new());
         let var = |name: &str| {
             let mut asked = asked.borrow_mut();
             let count = asked.entry(name.to_owned()).or_insert(0);
             *count += 1;
             match changing.iter().find(|(changed, ..)| *changed == name) {
-                Some((changed, first, later)) => {
+                Some((changed, first, later, _)) => {
                     let valid = *changed != refused || *count > 1;
                     Some(if valid { *later } else { *first }.into())
                 }
                 None => all.get(name).map(Into::into),
             }
         };
-        assert_eq!(Exercise::read(&var), Err(refused.to_owned()));
+        let worded = format!("{refused}: {value}: {rule}");
+        assert_eq!(Exercise::read(&var), Err(worded));
     }
 }
 
@@ -4194,10 +4209,12 @@ fn the_owner_s_limit_leaves_an_eighth_at_or_above_its_rig_s_patience_for_a_close
     };
     let least = patience.as_secs() * 16;
     assert_eq!(patience.subsec_nanos(), 0, "{patience:?}");
-    assert_eq!(
-        stoppable::<Bound<'_, '_>>(least - 1),
-        Err("KESTRIKE_CELL_LIMIT_S".to_owned())
+    let refused = format!(
+        "KESTRIKE_CELL_LIMIT_S: {}: an eighth of the limit holds twice the rig's patience, Wall({}s)",
+        least - 1,
+        patience.as_secs()
     );
+    assert_eq!(stoppable::<Bound<'_, '_>>(least - 1), Err(refused));
     assert_eq!(stoppable::<Bound<'_, '_>>(least), Ok(()));
     assert_eq!(stoppable::<Bound<'_, '_>>(u64::MAX), Ok(()));
     assert!(USAGE.contains(&format!("below {least} on a bound volume")));

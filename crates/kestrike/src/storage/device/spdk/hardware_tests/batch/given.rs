@@ -169,7 +169,7 @@ fn listed(dir: &Path, base: &Base, made: bool) -> Result<Kept, String> {
 ///
 /// # Errors
 ///
-/// The refusal of the state directory, as [`listed`] words it, where the held directory cannot be listed or passes a bound of its listing, and else the name of the variable whose path the walk refuses or whose file is no longer the one read.
+/// Listing failures and listing-limit violations return the state-directory error from [`listed`]. If the walk refuses a variable's path or the path identifies a different file than the one read, the function returns the [`Reader::held`] error for that variable.
 pub(super) fn held_inputs(given: &Given, held: &Path) -> Result<(), String> {
     let kept = listed(held, &given.base, true)?;
     let unchanged = |path: &Path, read: Identity| {
@@ -177,8 +177,16 @@ pub(super) fn held_inputs(given: &Given, held: &Path) -> Result<(), String> {
         now.is_some_and(|(_, now)| now == read)
     };
     let (manifest, workload) = (given.manifest_file, given.workload_file);
-    Reader::held("WC_MANIFEST", unchanged(&given.base.wc_manifest, manifest))?;
-    Reader::held("WORKLOAD", unchanged(&given.workload, workload))
+    let rule = "a path that leads to the file the input check opened, by no entry the state directory keeps";
+    let manifest = unchanged(&given.base.wc_manifest, manifest);
+    Reader::held(
+        "WC_MANIFEST",
+        given.base.wc_manifest.display(),
+        rule,
+        manifest,
+    )?;
+    let workload = unchanged(&given.workload, workload);
+    Reader::held("WORKLOAD", given.workload.display(), rule, workload)
 }
 
 /// `given` reads the variables through the cell's [`Reader`] and the workload file through [`Workload::parse`]. Of the file it takes the classes, the weights, the population and the concurrency. The state directory is spelled by its components alone, so the cell's checks of its last entry read that entry and not, behind a last slash, the directory a link there names. The manifest and the workload file are each opened by [`Kept::opened`], against the state directory as it stands, and the workload file's bytes are read by the descriptor that walk hands out. The shape holds `cpus` from its plan on: the pair that the command read on its own thread, which runs the owner, ahead of this check. On that pair the shape passes the build's attach checks as the cell's measure command applies them, and row `hit` takes a shape with a warm guard alone, since its second open must read warm.
@@ -190,18 +198,25 @@ pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     let reader = Reader(var);
     let base = reader.base()?;
     let upward = |part| part == std::path::Component::ParentDir;
-    Reader::held("STATE", !base.state.components().any(upward))?;
+    let state = base.state.display();
+    let rule = "the state directory is a path with no .. component";
+    Reader::held("STATE", &state, rule, !base.state.components().any(upward))?;
     let spelled: std::path::PathBuf = base.state.components().collect();
-    Reader::held("STATE", spelled.as_os_str() == base.state.as_os_str())?;
+    let rule = "a path with no doubled slash, no last slash and no component .";
+    let plain = spelled.as_os_str() == base.state.as_os_str();
+    Reader::held("STATE", &state, rule, plain)?;
     let row = Row::parse(&reader.text("ROW")?).ok_or_else(|| Reader::name("ROW"))?;
     let seed = reader.number("SEED")?;
     let (fills, hits) = (reader.number("FILLS")?, reader.number("HITS")?);
-    Reader::held("FILLS", (1..=COUNT_MAX).contains(&fills))?;
-    Reader::held("HITS", (1..=COUNT_MAX).contains(&hits))?;
+    let rule = format!("1 to {COUNT_MAX}");
+    Reader::held("FILLS", fills, &rule, (1..=COUNT_MAX).contains(&fills))?;
+    Reader::held("HITS", hits, &rule, (1..=COUNT_MAX).contains(&hits))?;
     let path = reader.path("WORKLOAD")?;
     // A volume holds at most the units a locator's start names. More bytes are the bytes variable's refusal, ahead of the shape, whose storage configuration would refuse them in words that are routed to the workload file's variable.
     let ceiling = LOCATOR_START_LIMIT.checked_mul(IO_UNIT as u64);
-    Reader::held("BYTES", ceiling.is_some_and(|most| base.bytes <= most))?;
+    let rule = format!("at most {LOCATOR_START_LIMIT} units of {IO_UNIT} bytes");
+    let fits = ceiling.is_some_and(|most| base.bytes <= most);
+    Reader::held("BYTES", base.bytes, &rule, fits)?;
     let kept = listed(&base.state, &base, false)?;
     let opened = |short: &str, path: &Path| kept.opened(path).ok_or_else(|| Reader::name(short));
     let (_, manifest_file) = opened("WC_MANIFEST", &base.wc_manifest)?;
@@ -221,9 +236,11 @@ pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
             true => format!("{}: {error}", Reader::name("BYTES")),
             false => named(error),
         })?;
-    Reader::held("FILLS", fills <= shape.keys)?;
+    let rule = format!("at most {}, the workload's population", shape.keys);
+    Reader::held("FILLS", fills, &rule, fills <= shape.keys)?;
     let guarded = shape.guard().is_ok_and(|guard| guard.is_some());
-    Reader::held("BYTES", row == Row::Fill || guarded)?;
+    let rule = "with row hit, a count of bytes whose shape has a warm guard";
+    Reader::held("BYTES", base.bytes, rule, row == Row::Fill || guarded)?;
     dry_checked(&shape, Arena::Cell)?;
     let pattern = Pattern::new(seed, fills, workload.classes(), workload.weights());
     let batch = Batch {

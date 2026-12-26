@@ -296,7 +296,10 @@ fn an_event_variable_that_is_no_utf_8_text_is_refused_by_its_name_and_an_absent_
         name => given(name),
     };
     let refused = Exercise::read(&undecodable).unwrap_err();
-    assert_eq!(refused, "KESTRIKE_CELL_EVENT");
+    assert_eq!(
+        refused,
+        "KESTRIKE_CELL_EVENT: \u{fffd}\u{fffd}: a value in UTF-8"
+    );
     let host = super::binding::Host::system();
     let unreached = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
         panic!("a command with a refused input connects to no owner")
@@ -3584,43 +3587,62 @@ fn the_owner_s_launch_on_low_cpus() {
     let identity = vars[held].clone();
     let (device, inode) = identity.split_once(':').unwrap();
     let elsewhere = launch_at(scratch.path()).unwrap().passed()[1].1.clone();
-    let rows: [(&str, Option<&str>, Option<&str>); 10] = [
-        ("no launch", None, None),
-        ("an identifier alone", Some(LAUNCH), None),
-        ("a directory identity alone", None, Some(&identity)),
+    let formed = |id: &str| Some(format!("{launch}: {id}: 32 lowercase hexadecimal digits"));
+    let (unpaired, unplaced) = (Some(launch.to_owned()), Some(held.to_owned()));
+    type Row<'r> = (&'r str, Option<&'r str>, Option<&'r str>, Option<String>);
+    let rows: [Row<'_>; 10] = [
+        ("no launch", None, None, None),
+        ("an identifier alone", Some(LAUNCH), None, unplaced.clone()),
+        (
+            "a directory identity alone",
+            None,
+            Some(&identity),
+            unpaired,
+        ),
         (
             "an identifier of 31 digits",
             Some(&LAUNCH[1..]),
             Some(&identity),
+            formed(&LAUNCH[1..]),
         ),
         (
             "an identifier in capitals",
             Some("0123456789ABCDEF0123456789ABCDEF"),
             Some(&identity),
+            formed("0123456789ABCDEF0123456789ABCDEF"),
         ),
-        ("an identity of one number", Some(LAUNCH), Some(device)),
+        (
+            "an identity of one number",
+            Some(LAUNCH),
+            Some(device),
+            unplaced.clone(),
+        ),
         (
             "an identity with a sign",
             Some(LAUNCH),
             Some(&format!("+{identity}")),
+            unplaced.clone(),
         ),
         (
             "an identity with a leading zero",
             Some(LAUNCH),
             Some(&format!("0{identity}")),
+            unplaced.clone(),
         ),
         (
             "an identity that is no number",
             Some(LAUNCH),
             Some(&format!("{device}:x{inode}")),
+            unplaced,
         ),
         (
             "the identity of another directory",
             Some(LAUNCH),
             Some(&elsewhere),
+            None,
         ),
     ];
-    for (what, id, at) in rows {
+    for (what, id, at, refused) in rows {
         let mut given = vars.clone();
         for (name, value) in [(launch, id), (held, at)] {
             match value {
@@ -3628,6 +3650,9 @@ fn the_owner_s_launch_on_low_cpus() {
                 None => given.remove(name),
             };
         }
+        let var = |name: &str| given.get(name).map(std::ffi::OsString::from);
+        let read = super::inputs::Reader(&var).launch();
+        assert_eq!(read.err(), refused, "{what}: the reader's refusal");
         assert_eq!(owner(&given), (2, 0), "{what}");
         assert_eq!(names(), before, "{what}: the refused owner wrote nothing");
     }
@@ -4070,11 +4095,19 @@ fn the_owner_s_digest_check_names_its_variable_for_an_unset_a_malformed_and_anot
     ];
     for (value, row) in rows {
         let refused = held(value.as_ref().map(|value| value.as_bytes()));
-        assert_eq!(refused, Err(NAME.to_owned()), "{row}");
+        let worded = match &value {
+            None => format!("{NAME} is not set"),
+            Some(value) => {
+                let shown = value.replace('\n', "\\n");
+                format!("{NAME}: {shown}: 64 lowercase hexadecimal digits")
+            }
+        };
+        assert_eq!(refused, Err(worded), "{row}");
     }
     let mut torn = loaded.clone().into_bytes();
     torn[0] = 0xff;
-    assert_eq!(held(Some(&torn)), Err(NAME.to_owned()), "no UTF-8 text");
+    let lossy = format!("{NAME}: \u{fffd}{}: a value in UTF-8", &loaded[1..]);
+    assert_eq!(held(Some(&torn)), Err(lossy), "no UTF-8 text");
     let other = changed_digest();
     let another =
         format!("{NAME}: the owner of start 1 admitted another workload than start chose it by");

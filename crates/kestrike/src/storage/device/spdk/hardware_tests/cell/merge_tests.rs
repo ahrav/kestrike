@@ -685,23 +685,45 @@ fn a_malformed_variable_or_a_run_directory_of_a_unit_is_a_usage_refusal_with_no_
         );
         (exit, out.is_empty())
     };
+    let read_given = |variables: &HashMap<&str, String>| {
+        let given = super::merge::given(&|name| variables.get(name).cloned().map(Into::into));
+        given.map(drop)
+    };
     for unit in units {
         variables.insert("KESTRIKE_CELL_UNITS", unit.clone());
         assert_eq!(exit(&variables), (2, true), "{unit}");
+        let shown = match unit.len() > 200 {
+            true => format!("{} (the first 200 of {} bytes)", &unit[..200], unit.len()),
+            false => unit.clone(),
+        };
+        let refused = format!("KESTRIKE_CELL_UNITS: {shown}: {UNITS_RULE}");
+        assert_eq!(read_given(&variables), Err(refused), "{unit}");
     }
     variables.insert("KESTRIKE_CELL_UNITS", format!("{one}:{two}"));
-    for bound in ["0", "1000001", "x", ""] {
+    let number = "a whole number of digits alone, at most 18446744073709551615";
+    let bounds = [
+        ("0", "1 to 1000000"),
+        ("1000001", "1 to 1000000"),
+        ("x", number),
+        ("", number),
+    ];
+    for (bound, rule) in bounds {
         variables.insert("KESTRIKE_CELL_GENERATOR_PPM", bound.to_owned());
         assert_eq!(exit(&variables), (2, true), "{bound}");
+        let refused = format!("KESTRIKE_CELL_GENERATOR_PPM: {bound}: {rule}");
+        assert_eq!(read_given(&variables), Err(refused), "{bound}");
     }
     variables.remove("KESTRIKE_CELL_GENERATOR_PPM");
-    for state in [
-        "relative".to_owned(),
-        one.to_owned(),
-        format!("{one}/../run"),
+    let upward = "the run's directory is a path with no .. component";
+    for (state, rule) in [
+        ("relative".to_owned(), Some("an absolute path")),
+        (one.to_owned(), None),
+        (format!("{one}/../run"), Some(upward)),
     ] {
         variables.insert("KESTRIKE_CELL_STATE", state.clone());
         assert_eq!(exit(&variables), (2, true), "{state}");
+        let refused = rule.map(|rule| format!("KESTRIKE_CELL_STATE: {state}: {rule}"));
+        assert_eq!(read_given(&variables).err(), refused, "{state}");
     }
     let kept = read(pair.units[0].path(), RECORD).unwrap();
     assert_eq!(kept, format!("{}\n", pair.records[0]));
@@ -2703,6 +2725,8 @@ fn a_phase_that_begins_at_the_reading_the_phase_ahead_ended_at_merges_and_one_re
     }
 }
 
+const UNITS_RULE: &str = "1 to 64 absolute paths with no .. component joined by ':', each once and none at, inside or holding the device directory";
+
 #[test]
 fn the_merge_takes_64_units_and_refuses_65() {
     let listed = |count: usize| {
@@ -2716,7 +2740,11 @@ fn the_merge_takes_64_units_and_refuses_65() {
     };
     assert_eq!(listed(1), Ok(1));
     assert_eq!(listed(64), Ok(64));
-    assert_eq!(listed(65), Err("KESTRIKE_CELL_UNITS".to_owned()));
+    let shown: String = (0..=20).map(|unit| format!("/units/{unit}:")).collect();
+    assert_eq!(shown.len(), 200, "premise: the cut stands behind a unit");
+    let refused =
+        format!("KESTRIKE_CELL_UNITS: {shown} (the first 200 of 639 bytes): {UNITS_RULE}");
+    assert_eq!(listed(65), Err(refused));
 }
 
 /// `given` returns `Err("KESTRIKE_CELL_STATE")` for a run directory at, inside or holding the device directory, or at or inside a staging name beside it, and `Err("KESTRIKE_CELL_UNITS")` for a unit's directory so placed. `command` exits 2 for such a run directory and calls none of its effects. `given_by` returns `device-directory view <kind>` for a run directory placed `Overlap::DeviceUnread`, the variable's name for one placed `Overlap::StateUnread`, and `Err("KESTRIKE_CELL_UNITS")` for a unit placed `Overlap::Overlapping` or `Overlap::DeviceUnread`; a unit placed `Overlap::StateUnread` stays listed.
@@ -2753,8 +2781,8 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     for row in &rows {
         let state = Err("KESTRIKE_CELL_STATE".to_owned());
         assert_eq!(read(row, &unit), state, "{row:?}");
-        let units = Err("KESTRIKE_CELL_UNITS".to_owned());
-        assert_eq!(read(&apart, row), units, "{row:?}");
+        let units = format!("KESTRIKE_CELL_UNITS: {}: {UNITS_RULE}", row.display());
+        assert_eq!(read(&apart, row), Err(units), "{row:?}");
     }
 
     let inside = device.join("run");
@@ -2782,7 +2810,10 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     let state = Err("KESTRIKE_CELL_STATE".to_owned());
     assert_eq!(by(&|_| Overlap::StateUnread(denied)), state);
     let of_unit = |kind: Overlap| by(&|dir| if dir == unit { kind } else { Overlap::Apart });
-    let units = Err("KESTRIKE_CELL_UNITS".to_owned());
+    let units = Err(format!(
+        "KESTRIKE_CELL_UNITS: {}: {UNITS_RULE}",
+        unit.display()
+    ));
     assert_eq!(of_unit(Overlap::DeviceUnread(denied)), units);
     assert_eq!(of_unit(Overlap::Overlapping), units);
     let listed = Ok((apart.clone(), vec![unit.clone()]));

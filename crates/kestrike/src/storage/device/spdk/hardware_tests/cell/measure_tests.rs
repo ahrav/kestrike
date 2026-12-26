@@ -384,39 +384,50 @@ fn a_missing_or_malformed_variable_is_refused_by_name() {
     for name in whole.keys() {
         let mut missing = whole.clone();
         missing.remove(name);
-        assert_eq!(read(&missing), Err(name.clone()));
+        assert_eq!(read(&missing), Err(format!("{name} is not set")));
     }
     let (longest, longer) = ("r".repeat(64), "r".repeat(65));
-    for (name, value) in [
-        ("RUN", "a run"),
-        ("RUN", ""),
-        ("RUN", longer.as_str()),
-        ("CYCLE", "+1"),
-        ("DEVICE", "/dev/../etc/passwd"),
-        ("DEVICE", "nvme1n1"),
-        ("DEVICE", "/dev/nvme1n1/"),
-        ("DEVICE", "/dev/nvme1n1/."),
-        ("DEVICE", "/dev/"),
-        ("BYTES", "4097"),
-        ("BYTES", "0"),
-        ("BYTES", "18446744073709551616"),
-        ("STATE", "relative"),
-        ("LIMIT_S", "0"),
-        ("LIMIT_S", "604801"),
-        ("WC_MANIFEST", "wc.json"),
-        ("WORKLOAD", "workload.json"),
-        ("TOOLS", "kestrike-tools"),
-        ("TOP", "."),
-        ("SEED", "six"),
-        ("COMMIT", "0123456789ABCDEF0123456789abcdef01234567"),
-        ("COMMIT", "0123"),
-        ("CLASS", "pilot"),
-        ("TARGETS", "/etc/kestrike/targets.json"),
+    let number = Some("a whole number of digits alone, at most 18446744073709551615");
+    let run = Some("1 to 64 of A-Z a-z 0-9 . _ -");
+    let node = Some("/dev/<name> with a name of letters and digits");
+    let bytes = Some("a multiple of 4096 above 0");
+    let limit = Some("1 to 604800 seconds");
+    let absolute = Some("an absolute path");
+    let commit = Some("40 lowercase hexadecimal digits");
+    let class = Some("baseline, noise, characterization or candidate");
+    let refused = |name: &str, value: &str, rule: Option<&str>| match rule {
+        Some(rule) => format!("KESTRIKE_CELL_{name}: {value}: {rule}"),
+        None => format!("KESTRIKE_CELL_{name}"),
+    };
+    for (name, value, rule) in [
+        ("RUN", "a run", run),
+        ("RUN", "", run),
+        ("RUN", longer.as_str(), run),
+        ("CYCLE", "+1", number),
+        ("DEVICE", "/dev/../etc/passwd", node),
+        ("DEVICE", "nvme1n1", node),
+        ("DEVICE", "/dev/nvme1n1/", node),
+        ("DEVICE", "/dev/nvme1n1/.", node),
+        ("DEVICE", "/dev/", node),
+        ("BYTES", "4097", bytes),
+        ("BYTES", "0", bytes),
+        ("BYTES", "18446744073709551616", number),
+        ("STATE", "relative", absolute),
+        ("LIMIT_S", "0", limit),
+        ("LIMIT_S", "604801", limit),
+        ("WC_MANIFEST", "wc.json", absolute),
+        ("WORKLOAD", "workload.json", absolute),
+        ("TOOLS", "kestrike-tools", absolute),
+        ("TOP", ".", absolute),
+        ("SEED", "six", number),
+        ("COMMIT", "0123456789ABCDEF0123456789abcdef01234567", commit),
+        ("COMMIT", "0123", commit),
+        ("CLASS", "pilot", class),
+        ("TARGETS", "/etc/kestrike/targets.json", None),
     ] {
-        let name = format!("KESTRIKE_CELL_{name}");
         let mut malformed = whole.clone();
-        malformed.insert(name.clone(), value.to_owned());
-        assert_eq!(read(&malformed), Err(name), "{value}");
+        malformed.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
+        assert_eq!(read(&malformed), Err(refused(name, value, rule)), "{value}");
     }
     let mut widest = whole.clone();
     widest.insert("KESTRIKE_CELL_RUN".to_owned(), longest.clone());
@@ -427,35 +438,41 @@ fn a_missing_or_malformed_variable_is_refused_by_name() {
     candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
     assert_eq!(read(&candidate), Err("KESTRIKE_CELL_TARGETS".to_owned()));
     candidate.insert("KESTRIKE_CELL_TARGETS".to_owned(), "t.json".to_owned());
-    assert_eq!(read(&candidate), Err("KESTRIKE_CELL_TARGETS".to_owned()));
+    assert_eq!(
+        read(&candidate),
+        Err(refused("TARGETS", "t.json", absolute))
+    );
     candidate.insert("KESTRIKE_CELL_TARGETS".to_owned(), "/t.json".to_owned());
     assert_eq!(read(&candidate).unwrap().targets, Some("/t.json".into()));
     let order = [
-        ("RUN", ""),
-        ("CYCLE", "+1"),
-        ("DEVICE", "nvme1n1"),
-        ("BYTES", "0"),
-        ("STATE", "relative"),
-        ("LIMIT_S", "0"),
-        ("WC_MANIFEST", "wc.json"),
-        ("WORKLOAD", "workload.json"),
-        ("SEED", "six"),
-        ("COMMIT", "0123"),
-        ("TOOLS", "kestrike-tools"),
-        ("TOP", "."),
-        ("CLASS", "pilot"),
-        ("TARGETS", "t.json"),
-        ("SHAPE", "shape.json"),
+        ("RUN", "", run),
+        ("CYCLE", "+1", number),
+        ("DEVICE", "nvme1n1", node),
+        ("BYTES", "0", bytes),
+        ("STATE", "relative", absolute),
+        ("LIMIT_S", "0", limit),
+        ("WC_MANIFEST", "wc.json", absolute),
+        ("WORKLOAD", "workload.json", absolute),
+        ("SEED", "six", number),
+        ("COMMIT", "0123", commit),
+        ("TOOLS", "kestrike-tools", absolute),
+        ("TOP", ".", absolute),
+        ("CLASS", "pilot", class),
+        ("TARGETS", "t.json", None),
+        ("SHAPE", "shape.json", absolute),
     ];
-    for (at, (first, _)) in order.iter().enumerate() {
-        let malformed = given(&whole, &order[at..]);
-        let named = format!("KESTRIKE_CELL_{first}");
-        assert_eq!(read(&malformed), Err(named));
+    let values = order.map(|(name, value, _)| (name, value));
+    for (at, (first, value, rule)) in order.into_iter().enumerate() {
+        let malformed = given(&whole, &values[at..]);
+        assert_eq!(read(&malformed), Err(refused(first, value, rule)));
     }
     let beside = given(&whole, &[("CLASS", "candidate"), ("SHAPE", "shape.json")]);
-    for (targets, first) in [("t.json", "TARGETS"), ("/t.json", "SHAPE")] {
+    for (targets, first, value) in [
+        ("t.json", "TARGETS", "t.json"),
+        ("/t.json", "SHAPE", "shape.json"),
+    ] {
         let malformed = given(&beside, &[("TARGETS", targets)]);
-        let named = format!("KESTRIKE_CELL_{first}");
+        let named = refused(first, value, absolute);
         assert_eq!(read(&malformed), Err(named), "{targets}");
     }
 }
@@ -1907,7 +1924,8 @@ fn a_refused_input_is_named_before_any_effect() {
     assert_eq!(read.plan.shape.bytes, 1073741824);
     assert_eq!(read.workload.kind, "made");
     let named = |name: &str| Some(format!("KESTRIKE_CELL_{name}"));
-    assert_eq!(refusal("CLASS", "pilot"), named("CLASS"));
+    let classes = "KESTRIKE_CELL_CLASS: pilot: baseline, noise, characterization or candidate";
+    assert_eq!(refusal("CLASS", "pilot"), Some(classes.to_owned()));
     assert_eq!(refusal("SEED", "9"), named("SEED"));
     assert_eq!(refusal("BYTES", "2147483648"), named("BYTES"));
     assert_eq!(

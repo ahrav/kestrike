@@ -425,7 +425,8 @@ pub(crate) fn kind_env(passed: Vec<(String, String)>) -> Vec<(String, String)> {
 /// and the name with the reason where it holds another digest than `loaded`.
 pub(crate) fn chosen(var: Var<'_>, ordinal: u64, loaded: &str) -> Result<(), String> {
     let passed = Reader(var).text(CHOSEN)?;
-    Reader::held(CHOSEN, digest_formed(&passed))?;
+    let rule = "64 lowercase hexadecimal digits";
+    Reader::held(CHOSEN, &passed, rule, digest_formed(&passed))?;
     if passed != loaded {
         return Err(format!(
             "{}: the owner of start {ordinal} admitted another workload than start chose it by",

@@ -1514,8 +1514,10 @@ fn fio_s_variable_names_a_regular_executable_file_outside_the_cell_s_names() {
     let given = |path: &Path| read(Some(path.as_os_str().to_owned()));
     assert_eq!(given(&fio), Ok((fio.clone(), sha256_of(b"#!/bin/sh\n"))));
     let refused = Err("KESTRIKE_CELL_FIO".to_owned());
-    assert_eq!(read(None), refused, "unset");
-    assert_eq!(read(Some("fio".into())), refused, "relative");
+    let unset = Err("KESTRIKE_CELL_FIO is not set".to_owned());
+    assert_eq!(read(None), unset, "unset");
+    let relative = Err("KESTRIKE_CELL_FIO: fio: an absolute path".to_owned());
+    assert_eq!(read(Some("fio".into())), relative, "relative");
     let assigned = held.path().join("fio=3.32");
     executable(&assigned, 0o755);
     assert_eq!(given(&assigned), refused, "a path that holds '='");
