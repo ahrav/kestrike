@@ -149,6 +149,8 @@ mod composed_down_link_tests;
 #[cfg(test)]
 mod composed_tests;
 #[cfg(test)]
+mod composed_uncertain_reply_tests;
+#[cfg(test)]
 mod confirm_repeat_tests;
 #[cfg(test)]
 mod coverage_tests;
