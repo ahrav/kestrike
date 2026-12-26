@@ -5718,13 +5718,18 @@ fn load_with_a_lagging_window_at_the_cap(replay_first: bool) -> Option<SlotLoad>
             reader.decode().landed(run(replay));
         }
     }
+    let mut reads: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
+    assert_eq!(
+        (&reads[..], reader.issued - reader.decode.released()),
+        (&[lagging][..], WINDOWS),
+        "at its window cap the reader issues the slot reread alone, and it takes no window"
+    );
     loop {
-        let reads: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
         let jobs: Vec<_> = std::iter::from_fn(|| reader.decode().work()).collect();
         if reads.is_empty() && jobs.is_empty() {
             break;
         }
-        for range in reads {
+        for range in std::mem::take(&mut reads) {
             if let Some(job) = reader.completed(range, read(range)) {
                 reader.decode().landed(run(job));
             }
@@ -5732,6 +5737,7 @@ fn load_with_a_lagging_window_at_the_cap(replay_first: bool) -> Option<SlotLoad>
         for job in jobs {
             reader.decode().landed(run(job));
         }
+        reads = std::iter::from_fn(|| reader.next_read()).collect();
     }
     reader
         .done()

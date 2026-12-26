@@ -470,6 +470,8 @@ pub(crate) enum Plant {
     /// `OpenTail` reads the entire predecessor suffix when another session's suffix follows it, including records
     /// above its certified end.
     OpenTail,
+    /// With `HideUnread`, a failed read increments `load.missed` and leaves `load.unread` unchanged.
+    HideUnread,
 }
 
 #[cfg(test)]
@@ -684,6 +686,8 @@ fn records(
             let mut failed = (decoded.as_ref().err()).map(|&hole| (hole, crossed, from));
             let missed = matches!(failed, Some((BlockHole::Unread, ..)));
             load.missed += u64::from(missed);
+            #[cfg(test)]
+            let missed = missed && !planted(Plant::HideUnread);
             load.unread.extend(missed.then_some(lsn));
             if let (Some(first), true) = (first.as_mut(), passed) {
                 if !first.damaged && first.hole.cause != BlockHole::Unread {

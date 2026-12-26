@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::capture_tests::{CaptureDuties, policy_every, published, shard_record};
+use super::step_tests::power_cut_tests::{copied_media, copied_store};
 use super::step_tests::{Choices, Held, KEYS, STEP_US, fill, tick_fills, warm_objects, wide};
 use super::tests::{Filling, TEST_VIEW_US as VIEW_US, periods, records_for};
 use super::{Duties, Linked};
@@ -287,14 +288,6 @@ fn body(n: u8, fill: u64) -> Vec<u8> {
     let mut body = [0xa5; 40];
     body[1..9].copy_from_slice(&fill.to_le_bytes());
     [&object_key(n)[..4], &body[..]].concat()
-}
-
-fn copied_store(store: &Shared) -> Shared {
-    Shared(Rc::new(RefCell::new(store.0.borrow().clone())))
-}
-
-fn copied_media(media: &Media) -> Media {
-    Rc::new(RefCell::new(media.borrow().clone()))
 }
 
 fn duties_of<'w>(
@@ -725,47 +718,17 @@ fn tally(ran: &Ran, held: &Held, ever: &BTreeSet<(u8, Vec<u8>)>) -> Tally {
     tally
 }
 
-const ENTRY_ROWS: [&str; 28] = [
-    "store-regression",
-    "store-instance-change",
-    "retirement-requested",
-    "hold-recorded-holder",
-    "hold-no-holder",
-    "hold-device",
-    "hold-store",
-    "unknown-recovery-write",
-    "suffix-only",
-    "load-refused",
-    "load-refused-clock",
-    "enumeration-foreign",
-    "registrant-foreign",
-    "retention-damage",
-    "read-defect",
-    "chain-at-cap",
-    "handoff-due",
-    "exit-restarting",
-    "exit-stuck",
-    "coverage-saturated",
-    "first-hit-slow",
-    "recovery-stuck",
-    "mutation-backlog-full",
-    "suffix-backlog-full",
-    "publication-stuck",
-    "enumeration-unlisted",
-    "registrant-ended",
-    "withdrawn-unverified",
-];
-
-fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
-    use crate::failover::report::alarm_tests::fired_on_entries;
+fn firing(entries: &[VolumeEntry]) -> Vec<(String, usize)> {
+    use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries};
     assert!(!entries.is_empty(), "the tenure sealed no report entry");
-    (ENTRY_ROWS.iter())
+    let (counted, _) = entry_rows();
+    (counted.into_iter())
         .filter_map(|id| {
-            let fired = std::panic::catch_unwind(|| fired_on_entries(id, entries));
+            let fired = std::panic::catch_unwind(|| fired_on_entries(&id, entries));
             match fired {
                 Ok(0) => None,
-                Ok(count) => Some((*id, count)),
-                Err(_) => Some((*id, usize::MAX)),
+                Ok(count) => Some((id, count)),
+                Err(_) => Some((id, usize::MAX)),
             }
         })
         .collect()
@@ -1030,7 +993,15 @@ fn cold(held: &Held) -> Tally {
     }
 }
 
-const NONE: [(&str, usize); 0] = [];
+const NONE: [(String, usize); 0] = [];
+
+fn held_rows(end: &ShortEnd) -> Vec<(String, usize)> {
+    let report = end.warm.as_ref();
+    let damaged = report.is_some_and(|report| report.warm.first_damage.is_some());
+    let rows = ["load-refused", "retention-damage"];
+    let fired = rows[..1 + usize::from(damaged)].iter();
+    fired.map(|id| ((*id).to_owned(), 1)).collect()
+}
 
 const SEEDS: [u64; 3] = [1, 2, 3];
 
@@ -1064,7 +1035,7 @@ fn held_and_nothing_written(inc: &Inc, what: &str) {
     );
     assert_eq!(inc.wrote, Vec::<(u64, u64)>::new(), "{what}");
     let fired = firing(&inc.end().entries);
-    assert!(fired.contains(&("load-refused", 1)), "{what}: {fired:?}");
+    assert_eq!(fired, held_rows(inc.end()), "{what}");
 }
 
 fn serves_warm(inc: &Inc, base: &Base, what: &str) {
@@ -1262,10 +1233,7 @@ fn a_read_that_fails_at_every_start_holds_each_incarnation_of_the_owner_and_of_t
                 "unit {unit}: each start reads the unit once"
             );
             let fired = firing(&inc.end().entries);
-            assert!(
-                fired.contains(&("load-refused", 1)),
-                "unit {unit}: {fired:?}"
-            );
+            assert_eq!(fired, held_rows(inc.end()), "unit {unit}");
         }
         let after = shard_record(&world.volume.0);
         assert_eq!(after.attempts, before.attempts + 6, "unit {unit}");
@@ -1381,10 +1349,7 @@ fn a_second_read_that_fails_another_check_or_comes_back_short_holds_with_the_che
                 "unit {unit} {second:?}"
             );
             let fired = firing(&incs[0].end().entries);
-            assert!(
-                fired.contains(&("load-refused", 1)),
-                "unit {unit} {second:?}: {fired:?}"
-            );
+            assert_eq!(fired, held_rows(incs[0].end()), "unit {unit} {second:?}");
             let served = tally(incs[1].ran(), &base.world.held, &base.ever);
             assert_eq!(served, whole(&base.world.held), "unit {unit} {second:?}");
         }

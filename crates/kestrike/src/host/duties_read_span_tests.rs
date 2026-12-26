@@ -82,16 +82,6 @@ pub(super) fn with_reads<R>(units: u32, run: impl FnOnce() -> R) -> R {
 
 const READS: [u32; 3] = [1, 2, 4];
 
-fn lie(unit: u64, bad: Bad) -> Option<ReadFault> {
-    Some(ReadFault {
-        unit,
-        bad,
-        second: None,
-        times: 1,
-        skip: 0,
-    })
-}
-
 fn covered(hit: (u64, u64), units: &[u64]) -> Vec<u64> {
     let read = hit.0..hit.0 + hit.1;
     units
@@ -114,7 +104,7 @@ fn one_misread_of_a_data_unit_of_a_two_unit_slot_holds_the_start_and_costs_no_ob
             let what = format!("seed {seed} unit {at} {bad:?}");
             let unit = base.slot[at];
             let mut world = base.world.fork();
-            let first = world.incarnate(Identity::owner(), READ, lie(unit, bad));
+            let first = world.incarnate(Identity::owner(), READ, Form::Once(bad).fault(unit, true));
             held_and_nothing_written(&first, &what);
             assert_eq!((first.applied, issues(&first, unit)), (1, 2), "{what}");
             let warm = refusal_of(&first).warm;
@@ -144,7 +134,8 @@ fn one_misread_of_a_slot_read_of_one_two_or_four_units_leaves_each_changed_unit_
             let unit = base.slot[at];
             let mut world = base.world.fork();
             let (first, next) = with_reads(units, || {
-                let first = world.incarnate(Identity::owner(), READ, lie(unit, bad));
+                let first =
+                    world.incarnate(Identity::owner(), READ, Form::Once(bad).fault(unit, true));
                 (first, world.incarnate(Identity::owner(), READ, None))
             });
             let what = format!("reads of {units} units, unit {at}, {bad:?}");
@@ -388,7 +379,7 @@ fn a_replacement_s_block_that_opens_once_with_another_record_behind_a_failed_rea
             .warm;
         assert_eq!((warm.suffix_unread, warm.suffix_damage), (1, 0), "{what}");
         let fired = firing(&first.end().entries);
-        assert!(fired.contains(&("load-refused", 1)), "{what}: {fired:?}");
+        assert_eq!(fired, held_rows(first.end()), "{what}");
         assert_eq!(incs.len(), 2, "{what}");
         assert_eq!(
             tally(incs[1].ran(), &base.world.held, &base.ever),

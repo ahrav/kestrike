@@ -1181,7 +1181,10 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
                 (suffix.start.max(cut)..suffix.end.min(suffix.start + blocks))
                     .map(move |lsn| (lsn, closed && lsn >= suffix.certified))
             })
-            .filter(|_| PLANT.with(std::cell::Cell::get).is_none());
+            .filter(|_| {
+                let plant = PLANT.with(std::cell::Cell::get);
+                matches!(plant, None | Some(Plant::HideUnread))
+            });
         for (withheld, past) in withheld {
             let unread = replay(
                 reader,
@@ -1471,6 +1474,12 @@ fn a_b_c_chain_replays_each_tenures_suffix_in_ancestry_order_under_random_schedu
     assert!(
         broke(&overdropped, "lost with no fault naming it"),
         "DropIntact breaks fault-local loss"
+    );
+    let (hidden, _) = planted_runs(Some(Plant::HideUnread));
+    let held_unlisted = "failed the load is installable false and lists unread []";
+    assert!(
+        broke(&hidden, held_unlisted),
+        "HideUnread breaks the unread list of a load that a failed read holds"
     );
 }
 
