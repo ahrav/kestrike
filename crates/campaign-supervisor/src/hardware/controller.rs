@@ -103,10 +103,11 @@ fn finish_reason(
     scan: &str,
     directory: &std::path::Path,
 ) -> Result<crate::record::Text, Error> {
+    let word = |value: Option<u64>| value.map_or_else(|| "none".to_owned(), |n| n.to_string());
     text(&format!(
-        "controller exit={:?}, signal={:?}, stopped={}, custody_marker={marker}, custody_scan={scan}; controller records under {}",
-        record.exit,
-        record.signal,
+        "controller exit={}, signal={}, stopped={}, custody_marker={marker}, custody_scan={scan}; controller records under {}",
+        word(record.exit),
+        word(record.signal),
         record.stopped,
         directory.display()
     ))
