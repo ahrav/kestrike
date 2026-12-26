@@ -3447,6 +3447,8 @@
             "host::agent::tests::a_waiting_standby_s_takeover_age_counts_from_the_clock_reading_it_was_sampled_at",
             "host::agent::tests::a_silent_owner_s_refusal_keeps_its_age_at_seals_that_each_meet_a_lapsed_quorum",
             "host::agent::tests::each_sign_of_a_living_owner_takes_the_age_from_the_next_sealed_refusal",
+            "host::agent::tests::a_lapsed_quorum_excuses_no_other_refusal_and_no_heartbeat_of_the_owner",
+            "host::agent::tests::a_nomination_of_one_shard_keeps_no_age_of_another_shard_s_refusal_at_the_same_tenure",
             "host::agent::tests::a_new_agent_and_a_refusal_of_an_earlier_attempt_seal_no_age_and_a_running_attempt_keeps_its_own",
             "host::agent_composed_tests::a_stopped_unheld_park_reads_silent_past_the_grace_and_its_standby_is_nominated",
             "host::agent_composed_tests::rollout_grade_tests::a_cold_restart_in_a_process_of_its_own_behind_a_cleared_checkpoint_halts_the_wave_as_load_damage",
