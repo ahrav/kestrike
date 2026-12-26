@@ -1710,7 +1710,10 @@ fn behind_a_fault_s_end_the_cell_reads_the_held_final_status_until_the_successor
 /// A status of an incarnation other than the running child's, a status of another volume and a frame the
 /// reader refuses are each dropped: none reaches the cell or the record, the shell says what it dropped, one
 /// line a frame, and the frames around them count as they stand. A shell that published a frame of another
-/// incarnation or volume would leave the parked status in the cell or a line of it in the record.
+/// incarnation or volume would leave a line of it in the record. The same three frames then stand as a
+/// child's last ones ahead of its exit, behind a serving status the case took from the cell: no later status
+/// replaces what the cell holds, so the cell reads empty behind the second start. A shell that published a
+/// status ahead of its judgment, and then dropped it with its line, would leave that status in the cell.
 #[test]
 fn a_status_of_another_incarnation_or_volume_and_a_refused_frame_are_dropped_and_the_frames_around_them_count()
  {
@@ -1737,24 +1740,52 @@ fn a_status_of_another_incarnation_or_volume_and_a_refused_frame_are_dropped_and
                 until("the start", || stage.starts().first().cloned());
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
-            let running = run_of(&stage.starts()[0]);
-            let dropped = format!(
-                "kestrike-owner: supervise: a status of incarnation {} is dropped: the child runs as \
+            let dropped = |running: Incarnation| {
+                format!(
+                    "kestrike-owner: supervise: a status of incarnation {} is dropped: the child runs as \
                  incarnation {running}\n\
                  kestrike-owner: supervise: a status of volume vol-0b is dropped: the supervised volume is \
                  vol-0a\n\
                  kestrike-owner: supervise: a frame of incarnation {running}'s status pipe is refused and \
                  dropped: Length\n",
-                other(running).get(),
-                running = running.get()
-            );
-            assert_eq!(said, dropped);
+                    other(running).get(),
+                    running = running.get()
+                )
+            };
+            let running = run_of(&stage.starts()[0]);
+            assert_eq!(said, dropped(running));
             assert_eq!(cell.take(), Some(status(running, Phase::Serving, None)));
             let told = [
                 "start 1",
                 "status 1 phase=Starting",
                 "status 1 phase=Serving",
                 "end 1 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+
+            let stage = Stage::new("supervise-stale-last");
+            let cell = StatusCell::default();
+            let read = std::sync::OnceLock::new();
+            let act = "f=starting,f=serving,b,w=on,f=stale,f=alien,f=short,x=3";
+            let (ended, said) = staged(&stage, &[act, "serve"], &cell, &laid, |stage| {
+                stage.recorded("status ", " phase=Serving");
+                let took = cell.take();
+                stage.make("on");
+                until("the second start", || stage.starts().get(1).cloned());
+                read.set((took, cell.take())).unwrap();
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let running = run_of(&stage.starts()[0]);
+            assert_eq!(said, dropped(running));
+            let serving = status(running, Phase::Serving, None);
+            assert_eq!(read.into_inner(), Some((Some(serving), None)));
+            let told = [
+                "start 1",
+                "status 1 phase=Starting",
+                "status 1 phase=Serving",
+                "end 1 exit=3 label=rerun",
+                "start 2",
+                "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
         },
