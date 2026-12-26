@@ -14,6 +14,7 @@ use super::super::lookup::LookupError;
 use super::super::lookup_tests::lookup;
 use super::super::owner::Storage;
 use super::super::portable::{ClockScale, PhysicalClock, Reading};
+use super::super::probe;
 use super::super::publish_tests::{RETRIES, TRIES, budget, key};
 use super::super::readiness::{Event, ReadinessError, State};
 use super::super::recovery::MetadataOutcome;
@@ -29,7 +30,7 @@ use super::gate_fixture::{
 use super::metadata::Phase;
 use super::volume_tests::{TestVolume, storage as plain_storage};
 use super::{Basis, Fenced, ServingAuthority};
-use crate::failover::evidence::Pair;
+use crate::failover::evidence::{NotSole, Pair};
 use crate::failover::serving::{self, Machine, Outcome};
 
 /// The serving window of a record-basis tenure.
@@ -49,6 +50,20 @@ enum Step {
 }
 
 type Window = (Option<u64>, Option<u64>, Option<u64>);
+
+/// `Err` holds the text of a caught `&'static str` payload, or `None` for any other payload.
+type Ended = Result<(), Option<&'static str>>;
+
+/// `caught` returns `QUERY_UNWOUND` when the registry triggers the scripted loss-query unwind.
+const QUERY_UNWOUND: Ended = Err(Some("the loss query unwinds"));
+/// `caught` returns `DRIVER_UNWOUND` when the simulated device triggers a scripted unwind.
+const DRIVER_UNWOUND: Ended = Err(Some("the driver unwound"));
+
+fn caught<T>(call: impl FnOnce() -> T) -> Ended {
+    catch_unwind(AssertUnwindSafe(call))
+        .map(drop)
+        .map_err(|payload| payload.downcast_ref::<&str>().copied())
+}
 
 /// `Rows` defers the assertion so one failure names every mismatched row.
 #[derive(Default)]
@@ -164,7 +179,7 @@ fn report_renewal(latch: ReportLatch) -> Renewal {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct UnwoundReport {
-    unwound: bool,
+    ended: Ended,
     window: Window,
     machine: serving::State,
     withdrawal: Option<serving::Cause>,
@@ -176,7 +191,7 @@ struct UnwoundReport {
 enum ReportKind {
     Renewing,
     Failed,
-    Deposing,
+    ForeignHolder,
     Unheld,
 }
 
@@ -196,7 +211,7 @@ fn unwound_report(kind: ReportKind, unwinds: bool) -> UnwoundReport {
         match kind {
             ReportKind::Renewing => {}
             ReportKind::Failed => registry.report_status = Some(DeviceStatus::Nvme(0x6 << 1)),
-            ReportKind::Deposing => {
+            ReportKind::ForeignHolder => {
                 registry.entries.push(Registrant {
                     cntlid: 20,
                     holder: true,
@@ -217,18 +232,28 @@ fn unwound_report(kind: ReportKind, unwinds: bool) -> UnwoundReport {
             registry.lost_unwinds_at = Some(registry.lost_queries + 2);
         }
     }
-    let unwound = catch_unwind(AssertUnwindSafe(|| ticks(&mut volume, &control, 1))).is_err();
-    registry.borrow_mut().lost_unwinds_at = None;
+    let ended = caught(|| ticks(&mut volume, &control, 1));
+    let judged = (volume.authority.polled).map(|(at, read)| (at, read.map(drop)));
+    let read = match kind {
+        ReportKind::Failed => Err(NotSole::Unreadable),
+        ReportKind::Renewing | ReportKind::ForeignHolder | ReportKind::Unheld => Ok(()),
+    };
+    assert_eq!(
+        judged,
+        Some((REPORTED, read)),
+        "premise: {kind:?}, unwinds {unwinds}: the volume judged the periodic Report as its kind reads"
+    );
     assert!(
-        volume.authority.report.is_none()
-            && (kind == ReportKind::Failed
-                || matches!(volume.authority.polled, Some((at, Ok(_))) if at == REPORTED))
-            && !volume.table.recorded_loss(),
-        "premise: {kind:?}, unwinds {unwinds}: the tick consumed the Report, and its poll recorded no loss"
+        volume.authority.report.is_none() && registry.borrow().lost_unwinds_at.is_none(),
+        "premise: {kind:?}, unwinds {unwinds}: the tick consumed the Report and any scripted unwind"
+    );
+    assert!(
+        !volume.table.recorded_loss(),
+        "premise: {kind:?}, unwinds {unwinds}: the tick's poll recorded no loss"
     );
     let report = volume.authority_report();
     UnwoundReport {
-        unwound,
+        ended,
         window: volume.serving_window(),
         machine: volume.authority.machine.state(),
         withdrawal: report.withdrawal,
@@ -269,6 +294,8 @@ fn naming_of<P: super::super::Platform, D: super::super::device::Disk>(
         .expect("premise: the record names the tenure")
 }
 
+const CLOCK_UNWOUND: &str = "the serving clock unwound";
+
 struct UnwindsOnce {
     inner: Box<OwnerClock>,
     unwind: Rc<Cell<bool>>,
@@ -277,7 +304,7 @@ struct UnwindsOnce {
 impl super::super::ServingClock for UnwindsOnce {
     fn now_us(&self) -> Option<u64> {
         if self.unwind.replace(false) {
-            std::panic::resume_unwind(Box::new("the serving clock unwound"));
+            std::panic::resume_unwind(Box::new(CLOCK_UNWOUND));
         }
         self.inner.now_us()
     }
@@ -338,10 +365,10 @@ fn naming_renewal(latch: NamingLatch) -> NamingSeen {
         NamingLatch::Adoption => armed.set(Some((0, NAMING_READING))),
         NamingLatch::Unwound => {
             unwind.set(true);
-            let unwound = catch_unwind(AssertUnwindSafe(|| ticks(&mut volume, &control, 1)));
+            let ended = caught(|| ticks(&mut volume, &control, 1));
             assert!(
-                unwound.is_err() && !unwind.get() && !volume.table.recorded_loss(),
-                "premise: the tick unwound at its serving-clock sample and the table recorded no loss"
+                ended == Err(Some(CLOCK_UNWOUND)) && !volume.table.recorded_loss(),
+                "premise: the tick unwound at its serving-clock sample and the table recorded no loss: {ended:?}"
             );
         }
     }
@@ -503,7 +530,7 @@ fn cold_format(latched: bool) -> Formatted {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Unwound<T> {
-    unwound: bool,
+    ended: Ended,
     readiness: State,
     again: T,
     latched: bool,
@@ -515,12 +542,12 @@ fn unwound<'s, 'a, T>(
     mut grant: impl FnMut(&mut TestVolume<'s, 'a>) -> T,
 ) -> Unwound<T> {
     control.unwind_next(Some(Unwind::LossQuery));
-    let unwound = catch_unwind(AssertUnwindSafe(|| grant(volume))).is_err();
+    let ended = caught(|| grant(volume));
     control.unwind_next(None);
     let readiness = volume.readiness();
     let again = grant(volume);
     Unwound {
-        unwound,
+        ended,
         readiness,
         again,
         latched: volume.lost,
@@ -576,97 +603,58 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
                 }
             }
         }
-        match latched {
-            false => {
-                let renewing = unwound_report(ReportKind::Renewing, false);
-                rows.check(
-                    row("1 Report renewal through the unwind fixture", kind),
-                    (renewing.unwound, renewing.window),
-                    (false, (Some(REPORTED), Some(u64::MAX), None)),
-                );
-                let deposed = unwound_report(ReportKind::Deposing, false);
-                rows.check(
-                    row("1 Report deposing the holder", kind),
-                    (deposed.unwound, deposed.machine, deposed.withdrawal),
-                    (false, serving::State::Withdrawn, foreign_holder),
-                );
-                let unheld = unwound_report(ReportKind::Unheld, false);
-                rows.check(
-                    row("1 Report that shows the reservation unheld", kind),
-                    (
-                        unheld.unwound,
-                        unheld.machine,
-                        unheld.withdrawal,
-                        unheld.flip,
-                    ),
-                    (
-                        false,
-                        serving::State::Withdrawn,
-                        Some(serving::Cause::Unheld),
-                        false,
-                    ),
-                );
-                let failed = unwound_report(ReportKind::Failed, false);
-                rows.check(
-                    row("1 Report whose command fails", kind),
-                    (failed.unwound, failed.window),
-                    (false, ended.window),
-                );
-            }
-            true => {
-                for (site, report) in [
-                    (
-                        "1 Report renewal whose loss query unwinds",
-                        ReportKind::Renewing,
-                    ),
-                    (
-                        "1 Report whose command fails, its loss query unwinding",
-                        ReportKind::Failed,
-                    ),
-                ] {
-                    let seen = unwound_report(report, true);
-                    rows.check(
-                        row(site, kind),
-                        (seen.unwound, seen.window, seen.reads_lost),
-                        (true, ended.window, true),
-                    );
-                }
-                let deposed = unwound_report(ReportKind::Deposing, true);
-                rows.check(
-                    row(
-                        "1 Report deposing the holder, its loss query unwinding",
-                        kind,
-                    ),
-                    (
-                        deposed.unwound,
-                        deposed.machine,
-                        deposed.withdrawal,
-                        deposed.reads_lost,
-                    ),
-                    (true, serving::State::Withdrawn, foreign_holder, true),
-                );
-                let unheld = unwound_report(ReportKind::Unheld, true);
-                rows.check(
-                    row(
-                        "1 Report that shows the reservation unheld, its loss query unwinding",
-                        kind,
-                    ),
-                    (
-                        unheld.unwound,
-                        unheld.machine,
-                        unheld.withdrawal,
-                        unheld.flip,
-                        unheld.reads_lost,
-                    ),
-                    (
-                        true,
-                        serving::State::Withdrawn,
-                        Some(serving::Cause::Unheld),
-                        false,
-                        true,
-                    ),
-                );
-            }
+        let renewed = (Some(REPORTED), Some(u64::MAX), None);
+        let withdrawn = serving::State::Withdrawn;
+        for (site, report, window, machine, withdrawal, flip) in [
+            (
+                "1 Report renewal through the unwind fixture",
+                ReportKind::Renewing,
+                if latched { ended.window } else { renewed },
+                serving::State::Recovering,
+                None,
+                false,
+            ),
+            (
+                "1 Report whose command fails",
+                ReportKind::Failed,
+                ended.window,
+                serving::State::Recovering,
+                None,
+                false,
+            ),
+            (
+                "1 Report that names a foreign holder",
+                ReportKind::ForeignHolder,
+                (None, None, None),
+                withdrawn,
+                foreign_holder,
+                true,
+            ),
+            (
+                "1 Report that shows the reservation unheld",
+                ReportKind::Unheld,
+                (None, None, None),
+                withdrawn,
+                Some(serving::Cause::Unheld),
+                false,
+            ),
+        ] {
+            let site = match latched {
+                false => site.to_owned(),
+                true => format!("{site}, its loss query unwinding"),
+            };
+            rows.check(
+                row(&site, kind),
+                unwound_report(report, latched),
+                UnwoundReport {
+                    ended: if latched { QUERY_UNWOUND } else { Ok(()) },
+                    window,
+                    machine,
+                    withdrawal,
+                    flip,
+                    reads_lost: latched,
+                },
+            );
         }
         let refused = NamingSeen {
             outcome: Outcome::Rejected(serving::Rejection::Unsupported {
@@ -803,7 +791,7 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
                     row(site, kind),
                     unwound_replay(step),
                     Unwound {
-                        unwound: true,
+                        ended: DRIVER_UNWOUND,
                         readiness: State::Withheld,
                         again: Err(ReadinessError::Ended(State::Withheld)),
                         latched: true,
@@ -814,7 +802,7 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
                 row("5 format whose loss query unwinds", kind),
                 unwound_format(),
                 Unwound {
-                    unwound: true,
+                    ended: DRIVER_UNWOUND,
                     readiness: State::Withheld,
                     again: refused_format(),
                     latched: true,
@@ -1026,6 +1014,8 @@ struct Gate {
     basis: Option<Basis>,
     latched: bool,
     medium: bool,
+    phase_ended: bool,
+    storage_closed: bool,
 }
 
 fn gate_seen(volume: &super::Volume<'_, '_, TestPlatform, Reserving>, registry: &Registry) -> Gate {
@@ -1037,11 +1027,43 @@ fn gate_seen(volume: &super::Volume<'_, '_, TestPlatform, Reserving>, registry: 
         basis: volume.window_basis(),
         latched: volume.lost,
         medium: registry.medium > 0,
+        phase_ended: matches!(volume.metadata.phase, Phase::Ended),
+        storage_closed: volume.storage.is_closed(),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Gated {
+    at_step: Gate,
+    settled: Gate,
+}
+
+fn gated_by(
+    volume: &mut super::Volume<'_, '_, TestPlatform, Reserving>,
+    control: &SimControl,
+    registry: &RefCell<Registry>,
+    decided: impl Fn(&super::Volume<'_, '_, TestPlatform, Reserving>) -> bool,
+) -> Gated {
+    for _ in 0..8 {
+        ticks(volume, control, 1);
+        if decided(volume) {
+            break;
+        }
+    }
+    assert!(
+        decided(volume) && registry.borrow().gone_at_reach.is_none(),
+        "premise: a gate step within eight ticks, whose reach query took the latch"
+    );
+    let at_step = gate_seen(volume, &registry.borrow());
+    ticks(volume, control, 8);
+    Gated {
+        at_step,
+        settled: gate_seen(volume, &registry.borrow()),
     }
 }
 
 /// The gate step consumes `pending_fence`; when `latched` is true, its reach query consumes `gone_at_reach`.
-fn restart_gate(pending: Pair, latched: bool) -> Gate {
+fn restart_gate(pending: Pair, latched: bool) -> Gated {
     let (arena, storage) = (reserving_arena(), reserving_storage());
     let mut authority = ServingAuthority::fixture();
     authority.pending_fence = Some(Fenced::assumed_for(pending));
@@ -1049,17 +1071,13 @@ fn restart_gate(pending: Pair, latched: bool) -> Gate {
     if latched {
         registry.borrow_mut().gone_at_reach = Some(control.clone());
     }
-    ticks(&mut volume, &control, 8);
-    let registry = registry.borrow();
-    assert!(
-        registry.gone_at_reach.is_none() && volume.authority.pending_fence.is_none(),
-        "premise: the gate step took the pending value, and its reach query took the latch"
-    );
-    gate_seen(&volume, &registry)
+    gated_by(&mut volume, &control, &registry, |volume| {
+        volume.authority.pending_fence.is_none()
+    })
 }
 
 /// When `latched` is true, the reach query for the gate's `Report` verdict consumes `gone_at_reach`.
-fn judged_gate(latched: bool) -> Gate {
+fn judged_gate(latched: bool) -> Gated {
     let (arena, storage) = (reserving_arena(), reserving_storage());
     let (mut volume, control, registry) =
         attach_reserving(&storage, &arena, ServingAuthority::fixture());
@@ -1077,13 +1095,9 @@ fn judged_gate(latched: bool) -> Gate {
     if latched {
         registry.borrow_mut().gone_at_reach = Some(control.clone());
     }
-    ticks(&mut volume, &control, 8);
-    let registry = registry.borrow();
-    assert!(
-        registry.gone_at_reach.is_none() && volume.authority.report.is_none(),
-        "premise: the gate's Report was judged, and its verdict's reach query took the latch"
-    );
-    gate_seen(&volume, &registry)
+    gated_by(&mut volume, &control, &registry, |volume| {
+        volume.authority.report.is_none()
+    })
 }
 
 struct GoneAtPhysicalRead {
@@ -1122,6 +1136,42 @@ struct Published {
     published: Result<(), FillPublishError>,
     readiness: State,
     lookup: Result<(), LookupError>,
+    admissions: Admissions,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Admissions {
+    inside: usize,
+    outside: usize,
+}
+
+const INHIBITED_ONCE: Admissions = Admissions {
+    inside: 1,
+    outside: 0,
+};
+
+struct Placed {
+    inner: Box<dyn super::super::ServingClock>,
+    seen: Rc<Cell<Admissions>>,
+}
+
+impl super::super::ServingClock for Placed {
+    fn now_us(&self) -> Option<u64> {
+        let (mut seen, log) = (self.seen.get(), probe::events());
+        let inhibited = (log.events.iter())
+            .any(|event| matches!(event, probe::Event::Inhibit { sequence } if sequence % 2 == 1));
+        let sampled = matches!(log.events.last(), Some(probe::Event::Sampled { .. }));
+        match inhibited && sampled && !log.overflowed {
+            true => seen.inside += 1,
+            false => seen.outside += 1,
+        }
+        self.seen.set(seen);
+        self.inner.now_us()
+    }
+
+    fn clear_suspend(&mut self) {
+        self.inner.clear_suspend();
+    }
 }
 
 fn publication(latch: Latch) -> Published {
@@ -1137,13 +1187,17 @@ fn publication(latch: Latch) -> Published {
     };
     let mut dev = Device::clocked(&storage, &buffers, Box::new(clock));
     let fill = filled(&storage, &mut dev, &key(1), &[1; 20]);
-    let (serving, readings) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
+    let serving = Rc::new(Cell::new(None));
+    let admissions = Rc::new(Cell::new(Admissions::default()));
     let inner = std::mem::replace(&mut dev.volume.authority.clock, Box::new(ZeroClock));
     dev.volume.set_serving_clock(Box::new(Latching {
-        inner,
+        inner: Box::new(Placed {
+            inner,
+            seen: Rc::clone(&admissions),
+        }),
         control: dev.control.clone(),
         armed: Rc::clone(&serving),
-        readings: Rc::clone(&readings),
+        readings: Rc::default(),
     }));
     match latch {
         Latch::Clear => {}
@@ -1154,16 +1208,14 @@ fn publication(latch: Latch) -> Published {
         }
         Latch::Admission => serving.set(Some((0, ADMISSION_READING))),
     }
+    probe::arm();
     let published = (fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget())).map(drop);
+    let admissions = admissions.get();
+    probe::disarm();
     let readiness = dev.volume.readiness();
     assert!(
         armed.borrow().is_none() && AFTER_BIND.with(|hook| hook.borrow().is_none()),
         "premise: {latch:?}: the publication took its latch"
-    );
-    assert!(
-        latch != Latch::Admission || readings.get() == ADMISSION_READING,
-        "premise: the bracket's admission took the serving-clock latch: {} readings",
-        readings.get()
     );
     let mut reader = storage.register().expect("premise: a reader registers");
     let lookup = lookup(&mut reader, &key(1), RETRIES).map(drop);
@@ -1171,6 +1223,7 @@ fn publication(latch: Latch) -> Published {
         published,
         readiness,
         lookup,
+        admissions,
     }
 }
 
@@ -1178,73 +1231,73 @@ fn publication(latch: Latch) -> Published {
 fn a_gate_or_a_publication_behind_a_latched_loss_is_refused() {
     let mut rows = Rows::default();
     for (latched, kind) in [(false, "healthy control"), (true, "witness")] {
-        let refused = || Gate {
-            admissions: 0,
+        let bootstrapping = |machine, readiness, admissions| Gate {
+            admissions,
             outcome: MetadataOutcome::Bootstrapping,
-            readiness: State::Withheld,
-            machine: serving::State::PreBoundary,
-            basis: None,
-            latched: true,
-            medium: false,
+            readiness,
+            machine,
+            basis: (admissions > 0).then_some(Basis::Report),
+            latched,
+            medium: admissions > 0,
+            phase_ended: admissions == 0,
+            storage_closed: admissions == 0,
         };
-        for (site, seen, healthy) in [
+        let refused_gate = || bootstrapping(serving::State::PreBoundary, State::Withheld, 0);
+        let admitted = || bootstrapping(serving::State::Recovering, State::Loading, 1);
+        let unformatted = |machine, readiness| Gate {
+            outcome: MetadataOutcome::Unformatted,
+            phase_ended: machine == serving::State::Withdrawn,
+            storage_closed: machine == serving::State::Withdrawn,
+            ..bootstrapping(machine, readiness, 1)
+        };
+        let not_holder = || Gate {
+            outcome: MetadataOutcome::Unfenced(GateRefusal::NotHolder),
+            ..refused_gate()
+        };
+        for (site, seen, at_step, settled) in [
             (
                 "7 gate",
                 restart_gate(own(), latched),
-                serving::State::Withdrawn,
+                admitted(),
+                unformatted(serving::State::Withdrawn, State::Withheld),
             ),
             (
                 "7 gate judged by its own Report",
                 judged_gate(latched),
-                serving::State::Recovering,
+                admitted(),
+                unformatted(serving::State::Recovering, State::Loading),
+            ),
+            (
+                "7 gate whose pending value names another pair",
+                restart_gate(foreign(), latched),
+                not_holder(),
+                not_holder(),
             ),
         ] {
             let expected = match latched {
-                false => Gate {
-                    admissions: 1,
-                    outcome: MetadataOutcome::Unformatted,
-                    readiness: match healthy {
-                        serving::State::Withdrawn => State::Withheld,
-                        _ => State::Loading,
-                    },
-                    machine: healthy,
-                    basis: Some(Basis::Report),
-                    latched: false,
-                    medium: true,
+                false => Gated { at_step, settled },
+                true => Gated {
+                    at_step: refused_gate(),
+                    settled: refused_gate(),
                 },
-                true => refused(),
             };
             rows.check(row(site, kind), seen, expected);
         }
-        rows.check(
-            row("7 gate whose pending value names another pair", kind),
-            restart_gate(foreign(), latched),
-            match latched {
-                false => Gate {
-                    admissions: 0,
-                    outcome: MetadataOutcome::Unfenced(GateRefusal::NotHolder),
-                    readiness: State::Withheld,
-                    machine: serving::State::PreBoundary,
-                    basis: None,
-                    latched: false,
-                    medium: false,
-                },
-                true => refused(),
-            },
-        );
         if !latched {
             let published = Published {
                 published: Ok(()),
                 readiness: State::Live,
                 lookup: Ok(()),
+                admissions: INHIBITED_ONCE,
             };
             rows.check(row("8 publish", kind), publication(Latch::Clear), published);
             continue;
         }
-        let refused = Published {
+        let refused_publication = Published {
             published: Err(FillPublishError::Closed),
             readiness: State::Withheld,
             lookup: Err(LookupError::Missing),
+            admissions: INHIBITED_ONCE,
         };
         for (site, latch) in [
             ("8 publish, latched at the expiry's reading", Latch::Clock),
@@ -1254,7 +1307,7 @@ fn a_gate_or_a_publication_behind_a_latched_loss_is_refused() {
                 Latch::Admission,
             ),
         ] {
-            rows.check(row(site, kind), publication(latch), refused);
+            rows.check(row(site, kind), publication(latch), refused_publication);
         }
     }
     rows.hold();

@@ -6,8 +6,9 @@
 (* sends fragments within the owner's grant, and reports Published, Failed,  *)
 (* NotStarted or Unknown. The owner credits each fragment once, submits      *)
 (* each write range once with the header range last, publishes only when    *)
-(* every range completed under current authority, and drains an ended fill  *)
-(* until its writes end. Device terminals are keyed by serial and range.    *)
+(* every range completed under current authority on a volume not lost, and   *)
+(* drains an ended fill until its writes end. Device terminals are keyed by  *)
+(* serial and range.                                                         *)
 (* A GET holds its record until every command ends and delivers at most one *)
 (* Done, after which no chunk follows. Source custody, byte geometry and    *)
 (* session replay are lower-layer assumptions this model abstracts as the   *)
@@ -214,7 +215,8 @@ OSubmit(w) ==
 
 Complete == \A w \in Ranges : ws[1][w] = "written"
 
-\* Publication needs every range written, current authority and no conflict.
+\* Publication needs every range written, current authority, no conflict and a
+\* volume that is not lost.
 OPublish ==
     /\ o.stage = "ready" /\ Complete /\ ~o.conflict /\ ~o.revoked /\ ~o.lost
     /\ store' = [s |-> 1, bytes |-> o.data] /\ o' = [o EXCEPT !.stage = "ended"]
@@ -361,11 +363,13 @@ TypeOK ==
     /\ r.dones \in Nat /\ r.at_done \in 0..Chunks
 
 \* Publication by the PUT's serial: every fragment credited exactly once, every
-\* range written, no conflicting bytes, and authority current.
+\* range written, no conflicting bytes, authority current and the volume not lost.
+\* OLose needs an outstanding write of this serial, and a published serial has
+\* none, so a loss beside a publication was set before it.
 PublishedComplete ==
     store.s = 1 => /\ \A i \in Frags : o.credit[i] = 1
                    /\ \A w \in Ranges : ws[1][w] = "written"
-                   /\ ~o.conflict /\ ~o.revoked
+                   /\ ~o.conflict /\ ~o.revoked /\ ~o.lost
 
 \* A client Published needs the owner's publication; full receipt is not enough.
 PublishedNeedsResult == c.outcome = "Published" => store.s = 1

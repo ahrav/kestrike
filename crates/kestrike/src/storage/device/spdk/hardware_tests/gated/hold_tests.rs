@@ -1329,8 +1329,17 @@ fn a_record_that_left_its_name_or_its_length_takes_no_further_line() {
         assert_eq!(refused, Err(GONE), "cut {cut}");
         assert_eq!(control.accepted(Operation::Write), 1, "cut {cut}");
         assert!(writes.borrow().latched() && held.lost(), "cut {cut}");
+        let bytes = held.geometry().capacity;
+        let mut relayed =
+            Relayed::over(Capped::new(held, bytes).unwrap_or_else(|_| panic!("a cap")));
+        let word = relayed.loss_word().expect("the relay's word");
+        assert_eq!(
+            (relayed.lost(), word.is_lost(), control.gone()),
+            (true, false, false),
+            "cut {cut}: the relay's loss query reads the record's latch, and its word reads the inner driver's alone"
+        );
         control.set_quiesce(QuiesceMode::Reset);
-        assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+        assert_eq!(relayed.quiesce(), QuiesceStatus::Stopped);
     }
 }
 
@@ -3198,6 +3207,49 @@ fn the_write_s_bytes_stand_in_its_buffer_again_once_an_unwound_read_at_the_hold_
             case.stopped();
         }
     }
+}
+
+#[test]
+fn a_device_lost_under_the_read_at_the_hold_ends_the_wait_and_leaves_the_driver_to_its_stop() {
+    let arena = arena();
+    let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    buffer.bytes_mut()[..IO_UNIT].fill(0xa5);
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let turns = Cell::new(0_u32);
+    let turn = move |device: &SimControl| {
+        assert!(!device.gone(), "the wait went on behind the loss");
+        turns.set(turns.get() + 1);
+        if turns.get() == 3 {
+            device.set_gone();
+        }
+    };
+    let mut case = holding_over(Instant::SegmentLanded, |disk| disk, turn);
+    let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the case proves; its bytes are read again only behind that stop.
+        unsafe { case.held.submit_write(token(1), units(40, 1), memory) }
+    }));
+    let payload = submitted.expect_err("the submit unwinds");
+    let told = (payload.downcast_ref::<String>().map(String::as_str))
+        .or(payload.downcast_ref::<&str>().copied());
+    assert_eq!(
+        told,
+        Some("the driver lost its device with the read at the hold outstanding")
+    );
+    assert!(case.held.lost() && case.writes.borrow().latched());
+    assert_eq!(
+        case.control.accepted(Operation::Write),
+        0,
+        "the device took no write"
+    );
+    let lines = case.lines();
+    let lined = ["write", "completed", "held"].map(|member| stated(&lines, member).len());
+    assert_eq!(lined, [0, 0, 0], "{lines:?}");
+    case.stopped();
+    let lent = buffer.bytes()[..IO_UNIT].iter().all(|byte| *byte == 0xa5);
+    assert!(
+        lent,
+        "the write's bytes stand in its buffer behind the stop"
+    );
 }
 
 /// A trip record whose publish fails has no park behind it, and none is left at its name. The cell's
