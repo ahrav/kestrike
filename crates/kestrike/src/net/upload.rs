@@ -13,6 +13,22 @@
 //! - Outcomes. See [`UploadOutcome`]. A PUT RESULT or PUT ERROR in the same
 //!   session still settles an upload its deadline or resends ended
 //!   `Unknown`; every other outcome is final.
+//! - Replies a conforming owner sends. The owner receipts only fragments it
+//!   received and publishes only an upload whose every fragment it consumed,
+//!   so the client takes no receipt and no result that its own sends rule
+//!   out. A fragment counts as sent once a send took its PUT DATA frame; a
+//!   report that the transport left that frame unsent takes the count back,
+//!   unless an earlier send of the fragment stood. Each upload counts the
+//!   fragments that count as sent from fragment 0 upward without a gap, and a
+//!   PUT ACK whose receipt index is above that count is dropped. A PUT RESULT
+//!   that meets a `Prepared` upload of one fragment or more, which has sent
+//!   none, is dropped too; an upload of no fragment publishes from
+//!   `Prepared`. A dropped frame changes nothing of the upload, so a later
+//!   frame the owner could send is taken. The count runs high, never low, for
+//!   a frame a send took that then failed to encode or led a failed transport
+//!   call: no report returns such a frame, and its fragment goes out again at
+//!   the next retry. These checks refuse a reply the upload's own sends rule
+//!   out; they do not prove an owner's claim of publication.
 //! - Time to live. The owner adds `ttl_ms` to its storage clock and keeps the
 //!   expiry in whole seconds, rounded down, so the object may expire up to a
 //!   second before `ttl_ms` alone would put it. `prepare` refuses a zero
@@ -161,6 +177,8 @@ pub struct Upload {
     serial: u64,
     shape: Option<Shape>,
     base: u32,
+    /// How many fragments, from fragment 0 upward and without a gap, count as sent: a send took each one's DATA frame, and no report of a first send left unsent took that back. A PUT ACK is taken only at or below it. It stands here, since the slots below the receipt base free and hold other fragments, and falls only where a first send is reported unsent.
+    sent: u32,
     /// The fragment count the owner's last READY or ACK admitted; a held fragment at or past it waits for a higher grant.
     grant: u32,
     cancelled: bool,
@@ -296,6 +314,17 @@ impl Upload {
     }
 }
 
+/// Whether a held fragment counts as sent, and whether a report that the transport left its DATA frame unsent takes that back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    /// No send took the fragment's frame, or the batch of its only send reported the frame unsent.
+    No,
+    /// One send took the frame. The report of that send's batch may still name the frame unsent, which takes the count back.
+    First,
+    /// A send took the frame again after an earlier one stood, so the fragment counts as sent whatever the later reports name.
+    Stood,
+}
+
 /// [`writable`](Self::writable) returns the bytes only while the slot holds no fragment and the buffer has no device reference. A device reference keeps the slot held until the reference ends, so the bytes a device reads stay fixed.
 pub struct SourceSlot<'a> {
     buffer: Buffer<'a>,
@@ -308,6 +337,8 @@ pub struct SourceSlot<'a> {
     guard_us: u64,
     /// Whether the held fragment waits for a send.
     due: bool,
+    /// Whether the held fragment counts as sent; `fill` starts each fragment at `No`.
+    sent: Sent,
     /// The crc32c of the held fragment's bytes, as the frame's body crc carries it.
     crc: u32,
 }
@@ -322,6 +353,7 @@ impl<'a> SourceSlot<'a> {
             next: None,
             guard_us: 0,
             due: false,
+            sent: Sent::No,
             crc: 0,
         }
     }
@@ -510,6 +542,7 @@ impl<'a> UploadCore<'a> {
                     next,
                     guard_us,
                     due,
+                    slot.sent,
                     crc,
                     slot.bytes().to_vec(),
                 )
@@ -553,6 +586,7 @@ impl<'a> UploadCore<'a> {
                 serial: 0,
                 shape: None,
                 base: 0,
+                sent: 0,
                 grant: 0,
                 cancelled: false,
                 abandoned: false,
@@ -719,6 +753,7 @@ impl<'a> UploadCore<'a> {
         slot.next = before;
         slot.guard_us = 0;
         slot.due = true;
+        slot.sent = Sent::No;
         slot.crc = sum;
         match after {
             Some(after) => slots[after as usize].next = Some(at),
@@ -950,7 +985,7 @@ impl<'a> UploadCore<'a> {
         staged
     }
 
-    /// Stages the next due fragment of the upload in table slot `slot`, or returns false when it has none below its grant or the send refused it.
+    /// Stages the next due fragment of the upload in table slot `slot`, or returns false when it has none below its grant or the send refused it. A fragment whose frame the send took counts as sent from here, and the upload's count of sent fragments passes it once every fragment below it counts too.
     #[inline(always)]
     fn stage(
         &mut self,
@@ -986,12 +1021,28 @@ impl<'a> UploadCore<'a> {
             self.parked |= upload.first.is_some();
             return false;
         }
-        self.slots[at as usize].due = false;
+        let taken = &mut self.slots[at as usize];
+        taken.due = false;
+        // A mark this send finds is that of a send that stood: the report of a first send left unsent clears it.
+        taken.sent = if taken.sent == Sent::No {
+            Sent::First
+        } else {
+            Sent::Stood
+        };
+        // The count passes this fragment where it is the next one, and behind it each sent fragment that follows with no gap.
+        let mut next = Some(at);
+        while let Some(held) = next.map(|at| &self.slots[at as usize]) {
+            if held.index() != upload.sent || held.sent == Sent::No {
+                break;
+            }
+            upload.sent += 1;
+            next = held.next;
+        }
         upload.cursor = first_due(&self.slots, self.slots[at as usize].next);
         true
     }
 
-    /// Returns a staged DATA frame the transport left unsent to due, from source slot `slot`.
+    /// Returns a staged DATA frame the transport left unsent to due, from source slot `slot`. Where that send was the fragment's first, the fragment no longer counts as sent and the upload's count falls to it; a resend left unsent keeps the count of the send that stood.
     pub fn unsent(&mut self, requests: &mut ClientRequests<'_>, slot: u16) {
         self.check_pair(requests);
         let at = u32::from(slot);
@@ -1002,6 +1053,10 @@ impl<'a> UploadCore<'a> {
         let Some(upload) = requests.upload_mut(id) else {
             return;
         };
+        if self.slots[at as usize].sent == Sent::First {
+            self.slots[at as usize].sent = Sent::No;
+            upload.sent = upload.sent.min(index);
+        }
         if upload
             .cursor
             .is_none_or(|cursor| self.slots[cursor as usize].index() > index)
@@ -1061,6 +1116,10 @@ impl<'a> UploadCore<'a> {
                 upload.receipt(header.index, now_us, retry_us);
             }
             (Kind::PutAck, Phase::Ready | Phase::Received) if upload.fits(header) => {
+                // A conforming owner receipts only fragments it received, so a receipt above the fragments that count as sent is dropped with nothing written.
+                if header.index > upload.sent {
+                    return false;
+                }
                 upload.sends = 0;
                 if header.index > upload.base {
                     upload.retry_us = now_us.saturating_add(retry_us);
@@ -1107,6 +1166,12 @@ impl<'a> UploadCore<'a> {
             (Kind::PutResult, Phase::Prepared | Phase::Ready | Phase::Received)
                 if upload.fits(header) =>
             {
+                // No fragment leaves in `Prepared`, so the owner can have published there only an upload of no fragment.
+                if upload.phase == Phase::Prepared
+                    && upload.shape.is_some_and(|shape| shape.count() != 0)
+                {
+                    return false;
+                }
                 upload.decide(UploadOutcome::Published);
                 #[cfg(test)]
                 {

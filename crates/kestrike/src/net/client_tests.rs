@@ -975,14 +975,19 @@ fn a_due_put_frame_is_sent_beside_a_full_get_batch() {
 enum PutPhase {
     /// The client sent PREPARE and awaits READY.
     Prepared,
+    /// `Prepared` for an object of no byte, the one shape whose RESULT a prepared upload takes.
+    Empty,
+    /// READY granted two fragments, and the client supplied and sent fragments 0 and 1.
     Ready,
+    /// `Ready`, then the owner receipted fragments 0 and 1 and granted the third, which the client supplied and sent, so a receipt of every fragment is one the owner could send.
+    Sent,
     /// Every fragment receipted, with a PREPARE resent since, so a matching ACK has a resend count to clear.
     Received,
     /// `Received`, then an `UnknownOutcome` ERROR settled the upload `Unknown`.
     Unknown,
 }
 
-/// The serial the test owner's AUTHORITY grants and the 3-fragment body the client prepares.
+/// The serial the test owner's AUTHORITY grants and the 3-fragment body the client prepares in every phase but `Empty`.
 const PUT_SERIAL: u64 = 5;
 const PUT_TOTAL: u32 = 3 * 8192;
 
@@ -1029,7 +1034,7 @@ fn quiet<'m, D: Datagrams<'m>>(client: &mut Client<'m, D>, net: &Rc<RefCell<Net<
     let _ = client.poll(turn * 100);
 }
 
-/// A client upload under an authenticated session reaches `phase`; then a sealed, canonical `kind` reply for its request, key and serial carrying `foreign`'s manifest leaves the upload's whole state unchanged and counts one dropped frame, and the same reply under the prepared manifest is taken and changes it. `edit` sets each reply's kind-specific fields, an ACK's receipt index and grant or a READY's grant, and may tell the two replies apart by their count. In `Received` the client supplied fragments 0 and 1, and the full ACK receipts all three, an owner receipt the dispatch accepts. Returns the upload's outcome, receipt and whole state after the matching reply, for the caller's effect check.
+/// A client upload under an authenticated session reaches `phase`; then a sealed, canonical `kind` reply for its request, key and serial carrying `foreign`'s manifest leaves the upload's whole state unchanged and counts one dropped frame, and the same reply under the prepared manifest is taken and changes it. `edit` sets each reply's kind-specific fields, an ACK's receipt index and grant or a READY's grant, and may tell the two replies apart by their count. From `Sent` on the client sent all three fragments, the third behind the owner's receipt of the first two, so the full ACK that reaches `Received` is a receipt the owner could send. Returns the upload's outcome, receipt and whole state after the matching reply, for the caller's effect check.
 fn put_shape_member(
     phase: PutPhase,
     kind: Kind,
@@ -1083,7 +1088,11 @@ fn put_shape_member(
     let prepared = Manifest {
         allocation: PUT_SERIAL,
         metadata_len: 0,
-        body_len: PUT_TOTAL,
+        body_len: if phase == PutPhase::Empty {
+            0
+        } else {
+            PUT_TOTAL
+        },
     };
     quiet(&mut client, &net, turn);
     let (authority, _) = put_frame(Kind::PutAuthority, &base);
@@ -1095,10 +1104,10 @@ fn put_shape_member(
         authority,
         turn,
     );
-    client.prepare(id, 0, PUT_TOTAL, 60_000).unwrap();
+    client.prepare(id, 0, prepared.body_len, 60_000).unwrap();
     turn += 1;
     quiet(&mut client, &net, turn);
-    if phase != PutPhase::Prepared {
+    if !matches!(phase, PutPhase::Prepared | PutPhase::Empty) {
         let ready = Header {
             grant: 2,
             ..shaped(Kind::PutReady, &prepared)
@@ -1124,6 +1133,30 @@ fn put_shape_member(
             client.put_receipt(id),
             Some((PUT_SERIAL, 0, 2)),
             "{member}: ready"
+        );
+    }
+    if matches!(
+        phase,
+        PutPhase::Sent | PutPhase::Received | PutPhase::Unknown
+    ) {
+        let partial = Header {
+            index: 2,
+            grant: 3,
+            ..shaped(Kind::PutAck, &prepared)
+        };
+        turn += 1;
+        assert_eq!(
+            deliver(&mut client, &mut owner, &mut owner_end, &net, partial, turn).dropped,
+            0,
+            "{member}: ACK of two fragments"
+        );
+        assert!(client.supply(id, 2, &object(8192, 43)).is_ok());
+        turn += 1;
+        quiet(&mut client, &net, turn);
+        assert_eq!(
+            client.put_receipt(id),
+            Some((PUT_SERIAL, 2, 3)),
+            "{member}: sent"
         );
     }
     if matches!(phase, PutPhase::Received | PutPhase::Unknown) {
@@ -1265,11 +1298,11 @@ fn a_foreign_shape_ack_once_received_changes_nothing() {
     assert!(after.contains("sends: 0"), "the ACK cleared the resends");
 }
 
-/// In every phase, each under a foreign manifest that changes only the split and one that changes only the metadata length: a matching RESULT publishes the upload, from `Unknown` too.
+/// In every phase that takes a RESULT: `Prepared` for an object of no byte, and `Ready`, `Received` and `Unknown` for the 3-fragment object. Each under the two foreign manifests, which against the 3-fragment object change only the split and only the metadata length: a matching RESULT publishes the upload, from `Unknown` too.
 #[test]
 fn a_foreign_shape_result_changes_nothing_in_any_phase() {
     for phase in [
-        PutPhase::Prepared,
+        PutPhase::Empty,
         PutPhase::Ready,
         PutPhase::Received,
         PutPhase::Unknown,
@@ -1281,11 +1314,11 @@ fn a_foreign_shape_result_changes_nothing_in_any_phase() {
     }
 }
 
-/// Under a foreign manifest of a larger body and one of the prepared body with metadata added: a matching ACK of the prepared count receipts every fragment.
+/// Under a foreign manifest of a larger body and one of the prepared body with metadata added, on an upload that is ready and sent every fragment: a matching ACK of the prepared count receipts every fragment.
 #[test]
 fn an_ack_past_the_prepared_count_while_ready_changes_nothing() {
     for foreign in [WIDER, TAILED] {
-        let (_, receipt, _) = put_shape_member(PutPhase::Ready, Kind::PutAck, foreign, oversize);
+        let (_, receipt, _) = put_shape_member(PutPhase::Sent, Kind::PutAck, foreign, oversize);
         assert_eq!(receipt.map(|(_, base, _)| base), Some(3));
     }
 }
