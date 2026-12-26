@@ -50,7 +50,7 @@ enum Unstopped {
 }
 
 pub(super) struct Doubled {
-    registry: Control,
+    pub(super) registry: Control,
     limits: ReservationLimits,
     pinned: Option<Pair>,
     unstopped: Unstopped,

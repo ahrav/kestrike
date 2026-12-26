@@ -32,6 +32,8 @@ mod reading;
 mod reading_tests;
 mod relay;
 mod relay_tests;
+pub(super) mod replace;
+mod replace_tests;
 mod returned;
 mod returned_tests;
 pub(super) mod sizing;
