@@ -123,7 +123,8 @@ recorded as unread.
   C1, which says that the entry gives no key.
   The `load-refused` and `load-refused-clock` alarms
   whose firing entries give one key are two arrivals of step C1, each an execution with a handler of its own, and
-  its precondition joins them in one C1 record. An alarm whose
+  its precondition joins them in one C1 record where its acts leave neither the lookup nor the record unread for
+  either arrival. An alarm whose
   firing names all three values of step G1 and from whose firing report step G1 took no field gives one field of
   its firing entry, the one its firing names: the label routes a `load-refused` alarm as the row's Procedure cell
   states, `stale-write` to the row's observation and not to RB-blocker, and the cause `clock` routes a
