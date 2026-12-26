@@ -541,11 +541,15 @@ pub(crate) struct Siblings {
     reads: Rc<RefCell<Reads>>,
 }
 
+/// The path, the kind and the words of a refusal that the record of a root's reads keeps.
+type Refused = (PathBuf, io::ErrorKind, String);
+
 /// What the splices of one root have read, which every copy of its [`Siblings`] holds.
 #[derive(Debug, Default)]
 struct Reads {
-    /// Each file a splice has asked for, by the name its include writes.
-    files: HashMap<String, Option<Rc<Sibling>>>,
+    /// Each file a splice has asked for, by the name its include writes, with the answer
+    /// of the read: the file, or its refusal.
+    files: HashMap<String, Result<Option<Rc<Sibling>>, Refused>>,
     /// The bytes read from those files.
     charged: u64,
     /// How many files the splices have opened.
@@ -568,7 +572,7 @@ impl Siblings {
     /// call for a name opens the file, behind a call of `opened` with its path, and charges
     /// the bytes it reads, those of a file it then leaves as written for its encoding among
     /// them; a file above the limit is not read and costs nothing. Every later call gives the
-    /// same answer and opens nothing.
+    /// same answer, a refusal among them, and opens nothing.
     ///
     /// # Errors
     ///
@@ -584,7 +588,9 @@ impl Siblings {
     ) -> Result<Option<Rc<Sibling>>, PathError> {
         let mut reads = self.reads.borrow_mut();
         if let Some(known) = reads.files.get(name) {
-            return Ok(known.clone());
+            let refused =
+                |(path, kind, words): Refused| PathError::new(&path, io::Error::new(kind, words));
+            return known.clone().map_err(refused);
         }
         let file = self.source.join(name);
         opened(&file);
@@ -592,27 +598,39 @@ impl Siblings {
         {
             reads.opened += 1;
         }
+        let read = self.read(&file, &mut reads.charged);
+        let kept = read.as_ref().map(Clone::clone).map_err(|refused| {
+            let error = refused.error();
+            (refused.path().to_owned(), error.kind(), error.to_string())
+        });
+        reads.files.insert(name.to_owned(), kept);
+        read
+    }
+
+    /// The answer of [`Self::sibling`] for the file at `file`, which no splice of the root
+    /// has asked for, with the bytes read from it added to `charged`.
+    fn read(&self, file: &Path, charged: &mut u64) -> Result<Option<Rc<Sibling>>, PathError> {
         // Every byte read is charged, ahead of the answer on the file's text.
-        let found = sibling(&file, &self.package, &mut reads.charged);
-        if reads.charged > LIMIT {
+        let found = sibling(file, &self.package, charged);
+        if *charged > LIMIT {
             let words =
                 format!("the root includes sibling files of more than {LIMIT} bytes in all");
             return Err(generated::too_large(&self.root, words));
         }
         let found = match found {
             Ok(body) => Some(body),
-            Err(reason) if self.strict => return Err(self.unspliced(&file, &reason)),
+            Err(reason) if self.strict => return Err(self.unspliced(file, &reason)),
             Err(_) => None,
         };
         if self.strict && found.as_deref().is_some_and(interpreter_runs_on) {
-            return Err(run_on(&file));
+            return Err(run_on(file));
         }
         if self.strict && found.as_deref().is_some_and(trails_a_line_comment) {
             let words = "the file ends in a line comment with no line feed behind it, which \
                          would run on through the rest of its include's line";
-            return Err(self.unspliced(&file, &words));
+            return Err(self.unspliced(file, &words));
         }
-        let read = found.map(|mut body| {
+        Ok(found.map(|mut body| {
             let returned = lone_return(&body);
             // The compiler discards an interpreter line at the head of an included file.
             let line = shebang_end(&body);
@@ -626,9 +644,7 @@ impl Siblings {
                 text,
                 returned,
             })
-        });
-        reads.files.insert(name.to_owned(), read.clone());
-        Ok(read)
+        }))
     }
 
     /// `body`, the text of an inline module of the root's own text that a strict walk has

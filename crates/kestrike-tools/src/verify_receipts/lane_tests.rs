@@ -772,7 +772,7 @@ fn a_gate_the_lane_cannot_weigh_is_refused_with_the_file_that_holds_its_declarat
 /// is opened once for every lookup and both architectures, and the bytes read are charged
 /// to the root over all of them. Two siblings of half the limit and one byte each, included
 /// by two modules, pass the root's total at the second module's lookup, where a record of
-/// its own for each lookup holds each file below it.
+/// its own for each lookup holds each file below it. The record keeps that refusal too.
 #[test]
 fn the_lookups_of_one_root_read_each_sibling_once_and_share_one_charge() {
     let scratch = Scratch::new("lane-sibling-shared");
@@ -809,6 +809,10 @@ fn the_lookups_of_one_root_read_each_sibling_once_and_share_one_charge() {
     let total = "the root includes sibling files of more than 8388608 bytes in all";
     assert!(reason.starts_with(total), "{reason}");
     assert!(reason.ends_with("/src/lib.rs'"), "{reason}");
+    // A refusal is kept as a text is: the next lookup answers the same and opens nothing.
+    let again = root.lane_compiles("c", Arch::X86_64, true).unwrap_err();
+    assert_eq!(again.reason(), fault.reason());
+    assert_eq!(siblings.opened(), 3);
 }
 
 const DIVIDED_WITHIN: &str = "\
