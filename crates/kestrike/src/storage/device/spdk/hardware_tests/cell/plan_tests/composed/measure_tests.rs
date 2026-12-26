@@ -194,7 +194,11 @@ fn the_input_check_refuses_an_entry_at_the_samples_or_the_record_s_staging_name_
         Ok(()),
         "the control: both staging names are vacant again"
     );
-    for owned in ["cell-owner-scope.tmp", "cell-owner.tmp"] {
+    for owned in [
+        "cell-owner-scope.tmp",
+        "cell-owner.tmp",
+        "soak-store.retiring.tmp",
+    ] {
         let staging = state.join(owned);
         std::fs::write(&staging, "another writer's staging\n").unwrap();
         let staged = identity_of(&staging);

@@ -17,7 +17,7 @@ use super::cell::measure::{
     published_pinned, queued, regular, release, runnable, sealing_inputs, settled, shed,
     shown_attribute, stopped_in, tenures, timely, unwound,
 };
-use super::cell::owner::{Cpus, Cut, cpus, startable};
+use super::cell::owner::{Cpus, Cut, RETIRING, cpus, startable};
 use super::cell::phases::{self, Plan, Stretch};
 use super::cell::record::{
     Binding, LOAD_SOURCE, Provenance, RECORD, SAMPLES, busy_relayed, cell_ended,
@@ -119,9 +119,9 @@ ahead of it and of the published cell-samples, as composed_sha256 and samples_sh
 judge holds both files to it. The file of a run whose record states a cut ends with no such line, so the judge
 refuses it: a run that the runner cut, one whose phase reported a hit from its draining state, and one whose
 generator probe gave no figures. With no
-targets file, a judge that prints no MEASURE line fails the judgment. The input check refuses an entry at cell-samples.tmp, cell-record.tmp, cell-owner-scope.tmp or
-cell-owner.tmp in the state directory, which the run's writes of those four files would meet, and leaves it as
-it is. An admitted run removes
+targets file, a judge that prints no MEASURE line fails the judgment. The input check refuses an entry at cell-samples.tmp, cell-record.tmp, cell-owner-scope.tmp,
+cell-owner.tmp or soak-store.retiring.tmp in the state directory, which the run's writes of those four files and
+of the soak store's retirement marker, behind a zeroing, would meet, and leaves it as it is. An admitted run removes
 cell-composed of an earlier run ahead of the bind. The judge is measure-composed judge over the workload file,
 the samples and cell-composed.
 Exit 0, 1 and 2 are the cell's measure command's; a cell-composed that is not published ends the run with exit 1.";
@@ -199,7 +199,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
             return Err(format!("KESTRIKE_CELL_{name}"));
         }
     }
-    if let Some(name) = [SAMPLES, RECORD, state::SCOPE, state::OWNER]
+    if let Some(name) = [SAMPLES, RECORD, state::SCOPE, state::OWNER, RETIRING]
         .into_iter()
         .find(|name| state::staged(&state, name))
     {
