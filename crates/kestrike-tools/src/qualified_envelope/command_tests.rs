@@ -380,7 +380,7 @@ fn the_command_writes_json_or_reports_its_refusal() {
     let row = named_row("asan");
     plant(&scratch.0, row);
     let mut argv = argv(row, &scratch.0);
-    for (option, minutes) in [("--build-minutes", "75"), ("--run-minutes", "489")] {
+    for (option, minutes) in [("--build-minutes", "83"), ("--run-minutes", "531")] {
         let at = argv.iter().position(|a| a == option).unwrap();
         argv[at + 1] = minutes.into();
     }

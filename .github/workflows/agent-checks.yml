@@ -604,7 +604,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 817
+    timeout-minutes: 895
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
       SPDK_PKG_CONFIG_PATH: /opt/spdk-v25.05.1-asan/lib/pkgconfig
@@ -618,7 +618,7 @@ jobs:
           bash scripts/rust-lane.sh toolchains
       - name: Address-sanitized library tests
         run: >-
-          exec timeout --kill-after=60s 797m
+          exec timeout --kill-after=60s 875m
           bash scripts/rust-lane.sh asan
       - name: Summary
         if: always()

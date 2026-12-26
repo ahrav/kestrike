@@ -1605,26 +1605,28 @@ when the step's test selection or the nightly pin changes.
   Cargo takes it ahead of the workflow's `CARGO_BUILD_JOBS`: under a
   four-CPU mask on an x86-64 host the process tree of `build` peaked at
   13,066 MiB on four jobs, above a runner's 12,288 MiB, and at 11,377 MiB on
-  two. In the three runs of 25 and 26 December 2026 that the record's seconds
-  are of, the largest single process of each build step read 14,168 MiB for
-  `build`, 15,705 for `build-net`, 13,285 for `build-failover`, 11,710 for
-  `build-storage` and 11,852 for `build-cell`, with the host's memory
-  available. Three of the five pass that quota, so a runner at it can end
-  those builds for memory. The record's caveats state the readings, and its
-  peak members stay those of the run of 4 December, which the envelope reads.
+  two. In the three runs of 26 December 2026 that the record is of, the
+  largest single process of each build step read 14,667 MiB for `build`,
+  16,386 for `build-net`, 13,843 for `build-failover`, 11,984 for
+  `build-storage` and 12,301 for `build-cell`, and the run stood at 12,185
+  MiB inside `net_unit`, each with the 31,556 MiB of the measuring host
+  whole. Four of the five builds pass that quota and the run comes within
+  about 100 MiB of it, so the lane needs a registration with more memory
+  than 12 GiB: at that maximum the kernel can end those builds. The record's
+  `memory_mib` is the measuring host's and no runner's quota.
   Its deadlines derive from `verification/asan/measurement.json`.
-  The record's seconds are of those three runs, at revision `49d336a6233a`
-  on an x86-64 host of 8 CPUs under a four-CPU mask, at that job count:
-  each run made the lane's five
+  The record's seconds are of those three runs, at revision `01504028a5a6`
+  on three x86-64 hosts of one kind, 8 CPUs each, under a four-CPU mask, at
+  that job count: each run made the lane's five
   build commands in the lane's order and then the run, from an empty target
-  directory. `build` read 1,123, 1,124 and 1,121 s, `build-net` 942, 941 and
-  946 s, `build-failover` 831, 835 and 832 s, `build-storage` 658, 659 and
-  659 s, `build-cell` 723, 723 and 721 s, and the run 2,926, 2,927 and
-  2,930 s. Each member holds the longest of its step's three readings.
-  Four times the 1,124 s of the
-  longer build step gives `build` and `build-net` 75 minutes each, ten
-  times the run's 2,930 s gives the run 489, and each listing, which builds
-  nothing, keeps two. Those five sum to 643 minutes. The lane holds no
+  directory. `build` read 1,121, 1,245 and 1,215 s, `build-net` 974, 1,073
+  and 1,055 s, `build-failover` 875, 970 and 948 s, `build-storage` 668, 738
+  and 720 s, `build-cell` 727, 806 and 788 s, and the run 2,973, 3,185 and
+  3,106 s. Each member holds the longest of its step's three readings.
+  Four times the 1,245 s of the
+  longer build step gives `build` and `build-net` 83 minutes each, ten
+  times the run's 3,185 s gives the run 531, and each listing, which builds
+  nothing, keeps two. Those five sum to 701 minutes. The lane holds no
   constant for `build-failover`, `build-storage` or `build-cell`: it reads
   each step's deadline from the
   record, four times its member (`build_failover_seconds`,
@@ -1634,26 +1636,23 @@ when the step's test selection or the nightly pin changes.
   and the same with `build-storage` and `build-cell`),
   and with a record that lacks the member it fails ahead of its envelope
   and of any build, naming the member. No other step's minutes stand in for
-  a build nobody measured. The members hold 835 s, 659 s and 723 s, which
-  give the three steps 56, 44 and 49 minutes. Each step built
+  a build nobody measured. The members hold 970 s, 738 s and 806 s, which
+  give the three steps 65, 50 and 54 minutes. Each step built
   behind the steps ahead of it, which had built the standard library, `spdk-sys`
   and every dependency in the same target directory, so each figure serves
   the step in this lane and no build of the target from an empty
-  directory. The eight deadlines sum to 792 minutes. The
-  workflow's step holds five minutes beyond them, 797, and the case
+  directory. The eight deadlines sum to 870 minutes. The
+  workflow's step holds five minutes beyond them, 875, and the case
   `rust_lane_asan_qemu::asan::the_asan_step_budget_holds_the_builds_the_listings_and_the_run`
   of `crates/kestrike-tools/tests/rust_lane_asan_qemu/` holds it.
   The job holds the toolchain step and ten minutes of margin beyond that,
-  817, and the case
+  895, and the case
   `rust_lane_workflows::every_lane_keeps_its_prerequisite_and_run_deadlines`
   of `crates/kestrike-tools/tests/rust_lane_workflows/` holds that margin at
-  ten minutes or more. Two limits stand on the run's figure. Each of the
-  three runs ended with status 101 and gave no result of `cell_unit`: the
-  sanitizer's runtime ended that executable on a failed check at a thread's
-  start, inside a case of the gated owner's tests that this tree holds
-  repaired, so the 2,930 s are a low reading of a whole run. And the rule of
+  ten minutes or more. Each of the three runs ended with status 0 and gave
+  the result of all six executables. The rule of
   ten times a run keeps the job's limit inside a day only while a run stays
-  below about 110 minutes beside these builds; a run past that needs
+  below about 107 minutes beside these builds; a run past that needs
   another rule. A build
   step stays in the `asan` job while each deadline of the
   lane is its factor times a figure the record holds and the job's limit
@@ -1662,7 +1661,7 @@ when the step's test selection or the nightly pin changes.
   stay by that rule. A build leaves the job for a job of its own only with that job's
   own measure in the record first: a sanitized build of its target from
   an empty target directory, which such a job starts from, and a run of
-  that target's tests alone. The 835 s, the 659 s and the 723 s serve no such job.
+  that target's tests alone. The 970 s, the 738 s and the 806 s serve no such job.
   Re-measure on the runner at the lane's first
   dispatch and whenever the suite or toolchain grows, and update the record.
   The runner's install is the portable sanitized one, built with
@@ -7730,12 +7729,12 @@ charge under the maximum, which the page cache fills. The frame sets no
 memory-high threshold: a runner whose service sets one at 11 GiB
 throttles a step whose processes and cache together pass it, and these
 runs show nothing of that state.
-The sanitized compilers of the `asan` lane read higher: in three runs of 25
-and 26 December 2026 on an x86-64 host of 8 CPUs with 31 GiB and no memory
+The sanitized compilers of the `asan` lane read higher: in three runs of
+26 December 2026 on x86-64 hosts of 8 CPUs with 31 GiB and no memory
 maximum, under a four-CPU mask at two Cargo jobs, the largest single
-process read 14,168 MiB in `build`, 15,705 in `build-net`, 13,285 in
-`build-failover`, 11,710 in `build-storage` and 11,852 in `build-cell`, so
-on a registration with a 12 GiB maximum the kernel can kill the first three
+process read 14,667 MiB in `build`, 16,386 in `build-net`, 13,843 in
+`build-failover`, 11,984 in `build-storage` and 12,301 in `build-cell`, so
+on a registration with a 12 GiB maximum the kernel can kill four of the five
 whatever their deadlines.
 With
 every unit test in the library's target no profile

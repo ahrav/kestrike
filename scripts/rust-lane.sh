@@ -1461,9 +1461,9 @@ ASAN_RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"
 # runner's 12288 MiB, and at 11377 MiB on two.
 # verification/asan/measurement.json records the build at this count.
 ASAN_BUILD_JOBS=2
-ASAN_BUILD_MINUTES=75
+ASAN_BUILD_MINUTES=83
 ASAN_LIST_MINUTES=2
-ASAN_RUN_MINUTES=489
+ASAN_RUN_MINUTES=531
 
 # The address-sanitized lane: the unit tests of spdk-sys and of kestrike,
 # the library's test target, `net_unit`, `failover_unit`, `storage_unit` and

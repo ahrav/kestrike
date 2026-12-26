@@ -309,7 +309,7 @@ fn the_asan_lane_credits_the_qualified_domain_from_its_envelope_and_controls() {
             number(deadlines, "build_minutes"),
             number(deadlines, "run_minutes")
         ],
-        [75, 489]
+        [83, 531]
     );
     let inventory = parsed(&file(top().join(INVENTORY)));
     let required = member(member(&inventory, "asan"), "required");
