@@ -583,7 +583,7 @@ enum Step {
     Start(Request),
     Turn,
     Hold,
-    Release { fail: bool },
+    Release { fail: usize },
     Drain,
 }
 
@@ -627,8 +627,8 @@ fn volume(phases: &[&[Step]]) -> Vec<Phase> {
                     held.iter().for_each(|&token| control.hold(token));
                 }
                 Step::Release { fail } => {
-                    if fail {
-                        control.fault(held[0], Fault::Status(DeviceStatus::Kernel(-5)));
+                    for &token in &held[..fail] {
+                        control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
                     }
                     held.drain(..).for_each(|token| control.release(token));
                 }
@@ -667,7 +667,7 @@ fn a_phase_counts_the_write_commands_that_failed_in_it_beside_a_fill_reported_as
         version: 1,
         class: 0,
     };
-    let revoked = |key: u64, fail: bool| {
+    let revoked = |key: u64, fail: usize| {
         [
             Step::Start(request(Op::Fill, key)),
             Step::Turn,
@@ -677,7 +677,17 @@ fn a_phase_counts_the_write_commands_that_failed_in_it_beside_a_fill_reported_as
             Step::Drain,
         ]
     };
-    let ran = volume(&[&revoked(0, true), &revoked(2, false)]);
+    let both = [
+        Step::Start(request(Op::Fill, 4)),
+        Step::Start(request(Op::Fill, 6)),
+        Step::Turn,
+        Step::Hold,
+        Step::Start(request(Op::Invalidate, 4)),
+        Step::Start(request(Op::Invalidate, 6)),
+        Step::Release { fail: 2 },
+        Step::Drain,
+    ];
+    let ran = volume(&[&revoked(0, 1), &revoked(2, 0), &both]);
     for (phase, failed) in ran.iter().zip([1, 0]) {
         let mut ended = phase.ended.clone();
         ended.sort_unstable_by_key(|&(id, _)| id);
@@ -685,11 +695,18 @@ fn a_phase_counts_the_write_commands_that_failed_in_it_beside_a_fill_reported_as
         assert_eq!(causes(&phase.tally), [("revoked", 1)], "{failed}");
         assert_eq!(phase.tally.writes_failed, failed);
     }
+    let mut ended = ran[2].ended.clone();
+    ended.sort_unstable_by_key(|&(id, _)| id);
+    let refused = [(0, Outcome::Refused), (1, Outcome::Refused)];
+    let acked = [(2, Outcome::Acked), (3, Outcome::Acked)];
+    assert_eq!(ended, [refused, acked].concat());
+    assert_eq!(causes(&ran[2].tally), [("revoked", 2)]);
+    assert_eq!(ran[2].tally.writes_failed, 2, "two commands of one phase");
     let lifetime = ran.iter().map(|phase| phase.volume_writes_failed);
     assert_eq!(
         lifetime.collect::<Vec<_>>(),
-        [1, 1],
-        "the second phase reads the first one's failed command in the volume's count"
+        [1, 1, 3],
+        "a later phase reads the earlier ones' failed commands in the volume's count"
     );
 }
 
