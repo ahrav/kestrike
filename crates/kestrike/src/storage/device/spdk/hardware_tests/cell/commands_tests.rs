@@ -6260,6 +6260,7 @@ fn stop_over_a_record_name_the_other_commands_refuse_ends_the_unit_releases_and_
 
 #[test]
 fn one_start_of_a_state_directory_holds_its_start_lock() {
+    use std::os::unix::fs::MetadataExt;
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path();
@@ -6270,6 +6271,44 @@ fn one_start_of_a_state_directory_holds_its_start_lock() {
     assert!(lifecycle(dir).is_ok());
     assert!(dir.join(LIFECYCLE).is_file());
     assert_eq!(super::exercise::last_start(dir).unwrap(), 0);
+
+    let busy = Err(std::io::ErrorKind::WouldBlock);
+    let taken = || lifecycle(dir).map(drop).map_err(|error| error.kind());
+    let (name, aside) = (dir.join(LIFECYCLE), dir.join("aside"));
+    let ways: [(&str, &dyn Fn()); 3] = [
+        ("removed", &|| std::fs::remove_file(&name).unwrap()),
+        ("moved aside", &|| std::fs::rename(&name, &aside).unwrap()),
+        ("replaced", &|| {
+            std::fs::write(&aside, b"").unwrap();
+            std::fs::rename(&aside, &name).unwrap();
+        }),
+    ];
+    for (way, leave) in ways {
+        let held = lifecycle(dir).unwrap();
+        let first = std::fs::metadata(&name).unwrap().ino();
+        leave();
+        assert_eq!(taken(), busy, "{way}: a second command beside the holder");
+        let stands = std::fs::metadata(&name).unwrap();
+        assert!(stands.is_file() && stands.ino() != first, "{way}");
+        assert_eq!(taken(), busy, "{way}: a third command, over the new file");
+        drop(held);
+        assert_eq!(taken(), Ok(()), "{way}: behind the holder's end");
+        let _ = std::fs::remove_file(&aside);
+    }
+    let guard = std::fs::File::open(dir).unwrap();
+    guard.try_lock().unwrap();
+    let held = lifecycle(dir).expect("a directory whose own descriptor another holds by flock");
+    assert_eq!(taken(), busy);
+    drop((held, guard));
+    let taking = std::fs::File::open(&name).unwrap();
+    taking.try_lock().unwrap();
+    assert_eq!(
+        taken(),
+        busy,
+        "a lock file another descriptor holds by flock"
+    );
+    drop(taking);
+    assert_eq!(taken(), Ok(()));
 }
 
 #[test]

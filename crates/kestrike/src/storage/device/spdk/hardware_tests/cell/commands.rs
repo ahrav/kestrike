@@ -2037,17 +2037,22 @@ pub(crate) const BUSY: &str =
 
 /// `lifecycle` takes the state directory's start lock without waiting and fails with `WouldBlock` while another
 /// holder has it. An open of the lock file that would block, as under a lease on the file, fails with
-/// `ResourceBusy`. The returned `File` keeps the lock held.
+/// `ResourceBusy`. The lock file's `flock` serializes calls to [`sole`] for that lock file and expires when
+/// `lifecycle` returns. The returned `File` is the state directory's and holds the lock [`sole`] places.
 pub(crate) fn lifecycle(dir: &Path) -> std::io::Result<std::fs::File> {
     use std::io::ErrorKind;
     use std::os::unix::fs::OpenOptionsExt;
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(dir)?;
     let opened = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join(LIFECYCLE));
+        .open(within(&held).join(LIFECYCLE));
     let file = opened.map_err(|error| match error.kind() {
         ErrorKind::WouldBlock => ErrorKind::ResourceBusy.into(),
         _ => error,
@@ -2056,7 +2061,36 @@ pub(crate) fn lifecycle(dir: &Path) -> std::io::Result<std::fs::File> {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
     file.try_lock()?;
-    Ok(file)
+    sole(&held)?;
+    Ok(held)
+}
+
+/// `sole` places a shared open-file-description lock on the directory `held` and fails with `WouldBlock` when
+/// another open file description holds one. The lock is on the directory's inode, so a holder's lock stands when
+/// the lock file is removed, moved or replaced. A `flock` lock on the directory leaves the result unchanged.
+fn sole(held: &std::fs::File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let mut mark = libc::flock {
+        l_type: libc::F_RDLCK as libc::c_short,
+        l_whence: libc::SEEK_SET as libc::c_short,
+        l_start: 0,
+        l_len: 1,
+        l_pid: 0,
+    };
+    let fd = held.as_raw_fd();
+    // SAFETY: `F_OFD_SETLK` reads one `flock` record, and `mark` lives through the call.
+    if unsafe { libc::fcntl(fd, libc::F_OFD_SETLK, &raw const mark) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    mark.l_type = libc::F_WRLCK as libc::c_short;
+    // SAFETY: `F_OFD_GETLK` reads and writes one `flock` record, and `mark` is writable through the call.
+    if unsafe { libc::fcntl(fd, libc::F_OFD_GETLK, &raw mut mark) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    match libc::c_int::from(mark.l_type) {
+        libc::F_UNLCK => Ok(()),
+        _ => Err(std::io::ErrorKind::WouldBlock.into()),
+    }
 }
 
 /// `state_opened` checks ownership and mode on the same handle it returns.

@@ -385,7 +385,13 @@ sync is refused, the levels made ahead of it stay. Behind the creation the comma
 lifecycle lock, cell-lifecycle.lock, without waiting, and keeps it until its tenure holds the owner lock, or
 until it has handed the device back where no tenure does. While a start, a fill, a check, a stop or another
 measure command of the state directory holds that lock, the command exits 2 ahead of the owner lock and binds
-nothing. A refusal behind the creation (the directory's rule, the lifecycle lock, the owner lock, the soak store's
+nothing. A holder keeps the lock as a lock on the state directory's own descriptor, and each command reads that
+directory for another holder's lock as it takes its own, so the lock has one holder whatever stands at the name
+cell-lifecycle.lock: a file that is removed, moved aside or replaced under a holder gives no second holder. The
+file at that name is locked only while a command takes the lock. The commands make it where it is absent, the
+operator keeps it between the cell's passes that empty the state directory, and a file put in its place is
+taken for it where it is a regular file.
+A refusal behind the creation (the directory's rule, the lifecycle lock, the owner lock, the soak store's
 rule for the state directory, the device, the device's size, the identity record) leaves that directory; a
 refusal of the owner lock, of the store's rule, of the device, of its size or of the identity record leaves its
 cell-lifecycle.lock, and a refusal of the store's rule, of the device, of its size or of the identity record
