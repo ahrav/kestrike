@@ -365,7 +365,8 @@ pub struct Watermarks {
 
 impl Watermarks {
     pub fn looked(&self) -> Result<Watermark, StateError> {
-        let (mark, links) = self.log.looked().map_err(StateError::log)?;
+        let looked = self.log.looked().map_err(named);
+        let (mark, links) = looked.map_err(StateError::log)?;
         linked(links).map(|()| mark)
     }
 }
