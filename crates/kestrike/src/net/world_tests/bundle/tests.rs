@@ -1184,6 +1184,7 @@ fn a_recovery_run_is_judged_by_its_end_refusals_checks_and_skips() {
     let ran = |end, broken, failed, inconclusive, restarted, skipped| Ran {
         write_gap: None,
         compared_writes: Vec::new(),
+        admitted: Vec::new(),
         report: Report {
             record: Vec::new(),
             turns: Vec::new(),
