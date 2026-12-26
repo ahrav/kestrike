@@ -77,9 +77,10 @@ use crate::failover::arbiter::{
     Partition, Vote,
 };
 use crate::failover::records::{Host, ShardRecord};
+use crate::failover::report::held_tenure;
 use crate::failover::retire::Target;
 use crate::failover::serving::Event;
-use crate::net::ownership::Shard;
+use crate::net::ownership::{Shard, VolumeState};
 
 /// The most probe votes one suspect keeps, one per prober.
 pub const MAX_PROBERS: usize = 8;
@@ -310,6 +311,7 @@ struct StandbyTarget {
     target: Target,
     /// The owner's probe cycle this target was published in.
     published: Option<u64>,
+    listed: bool,
 }
 
 /// The observer's host detector.
@@ -569,6 +571,7 @@ impl Watch {
                 shard: r.shard,
                 target,
                 published: kept.and_then(|t| t.published),
+                listed: kept.is_some_and(|t| t.listed),
             });
             if kept.is_none()
                 && let Some(p) = self.peers.iter_mut().find(|p| p.host == r.owner)
@@ -690,7 +693,7 @@ impl Watch {
         &mut self,
         i: usize,
         header: beat::Header,
-        entries: impl Iterator<Item = beat::Entry>,
+        entries: impl Iterator<Item = beat::Entry> + Clone,
         now: u64,
     ) -> Result<(), WatchRefusal> {
         let boot = (header.boot, header.booted_at_us);
@@ -759,6 +762,19 @@ impl Watch {
         self.detector
             .heartbeat(p.slot, header.sequence, progress, header.healthy)
             .expect("watched peers stay tracked");
+        if !header.healthy {
+            let host = p.host;
+            for t in self.targets.iter_mut().filter(|t| t.target.owner == host) {
+                let tenure = held_tenure(t.target);
+                t.listed = tenure.is_some_and(|tenure| {
+                    entries.clone().any(|e| {
+                        e.shard == t.shard
+                            && (e.generation, e.epoch) == tenure
+                            && e.volume == VolumeState::Active
+                    })
+                });
+            }
+        }
         if let Some(sent_at) = acked {
             // The least reported age gives the latest read; when it exceeds the send time, every age does.
             let least = entries.filter_map(|e| e.read_age_us).min();
@@ -1013,6 +1029,12 @@ impl Watch {
         peer_of(&self.detector, p.slot).declares()
     }
 
+    fn kept(&self, p: &Watched, t: &StandbyTarget) -> bool {
+        let declared =
+            matches!(self.evidence(p), Liveness::Dead(s) if s.failure == Failure::Declared);
+        t.listed && declared
+    }
+
     /// Whether DECLARED-BRAKE holds: the declarations of at least `self_suspect` peers stand.
     fn braked(&self) -> bool {
         let stands =
@@ -1119,7 +1141,7 @@ impl Watch {
         let generation = peer_of(&self.detector, p.slot).generation();
         for j in 0..self.targets.len() {
             let t = self.targets[j];
-            if t.target.owner != host || t.published == Some(p.cycle) {
+            if t.target.owner != host || t.published == Some(p.cycle) || self.kept(p, &t) {
                 continue;
             }
             if self.outbox.len() == self.bounds.per_tick {
@@ -1260,7 +1282,10 @@ impl Watch {
             p.host == target.owner
                 && matches!(p.phase, Phase::Held(_))
                 && self.targets.iter().any(|t| {
-                    t.shard == n.shard && t.target == target && t.published == Some(p.cycle)
+                    t.shard == n.shard
+                        && t.target == target
+                        && t.published == Some(p.cycle)
+                        && !self.kept(p, t)
                 })
                 && peer_of(&self.detector, p.slot).generation() == n.generation
         };

@@ -3758,7 +3758,7 @@
   {"case": "the_committed_ownership_guide_names_a_lost_owner_at_an_unfenced_generation_and_ends_in_an_escalation",
    "document": "docs/runbooks/failover/RB-route-standby-capacity.md",
    "region": [{"row": "Revision"}],
-   "equals": "37"},
+   "equals": "38"},
   {"case": "the_committed_ownership_guide_names_a_lost_owner_at_an_unfenced_generation_and_ends_in_an_escalation",
    "document": "docs/runbooks/failover/RB-route-standby-capacity.md",
    "region": [{"cells": "need-fresh", "cell": 4}],

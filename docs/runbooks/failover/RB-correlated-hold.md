@@ -422,6 +422,13 @@ another, a record of shared reach holds, and this runbook's step 1 applies. At t
 provisions none for such a record: the row reads `ReplacementExhausted`, the alarm still counts the volume, and
 [an exhausted generation](#an-exhausted-generation) applies in place of step A1.
 
+The owner of the lost volume holds, and its host reports itself unhealthy where the lost shard's record names a
+standby on another host. The standbys of that host's other shards keep each one whose tenure the host's
+unhealthy heartbeat lists on an active volume, so the loss moves the lost shard and leaves each neighbour the
+host serves. A neighbour that still loads names no tenure and moves with the lost shard. One heartbeat holds 128
+entries: on a host that serves more tenures, the tenures the heartbeat leaves out are open to a takeover beside
+the lost shard, and every shard of the host is once its heartbeats stop.
+
 ### Step A1: Watch the replacement
 
 - **Effect:** READ-ONLY

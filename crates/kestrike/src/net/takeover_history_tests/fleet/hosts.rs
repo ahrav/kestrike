@@ -2148,7 +2148,7 @@ pub(crate) const FIXPOINT_TICKS: &str = "witness ticks-after-settle missing";
 pub(crate) const SILENT_MOVED: &str =
     "a census slot or a shard record of a silent host whose instance runs changed";
 pub(crate) const SILENT_WINDOW: &str = "witness silent-past-the-window missing";
-pub(crate) const EXEMPT_NEIGHBOURS: &str = "witness exempt-neighbours-of-a-stalled-volume missing";
+pub(crate) const KEPT_NEIGHBOURS: &str = "witness kept-neighbours-of-a-stalled-volume missing";
 pub(crate) const WAVE_RESTARTS: &str = "witness wave-restarts missing";
 pub(crate) const WAVE_ADMISSIONS: &str = "witness wave-admissions-in-every-zone missing";
 pub(crate) const SERIAL_RESTARTS: &str = "witness serial-restarts-on-one-host missing";
@@ -3329,8 +3329,10 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                 RESTART_AFTER_STALL,
             ),
             (
-                (log.exempt.iter()).any(|shard| !volumes.stalled.contains(shard)),
-                EXEMPT_NEIGHBOURS,
+                stalled_neighbours(report).is_some_and(|kept| {
+                    !kept.is_empty() && kept.iter().all(|shard| !log.exempt.contains(shard))
+                }),
+                KEPT_NEIGHBOURS,
             ),
         ],
         Scenario::Stall => vec![
@@ -3865,6 +3867,22 @@ pub(super) fn history_at(report: &super::Report, at: usize) -> Option<&[ShardRec
     filed.then_some(versions)
 }
 
+/// The kept-neighbours witness treats another shard as a neighbour when its first history record names the same
+/// owner as the sole stalled shard's first history record.
+fn stalled_neighbours(report: &super::Report) -> Option<Vec<u32>> {
+    let [stalled] = report.volumes.stalled[..] else {
+        return None;
+    };
+    let first = |at: usize| history_at(report, at).map(|versions| versions[0]);
+    let at = (report.shards.iter()).position(|row| row.placement.shard.get() == stalled)?;
+    let owner = first(at)?.owner;
+    let rows = (0..report.shards.len()).filter(|&other| other != at);
+    let owned = rows
+        .filter_map(first)
+        .filter(|record| record.owner == owner);
+    Some(owned.map(|record| record.shard.get()).collect())
+}
+
 fn stored_versions(
     report: &super::Report,
     shard: crate::net::ownership::Shard,
@@ -4352,8 +4370,17 @@ impl<'c> Fleet<'c> {
             super::ended::nominated(self.round - self.host_start, shards);
         }
         if !healthy {
+            let served = |shard| {
+                statuses.iter().any(|status: &LinkStatus| {
+                    status.shard == shard
+                        && status.tenure.is_some()
+                        && status.phase != OwnerPhase::Standby
+                })
+            };
             for cell in self.cells.iter().filter(|cell| cell.holder == member) {
-                self.log.exempt.insert(cell.placement.shard.get());
+                if !served(cell.placement.shard) {
+                    self.log.exempt.insert(cell.placement.shard.get());
+                }
             }
         }
         let (mut sender_refused, mut reply_refused) = (0_usize, false);
@@ -4753,6 +4780,10 @@ impl<'c> Fleet<'c> {
             let Some(serving) = serving.as_ref().filter(|_| runs_on == member) else {
                 continue;
             };
+            let short = matches!(serving.risen, Some(crate::host::serve::Rising::Short(_)));
+            if serving.rising.is_some() || short {
+                continue;
+            }
             statuses.push(self.serving_status(serving, (at, member), t, flat));
             self.planted |= flat;
         }

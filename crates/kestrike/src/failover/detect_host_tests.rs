@@ -2825,3 +2825,163 @@ fn an_exhausted_probe_cycle_keeps_a_fresh_declaration_out_of_self_suspicion() {
     }
     assert!(unknown, "a spent cycle read UNKNOWN");
 }
+
+fn served(shard: u32, attempts: u32, volume: VolumeState) -> Entry {
+    Entry {
+        epoch: ActivatedEpoch::new(2 * attempts).unwrap(),
+        volume,
+        ..entry(shard, None)
+    }
+}
+
+fn listing(sender: u64, sequence: u64, entries: &[Entry]) -> Vec<u8> {
+    let header = Header {
+        healthy: false,
+        io: 0,
+        completions: 0,
+        pending: 0,
+        ..header(sender, 7, sequence)
+    };
+    sealed(&header, entries, OWN)
+}
+
+const ACTIVE: VolumeState = VolumeState::Active;
+
+fn three_shards_of_one_owner() -> Watch {
+    watch(&[record(1, 11, 2), record(2, 11, 2), record(3, 11, 2)])
+}
+
+#[test]
+fn a_declared_owner_keeps_the_shards_its_unhealthy_heartbeat_lists_at_their_tenures() {
+    let mut w = three_shards_of_one_owner();
+    let neighbours = [served(2, 2, ACTIVE), served(3, 2, ACTIVE)];
+    let beats = |n: u64| vec![listing(11, n, &neighbours)];
+    let (shards, repair) = run_one_class(&mut w, 6, &beats, &|_| DECLARED);
+    assert_eq!(repair, None);
+    assert_eq!(shards, [1], "the unlisted shard alone");
+    assert!(
+        matches!(w.liveness(host(11)), Some(Liveness::Dead(s)) if s.failure == Failure::Declared),
+        "the owner still reads declared"
+    );
+}
+
+#[test]
+fn a_declared_owner_that_falls_silent_loses_the_shards_its_heartbeat_listed() {
+    let mut w = three_shards_of_one_owner();
+    let neighbours = [served(2, 2, ACTIVE), served(3, 2, ACTIVE)];
+    let beats = |n: u64| match n {
+        1..=5 => vec![listing(11, n, &neighbours)],
+        _ => Vec::new(),
+    };
+    let reading = |_| SILENT;
+    let (declared, _) = run_one_class(&mut w, 5, &beats, &|_| DECLARED);
+    assert_eq!(declared, [1]);
+    let mut silent = Vec::new();
+    for n in 6..=12 {
+        let t = n * H;
+        answer_one_class(&mut w, t - H, &reading);
+        tick(&mut w, t);
+        silent.extend(w.published().iter().map(|n| n.shard.get()));
+    }
+    silent.sort_unstable();
+    silent.dedup();
+    assert!(
+        matches!(w.liveness(host(11)), Some(Liveness::Dead(s)) if s.failure == Failure::Silent),
+        "{:?}",
+        w.liveness(host(11))
+    );
+    assert!(
+        silent.contains(&2) && silent.contains(&3),
+        "the silent owner's listed shards move: {silent:?}"
+    );
+}
+
+#[test]
+fn a_listing_of_another_epoch_another_generation_or_a_retired_volume_keeps_no_shard() {
+    let mut w = three_shards_of_one_owner();
+    let entries = [served(2, 1, ACTIVE), served(3, 2, VolumeState::Retired)];
+    let beats = |n: u64| vec![listing(11, n, &entries)];
+    let (shards, _) = run_one_class(&mut w, 6, &beats, &|_| DECLARED);
+    assert_eq!(shards, [1, 2, 3]);
+    let another_generation = Entry {
+        generation: ShardGeneration::new(4).unwrap(),
+        ..served(2, 2, ACTIVE)
+    };
+    let mut w = three_shards_of_one_owner();
+    let entries = [another_generation, served(3, 2, ACTIVE)];
+    let beats = |n: u64| vec![listing(11, n, &entries)];
+    let (shards, _) = run_one_class(&mut w, 6, &beats, &|_| DECLARED);
+    assert_eq!(
+        shards,
+        [1, 2],
+        "the entry of generation 4 at the target's epoch"
+    );
+}
+
+#[test]
+fn a_shard_that_leaves_the_next_unhealthy_heartbeat_is_nominated() {
+    let mut w = three_shards_of_one_owner();
+    let both = [served(2, 2, ACTIVE), served(3, 2, ACTIVE)];
+    let one = [served(3, 2, ACTIVE)];
+    let beats = |n: u64| match n {
+        1..=5 => vec![listing(11, n, &both)],
+        _ => vec![listing(11, n, &one)],
+    };
+    let (early, _) = run_one_class(&mut w, 5, &beats, &|_| DECLARED);
+    assert_eq!(early, [1]);
+    let mut late = Vec::new();
+    for n in 6..=7 {
+        let t = n * H;
+        for bytes in beats(n) {
+            w.heartbeat(&bytes, key, t - 5).unwrap();
+        }
+        answer_one_class(&mut w, t - H, &|_| DECLARED);
+        tick(&mut w, t);
+        late.extend(w.published().iter().map(|n| n.shard.get()));
+    }
+    assert_eq!(late, [2], "the shard the last heartbeat omits");
+}
+
+#[test]
+fn a_nomination_revalidates_only_while_the_declaring_owner_omits_its_tenure() {
+    let mut w = three_shards_of_one_owner();
+    let neighbour = [served(3, 2, ACTIVE)];
+    let beats = |n: u64| vec![listing(11, n, &neighbour)];
+    let (shards, _) = run_one_class(&mut w, 4, &beats, &|_| DECLARED);
+    assert_eq!(shards, [1, 2]);
+    let second = *(w.published().iter())
+        .find(|n| n.shard.get() == 2)
+        .expect("shard 2's nomination of the fourth window");
+    assert!(valid(&w, &second, 41));
+    assert!(w.stands(&second, 41, clock(41), true));
+    let both = [served(2, 2, ACTIVE), served(3, 2, ACTIVE)];
+    w.heartbeat(&listing(11, 5, &both), key, 42).unwrap();
+    assert!(
+        !valid(&w, &second, 43),
+        "the owner's last unhealthy heartbeat lists the tenure"
+    );
+    assert!(
+        !w.stands(&second, 43, clock(43), true),
+        "a nomination of a listed tenure stands no longer"
+    );
+    w.heartbeat(&listing(11, 6, &neighbour), key, 44).unwrap();
+    assert!(valid(&w, &second, 45), "the next one omits it again");
+    assert!(w.stands(&second, 45, clock(45), true));
+}
+
+#[test]
+fn the_tenures_a_full_heartbeat_omits_are_nominated() {
+    let owned = beat::MAX_ENTRIES as u32 + 2;
+    let records: Vec<_> = (1..=owned).map(|shard| record(shard, 11, 2)).collect();
+    let wide = WatchBounds {
+        shards: records.len(),
+        ..bounds()
+    };
+    let mut w = watch_with(&records, wide);
+    let listed: Vec<_> = (1..=beat::MAX_ENTRIES as u32)
+        .map(|shard| served(shard, 2, ACTIVE))
+        .collect();
+    let beats = |n: u64| vec![listing(11, n, &listed)];
+    let (shards, _) = run_one_class(&mut w, 6, &beats, &|_| DECLARED);
+    assert_eq!(shards, [owned - 1, owned]);
+}

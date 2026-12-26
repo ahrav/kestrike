@@ -84,6 +84,8 @@ pub const STANDBY_TARGET_US: u64 = 600_000_000;
 /// 3 s, the age up to which the agent seals a status's entry. `host::agent` asserts that this value is the sum of
 /// its two constants. [`ZoneBounds::standby_silent_us`] adds the fresh window to it.
 pub const STANDBY_WAIT_US: u64 = 63_000_000;
+/// `OWNER_REPORT_US` matches the host agent's default restart grace (`RESTART_GRACE_US`, 60 s).
+pub const OWNER_REPORT_US: u64 = 60_000_000;
 /// Default: volume replacements in flight in the zone, 1.
 pub const REPLACEMENTS_INFLIGHT_MAX: u32 = 1;
 /// Default: create attempts of one replacement, 3.
