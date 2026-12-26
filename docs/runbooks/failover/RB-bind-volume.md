@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -853,8 +853,9 @@ statements, and what does not:
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids {volume_id} --query 'Volumes[0].[VolumeType,MultiAttachEnabled]' --output text`.
   Then, as root on `{bind_host}`, run the block under these fields. Run steps 1 to 3 in one root shell of a terminal
   session that outlives the operator's connection, such as a window of a terminal multiplexer: the blocks keep their
-  names in that shell for steps 2 and 3, and a hangup ends the tool of step 3, which sets no handler for it, between
-  its device writes. The first block finds the controller whose serial is `{volume_id}` without its hyphen, as the
+  names in that shell for steps 2 and 3, and a lost connection takes the tool's lines with it. The tool of step 3
+  ignores a hangup, SIGINT and SIGTERM from ahead of its first check, so behind a lost connection it goes on to its
+  own outcome, and a kill alone ends it between its device writes. The first block finds the controller whose serial is `{volume_id}` without its hyphen, as the
   tool does (`Host::resolve` in `bind/identity.rs`), and keeps its name, its namespace's name and its PCI address in
   `ctrl`, `ns` and `bdf` for steps 2 and 3. Behind the controller's line it prints one line for the namespace, each
   of its partitions and each of the two character devices, the controller's and the namespace's, with its name, its
@@ -1619,8 +1620,8 @@ What the read does not see:
     process, start no new bind and no release, keep the services stopped, take the Timeout's read and escalate to
     `{escalation_owner}` with its output, the tool's output and the time waited. Where the tool returns behind the
     escalation, give its output and exit status to `{escalation_owner}`, who rules on the item that follows.
-  - A bind ended with no line, as one that a signal or a lost session ended, or returned with no line of the tool
-    and an exit status above 128, as a kill or a hangup leaves: its record can stand with the controller still on
+  - A bind ended with no line, as one that a kill ended or whose lines a lost session took, or returned with no line
+    of the tool and an exit status above 128, as a kill leaves: its record can stand with the controller still on
     `nvme`, and a new bind then refuses for that record. A tool ended between its device writes can leave
     `driver_override` written, the controller unbound, or the block size set, though not every end leaves a size
     set, and a size left set beside another open file is read through by each later open and left (What has been

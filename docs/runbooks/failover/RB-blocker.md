@@ -384,8 +384,10 @@ by decision ([the entry of 2026-12-25 on a restart that finds nobody holding](..
   `entries.phase` `parked` with a null tenure; a report carries that entry only while the agent's last receipt
   of the park's status is at most 3 s old, and this step's Deviation names the two further causes that leave it
   out), or the owner entry reads
-  `entries.withdrawal` `unheld` with `entries.flip` false (a tenure that withdrew while serving: it stays withdrawn
-  and polling with no exit, so no recovery check is set and `hold-no-holder` does not fire).
+  `entries.withdrawal` `unheld` with `entries.flip` false (a tenure that withdrew while serving: no recovery check
+  is set, so `hold-no-holder` does not fire. A tenure of shared reach stays withdrawn and polling with no exit. A
+  record-basis tenure, which a shard of single reach has, does not: the poll that withdraws it ends its
+  incarnation as a rerun on the same turn, and the next incarnation reads the records again).
 - **Target proof:** the volume of the alarm's series is the shard record's active volume (step 2 of
   [RB-unknown-write](RB-unknown-write.md#step-2-read-the-shard-record) shows how to read the record). For the
   parked restart, read that volume's record first: `kestrike-record 'volume#<volume id>'`
@@ -417,12 +419,16 @@ by decision ([the entry of 2026-12-25 on a restart that finds nobody holding](..
   restart issues only role reads, and its park has four ends: a stop request, a changed role other than a
   retired one, a role read that unwinds, and a role read that fails on a store client that has withdrawn, which
   ends the process as a rerun (`wait` and `wait_with` in `host/serve.rs`). That rerun runs the restart again, its Report #1 judges the holder, and the entry then
-  reads that rerun's check, which step 3 routes. A tenure withdrawn `unheld` keeps its poll's cadence, with a
-  listing read for each poll, until a poll retires or deposes (POST-WITHDRAWAL-POLL in `failover/poll.rs`). Its
-  authority submits no further Report unless a deposing command status owes one (the `pending` case below), so
-  its polls read the withdrawing Report for less than one serving window from that Report's submission and no
-  Report after it. No later poll of that tenure judges a holder that appears on the device, which the read of
-  this step's Action alone shows; the
+  reads that rerun's check, which step 3 routes. A tenure of shared reach that withdrew `unheld`
+  keeps its poll's cadence until a poll retires or deposes (POST-WITHDRAWAL-POLL in `failover/poll.rs`). Each poll
+  judges by the last listing the owner took while that listing is at most one listing period old, and by no
+  listing otherwise (`view` in `host/duties.rs`). Its authority submits no further Report unless a deposing
+  command status owes one (the `pending` case below). Its polls read the last Report that completed, for less
+  than one serving window from that Report's submission: the Report that withdrew it, the last one ahead of a
+  withdrawal by the volume record, or one that was in flight at the withdrawal and completed behind it. Where
+  that Report is unreadable, as behind a clock fault, its polls read none. A holder that appears on the device
+  behind the last Report of that tenure is judged by no later poll of it, and the read of this step's Action
+  alone shows it; the
   rest of this Deviation reads its outcomes. The stop and restart of an owner process is `TBD - BLOCKS EXECUTION`. Escalate to
   `{escalation_owner}` with the read. For the parked restart, read the shard record again while the entry stands
   as well as behind a report that lacks it: the park stays through a role read that returns a retired role, so a
