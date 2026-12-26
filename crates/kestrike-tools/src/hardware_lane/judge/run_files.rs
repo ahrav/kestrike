@@ -945,11 +945,8 @@ fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
     let lines = String::from_utf8(bytes).map_err(|error| unread(error.to_string()))?;
     let [exit, start, observation] =
         ["exit", "start", "observed"].map(|kind| Value::String(Text::from(kind)));
-    let wanted = [
-        ("episode", episode),
-        ("profile", named("profile")),
-        ("role", named("role")),
-    ];
+    let scope = [("episode", episode), ("profile", named("profile"))];
+    let role = named("role");
     let (mut exits, mut starts, mut observed) = (Vec::new(), Vec::new(), Vec::new());
     let (mut others, mut begun) = (Vec::new(), Vec::new());
     let lines = newlines(lines);
@@ -960,28 +957,25 @@ fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
         let Ok(members) = shape::object(&event) else {
             continue;
         };
-        let kind = keyed(Some(members), "kind");
-        let ours = |(key, value): &(&str, &Value)| equal(keyed(Some(members), key), value);
-        if !wanted.iter().all(ours) {
-            if wanted[..2].iter().all(ours) {
-                if equal(kind, &exit) {
-                    others.push(event);
-                } else if equal(kind, &start) {
-                    begun.push(event);
-                }
-            }
+        let held = |key: &str| keyed(Some(members), key);
+        if !scope.iter().all(|(key, value)| equal(held(key), value)) {
             continue;
         }
-        let kept = if equal(kind, &exit) {
-            &mut exits
+        let kind = held("kind");
+        let own = equal(held("role"), role);
+        if equal(kind, &exit) {
+            match own {
+                true => exits.push((at, event)),
+                false => others.push(event),
+            }
         } else if equal(kind, &start) {
-            &mut starts
-        } else if equal(kind, &observation) {
-            &mut observed
-        } else {
-            continue;
-        };
-        kept.push((at, event));
+            match own {
+                true => starts.push((at, event)),
+                false => begun.push(event),
+            }
+        } else if own && equal(kind, &observation) {
+            observed.push((at, event));
+        }
     }
     Ok(Events {
         log,
