@@ -228,7 +228,19 @@
 //!   nothing the native libraries write to the process's streams. A start
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
 //!   line or a record that meets the process's file size limit fails as
-//!   a write and ends no start by a signal. A `check`, and a step whose
+//!   a write and ends no start by a signal. The helper threads that write
+//!   the lines of a start behind its guard, its ready line and its last
+//!   lines, block SIGXFSZ, SIGPIPE and SIGTTOU on themselves ahead of
+//!   their first write and for their lives, whatever dispositions the
+//!   process has: such a line to a pipe whose reader closed fails as a
+//!   write, and such a line of a background job goes to its terminal
+//!   under the terminal's `TOSTOP`, so the write of such a line stops or
+//!   ends no thread of the process. The line of a start that is refused
+//!   ahead of its guard is written on the thread that called
+//!   [`run_client`], with SIGPIPE and SIGTTOU as that caller left them.
+//!   A helper that could not block the three writes nothing, and its
+//!   line counts as one that did not go out: for the ready line, a ready
+//!   that went unreported. A `check`, and a step whose
 //!   words are refused, block SIGXFSZ on the calling thread ahead of what
 //!   they write and leave it blocked, so the line of a `check` and the
 //!   usage of refused words fail as a write at that limit too, and the
@@ -284,11 +296,14 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
+use kept_threads::{Kept, forget_payload};
+
 use super::bringup::{self, DataplaneConfig, Held, Native, ReleaseReport, Stages};
 use super::dataplane::DataplaneError;
 use super::dma::DmaPolicy;
 use super::env::{Environment, Reservation};
 use super::watchdog::Supervisor;
+use super::write_signals_blocked;
 use crate::bind::{
     HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, Trusted,
 };
@@ -1591,6 +1606,25 @@ thread_local! {
     /// The witness of the case whose steps this thread runs.
     pub(crate) static JUDGED: std::cell::RefCell<Option<Witness>> =
         const { std::cell::RefCell::new(None) };
+    /// Whether the next lines' helper the calling thread starts finds its
+    /// block of the write signals refused: the seam through which a case
+    /// has a helper that cannot set its mask.
+    pub(crate) static UNBLOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What a case runs once on the calling thread at that thread's next
+    /// step of a handoff of [`within`]: on a helper's thread ahead of its
+    /// send, where the helper's job set it, and on a waiting thread behind
+    /// the end of its wait and ahead of the drop of its end of the channel.
+    /// The seam through which a case puts a send between those two.
+    pub(crate) static HANDOFF: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs what a case set for the calling thread's next step of a handoff.
+#[cfg(test)]
+fn handoff_step() {
+    if let Some(step) = HANDOFF.take() {
+        step();
+    }
 }
 
 /// A step that ended otherwise than STATUS asks: its reason on the error stream, and status 1.
@@ -1629,14 +1663,29 @@ impl Streams {
     }
 }
 
+/// The handles of the lines' helpers, each kept from its thread's start. A
+/// later call of [`within`] joins a handle here once its thread has
+/// finished, which waits for that thread's exit alone, and no handle here
+/// is dropped: no helper is detached while it may be exiting, and none is
+/// joined while it stands inside a write or a flush. A process that exits
+/// with the handle of an ended helper still here has detached nothing and
+/// joined nothing inside a write: that is the state this list keeps,
+/// though a thread sanitizer names such a thread leaked.
+pub(crate) static HELPERS: Kept<()> = Kept::new();
+
 /// The step of the lines' helper: runs `job` and sends what it returned on
 /// `done` only where the job returned no later than `until` by the clock
 /// of the thread that ran it, read once `job` has returned. What a job
-/// returned past `until` is dropped here and nothing is sent.
+/// returned past `until` is dropped here and nothing is sent. A value the
+/// send gives back, as it does once the waiting thread's end of the
+/// channel is dropped, is dropped here as well: on the thread that ran
+/// the job.
 pub(crate) fn answered<T>(until: Instant, job: impl FnOnce() -> T, done: &mpsc::SyncSender<T>) {
     let returned = job();
     if Instant::now() <= until {
-        // The waiting thread may have gone on: its end of the channel is closed then.
+        #[cfg(test)]
+        handoff_step();
+        // The waiting thread may have gone on: its end of the channel is dropped then, and the send gives the value back to this thread.
         let _ = done.send(returned);
     }
 }
@@ -1648,35 +1697,75 @@ pub(crate) fn answered<T>(until: Instant, job: impl FnOnce() -> T, done: &mpsc::
 /// own clock ([`answered`]), and this thread waits for what is left of
 /// the bound where its wait begins. So a result counts only where the job
 /// returned inside `bound` by the clock of the thread that ran it,
-/// however late this thread comes to take it. A job that has not returned
-/// by the deadline is left running and is never joined: it keeps what it
-/// was given, and the process's exit ends it. `None` for such a job, for
-/// one that returned past the deadline, for one whose result this
-/// thread's wait did not take and for one that unwound. `None` as well
-/// where the helper thread could not start and for a `bound` past the
-/// clock's range: the job is not run then, and it is dropped here.
+/// however late this thread comes to take it.
+///
+/// The helper blocks SIGXFSZ, SIGPIPE and SIGTTOU on itself ahead of the
+/// job and for its life ([`write_signals_blocked`]): a write of the job
+/// that one of the three would answer fails as a write, or goes to the
+/// terminal, whatever the process's dispositions are, and stops or ends
+/// no thread of the process. A helper that could not block them runs no
+/// job and drops it.
+///
+/// The channel between the two threads has no buffered place: the
+/// helper's send returns once this thread has taken the value, and gives
+/// the value back to the helper once this thread's end of the channel is
+/// dropped. So this thread drops what a job returned only where its wait
+/// took it, and the helper drops it in every other ending, as it drops
+/// the job and what the job captured.
+///
+/// The helper's handle goes to [`HELPERS`] at its start and is never
+/// dropped. A job that has not returned by the deadline is left running
+/// and is not joined while it runs: it keeps what it was given, and the
+/// process's exit ends it. `None` for such a job, for one that returned
+/// past the deadline, for one whose result this thread's wait did not
+/// take, for one that unwound and for one whose helper could not block
+/// the three signals. `None` as well where the helper thread could not
+/// start and for a `bound` past the clock's range: no helper thread has
+/// the job then, so it is not run, and it is dropped here, on the calling
+/// thread, with what it captured.
 pub(crate) fn within<T: Send + 'static>(
     bound: Duration,
     job: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
     let until = Instant::now().checked_add(bound)?;
-    let (done, returned) = mpsc::sync_channel(1);
+    // No place is buffered, so a send succeeds only where this thread takes the value.
+    let (done, returned) = mpsc::sync_channel(0);
+    let blocked = write_signals_blocked;
+    #[cfg(test)]
+    let blocked = {
+        let refused = UNBLOCKED.take();
+        move || !refused && blocked()
+    };
+    // The helpers of earlier calls that have finished are joined: each join waits for its thread's exit alone.
+    HELPERS.join_finished(forget_payload);
     let helper = std::thread::Builder::new().name(format!("{PROGRAM}-lines"));
-    // The thread's handle is dropped unjoined.
-    helper.spawn(move || answered(until, job, &done)).ok()?;
+    let helper = helper.spawn(move || {
+        // SIGNAL: the job runs with the three write signals blocked on this thread, or not at all.
+        if blocked() {
+            answered(until, job, &done);
+        }
+    });
+    // The handle is kept from the thread's start, whatever the thread has done by now.
+    HELPERS.keep([helper.ok()?]);
     let left = until.saturating_duration_since(Instant::now());
-    returned.recv_timeout(left).ok()
+    let taken = returned.recv_timeout(left).ok();
+    #[cfg(test)]
+    handoff_step();
+    taken
 }
 
 /// Writes `line`, which ends with its line feed, to the stream `slot`
 /// holds and flushes it, on a helper thread that the caller waits on for
-/// at most `bound`. The stream is back in `slot` where [`within`] gave a
-/// result: the write and the flush returned inside `bound` by the helper
-/// thread's clock, and the caller's wait took what they returned, an
-/// error included. Otherwise `slot` stays empty and the stream does not
-/// come back: it is dropped once its write or its flush has returned or
-/// unwound, and at once, with nothing written, where no helper thread
-/// started.
+/// at most `bound`, with SIGXFSZ, SIGPIPE and SIGTTOU blocked on that
+/// thread ([`within`]). The stream is back in `slot` where [`within`]
+/// gave a result: the write and the flush returned inside `bound` by the
+/// helper thread's clock, and the caller's wait took what they returned,
+/// an error included. Otherwise `slot` stays empty and the stream does
+/// not come back. The helper thread drops it then: once its write or its
+/// flush has returned or unwound, a result the caller's wait did not take
+/// included, and with nothing written where the helper could not block
+/// the three signals. Only where no helper thread started does the
+/// calling thread drop it, at once and with nothing written.
 ///
 /// # Errors
 ///
@@ -1685,7 +1774,11 @@ pub(crate) fn within<T: Send + 'static>(
 /// gave no result or `slot` held no stream. `TimedOut` does not show that
 /// the line is missing from the stream: a line can go out whole in time
 /// and its result still miss the caller's wait.
-fn printed(slot: &mut Option<Stream>, line: String, bound: Duration) -> std::io::Result<()> {
+pub(crate) fn printed(
+    slot: &mut Option<Stream>,
+    line: String,
+    bound: Duration,
+) -> std::io::Result<()> {
     let late = || {
         let late = "no helper thread wrote the whole line in time";
         std::io::Error::new(std::io::ErrorKind::TimedOut, late)
@@ -2089,8 +2182,12 @@ fn unready(error: impl std::fmt::Display) -> Unserved {
 /// out. The last lines run on one helper thread
 /// behind the end record's publication, as a best effort the starter
 /// waits on for at most [`SAID`]: a stream the ready line's helper did
-/// not give back gets no end line, a helper that has not returned is left behind
-/// unjoined, and a line no reader took changes no status. The
+/// not give back gets no end line, a helper that has not returned is left
+/// running with its handle kept ([`HELPERS`]) and is not joined, and a
+/// line no reader took changes no status. Each helper writes with
+/// SIGXFSZ, SIGPIPE and SIGTTOU blocked on itself, and one that could not
+/// block them writes nothing: its line counts as one that did not go
+/// out. The
 /// environment's native log, which the polling thread's stages kept for
 /// this, goes out first among them, line by line.
 ///
