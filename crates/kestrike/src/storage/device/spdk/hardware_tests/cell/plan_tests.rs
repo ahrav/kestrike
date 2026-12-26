@@ -97,7 +97,7 @@ fn each_committed_workload_s_dry_warm_charge_stays_within_the_engine_budget() {
         .filter(|name| name.starts_with("workload-") && name.ends_with(".json"))
         .collect();
     files.sort();
-    for kind in ["ebs", "io2", "nvme"] {
+    for kind in ["ebs", "ebs-full", "hdd", "io2", "nvme"] {
         assert!(files.contains(&format!("workload-{kind}.json")), "{kind}");
     }
     let contract = (
