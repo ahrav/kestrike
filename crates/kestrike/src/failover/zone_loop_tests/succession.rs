@@ -30,9 +30,13 @@ const FIRST: u64 = 3;
 const SINGLE: [Reach; 2] = [Reach::Instance, Reach::Attached];
 
 fn cell_of(reaches: &[Reach]) -> Cell {
+    cell_with(reaches, 1)
+}
+
+fn cell_with(reaches: &[Reach], replacements: u32) -> Cell {
     let mut config = config_of(8);
     config.loss_ticks = 3;
-    config.replacements_inflight_max = 1;
+    config.replacements_inflight_max = replacements;
     let shards = u32::try_from(reaches.len()).unwrap();
     let mut cell = Cell::with(HOSTS, shards, true, config.validate().unwrap());
     for (number, &reach) in (1..).zip(reaches) {
@@ -379,10 +383,12 @@ fn created(reach: Reach) -> (Cell, [DiskEntry; 3]) {
     (cell, disks)
 }
 
+type Fault = fn(&mut Cell, bool);
+
 #[test]
 fn one_failed_listing_or_a_silent_host_ahead_of_the_shard_write_retires_nothing() {
     for reach in SINGLE {
-        let faults: [(&str, fn(&mut Cell, bool)); 2] = [
+        let faults: [(&str, Fault); 2] = [
             ("a failed listing", |cell, on| {
                 cell.fixture.world.faults.instances = on;
             }),
@@ -520,12 +526,11 @@ fn the_recorded_disk_bound_again_keeps_its_generation_and_yields_the_unit() {
         let (mut cell, disks) = created(reach);
         rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
             attempts: record.attempts + 1,
-            binding: Some(TenureBinding {
-                instance: instance(6),
-                ..record.binding.unwrap()
-            }),
             ..record
         });
+        let owner = owner_of(1, HOSTS).get();
+        state(&mut cell, owner, InstanceState::Running);
+        cell.silent.retain(|&number| number != owner);
         if reach == Reach::Attached {
             cell.fixture.world.volume(volume(1), in_use());
         }
@@ -540,6 +545,14 @@ fn the_recorded_disk_bound_again_keeps_its_generation_and_yields_the_unit() {
         assert_eq!(single_commits(&cell, 1), written, "{reach:?}");
         assert_eq!(cell.shard(1).active, disks[0].volume, "{reach:?}");
         assert!(cell.fixture.world.provider.calls > 0, "{reach:?}");
+
+        cell.fixture.world.volume(volume(2), in_use());
+        end_owner(&mut cell, 1);
+        ticks(&mut cell, 8);
+        moved_to(&cell, 1, &disks[1], FIRST + 1);
+        let last = receipt(&cell, 1).unwrap();
+        let mark = last.judged.unwrap();
+        assert_eq!((last.attempt, mark.attempts), (1, 2), "{reach:?}");
         cell.clean();
     }
 }
@@ -888,6 +901,19 @@ fn a_new_loop_retires_the_displaced_volume_once_the_store_answers_its_read() {
         cell.clean();
 
         let (mut cell, own) = displaced(reach);
+        let whole = cell.fixture.listing.as_ref().unwrap().disks.clone();
+        let rest: Vec<DiskEntry> = (whole.iter().copied())
+            .filter(|disk| disk.volume != own)
+            .collect();
+        offer(&mut cell, &rest);
+        ticks(&mut cell, 3);
+        assert!(!retired(&cell, own), "{reach:?}: an unlisted disk");
+        offer(&mut cell, &whole);
+        ticks(&mut cell, 1);
+        assert!(retired(&cell, own), "{reach:?}: the next snapshot lists it");
+        cell.clean();
+
+        let (mut cell, own) = displaced(reach);
         rewrite::<VolumeRecord>(cell.store(), Key::Volume(own), |held| VolumeRecord {
             shard: None,
             ..held
@@ -946,4 +972,61 @@ fn negative_control_a_stop_read_as_an_end_moves_the_shard_of_a_stopped_host() {
         moved.active, free.volume,
         "the plant breaks: a cut-off or stopped host moves nothing"
     );
+}
+
+#[test]
+fn two_lost_disks_move_one_after_the_other_under_one_unit() {
+    let reach = Reach::Instance;
+    let mut cell = cell_of(&[reach, reach]);
+    let free = [
+        disk(5, "vol-0b1", NEEDED, reach),
+        disk(6, "vol-0b2", NEEDED, reach),
+    ];
+    offer(
+        &mut cell,
+        &[own_disk(1, reach), own_disk(2, reach), free[0], free[1]],
+    );
+    ticks(&mut cell, 4);
+    end_owner(&mut cell, 1);
+    end_owner(&mut cell, 2);
+    for tick in 0..14 {
+        cell.tick();
+        let in_flight = [1, 2].map(|number| {
+            let generation = cell.shard(number).generation;
+            receipt(&cell, number).is_some_and(|receipt| {
+                receipt.request.generation > generation && receipt.phase != Phase::Open
+            })
+        });
+        assert_ne!(in_flight, [true, true], "tick {tick}");
+    }
+    moved_to(&cell, 1, &free[0], FIRST + 1);
+    moved_to(&cell, 2, &free[1], FIRST + 1);
+    cell.clean();
+}
+
+#[test]
+fn a_host_that_one_picked_disk_fills_gives_a_second_shard_no_disk_at_any_phase_of_the_first() {
+    let reach = Reach::Instance;
+    let mut cell = cell_with(&[reach, reach], 2);
+    let free = [
+        disk(5, "vol-0b1", NEEDED, reach),
+        disk(5, "vol-0b2", NEEDED, reach),
+    ];
+    offer(
+        &mut cell,
+        &[own_disk(1, reach), own_disk(2, reach), free[0], free[1]],
+    );
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.host_roles_max = 1;
+    ticks(&mut cell, 4);
+    end_owner(&mut cell, 1);
+    end_owner(&mut cell, 2);
+    for tick in 0..12 {
+        cell.tick();
+        assert_eq!(record_of(&cell, free[1].volume), None, "tick {tick}");
+    }
+    moved_to(&cell, 1, &free[0], FIRST + 1);
+    assert_eq!(receipt(&cell, 2).unwrap().phase, Phase::Open);
+    cell.clean();
 }

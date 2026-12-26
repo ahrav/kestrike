@@ -845,11 +845,7 @@ fn writes(step: &Step) -> bool {
 fn due(view: &ZoneView, (shard, volume): (Shard, VolumeId)) -> bool {
     let listed = view.shards.iter().any(|held| held.shard == shard);
     match records(view, shard) {
-        Some(held) => {
-            let issued = held.record.reach != Reach::Shared
-                && pending(held).is_some_and(|receipt| receipt.phase == Phase::Issued);
-            held.record.active != volume && held.record.storable() && !issued
-        }
+        Some(held) => held.record.active != volume && held.record.storable(),
         None => !listed,
     }
 }
