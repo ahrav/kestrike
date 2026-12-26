@@ -3,9 +3,9 @@
 
 use super::tests::{
     ARM, Card, Fault, Plant, REPLACED, Replace, Replaced, below_the_empty_page, both_fences,
-    fences, holder, host, named_later_at, named_later_of, own, past_limit, refused_at, restart,
-    sample, shard_now, shard_record, standby_host, standby_pair, store as seeded, volume_id,
-    volume_record, with_plant, with_standby, writes,
+    fences, holder, host, named_later_at, named_later_of, one_page_fewer, own, past_limit,
+    refused_at, restart, sample, shard_now, shard_record, standby_host, standby_pair,
+    store as seeded, volume_id, volume_record, with_plant, with_standby, writes,
 };
 use super::*;
 use crate::failover::records::{RecordedPair, VolumeState};
@@ -670,6 +670,13 @@ fn bumped_over(first: ShardRecord) -> ShardRecord {
 /// tenure as the recovery hint, follows Report #2 with no further command and leaves both coverage pages at the
 /// fence they were seeded with; page 1 is read by its index, since the lowered count names one page. The
 /// expectations are an array of the table's length, so a row without its expectation does not compile.
+///
+/// One row more replaces the record early, at the arm's Register: behind the bump and ahead of the shard read
+/// that precedes the preempt. It lowers the page count and names a standby, which that read passes, since it
+/// checks the tenure and the active volume alone. The arm runs on through its preempt and Report #2 and refuses
+/// the record at its last read under the rule's `Pages`, as in row 0. An arm that held its last read to the
+/// record of the read ahead of its preempt, and not to the record its bump committed, would complete over one
+/// page.
 #[test]
 fn a_lineage_restart_holds_its_last_read_to_the_record_its_bump_committed() {
     use crate::failover::records::{Record, SuccessorRule};
@@ -708,6 +715,32 @@ fn a_lineage_restart_holds_its_last_read_to_the_record_its_bump_committed() {
             "row {at}: no coverage page is fenced"
         );
     }
+    // The early row: the replacement is made at the Register, behind the bump and ahead of the shard read that
+    // precedes the preempt, so that read returns the replaced record as the last one does.
+    let early: Replace = |record| ShardRecord {
+        standby: Some(standby_host()),
+        ..one_page_fewer(record)
+    };
+    let store = seeded(named(), handed());
+    let mut card = predecessor_holds();
+    let stored = store.clone();
+    card.after_register = Some(Box::new(move |_| rewrite(&stored, early)));
+    let result = restart().run(&mut client(&store), &sample(), &mut card);
+    let held = Refused {
+        check: reread(SuccessorRule::Pages),
+        flip: None,
+        recovery: Some(Target::of(&shard_record(6))),
+    };
+    assert_eq!(refused_at(REPLACED.len(), result), held, "the early row");
+    assert_eq!(
+        card.log, UNLISTED,
+        "the early row: the arm runs through its preempt and Report #2"
+    );
+    assert_eq!(
+        both_fences(&store),
+        unfenced,
+        "the early row: no coverage page is fenced"
+    );
 }
 
 /// The rerun that follows a lineage restart refused at its last read refuses the replaced record in its step 1,

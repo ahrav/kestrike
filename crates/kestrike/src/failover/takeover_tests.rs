@@ -4704,6 +4704,13 @@ fn control_the_same_takeover_over_a_record_the_layout_holds_completes() {
 /// further command and leaves both coverage pages at the fence they were seeded with; page 1 is read by its index,
 /// since the lowered count names one page. The expectations are an array of the table's length, so a row without
 /// its expectation does not compile.
+///
+/// One row more replaces the record early, at Report #1: behind the compare-and-swap and ahead of the tenure read
+/// that precedes the preempt. It lowers the page count and names a standby, which that read passes, since it
+/// checks the tenure and the active volume alone. The takeover runs on through its preempt and Report #2 and
+/// refuses the record at its last read under the rule's `Pages`, as in row 0. A takeover that held its last read
+/// to the record of the read ahead of its preempt, and not to the record its compare-and-swap committed, would
+/// complete over one page.
 #[test]
 fn a_takeover_holds_its_last_read_to_the_record_its_compare_and_swap_committed() {
     use crate::failover::records::SuccessorRule;
@@ -4745,6 +4752,33 @@ fn a_takeover_holds_its_last_read_to_the_record_its_compare_and_swap_committed()
             "row {at}: no coverage page is fenced"
         );
     }
+    // The early row: the replacement is made at Report #1, behind the compare-and-swap and ahead of the tenure
+    // read that precedes the preempt, so that read returns the replaced record as the last one does.
+    let early: restart_tests::Replace = |record| ShardRecord {
+        standby: Some(b_host()),
+        ..restart_tests::one_page_fewer(record)
+    };
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
+    let stored = store.clone();
+    card.on_report = Some(Box::new(move || rewrite(&stored, early)));
+    let result = takeover_of(&store, c_host()).run(&mut client(&store), &stored_c(), &mut card);
+    let refused = restart_tests::refused_at(restart_tests::REPLACED.len(), result);
+    assert_eq!(
+        (refused.check, refused.recovery),
+        (successor(SuccessorRule::Pages), Some(own_target())),
+        "the early row"
+    );
+    assert_eq!(
+        card.log, FULL,
+        "the early row: the takeover runs through its preempt and Report #2"
+    );
+    assert_eq!(
+        restart_tests::both_fences(&store),
+        unfenced,
+        "the early row: no coverage page is fenced"
+    );
 }
 
 /// The same-host restart that follows a takeover refused at its last read refuses the replaced record in its
