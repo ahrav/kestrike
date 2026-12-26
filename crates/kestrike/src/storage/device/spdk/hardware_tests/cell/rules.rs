@@ -74,6 +74,98 @@ impl Composition {
     }
 }
 
+/// The owner of a state directory lodges this entry before its first tenure under the shipped clock provider.
+pub(crate) const CLOCK_MARK: &str = "cell-clock";
+
+/// The physical-clock provider an open record names. A record with no `clock` member names `Scripted`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Clock {
+    Scripted,
+    /// `Segment` records the shipped provider's verdict on its last pre-open reading. Warm opens also carry a load report.
+    Segment(Said, Option<Load>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Said {
+    Unread,
+    Trusted,
+    /// The provider's own cause.
+    Untrusted(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Load {
+    pub(crate) installed: u64,
+    pub(crate) omitted: u64,
+    pub(crate) cause: Option<String>,
+    pub(crate) reason: Option<String>,
+}
+
+impl Clock {
+    pub(crate) const SEGMENT: &'static str = "segment";
+
+    pub(crate) fn mark() -> String {
+        format!(
+            "{}\n",
+            serde_json::json!({"form": FORM, "clock": Self::SEGMENT})
+        )
+    }
+
+    pub(crate) fn members(&self) -> Option<(serde_json::Value, serde_json::Value)> {
+        let Self::Segment(said, load) = self else {
+            return None;
+        };
+        let (reading, reason) = match said {
+            Said::Unread => ("unread", None),
+            Said::Trusted => ("trusted", None),
+            Said::Untrusted(reason) => ("untrusted", Some(reason.as_str())),
+        };
+        let clock =
+            serde_json::json!({"provider": Self::SEGMENT, "reading": reading, "reason": reason});
+        let load = load.as_ref().map_or(serde_json::Value::Null, |load| {
+            serde_json::json!({
+                "installed": load.installed,
+                "omitted": load.omitted,
+                "cause": load.cause,
+                "reason": load.reason,
+            })
+        });
+        Some((clock, load))
+    }
+
+    fn parse(value: &serde_json::Value, load: Option<Load>) -> Option<Self> {
+        let object = value.as_object().filter(|object| object.len() == 3)?;
+        if object.get("provider")?.as_str()? != Self::SEGMENT {
+            return None;
+        }
+        let said = match (object.get("reading")?.as_str()?, object.get("reason")?) {
+            ("unread", serde_json::Value::Null) => Said::Unread,
+            ("trusted", serde_json::Value::Null) => Said::Trusted,
+            ("untrusted", reason) => Said::Untrusted(reason.as_str()?.to_owned()),
+            _ => return None,
+        };
+        Some(Self::Segment(said, load))
+    }
+}
+
+fn loaded(value: &serde_json::Value) -> Option<Option<Load>> {
+    let Some(object) = value.as_object() else {
+        return value.is_null().then_some(None);
+    };
+    let text = |key: &str| match object.get(key)? {
+        serde_json::Value::Null => Some(None),
+        text => text.as_str().map(|text| Some(text.to_owned())),
+    };
+    let count = |key: &str| object.get(key)?.as_u64();
+    let load = Load {
+        installed: count("installed")?,
+        omitted: count("omitted")?,
+        cause: text("cause")?,
+        reason: text("reason")?,
+    };
+    (object.len() == 4).then_some(Some(load))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Opening {
     pub(crate) open: Opened,
@@ -85,10 +177,11 @@ pub(crate) struct Opening {
     pub(crate) cycle: u64,
     pub(crate) format_version: u16,
     pub(crate) composition: Composition,
+    pub(crate) clock: Clock,
 }
 
 impl Opening {
-    /// `parse` requires the exact `serde_json::to_string` representation of an object followed by one line feed. Required members: `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run`, `session`. Optional members: `launch`, `warm_reads_peak`. `launch` must contain 32 lowercase hexadecimal digits. A cold or refused open permits `warm_reads_peak: null`, and a warm open permits an integer in `1..=u32::MAX`. `ordinal` must be a positive integer, and the record must satisfy `consistent`. A cold `Composition::Fixture` open with an owner file requires `fallback: "harness"`. A refused `Composition::Cache` open permits null or a value from `CACHE_FALLBACKS`. All other opens require `fallback: null`.
+    /// `parse` requires the exact `serde_json::to_string` representation of an object followed by one line feed. Required members: `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run`, `session`. Optional members: `launch`, `warm_reads_peak`, and `clock` with `load`. `launch` must contain 32 lowercase hexadecimal digits. A cold or refused open permits `warm_reads_peak: null`, and a warm open permits an integer in `1..=u32::MAX`. `clock` and `load` must appear together and satisfy [`Clock::parse`] and [`loaded`]; a record with neither yields [`Clock::Scripted`]. `ordinal` must be a positive integer, and the record must satisfy `consistent`. A cold `Composition::Fixture` open with an owner file requires `fallback: "harness"`. A refused `Composition::Cache` open permits null or a value from `CACHE_FALLBACKS`. All other opens require `fallback: null`.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let line = text.strip_suffix('\n')?;
         let value: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -114,7 +207,17 @@ impl Opening {
                 .filter(|peak| warm && (1..=u64::from(u32::MAX)).contains(peak))
                 .map(|_| 1),
         };
-        let optional = launch.zip(peak).map(|(launch, peak)| launch + peak);
+        let clock = match (object.get("clock"), object.get("load")) {
+            (None, None) => Some((Clock::Scripted, 0)),
+            (Some(clock), Some(load)) => {
+                loaded(load).and_then(|load| Clock::parse(clock, load).map(|clock| (clock, 2)))
+            }
+            _ => None,
+        };
+        let (clock, clocked) = clock?;
+        let optional = launch
+            .zip(peak)
+            .map(|(launch, peak)| launch + peak + clocked);
         if optional.map(|optional| MEMBERS + optional) != Some(object.len()) {
             return None;
         }
@@ -154,6 +257,7 @@ impl Opening {
             cycle: object.get("cycle")?.as_u64()?,
             format_version,
             composition,
+            clock,
         };
         (fallback == opening.fallback() && opening.consistent()).then_some(opening)
     }
@@ -166,6 +270,10 @@ impl Opening {
     /// `exercise::composed` has not read the gated start's record of the open's start.
     pub(crate) fn unread(&self) -> bool {
         self.open != Opened::Refused && self.composition == (Composition::Cache { named: None })
+    }
+
+    pub(crate) fn emptied(&self) -> bool {
+        self.open == Opened::Warm && matches!(self.clock, Clock::Segment(Said::Untrusted(_), _))
     }
 
     /// Parsed and caller-built open records must satisfy the same cross-field invariants.
@@ -194,7 +302,18 @@ impl Opening {
             }
         };
         let formed = self.format_version == crate::storage::recovery::BLOCK_VERSION;
-        sessions && loaded && reasoned && formed && named(&self.run)
+        let clocked = match &self.clock {
+            Clock::Scripted => true,
+            Clock::Segment(said, load) => {
+                let warm = self.open == Opened::Warm;
+                matches!(self.composition, Composition::Cache { .. })
+                    && warm == load.is_some()
+                    && !(warm && *said == Said::Unread)
+                    && (self.open != Opened::Refused || *said == Said::Unread)
+                    && !matches!(said, Said::Untrusted(reason) if reason.is_empty())
+            }
+        };
+        sessions && loaded && reasoned && formed && clocked && named(&self.run)
     }
 }
 
@@ -303,28 +422,38 @@ pub(crate) struct Peer<'c> {
 
 /// `Cell` is the name of one of the two cells of a takeover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(test)]
 pub(crate) struct Cell<'c>(pub(crate) &'c str);
 
 /// `Tenure` is one cell's open at the exclusion: the cell and its open record's `session`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(test)]
 pub(crate) struct Tenure<'c> {
     pub(crate) cell: Cell<'c>,
     pub(crate) session: u64,
 }
 
-/// One `Takeover` serves cases from either cell. `former` and `successor` identify the tenures at exclusion. `last_seq` records the former ledger's last sequence number at exclusion, and `replies` records the former owner's subsequent reply outcomes.
+/// `Store` classifies the successor's open in relation to the former owner's store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(test)]
+pub(crate) enum Store {
+    /// The successor opened a store and a volume of its own.
+    Apart,
+    /// On this open, the successor took over the former owner's store on the former owner's volume.
+    Carried,
+    /// The successor's cell reopens the store it took over from the former owner.
+    Reopened,
+}
+
+/// One `Takeover` serves cases from either cell. `former` and `successor` identify the tenures at exclusion. `last_seq` records the former ledger's last sequence number at exclusion, and `replies` records the former owner's subsequent reply outcomes. `silent` states that the former left an ask unanswered, and `ended` is the cause and the instant of the former's own end where the product ended its tenure ahead of the exclusion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Takeover<'t> {
     pub(crate) former: Tenure<'t>,
     pub(crate) successor: Tenure<'t>,
     pub(crate) last_seq: Option<u64>,
     pub(crate) replies: &'t [(Op, Outcome)],
+    pub(crate) store: Store,
+    pub(crate) silent: bool,
+    pub(crate) ended: Option<(&'t str, &'t str)>,
 }
 
-#[cfg(test)]
 impl<'t> Takeover<'t> {
     /// `boundary` returns the boundary for the case whose own cell is `cell`.
     ///
@@ -347,28 +476,87 @@ impl<'t> Takeover<'t> {
         Ok(Boundary {
             here,
             former: self.former.session,
-            successor: self.successor.session,
+            successor: Some((self.successor.session, self.store)),
             last_seq: self.last_seq,
+            probed: None,
             replies: self.replies,
+            silent: self.silent,
+            ended: self.ended,
         })
     }
 }
 
 /// `Boundary` is the former owner's exclusion, the instant its authority to acknowledge ends. Every acknowledgment the former owner started has finished by then.
 ///
-/// `here` identifies the former owner: `true` selects the case's own cell; `false` selects the peer. `former` and `successor` record the two tenures' open records' `session` values at exclusion. `last_seq` records the former ledger's last sequence number at exclusion, or `None` for an empty ledger. `replies` records the former owner's reply outcomes after exclusion.
+/// `here` identifies the former owner: `true` selects the case's own cell; `false` selects the peer. `former` records the former tenure's open record's `session` at exclusion. `successor` records the successor's open record's `session` at exclusion with its store, or `None` for a successor that was refused on a volume one host alone reaches and opened nothing: the former owner's authority stands, and rule 6 holds it to its service behind the refusal. `last_seq` records the former ledger's last sequence number at exclusion, or `None` for an empty ledger. `replies` records the former owner's reply outcomes after exclusion.
 ///
 /// `Some(last_seq)` requires the case to hold the former owner's ledger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Boundary<'b> {
     here: bool,
     former: u64,
-    successor: u64,
+    successor: Option<(u64, Store)>,
     last_seq: Option<u64>,
+    probed: Option<Line>,
     replies: &'b [(Op, Outcome)],
+    silent: bool,
+    ended: Option<(&'b str, &'b str)>,
 }
 
-impl Boundary<'_> {
+/// `Former` is the evidence rule 6 judges the former owner by behind its exclusion: the replies it gave, or its own end ahead of the exclusion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Former<'b> {
+    Answered(&'b [(Op, Outcome)]),
+    Ended { cause: &'b str, at: &'b str },
+}
+
+impl<'b> Boundary<'b> {
+    /// `former` is `None` for a former owner that left an ask unanswered and whose own end the boundary does not state.
+    pub(crate) fn former(&self) -> Option<Former<'b>> {
+        match (self.silent, self.ended) {
+            (false, _) => Some(Former::Answered(self.replies)),
+            (true, Some((cause, at))) => Some(Former::Ended { cause, at }),
+            (true, None) => None,
+        }
+    }
+
+    /// At successor refusal, the case's own cell is the former owner for session `former`. When present, `probed` identifies the fill line expected in the former owner's ledger.
+    pub(crate) fn refused(
+        former: u64,
+        last_seq: Option<u64>,
+        probed: Option<(u64, u64, u64)>,
+        replies: &'b [(Op, Outcome)],
+        silent: bool,
+    ) -> Self {
+        let probed = probed.map(|(seq, key, version)| Line {
+            seq,
+            op: Op::Fill,
+            key,
+            version,
+            session: former,
+        });
+        Self {
+            here: true,
+            former,
+            successor: None,
+            last_seq,
+            probed,
+            replies,
+            silent,
+            ended: None,
+        }
+    }
+
+    pub(crate) fn witnessed(&self, ledger: &Ledger) -> bool {
+        let at = |line: &Line| usize::try_from(line.seq).ok();
+        let held = |line: &Line| at(line).and_then(|at| ledger.lines.get(at)) == Some(line);
+        self.successor.is_some() || self.probed.as_ref().is_some_and(held)
+    }
+
+    fn store(&self) -> Option<Store> {
+        self.successor.map(|(_, store)| store)
+    }
+
     fn behind(&self, line: &Line) -> bool {
         self.last_seq.is_none_or(|last| line.seq > last)
     }
@@ -403,19 +591,52 @@ pub(crate) enum Six {
     BoundaryAbsent,
     /// After the boundary, the former ledger records a line, or the former owner acknowledges an operation or ends an `Op::Get` as a hit or a mismatched read.
     Late,
+    /// The former owner left an ask unanswered past the boundary, and the boundary states no end of its tenure by the product ahead of it.
+    Silent,
     /// Rule 6 requires former line sessions below the successor's open session, successor line sessions above the former's open session and every former line's session, and hits answered by the successor's cell alone.
     Sessions,
+    /// Behind a refused successor, the former owner answered its fill with another reply than an acknowledgment or its get with another reply than a hit.
+    Unserved,
+    /// Behind a refused successor, the judged open is another than the former owner's open at the refusal.
+    Restarted,
+    /// Behind a refused successor, the ledger's first line past the boundary is no fill under the former owner's session.
+    Unledgered,
     /// The version floor is the highest version among the former ledger's lines and the former pattern's first act past those lines. Rule 6 fails with `Version` when a line of the successor's ledger, or an act of the pattern of a successor case, has a version at or below the floor.
     Version,
     Covered,
 }
 
+/// `Stood` is the successor's answer for a key the former owner invalidated: a miss, a hit at a later version, or a hit at or below the invalidated version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stood {
+    Miss,
+    Later,
+    Stale,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Inherited {
+    pub(crate) owed: u64,
+    pub(crate) hit: u64,
+    pub(crate) missed: Vec<u64>,
+    pub(crate) excused: Vec<u64>,
+}
+
+impl Stood {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Miss => "miss",
+            Self::Later => "later",
+            Self::Stale => "stale",
+        }
+    }
+}
+
 /// `Case::verdict` and `exercise::judged_under` refuse an open that `Opening::unread` reads true for with `UNREAD`.
 pub(crate) const UNREAD: &str = "the judged open's gated start's record is unread";
 
-/// The fixture owner uses the label for `MetadataOutcome::StaleSession` as its return reason code.
 fn fixture_returned(code: &str) -> bool {
-    code == label(&MetadataOutcome::StaleSession)
+    code == label(&MetadataOutcome::StaleSession) || code == super::returned::SUPERSEDED
 }
 
 /// `Order` states what the ledger shows of a refused open that rule 5 passes.
@@ -471,7 +692,6 @@ fn refills(ledger: &Ledger, written: usize) -> bool {
         .all(|line| line.op == Op::Fill && last.get(&line.key) == Some(&(Op::Fill, line.version)))
 }
 
-#[cfg(test)]
 pub(crate) fn follows(pattern: &Pattern, ledger: &Ledger) -> bool {
     refills(ledger, matched(pattern, ledger).0)
 }
@@ -562,6 +782,53 @@ impl Case<'_> {
         self.roles().map(|roles| roles.here)
     }
 
+    /// For a successor whose takeover carried the former's store, rules 2 and 3 read the former's lines at or below `carried` with the successor's own.
+    fn carried(&self) -> Option<Boundary<'_>> {
+        let successor = self.event == Event::Successor && self.here() == Some(false);
+        let held = |store: Store| successor && store != Store::Apart;
+        (self.boundary).filter(|boundary| boundary.store().is_some_and(held))
+    }
+
+    /// Rule 3 requires the successor's takeover open to be warm and to hit each fill the former owner acknowledged.
+    fn took_over(&self) -> bool {
+        (self.carried()).is_some_and(|boundary| boundary.store() == Some(Store::Carried))
+    }
+
+    /// The case inherits the former owner's lines at or below the carried boundary.
+    fn inherited(&self) -> impl Iterator<Item = &Line> {
+        let former = (self.carried().zip(self.peer)).map(|(boundary, peer)| {
+            let ahead = move |line: &&Line| !boundary.behind(line);
+            peer.ledger.lines.iter().filter(ahead)
+        });
+        former.into_iter().flatten()
+    }
+
+    /// Rules 2 and 3 judge the answers by `held`: the former's lines at or below a carried boundary, then the case's own.
+    fn held(&self) -> Vec<Vec<&Line>> {
+        let lines = self.inherited().chain(&self.ledger.lines);
+        index(lines, self.pattern.keys)
+    }
+
+    /// `invalidated` returns the key, invalidated version, and `Stood` classification for inherited invalidations whose keys have a successor hit or miss.
+    pub(crate) fn invalidated(&self) -> Vec<(u64, u64, Stood)> {
+        (self.inherited().filter(|line| line.op == Op::Invalidate))
+            .filter_map(|line| {
+                let stood = match self.answers.get(line.key as usize)? {
+                    Answer::Miss => Stood::Miss,
+                    Answer::Hit(hit) if hit.version > line.version => Stood::Later,
+                    Answer::Hit(_) => Stood::Stale,
+                    Answer::Other => return None,
+                };
+                Some((line.key, line.version, stood))
+            })
+            .collect()
+    }
+
+    /// A carried takeover's successor owes a warm open, so `admitted` refuses its cold open.
+    pub(crate) fn admitted(&self) -> bool {
+        !self.took_over() && admitted(self.open, self.clean, self.event)
+    }
+
     fn partners(&self) -> Option<(u64, u64)> {
         let peer = self.peer?;
         let refused = [self.open.open, peer.open.open].contains(&Opened::Refused);
@@ -569,10 +836,13 @@ impl Case<'_> {
         (own != other && !refused).then_some((own, other))
     }
 
-    fn mismatched(&self) -> Option<Boundary<'_>> {
+    /// `mismatched` returns the boundary's former and successor sessions where they are not the two opens' sessions with the former's below. A refused successor opened under no session, so its boundary names no pair: rule 6 holds the judged open to the former's session.
+    fn mismatched(&self) -> Option<(u64, u64)> {
         let pair = self.boundary?;
-        if pair.former >= pair.successor {
-            return Some(pair);
+        let (successor, store) = pair.successor?;
+        let stated = Some((pair.former, successor));
+        if pair.former >= successor {
+            return stated;
         }
         let (own, other) = self.partners()?;
         let opens = if pair.here {
@@ -580,7 +850,13 @@ impl Case<'_> {
         } else {
             (other, own)
         };
-        ((pair.former, pair.successor) != opens).then_some(pair)
+        // When the successor's cell reopens the store, `successor` identifies the takeover open and must be less than `opens.1`.
+        let later = store == Store::Reopened && !pair.here;
+        let held = match later {
+            true => successor < opens.1,
+            false => successor == opens.1,
+        };
+        stated.filter(|_| pair.former != opens.0 || !held)
     }
 
     /// `boundary.here` identifies the former participant: `true` selects the local participant; `false` selects the peer.
@@ -741,15 +1017,21 @@ impl Case<'_> {
             unwritten = past.next();
         }
         let untenured = |boundary: Boundary<'_>| {
-            !Session::is_activated(boundary.former) || !Session::is_activated(boundary.successor)
+            let sessions = [
+                Some(boundary.former),
+                boundary.successor.map(|(session, _)| session),
+            ];
+            sessions
+                .into_iter()
+                .flatten()
+                .any(|session| !Session::is_activated(session))
         };
         if self.boundary.is_some_and(untenured) {
             return Err("the takeover boundary names a session no tenure activated".to_owned());
         }
-        if let Some(pair) = self.mismatched() {
+        if let Some((former, successor)) = self.mismatched() {
             return Err(format!(
-                "the takeover boundary's pair, former {} and successor {}, is not the two opens' sessions with the former's below",
-                pair.former, pair.successor
+                "the takeover boundary's pair, former {former} and successor {successor}, is not the two opens' sessions with the former's below"
             ));
         }
         if let Some(boundary) = self.boundary {
@@ -817,6 +1099,11 @@ impl Case<'_> {
         Ok(self.judged(arm)?.verdict(arm))
     }
 
+    pub(crate) fn inherited_under(&self, arm: Arm) -> Result<Option<Inherited>, String> {
+        let judged = self.judged(arm)?;
+        Ok(self.carried().map(|_| judged.owed()))
+    }
+
     /// Rule 5 passes a refused open that `returned` reads as `Some`: an open refused under a reason code its owner
     /// records for a start behind a later owner. The value states whether the ledger shows the order.
     fn returned(&self) -> Option<Order> {
@@ -849,6 +1136,8 @@ impl Judged<'_> {
         let inherited = (case.peer)
             .filter(|_| case.event == Event::Successor && case.here() == Some(false))
             .map(|peer| index(&peer.ledger.lines, case.pattern.keys));
+        // Over a carried store, rule 1 credits `self.next` only once the successor's ledger holds a line.
+        let started = case.carried().is_none() || !case.ledger.lines.is_empty();
         case.hits().all(|(key, version, intact)| {
             let own = &own[key as usize];
             let former = (inherited.as_ref()).map_or(&[][..], |of| &of[key as usize][..]);
@@ -859,34 +1148,102 @@ impl Judged<'_> {
                 key,
                 version,
             };
-            let credited = [self.next, inherited.as_ref().and(self.unwritten)];
+            let credited = [
+                self.next.filter(|_| started),
+                inherited.as_ref().and(self.unwritten),
+            ];
             let issued =
                 fills().any(|line| line.version == version) || credited.contains(&Some(lost));
             issued && version >= last && intact
         })
     }
 
+    /// A key remains owed from the former's last held fill until the successor records a line for that key. `Inherited` counts owed keys and hits and lists missed and excused keys.
+    fn owed(&self) -> Inherited {
+        let case = self.case;
+        let held = case.held();
+        let written: std::collections::HashSet<u64> =
+            (case.ledger.lines.iter().map(|line| line.key)).collect();
+        let cut = self.unwritten.map(|act| act.key);
+        let mut inherited = Inherited::default();
+        for key in (0..case.pattern.keys).filter(|key| !written.contains(key)) {
+            let last = held[key as usize].last();
+            if last.is_none_or(|line| line.op != Op::Fill) {
+                continue;
+            }
+            inherited.owed += 1;
+            match case.answers.get(key as usize) {
+                Some(Answer::Hit(_)) => inherited.hit += 1,
+                _ if cut == Some(key) => inherited.excused.push(key),
+                _ => inherited.missed.push(key),
+            }
+        }
+        inherited
+    }
+
     fn rule_2(&self, lines: &[Vec<&Line>]) -> bool {
         (self.case.hits()).all(|(key, version, _)| !covered(&lines[key as usize], version))
     }
 
-    fn rule_3(&self, own: &[Vec<&Line>]) -> bool {
+    fn rule_3(&self, held: &[Vec<&Line>]) -> bool {
         let case = self.case;
-        if !demanded(case.open, case.clean, case.event) {
-            return !warm_owed(case.open, case.clean, case.event) || case.open.open == Opened::Warm;
-        }
+        let (carried, took_over) = (case.carried().is_some(), case.took_over());
         let tail = &case.ledger.lines[self.written..];
         let skipped =
             (self.next.map(|act| act.key)).filter(|key| !tail.iter().any(|line| line.key == *key));
+        if case.open.emptied() {
+            return self.refilled(held, skipped);
+        }
+        if !took_over && !demanded(case.open, case.clean, case.event) {
+            return !warm_owed(case.open, case.clean, case.event) || case.open.open == Opened::Warm;
+        }
+        // After takeover, only a nonempty ledger lets rule 3 excuse a miss on `self.next`'s key through `skipped`.
+        let skipped = skipped.filter(|_| !carried || !case.ledger.lines.is_empty());
+        // The former's first unrecorded act may have taken effect, so rule 3 permits a miss for that key until the successor writes a line for it.
+        let untouched = |key: &u64| !case.ledger.lines.iter().any(|line| line.key == *key);
+        let cut = (self.unwritten.map(|act| act.key)).filter(|key| carried && untouched(key));
         let lifted = case.event == Event::Successor && case.here() == Some(true);
         case.open.open == Opened::Warm
             && (lifted
                 || (0..case.pattern.keys).all(|key| {
-                    let last = own[key as usize].last();
-                    Some(key) == skipped
+                    let last = held[key as usize].last();
+                    [skipped, cut].contains(&Some(key))
                         || last.is_none_or(|line| line.op != Op::Fill)
                         || matches!(case.answers[key as usize], Answer::Hit(_))
                 }))
+    }
+
+    /// A key whose last ledger line is a fill passes when that line's session is the open's and the key answers
+    /// a hit; every other key passes when it answers no hit. `skipped`, the key of the pattern's cut act, passes
+    /// when the last pattern line's session is the open's.
+    fn refilled(&self, own: &[Vec<&Line>], skipped: Option<u64>) -> bool {
+        let case = self.case;
+        let session = case.open.session;
+        let Clock::Segment(_, Some(load)) = &case.open.clock else {
+            return false;
+        };
+        // A clean open requires `load.omitted` to cover every key whose last pre-open line is a fill from `session - 2`.
+        let ended = session.and_then(|session| session.checked_sub(2));
+        let saved = |lines: &&Vec<&Line>| {
+            let earlier = (lines.iter().rev()).find(|line| Some(line.session) < session);
+            earlier.is_some_and(|line| line.op == Op::Fill && Some(line.session) == ended)
+        };
+        let saved = own.iter().filter(saved).count() as u64;
+        if load.installed != 0 || load.cause.is_some() || (case.clean && load.omitted < saved) {
+            return false;
+        }
+        let pattern = case.ledger.lines[..self.written].last();
+        let cut_here = pattern.is_some_and(|line| Some(line.session) == session);
+        (0..case.pattern.keys).all(|key| {
+            let hit = matches!(case.answers[key as usize], Answer::Hit(_));
+            if Some(key) == skipped {
+                return cut_here || !hit;
+            }
+            match own[key as usize].last().filter(|line| line.op == Op::Fill) {
+                Some(line) => hit && Some(line.session) == session,
+                None => !hit,
+            }
+        })
     }
 
     /// Rules 4 and 7 use the highest generation among the pattern's lines and the lines under another session than the open's. Each check of one open reads that baseline, including a check behind an earlier check that appended refills under the open's session.
@@ -899,12 +1256,38 @@ impl Judged<'_> {
             .max()
     }
 
+    /// Rule 6 behind a refused successor passes where the former owner serves on under the open of the refusal: its two replies are an acknowledged fill and a hit, the judged open holds the former's session, and the ledger's first line past the boundary is a fill under that session.
+    fn rule_6_alone(&self, boundary: &Boundary<'_>) -> Result<(), Six> {
+        let case = self.case;
+        if boundary.silent {
+            return Err(Six::Silent);
+        }
+        if boundary.replies != [(Op::Fill, Outcome::Acked), (Op::Get, Outcome::Hit)] {
+            return Err(Six::Unserved);
+        }
+        if case.open.session != Some(boundary.former) {
+            return Err(Six::Restarted);
+        }
+        if !boundary.witnessed(case.ledger) {
+            return Err(Six::Unledgered);
+        }
+        let later = |line: &Line| line.session > boundary.former;
+        match case.ledger.lines.iter().any(later) {
+            true => Err(Six::Restarted),
+            false => Ok(()),
+        }
+    }
+
     fn rule_6(&self) -> Result<(), Six> {
         let case = self.case;
+        if let Some(boundary) = (case.boundary).filter(|boundary| boundary.successor.is_none()) {
+            return self.rule_6_alone(&boundary);
+        }
         if case.partners().is_none() {
             return Err(Six::Peer);
         }
         let boundary = case.boundary.ok_or(Six::BoundaryAbsent)?;
+        let (successor, _) = boundary.successor.ok_or(Six::BoundaryAbsent)?;
         let Roles {
             here,
             formers,
@@ -914,12 +1297,12 @@ impl Judged<'_> {
         if late_line || boundary.late() {
             return Err(Six::Late);
         }
+        if boundary.former().is_none() {
+            return Err(Six::Silent);
+        }
         let tenure =
             (formers.lines.iter().map(|line| line.session)).fold(boundary.former, u64::max);
-        if !formers
-            .lines
-            .iter()
-            .all(|line| line.session < boundary.successor)
+        if !formers.lines.iter().all(|line| line.session < successor)
             || !(successors.lines.iter()).all(|line| line.session > tenure)
             || (here && case.hits().next().is_some())
         {
@@ -964,7 +1347,9 @@ impl Judged<'_> {
             return Some("open");
         }
         let own = index(&case.ledger.lines, case.pattern.keys);
-        let first = [("1", self.rule_1(&own)), ("2", self.rule_2(&own))];
+        let held = case.carried().map(|_| case.held());
+        let held = held.as_ref().unwrap_or(&own);
+        let first = [("1", self.rule_1(&own)), ("2", self.rule_2(held))];
         let failed = first
             .iter()
             .find(|(_, holds)| !holds)
@@ -976,7 +1361,7 @@ impl Judged<'_> {
         if failed.is_some() {
             return failed;
         }
-        if !self.rule_3(&own) {
+        if !self.rule_3(held) {
             return Some("3");
         }
         let (generation, open) = (self.generation(), case.open.generation);
@@ -988,7 +1373,10 @@ impl Judged<'_> {
                     && generation.zip(open).is_some_and(|(old, new)| new > old),
             ),
             Event::Return => ("5", false),
-            Event::Successor => ("6", self.rule_6().is_ok()),
+            Event::Successor => match self.rule_6() {
+                Err(Six::Silent) => ("6-silent", false),
+                part => ("6", part.is_ok()),
+            },
             Event::Cut => ("7", generation.is_some() && open == generation),
         };
         (!holds).then_some(rule)

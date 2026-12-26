@@ -62,6 +62,7 @@ impl Cycle {
             event: Event::Plain,
             arm: Arm::Event,
             peer: None,
+            boundary: None,
         };
         let (acts, _) = exercise.loaded().unwrap();
         let serial = crate::bind::mappings_tests::sample(None)

@@ -14,14 +14,19 @@ use crate::storage::{
 pub(crate) struct Sampled<D> {
     disk: D,
     lost: Rc<Cell<bool>>,
+    /// A configured `tap` receives every reservation report, including reports the inner driver rejects.
+    tap: Option<Tap>,
     unwound: Rc<Cell<bool>>,
 }
+
+pub(crate) type Tap = Rc<dyn Fn(&[u8])>;
 
 impl<D: Disk> Sampled<D> {
     pub(super) fn new(disk: D) -> Self {
         Self {
             disk,
             lost: Rc::new(Cell::new(false)),
+            tap: None,
             unwound: Rc::new(Cell::new(false)),
         }
     }
@@ -75,6 +80,9 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
     }
 
     fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
+        if let Some(tap) = &self.tap {
+            tap(bytes);
+        }
         self.disk.check_reservation_report(bytes)
     }
 
@@ -137,8 +145,15 @@ pub(crate) struct Relayed<D> {
 
 impl<D: Disk> Relayed<D> {
     pub(crate) fn over(capped: Capped<D>) -> Self {
+        Self::tapped(capped, None)
+    }
+
+    pub(crate) fn tapped(capped: Capped<D>, tap: Option<Tap>) -> Self {
         let bytes = capped.geometry().capacity;
-        let sampled = Sampled::new(capped.into_inner());
+        let sampled = Sampled {
+            tap,
+            ..Sampled::new(capped.into_inner())
+        };
         let (lost, unwound) = (Rc::clone(&sampled.lost), Rc::clone(&sampled.unwound));
         sampled.sample();
         let disk =
