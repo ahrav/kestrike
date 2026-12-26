@@ -118,3 +118,35 @@ project's main branch, for every destination, and every other line, bound and re
 the hook stays as it is. The diff is the sitting's to approve, and the fifteen pairs are
 the owner's to name for retirement, or the named delegate's. Filing this note retires no
 pair, starts no run and puts no edit of a hashed frozen path on a pushed tip.
+
+## Two more rows of the same change, added on 2026-12-26
+
+Read at `7f14c3863dc4f00b3ced398e96f9c44d84d54679`. The request above stands as it reads:
+the same fifteen pairs with their 34 receipts, one sitting on one exact diff, and one make
+behind it. The diff put to the sitting carries two rows more, and the tip that holds
+these lines holds the first of them alone, which no build digest covers. The contract
+check prints nothing on that tip and exits 0.
+
+- **The contract's texts name the campaign's GitHub App installation.** `trusted_base` of
+  `chaos/project.yaml`, a frozen path, named a GitHub login and its OAuth scopes in three
+  lines. The fence receipts of record name the installation of a GitHub App on one
+  repository. The three lines, `enforced_by` of `ks-no-workflow-file-push` in
+  `chaos/ledger.json` and A5 of `chaos/interview.md` state the installation's token, and
+  `chaos/READINESS.md` is rendered from them. No probe string, `probe.expect`, invariant
+  row, scenario row or status changes, and a fence receipt binds its row's two probe
+  strings alone, so every receipt stays current.
+- **The copy of a refused sweep's standard error takes the record's path rewrite.**
+  `crates/kestrike-tools/src/chaos_harness/sweep.rs` writes the end of that stream to
+  `sweep-refusal.txt` in the run's evidence directory, and
+  `crates/kestrike-tools/src/chaos_harness/run.rs` hands it the replacements that
+  `run.json` takes: each path stands relative to the campaign's directory, and the cgroup
+  root by its last name. The file's cases stand in `run_tests.rs` and `sweep_tests.rs`
+  beside them. Both sources are hashed into each chaos tool's build digest.
+
+The second row changes files of `CHAOS_DIRECTORIES` of
+`crates/kestrike-tools/build.rs`, as the record guard's row changes files of `CHAOS_FILES`,
+so it makes the same 34 receipts stale and no other. No run of a scenario or of a probe
+starts from the changed tree before the sitting has approved, and no tip that holds a
+stale receipt is pushed. The doc sentence of `spawned` in
+`crates/kestrike-tools/src/process.rs` stays out of the diff, so that file is no part of
+it, and `crates/kestrike-tools/src/main.rs` is no part of it either.
