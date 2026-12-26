@@ -54,7 +54,6 @@ fn attached(
     attached_with(storage, media, shape, (|_| {}, plant), body)
 }
 
-/// `prepare` runs on the attached volume before its first tick.
 fn attached_with(
     storage: Storage<TestPlatform>,
     (store, named, layout): (&Media, NamedCheckpoint, Layout),
