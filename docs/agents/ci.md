@@ -4296,11 +4296,15 @@ it. A row whose judge holds an absolute path among its words, as the id
 of a record or of a row that opens with `/` or holds a `/` behind a `:`,
 is refused by name, and so is a row of exact tests of a `lib` for whose
 package `scripts/test-inventory.json` lists no target of its own:
-the command `row` gives no verdict on either. The rule holds no row to
-that command's checks of its statement and its mutant: a row with no
-statement path, or whose mutant lacks a member, holds an old or a new text
-of two lines or states its expected text as no text, passes the
-admission, and `row` ends on it at exit 2 with no receipt. The
+the command `row` gives no verdict on either. The rule holds a row to
+that command's reading of its five members and of its mutant's one line:
+a row that lacks `statement.path`, `mutant.path`, `mutant.old`,
+`mutant.new` or `mutant.expect`, states one of them as no text or a path
+as none below the top, or holds an old or a new text with a line feed, is
+refused by the member's name, as `row` refuses it. The rule reads no file
+at a row's two paths: a `statement.path` or a `mutant.path` that names no
+regular file of the judged commit passes the admission, and `row` ends on
+it at exit 2, naming the member. The
 hosted admission step runs `admit` with a base and no
 `--ledger` on every pull request of this repository and every push to
 `main`, so it reads the listed ledgers.
@@ -4331,7 +4335,15 @@ record of one. `row` reads the lane run whose evidence
 directory `EVIDENCE` names, with the receipt the lane's receipt step saved
 there, through the read-only path of `credit`; with no `EVIDENCE` it runs
 the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
-lane's whole time. A scratch copy stands under `TMPDIR`, which names a
+lane's whole time. A stored run of the `workspace` lane is made outside
+the workflow at the commit that `row` judges, in a clean checkout, by the
+three steps of the workflow's `workspace` job under one `EVIDENCE` and the
+workflow's `env` values: `bash scripts/rust-lane.sh workspace` with
+`CARGO_BUILD_JOBS=2`, `bash scripts/rust-lane.sh summary workspace`, and
+`bash scripts/tool.sh verify-receipts credit --job workspace --evidence <that directory>`,
+which saves the receipt there. Each row of a ledger is then judged with
+`EVIDENCE` naming that directory, so a ledger of several rows costs one
+lane run. A scratch copy stands under `TMPDIR`, which names a
 directory that the caller alone controls: one that another user owns or
 can write, a plain `/tmp` among them, is exit 2. Every run, one on a stored
 lane run among them, stages the files of the admission's census under
