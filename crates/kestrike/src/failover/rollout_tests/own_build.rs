@@ -430,6 +430,32 @@ fn a_successor_whose_build_cannot_read_the_installed_target_holds_every_admissio
 }
 
 #[test]
+fn the_hold_reads_ahead_of_each_zone_input() {
+    type Set = fn(&mut Inputs);
+    let inputs: [(&str, Set); 6] = [
+        ("warming", |inputs| inputs.warming = true),
+        ("store", |inputs| inputs.store = false),
+        ("control plane", |inputs| inputs.control_plane = false),
+        ("operator", |inputs| inputs.operator = true),
+        ("hosts", |inputs| inputs.hosts = true),
+        ("designating", |inputs| inputs.designating = true),
+    ];
+    for (name, set) in inputs {
+        let (earlier, mut world, action) = installed_unread();
+        let mut gate = successor(&earlier, &world);
+        world.later(20);
+        set(&mut world.inputs);
+        let command = handoff(&world, 2, 9);
+        let outcome = tick(&mut gate, &mut world, vec![command]);
+        let refused = [Decision::Refused(Reason::OwnBuild)];
+        assert_eq!(outcome.decisions, refused, "{name}");
+        assert_eq!(read(&outcome), HELD, "{name}");
+        let delivery = gate.deliverable(action.id, &world.observation());
+        assert_eq!(delivery, Err(Reason::OwnBuild), "{name}");
+    }
+}
+
+#[test]
 fn the_progress_bound_runs_under_the_hold_and_a_resume_ends_the_halt_alone() {
     let (earlier, mut world, action) = installed_unread();
     let mut gate = successor(&earlier, &world);

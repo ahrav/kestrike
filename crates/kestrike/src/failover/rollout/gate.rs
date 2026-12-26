@@ -3355,7 +3355,7 @@ impl Gate {
             }
             let family = Family::Request;
             let reads = |listed: &FormatSet| listed.reads(&own, family);
-            if fact.fresh && !release.formats(&digest).is_none_or(reads) {
+            if !release.formats(&digest).is_none_or(reads) {
                 *detail = Some(Detail::OwnWrites { family, digest });
                 return Decision::Refused(Reason::Incompatible);
             }
