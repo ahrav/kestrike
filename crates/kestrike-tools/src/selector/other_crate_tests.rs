@@ -503,6 +503,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "hardware_lane::judge::tests::receipts_of_two_runs_under_one_episode_earn_no_credit_together",
     "hardware_lane::judge::tests::exit_events_with_no_host_or_clock_reading_tie_no_receipts_to_one_run",
     "hardware_lane::judge::tests::a_log_that_holds_two_attempts_of_a_case_credits_no_pair",
+    "hardware_lane::judge::tests::a_log_that_holds_two_starts_of_a_case_credits_no_pair",
     "hardware_lane::judge::tests::one_run_s_pair_keeps_its_credit_under_two_directories_whose_logs_differ",
     "hardware_lane::judge::tests::a_log_kept_to_its_own_role_s_lines_leaves_its_receipt_alone_refused",
     "hardware_lane::judge::tests::a_log_is_held_to_every_case_a_peer_records",

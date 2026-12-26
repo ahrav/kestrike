@@ -275,16 +275,17 @@ const OPTIONS: [Opt; 5] = [
 /// beside it that does not hold the exit event of a recorded case of one of those receipts, equal
 /// in every member, by that event's role and case; or a log beside it that holds, for the
 /// episode, profile, role and case of such a recorded event, another exit event that does not
-/// equal it, as another attempt of the case leaves one. Those reasons come in the order of the
-/// roles' names, whatever the order of the receipt paths. No directory and no log's identity is
-/// compared, so the receipts of one run credit under one artifacts directory and under two, each
-/// with the run's log beside it. A rerun under the first run's episode whose roles append to the
-/// first run's log is not told apart where the other attempt left no exit event of the judged
-/// role and case; a whole pair whose log later took another attempt is refused; nor is a log
-/// written or joined by hand told apart; and a receipt handed over beside a copy of the log that
-/// does not hold another role's exit event, as a copy cut ahead of it or kept to its own role's
-/// lines, is refused, though its run was whole. A profile that the receipts' own values leave
-/// uncredited keeps the reasons of [`judge_profile`] alone.
+/// equal it, or two start events that do not equal each other, as another attempt of the case
+/// leaves them. Those reasons come in the order of the roles' names, whatever the order of the
+/// receipt paths. No directory and no log's identity is compared, so the receipts of one run
+/// credit under one artifacts directory and under two, each with the run's log beside it. A rerun
+/// under the first run's episode whose roles append to the first run's log is not told apart
+/// where the other attempt left no start and no exit event of a judged role and case; a whole
+/// pair whose log holds another attempt's start or exit event of such a case is refused; nor is a
+/// log written or joined by hand told apart; and a receipt handed over beside a copy of the log
+/// that does not hold another role's exit event, as a copy cut ahead of it or kept to its own
+/// role's lines, is refused, though its run was whole. A profile that the receipts' own values
+/// leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:
 /// `<profile>: credited on platform row <row>` and 0, with the platform row the first receipt's
