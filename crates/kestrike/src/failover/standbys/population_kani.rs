@@ -752,6 +752,7 @@ mod verification {
             metadata: None,
             load_refusal: None,
             load_cause: None,
+            clock_class: None,
             recovery: Recovery::UNAVAILABLE,
             phase: None,
             ended: None,
@@ -769,6 +770,7 @@ mod verification {
             invalidations: Gauge::Unavailable,
             read_defects: None,
             served: None,
+            absent_pairs: None,
         }
     }
 

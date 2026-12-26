@@ -16,18 +16,18 @@ use std::io;
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::process::Stdio;
 
 pub use rule::{binary, exempt, found, known, listing};
 pub use tree::{Mode, entries, frozen, texts};
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
-use crate::git::{caller_environ, git_spawned};
+use crate::git::caller_environ;
 #[cfg(target_os = "linux")]
 use crate::process::refuse_ignored_sigchld;
 use crate::stream::{catch_file_size_signal, emit};
 use crate::text::{Text, escaped, push_repr};
-use crate::tools::no_python::{SETS, STORED, Start, is_object_id, output};
+use crate::tools::no_python::{Start, is_object_id, output, started, unlaunched};
+use crate::tools::record_places::top::Launch;
 
 const USAGE: &str = "usage: tracker-references [-h] (--staged | --commit COMMIT)";
 
@@ -87,6 +87,10 @@ fn help() -> String {
          scans for that list, and a tree with no such file freezes no path. In the campaign\n\
          supervisor's known-findings rows the member issue passes. A file with a NUL byte in\n\
          its first 8000 bytes is unchecked.\n\n\
+         The tool reads the repository Git finds from the working directory. From a working\n\
+         directory at or below the checkout's top, Git's search ends at that top, and the tool\n\
+         exits 2 where Git then finds no repository, as in a copy of the tree that holds no\n\
+         .git entry inside another checkout.\n\n\
          Exit 0 with no output for a tree that passes. Exit 1 with one line on standard output\n\
          for each failing line, as path, line number and the fragments found, and one line on\n\
          standard error. Exit 2 with one line on standard error where the tree has no\n\
@@ -155,7 +159,7 @@ fn judged(start: Start<'_>, mode: &Mode) -> Result<Vec<String>, String> {
 /// tree has no verdict, or with the usage line and the refusal there where the command line is
 /// refused. The help goes to standard output with exit 0. It returns 120 where a write to a
 /// stream fails.
-pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let fail = |text: &str, code: u8| emit(stderr.as_fd(), text).map_or(120, |()| code);
     if let Err(error) = catch_file_size_signal() {
@@ -187,19 +191,14 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     if let Err(sentence) = refuse_ignored_sigchld() {
         return refused(&sentence);
     }
-    let environ = caller_environ();
-    let start = |args: &[&str], piped: bool| {
-        git_spawned(&environ, |git| {
-            let input = if piped { Stdio::piped() } else { Stdio::null() };
-            git.args(STORED)
-                .args(args)
-                .envs(SETS)
-                .stdin(input)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            Ok(())
-        })
+    let launch = match Launch::new(top, caller_environ()) {
+        Ok(launch) => launch,
+        Err(sentence) => return refused(&sentence),
     };
+    if let Some(sentence) = unlaunched(&launch) {
+        return refused(&sentence);
+    }
+    let start = |args: &[&str], piped: bool| started(launch.environ(), args, piped);
     let lines = rev
         .map_or(Ok(Mode::Staged), |rev| {
             commit(&start, &rev).map(Mode::Commit)

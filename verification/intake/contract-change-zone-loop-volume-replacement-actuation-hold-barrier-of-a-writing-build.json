@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-hold-barrier-of-a-writing-build",
+  "kind": "contract-change",
+  "changed": "The hold barrier's clause names the builds it holds for: a hold written by a build without the barrier moves the receipt alone, and a flip commit that read the receipt ahead of it can land until a loop of a build that writes the barrier writes the shard record back for it. No behavior changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the change in \"a hold that a build without this barrier wrote moves the receipt alone\". failover::zone_loop::tests::replace::barrier::a_held_receipt_whose_barrier_never_landed_takes_the_barrier_once_from_the_loop holds the write a loop makes for such a hold."
+  }
+}

@@ -45,6 +45,8 @@ mod intake;
 mod items;
 mod lane;
 #[cfg(target_os = "linux")]
+mod lane_end;
+#[cfg(target_os = "linux")]
 mod lane_evidence;
 mod lane_listings;
 #[cfg(target_os = "linux")]
@@ -89,9 +91,13 @@ mod row;
 #[cfg(target_os = "linux")]
 mod row_copy;
 #[cfg(target_os = "linux")]
+mod row_loom;
+#[cfg(target_os = "linux")]
 mod row_quint;
 #[cfg(target_os = "linux")]
 mod row_receipt;
+#[cfg(target_os = "linux")]
+mod row_tlc;
 #[cfg(target_os = "linux")]
 mod row_workspace;
 mod rows;
@@ -145,6 +151,8 @@ pub use envelope::{
     Enveloped, basis_gaps, console_gaps, envelope_gaps, enveloped_fields, guest_gaps, lineage_gaps,
     namespace_ids, qualification_gaps, required_controls,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use evidence::open_named;
 pub use fault::Fault;
 pub use fuzz::fuzz_completion;
 pub use histories::history_names;
@@ -160,13 +168,14 @@ pub use lane_evidence::lane_evidence;
 pub use lane_listings::{LaneJudge, libtest_roots};
 pub use module_walk::{CFG_ATOMS, ModuleWalk, Read, WALK_NAMES, Walked, cfg_met};
 #[cfg(target_os = "linux")]
-pub use peak::peak_gap;
+pub use peak::{peak_gap, run_gap};
 pub use policy::PENDING_JOBS;
 pub use ratchet::ratchet_judgment;
 #[cfg(target_os = "linux")]
+pub(crate) use receipt::COMMIT_RECORD;
+#[cfg(target_os = "linux")]
 pub use receipt::{LaneRun, build_receipt, ci_of, declared_lanes, selection_args};
 pub use records::unlisted;
-#[cfg(target_os = "linux")]
 pub(crate) use register::{
     DESCRIPTORS, Unreopened, on_procfs, open_at, open_followed, reopened, reopened_within,
 };
@@ -181,10 +190,10 @@ pub use rows::{
 };
 #[cfg(target_os = "linux")]
 pub use saved::{open_evidence, receipt_report, save_receipt};
-pub use shapes::{Expected, check_shape, identity_gap, receipt_shape_gap};
+pub use shapes::{Expected, ID_CHARS, check_shape, identity_gap, receipt_shape_gap};
 pub use shared::{
-    Crash, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json,
-    same_json,
+    Crash, Link, PINS_BYTES, PINS_LINES, QUOTED, READ_DEPTH, READ_LIMIT, Unread, bounded_read, cut,
+    cut_note, dict_of, nonblank, open_nowait, pin_lines, positive, read_json, same_json,
 };
 pub use source::{SOURCE_BYTES, Source, bounded_text, crate_source};
 #[cfg(target_os = "linux")]
@@ -235,6 +244,8 @@ mod lane_tests;
 mod models_tests;
 #[cfg(test)]
 mod module_walk_tests;
+#[cfg(test)]
+mod parsed_tree_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod peak_tests;
 #[cfg(all(test, target_os = "linux"))]
@@ -268,7 +279,7 @@ mod source_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod starts_tests;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 #[cfg(test)]
 mod views_tests;
 #[cfg(test)]

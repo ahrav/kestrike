@@ -25,6 +25,8 @@ mod scratch;
 )]
 mod local_fs;
 
+#[path = "support/bus_fault.rs"]
+mod bus_fault;
 #[path = "support/file_size_limit.rs"]
 mod file_size_limit;
 
@@ -80,6 +82,37 @@ fn soak(mappings: &Path, receipt: &Path, seconds: &str) -> Output {
     soak_command(mappings, receipt, seconds).output().unwrap()
 }
 
+#[path = "support/version.rs"]
+#[allow(
+    dead_code,
+    reason = "this target expects the lines of its own binary's formats alone"
+)]
+mod version;
+
+fn formats() -> [String; 9] {
+    use kestrike::failover::rollout::Family;
+    [
+        version::both(Family::ShardRecord),
+        version::both(Family::CoveragePage),
+        version::reads(Family::HostRecord),
+        version::both(Family::RecordHeader),
+        "family=RecoveryBlock reads=32772-32773 writes=32772-32773".to_owned(),
+        version::both(Family::Watermark),
+        version::reads(Family::Assignment),
+        version::writes(Family::ClockContract),
+        version::reads(Family::Mappings),
+    ]
+}
+
+#[test]
+fn a_bus_fault_outside_every_mapped_bar_ends_the_program_by_sigbus() {
+    let dir = scratch("bus-fault");
+    bus_fault::a_bus_fault_at_exit_ends_the_program_by_sigbus(
+        &dir,
+        env!("CARGO_BIN_EXE_kestrike-soak"),
+    );
+}
+
 #[test]
 fn a_zero_second_run_is_a_usage_error_before_the_receipt_exists() {
     let dir = scratch("zero");
@@ -100,9 +133,9 @@ fn each_invalid_input_exits_2_on_a_line_that_names_its_bound_ahead_of_the_owner_
     let rows = [
         (
             "KESTRIKE_N_REG",
-            "32767",
+            "4095",
             format!(
-                "{reservation} KESTRIKE_N_REG: a count of 1 to 32766 registrants, whose Extended Report of 64 + 64 * (KESTRIKE_N_REG + 1) bytes fits one 2 MiB page, and at least 8 for a conclusive Report; the attach of an ebs volume also refuses a Report above the device's largest transfer, which is at most 262144 bytes, or 4094 registrants"
+                "{reservation} KESTRIKE_N_REG: a count of 1 to 4094 registrants, whose Extended Report of 64 + 64 * (KESTRIKE_N_REG + 1) bytes fits the driver's largest command of 262144 bytes, and at least 8 for a conclusive Report; the attach also refuses a Report above the largest transfer the device grants"
             ),
         ),
         (
@@ -145,14 +178,14 @@ fn each_invalid_input_exits_2_on_a_line_that_names_its_bound_ahead_of_the_owner_
             "KESTRIKE_REPORT_PERIOD_US",
             "18446744073709551615",
             format!(
-                "{serving} KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT or KESTRIKE_CLOCK_ERROR_US: their sum stays below 18446744073709551615 microseconds, so that a KESTRIKE_SERVING_WINDOW_US above it exists"
+                "{serving} KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT or KESTRIKE_CLOCK_ERROR_US: max(KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT) + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US stays below 18446744073709551615 microseconds, so that a KESTRIKE_SERVING_WINDOW_US above it exists"
             ),
         ),
         (
             "KESTRIKE_SERVING_WINDOW_US",
             "110",
             format!(
-                "{serving} KESTRIKE_SERVING_WINDOW_US: microseconds of the boot clock above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US, up to 18446744073709551615"
+                "{serving} KESTRIKE_SERVING_WINDOW_US: microseconds of the boot clock above max(KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT) + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US, up to 18446744073709551615"
             ),
         ),
         (
@@ -229,6 +262,26 @@ fn each_invalid_input_exits_2_on_a_line_that_names_its_bound_ahead_of_the_owner_
         );
     }
     assert!(entries(&dir).is_empty(), "{:?}", entries(&dir));
+}
+
+#[test]
+fn the_largest_registrant_count_passes_the_input_checks_and_reaches_the_owner_lock() {
+    let dir = scratch("largest-registrants");
+    let output = soak_command(&dir.join("mappings"), &dir.join("receipt"), "1")
+        .env("KESTRIKE_N_REG", "4094")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        entries(&dir).iter().any(|entry| entry == "bind.lock"),
+        "the run took the owner lock: {:?}: {stderr}",
+        entries(&dir)
+    );
+    assert!(
+        stderr.contains("inputs in force: ") && stderr.contains("KESTRIKE_N_REG=4094 (given)"),
+        "the run opened its receipt behind the input checks: {stderr}"
+    );
 }
 
 #[test]
@@ -677,6 +730,22 @@ fn usage_and_setup_errors_still_exit_2_when_standard_error_hits_the_file_size_li
         let (status, taken) = capped(&mut command, &dir, row);
         assert_eq!(status.code(), Some(2), "{row}: {status}");
         assert_eq!(taken, 0, "{row}: the capped file took no byte");
+        let body = written.stderr.len() - 1;
+        let part = dir.join(format!("{row}-part"));
+        let errors = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part)
+            .unwrap();
+        let partial = file_size_limit::capped(&mut command, body as u64)
+            .stderr(errors)
+            .output()
+            .unwrap();
+        assert_eq!(
+            (partial.status.code(), fs::read(&part).unwrap()),
+            (Some(2), written.stderr[..body].to_vec()),
+            "{row}: under a cap one byte below its line the run writes the line without its newline and keeps its status"
+        );
     }
 }
 
@@ -730,23 +799,33 @@ fn usage_rows() -> [(&'static str, Command); 4] {
 }
 
 #[test]
-fn a_standard_error_whose_reader_has_stopped_leaves_each_run_its_exit_status_at_the_line_s_bound() {
+fn a_standard_stream_whose_reader_has_stopped_leaves_each_run_its_exit_status_at_the_write_s_bound()
+{
     use std::io::Read;
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
     let bound = kestrike::soak::SMOKE.patience;
     let margin = Duration::from_secs(5);
-    let mut held: Vec<_> = usage_rows()
-        .into_iter()
-        .map(|(row, mut command)| {
+    let mut help = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+    help.env_clear().arg("--help");
+    let usage = usage_rows().map(|(row, command)| (row, command, 2));
+    let mut held: Vec<_> = (usage.into_iter())
+        .chain([("help", help, 3)])
+        .map(|(row, mut command, status)| {
             let (reader, writer) = stalled();
             let started = Instant::now();
+            // The help text goes to standard output, and the line of every other row to standard error.
+            let (output, error) = match row {
+                "help" => (Stdio::from(writer), Stdio::null()),
+                _ => (Stdio::null(), Stdio::from(writer)),
+            };
             let child = command
                 .current_dir("/")
-                .stdout(std::process::Stdio::null())
-                .stderr(writer)
+                .stdout(output)
+                .stderr(error)
                 .spawn()
                 .unwrap();
-            (row, reader, child, started)
+            (row, status, reader, child, started)
         })
         .collect();
     let mut ended = vec![None; held.len()];
@@ -754,7 +833,7 @@ fn a_standard_error_whose_reader_has_stopped_leaves_each_run_its_exit_status_at_
     while ended.iter().any(Option::is_none) {
         std::thread::sleep(Duration::from_millis(50));
         let mut overdue = false;
-        for (index, (_, _, child, started)) in held.iter_mut().enumerate() {
+        for (index, (_, _, _, child, started)) in held.iter_mut().enumerate() {
             if ended[index].is_none() {
                 ended[index] = child.try_wait().unwrap();
                 if ended[index].is_none() {
@@ -765,22 +844,22 @@ fn a_standard_error_whose_reader_has_stopped_leaves_each_run_its_exit_status_at_
         }
         if overdue {
             let mut inside = Vec::new();
-            for (index, (row, _, child, _)) in held.iter_mut().enumerate() {
+            for (index, (row, _, _, child, _)) in held.iter_mut().enumerate() {
                 if ended[index].is_none() {
                     child.kill().unwrap();
                     child.wait().unwrap();
                     inside.push(format!("{row} {:?} behind its start", running[index]));
                 }
             }
-            panic!("still inside its final line: {inside:?}");
+            panic!("still inside its final write: {inside:?}");
         }
     }
-    for (index, (row, mut reader, _, _)) in held.into_iter().enumerate() {
+    for (index, (row, expected, mut reader, _, _)) in held.into_iter().enumerate() {
         let status = ended[index].expect("each run ended");
-        assert_eq!(status.code(), Some(2), "{row}: {status}");
+        assert_eq!(status.code(), Some(expected), "{row}: {status}");
         assert!(
             running[index] + margin >= bound,
-            "{row}: the premise: the run was last seen inside its line {:?} behind its start",
+            "{row}: the premise: the run was last seen inside its write {:?} behind its start",
             running[index]
         );
         let mut left = Vec::new();
@@ -858,9 +937,9 @@ fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_erro
             usage,
             concat!(
                 "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> ",
-                "KESTRIKE_N_REG=<registrants, 1 to 32766, and at most 4094 for an ebs volume> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> ",
+                "KESTRIKE_N_REG=<registrants, 1 to 4094> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> ",
                 "KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 to 4294967295> ",
-                "KESTRIKE_SERVING_WINDOW_US=<microseconds above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + ",
+                "KESTRIKE_SERVING_WINDOW_US=<microseconds above max(KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT) + KESTRIKE_T_REPORT + ",
                 "KESTRIKE_CLOCK_ERROR_US> KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more> ",
                 "KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more> [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] ",
                 "[KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak, or ",
@@ -1081,11 +1160,101 @@ fn a_missing_state_directory_refuses_both_runs_at_the_owner_lock() {
     assert!(entries(&dir).is_empty(), "a refused run created a file");
 }
 
+#[test]
+fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_names_the_release() {
+    use kestrike::bind::{DeviceKind, Host, Mappings, NvmeBinding, WcManifest, WcModule};
+    let Some((instance, boot)) = Host::system().shown_instance_and_boot() else {
+        let reason = "this host shows no instance ID and boot ID";
+        assert!(
+            std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+            "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+        );
+        eprintln!("not run: {reason}");
+        return;
+    };
+    let earlier = match boot.as_str() {
+        "6f2a9a1c-0000-4000-8000-000000000001" => "6f2a9a1c-0000-4000-8000-000000000002",
+        _ => "6f2a9a1c-0000-4000-8000-000000000001",
+    };
+    let record = |instance: String| Mappings {
+        instance,
+        boot: earlier.to_owned(),
+        wc: WcManifest {
+            kernel: "6.1.0-wc".into(),
+            config_sha256: "aa".repeat(32),
+            patch: "wc-1".into(),
+            modules: vec![WcModule {
+                name: "vfio_pci".into(),
+                file: "/lib/modules/6.1.0-wc/extra/vfio-pci.ko".into(),
+                sha256: "bb".repeat(32),
+                srcversion: "4C1D2E3F4A5B6C7D8E9F0A1".into(),
+            }],
+        },
+        nvme: Some(NvmeBinding {
+            volume: "vol-0123456789abcdef0".into(),
+            bdf: "0000:00:1f.0".into(),
+            nsid: 1,
+            sector_size: 512,
+            capacity: 64 << 30,
+            original_driver: "nvme".into(),
+            original_override: None,
+            kind: DeviceKind::Ebs,
+            serial: "vol0123456789abcdef0".into(),
+            pci: (0x1d0f, 0x8061),
+        }),
+        eni: None,
+    };
+    for (case, instance) in [
+        ("boot", instance.clone()),
+        ("instance", format!("{instance}1")),
+    ] {
+        let dir = scratch(&format!("earlier-{case}"));
+        let mappings = dir.join("mappings");
+        record(instance).write(&mappings).unwrap();
+        let bytes = fs::read(&mappings).unwrap();
+        let output = soak(&mappings, &dir.join("receipt"), "1");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{case}: {stderr}");
+        let printed: Vec<&str> = after_inputs(&stderr).lines().collect();
+        if case == "boot" {
+            let state = fs::canonicalize(&*dir).unwrap();
+            let state = state.to_str().expect("premise: a scratch path of UTF-8");
+            let bare = |byte: u8| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte);
+            assert!(
+                state.bytes().all(bare),
+                "premise: the scratch path {state:?} holds letters, digits and /._- alone"
+            );
+            assert_eq!(printed.len(), 2, "{stderr}");
+            assert_eq!(printed[0], "kestrike-soak: mappings: Boot");
+            let opening =
+                "kestrike-soak: remedy: the record is of an earlier boot of this instance; ";
+            assert!(printed[1].starts_with(opening), "{stderr}");
+            let hold = "keep every other bind, release and client start off the directory until the \
+                        release has returned; where a bind or a release has run there since this soak \
+                        run started, or that hold cannot be kept, release nothing";
+            assert!(printed[1].contains(hold), "{stderr}");
+            assert!(
+                !printed[1].contains("this line"),
+                "the run read the record ahead of its line, so no span of the remedy starts at the line: {stderr}"
+            );
+            let release = format!(": kestrike-bind --release --state-dir {state}");
+            assert!(printed[1].ends_with(&release), "{stderr}");
+        } else {
+            assert_eq!(printed, ["kestrike-soak: mappings: Instance"]);
+        }
+        assert_eq!(fs::read(&mappings).unwrap(), bytes, "{case}");
+        assert!(
+            !dir.join("soak-store").exists(),
+            "{case}: the refusal stands ahead of the soak store"
+        );
+    }
+}
+
 const HELP: &str = include_str!("../help/kestrike-soak.txt");
 
 fn refused_word(quoted: &str) -> String {
     format!(
-        "kestrike-soak: the command line holds {quoted}, and it takes --help or -h alone; the program reads its inputs from the environment, which kestrike-soak --help lists\n"
+        "kestrike-soak: the command line holds {quoted}, and it takes --help or -h alone, or --version or -V; the program reads its inputs from the environment, which kestrike-soak --help lists\n"
     )
 }
 
@@ -1105,12 +1274,12 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
     let rows: [(&[&[u8]], Option<&str>); 11] = [
         (&[b"--help"], None),
         (&[b"-h"], None),
-        (&[b"--version"], Some("\"--version\"")),
+        (&[b"version"], Some("\"version\"")),
         (&[b"--dry-run"], Some("\"--dry-run\"")),
         (&[b"check"], Some("\"check\"")),
         (&[b"--frobnicate"], Some("\"--frobnicate\"")),
         (&[b"--help", b"check"], Some("\"check\"")),
-        (&[b"-h", b"--version"], Some("\"--version\"")),
+        (&[b"-h", b"-v"], Some("\"-v\"")),
         (&[b"check", b"--help"], Some("\"check\"")),
         (&[b"a\nb"], Some("\"a\\nb\"")),
         (&[b"\xffcheck"], Some("\"\u{fffd}check\"")),
@@ -1149,6 +1318,32 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
                 stand.clone(),
             ));
         }
+        for asked in ["--version", "-V"] {
+            let lines: [&[&str]; 5] = [
+                &[asked],
+                &["version", asked],
+                &[asked, "--bogus"],
+                &["--help", asked],
+                &[asked, "-h"],
+            ];
+            for words in lines {
+                let output = mode_command(mode, &record, &receipt)
+                    .args(words)
+                    .output()
+                    .unwrap();
+                version::assert_answer("kestrike-soak", &formats(), &output, &(mode, words));
+                assert_eq!(
+                    (
+                        fs::read(&receipt).unwrap(),
+                        fs::read(&record).unwrap(),
+                        entries(&dir)
+                    ),
+                    (STANDING.to_vec(), RECORD.to_vec(), stand.clone()),
+                    "{mode} {words:?}: the standing receipt's bytes, the mappings file's bytes and the \
+                     state directory's entries"
+                );
+            }
+        }
         let wordless = mode_command(mode, &record, &receipt).output().unwrap();
         assert_eq!(
             (
@@ -1164,11 +1359,32 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
         "((the mode and the words), the exit status, standard output, standard error, (the standing receipt's \
          bytes, the mappings file's bytes), the state directory's entries)"
     );
+    let table = status_rows(HELP);
+    for (status, phrase) in [
+        (
+            0,
+            "For --version or -V, the answer of a build that recorded a revision stands on standard output.",
+        ),
+        (
+            1,
+            "For --version or -V, the build recorded no revision or standard output refused the answer.",
+        ),
+    ] {
+        let stated = &table.iter().find(|&&(row, _)| row == status).unwrap().1;
+        assert!(
+            stated.contains(phrase),
+            "the row of {status} holds {phrase:?}: {stated}"
+        );
+    }
 }
 
 #[test]
 fn the_command_line_is_read_ahead_of_a_misspelled_name_and_of_the_selector_beside_a_soak_input() {
     let word = refused_word("\"check\"");
+    for (row, mut command) in usage_rows() {
+        let answer = command.args(["--help", "-V"]).output().unwrap();
+        version::assert_answer("kestrike-soak", &formats(), &answer, &row);
+    }
     for (row, mut command) in usage_rows() {
         let help = command.arg("--help").output().unwrap();
         assert_eq!(
@@ -1260,7 +1476,7 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
         "the help states what a refused line of standard error leaves"
     );
     let absent = "kestrike-soak: reservation inputs: missing KESTRIKE_N_REG\n";
-    let word = refused_word("\"--version\"");
+    let word = refused_word("\"version\"");
     struct Ending<'a> {
         row: &'a str,
         word: Option<&'a str>,
@@ -1286,7 +1502,7 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
         },
         Ending {
             row: "a refused word",
-            word: Some("--version"),
+            word: Some("version"),
             full_output: false,
             status: 2,
             printed: "",
@@ -1894,7 +2110,13 @@ fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_
     let receipt = dir.join("receipt");
     let earlier = b"{\"line\": \"an earlier run's receipt\"}\n";
     fs::write(&receipt, earlier).unwrap();
-    for text in [None, Some("not a mappings record")] {
+    for (text, refused) in [
+        (None, "kestrike-soak: mappings: Io("),
+        (
+            Some("format=0\nnot this build's mappings record\n"),
+            "kestrike-soak: mappings: Version\n",
+        ),
+    ] {
         if let Some(text) = text {
             fs::write(&record, text).unwrap();
         }
@@ -1918,10 +2140,7 @@ fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_
              KESTRIKE_CLOCK_ERROR_US=0 (given)"
         );
         let refusal = after_inputs(&stderr);
-        assert!(
-            refusal.starts_with("kestrike-soak: mappings: "),
-            "{refusal}"
-        );
+        assert!(refusal.starts_with(refused), "{refusal}");
         assert_eq!(fs::read(&receipt).unwrap(), earlier, "{refusal}");
     }
 }
@@ -1992,5 +2211,58 @@ fn a_stalled_standard_error_holds_a_refused_run_for_its_notice_s_second_and_its_
     assert!(
         waited >= bound + notice && waited < bound + notice + margin,
         "{waited:?}"
+    );
+}
+
+#[test]
+fn a_receipt_whose_file_takes_no_further_block_exits_2_at_the_open_and_keeps_an_earlier_receipt() {
+    use std::os::unix::process::CommandExt;
+    let dir = scratch("receipt-no-room");
+    let record = dir.join("mappings");
+    fs::write(&record, b"not a mappings record").unwrap();
+    let earlier = b"{\"line\": \"an earlier run's receipt\"}\n";
+    let bytes = earlier.len() as libc::rlim_t;
+    let (standing, fresh) = (dir.join("receipt"), dir.join("fresh"));
+    fs::write(&standing, earlier).unwrap();
+    let roomy = soak(&record, &standing, "1");
+    let stderr = String::from_utf8_lossy(&roomy.stderr);
+    assert!(
+        after_inputs(&stderr).starts_with("kestrike-soak: mappings: "),
+        "premise: with room the run passes its receipt's open: {stderr}"
+    );
+    for receipt in [&standing, &fresh] {
+        let mut command = soak_command(&record, receipt, "1");
+        // SAFETY: Between fork and exec, the closure calls getrlimit and, if getrlimit succeeds, setrlimit. It uses
+        // its own stack, takes no lock and allocates nothing.
+        unsafe {
+            command.pre_exec(move || {
+                let mut limit: libc::rlimit = std::mem::zeroed();
+                if libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                limit.rlim_cur = bytes;
+                match libc::setrlimit(libc::RLIMIT_FSIZE, &limit) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                }
+            })
+        };
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert_eq!(
+            stderr,
+            format!(
+                "kestrike-soak: {} has no room for a first line: {}\n",
+                receipt.display(),
+                std::io::Error::from_raw_os_error(libc::EFBIG)
+            ),
+            "the refusal stands ahead of the inputs line and of the mappings refusal"
+        );
+    }
+    assert_eq!(fs::read(&standing).unwrap(), earlier);
+    assert!(
+        fs::symlink_metadata(&fresh).is_err(),
+        "the refused open leaves no entry at an absent receipt's name"
     );
 }

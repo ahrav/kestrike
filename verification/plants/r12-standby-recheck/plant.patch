@@ -1,31 +1,37 @@
 diff --git a/crates/kestrike/src/failover/reconcile.rs b/crates/kestrike/src/failover/reconcile.rs
-index ee5d918ceed4..10073388a538 100644
+index c418f305c9..1306788a8f 100644
 --- a/crates/kestrike/src/failover/reconcile.rs
 +++ b/crates/kestrike/src/failover/reconcile.rs
-@@ -559,12 +559,7 @@ pub fn enroll_standby<S: Store, L: WatermarkLog>(
+@@ -987,19 +987,8 @@ pub fn enroll_standby<S: Store, L: WatermarkLog>(
+     let enrolled = (read.value())
          .enroll(holder.host, pair, bounds)
-         .map_err(StandbyRefusal::Enrollment)?
-     {
--        let written = client.replace(&read, next).map_err(StandbyRefusal::Write)?;
--        let standing = standby_serving(client, shard, written.value(), holder.host)
--            .map_err(StandbyRefusal::Records)?;
--        if standing != Standing::Serving {
--            return Err(StandbyRefusal::Tenure);
--        }
+         .map_err(StandbyRefusal::Enrollment)?;
+-    let written = match enrolled {
+-        Some(next) => Some(client.replace(&read, next).map_err(StandbyRefusal::Write)?),
+-        None => None,
+-    };
+-    let held = written.as_ref().map_or(read.value(), Read::value);
+-    let after = (client.replace(&tenure, *tenure.value())).map_err(|error| match error {
+-        StoreError::Refused(Refusal::Condition) => StandbyRefusal::Tenure,
+-        error => StandbyRefusal::Write(error),
+-    })?;
+-    let standing =
+-        standing(client, after.value(), held, holder.host).map_err(StandbyRefusal::Records)?;
+-    if standing != Standing::Serving {
+-        return Err(StandbyRefusal::Tenure);
++    if let Some(next) = enrolled {
 +        client.replace(&read, next).map_err(StandbyRefusal::Write)?;
      }
      Ok(pair)
  }
-@@ -941,11 +936,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
-         // itself and refuses as it does for a record whose own entries share an instance.
-         let twice_bound =
-             || standby_successor(held, host, era, binding).is_none_or(|next| !bindings_hold(&next));
+@@ -1494,9 +1483,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
+             let again = standby_successor(held, host, era, binding).ok();
+             again.is_none_or(|next| !bindings_hold(&next))
+         };
 -        let written = (self.client.replace(&read, next))
 +        (self.client.replace(&read, next))
              .map_err(|refused| binding_refusal(refused, twice_bound))?;
--        if standby_serving(&mut self.client, shard, written.value(), host)? != Standing::Serving {
--            return Err(ReconcileError::Conflict);
--        }
+-        self.confirm_standby(&tenure, written.value(), host)?;
          Ok(StandbyRecorded { volume, host })
      }
  

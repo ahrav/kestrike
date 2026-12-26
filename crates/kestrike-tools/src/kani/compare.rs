@@ -396,7 +396,8 @@ fn arm_file(
     }
 }
 
-/// `compared_runs` gives the harness names of a recorded comparison and the paths of its two
+/// `compared_runs` gives the harness names of a recorded comparison, in the order and with the
+/// repeats of its argv, and the paths of its two
 /// exports, `compare-without.json` and `compare-with.json` in `evidence`.
 ///
 /// # Errors
@@ -454,15 +455,7 @@ fn compared_run(
         Value::String(text) => text.to_str().map(str::to_owned),
         _ => None,
     };
-    let mut head: Vec<String> = ["cargo", "kani", "-p"]
-        .iter()
-        .map(|word| (*word).to_owned())
-        .chain([
-            word.clone().unwrap_or_default(),
-            "--lib".to_owned(),
-            "--exact".to_owned(),
-        ])
-        .collect();
+    let mut head: Vec<String> = super::command_head(word.as_deref().unwrap_or_default()).into();
     let mut names = Vec::new();
     while argv.get(head.len()).is_some_and(|word| word == "--harness")
         && argv.len() > head.len() + 1
@@ -509,11 +502,11 @@ fn compared_run(
             " and nothing after it".to_owned()
         };
         return Err(tool_failure(format!(
-            "compare-{arm}.argv is {}...{}, not cargo kani -p {} --lib --exact with its harnesses, -j N, \
+            "compare-{arm}.argv is {}...{}, not {} with its harnesses, -j N, \
              --output-format terse, --target-dir DIR, -Z unstable-options, --export-json {}{closing}",
-            shown(slice(0, 7)),
+            shown(slice(0, super::ARM_QUOTE)),
             shown(slice(last, argv.len())),
-            str_of(package),
+            super::stated_head(&str_of(package)),
             export.display()
         )));
     }

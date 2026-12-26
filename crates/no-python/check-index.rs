@@ -45,7 +45,7 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Err(sentence) => {
-            let sentence = rule::shown(sentence.as_bytes());
+            let sentence = rule::preview(sentence.as_bytes(), usize::MAX);
             let _ = writeln!(errors, "no-python: the index has no verdict: {sentence}");
             ExitCode::FAILURE
         }
