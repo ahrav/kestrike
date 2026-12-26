@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use super::{Kind, Reader, Refusal, physical};
+use super::{Kind, Reader, Refusal, bounded, physical};
 use crate::environ::Environ;
 use crate::paths::tests::Scratch;
 
@@ -53,6 +53,13 @@ fn repository(top: &Path, bare: bool) {
     if bare {
         init.arg("--bare");
     }
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"GIT_") {
+            init.env_remove(name);
+        }
+    }
+    init.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
     let made = init.arg(top).output().expect("git starts");
     assert!(made.status.success(), "{made:?}");
 }
@@ -114,7 +121,7 @@ fn a_lane_s_evidence_under_the_directory_git_names_at_a_work_tree_is_refused() {
     let other = made(&scratch.0.join("other"));
     let answer = |git_dir: &Path, common: &Path| {
         format!(
-            "case \" $* \" in *' --git-dir '*) echo '{}' ;; *) echo '{}' ;; esac",
+            "case \" $* \" in *' --git-dir '*) echo '{}' ;; *' ls-files '*) ;; *) echo '{}' ;; esac",
             git_dir.display(),
             common.display()
         )
@@ -259,4 +266,144 @@ fn a_join_s_shards_entry_that_is_a_link_or_holds_no_directory_is_refused() {
     assert_eq!(named(Kind::Join, &held, &[]), Some(sentence));
     made(&shards.join("quint-shard-0-1-1"));
     assert_eq!(named(Kind::Join, &held, &[]), None);
+}
+
+fn judged_as(kind: Kind, evidence: &Path, names: &[&str]) -> Option<Refusal> {
+    let environ = environ(Path::new("/nonexistent"));
+    let mut reader = Reader {
+        environ: &environ,
+        top: Path::new("/"),
+        limit: LIMIT,
+        said: Vec::new(),
+    };
+    reader.judged(kind, evidence, None, names)
+}
+
+#[test]
+fn a_work_tree_whose_git_entry_is_a_file_under_a_named_tree_is_refused() {
+    let scratch = Scratch::new("evidence-gitfile");
+    let held = made(&scratch.0.join("held"));
+    let work = made(&held.join("tlc/work"));
+    fs::write(work.join(".git"), "gitdir: /elsewhere\n").expect("the entry is written");
+    let sentence = format!(
+        "{LEAD}, and {}/tlc holds a Git work tree at {}",
+        held.display(),
+        work.display()
+    );
+    assert_eq!(named(Kind::Lane, &held, &["tlc"]), Some(sentence));
+}
+
+#[test]
+fn a_named_entry_that_is_a_fifo_or_has_a_second_link_is_refused() {
+    let scratch = Scratch::new("evidence-special");
+    let held = made(&scratch.0.join("held"));
+    let summary = held.join("summary.md");
+    let sentence = format!(
+        "{LEAD}, and {} is no directory and no regular file with one link",
+        summary.display()
+    );
+    fs::write(&summary, "- a line\n").expect("the summary is written");
+    assert_eq!(named(Kind::Lane, &held, &["summary.md"]), None);
+    fs::hard_link(&summary, scratch.0.join("second")).expect("the second link is made");
+    assert_eq!(
+        named(Kind::Lane, &held, &["summary.md"]),
+        Some(sentence.clone())
+    );
+    fs::remove_file(&summary).expect("the summary is removed");
+    let made = Command::new("mkfifo")
+        .arg(&summary)
+        .status()
+        .expect("mkfifo starts");
+    assert!(made.success(), "{made}");
+    assert_eq!(named(Kind::Lane, &held, &["summary.md"]), Some(sentence));
+}
+
+#[test]
+fn a_run_at_shards_judges_its_named_summary_ahead_of_the_recorded_refusal() {
+    let scratch = Scratch::new("evidence-shards-summary");
+    let held = made(&scratch.0.join("held"));
+    made(&held.join("shards"));
+    let recorded = judged_as(Kind::Run, &held, &["summary.md"]).expect("a refusal");
+    assert!(recorded.recorded, "{}", recorded.sentence);
+    symlink(scratch.0.join("outside.md"), held.join("summary.md")).expect("the link is made");
+    let refusal = judged_as(Kind::Run, &held, &["summary.md"]).expect("a refusal");
+    let sentence = format!(
+        "a Quint run removes the earlier records under EVIDENCE, and {}/summary.md is a symbolic \
+         link",
+        held.display()
+    );
+    assert_eq!((refusal.recorded, refusal.sentence), (false, sentence));
+}
+
+#[test]
+fn a_join_ends_at_a_record_that_a_single_run_alone_writes() {
+    for name in ["results.json", "quint.exit", "quint.argv", "quint"] {
+        let scratch = Scratch::new("evidence-single-run");
+        let held = made(&scratch.0.join("held"));
+        made(&held.join("shards/one"));
+        assert_eq!(named(Kind::Join, &held, &[]), None, "{name}");
+        fs::write(held.join(name), "a single run's\n").expect("the record is written");
+        let sentence = format!(
+            "the Quint join reads each shard's evidence under {held}/shards, and {held}/{name} is \
+             a record of a single run",
+            held = held.display()
+        );
+        assert_eq!(named(Kind::Join, &held, &[]), Some(sentence), "{name}");
+    }
+}
+
+#[test]
+fn a_directory_whose_marks_cannot_be_looked_up_under_a_named_tree_is_refused() {
+    let scratch = Scratch::new("evidence-unsearched");
+    let held = made(&scratch.0.join("held"));
+    let locked = made(&held.join("tlc/locked"));
+    for mark in ["HEAD", "commondir"] {
+        fs::write(locked.join(mark), "").expect("the mark is written");
+    }
+    fs::set_permissions(&locked, Permissions::from_mode(0o400)).expect("the mode is set");
+    let refusal = named(Kind::Lane, &held, &["tlc"]);
+    fs::set_permissions(&locked, Permissions::from_mode(0o700)).expect("the mode is restored");
+    let sentence = format!("{}/tlc could not be searched, {WHOSE}", held.display());
+    assert_eq!(refusal, Some(sentence));
+}
+
+#[test]
+fn a_lane_s_evidence_that_holds_a_tracked_file_is_refused_and_an_untracked_one_passes() {
+    let scratch = Scratch::new("evidence-tracked");
+    let bin = made(&scratch.0.join("bin"));
+    let tree = scratch.0.join("tree");
+    repository(&tree, false);
+    let held = made(&tree.join("evidence"));
+    fs::write(held.join("report.json"), "{}\n").expect("the record is written");
+    assert_eq!(judged(&bin, &held, LIMIT), (None, String::new()));
+    let added = Command::new("git")
+        .arg("-C")
+        .arg(&tree)
+        .args(["add", "evidence/report.json"])
+        .env_remove("GIT_DIR")
+        .status()
+        .expect("git starts");
+    assert!(added.success(), "{added}");
+    let sentence = format!(
+        "{LEAD}, and Git tracks evidence/report.json under {}",
+        held.display()
+    );
+    assert_eq!(judged(&bin, &held, LIMIT).0, Some(sentence));
+    assert_eq!(judged(&bin, &tree.join("other"), LIMIT).0, None);
+}
+
+#[test]
+fn a_read_that_gives_no_answer_ends_at_its_wait_and_one_that_answers_is_returned() {
+    let began = std::time::Instant::now();
+    let unanswered = bounded(Duration::from_millis(200), || {
+        std::thread::sleep(Duration::from_secs(30));
+        7
+    });
+    assert_eq!(unanswered, None);
+    assert!(
+        began.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(bounded(Duration::from_secs(10), || 7), Some(7));
 }

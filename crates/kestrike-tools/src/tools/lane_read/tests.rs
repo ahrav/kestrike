@@ -93,6 +93,8 @@ fn a_word_the_tool_does_not_serve_or_one_with_other_operands_is_refused_with_the
         &["killed", "kani-1", "kani-1.end", "more"],
         &["evidence"],
         &["evidence", "lane"],
+        &["evidence", "run", "/held"],
+        &["evidence", "join", "/held"],
         &["artifact-rows"],
         &["artifact-rows", "artifact.json"],
         &["artifact-rows", "artifact.json", "rows.txt"],

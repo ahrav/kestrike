@@ -12,7 +12,9 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
-use std::time::Duration;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::environ::Environ;
 use crate::git::{caller_environ, git_spawned};
@@ -22,6 +24,9 @@ use crate::tools::json_field::document::Stop;
 
 /// Each Git child has this long to exit and close both streams.
 const GIT_LIMIT: Duration = Duration::from_secs(60);
+
+/// After the Git timeout, the caller allows 10 seconds for the child to exit and be reaped.
+const REAP_GRACE: Duration = Duration::from_secs(10);
 
 /// The exit status of a refusal that the lane reports on standard error.
 const REFUSED: u8 = 1;
@@ -42,6 +47,8 @@ const RUN_RECORDS: [&str; 10] = [
     "cargo-config.json",
     "config.txt",
 ];
+
+const RUN_ALONE: [&str; 4] = ["results.json", "quint.exit", "quint.argv", "quint"];
 
 /// A Quint join removes the first seven entries, and its judge writes the last four.
 const JOINED: [&str; 9] = [
@@ -160,9 +167,19 @@ pub(super) fn physical(evidence: &Path) -> Option<PathBuf> {
     Some(path_of(&resolved))
 }
 
-fn shaped(directory: &Path) -> bool {
-    stands(&directory.join("HEAD"))
-        && (stands(&directory.join("objects")) || stands(&directory.join("commondir")))
+fn looked(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn shaped(directory: &Path) -> io::Result<bool> {
+    Ok(looked(&directory.join("HEAD"))?
+        && (looked(&directory.join("objects"))? || looked(&directory.join("commondir"))?))
 }
 
 fn line(output: &Output) -> Option<&[u8]> {
@@ -173,26 +190,54 @@ fn line(output: &Output) -> Option<&[u8]> {
         .flatten()
 }
 
+fn read(environ: &Environ, words: &[OsString], limit: Duration) -> Result<Output, String> {
+    refuse_ignored_sigchld()?;
+    let cutoff = Instant::now().checked_add(limit);
+    let child = git_spawned(environ, |git| {
+        git.args(words)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+    .map_err(|error: io::Error| format!("git did not start: {error}"))?;
+    let left = cutoff.map_or(limit, |cutoff| {
+        cutoff.saturating_duration_since(Instant::now())
+    });
+    match captured_within(child, left, &Interrupt::new()) {
+        Ok(Ok(Some(output))) => Ok(output),
+        Ok(Ok(None)) => Err(format!(
+            "git did not end within {} seconds",
+            limit.as_secs_f64()
+        )),
+        Ok(Err(error)) => Err(format!("git's capture failed: {error}")),
+        Err(stop) => Err(format!("signal {} interrupted git", stop.0)),
+    }
+}
+
+/// `bounded` returns `None` if `wait` expires before `work` produces a result.
+pub(super) fn bounded<T: Send + 'static>(
+    wait: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (answer, answered) = mpsc::channel();
+    thread::Builder::new()
+        .spawn(move || drop(answer.send(work())))
+        .ok()?;
+    answered.recv_timeout(wait).ok()
+}
+
 impl Reader<'_> {
     fn git(&mut self, words: &[&OsStr]) -> Option<Output> {
-        let ended = refuse_ignored_sigchld().and_then(|()| {
-            let child = git_spawned(self.environ, |git| {
-                git.args(words)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped());
-                Ok(())
-            })
-            .map_err(|error: io::Error| format!("git did not start: {error}"))?;
-            match captured_within(child, self.limit, &Interrupt::new()) {
-                Ok(Ok(Some(output))) => Ok(output),
-                Ok(Ok(None)) => Err(format!(
-                    "git did not end within {} seconds",
-                    self.limit.as_secs_f64()
-                )),
-                Ok(Err(error)) => Err(format!("git's capture failed: {error}")),
-                Err(stop) => Err(format!("signal {} interrupted git", stop.0)),
-            }
+        let environ = self.environ.clone();
+        let owned: Vec<OsString> = words.iter().map(|word| (*word).to_owned()).collect();
+        let limit = self.limit;
+        let wait = limit.saturating_add(REAP_GRACE);
+        let ended = bounded(wait, move || read(&environ, &owned, limit)).unwrap_or_else(|| {
+            Err(format!(
+                "cleanup timeout: git gave no answer within {} seconds of its start",
+                wait.as_secs_f64()
+            ))
         });
         ended
             .map_err(|reason| {
@@ -252,11 +297,11 @@ fn nested(root: &Path) -> io::Result<Option<PathBuf>> {
 }
 
 fn shape_under(tree: &Path) -> io::Result<Option<PathBuf>> {
-    if shaped(tree) {
+    if shaped(tree)? {
         return Ok(Some(tree.to_path_buf()));
     }
     found(tree, &|entry| {
-        Ok(entry.file_type()?.is_dir() && shaped(&entry.path()))
+        Ok(entry.file_name() == ".git" || entry.file_type()?.is_dir() && shaped(&entry.path())?)
     })
 }
 
@@ -383,12 +428,17 @@ impl Reader<'_> {
         }
         for above in resolved.ancestors() {
             let at = shown(above);
-            if shaped(above) {
+            let marks = shaped(above).and_then(|shape| Ok((shape, looked(&above.join(".git"))?)));
+            let (shape, marked) = match marks {
+                Ok(marks) => marks,
+                Err(error) => return Some(self.unsearched(&at, kind, &error)),
+            };
+            if shape {
                 return Some(format!(
                     "{lead}, and {evidence} stands in the Git directory {at}"
                 ));
             }
-            if !stands(&above.join(".git")) {
+            if !marked {
                 continue;
             }
             for (word, name) in [
@@ -410,9 +460,7 @@ impl Reader<'_> {
                     ));
                 }
             }
-            if kind != Kind::Lane
-                && let Some(refusal) = self.tracked(kind, evidence, above, resolved)
-            {
+            if let Some(refusal) = self.tracked(kind, evidence, above, resolved) {
                 return Some(refusal);
             }
         }
@@ -427,6 +475,7 @@ impl Reader<'_> {
         evidence: &Path,
         named: &str,
         shard: Option<&str>,
+        names: &[&str],
     ) -> Option<Refusal> {
         let lead = kind.lead();
         let run = kind == Kind::Run;
@@ -464,6 +513,9 @@ impl Reader<'_> {
             });
         }
         if stands(&evidence.join("shards")) {
+            if let Some(sentence) = self.entries(kind, named, &resolved, names) {
+                return Some(refused(sentence));
+            }
             let sentence = match shard {
                 Some(shard) => format!(
                     "Quint shard {shard} writes its own evidence, and {named} holds shards; name \
@@ -531,11 +583,22 @@ impl Reader<'_> {
             if status.file_type().is_symlink() {
                 return Some(format!("{lead}, and {entry} is a symbolic link"));
             }
-            if !status.is_dir() {
+            if status.is_file() && status.nlink() == 1 {
                 continue;
+            }
+            if !status.is_dir() {
+                return Some(format!(
+                    "{lead}, and {entry} is no directory and no regular file with one link"
+                ));
             }
             match shape_under(&resolved.join(name)) {
                 Ok(None) => {}
+                Ok(Some(held)) if held.file_name().is_some_and(|last| last == ".git") => {
+                    let tree = held.parent().map_or_else(String::new, shown);
+                    return Some(format!(
+                        "{lead}, and {entry} holds a Git work tree at {tree}"
+                    ));
+                }
                 Ok(Some(held)) => {
                     return Some(format!(
                         "{lead}, and {entry} holds the Git directory {}",
@@ -569,7 +632,10 @@ impl Reader<'_> {
                 .collect::<io::Result<Vec<bool>>>()
         });
         match listed {
-            Ok(kinds) if kinds.contains(&true) => None,
+            Ok(kinds) if kinds.contains(&true) => RUN_ALONE
+                .iter()
+                .find(|name| stands(&evidence.join(name)))
+                .map(|name| format!("{lead}, and {named}/{name} is a record of a single run")),
             Ok(_) => Some(format!("{lead}, and {named}/shards holds no directory")),
             Err(error) => Some(self.unsearched(&format!("{named}/shards"), Kind::Join, &error)),
         }
@@ -588,7 +654,7 @@ impl Reader<'_> {
             return Some(refused(format!("{lead}, and {named} holds a .. step")));
         }
         if kind != Kind::Lane
-            && let Some(refusal) = self.quint(kind, evidence, &named, shard)
+            && let Some(refusal) = self.quint(kind, evidence, &named, shard, names)
         {
             return Some(refusal);
         }
@@ -616,7 +682,12 @@ impl Reader<'_> {
     }
 }
 
-pub(super) fn evidence(kind: &OsStr, path: &OsStr, rest: &[OsString]) -> Result<String, Stop> {
+pub(super) fn evidence(
+    kind: &OsStr,
+    path: &OsStr,
+    rest: &[OsString],
+    usage: &str,
+) -> Result<String, Stop> {
     let Some(kind) = Kind::of(kind) else {
         return Err(Stop::refused(format!(
             "{} is no use of EVIDENCE the word judges",
@@ -634,7 +705,8 @@ pub(super) fn evidence(kind: &OsStr, path: &OsStr, rest: &[OsString]) -> Result<
         return Err(Stop::refused("an operand behind PATH is no UTF-8 text"));
     };
     let (shard, names) = match (kind, rest.split_first()) {
-        (Kind::Lane, _) | (_, None) => (None, &rest[..]),
+        (Kind::Lane, _) => (None, &rest[..]),
+        (_, None) => return Err(Stop::exit(2, usage)),
         (_, Some((shard, names))) => (Some(*shard).filter(|shard| !shard.is_empty()), names),
     };
     if let Some(name) = names
@@ -645,7 +717,11 @@ pub(super) fn evidence(kind: &OsStr, path: &OsStr, rest: &[OsString]) -> Result<
             "{name:?} names no entry of EVIDENCE"
         )));
     }
-    let environ = own(&caller_environ());
+    let mut environ = own(&caller_environ());
+    environ.retain(|(name, _)| !name.as_bytes().starts_with(b"GIT_TRACE"));
+    for target in ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"] {
+        crate::environ::set(&mut environ, target, "0".into());
+    }
     let top = std::env::current_dir().unwrap_or_default();
     let mut reader = Reader {
         environ: &environ,
