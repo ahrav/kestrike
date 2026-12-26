@@ -74,6 +74,7 @@ const HELD_SERVE: &str =
 const HELD_CHECK: &str =
     "native::hosted_tests::check_prints_ok_only_for_an_equal_count_and_a_complete_release";
 const HELD_REFUSED: &str = "native::hosted_tests::a_refused_start_whose_release_holds_ends_at_one_where_its_function_reads_stopped";
+const HELD_UNREAD: &str = "native::hosted_tests::a_start_whose_release_holds_at_the_finish_or_ahead_of_it_publishes_no_view_reading";
 const UNSHOWN: &str = "native::hosted_tests::a_start_whose_function_s_clear_cannot_be_shown_parks_behind_its_end_record";
 const UNSHOWN_SERVE: &str = "native::hosted_tests::a_served_start_that_stopped_behind_a_held_pool_and_an_unshown_clear_parks_behind_its_end_record";
 const UNSTOPPED_RETURNS: &str = "native::hosted_tests::a_failed_start_that_stopped_no_port_clears_its_function_s_bus_mastering_once_and_returns";
@@ -868,6 +869,219 @@ fn a_serve_that_comes_up_and_stops_records_its_three_counts_and_ends_at_zero() {
     // The cases' pools back the arena with one page of the words' size, which the arena's stage took.
     assert_eq!(["page", "backing"].map(read), ["2048kB", "1"]);
     let _ = std::fs::remove_dir_all(&state);
+}
+
+/// A `serve` that comes up and stops under `plant`: it reads the five
+/// standing counts and one more between its second and its third, where
+/// the scripted stages have recorded every release step but the arena's,
+/// so behind the view's drop and ahead of the unmap. Its end record holds
+/// that count as `view` between `second` and `third`, and its status and
+/// every other count read as they do for the same start without it.
+fn reads_one_count_between_the_view_s_drop_and_the_arena_s_release(plant: Option<Plant>) {
+    let state = scratch("view");
+    let counts = [free(10), free(9), free(9), free(6), free(8), free(10)];
+    let shown = run_start("serve", &state, ROUTED, (None, plant), &counts, true);
+    let end = record(&state, "end");
+    let _ = std::fs::remove_dir_all(&state);
+    let places = [
+        (0, 0),
+        (1, 0),
+        (2, 0),
+        (UPS, 0),
+        (UPS, DOWNS - 1),
+        (UPS, DOWNS),
+    ];
+    assert_eq!(
+        shown.reads, places,
+        "the reading stands where every release step is recorded but the arena's"
+    );
+    assert!(shown.ok && shown.reported);
+    let keys: Vec<_> = end.iter().map(|(key, _)| key.as_str()).collect();
+    let at = keys.iter().position(|key| *key == "view");
+    let at = at.expect("the end record holds the reading as view");
+    assert_eq!(keys[at - 1..=at + 1], ["second", "view", "third"]);
+    assert!(!keys.contains(&"noview"), "the start made a view: {keys:?}");
+    let facts = [
+        "format",
+        "ready",
+        "failed",
+        "held",
+        "first",
+        "arena",
+        "environment",
+        "share",
+        "second",
+        "view",
+        "third",
+        "stayed",
+        "ok",
+    ]
+    .map(|key| value(&end, key));
+    let (nine, none) = ("2048kB:9,1048576kB:0", "2048kB:0,1048576kB:0");
+    let expected = [
+        "1",
+        "true",
+        "none",
+        "none",
+        "2048kB:10,1048576kB:0",
+        nine,
+        nine,
+        none,
+        "2048kB:6,1048576kB:0",
+        "2048kB:8,1048576kB:0",
+        "2048kB:10,1048576kB:0",
+        none,
+        "true",
+    ];
+    assert_eq!(facts, expected);
+}
+
+/// A `serve` that comes up and stops reads the host's free hugepages once
+/// between its view's drop and its arena's release, and its end record
+/// holds the reading as `view` between `second` and `third`.
+///
+/// The case rejects a start that makes no such read, one that makes it
+/// ahead of the view's drop or behind the arena's release, and a record
+/// that holds the reading elsewhere or under another key.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_serve_that_stops_reads_one_count_between_its_view_s_drop_and_its_arena_s_release() {
+    reads_one_count_between_the_view_s_drop_and_the_arena_s_release(None);
+}
+
+/// The control of the reading's place: under scripted stages that record
+/// the arena's release ahead of the view's drop, the reading stands behind
+/// the recorded unmap, and the same check fails at its comparison of the
+/// reads' places, with the record's key as it was.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(
+    expected = "the reading stands where every release step is recorded but the arena's"
+)]
+fn negative_control_a_reading_behind_the_recorded_unmap_fails_the_reading_s_place() {
+    reads_one_count_between_the_view_s_drop_and_the_arena_s_release(Some(Plant::EarlyArena));
+}
+
+/// A start whose release holds at the environment's finish, or ahead of
+/// it, publishes no reading: it reads the counts the case scripts, each at
+/// its standing place, and none between them and the third, and its end
+/// record holds `view` as `unasked` and no `noview`.
+///
+/// The case rejects a start that reads the count wherever its release
+/// ended, behind a hold among them.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_release_holds_at_the_finish_or_ahead_of_it_publishes_no_view_reading() {
+    crate::exact_child::run(HELD_UNREAD, DEADLINE, || {
+        // The finish holds for want of its watchdog behind a refused registration, which asks for no second count.
+        let unwatched = (Some(Stage::Registration), Some(Plant::NoWatchdog));
+        let unattached = [free(10), free(9), free(9), free(10)];
+        // A pool holds, ahead of the finish, behind a start refused at its stations.
+        let pool = (None, Some(Plant::Refuse(ReleaseStage::HeaderPool)));
+        let attached = [free(10), free(9), free(9), free(6), free(10)];
+        let rows = [
+            (unwatched, &unattached[..], "EnvironmentFinish"),
+            (pool, &attached[..], "HeaderPool"),
+        ];
+        for (script, counts, held) in rows {
+            let state = scratch("view-held");
+            // A wrong form of the function's rule parks this start, which the child's deadline then ends.
+            let shown = run_start("start-fail", &state, UNROUTED, script, counts, true);
+            let end = record(&state, "end");
+            let _ = std::fs::remove_dir_all(&state);
+            assert!(!shown.ok, "{held}");
+            assert_eq!(value(&end, "held"), held);
+            assert_eq!(shown.reads.len(), counts.len(), "{held}: no further read");
+            assert_eq!(value(&end, "view"), "unasked", "{held}");
+            let keys: Vec<_> = end.iter().map(|(key, _)| key.as_str()).collect();
+            assert!(!keys.contains(&"noview"), "{held}: {keys:?}");
+        }
+    });
+}
+
+/// A start that made no view reads the count ahead of its arena's release
+/// all the same, and its end record holds the reading as `noview`, in the
+/// reading's place between `second` and `third`: a start refused ahead of
+/// its view's stage, one refused at that stage, and one whose environment's
+/// stage refused, behind which no finish runs. The reading stands one
+/// release step, the arena's, ahead of the third count. A start refused at
+/// its arena's stage maps nothing and makes no reading: its record holds
+/// `view` as `unasked`.
+///
+/// The case rejects a start that reads only where it dropped a view, one
+/// that writes the reading of a start with no view as `view`, and one
+/// that reads behind a refused arena.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_made_no_view_records_its_reading_as_noview() {
+    let attached = [free(10), free(9), free(9), free(6), free(8), free(10)];
+    // The environment's stage refused: no environment count, and no second count ahead of the caller's attach.
+    let unattached = [free(10), free(9), free(8), free(10)];
+    let rows = [
+        (Stage::Verify, &attached[..], "2048kB:6,1048576kB:0"),
+        (Stage::View, &attached[..], "2048kB:6,1048576kB:0"),
+        (Stage::Environment, &unattached[..], "unasked"),
+    ];
+    for (fail, counts, second) in rows {
+        let state = scratch("noview");
+        // A start whose environment's initialization failed holds no port of its function, so it returns only over a function that reads bus mastering off.
+        let scene = Scene {
+            function: (fail == Stage::Environment).then_some(QUIET),
+            ..Scene::default()
+        };
+        let script = (Some(fail), None);
+        let shown = run_given(scene, "start-fail", &state, UNROUTED, script, counts, true);
+        let end = record(&state, "end");
+        let _ = std::fs::remove_dir_all(&state);
+        assert!(!shown.ok, "{fail:?}");
+        let [.., reading, third] = shown.reads[..] else {
+            panic!("{fail:?}: the start read its counts: {:?}", shown.reads);
+        };
+        assert_eq!(
+            (reading.0, reading.1 + 1),
+            third,
+            "{fail:?}: the reading stands one release step ahead of the third count"
+        );
+        let keys: Vec<_> = end.iter().map(|(key, _)| key.as_str()).collect();
+        let at = keys.iter().position(|key| *key == "noview");
+        let at = at.unwrap_or_else(|| panic!("{fail:?}: the end record holds noview: {keys:?}"));
+        assert_eq!(keys[at - 1..=at + 1], ["second", "noview", "third"]);
+        assert!(!keys.contains(&"view"), "{fail:?}: {keys:?}");
+        let facts = ["failed", "held", "second", "noview", "third"].map(|key| value(&end, key));
+        let expected = [
+            &format!("{fail:?}"),
+            "none",
+            second,
+            "2048kB:8,1048576kB:0",
+            "2048kB:10,1048576kB:0",
+        ];
+        assert_eq!(facts, expected, "{fail:?}");
+    }
+    // A start refused at its arena's stage: nothing is mapped, and no reading is made.
+    let state = scratch("noview-arena");
+    let script = (Some(Stage::Arena), Some(Plant::ShortMap));
+    let two = [free(10), free(10)];
+    let shown = run_start("start-fail", &state, UNROUTED, script, &two, true);
+    let end = record(&state, "end");
+    let _ = std::fs::remove_dir_all(&state);
+    assert!(!shown.ok);
+    assert_eq!(shown.reads.len(), two.len(), "no read behind the first");
+    let keys: Vec<_> = end.iter().map(|(key, _)| key.as_str()).collect();
+    assert!(!keys.contains(&"noview"), "{keys:?}");
+    let facts = ["failed", "view"].map(|key| value(&end, key));
+    assert_eq!(facts, ["Arena", "unasked"]);
 }
 
 /// The ready record names its run to a `stop` only as the `serve` published it. The record of a scripted
