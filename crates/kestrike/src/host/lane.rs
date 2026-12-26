@@ -96,9 +96,8 @@ pub enum Job {
         volume: VolumeId,
         sent_at: u64,
     },
-    Page {
-        request: PageRequest,
-    },
+    /// Each request represents an in-flight write to a distinct page.
+    Page { requests: Vec<PageRequest> },
     /// Runs one store step of the tenure's open suffix over `read`, which shows `own`, under `bounds`.
     Step {
         possible: PossiblyNamed,
@@ -201,7 +200,7 @@ pub enum Done {
         sent_at: u64,
     },
     Page {
-        reply: PageReply,
+        replies: Vec<PageReply>,
     },
     /// The step's set, its last committed read or first refusal, and the signals the log raised before its writes.
     /// `due` is `None` if the step's sample finds the storage in finalization or fails its one try of the capture
@@ -312,8 +311,8 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 sent_at,
             }
         }
-        Job::Page { request } => Done::Page {
-            reply: request.run(client),
+        Job::Page { requests } => Done::Page {
+            replies: PageRequest::run_all(requests, client),
         },
         Job::Step {
             mut possible,
