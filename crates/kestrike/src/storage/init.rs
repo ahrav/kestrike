@@ -422,6 +422,14 @@ impl<P: Platform> Transaction<P> {
             pool.image.descriptor.init(&pool.control, |_| descriptor);
             pool.image.tables.init(&pool.control, config);
         }
+        let (start, end) = pool.image.tables.naming_span();
+        let len = end.saturating_sub(start);
+        if len > 0 {
+            // SAFETY: `start..start + len` is inside the live control mapping.
+            let base = unsafe { pool.control.base().add(start) };
+            unsafe { super::os::discard_residency(base, len) }
+                .map_err(os(InitPhase::ControlInit, region))?;
+        }
         if let Some(index) = &self.index {
             self.platform
                 .cut(InitPhase::ControlInit, Region::Index)
@@ -809,12 +817,13 @@ mod tests {
             // One position word per slot and their shared words.
             place(8, 8, slots);
             place(size_of::<JournalWords>(), align_of::<JournalWords>(), 1);
-            // Every slot's full key, portable pair, record generation, cache version and insert step.
+            place(0, self.page, 0);
             place(32, 1, slots);
             place(8, 8, slots);
             place(4, 4, slots);
             place(8, 8, slots);
             place(8, 8, slots);
+            place(0, self.page, 0);
             place(8, 8, slots);
             place(
                 size_of::<Option<VolumeWatermarks>>(),
@@ -949,24 +958,30 @@ mod tests {
         assert_eq!(inventory.domain.1, 1);
     }
 
-    /// A residency query the owner did not make: every page of `mapping` is
-    /// resident.
-    fn assert_resident(mapping: &super::super::mapping::Mapping, page: usize) {
+    /// The test uses `mincore` to check kernel-reported residency independently of the owner.
+    fn assert_resident(
+        mapping: &super::super::mapping::Mapping,
+        page: usize,
+        cold: Option<(usize, usize)>,
+    ) {
         let len = mapping.len();
         if len == 0 {
             return;
         }
         let mut status = vec![0u8; len / page];
         let base = mapping.base();
-        // SAFETY: the mapping is owned and populated; the status buffer holds
-        // one byte per page.
+        // SAFETY: the mapping is owned; the status buffer holds one byte per page.
         unsafe {
             assert_eq!(
                 libc::mincore(base.as_ptr().cast(), len, status.as_mut_ptr()),
                 0
             );
         }
-        assert!(status.iter().all(|byte| byte & 1 == 1));
+        for (index, byte) in status.iter().enumerate() {
+            let at = index * page;
+            let in_cold = cold.is_some_and(|(start, end)| at >= start && at + page <= end);
+            assert_eq!(byte & 1 == 1, !in_cold, "page {index}");
+        }
     }
 
     #[test]
@@ -1036,8 +1051,12 @@ mod tests {
             .unwrap();
         assert!(last_populate < first_control);
 
-        assert_resident(&storage.root, page);
-        assert_resident(&storage.pool.control, page);
+        assert_resident(&storage.root, page, None);
+        assert_resident(
+            &storage.pool.control,
+            page,
+            Some(storage.pool.image.tables.naming_span()),
+        );
         check_placement_reports(&storage, &fixture, mask);
         // Independent policy witness: the kernel holds a strict bind to the
         // configured mask on every mapping, read through a syscall the owner
@@ -2313,5 +2332,147 @@ mod tests {
         let mut expected = mapped.clone();
         expected.reverse();
         assert_eq!(log.ranges(Op::Unmap), expected);
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "populates a real mapping, which Miri's isolation refuses"
+    )]
+    fn naming_span_is_cold_and_four_slots_fault_their_pages() {
+        const SLOTS: usize = 2_000_000;
+        let page = native_page();
+        let node = native_node();
+        let nodes = NodeMask::from_nodes(&[node]).unwrap();
+        let (_config, validated, _extent) = wide(page, SLOTS, nodes);
+        let home = PlacementConfig { control_home: node };
+        let mut cold = [0usize; 3];
+        let mut after = [0usize; 3];
+        let mut pages = 0usize;
+        let mut bytes = 0usize;
+        for run in 0..3 {
+            let storage = Storage::initialize(&validated, &home, TestPlatform::linux()).unwrap();
+            let tables = &storage.pool.image.tables;
+            let inv = tables.inventory();
+            let (span_start, span_end) = tables.naming_span();
+            let start = inv.keys.0;
+            let end = inv.versions.0
+                + inv.versions.1 * std::mem::size_of::<std::sync::atomic::AtomicU64>();
+            bytes = end - start;
+            let base = storage.pool.control.base();
+            let count = |from: usize, to: usize| -> usize {
+                let first = from / page;
+                let last = to.div_ceil(page);
+                let n = last - first;
+                let mut status = vec![0u8; n];
+                let addr = unsafe { base.add(first * page) };
+                // SAFETY: the range is page-aligned inside the live control mapping,
+                // and `status` holds one byte per page.
+                unsafe {
+                    storage
+                        .platform
+                        .residency(addr, n * page, &mut status)
+                        .unwrap();
+                }
+                status.iter().filter(|byte| *byte & 1 == 1).count()
+            };
+            pages = (end - start).div_ceil(page);
+            cold[run] = count(start, end);
+            let before = count(span_start - page, span_start);
+            let steps = count(span_end, span_end + page);
+            let last = inv.positions.0 + (inv.positions.1 - 1) * 8;
+            let word = unsafe {
+                base.add(last)
+                    .cast::<std::sync::atomic::AtomicU64>()
+                    .as_ref()
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            };
+            for slot in 0..4usize {
+                let mark = 0xA0 + slot as u8;
+                // SAFETY: the offsets name the five naming fields of `slot` in the live mapping.
+                unsafe {
+                    base.as_ptr().add(inv.keys.0 + slot * 32).write(mark);
+                    base.as_ptr()
+                        .add(inv.deadlines.0 + slot * 8)
+                        .cast::<u64>()
+                        .write(1_000 + slot as u64);
+                    base.as_ptr()
+                        .add(inv.lifetimes.0 + slot * 4)
+                        .cast::<u32>()
+                        .write(7);
+                    (*base
+                        .as_ptr()
+                        .add(inv.generations.0 + slot * 8)
+                        .cast::<std::sync::atomic::AtomicU64>())
+                    .store(42, std::sync::atomic::Ordering::Relaxed);
+                    (*base
+                        .as_ptr()
+                        .add(inv.versions.0 + slot * 8)
+                        .cast::<std::sync::atomic::AtomicU64>())
+                    .store(9, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            let wrote = count(start, end);
+            for slot in 0..4usize {
+                let mark = 0xA0 + slot as u8;
+                // SAFETY: the preceding loop initialized each field that these reads access in the live mapping.
+                unsafe {
+                    assert_eq!(base.as_ptr().add(inv.keys.0 + slot * 32).read(), mark);
+                    assert_eq!(
+                        base.as_ptr()
+                            .add(inv.deadlines.0 + slot * 8)
+                            .cast::<u64>()
+                            .read(),
+                        1_000 + slot as u64
+                    );
+                    assert_eq!(
+                        base.as_ptr()
+                            .add(inv.lifetimes.0 + slot * 4)
+                            .cast::<u32>()
+                            .read(),
+                        7
+                    );
+                    assert_eq!(
+                        (*base
+                            .as_ptr()
+                            .add(inv.generations.0 + slot * 8)
+                            .cast::<std::sync::atomic::AtomicU64>())
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                        42
+                    );
+                    assert_eq!(
+                        (*base
+                            .as_ptr()
+                            .add(inv.versions.0 + slot * 8)
+                            .cast::<std::sync::atomic::AtomicU64>())
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                        9
+                    );
+                }
+            }
+            after[run] = count(start, end);
+            println!(
+                "naming run {run} bytes {bytes} cold {} wrote {wrote} read {} before {before} steps {steps} position {word} span {}",
+                cold[run],
+                after[run],
+                span_end - span_start
+            );
+            assert_eq!(
+                wrote, after[run],
+                "the read faults no page the store left cold"
+            );
+            assert_eq!(word, u64::MAX, "the last position word stays NO_RECORD");
+            assert_eq!(before, 1, "the page before the span stays resident");
+            assert_eq!(steps, 1, "the step page stays resident");
+            drop(storage);
+        }
+        assert_eq!(bytes, SLOTS * 60, "the five arrays are 60 bytes a slot");
+        assert!(cold.iter().all(|count| *count == 0));
+        assert!(after.iter().all(|count| *count == after[0]));
+        assert!(
+            after[0] >= 1 && after[0] <= 5,
+            "four slots fault at most one page an array"
+        );
+        let _ = pages;
     }
 }

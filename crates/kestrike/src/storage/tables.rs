@@ -887,11 +887,13 @@ impl TableImage {
         let pending_mark = layout.field::<PendingMark>(1)?;
         let positions = layout.field::<AtomicU64>(slot_count)?;
         let journal_words = layout.field::<JournalWords>(1)?;
+        layout.align_to(config.page_size())?;
         let keys = layout.field::<[u8; 32]>(slot_count)?;
         let deadlines = layout.field::<u64>(slot_count)?;
         let lifetimes = layout.field::<u32>(slot_count)?;
         let generations = layout.field::<AtomicU64>(slot_count)?;
         let versions = layout.field::<AtomicU64>(slot_count)?;
+        layout.align_to(config.page_size())?;
         let steps = layout.field::<AtomicU64>(slot_count)?;
         let watermarks = layout.field::<Option<VolumeWatermarks>>(1)?;
         let block_lists = layout.field::<ArenaLists>(1)?;
@@ -975,6 +977,11 @@ impl TableImage {
             block_words: entry(self.block_words),
             block_bits: entry(self.block_bits),
         }
+    }
+
+    /// Page-aligned byte range of the key, deadline, lifetime, generation and version arrays.
+    pub(crate) fn naming_span(&self) -> (usize, usize) {
+        (self.keys.offset(), self.steps.offset())
     }
 
     /// Writes every table of `control` to its initial state: every slot free

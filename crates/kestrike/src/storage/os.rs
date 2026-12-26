@@ -826,6 +826,25 @@ unsafe fn mbind(
     }
 }
 
+/// Drops residency of `base..base + len`. A later load or store faults a zero page.
+///
+/// # Safety
+///
+/// `base..base + len` is a page-aligned range inside a live anonymous mapping, and no
+/// other field shares those pages.
+pub(crate) unsafe fn discard_residency(base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
+    if len == 0 {
+        return Ok(());
+    }
+    // SAFETY: the caller guarantees the live range.
+    let result = unsafe { libc::madvise(base.as_ptr().cast(), len, libc::MADV_DONTNEED) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(last_os_code())
+    }
+}
+
 // SAFETY: every method passes its arguments to the kernel unchanged and
 // reports the kernel's own result; `mmap` yields a fresh page-aligned private
 // mapping of exactly `len` bytes, and `munmap` releases exactly its range.
