@@ -29,6 +29,7 @@ use super::first_binding::{
     bound, holder_poll, name, parked, records_of as recorded, run_stray, slot,
 };
 use super::observe::{S, START, ZONE, volume};
+use super::owed::writes;
 use super::slot_host::tight_tick;
 use super::world::{AttachFault, DetachFault, Event};
 
@@ -3018,15 +3019,22 @@ fn reserved(outcomes: &[Outcome], number: u32) -> Option<Verdict> {
         .map(|outcome| outcome.verdict)
 }
 
-/// An end that writes nothing returns one write. Under one write a tick, the reservation of shard 2 takes it
-/// and the reservation of shard 3 waits `Budget`.
+/// With one write per tick, shard 2 uses the write returned by an `end` that writes nothing, and shard 3 waits on
+/// `Reason::Budget`. During the actuation the event log records only the census write to `Key::Standbys(ZONE)`.
 #[test]
 fn an_end_that_writes_nothing_returns_one_write_and_no_second() {
-    let one_write = |outcomes: &[Outcome], end: Step, verdict: Verdict| {
+    let one_write = |cell: &mut Cell, survey: &Survey, end: Step, verdict: Verdict| {
+        let from = cell.fixture.world.events().len();
+        let outcomes = cell.actuate(survey);
+        assert_eq!(
+            writes(cell, from),
+            [Key::Standbys(ZONE)],
+            "{verdict:?}: {outcomes:?}"
+        );
         let found = outcomes.iter().find(|outcome| outcome.step == end);
         let found = found.map(|outcome| (outcome.verdict, outcome.reclaim));
         assert_eq!(found, Some((verdict, None)), "{outcomes:?}");
-        let reservations = [2, 3].map(|number| reserved(outcomes, number));
+        let reservations = [2, 3].map(|number| reserved(&outcomes, number));
         assert_eq!(
             reservations,
             [Some(Verdict::Advance), Some(Verdict::Wait(Reason::Budget))],
@@ -3037,9 +3045,9 @@ fn an_end_that_writes_nothing_returns_one_write_and_no_second() {
     let mut rows = unlisted.fixture.world.volumes.iter_mut();
     let row = rows.find(|row| row.volume == volume(1)).unwrap();
     row.attachments.push(String::new());
-    let (survey, outcomes) = unlisted.tick();
+    let survey = unlisted.survey();
     assert!(survey.plan().steps.contains(&end), "{:?}", survey.plan());
-    one_write(&outcomes, end, Verdict::Wait(Reason::Unlisted));
+    one_write(&mut unlisted, &survey, end, Verdict::Wait(Reason::Unlisted));
 
     let (mut moved, candidate, end) = stuck_beside_unnamed_shards(3);
     let roles = |number: u32| [Some(moved.shard(number).owner), moved.shard(number).standby];
@@ -3063,8 +3071,7 @@ fn an_end_that_writes_nothing_returns_one_write_and_no_second() {
     plant_volume(&moved, 1, |held| {
         held.events.last_mut().unwrap().kind = EventKind::Gone;
     });
-    let outcomes = moved.actuate(&survey);
-    one_write(&outcomes, end, Verdict::Alarm(Reason::Binding));
+    one_write(&mut moved, &survey, end, Verdict::Alarm(Reason::Binding));
 }
 
 #[test]
