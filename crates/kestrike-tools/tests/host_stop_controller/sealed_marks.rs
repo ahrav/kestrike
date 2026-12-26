@@ -42,6 +42,9 @@ fn at_the_seals_lookup(case: &Case, root: &Path, change: impl Fn(&Path) + 'stati
     }));
 }
 
+const ONCE: &str =
+    "sealed_marks::a_restore_after_the_seal_opens_the_stopped_report_and_the_abort_once_each";
+
 #[cfg(all(
     target_pointer_width = "64",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -49,6 +52,13 @@ fn at_the_seals_lookup(case: &Case, root: &Path, change: impl Fn(&Path) + 'stati
 #[test]
 fn a_restore_after_the_seal_opens_the_stopped_report_and_the_abort_once_each() {
     use crate::measure::{Opens, held};
+    if started_again(CHILD).is_none() {
+        let place = scratch("sealed-once-child");
+        let (status, shown) = child(ONCE, &place.0, &[]);
+        assert!(status.success(), "{shown}");
+        assert!(shown.contains("1 passed"), "{shown}");
+        return;
+    }
     let label = "a restore after the seal";
     let (mut case, root) = sealed_abort("sealed-marks-once");
     let reviewed = case.scratch.0.join("reviewed.json");
