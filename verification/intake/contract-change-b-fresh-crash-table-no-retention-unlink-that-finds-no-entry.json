@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-b-fresh-crash-table-no-retention-unlink-that-finds-no-entry",
+  "kind": "contract-change",
+  "changed": "The invariant of b-fresh-crash-table-no-retention in verification/obligations.json. Its clause on a failed release said that the entry the release found stands where the release failed at the state directory's open or at its unlink. That stays for an unlink that fails while the entry stands. The record now also states the unlink that the kernel answers with no entry: the entry left its name between the release's probe and its unlink, the probe behind the failure reads the name absent, and the release writes the record it was called with back through the record file's writer, so that record stands under the hold's name. No code changes with the sentence: discard_hold of crates/kestrike/src/bind/authority.rs runs the write-back behind a probe that reads the name absent, and the record's clause on the write-back already states that step. The case bind::authority_tests::a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_step_left_it gains the arm that removes the entry as the unlink step is reached, through the fresh records and through the owner lock, and reads the steps probe, directory open, unlink, probe and the write-back's seven steps, the written-back record and its mode 0600. The case's rows that script an errno at the unlink step, EIO and ENOENT alike, fail the unlink ahead of its call, so the entry stands there and the probe finds it; its rows that script ENOENT at the directory's open or at the directory's sync fail those steps and not the unlink.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-fresh-crash-table-no-retention"
+  }
+}

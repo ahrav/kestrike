@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 58 |
+| Revision | 61 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -400,7 +400,9 @@
   gate halts `takeover` once behind the `Resume` that ends that halt, ahead of any admission (`Gate::note`). The gate notes the change while it is engaged, which it is while this handoff's action stands unreleased (`Gate::engaged`), and it notes a change against a kept baseline whether it is engaged or not. Under that halt the tick takes the target as the owner of a shard with no kept baseline; a
   kept baseline stands, is compared behind that `Resume` and can halt the gate then. Beside that comparison the gate
   grades the target's entry there as [step 4](#step-4-verify-the-target-serves)'s Deviation states. The grade halts
-  `takeover` and keeps the slot where the entry reads `entries.recovery.kind` `takeover`. Where the entry reads no
+  `takeover` where the entry reads `entries.recovery.kind` `takeover`, other than on an entry
+  that matches the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1, which gives
+  no takeover grade whatever its recovery kind. The slot stays held in either case. Where the entry reads no
   kind, or the `restart` or `lineage` of a restart the target ran after its takeover, the grade halts nothing and
   releases nothing: no entry of this history gives step 4's condition 6, so the action still ends by the approved
   `Abandon`.
@@ -627,7 +629,9 @@
   6. on that tick or an earlier one, the gate read the shard record at the admitted generation and at exactly
      `E + 2`, naming the target owner, with a fresh report of the target that held its entry for the shard and its
      active volume at that tenure with `entries.recovery.kind` `lineage` and `entries.recovery.outcome` `completed`
-     (`recovered` in `failover/rollout/grade.rs`). The gate keeps this reading and the one of condition 2 once a
+     (`recovered` in `failover/rollout/grade.rs`); an entry that matches the held-load form in the Target proof
+     of [RB-hold-device](RB-hold-device.md) step D1 gives no such reading, whatever its recovery kind. The gate
+     keeps this reading and the one of condition 2 once a
      tick made them (`Latched` in `failover/rollout/gate.rs`), so the release may come on a later tick, where the
      record stands above `E + 2` and the entry reports the target's later restart.
 
@@ -674,7 +678,8 @@
 
   Four readings of the target's entry end the grade before these conditions are read, and halt the gate while the
   action stands unreleased (`took_over` and `unhealthy` in `failover/rollout/grade.rs`, `Gate::action_halt` in
-  `failover/rollout/gate.rs`): `entries.recovery.kind` `takeover`, while the record names the target owner at the
+  `failover/rollout/gate.rs`), the takeover ahead of the other three: `entries.recovery.kind` `takeover`, while the
+  record names the target owner at the
   admitted generation and the entry stands at the record's tenure, halts `takeover` at any attempt counter above
   `E` (the Deviation below); `entries.hold` `held`, or `entries.recovery.outcome` `refused`, except under the
   `entries.recovery.kind` `fresh` on an entry that names no `entries.tenure` and reads `entries.phase` `starting`,
@@ -685,13 +690,17 @@
   `entries.withdrawal` other than `planned` halts `withdrawal`; and, once the record stands at
   the admitted generation and at `E + 2` or above with the entry at the record's tenure, an `entries.load_refusal`,
   an `entries.read_defects` above 0, an `entries.retention` with `first_damage` set, `suffix_damage` above 0 or
-  `omitted` above 0, or an `entries.metadata` `open` with no `entries.retention`, which is a cold open of a
-  target whose transfer's write named a checkpoint (`Action::saved` reads true for every transfer), halts
-  `load-damage`. So a target that reads `serving` with a served count and one of these is not released, and neither
-  is a target whose warm load ended refused, which holds and serves nothing: read those eight fields with condition
-  4, and follow [RB-wave](RB-wave.md) step 5 for the halt. The gate releases the transfer only on an entry that
-  holds `entries.retention`, the account the target's warm load records, and that states `entries.read_defects`
-  0.
+  `omitted` above 0, or an `entries.metadata` `open` with no `entries.retention`, which is a cold open of a target
+  whose transfer's write named a checkpoint (`Action::saved` reads true for every transfer), halts `load-damage`.
+  `omitted` counts the entries the target's load skipped at its conversion, an entry whose deadline had finally
+  passed at the load among them, so one ended member halts as damage does. So a target that reads `serving` with a
+  served count and one of these is not released, and neither is a target whose warm load ended refused, which holds
+  and serves nothing: read those eight fields with condition 4, and follow [RB-wave](RB-wave.md) step 5 for the
+  halt. The gate releases the transfer only on an entry that holds `entries.retention`, the account the target's
+  warm load records, and that states `entries.read_defects` 0. An entry that reads `entries.metadata` `collided` or
+  `metadata-failed` with no `entries.load_refusal` and otherwise matches the held-load form in the Target proof of
+  [RB-hold-device](RB-hold-device.md) step D1 ends the grade inconclusive ahead of the four readings, so none of
+  them halts the gate on it (`graded` in `failover/rollout/grade.rs`).
 
   A target that completes no read at its tenure keeps `entries.served` at 0: the action then stays unreleased
   whatever else holds. Until its release the action keeps its slot, the gate refuses a `Start`, a `Rollback` and a
@@ -710,7 +719,9 @@
   The target serves at `E + 1` without its own bump: the gate grades it `Takeover`; escalate.
   The target's entry at the record's tenure reads `entries.recovery.kind` `takeover`, at `E + 1` or above: the
   target holds the shard by a takeover, not by the transfer, and the gate grades it `Takeover` and keeps the action's
-  slot; escalate. A record at `E + 2` with this reading is an owner that restarted on its own tenure, for one after
+  slot, other than on an entry that matches the held-load form in the Target proof of
+  [RB-hold-device](RB-hold-device.md) step D1, which gives no takeover grade whatever its recovery kind; escalate.
+  A record at `E + 2` with this reading is an owner that restarted on its own tenure, for one after
   a transfer write that did not commit (step 3), and was then lost: its named standby, the target, took the shard
   over. Where the gate read that owner's `restarting-transfer-refused` for the operation or its record at
   `E + 1`, the owner change itself halts `takeover` as step 3's Deviation states, whatever the target's entry
@@ -858,7 +869,7 @@ a target whose attach of the active volume just ended (ENDED-GRANTS-NOTHING in `
 restart then refuses `Local::Ended` and parks, and publishes no status (an owner's ruling for this feature; no
 production caller of `Status::parked` exists on this tree to show it). The zone counts `need-fresh` and `owner-attach-ended`
 fire for the shard: a third host, attached fresh to the retained volume, recovers it by takeover. Its cost is the
-whole host's health bit: once the loop names a standby for the shard, the parked owner with no status reads
-unreported past `RESTART_GRACE_US`, and the bit turns false for every shard that host owns
-whose record names a standby on another host (HOST-HEALTH in `host/agent.rs`). The guides of the recovery and
+host's health bit: once the loop names a standby for the shard, the parked owner with no status reads
+unreported past `RESTART_GRACE_US` and the bit turns false (HOST-HEALTH in `host/agent.rs`). The standbys of
+the host's other shards keep each one whose tenure the host's unhealthy heartbeat lists on an active volume. The guides of the recovery and
 standby-capacity routes read the two rows.
