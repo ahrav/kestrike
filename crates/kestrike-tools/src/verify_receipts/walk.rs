@@ -31,7 +31,6 @@ pub(crate) enum Unopened {
     System(io::Error),
     Status(io::Error),
     /// `Reopened` carries the error of `reopened` for the held last component.
-    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
     Reopened(io::Error),
 }
 

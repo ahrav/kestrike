@@ -11,8 +11,7 @@
 //! world. Under a met reach, and for a safety rule under any reach, the rule's evaluator gives the result,
 //! and a gap in the collections it reads turns any result but `disproven` into `unobserved`; a
 //! `disproven` becomes `unobserved` when any collection a `Span::Drain` rule reads starts late, or when
-//! `witness.jsonl` starts late for a `Said::Witness` rule. If `rule.standing` returns any findings,
-//! the result stays `disproven` with those findings as its detail. Under an
+//! `witness.jsonl` starts late for a `Said::Witness` rule. Under an
 //! unmet reach every other rule reads `unobserved`, and its evaluator runs only to show a guardrail its
 //! condition meets.
 //!
@@ -33,8 +32,8 @@ use super::version_rules::{
     changes_hands_once, no_generation_change, one_owner_per_tenure, others_keep_owner, takeover,
 };
 use super::window::{
-    answered_behind_stop, no_origin_before_hit, no_replacement_receipt, no_volume_created,
-    origin_load, standby_again, witness_first_hit,
+    no_origin_before_hit, no_replacement_receipt, no_volume_created, origin_load, standby_again,
+    witness_first_hit,
 };
 use crate::decimal::Decimal;
 use crate::json::{
@@ -130,8 +129,6 @@ pub(crate) struct Rule {
     unmet: Unmet,
     /// The rule's window can close before the run window's end.
     closes: bool,
-    /// The callback returns findings that still disprove the rule when a collection starts late.
-    standing: Option<fn(&Observed<'_>, &Facts) -> Vec<Text>>,
 }
 
 impl Rule {
@@ -163,7 +160,6 @@ const fn rule(
         safety: false,
         unmet: Unmet::Never,
         closes: false,
-        standing: None,
     }
 }
 
@@ -240,7 +236,6 @@ pub(crate) const RULES: [Rule; 11] = [
     },
     Rule {
         closes: true,
-        standing: Some(answered_behind_stop),
         ..rule(
             "witness-first-hit",
             Said::Witness,
@@ -357,8 +352,7 @@ fn earlier<'v>(first: &'v Value, second: &'v Value) -> &'v Value {
 /// the evaluator sees the evidence restored and ending at the earliest such end. Under a gap any result
 /// but `disproven` turns `unobserved`, with the gaps as its detail, and so does a `disproven` that
 /// comes from a `Span::Drain` rule when any collection it reads starts late, or from a `Said::Witness`
-/// rule when `witness.jsonl` starts late. If `rule.standing` returns any findings for such a
-/// `disproven`, the result stays `disproven` with those findings as its detail.
+/// rule when `witness.jsonl` starts late.
 ///
 /// Under an unmet reach every other rule reads `unobserved`, and its evaluator runs for [`Unmet::Any`],
 /// or for [`Unmet::Shown`] under a shown stop, to add its detail where its condition meets its guardrail.
@@ -469,20 +463,14 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
         .filter_map(|(rel, _)| short.get_text(rel))
         .map(number)
         .min();
-    let cut = earliest.map(|short_end| seen.ending_at(short_end));
-    let seen = cut.as_ref().unwrap_or(seen);
-    let (word, detail, met) = rule.grade(seen, facts);
-    if (word == Word::Disproven && !late) || gaps.is_empty() {
-        return (Outcome::Rule(word), detail, met);
-    }
-    let standing = match rule.standing {
-        Some(standing) if word == Word::Disproven => standing(seen, facts),
-        _ => Vec::new(),
+    let (word, detail, met) = match earliest {
+        Some(short_end) => rule.grade(&seen.ending_at(short_end), facts),
+        None => rule.grade(seen, facts),
     };
-    if standing.is_empty() {
-        (UNOBSERVED, gaps, false)
+    if (word == Word::Disproven && !late) || gaps.is_empty() {
+        (Outcome::Rule(word), detail, met)
     } else {
-        (DISPROVEN, standing, met)
+        (UNOBSERVED, gaps, false)
     }
 }
 

@@ -38,11 +38,7 @@ fn both(line: &str) -> Option<(u64, Option<u64>, &str, &str)> {
         return Some((kib(peaks)?, None, binary, end));
     };
     let (tree, own) = (kib(tree)?, kib(own)?);
-    let exited = end.strip_prefix("exit ").is_some_and(|code| {
-        code.parse::<u8>()
-            .is_ok_and(|exit| exit.to_string() == code)
-    });
-    (own <= tree && exited).then_some((tree, Some(own), binary, end))
+    (own <= tree).then_some((tree, Some(own), binary, end))
 }
 
 fn resident(kib: u64, bound: &Integer) -> (bool, Text) {
@@ -53,8 +49,8 @@ fn resident(kib: u64, bound: &Integer) -> (bool, Text) {
 }
 
 const ONE_PEAK: &str = " is not a file name, an end and a peak in KiB parted by tabs: ";
-const TWO_PEAKS: &str = " is not a file name, an end and a tree's peak in KiB, alone or, where the end is exit N, \
-                         ahead of an own peak at most as large, parted by tabs: ";
+const TWO_PEAKS: &str = " is not a file name, an end and a tree's peak in KiB, alone or ahead of an own peak \
+                         at most as large, parted by tabs: ";
 
 fn matching<'a, R>(
     data: &'a [u8],
@@ -63,7 +59,7 @@ fn matching<'a, R>(
     (row, shape): (impl Fn(&'a str) -> Option<R>, &str),
     binary: impl Fn(&R) -> &'a str,
     mut matched: impl FnMut(R),
-) -> Result<regex::Regex, (u8, Text)> {
+) -> Result<(), (u8, Text)> {
     let pattern = pattern::compile(name).map_err(|reason| (2, Text::from(reason)))?;
     let rows = str::from_utf8(data)
         .map_err(|e| (1, text!(record, " is not UTF-8 text: ", e.to_string())))?;
@@ -98,7 +94,7 @@ fn matching<'a, R>(
         );
         return Err((1, refusal));
     }
-    Ok(pattern)
+    Ok(())
 }
 
 /// `record` supplies a basename for diagnostics. NAME admits literal characters and positive
@@ -226,55 +222,6 @@ pub fn own_verdict(
     )
 }
 
-pub fn unrun(data: &[u8], record: &OsStr, name: &OsStr, ran: &[&str]) -> Option<Text> {
-    let mut rows = Vec::new();
-    let scanned = matching(
-        data,
-        record,
-        name,
-        (both, TWO_PEAKS),
-        |row| row.2,
-        |row| rows.push(row.2),
-    );
-    let pattern = match scanned {
-        Ok(pattern) => pattern,
-        Err((_, refusal)) => return Some(refusal),
-    };
-    if let Some(row) = rows.iter().find(|row| !ran.contains(row)) {
-        return Some(text!(
-            record,
-            " holds a row of ",
-            *row,
-            ", which no Running line of the run names"
-        ));
-    }
-    let mut started = ran.iter().filter(|name| pattern.is_match(name));
-    if let Some(name) = started.find(|name| !rows.contains(name)) {
-        return Some(text!(
-            record,
-            " holds no row of ",
-            *name,
-            ", which a Running line of the run names"
-        ));
-    }
-    let count = |names: &[&str], name: &str| names.iter().filter(|other| **other == name).count();
-    rows.iter().find_map(|row| {
-        let (held, named) = (count(&rows, row), count(ran, row));
-        (held != named).then(|| {
-            text!(
-                record,
-                " names ",
-                *row,
-                " in ",
-                held,
-                " rows, and the Running lines of the run name it ",
-                named,
-                " times"
-            )
-        })
-    })
-}
-
 pub(super) fn record(path: &OsStr, limit: u64) -> Result<Vec<u8>, String> {
     let said = |error: &io::Error| strerror(error).to_string();
     let file = OpenOptions::new()
@@ -290,9 +237,8 @@ pub(super) fn record(path: &OsStr, limit: u64) -> Result<Vec<u8>, String> {
         return Err("it is no regular file".into());
     }
     let mut data = Vec::new();
-    let read = (&file).take(limit.saturating_add(1)).read_to_end(&mut data);
-    crate::fixtures::close(file)
-        .and(read)
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut data)
         .map_err(|e| said(&e))?;
     if u64::try_from(data.len()).is_ok_and(|read| read <= limit) {
         Ok(data)

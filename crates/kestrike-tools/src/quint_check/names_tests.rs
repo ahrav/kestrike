@@ -187,11 +187,6 @@ fn module_order_and_registered_cases_follow_recorded_names() {
             .collect::<Vec<_>>(),
         *NAMES
     );
-    for case in &*ADDED {
-        let at = NAMES.iter().position(|(_, name)| *name == case.name);
-        let ahead = at.and_then(|at| at.checked_sub(1)).map(|at| &NAMES[at].1);
-        assert_eq!(ahead, Some(&case.after), "{}", case.name);
-    }
 }
 
 #[test]

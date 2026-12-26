@@ -6,7 +6,7 @@ use super::super::cell::binding;
 use super::super::cell::commands::Var;
 use super::super::cell::inputs::{Base, Reader, Workload};
 use super::super::cell::measure::{UNSTOPPED, clock_us};
-use super::super::cell::owner::{Cpus, ENGINE_BUDGET};
+use super::super::cell::owner::Cpus;
 use super::super::cell::pattern::Pattern;
 use super::super::cell::phases::Plan;
 use super::super::cell::shape::{Arena, dry_checked};
@@ -30,13 +30,6 @@ version 1, in a closed loop at the workload's concurrency, then the owner's stop
 open and fills, a clean stop and an open that must read warm on the draw's next session, then KESTRIKE_CELL_HITS
 gets of filled keys that the seed draws, in the same closed loop, then the owner's stop. A fill that the owner does
 not acknowledge, as where the batch's records pass the volume's payload, and a get that is no hit cut the run.
-The warm open gives its load the command's limit: each turn of the load's wait starts with a reading of the
-monotonic clock, and the load is polled in that turn while the reading stands under the limit. At a reading at
-or past the limit with the load still running, the open shuts the warm volume and the run is cut with limit.
-Where the warm volume's shut fails behind that reading, the open starts no fallback and the run is cut with open
-refused Bootstrapping, the failed stop step behind it. At such a reading with the load verified and its replay
-still pending, the open starts no fallback and the run is cut with open refused Replay. A reading that fails in
-that wait, or stands below the reading before it, shuts the warm volume and cuts the run with clock.
 Directly ahead of the first counted request the command prints and flushes
   BATCH {\"row\": .., \"seed\": .., \"count\": .., \"concurrency\": ..}
 and, behind the end of the last counted request and one pass over the counted rows that folds their digest,
@@ -78,12 +71,12 @@ record cell-batch.<run>.<cycle> there, which counts against that bound; a record
 printed is read by no later run and may be removed. A state directory that is yet
 to be made keeps nothing: an input is then refused by its own last name alone.
 The name of the run's record and the fixed names at which a step of the run removes or replaces an entry by
-name (cell-record, cell-samples, cell-identity, cell-unstopped, cell-owner, cell-owner-scope, mappings,
-cell-release and cell-discard), each with its staging name, are also looked up through any link there: an
-input that one of them resolves to is refused, as in a directory that folds case the file stored under
-another spelling of the name. The names the state directory keeps by a prefix, cell-batch. and the soak
-store's, are compared as they are spelled: in a state directory that folds case, an input stored under
-another spelling of such a name is not refused, so name a state directory that folds no case.
+name (cell-record, cell-samples, cell-identity, cell-unstopped, cell-owner, cell-owner-scope, mappings and
+cell-release), each with its staging name, are also looked up through any link there: an input that one of
+them resolves to is refused, as in a directory that folds case the file stored under another spelling of the
+name. The names the state directory keeps by a prefix, cell-batch. and the soak store's, are compared as they
+are spelled: in a state directory that folds case, an input stored under another spelling of such a name is
+not refused, so name a state directory that folds no case.
 Behind its admission and ahead of its first removal the command walks both paths again, against the directory
 its admission lock holds, and compares devices and inodes: an input whose path is gone, or leads to another
 file than the one the first walk opened, is refused there. The second walk reads no byte again. The command
@@ -130,8 +123,8 @@ pub(super) struct Given {
     pub(super) workload_file: Identity,
 }
 
-/// The fixed names of the state directory at which a step of the run removes or replaces an entry by name, each by the cell's own constant: the cell's record and samples, which the cell's `begun` removes; the identity record of the admission; the stop mark, which a tenure's custody unlinks and installs; the owner file and its scope, which the zeroing, the opens and the clean stop remove and publish; the mappings record of the bind; the handoff directory; and the discard's name, to which the cell's discard moves the mappings record and which it unlinks. The lock file is none of them: the run opens it and removes or replaces no entry there.
-const ACTED: [&str; 9] = [
+/// The fixed names of the state directory at which a step of the run removes or replaces an entry by name, each by the cell's own constant: the cell's record and samples, which the cell's `begun` removes; the identity record of the admission; the stop mark, which a tenure's custody unlinks and installs; the owner file and its scope, which the zeroing, the opens and the clean stop remove and publish; the mappings record of the bind; and the handoff directory. The lock file is none of them: the run opens it and removes or replaces no entry there.
+const ACTED: [&str; 8] = [
     super::super::cell::record::RECORD,
     super::super::cell::record::SAMPLES,
     super::super::cell::record::IDENTITY,
@@ -140,7 +133,6 @@ const ACTED: [&str; 9] = [
     state::SCOPE,
     crate::bind::MAPPINGS_NAME,
     binding::HANDOFF,
-    binding::DISCARD,
 ];
 
 /// The names that a gate looks up in the state directory for the run of `base`: the name of the run's record and each name of [`ACTED`], and each one's staging name, which a publication at the name writes and renames.
@@ -231,7 +223,7 @@ pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     Reader::held("FILLS", fills <= shape.keys)?;
     let guarded = shape.guard().is_ok_and(|guard| guard.is_some());
     Reader::held("BYTES", row == Row::Fill || guarded)?;
-    dry_checked(&shape, ENGINE_BUDGET, Arena::Cell)?;
+    dry_checked(&shape, Arena::Cell)?;
     let pattern = Pattern::new(seed, fills, workload.classes(), workload.weights());
     let batch = Batch {
         row,

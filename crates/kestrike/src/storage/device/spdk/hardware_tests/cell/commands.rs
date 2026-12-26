@@ -12,8 +12,8 @@ use super::super::AbortOnUnwind;
 use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
 use super::device::{
-    Spdk, Teardown, authorities, cell_arena, finish, held_dir, no_iommu_allowed, reported,
-    state_of, unbound,
+    Spdk, Teardown, authorities, cell_arena, finish, held_dir, no_iommu_allowed, released_when,
+    reported, state_of, unbound,
 };
 use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
@@ -37,8 +37,7 @@ use super::measure::{
     released_then, state_rule, tagged, unrecorded_read,
 };
 use super::owner::{
-    Attach, Cut, ENGINE_BUDGET, FORM, OpenRecord, Opened, Refused, Shape, Storages, Turn, cpus,
-    open, startable, warm_reads_peak,
+    FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable, warm_reads_peak,
 };
 use super::pattern::Pattern;
 #[cfg(test)]
@@ -61,7 +60,6 @@ const ORDINAL: &str = "ORDINAL";
 /// The unit variable that carries the SHA-256 of the workload snapshot `start` chose the owner by.
 const CHOSEN: &str = "WORKLOAD_SHA256";
 const WITHHELD: [&str; 3] = ["EVENT", "PEER_OPEN", "PEER_LEDGER"];
-const ARM: &str = "ARM";
 const LAUNCHED: [&str; 2] = ["LAUNCH", "STATE_ID"];
 /// `submitted` sets `NO_IOMMU` to `1` in the unit's environment when `no_iommu_allowed()` returns true.
 const NO_IOMMU: &str = "KESTRIKE_ALLOW_NO_IOMMU";
@@ -127,13 +125,8 @@ pub(crate) fn put(dir: &Path, name: &str, bytes: &[u8], form: Put) -> std::io::R
     }
 }
 
-pub(crate) fn closed(why: &str, usage: &str) -> String {
-    let reason = why.lines().next().unwrap_or_default();
-    format!("{why}\n{usage}\ncell: refused with 2: {reason}")
-}
-
 fn usage(why: &str) -> i32 {
-    told(format_args!("{}", closed(why, USAGE)));
+    told(format_args!("{why}\n{USAGE}"));
     2
 }
 
@@ -380,21 +373,6 @@ fn passed_env(var: Var<'_>) -> Vec<(String, String)> {
     (PASSED.iter())
         .filter_map(|short| Some((Reader::name(short), Reader(var).set(short).ok()??)))
         .collect()
-}
-
-/// `passed_once` reads each `PASSED` variable from `var` once at call time. The returned closure reuses those results, including `None`, and delegates each other lookup to `var`.
-pub(crate) fn passed_once(var: Var<'_>) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
-    let observed: Vec<(String, Option<std::ffi::OsString>)> = (PASSED.iter())
-        .map(|short| {
-            let name = Reader::name(short);
-            let word = var(&name);
-            (name, word)
-        })
-        .collect();
-    move |asked| match observed.iter().find(|(name, _)| name == asked) {
-        Some((_, word)) => word.clone(),
-        None => var(asked),
-    }
 }
 
 fn owned_names() -> impl Iterator<Item = String> {
@@ -1635,58 +1613,6 @@ pub(crate) fn owned(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) ->
     }
 }
 
-/// `Windowed::of` computes the deadline before `open` begins.
-pub(crate) struct Windowed<'c> {
-    clock: &'c mut dyn FnMut() -> Option<u64>,
-    until_us: Option<u64>,
-    stop_asked: &'c dyn Fn() -> bool,
-    /// The first `turn` starts stop checks for subsequent `admit` calls: each returns `stop-request` if the unit has requested a stop.
-    waited: bool,
-}
-
-impl<'c> Windowed<'c> {
-    pub(crate) fn of(
-        clock: &'c mut dyn FnMut() -> Option<u64>,
-        limit_s: u64,
-        stop_asked: &'c dyn Fn() -> bool,
-    ) -> Self {
-        let until_us = window(clock, limit_s);
-        Self {
-            clock,
-            until_us,
-            stop_asked,
-            waited: false,
-        }
-    }
-
-    fn unstopped(&self) -> Result<(), Cut> {
-        match (self.stop_asked)() {
-            true => Err(Cut::new("stop-request")),
-            false => Ok(()),
-        }
-    }
-}
-
-impl Attach for Windowed<'_> {
-    fn admit(&mut self) -> Result<(), Cut> {
-        match self.waited {
-            true => self.unstopped(),
-            false => Ok(()),
-        }
-    }
-
-    fn turn(&mut self) -> Turn {
-        self.waited = true;
-        if let Err(cut) = self.unstopped() {
-            return Turn::Cut(cut);
-        }
-        match self.until_us {
-            Some(until_us) => Turn::within((self.clock)(), until_us),
-            None => Turn::Cut(Cut::new("clock")),
-        }
-    }
-}
-
 fn tenure(
     exercise: &Exercise,
     (ordinal, lock): (u64, OwnerLock),
@@ -1769,16 +1695,13 @@ fn tenure(
         cycle: base.cycle,
         bytes: shape.bytes,
         depth: shape.values().table_depth,
-        budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),
         limits: None,
     };
     let storages = Storages::default();
-    let mut clock = clock_us;
-    let mut windowed = Windowed::of(&mut clock, base.limit_s, hand.stop_asked);
-    let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut windowed);
+    let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
     reported(&mut rig.started);
     let row = record.row(warm_reads_peak(&record, tenure.as_ref()));
     let noted = announced_row(base, ordinal, row, workload_sha256);
@@ -1814,19 +1737,18 @@ fn tenure(
     parted && served
 }
 
-/// When `idle` is false, `tenure_stopped_by` suppresses destruction of `pair` because the driver's stop is unproven.
+/// `tenure_stopped_by` calls `finish` exactly once with the environment and arena when `idle` is true; otherwise it returns `Stopped::Unproven`.
 pub(crate) fn tenure_stopped_by(
     idle: bool,
     pair: Teardown,
     finish: impl FnOnce(Teardown) -> Result<(), String>,
 ) -> Stopped {
-    if !idle {
-        std::mem::forget(pair);
-        return Stopped::Unproven("a driver's stop is unproven".to_owned());
-    }
-    match finish(pair) {
-        Ok(()) => Stopped::Clean,
-        Err(unfinished) => Stopped::Unfinished(unfinished),
+    match released_when(idle, pair) {
+        None => Stopped::Unproven("a driver's stop is unproven".to_owned()),
+        Some(pair) => match finish(pair) {
+            Ok(()) => Stopped::Clean,
+            Err(unfinished) => Stopped::Unfinished(unfinished),
+        },
     }
 }
 
@@ -2115,22 +2037,17 @@ pub(crate) const BUSY: &str =
 
 /// `lifecycle` takes the state directory's start lock without waiting and fails with `WouldBlock` while another
 /// holder has it. An open of the lock file that would block, as under a lease on the file, fails with
-/// `ResourceBusy`. The lock file's `flock` serializes calls to [`sole`] for that lock file and expires when
-/// `lifecycle` returns. The returned `File` is the state directory's and holds the lock [`sole`] places.
+/// `ResourceBusy`. The returned `File` keeps the lock held.
 pub(crate) fn lifecycle(dir: &Path) -> std::io::Result<std::fs::File> {
     use std::io::ErrorKind;
     use std::os::unix::fs::OpenOptionsExt;
-    let held = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY)
-        .open(dir)?;
     let opened = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(within(&held).join(LIFECYCLE));
+        .open(dir.join(LIFECYCLE));
     let file = opened.map_err(|error| match error.kind() {
         ErrorKind::WouldBlock => ErrorKind::ResourceBusy.into(),
         _ => error,
@@ -2139,36 +2056,7 @@ pub(crate) fn lifecycle(dir: &Path) -> std::io::Result<std::fs::File> {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
     file.try_lock()?;
-    sole(&held)?;
-    Ok(held)
-}
-
-/// `sole` places a shared open-file-description lock on the directory `held` and fails with `WouldBlock` when
-/// another open file description holds one. The lock is on the directory's inode, so a holder's lock stands when
-/// the lock file is removed, moved or replaced. A `flock` lock on the directory leaves the result unchanged.
-fn sole(held: &std::fs::File) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd;
-    let mut mark = libc::flock {
-        l_type: libc::F_RDLCK as libc::c_short,
-        l_whence: libc::SEEK_SET as libc::c_short,
-        l_start: 0,
-        l_len: 1,
-        l_pid: 0,
-    };
-    let fd = held.as_raw_fd();
-    // SAFETY: `F_OFD_SETLK` reads one `flock` record, and `mark` lives through the call.
-    if unsafe { libc::fcntl(fd, libc::F_OFD_SETLK, &raw const mark) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    mark.l_type = libc::F_WRLCK as libc::c_short;
-    // SAFETY: `F_OFD_GETLK` reads and writes one `flock` record, and `mark` is writable through the call.
-    if unsafe { libc::fcntl(fd, libc::F_OFD_GETLK, &raw mut mark) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    match libc::c_int::from(mark.l_type) {
-        libc::F_UNLCK => Ok(()),
-        _ => Err(std::io::ErrorKind::WouldBlock.into()),
-    }
+    Ok(file)
 }
 
 /// `state_opened` checks ownership and mode on the same handle it returns.
@@ -2303,7 +2191,6 @@ pub(crate) fn start_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
-    let var: Var<'_> = &passed_once(var);
     let micros = |clock| clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
         clock_us(),
@@ -2567,17 +2454,14 @@ pub(crate) fn submitted(
     if no_iommu_allowed() {
         env.push((NO_IOMMU.to_owned(), "1".to_owned()));
     }
-    let mut unset: Vec<String> = Vec::new();
-    for name in (owned_names().chain([Reader::name(ARM)])).chain(binder.read_names()) {
-        if env.iter().all(|(set, _)| *set != name) && !unset.contains(&name) {
-            unset.push(name);
-        }
-    }
+    let unset: Vec<String> = owned_names()
+        .chain(binder.read_names())
+        .filter(|name| env.iter().all(|(set, _)| set != name))
+        .collect();
     let unit = unit_name(base, ordinal);
     let launch = (env.as_slice(), unset.as_slice());
     let lane = (binder.case(), super::subcommands::started());
-    let words =
-        passable(&env).and_then(|()| cased_words(&unit, base.limit_s, launch, executable, lane));
+    let words = cased_words(&unit, base.limit_s, launch, executable, lane);
     let ran = words
         .map_err(Unlaunched::Unstarted)
         .and_then(|words| units.run(&words));
@@ -3107,14 +2991,6 @@ pub(crate) fn filled<C: Call>(
     exercise: &Exercise,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> i32 {
-    filled_to(exercise, connect, &mut Printed)
-}
-
-pub(crate) fn filled_to<C: Call>(
-    exercise: &Exercise,
-    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
-    out: &mut impl std::io::Write,
-) -> i32 {
     let read = outside_state(&exercise.base.state, &inputs(exercise)).and_then(|()| {
         reserved(&exercise.base.state, "fill", FILL_RESERVE)?;
         let workload = exercise.snapshot()?;
@@ -3165,23 +3041,11 @@ pub(crate) fn filled_to<C: Call>(
         let session = opening.session.ok_or("the open record names no session");
         session
             .map_err(str::to_owned)
-            .and_then(|session| {
-                super::exercise::filled(&mut call, &mut book, session, &pattern)?;
-                Ok(session)
-            })
+            .and_then(|session| super::exercise::filled(&mut call, &mut book, session, &pattern))
             .map_err(|error| (1, error))
     });
     match filled {
-        Ok(session) => {
-            let line = serde_json::json!({"acts": pattern.acts().len(), "session": session});
-            match tagged(out, "FILLED", &line.to_string()) {
-                Ok(()) => 0,
-                Err(error) => failed(&format!(
-                    "standard output: {:?}; the fill's acts stand in the ledger",
-                    error.kind()
-                )),
-            }
-        }
+        Ok(()) => 0,
         Err((2, reason)) => usage(&reason),
         Err((_, error)) => failed(&error),
     }

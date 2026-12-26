@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use super::aggregate::Children;
 use super::barrier::callers_gaps;
 use super::contained::{child_document, child_value, ran_past, returned_more};
-use super::credit::reply_rows;
+use super::credit::Refused;
 use super::evidence::named;
 use super::fault::Fault;
 use super::ingest::{Reading, ingest};
@@ -163,6 +163,8 @@ impl Children for Started<'_> {
     }
 }
 
+/// `bound_address_space` sets the soft limit of this process's address space to the pages it
+/// maps now and [`REJUDGE_BYTES`] more, or to the hard limit where that is lower.
 fn bound_address_space() -> io::Result<()> {
     let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_owned());
     let statm = fs::read_to_string("/proc/self/statm")?;
@@ -186,7 +188,7 @@ fn bound_address_space() -> io::Result<()> {
     if unsafe { libc::getrlimit64(libc::RLIMIT_AS, &raw mut limit) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    limit.rlim_cur = wanted.min(limit.rlim_cur);
+    limit.rlim_cur = wanted.min(limit.rlim_max);
     // SAFETY: `&raw const limit` supplies one initialized `rlimit64` throughout the call.
     if unsafe { libc::setrlimit64(libc::RLIMIT_AS, &raw const limit) } != 0 {
         return Err(io::Error::last_os_error());
@@ -194,8 +196,12 @@ fn bound_address_space() -> io::Result<()> {
     Ok(())
 }
 
+fn rows(refusals: &[Refused]) -> Value {
+    Value::Array(refusals.iter().map(Refused::row).collect())
+}
+
 /// `judged` is the result of the child that `words` name: the artifact's document for
-/// [`READ`], and the rows of [`reply_rows`] over the lane's refusals for [`JUDGE`].
+/// [`READ`], and the lane's refusals as a list of rows for [`JUDGE`].
 ///
 /// # Errors
 ///
@@ -253,7 +259,7 @@ fn judged(
         run: &texts[3],
         attempt: &texts[4],
     };
-    Ok(reply_rows(&recredit(judges, &expected, &saved, evidence)?))
+    Ok(rows(&recredit(judges, &expected, &saved, evidence)?))
 }
 
 /// `is_child` holds where the first of `words` is [`READ`] or [`JUDGE`], the words of the
