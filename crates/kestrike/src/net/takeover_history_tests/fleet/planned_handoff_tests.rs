@@ -1013,12 +1013,17 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
     let resumed = statuses
         .iter()
         .any(|status| matches!(status, ExitStatus::Resumed(_)));
-    // One sealed request for the admitted handoff: the deploy phase sends a delivered request once, however long the
-    // gate then waits for the handoff's evidence.
-    let requests: Vec<(u64, u32)> = (report.waves.handed.iter())
-        .map(|handed| (handed.host, handed.shard))
+    let requests: Vec<(u64, u64, u32)> = (report.waves.handed.iter())
+        .map(|handed| (handed.round, handed.host, handed.shard))
         .collect();
-    assert_eq!(requests, [(H0, S3)], "{name}");
+    let resend = u64::from(super::waves::DEADLINE_US) / ROUND_US;
+    match (fault, &requests[..]) {
+        (HandoffFault::Refused, &[(first, H0, S3), (second, H0, S3)]) => {
+            assert_eq!(second - first, resend, "{name}: {requests:?}");
+        }
+        (HandoffFault::Refused, _) => panic!("{name}: {requests:?}"),
+        (_, requests) => assert!(matches!(requests, [(_, H0, S3)]), "{name}: {requests:?}"),
+    }
     // The gate's last state. A drain that resumed is abandoned and the gate reads idle, as it does once it verified
     // the transfer that committed with an unknown answer. A handoff that gives the gate no positive evidence halts
     // it: at the progress bound for the refused request, the refused or lost transfer write and the crashed outgoing
@@ -1035,8 +1040,6 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
         _ => (State::Halted, "ProgressUnverified"),
     };
     assert_eq!((state, reason.as_deref()), (gate.0, Some(gate.1)), "{name}");
-    // The duty store's answer to the write that met the fault's step, and whether that write reached the store; the
-    // rounds the store-down cell's store was down; and the binding the tenure's ledger gave the one request.
     let step = |step, reply, wrote| vec![Answered { step, reply, wrote }];
     let answered = match fault {
         HandoffFault::Unpublished
@@ -1063,11 +1066,11 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
         _ => 0,
     };
     assert_eq!(report.waves.down_rounds, down, "{name}");
-    let binding = match fault {
-        HandoffFault::Refused => Binding::Stale,
-        _ => Binding::Accept,
+    let bound = match fault {
+        HandoffFault::Refused => vec![Binding::Stale; 2],
+        _ => vec![Binding::Accept],
     };
-    assert_eq!(report.waves.bound, [binding], "{name}");
+    assert_eq!(report.waves.bound, bound, "{name}");
     // The fault witness reads another answer at the step, a write that reached the store or not against the cell's
     // statement, and a store-down cell whose store stayed up, as no fault met.
     let unmet = |altered: &Report| {
@@ -1090,10 +1093,11 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
         up.waves.down_rounds = 0;
         unmet(&up);
     }
-    // The refused cell's witness needs the ledger's `Stale`: a request that reached no ledger, as one dropped after
-    // its delivery, and a request the ledger accepted both read the witness missing.
+    // The refusal witness requires the request and its resent copy, a `Stale` binding in the tenure's ledger for each.
     if fault == HandoffFault::Refused {
-        for bound in [Vec::new(), vec![Binding::Accept]] {
+        let accepted = vec![Binding::Stale, Binding::Accept];
+        let once = vec![Binding::Stale];
+        for bound in [Vec::new(), vec![Binding::Accept], accepted, once] {
             let mut altered = report.clone();
             altered.waves.bound = bound;
             let witnesses = super::waves::fault_witnesses(&altered, fault);

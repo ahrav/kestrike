@@ -470,7 +470,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   statuses that count none read their store (`zones.flags.store` true), since the row's guard holds a zero
   whose store read was incomplete. The row's control pair does not show this: it fires once under either rule.
   Confirm the same of `store-unread` over its own window: once over six statuses that count an unread shard, 29
-  that count none and six that count one, and twice with 30 that count none between the two runs of six.
+  that count none and six that count one, and twice with 30 that count none between the two runs of six. `fence-foreign`, `fence-overdue` and `shard-unserved` state `again` 0, which a reader that holds the member may still refuse or skip: confirm that the evaluator fires each of them twice over three statuses of one writer whose `zones.events.begun` count of the row reads 0, 1 and 2, and once over 0, 1 and 1.
   A sealed refusal is not yet a ticket of `fresh-refused`: the row fires on
   three consecutive reports of the refusal, and a build that seals a refusal on each failed attempt and puts a
   report that reads the next attempt in flight, or one that omits the entry, between them ends the run of three
@@ -511,7 +511,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   catalog states it, and the gate stays closed until that evaluator fires the row on its control and stays
   silent on its clean twin, or a named monitor reads the state. That evaluator fires `shard-blocked` twice over
   the history with 29 clear statuses, as a reader that skips `again` does, or once over the one with 30: the
-  gate stays closed until that evaluator fires the row as the catalog states it, and `store-unread` alike. The retry loop of a fresh acquisition that keeps
+  gate stays closed until that evaluator fires the row as the catalog states it, and `store-unread` alike. It fires `fence-foreign`, `fence-overdue` or `shard-unserved` once over the counts 0, 1 and 2, as a reader that skips `again` 0 does: a second shard's page is lost there, and the gate stays closed until it fires twice. The retry loop of a fresh acquisition that keeps
   refusing at `E = 0` opens no ticket of `fresh-refused` through the build each owner host runs behind the
   change and that evaluator: the row has no credit there, and the gate stays closed until that loop opens the
   row's ticket there or a named monitor is shown to open the procedure for that loop.
@@ -1014,7 +1014,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   invocation ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema) states that
   read). The status contract of a checkout is no read of the schema an executable seals. The check precedes
   the install of the executable where the unit starts it, since a restart of the unit starts the installed
-  executable. A passing comparison of format sets, a `status_schema=` line and a fresh status document of the
+  executable. A build of this revision seals schema 7, so the evaluator takes its reader for 7 ahead of the first reconciler that seals it. A passing comparison of format sets, a `status_schema=` line and a fresh status document of the
   unit show no reader. The read of the status schema an executable seals, ahead of its start: run the file
   with `--version`, ahead of its install; it reads no file and sends no request, and among the formats it
   prints the line `family=status.sealed writes=N-N` names the schema, N, at both ends

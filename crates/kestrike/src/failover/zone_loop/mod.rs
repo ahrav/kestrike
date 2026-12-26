@@ -52,6 +52,7 @@ pub mod replace;
 mod silent;
 pub mod sources;
 pub mod status;
+mod unserved;
 
 /// `ZoneLoop` retains one zone's observations across ticks.
 pub struct ZoneLoop<S, L> {

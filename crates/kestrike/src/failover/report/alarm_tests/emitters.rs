@@ -824,6 +824,7 @@ mod survey {
             closed: None,
             exposure_us: Some(1),
             overdue,
+            unserved: None,
         }
     }
 

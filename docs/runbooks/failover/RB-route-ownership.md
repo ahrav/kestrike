@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 21 |
+| Revision | 22 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
-| Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first four, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
+| Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `shard-unserved`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first four, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-shard-unserved](RB-shard-unserved.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
 | Entry conditions | An ownership alarm fired; or the standby-capacity guide's row for a fresh need sent a shard to step U2. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
 | Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. How a built decoder reaches a host with no such install: `TBD - BLOCKS EXECUTION`. |
@@ -112,6 +112,14 @@ default tick, and the silent window of six report periods. A status that counts 
 instance flag reads false is held and counts as no clear status. A run short of six statuses starts again behind
 one clear status. On the service of this tree, which reads no host report, the loop reads a host lost only where
 the directory retires it ([RB-activation](RB-activation.md) states what that service reads of its hosts).
+
+A shard in this state is also a shard that nobody serves, so two rows can stand for it, and each tells one
+thing. This row names the cause, a lost owner ahead of its generation's fence, and fires first, on the sixth
+status. The page `shard-unserved` fires for any shard that nobody has served for longer than the unserved bound,
+1,083 s at the default configuration, whatever holds it, and names no cause
+([RB-shard-unserved](RB-shard-unserved.md)). Where both stand, take step U1 of this guide: step 2 of
+RB-shard-unserved sends such a shard here. The page needs a source of host reports, and the service of this tree
+installs none, so there the page cannot fire and this row counts the stretch ahead of the bump alone.
 
 Three neighbouring states leave a shard with no serving owner while its first owner lives and its first
 acquisition refuses on every attempt. The loop reads that owner live, so this row counts none of them. The
