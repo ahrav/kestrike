@@ -1529,7 +1529,13 @@ a zone whose running schema is unread, a zone with no running service, a
 stopped unit among them, and a zone's first reconciler start. It is
 waived only where both schemas are read and equal: the schema read from
 that executable and the schema the running service seals, read from the
-running invocation's line as the paragraph above states. A waived check
+running invocation's line as the paragraph above states. An equal schema
+waives no check for an executable whose service opens a deploy phase: a
+gate reason appended to `labels.gate.reason` at an unchanged schema
+(`operator-hold`, `own-build`) stands in no earlier contract of that
+schema, a reader built from such a contract refuses each status that
+carries the reason, and the reader is confirmed by the SHA-256 of the
+status contract that the executable's build pins. A waived check
 covers the reader alone: it reads no alarm catalog at an equal schema, and
 two builds of one schema can carry two catalogs. A start behind a stop, a
 failure or a boot takes no reader check: it runs the file at the unit's
