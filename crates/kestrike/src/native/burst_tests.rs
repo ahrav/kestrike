@@ -1990,7 +1990,7 @@ fn a_pending_reset_recovers_in_place() {
     assert_eq!(containment.count(), 0);
 }
 
-/// An uncertain post's quarantined chain returns through the next turn's recovery, which clears the poison.
+/// An uncertain post's quarantined chain returns through the next turn's recovery, which clears the poison. That recovery leaves the link up, so the reclaim that ran it reads as paused until the next reclaim.
 #[test]
 fn an_uncertain_post_recovers_on_the_next_turn() {
     let mut f = fixture();
@@ -2011,6 +2011,15 @@ fn an_uncertain_post_recovers_on_the_next_turn() {
     assert!(!f.burst.poisoned());
     assert_eq!(f.burst.report().recoveries, 1);
     assert_eq!(held(f.arena, PoolKind::PacketHeader), 0);
+    assert!(
+        f.burst.paused(),
+        "the reclaim whose recovery left the link up reads as paused"
+    );
+    f.burst.reclaim();
+    assert!(
+        !f.burst.paused(),
+        "the next reclaim, which recovers nothing, clears the answer"
+    );
 }
 
 /// Sends one datagram with `slices` retained payload slices, from one source buffer, into a port that takes nothing and reports the refused chain uncertain, keeping it only when `retain` is set.
