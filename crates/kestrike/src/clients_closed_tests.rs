@@ -400,6 +400,76 @@ fn workspace_members(manifest: &str) -> Vec<&str> {
         .collect()
 }
 
+fn bare(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '-' || character == '_'
+}
+
+fn words(line: &str) -> Option<Vec<&str>> {
+    let (mut found, mut rest) = (Vec::new(), line.trim_start());
+    while let Some(first) = rest.chars().next().filter(|first| *first != '#') {
+        let length = match first {
+            '"' | '\'' => rest[1..].find(first)? + 2,
+            _ if bare(first) => rest.find(|c| !bare(c)).unwrap_or(rest.len()),
+            _ => first.len_utf8(),
+        };
+        found.push(&rest[..length]);
+        rest = rest[length..].trim_start();
+    }
+    Some(found)
+}
+
+fn unread(path: &str, manifest: &str) -> Option<String> {
+    let mut open = false;
+    for line in manifest.lines().map(str::trim) {
+        let refused = |reason: &str| {
+            Some(format!(
+                "{path}: the guard does not read the line `{line}`: {reason}"
+            ))
+        };
+        let Some(words) = words(line) else {
+            return refused("a quoted text that does not close");
+        };
+        let whole = words.concat();
+        if open {
+            let listed = |word: &&str| word.starts_with('"') || [",", "]"].contains(word);
+            if !words.iter().all(listed) {
+                return refused("a line of an open list that holds more than its texts");
+            }
+            open = !words.contains(&"]");
+        } else if whole.starts_with('[') {
+            let names: Vec<&str> = (words.iter().copied())
+                .filter(|word| !["[", ".", "]"].contains(word))
+                .collect();
+            let aimed = names.first() == Some(&"target");
+            let named = |(at, name): (usize, &&str)| {
+                name.starts_with(bare) || (aimed && at == 1 && name.starts_with('\''))
+            };
+            let text = names.join(".");
+            let formed = [format!("[{text}]"), format!("[[{text}]]")].contains(&whole)
+                && line.starts_with(&whole)
+                && names.iter().enumerate().all(named);
+            if !formed || names.is_empty() {
+                return refused("its header is not bare names joined by dots");
+            }
+            if aimed && (names.len() < 3 || names[1].contains(']')) {
+                return refused(
+                    "a `target` header of fewer than three names, or with a `]` in its quoted name",
+                );
+            }
+        } else if words.contains(&"=") {
+            let named = |pair: &[&str]| pair[0].starts_with('"') && ["=", "."].contains(&pair[1]);
+            if words.iter().any(|word| word.starts_with('\'')) || words.windows(2).any(named) {
+                return refused("a single-quoted text or a quoted name");
+            }
+            let count = |bracket: &str| words.iter().filter(|word| **word == bracket).count();
+            open = count("[") > count("]");
+        } else if !words.is_empty() {
+            return refused("neither a header nor a key with its value");
+        }
+    }
+    None
+}
+
 /// Maps each workspace member's package name to its directory.
 ///
 /// # Errors
@@ -428,6 +498,9 @@ pub(crate) fn members(files: &Files) -> Result<BTreeMap<String, String>, String>
     if root.lines().any(package) {
         return Err("Cargo.toml: a [package] table, whose targets the guard does not read".into());
     }
+    if let Some(finding) = unread("Cargo.toml", root) {
+        return Err(finding);
+    }
     let mut found: BTreeMap<String, String> = BTreeMap::new();
     for (path, text) in files {
         let Some(dir) = path.strip_suffix("/Cargo.toml") else {
@@ -437,6 +510,9 @@ pub(crate) fn members(files: &Files) -> Result<BTreeMap<String, String>, String>
             .strip_prefix("crates/")
             .is_some_and(|name| !name.contains('/'))
         {
+            if let Some(finding) = unread(path, text) {
+                return Err(finding);
+            }
             let names = string_fields(text, "[package]", "name");
             let [name] = names.as_slice() else {
                 return Err(format!("{path}: {} package names", names.len()));
@@ -524,6 +600,29 @@ fn commented(line: &str) -> bool {
     false
 }
 
+fn sets_optional(words: &[&str], own: bool) -> bool {
+    let mut depth = 0_usize;
+    for (at, word) in words.iter().enumerate() {
+        let keyed = match (own, at, depth) {
+            (true, 0, _) => true,
+            (false, 2, 0) => words[1] == ".",
+            (false, _, 1) => {
+                words.get(1..3) == Some(&["=", "{"]) && ["{", ","].contains(&words[at - 1])
+            }
+            _ => false,
+        };
+        if keyed && words[at..].starts_with(&["optional", "=", "true"]) {
+            return true;
+        }
+        match *word {
+            "{" | "[" => depth += 1,
+            "}" | "]" => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
+}
+
 fn optional_forms(manifest: &str, refused: &mut Vec<String>) -> Vec<(String, bool)> {
     let mut found = Vec::new();
     let mut table: Option<Option<String>> = None;
@@ -562,8 +661,7 @@ fn optional_forms(manifest: &str, refused: &mut Vec<String>) -> Vec<(String, boo
                 key.split('.').next().unwrap_or(key).to_owned()
             }
         };
-        let sets = line.split_whitespace().collect::<String>();
-        let sets = sets.contains("optional=true");
+        let sets = sets_optional(&words(line).unwrap_or_default(), owner.is_some());
         match entries.iter_mut().find(|(named, _)| *named == key) {
             Some((_, optional)) => *optional |= sets,
             None => entries.push((key, sets)),
@@ -2165,4 +2263,82 @@ fn a_root_package_table_fails_the_census_in_each_spelling_of_its_header() {
         });
         assert!(members(&plant).is_ok(), "{header}");
     }
+}
+
+#[test]
+fn a_line_the_readers_take_otherwise_than_cargo_fails_both_rules_by_the_line() {
+    const MANIFEST: &str = "crates/kestrike/Cargo.toml";
+    const MEASURE: &str = "measure = [\"dep:serde\", \"dep:serde_json\"]\n";
+    const SERDE: &str = "serde = { version = \"1.0\", features = [\"derive\"], optional = true }\n";
+    const SUBTLE: &str = "subtle = \"2.6.1\"\n";
+    const HEADER: &str = "its header is not bare names joined by dots";
+    const TARGET: &str =
+        "a `target` header of fewer than three names, or with a `]` in its quoted name";
+    const QUOTED: &str = "a single-quoted text or a quoted name";
+    let files = workspace();
+    let plant = |from: &str, to: &str| {
+        edited(files.clone(), MANIFEST, |text| {
+            assert_eq!(text.matches(from).count(), 1, "{from}");
+            text.replacen(from, to, 1)
+        })
+    };
+    let behind = |lines: &str| format!("{MEASURE}\n{lines}");
+    let unread = [
+        (
+            MEASURE,
+            behind("default = ['dep:serde']\n"),
+            "default = ['dep:serde']",
+            QUOTED,
+        ),
+        (
+            MEASURE,
+            behind("[target.'cfg(unix)'.\"dependencies\"]\nureq = \"3\"\nserde = \"1\"\n"),
+            "[target.'cfg(unix)'.\"dependencies\"]",
+            HEADER,
+        ),
+        (
+            MEASURE,
+            behind("[build-dependencies ]\ncc = \"1\"\n"),
+            "[build-dependencies ]",
+            HEADER,
+        ),
+        (
+            MEASURE,
+            behind("[target.'cfg(unix)']\ndependencies = { ureq = \"3\" }\n"),
+            "[target.'cfg(unix)']",
+            TARGET,
+        ),
+        (
+            MEASURE,
+            behind("[target.'cfg(not(feature = \"]\"))'.dependencies]\nureq = \"3\"\n"),
+            "[target.'cfg(not(feature = \"]\"))'.dependencies]",
+            TARGET,
+        ),
+        (
+            SUBTLE,
+            "subtle = { version = \"2.6.1\", \"optional\" = true }\n".to_owned(),
+            "subtle = { version = \"2.6.1\", \"optional\" = true }",
+            QUOTED,
+        ),
+    ];
+    let required = [
+        "serde = { version = \"1.0\", features = [\"derive\"], note = \"optional = true\" }\n",
+        "serde = { version = \"1.0\", features = [\"derive\"], not-optional = true }\n",
+    ];
+    let mut found = Vec::new();
+    let mut expected = Vec::new();
+    for (from, to, line, reason) in unread {
+        let plant = plant(from, &to);
+        found.push(dependency_findings(&plant, DEPENDENCIES));
+        found.push(form_findings(&plant, OPTIONAL));
+        let finding = format!("{MANIFEST}: the guard does not read the line `{line}`: {reason}");
+        expected.extend([vec![finding.clone()], vec![finding]]);
+    }
+    for to in required {
+        found.push(form_findings(&plant(SERDE, to), OPTIONAL));
+        expected.push(vec![format!(
+            "{MANIFEST} declares serde without `optional = true`, which OPTIONAL pins behind the feature measure"
+        )]);
+    }
+    assert_eq!(found, expected);
 }
