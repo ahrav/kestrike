@@ -92,6 +92,9 @@ mod unheld_park;
 #[path = "incarnation_drop_record_tests.rs"]
 mod drop_record;
 
+#[path = "incarnation_held_warm_tests.rs"]
+mod held_warm;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
