@@ -58,8 +58,9 @@ fn follows_the_tape(case: &Case, file: &File) {
 }
 
 /// A late completion delays no send: every request whose first turn comes while request `held` is
-/// in flight is first offered and admitted in that turn, ahead of that request's end. A request
-/// whose first turn is the turn of that end is none of them.
+/// in flight is admitted ahead of that request's end. Every request of the phase, the one whose
+/// first turn is the turn of that end among them, is first offered and admitted in the first turn
+/// at or behind its tape time.
 fn sends_ahead_of_the_late_completion(file: &File, held: usize) {
     let (begin_us, gets) = (file.span("steady").begin_us, file.steady_gets());
     let late = gets[held];
@@ -77,12 +78,14 @@ fn sends_ahead_of_the_late_completion(file: &File, held: usize) {
             "steady request {at} is sent behind the late completion it was intended ahead of: {}",
             gets[at].line
         );
-        let stamps = (gets[at].attempted_us, gets[at].start_us);
+    }
+    for (at, row) in gets.iter().enumerate() {
+        let stamps = (row.attempted_us, row.start_us);
         assert_eq!(
             stamps,
             (turn_us(at), turn_us(at)),
             "steady request {at} is sent in the turn its tape time falls in: {}",
-            gets[at].line
+            row.line
         );
     }
 }
