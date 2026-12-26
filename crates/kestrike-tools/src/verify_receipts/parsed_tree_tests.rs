@@ -247,7 +247,7 @@ impl<'t> Walker<'t> {
         let mut held = held.clone();
         for predicate in cfgs {
             let truth = self.truths.entry(predicate.clone()).or_insert_with(|| {
-                let weighed = |arch| cfg_holds(predicate, arch);
+                let weighed = |arch| cfg_holds("kestrike", predicate, arch);
                 Arch::LANE.map(|arch| weighed(arch).map_err(|fault| fault.reason().to_string()))
             });
             held = [0, 1].map(|arch| held[arch].under(&truth[arch]));
@@ -989,6 +989,10 @@ const REFUSED: &[(&str, &str)] = &[
     (
         "spdk_sys_asan",
         "the build script of spdk-sys sets it for a build under address sanitizer",
+    ),
+    (
+        "target_feature",
+        "the compiler sets it from the target and its flags, which the lane's build leaves unread",
     ),
 ];
 

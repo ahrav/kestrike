@@ -59,3 +59,39 @@ fn a_rename_the_kernel_refuses_moves_nothing() {
     assert_eq!(renamed(&scratch.0.join("absent"), &to), 2);
     assert_eq!(run(Path::new("."), &[OsString::from("one")]), 2, "usage");
 }
+
+#[test]
+fn the_rename_is_one_system_call_by_number_with_six_words_behind_it() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tools/rename_noreplace/mod.rs");
+    let text = std::fs::read_to_string(&source).expect("the module's source reads");
+    let wrapper = ["libc::", "renameat2("].concat();
+    assert_eq!(text.matches(&wrapper).count(), 0, "{wrapper}");
+    let call = "libc::syscall(\n            libc::SYS_renameat2,\n            cwd,\n            \
+                source.as_ptr() as Word,\n            cwd,\n            target.as_ptr() as Word,\n            \
+                flags,\n            unused,\n        )";
+    assert_eq!(text.matches(call).count(), 1, "the call's seven operands");
+    assert!(text.contains("let (cwd, flags, unused): (Word, Word, Word) = ("));
+    assert!(text.contains("type Word = libc::c_long;"));
+}
+
+#[test]
+fn a_relative_name_is_renamed_from_the_working_directory() {
+    let scratch = Scratch::new("rename-noreplace-relative");
+    std::fs::write(scratch.0.join("staged"), "staged").unwrap();
+    let moved = std::thread::scope(|scope| {
+        let moving = scope.spawn(|| {
+            // SAFETY: `unshare` takes `CLONE_FS` by value; on success the calling thread holds
+            // its own working directory.
+            assert_eq!(unsafe { libc::unshare(libc::CLONE_FS) }, 0);
+            std::env::set_current_dir(&scratch.0).expect("the thread enters the directory");
+            renamed(Path::new("staged"), Path::new("copy"))
+        });
+        moving.join().expect("the rename returns")
+    });
+    assert_eq!(moved, 0);
+    assert_eq!(
+        std::fs::read_to_string(scratch.0.join("copy")).unwrap(),
+        "staged"
+    );
+    assert!(!scratch.0.join("staged").exists());
+}
