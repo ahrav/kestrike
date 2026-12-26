@@ -4035,7 +4035,11 @@ fn an_nvme_target_export_under_a_mount_inside_configfs_is_not_read_as_no_export(
 /// descriptor holds it. The handoff happens while a listener holds the
 /// check's first read of the ring's `fdinfo` inside its open of the
 /// record, which the case writes in place there; that read and every
-/// later one find the ring's table empty.
+/// later one find the ring's table empty. The listener reports the
+/// reader's reads of the record as well, and none comes ahead of the
+/// handoff: a reader that read a piece of the record ahead of its query
+/// of the opened file's type would hold the table as it stood before the
+/// handoff, and would find the namespace through the ring.
 #[test]
 fn a_namespace_handed_from_a_ring_to_a_descriptor_during_the_check_is_in_use() {
     exact_child::run(
@@ -4053,19 +4057,31 @@ fn a_namespace_handed_from_a_ring_to_a_descriptor_during_the_check_is_in_use() {
             let info = fs::canonicalize(fixture.host.proc.join("4242/fdinfo/5")).unwrap();
             let descriptor = fixture.host.proc.join("4242/fd/6");
             let mut handed = false;
-            let checked = held_at_opens(
+            // Whether the reader read a piece of the record ahead of the
+            // handoff.
+            let mut read_ahead = false;
+            let checked = listened_behind_opens(
                 || fixture.host.check_unused("nvme1n1").map(drop),
-                |open| {
+                |call, open| {
                     if open == info && !handed {
-                        handed = true;
-                        symlink(&node, &descriptor).unwrap();
-                        fs::write(&info, ring_info(&[])).unwrap();
+                        if call == libc::SYS_read {
+                            read_ahead = true;
+                        } else {
+                            handed = true;
+                            symlink(&node, &descriptor).unwrap();
+                            fs::write(&info, ring_info(&[])).unwrap();
+                        }
                     }
+                    None
                 },
             );
             assert!(
                 handed,
                 "premise: the handoff ran at the check's first open of the ring's record"
+            );
+            assert!(
+                !read_ahead,
+                "premise: no read of the ring's record came ahead of the handoff"
             );
             assert_eq!(fs::read_link(&descriptor).unwrap(), node, "premise");
             assert_eq!(
