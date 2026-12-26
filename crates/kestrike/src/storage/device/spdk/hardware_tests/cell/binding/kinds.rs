@@ -1204,43 +1204,43 @@ fn stop() {
 }
 
 #[test]
-#[ignore = "needs a cell: root, a state directory that holds no host-local record, and the variables KESTRIKE_CELL_STATE, KESTRIKE_CELL_INSTANCE, KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_ATTACHMENT of the gated guide with KESTRIKE_CELL_SERIAL for nvme and for a directly attached HDD, which also states KESTRIKE_CELL_KIND=hdd; the exercise's step prepare runs it once a cycle, ahead of the first start"]
+#[ignore = "needs a cell: root, a state directory that holds no host-local record, and the variables KESTRIKE_CELL_STATE, KESTRIKE_CELL_INSTANCE, KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_ATTACHMENT of the gated guide with KESTRIKE_CELL_SERIAL for nvme; the exercise's step prepare runs it once a cycle, ahead of the first start"]
 fn gated_prepare() {
     gated::run("prepare", gated::prepare_command);
 }
 
 #[test]
-#[ignore = "needs a cell: root, a bound or bindable local NVMe disk, directly attached HDD or st1 volume, a state directory whose host-local record holds the fixture pair, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme and for a directly attached HDD, which also states KESTRIKE_CELL_KIND=hdd"]
+#[ignore = "needs a cell: root, a bound or bindable local NVMe disk or st1 volume, a state directory whose host-local record holds the fixture pair, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
 fn gated_start() {
     gated::run("start", gated::start_command);
 }
 
 #[test]
-#[ignore = "needs a cell: root, a local NVMe disk, directly attached HDD or st1 volume that this entry's start bound, a state directory whose host-local record holds the fixture pair and the KESTRIKE_CELL_* variables of the usage text; this entry's start runs it as a unit"]
+#[ignore = "needs a cell: root, a local NVMe disk or st1 volume that this entry's start bound, a state directory whose host-local record holds the fixture pair and the KESTRIKE_CELL_* variables of the usage text; this entry's start runs it as a unit"]
 fn gated_owner() {
     gated::run("owner", gated::owner_command);
 }
 
 #[test]
-#[ignore = "needs a cell: root, a local NVMe disk, directly attached HDD or st1 volume that this entry's start bound, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and the instant and stream variables the start was given"]
+#[ignore = "needs a cell: root, a local NVMe disk or st1 volume that this entry's start bound, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text, KESTRIKE_CELL_KIND and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme, and the instant and stream variables the start was given"]
 fn gated_fill() {
     gated::run("fill", gated::fill_command);
 }
 
 #[test]
-#[ignore = "needs a cell: root, a local NVMe disk, directly attached HDD or st1 volume whose owner this entry's start launched, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme and for a directly attached HDD, which also states KESTRIKE_CELL_KIND=hdd"]
+#[ignore = "needs a cell: root, a local NVMe disk or st1 volume whose owner this entry's start launched, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
 fn gated_kill() {
     gated::run("kill", gated::kill_command);
 }
 
 #[test]
-#[ignore = "needs a cell: root, a local NVMe disk, directly attached HDD or st1 volume that this entry's start bound behind a kill, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text; a cycle runs it at most once behind one start"]
+#[ignore = "needs a cell: root, a local NVMe disk or st1 volume that this entry's start bound behind a kill, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text, KESTRIKE_CELL_KIND and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme; a cycle runs it at most once behind one start"]
 fn gated_reuse() {
     gated::run("reuse", gated::reuse_command);
 }
 
 #[test]
-#[ignore = "needs a cell: root, a local NVMe disk, directly attached HDD or st1 volume that this entry's start bound behind a kill, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
+#[ignore = "needs a cell: root, a local NVMe disk or st1 volume that this entry's start bound behind a kill, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text, KESTRIKE_CELL_KIND and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
 fn gated_check() {
     gated::run("check", gated::check_command);
 }

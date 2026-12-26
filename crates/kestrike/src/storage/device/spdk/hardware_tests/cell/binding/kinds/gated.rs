@@ -23,15 +23,15 @@ use super::super::super::state;
 use super::super::super::tools::{Printed, children_awaited, limits_as_errors};
 use super::super::super::units::{Live, Stopped, Systemd, Units, prefix, shown_words};
 use super::super::{Binder, Host};
-use super::{KIND, Local, Stated, VOLUME, labelled, owned, stopping};
+use super::{KIND, Local, SERIAL, Stated, VOLUME, labelled, owned, stopping};
+use crate::bind::{DeviceKind, SerialRule};
 
 pub(super) const OWNER_CASE: &str =
     "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";
 
 const NOTE: &str = "\
 The shared usage text names the gated cases of kind ebs. These entries run the gated owner and the crash
-exercise's commands on a local NVMe disk (kind nvme), an st1 volume (kind hdd) or a directly attached rotating
-disk (kind hdd with a stated serial): run
+exercise's commands on a local NVMe disk (kind nvme) or an st1 volume (kind hdd, with no stated serial): run
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::binding::kinds::gated_<case> --nocapture
 with that text's variables, the gated guide's and the three of the kind's own entries: KESTRIKE_CELL_VOLUME,
 KESTRIKE_CELL_SERIAL and KESTRIKE_CELL_KIND. The gated guide states the cases under \"The cases on a disk
@@ -347,10 +347,20 @@ impl<W: Write> Write for Lined<'_, W> {
 }
 
 pub(super) fn prepare_command(var: Var<'_>) -> i32 {
-    let stated = match Stated::read(var, &Host::system()) {
+    prepare_by(var, &Host::system(), lay)
+}
+
+pub(super) fn prepare_by(var: Var<'_>, host: &Host, lay: impl Fn(Var<'_>) -> i32) -> i32 {
+    let stated = match Stated::read(var, host) {
         Ok(stated) => stated,
         Err(why) => return usage(&why),
     };
+    if (stated.kind, stated.rule) == (DeviceKind::Hdd, SerialRule::Stated) {
+        let serial = Reader::name(SERIAL);
+        return usage(&format!(
+            "kind hdd with {serial}: these cases run on a local NVMe disk and on an st1 volume alone"
+        ));
+    }
     let volume = Reader::name(VOLUME);
     lay(&|name| match name == volume {
         true => Some(stated.volume.clone().into()),

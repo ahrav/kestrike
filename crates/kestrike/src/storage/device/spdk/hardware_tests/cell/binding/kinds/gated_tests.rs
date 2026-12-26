@@ -12,7 +12,7 @@ use super::super::super::super::gated::authority::based;
 use super::super::super::super::gated::commands::{Cased, crash_alone, worded};
 use super::super::super::super::gated::crash::Signals;
 use super::super::super::super::gated::instants::{Given, line};
-use super::super::super::commands::Owner;
+use super::super::super::commands::{Owner, Var};
 use super::super::super::exercise::record_name;
 use super::super::super::inputs::{Base, Reader};
 use super::super::super::measure::{Steps, clock_us};
@@ -22,10 +22,10 @@ use super::super::super::state;
 use super::super::super::units::{Live, Stopped, Units, system_tool, unit_name};
 use super::super::{Binder, Host, spawn_quiet, spawned};
 use super::gated::{
-    ByRecord, Lined, Mained, Noted, OWNER_CASE, PROCESS, Process, by_kill, main_of, recording,
-    started_at, wait_status,
+    ByRecord, Lined, Mained, Noted, OWNER_CASE, PROCESS, Process, by_kill, main_of, prepare_by,
+    recording, started_at, wait_status,
 };
-use super::{Local, SERIAL, VOLUME};
+use super::{KIND, Local, SERIAL, VOLUME};
 
 const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
 const OTHER_BOOT: &str = "fedcba98-7654-3210-fedc-ba9876543210";
@@ -515,4 +515,32 @@ fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
     assert_eq!(source.matches("SYS_pidfd_send_signal").count(), 1);
     assert_eq!(source.matches("SYS_pidfd_open").count(), 1);
     assert_eq!(source.matches("libc::kill").count(), 0);
+}
+
+/// `prepare` lays the cycle's record for a local NVMe disk and for an `st1` volume, under the volume the kind
+/// states, and exits 2 with nothing laid for kind `hdd` with a stated serial. A `prepare` that hands every
+/// kind on lays a record for the third.
+#[test]
+fn prepare_lays_no_record_for_a_directly_attached_rotating_disk() {
+    let host = Host::system();
+    let cache = (VOLUME, "vol-0a1b2c3d4e5f60718");
+    let serial = (SERIAL, "AWS1F2E3D4C5B6A7980");
+    let direct = var(&[cache, serial, (KIND, "hdd")]);
+    let unlaid = |_: Var<'_>| -> i32 { panic!("a record is laid for a directly attached disk") };
+    assert_eq!(prepare_by(&direct, &host, unlaid), 2);
+    let st1 = (VOLUME, "vol-0123456789abcdef0");
+    let rows: [(&[(&str, &str)], &str); 4] = [
+        (&[cache, serial], cache.1),
+        (&[cache, serial, (KIND, "nvme")], cache.1),
+        (&[st1], st1.1),
+        (&[st1, (KIND, "hdd")], st1.1),
+    ];
+    for (pairs, volume) in rows {
+        let laid = |stated: Var<'_>| {
+            let named = stated(&Reader::name(VOLUME));
+            assert_eq!(named, Some(OsString::from(volume)), "{pairs:?}");
+            7
+        };
+        assert_eq!(prepare_by(&var(pairs), &host, laid), 7, "{pairs:?}");
+    }
 }

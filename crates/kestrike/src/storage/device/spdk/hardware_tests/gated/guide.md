@@ -1303,8 +1303,8 @@ power cut.
 
 ## The cases on a disk that one host reaches
 
-The gated owner and the crash exercise's commands also run on a local NVMe disk (kind `nvme`), on an `st1`
-volume (kind `hdd`) and on a directly attached rotating disk (kind `hdd` with a stated serial). Their seven
+The gated owner and the crash exercise's commands also run on a local NVMe disk (kind `nvme`) and on an `st1`
+volume (kind `hdd`). Their seven
 cases stand in `storage::device::spdk::hardware_tests::cell::binding::kinds`: `gated_prepare`, `gated_start`,
 `gated_owner`, `gated_fill`, `gated_kill`, `gated_reuse` and `gated_check`. A cell starts each as it starts the gated cases above, with
 the same variables and the three of the kind's own entries:
@@ -1313,7 +1313,9 @@ the same variables and the three of the kind's own entries:
 | --- | --- |
 | a local NVMe disk | `KESTRIKE_CELL_KIND=nvme`, `KESTRIKE_CELL_SERIAL` with the disk's serial and `KESTRIKE_CELL_VOLUME` with the cache's name |
 | an `st1` volume | `KESTRIKE_CELL_KIND=hdd` and `KESTRIKE_CELL_VOLUME` with the volume's ID, and no `KESTRIKE_CELL_SERIAL` |
-| a directly attached rotating disk | `KESTRIKE_CELL_KIND=hdd`, `KESTRIKE_CELL_SERIAL` and `KESTRIKE_CELL_VOLUME` with the cache's name |
+
+`prepare` exits 2, ahead of any write, for kind `hdd` with a stated serial, a directly attached rotating
+disk: these cases run on the two kinds of the table alone.
 
 `stop` is the kinds' own case of `storage::device::spdk::hardware_tests::cell::binding::kinds`.
 One cycle is `wipe`, `prepare`, `start`, `fill`, `kill`, the host's restart where `kill` printed `CUSTODY`,
