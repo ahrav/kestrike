@@ -206,9 +206,8 @@ fn receive(scene: &mut Scene<'_, '_>) {
     scene.owner.receive_batch(scene.turn * 100);
 }
 
-/// BOUNDED, and no reply lost, under a transport that takes no frame for either peer. At a batch of four a turn has two control credits and leaves the data round two sends. A CHALLENGE and a HOLDER wait for each peer, four control replies, and three INVALIDATED wait in peer 1's ring of eight. Each of two turns, in one of which the ownership reply leads and in the other the bootstrap replies, makes three transport calls: one for each control credit, each of one datagram, and one of the data round, which carries the two datagrams the control visits left of the batch. Behind each turn every control reply waits whole where it waited. Once the links take frames again each peer receives its CHALLENGE and its HOLDER once, and peer 1 its three INVALIDATED in order.
-#[test]
-fn a_transport_that_takes_no_frame_is_offered_a_turn_s_budget_and_loses_no_reply() {
+/// BOUNDED under a transport that takes no frame for either peer. At a batch of four a turn has two control credits and leaves the data round two sends. The control replies of `waits` wait for each peer, a CHALLENGE, a HOLDER or both, at least two over the two peers, and three INVALIDATED wait in peer 1's ring of eight. Each of two turns, in one of which the ownership reply leads and in the other the bootstrap replies, makes three transport calls: one for each control credit, each of one datagram, and one of the data round, which carries the two datagrams the control visits left of the batch. Behind each turn every control reply waits whole where it waited. Once the links take frames again each peer receives each of its control replies once, and peer 1 its three INVALIDATED in order.
+fn under_a_transport_that_takes_no_frame(waits: [&[Kind]; 2]) {
     /// The owner's batch in this case.
     const BATCH: u32 = 4;
     // From the configuration: the control classes take half the batch, and the data round what they leave.
@@ -223,25 +222,28 @@ fn a_transport_that_takes_no_frame_is_offered_a_turn_s_budget_and_loses_no_reply
         let asked: Vec<u64> = asked.iter().map(|(_, frame)| frame.request).collect();
         // From the frames each peer sends: its CHALLENGE names the epoch behind the last one the owner issued it and echoes its HELLO's sequence, and its HOLDER carries its question's epoch and sequence.
         let replies = [0, 1].map(|peer| {
-            let issued = scene.owner.sessions.view(PeerId(peer as u16)).issued;
-            let challenge = (
-                Kind::Challenge,
-                issued + 1,
-                hello(&mut scene, peer).sequence,
-            );
-            let question = asks(&mut scene, peer, Kind::WhoHolds);
-            vec![challenge, (Kind::Holder, question.epoch, question.sequence)]
+            let mut replies = Vec::new();
+            if waits[peer].contains(&Kind::Challenge) {
+                let issued = scene.owner.sessions.view(PeerId(peer as u16)).issued;
+                let echo = hello(&mut scene, peer).sequence;
+                replies.push((Kind::Challenge, issued + 1, echo));
+            }
+            if waits[peer].contains(&Kind::Holder) {
+                let question = asks(&mut scene, peer, Kind::WhoHolds);
+                replies.push((Kind::Holder, question.epoch, question.sequence));
+            }
+            replies
         });
         receive(&mut scene);
         let waited = slots(&scene);
         assert_eq!(
             (
                 [0, 1].map(|peer| waited.of(peer)),
-                waited.held(),
+                waited.held() as usize,
                 scene.owner.kept_invalidated().len()
             ),
-            (replies.clone(), 4, 0),
-            "premise: a CHALLENGE and a HOLDER wait for each peer, and peer 1's ring holds its three INVALIDATED"
+            (replies.clone(), waits[0].len() + waits[1].len(), 0),
+            "premise: each peer's control replies wait, and peer 1's ring holds its three INVALIDATED"
         );
         let refused_calls = |scene: &Scene<'_, '_>| refused(scene, 0) + refused(scene, 1);
         for peer in [0, 1] {
@@ -280,7 +282,7 @@ fn a_transport_that_takes_no_frame_is_offered_a_turn_s_budget_and_loses_no_reply
             assert_eq!(
                 control.concat(),
                 replies[peer],
-                "peer {peer} receives its CHALLENGE and its HOLDER once each"
+                "peer {peer} receives each of its control replies once"
             );
         }
         assert_eq!(
@@ -293,6 +295,19 @@ fn a_transport_that_takes_no_frame_is_offered_a_turn_s_budget_and_loses_no_reply
             "peer 1 receives its three INVALIDATED in order, and no control reply waits"
         );
     });
+}
+
+/// A CHALLENGE and a HOLDER wait for each peer: whichever class leads a turn spends both credits or leaves the other one.
+#[test]
+fn a_transport_that_takes_no_frame_is_offered_a_turn_s_budget_and_no_more() {
+    let both: &[Kind] = &[Kind::Challenge, Kind::Holder];
+    under_a_transport_that_takes_no_frame([both, both]);
+}
+
+/// One CHALLENGE and one HOLDER wait, so in the turn the bootstrap replies lead the CHALLENGE leaves a credit and the ownership reply spends it behind the bootstrap round: its refused send is charged to the batch as well, and the data round carries two of the three INVALIDATED.
+#[test]
+fn an_ownership_reply_refused_behind_the_bootstrap_round_is_charged_to_the_batch() {
+    under_a_transport_that_takes_no_frame([&[Kind::Challenge], &[Kind::Holder]]);
 }
 
 /// The serving window expires between a send that took no frame and its retry. The turn of the refused send leaves the CHALLENGE to peer 0 in its slot and sends peer 1's first INVALIDATED. The window then closes and peer 0's link takes frames again, so the window alone stands before the retry: the next turn sends nothing toward either peer, the CHALLENGE waits whole in its slot, and the answers of peer 1 stay where they were, one in its ring and one with the owner.
