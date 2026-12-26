@@ -188,6 +188,23 @@ module coverage {
       keepStore, pending' = pending, nextId' = nextId, keepCoverage, keepGhosts, withdrawn' = withdrawn, keepRetries,
     }
   }
+  /// A repeat of INVALIDATE(k, v) that the tenure answers with no store request. The page value the tenure holds is
+  /// the value of its own coverage write whose success it learned from the reply, and that value blocks `(k, v)`.
+  /// The acknowledgment names that write.
+  action repeat(t: int, k: int, v: int): bool = {
+    val p = pageOf(k)
+    val pg = known.get(t).get(p)
+    val wrote = succeeded.filter(i => results.get(i).ok and results.get(i).t == t and results.get(i).kind == "cover"
+      and results.get(i).p == p and results.get(i).page == pg)
+    val answers = blocked(p, pg).contains((k, v))
+    all {
+      live(t), fenced.get(t) == PAGES, wrote != Set(), answers, tick,
+      acks' = acks.union(wrote.map(i => { t: t, k: k, v: v, id: i })),
+      resident' = resident.exclude(Set((t, k, v))), refused' = refused,
+      keepStore, pending' = pending, nextId' = nextId, keepCoverage, withdrawn' = withdrawn, keepRetries,
+      adoptions' = adoptions, succeeded' = succeeded, timedOut' = timedOut,
+    }
+  }
   /// The store applies a request: it commits exactly when its version is the page's.
   action apply(r: Req): bool = {
     val ok = pages.get(r.page).ver == r.at
@@ -254,7 +271,7 @@ module coverage {
     nondet t = tenures.oneOf()
     nondet k = KEYS.oneOf()
     nondet v = VERSIONS.oneOf()
-    any { invalidate(t, k, v), fill(t, k, v) },
+    any { invalidate(t, k, v), fill(t, k, v), repeat(t, k, v) },
     nondet i = 1.to(REQUESTS).oneOf()
     any { applyId(i), rejectId(i), replyId(i), timeoutId(i), saturateId(i) },
   }

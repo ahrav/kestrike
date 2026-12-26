@@ -390,8 +390,63 @@ fn prefix_module() -> &'static str {
 #[test]
 fn every_case_gives_the_recorded_fields_argv_and_input_texts_and_each_control_fails() {
     let cases = (FAMILY.module.cases)(None).unwrap();
-    assert_eq!(cases.len(), 44);
+    assert_eq!(cases.len(), 44 + ADDED.len());
     recorded_tests::control(DOCUMENT, "coverage", 44);
+}
+
+/// One row for each coverage case of `added_cases.json`, in that document's order: the case, a
+/// recorded case with the same argv, and SHA-256 digests for the case's `coverage.qnt` and `case.qnt`.
+const ADDED: [[&str; 4]; 3] = [
+    [
+        "coverage-run-repeatRestsOnAcknowledgedWrite",
+        "coverage-run-fencedBeforeFirstFill",
+        "04096f5fd79f16594d75f9817c5020bf7676f7d3221b45eeb6de20572cb42a41",
+        "d554f9fe350ebc0115ce946c64761b1cc472e4fb6ec01b0d72bcd02988e14d43",
+    ],
+    [
+        "coverage-mutant-repeat-from-coverage",
+        "coverage-mutant-ack-on-failed-reply",
+        "d64082dcb4e7ef313d168b813c2c05136b13db883e4a3046d47abc6cf73fd495",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-mutant-repeat-on-committed-timeout",
+        "coverage-mutant-ack-on-failed-reply",
+        "bef626741367a4358c66fa8dc8b116f014f9742b545069cb354d0e1fc785f9b8",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+];
+
+#[test]
+fn each_added_case_shares_a_recorded_argv_and_renders_the_input_texts_of_its_row() {
+    let listed: Vec<&str> = super::super::names_tests::ADDED
+        .iter()
+        .filter(|case| case.family == "coverage")
+        .map(|case| case.name.as_str())
+        .collect();
+    assert_eq!(listed, ADDED.map(|row| row[0]));
+    let inputs = recorded_tests::rows(DOCUMENT, "inputs").unwrap();
+    let cases = (FAMILY.module.cases)(None).unwrap();
+    for [name, recorded, model, instance] in ADDED {
+        let named = |row: &&Value| text(object(row).get("name").unwrap()) == recorded;
+        let row = inputs.iter().find(named).expect(recorded);
+        let argv: Vec<OsString> = array(object(row).get("argv").unwrap())
+            .iter()
+            .map(|word| text(word).into())
+            .collect();
+        let case = cases.iter().find(|case| case.fields().name == name);
+        let case = case.expect(name);
+        let (quint, directory) = (OsStr::new("quint"), Path::new("/evidence"));
+        assert_eq!(
+            DISPATCH.command(case, quint, directory, Some(9999), None),
+            Ok(argv),
+            "{name}"
+        );
+        let texts = [("coverage.qnt", model), ("case.qnt", instance)]
+            .map(|(file, digest)| (file.to_owned(), digest.to_owned()));
+        let held = recorded_tests::row_holds(case, &texts, &source(), "coverage.qnt", true);
+        assert_eq!(held, Ok(()), "{name}");
+    }
 }
 
 #[test]

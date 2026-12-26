@@ -2862,13 +2862,18 @@ The instance has three keys of one version each, so an entry is a point
 version; a page holds at most `CPAGE = 1` entry, and a second entry saturates
 it. Each tenure keeps at most one request per page awaiting its reply, and the
 model issues at most `REQUESTS = 6` requests in a run; the fenced-first start
-uses two of them, and raising `BOUND` leaves the budget unchanged. The
-model always submits the coverage write, including on a saturated page or one
-that already blocks the entry. The implementation answers a wire INVALIDATE
-with no write where an acknowledged coverage write of its tenure already
-blocks the entry; the model takes no such repeat, and that answer rests on the
-acknowledged write that `NoAckBeforeAuthoritative` judges. Per-key interval
-hulls lie outside the model and are covered by the implementation's tests.
+uses two of them, and raising `BOUND` leaves the budget unchanged. An
+`invalidate` always submits the coverage write, including on a saturated page
+or one that already blocks the entry. A `repeat` answers INVALIDATE(k, v) with
+no request: it is enabled where the page value the tenure holds is the value
+of its own coverage write whose success it learned from the reply and that
+value blocks the entry, and its acknowledgment names that write, which
+`NoAckBeforeAuthoritative` judges as it judges a reply's. The guard reads the
+held value alone, so the model also answers behind a re-read that shows that
+value again; the implementation answers only until a re-read or a fence write
+replaces the value, so each of its answers is one of the model's. Per-key
+interval hulls lie outside the model and are covered by the implementation's
+tests.
 
 | Property | Guarantee |
 |---|---|
@@ -2885,14 +2890,22 @@ with tenure 1's pages fenced, and `coverage-safety-unfenced` repeats the
 safety check unfenced, as the `fence-unconditional` and
 `invalidate-before-fenced` mutations do. The cases are each property and their conjunction,
 eight reachability witnesses checked as the inverted invariant
-`not(witness)`, fifteen directed runs checked with `BOUND` set to the recipe's
+`not(witness)`, sixteen directed runs checked with `BOUND` set to the recipe's
 length (`successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`,
 `coverLosesToSuccessorFence`, `confirmAfterFenceTimeout`, `newerFenceWithdraws`,
 `saturationCoveredInFlight`, `ackBeforeSuccessorFence`,
 `successorFenceBeforeCover`, `rereadAfterCondition`, `saturateAfterReject`,
-`carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey` and `fencedBeforeFirstFill`), and twelve
-mutations that must each break one property; the module docstring states each
-run. These are finite checks at the stated bounds.
+`carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey`,
+`fencedBeforeFirstFill` and `repeatRestsOnAcknowledgedWrite`), and fourteen
+mutations that must each break one property. In
+`repeatRestsOnAcknowledgedWrite` the tenure answers two repeats of an
+acknowledged INVALIDATE with no request: the first rests on the write whose
+page value holds the entry, and the second on a later write that saturated
+the page. Two of the mutations plant a repeat that `NoAckBeforeAuthoritative`
+refuses: `repeat-from-coverage` answers where the tenure's in-memory coverage
+covers the entry, and `repeat-on-committed-timeout` answers on the value of a
+write that committed and whose reply timed out. These are finite checks at
+the stated bounds.
 
 ## Capture model
 
