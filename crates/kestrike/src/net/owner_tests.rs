@@ -1253,7 +1253,7 @@ fn transfer_twice(
     let (client_end, owner_end, net) = network(64, 8384, seed, [faults; 2]);
     match release {
         Some(release) => net.borrow_mut().set_tx_release(release),
-        // SAFETY: the returned sources are the owner's read-response buffers, and this fixture takes no mutable view of one; the simulated disk's write slice ends inside the disk's own call. The link reads a returned source only in the client's receive, and `drive_gated` polls the client only while no read-response buffer is in a storage command's custody, so no command over a source is pending or unpicked at a read.
+        // SAFETY: the returned sources are the owner's read-response buffers, of `buffers`, which this function borrows past the link's last read, so their backing stays mapped. This fixture takes no mutable view of one, and the simulated disk's write slice ends inside the disk's own call. The link reads a returned source only in the client's receive, and `drive_gated` polls the client only while no read-response buffer is in a storage command's custody, so no command over a source is pending or unpicked at a read; no receive posts a read-response buffer.
         None => unsafe { net.borrow_mut().set_tx_release_premature() },
     }
     let published = [

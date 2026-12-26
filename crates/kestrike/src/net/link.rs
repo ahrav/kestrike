@@ -282,7 +282,7 @@ impl Piece<'_> {
         match self {
             Self::Copied(copied) => copied,
             Self::Held(hold) => hold.bytes(),
-            // SAFETY: the arena outlives the link and the address came from a hold on its mapping, so the bytes are live and initialized. A piece is unheld only under the mode `Net::set_tx_release_premature` selects, whose contract lets no mutable view of the returned source be live, and no storage command hold its bytes, while the link reads the entry. The bytes may have changed, which is what the negative control observes.
+            // SAFETY: the address came from a hold on the source's range, `len` initialized bytes of an arena's backing. A piece is unheld only under the mode `Net::set_tx_release_premature` selects, whose caller keeps that backing mapped through the entry's last read and, while the link reads the entry, lets no mutable view of the bytes be live and no device have custody of their buffer. The bytes may have changed, which is what the negative control observes.
             Self::Unheld(addr, len) => unsafe { std::slice::from_raw_parts(addr.as_ptr(), *len) },
         }
     }
@@ -398,7 +398,11 @@ impl<'a> Net<'a> {
     ///
     /// # Safety
     ///
-    /// A returned source is the range of a retained piece whose reference a send under this mode returned. For each entry that send queued, a duplicate's included, the duty runs from the send to the return of the call that takes the entry off the queue: a delivery and a missed delivery take the entry off first and read it after. The link reads the entry at a delivery, at a missed delivery, in [`peek`](Self::peek) and in [`retain`](Self::retain). At such a read no mutable view of a returned source's bytes may be live, and no storage command over them may be pending or have its completion unpicked: a command's contract bars every other reader of its memory until then, whichever device runs it. The caller answers for every such view and command: its own, and one that the code it drives takes or submits. A later [`set_tx_release`](Self::set_tx_release) ends none of this: the link reads an entry queued under this mode in place whichever mode stands at the read.
+    /// A returned source is the range of a retained piece whose reference a send under this mode returned. For each entry that send queued, a duplicate's included, the duties below run from the send to the return of the call that takes the entry off the queue: a delivery and a missed delivery take the entry off first and read it after. The link reads the entry at a delivery, at a missed delivery, in [`peek`](Self::peek) and in [`retain`](Self::retain). A later [`set_tx_release`](Self::set_tx_release) ends none of this: the link reads an entry queued under this mode in place whichever mode stands at the read. The caller answers for each duty, in what it does itself and in what the code it drives does:
+    ///
+    /// - The backing of every returned source stays mapped for that whole span. A buffer taken under a borrow of its arena is kept mapped by that borrow; a pool anchor alone keeps nothing mapped, since the arena can be released while an anchor lives.
+    /// - At each read no mutable view of a returned source's bytes is live.
+    /// - At each read no device has custody of a returned source's buffer: no storage command over it is pending or has its completion unpicked, and the buffer is not posted for receive, to the link's own ring or to another device. A command's contract and a posting bar every other reader for as long as they last, whichever device holds them.
     pub(crate) unsafe fn set_tx_release_premature(&mut self) {
         self.release = Release::Premature;
     }
