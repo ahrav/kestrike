@@ -40,6 +40,7 @@ pub(crate) fn run(id: &str, deadline: Duration, body: impl FnOnce()) {
     child::run_through(quiet, id, deadline, || {
         child_only();
         body();
+        let _ = crate::soak::writers_joined(Duration::from_secs(2));
     });
 }
 
