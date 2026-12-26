@@ -22,7 +22,9 @@ use super::walk::{Directory, shares_leader_table};
 use crate::exact_child;
 use crate::oracle::guard_tests::{sources, test_source, tokens};
 use crate::seccomp_tests::reporting;
-use crate::sim::chaos_guard_tests::{Function, closing, enclosing, functions, test_only};
+use crate::sim::chaos_guard_tests::{
+    Function, closing, enclosing, excludes_without_test, functions, left_out,
+};
 
 /// Bounds each case's fresh process from its spawn.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
@@ -75,9 +77,9 @@ fn the_tool_envelope_is_one_mib_streams_thirty_seconds_and_a_five_second_reap() 
 /// until it executes and a lock another test holds would stay locked by it.
 fn spawn_sh_quiet(script: &str) -> Child {
     let quiet = super::fixture::spawn_quiet();
-    let child = spawn_sh(script);
+    let child = sh(script).spawn();
     drop(quiet);
-    child
+    child.expect("spawn sh")
 }
 
 /// A read of the tool's standard output that fails with an error no retry
@@ -269,6 +271,7 @@ fn a_run_within_a_bound_of_its_own_captures_up_to_that_bound_and_no_further() {
 /// Ignoring `SIGCHLD` makes the kernel release every child of this process
 /// at the child's exit.
 pub(crate) fn spawn_released_at_exit(script: &str) -> Child {
+    crate::exact_child::child_only();
     // SAFETY: `SIG_IGN` is a valid disposition for `SIGCHLD`, and the case's
     // own process confines the change to that case.
     let previous = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
@@ -282,13 +285,18 @@ pub(crate) fn spawn_released_at_exit(script: &str) -> Child {
 }
 
 pub(crate) fn spawn_sh(script: &str) -> Child {
-    Command::new("sh")
+    crate::exact_child::child_only();
+    sh(script).spawn().expect("spawn sh")
+}
+
+fn sh(script: &str) -> Command {
+    let mut command = Command::new("sh");
+    command
         .args(["-c", script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn sh")
+        .stderr(Stdio::piped());
+    command
 }
 
 /// A missing `/proc/{pid}` entry shows the kernel released the process.
@@ -1672,7 +1680,7 @@ fn the_binder_sources_outside_tests_name_the_syscall_wrapper_in_raw_alone() {
 /// `inline_test_modules` returns token ranges for test-only inline
 /// modules, each from its first attribute to its closing brace.
 fn inline_test_modules(source: &str, tokens: &[&str]) -> Vec<Range<usize>> {
-    let (gated, _) = test_only(source, tokens);
+    let (gated, _) = left_out(source, tokens, excludes_without_test);
     let module = |range: &Range<usize>| {
         let mut at = range.start;
         while tokens.get(at) == Some(&"#") {
@@ -1710,6 +1718,16 @@ fn wrapper_sites(sources: &[(String, String)]) -> Vec<(&str, String)> {
     sites
 }
 
+/// `tokens` must be slices of `source` and contain a `mod name;` declaration.
+fn declared_under_test(source: &str, tokens: &[&str], name: &str) -> bool {
+    let declared = tokens
+        .windows(3)
+        .position(|window| window == ["mod", name, ";"])
+        .expect("the module's declaration");
+    let (gated, _) = left_out(source, tokens, excludes_without_test);
+    gated.iter().any(|range| range.contains(&declared))
+}
+
 /// The cases' seccomp filter installer, whose module `mod.rs` declares
 /// under `cfg(test)`, calls the `syscall` wrapper.
 const INSTALLER: (&str, &str) = ("seccomp.rs", "install");
@@ -1729,15 +1747,24 @@ fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_th
         .find(|(path, _)| path == "mod.rs")
         .expect("the module tree");
     let tree_tokens = tokens(tree);
-    let declared = tree_tokens
-        .windows(3)
-        .position(|window| window == ["mod", "seccomp", ";"])
-        .expect("the installer's declaration");
-    let (gated, _) = test_only(tree, &tree_tokens);
     assert!(
-        gated.iter().any(|range| range.contains(&declared)),
+        declared_under_test(tree, &tree_tokens, "seccomp"),
         "mod.rs declares the installer's module outside `cfg(test)`"
     );
+    for (gate, test_alone) in [
+        ("test", true),
+        ("all(test, unix)", true),
+        ("any(test, feature = \"measure\")", false),
+        ("feature = \"measure\"", false),
+        ("not(test)", false),
+    ] {
+        let planted = format!("#[cfg({gate})]\nmod seccomp;\n");
+        assert_eq!(
+            declared_under_test(&planted, &tokens(&planted), "seccomp"),
+            test_alone,
+            "{gate}"
+        );
+    }
     const CALL: &str = "fn planted() { unsafe { libc::syscall(libc::SYS_getppid) }; }";
     let planted = [
         ("storage/planted_call.rs", CALL.to_owned(), Some("planted")),
@@ -1761,6 +1788,16 @@ fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_th
             "storage/planted_inline.rs",
             format!("#[cfg(all(test, unix))]\npub(crate) mod tests {{ {CALL} }}"),
             None,
+        ),
+        (
+            "storage/planted_measure.rs",
+            format!("#[cfg(any(test, feature = \"measure\"))]\nmod measured {{ {CALL} }}"),
+            Some("planted"),
+        ),
+        (
+            "storage/planted_feature.rs",
+            format!("#[cfg(feature = \"measure\")]\nmod measured {{ {CALL} }}"),
+            Some("planted"),
         ),
         ("storage/planted_tests.rs", CALL.to_owned(), None),
         ("storage/planted_tests/case.rs", CALL.to_owned(), None),
@@ -1827,6 +1864,7 @@ fn await_state(pid: u32, name: Option<&str>, state: char) {
 
 fn spawn_traced(script: &str) -> Child {
     use std::os::unix::process::CommandExt;
+    crate::exact_child::child_only();
     let mut command = Command::new("sh");
     command
         .args(["-c", script])
@@ -3308,4 +3346,35 @@ fn a_run_begun_eight_seconds_after_new_ends_its_capture_at_the_deadline_from_new
             );
         },
     );
+}
+
+#[test]
+fn a_released_spawn_outside_a_one_case_child_panics_and_leaves_sigchld_as_it_stood() {
+    const ID: &str = "bind::tool_tests::a_released_spawn_outside_a_one_case_child_panics_and_leaves_sigchld_as_it_stood";
+    const UNMARKED: &str = "KESTRIKE_TOOL_TESTS_UNMARKED";
+    if std::env::var_os(UNMARKED).is_none() {
+        let env = [(UNMARKED, std::ffi::OsStr::new("1"))];
+        let child = exact_child::ExactChild::spawn_under("env", &["-u", "EXACT_CHILD"], ID, &env);
+        let child = child.expect("the unmarked process starts");
+        let outcome = child.finish(Instant::now() + CHILD_DEADLINE);
+        assert!(exact_child::credited(ID, &outcome), "{outcome:?}");
+        return;
+    }
+    exact_child::report(&exact_child::entered(ID));
+    let action = || {
+        let read = super::lock_state_path_tests::sigchld(None);
+        read.expect("SIGCHLD's action reads").sa_sigaction
+    };
+    let before = action();
+    assert_ne!(before, libc::SIG_IGN, "premise: SIGCHLD is not ignored");
+    let refused = std::panic::catch_unwind(|| drop(spawn_released_at_exit("exit 0"))).err();
+    let text = refused.and_then(|refused| {
+        let text = refused
+            .downcast_ref::<&str>()
+            .map(|text| (*text).to_owned());
+        text.or_else(|| refused.downcast_ref::<String>().cloned())
+    });
+    let refused = text.is_some_and(|text| text.contains("belongs in a one-case child"));
+    assert!(refused, "the call panics with no marker");
+    assert_eq!(action(), before, "SIGCHLD's action");
 }

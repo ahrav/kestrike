@@ -1085,24 +1085,16 @@ fn a_big_endian_daemon_header_reads_as_rewriting() {
     assert_eq!(header(&BIG_ENDIAN), Header::Rewriting);
 }
 
-/// On AArch64, `UnorderedWriter` confirms a daemon update after reader construction because `verdict` checks `NoWriterUpdate` before `UnorderedWriter`.
+/// The reader needs a daemon update after `SegmentV2::open` before it can return `Trust::Trusted`.
 #[test]
-#[ignore = "needs a synchronized bounded-clock daemon writing the protocol v2 segment at the reader's default path, /run/kestrike-clock/shm0 on AArch64 and /var/run/clockbound/shm0 on x86-64, the hypervisor clock device at /dev/vmclock0 and, on AArch64, that daemon's record at /run/kestrike-clock-writer"]
+#[ignore = "needs the hypervisor clock device at /dev/vmclock0 and a synchronized bounded-clock daemon writing the protocol v2 segment at the reader's default path: on AArch64 the audited build of crates/kestrike/clock-daemon running under kestrike-clock.service, which writes /run/kestrike-clock/shm0, with its record at /run/kestrike-clock-writer made by kestrike-clock-record.service; on x86-64 the daemon that writes /var/run/clockbound/shm0"]
 fn the_host_daemon_segment_reads_trusted_within_its_bound() {
     use std::path::Path;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use super::clock::PhysicalClock;
-    use super::clock_writer::AUDITED_WRITERS;
     use super::segment_v2::{DEFAULT_MARKER, DEFAULT_SEGMENT, SegmentV2};
 
-    let recorded = cfg!(target_arch = "aarch64");
-    let admits = !recorded || !AUDITED_WRITERS.is_empty();
-    let expected = if admits {
-        Trust::Trusted
-    } else {
-        Trust::Untrusted(Untrusted::UnorderedWriter)
-    };
     let mut reader = SegmentV2::open(
         Path::new(DEFAULT_SEGMENT),
         Path::new(DEFAULT_MARKER),
@@ -1115,22 +1107,18 @@ fn the_host_daemon_segment_reads_trusted_within_its_bound() {
     let reading = loop {
         let reading = reader.read();
         eprintln!("clockbound: reading {reading:?}");
-        if reading.trust == expected || Instant::now() > deadline {
+        if reading.trust == Trust::Trusted || Instant::now() > deadline {
             break reading;
         }
         std::thread::sleep(Duration::from_millis(200));
     };
-    assert_eq!(reading.trust, expected, "the daemon updated the segment");
     eprintln!("clockbound: writer {}", reader.writer());
-    if !admits {
-        assert_eq!(
-            reader.writer(),
-            ClockWriter::Unaudited,
-            "the record names the living daemon, and the table of audited executables is empty"
-        );
-        return;
-    }
-    if recorded {
+    assert_eq!(
+        reading.trust,
+        Trust::Trusted,
+        "the daemon updated the segment"
+    );
+    if cfg!(target_arch = "aarch64") {
         assert_eq!(reader.writer(), ClockWriter::Admitted);
     }
     let now = SystemTime::now()
@@ -2307,10 +2295,7 @@ fn a_live_writer_s_bodies_are_adopted_whole_and_its_recorded_process_s_end_refus
     std::fs::set_permissions(&segment, private.clone()).unwrap();
 
     crate::bind::fixture::assert_exited_children_wait();
-    let mut child = std::process::Command::new("sleep")
-        .arg("120")
-        .spawn()
-        .expect("the child starts");
+    let mut child = sleeper();
     let stat = format!("/proc/{}/stat", child.id());
     let start = living_start(&std::fs::read(&stat).unwrap()).expect("the child lives");
     let boot = std::fs::read("/proc/sys/kernel/random/boot_id").unwrap();
@@ -2452,10 +2437,13 @@ impl Drop for Live {
 }
 
 fn sleeper() -> std::process::Child {
-    std::process::Command::new("sleep")
+    let quiet = crate::bind::fixture::spawn_quiet();
+    let child = std::process::Command::new("sleep")
         .arg("120")
         .spawn()
-        .expect("the child starts")
+        .expect("the child starts");
+    drop(quiet);
+    child
 }
 
 impl Live {
@@ -2676,7 +2664,15 @@ fn a_host_with_no_recorded_writer_answers_ordered_on_x86_64_alone() {
     let live = Live::new("segment-v2-unrecorded");
     live.device();
     live.made(2);
-    let mut reader = live.reader(false).unrecorded();
+    let mut reader = super::segment_v2::SegmentV2::from_files(
+        std::fs::File::open(&live.segment).ok(),
+        std::fs::File::open(&live.marker).ok(),
+        ClockScale::UtcSmeared,
+        3,
+        100_000_000,
+    )
+    .expect("a reader on an admitted target")
+    .unrecorded();
     assert_eq!(reader.writer(), ClockWriter::Target);
     let ordered = cfg!(target_arch = "x86_64");
     assert_eq!(reader.host_mut().writer_stores_ordered(), ordered);

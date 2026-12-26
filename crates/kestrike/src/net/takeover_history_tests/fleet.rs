@@ -142,6 +142,7 @@ pub(crate) mod ended;
 pub(crate) mod faults;
 pub(crate) mod handoff;
 pub(crate) mod handoff_faults;
+pub(crate) mod held_attach;
 pub(crate) mod hosts;
 pub(crate) mod oracles;
 pub(crate) mod owners;
@@ -169,6 +170,10 @@ mod fallback_tests;
 #[cfg(test)]
 mod handoff_tests;
 #[cfg(test)]
+mod held_attach_tests;
+#[cfg(test)]
+mod hold_tests;
+#[cfg(test)]
 mod host_tests;
 #[cfg(test)]
 mod owner_tests;
@@ -188,6 +193,10 @@ mod serving_tests;
 mod successive_tests;
 #[cfg(test)]
 pub(super) mod tests;
+#[cfg(test)]
+mod undelivered_transfer_tests;
+#[cfg(test)]
+mod unlisted_standby_tests;
 #[cfg(test)]
 mod volume_tests;
 #[cfg(test)]
@@ -1872,6 +1881,9 @@ pub(crate) struct Evidence {
     pub(crate) host_use: Vec<HostUse>,
     /// Each checkpoint drop the driver recorded, in commit order ([`Fleet::fall_back`]).
     pub(crate) drops: Vec<Dropped>,
+    /// The accounts of each shard's history, one row a cell in the cells' order: one account for each activation that
+    /// names a cut, in activation order, and none for a history that does not pass.
+    pub(crate) accounts: Vec<Vec<Preserved>>,
 }
 
 /// `version` identifies the store commit in which `tenure` cleared `checkpoint` from `shard`'s record, and `cause`
@@ -2514,6 +2526,7 @@ type SharedRuns = Vec<(Config, Arc<std::sync::OnceLock<Result<Report, Stopped>>>
 #[cfg(test)]
 pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
     refuse_armed_controls();
+    held_attach::refuse_armed("a shared run");
     let seeded = volumes::SEEDED.get();
     assert!(
         seeded.is_none(),
@@ -2546,6 +2559,8 @@ pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
 ///
 /// As `play_within` states.
 pub(crate) fn replay(config: &Config, recording: &Recording) -> Result<Report, Stopped> {
+    #[cfg(test)]
+    held_attach::refuse_armed("a replay");
     let replayed = config.identity();
     if replayed != recording.identity {
         let recorded = recording.identity.clone();
@@ -3654,9 +3669,14 @@ impl Cell {
     /// names, so a cut that leaves out a live entry loses that entry at the next host loss, whichever tenure
     /// loads it.
     fn judged(&self) -> Judged {
-        match self.world.judged() {
+        self.judgment().0
+    }
+
+    /// [`Cell::judged`] beside the accounts of a history that passes, and beside none for another.
+    fn judgment(&self) -> (Judged, Vec<Preserved>) {
+        let failed = match self.world.judged() {
             Ok(accounts) if accounted(&accounts, &self.warm()) => match self.world.off_walk[..] {
-                [] => Judged::Passed,
+                [] => return (Judged::Passed, accounts),
                 _ => Judged::Violated(oracles::OFF_WALK),
             },
             Ok(_) => Judged::Violated(oracles::ACCOUNT),
@@ -3665,7 +3685,8 @@ impl Cell {
                 Some((_, rule)) => Judged::Violated(rule),
                 None => Judged::Undecided,
             },
-        }
+        };
+        (failed, Vec::new())
     }
 }
 
@@ -4234,6 +4255,8 @@ struct Fleet<'c> {
     /// version counts a retirement alone, and a loop refuses a listing that changed at an unchanged version
     /// (`Directory::succeeds`).
     draining: Vec<u64>,
+    /// `Some((start, Some(end)))` holds for rounds `start..end`; `Some((start, None))` holds for rounds `start..`.
+    zone_hold: Option<(u64, Option<u64>)>,
     /// The cells whose tenures' serving duties are built with no capture policy and no roll cap, a build no deployed
     /// host has: such a tenure publishes no checkpoint and starts no roll at its bound. Empty unless a case that
     /// needs such an owner names its cell.
@@ -4494,6 +4517,7 @@ impl<'c> Fleet<'c> {
             held_rerun_rounds: None,
             capturing: Vec::new(),
             draining: Vec::new(),
+            zone_hold: None,
             plain,
             also_invalidated: Vec::new(),
             horizon: hosts::HORIZON_ROUNDS,
@@ -5098,11 +5122,13 @@ impl<'c> Fleet<'c> {
         if self.repairs() {
             self.reconcile_round();
         }
+        self.stall_land();
         self.publish_listings();
         self.advance_clocks(live);
         if self.config.scenario.serving() {
             self.serving_round(live);
         }
+        self.stall_watch(live);
         self.ended_round(live);
         self.device_errors(live);
         for (slot, serving) in live.iter_mut().enumerate() {
@@ -6437,7 +6463,23 @@ impl<'c> Fleet<'c> {
     }
 
     /// Judges the run. The caller closed every tenure first.
+    ///
+    /// # Panics
+    ///
+    /// When the drop rows of a shard's history are not the shard's recorded drops, in order, by tenure, cut and cause.
+    /// A passing verdict does not show it: a refusal row excuses the members that a drop releases, so with no later
+    /// activation of the shard the history can pass with a drop row that is missing or one too many.
     fn report(&self, live: &Live<'_>, decisions: u64, tape: Vec<u8>) -> Report {
+        for cell in &self.cells {
+            let (world, shard) = (&cell.world, cell.placement.shard);
+            let rows = world.events.iter().filter_map(|event| match event {
+                super::Event::Dropped { tenure, cut, cause } => Some((*tenure, *cut, *cause)),
+                _ => None,
+            });
+            let drops = self.drops.iter().filter(|drop| drop.shard == shard);
+            let drops = drops.map(|drop| (drop.tenure, world.cut_of(drop.checkpoint), drop.cause));
+            assert!(rows.eq(drops), "the drop rows of shard {shard:?}");
+        }
         let histories: Vec<_> = (self.cells.iter())
             .map(|cell| (cell.placement.shard, cell.history(&self.store)))
             .collect();
@@ -6450,6 +6492,21 @@ impl<'c> Fleet<'c> {
         let activations: Vec<_> = (self.activations.iter())
             .map(|&(at, tenure, host)| (self.cells[at].placement.shard, tenure, host))
             .collect();
+        // The World's history records each capture, the seeded one and each the serving duties published, and
+        // no certified suffix. A planned scenario's later recovery that loads the seeded checkpoint restores
+        // from the suffix its predecessor's duties certified, so it stays undecided there; its sweep is still
+        // judged.
+        let judgments = self
+            .cells
+            .iter()
+            .zip(&histories)
+            .map(|(cell, (_, history))| {
+                match self.config.scenario.plans() && restored_a_suffix(history, &cell.recoveries) {
+                    true => (Judged::Undecided, Vec::new()),
+                    false => cell.judgment(),
+                }
+            });
+        let (judged, accounts): (Vec<Judged>, Vec<Vec<Preserved>>) = judgments.unzip();
         let retention: Vec<Retention> = (self.cells.iter().enumerate())
             .map(|(at, cell)| Retention {
                 shard: cell.placement.shard,
@@ -6466,16 +6523,7 @@ impl<'c> Fleet<'c> {
                     })
                     .count(),
                 sweeps: cell.recoveries.iter().map(|r| r.sweep).collect(),
-                // The World's history records each capture, the seeded one and each the serving duties published, and
-                // no certified suffix. A planned scenario's later recovery that loads the seeded checkpoint restores
-                // from the suffix its predecessor's duties certified, so it stays undecided there; its sweep is still
-                // judged.
-                judged: match self.config.scenario.plans()
-                    && restored_a_suffix(&histories[at].1, &cell.recoveries)
-                {
-                    true => Judged::Undecided,
-                    false => cell.judged(),
-                },
+                judged: judged[at],
             })
             .collect();
         let settle: Vec<Settle> = (self.cells.iter().zip(live).zip(&histories))
@@ -6582,6 +6630,7 @@ impl<'c> Fleet<'c> {
             neighbour_gets,
             overlapped,
             retention,
+            accounts,
             settle,
             host_use,
             drops: self.drops.clone(),

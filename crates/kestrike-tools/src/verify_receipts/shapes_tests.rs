@@ -1,9 +1,9 @@
 //! These tests check the rules of `shapes` against rows from `shapes_recorded.json`, and the names
 //! of the texts its header pins against the header's walk.
 
-use super::shapes::{Expected, check_shape, identity_gap, receipt_shape_gap};
+use super::shapes::{Expected, ID_CHARS, check_shape, identity_gap, receipt_shape_gap};
 use super::test_support::{SHAPES, args, ascii_or_utf8, case, field, items, object, recorded_rows};
-use crate::json::{Text, Value};
+use crate::json::{self, Text, Value};
 use crate::python;
 
 fn recorded(name: &str) -> &'static Value {
@@ -49,6 +49,31 @@ fn a_record_is_refused_by_its_first_failing_rule() {
         let gap = check_shape(&args(row)[0], &lanes);
         assert_eq!(gap, sentence(row), "{}", case(row));
     }
+}
+
+/// The rule admits an `id` of 256 characters and fails one of 257 by the id's own sentence. It
+/// counts characters, so a two-byte and a four-byte character count once each, and it stands
+/// ahead of the rule on `tests`.
+#[test]
+fn a_record_s_id_holds_at_most_256_characters() {
+    const LONG: &str = "id must hold at most 256 characters";
+    assert_eq!(LONG, format!("id must hold at most {ID_CHARS} characters"));
+    let record = |id: &str, tests: &str| {
+        let members = r#""property": "p", "transition": "t", "invariant": "i", "job": "campaigns""#;
+        let rest = format!(r#""tests": {tests}, "controls": [], "reference": "r""#);
+        json::parse(&format!(r#"{{"id": "{id}", {members}, {rest}}}"#)).expect("the record is JSON")
+    };
+    let named = r#"["a::one"]"#;
+    for unit in ["x", "\u{e9}", "\u{1d11e}"] {
+        let at = check_shape(&record(&unit.repeat(ID_CHARS), named), &[]);
+        assert_eq!(at, None, "{unit}");
+        let past = check_shape(&record(&unit.repeat(ID_CHARS + 1), named), &[]);
+        assert_eq!(past, Some(LONG), "{unit}");
+    }
+    let unlisted = check_shape(&record(&"x".repeat(ID_CHARS + 1), "7"), &[]);
+    assert_eq!(unlisted, Some(LONG));
+    let unlisted = check_shape(&record(&"x".repeat(ID_CHARS), "7"), &[]);
+    assert_eq!(unlisted, Some("tests must be a list of names"));
 }
 
 #[test]
