@@ -41,7 +41,12 @@
 {"family": "watchdog", "name": "watchdog-run-disarm-at-deadline", "after": "watchdog-run-latch-at-deadline-reached", "outcome": "ok runSafety", "shard": 0},
 {"family": "watchdog", "name": "watchdog-run-disarm-at-deadline-reached", "after": "watchdog-run-disarm-at-deadline", "outcome": "violation runWitness", "shard": 0},
 {"family": "watchdog", "name": "watchdog-mutant-disarm-reads-past-the-deadline", "after": "watchdog-mutant-WorkerOutlivesDisarm", "outcome": "violation runSafety", "shard": 1},
-{"family": "detect", "name": "detect-reach-witnessUnhealthyDeclaredNominate", "after": "detect-mutant-declared-kept-on-healthy", "outcome": "violation unreached", "shard": 0},
-{"family": "detect", "name": "detect-mutant-unhealthy-observer-nominates-silent", "after": "detect-reach-witnessUnhealthyDeclaredNominate", "outcome": "violation UnhealthyNominationIsDeclared", "shard": 1}
+{"family": "detect", "name": "detect-reach-witnessHeldNominatesSilent", "after": "detect-mutant-declared-kept-on-healthy", "outcome": "violation unreached", "shard": 0},
+{"family": "detect", "name": "detect-reach-witnessHeldNominatesDeclared", "after": "detect-reach-witnessHeldNominatesSilent", "outcome": "violation unreached", "shard": 0},
+{"family": "detect", "name": "detect-reach-witnessBrakedByOwnDeclaration", "after": "detect-reach-witnessHeldNominatesDeclared", "outcome": "violation unreached", "shard": 0},
+{"family": "detect", "name": "detect-mutant-suspecting-observer-nominates", "after": "detect-reach-witnessBrakedByOwnDeclaration", "outcome": "violation NominationNeedsHearing", "shard": 0},
+{"family": "detect", "name": "detect-mutant-untrusted-clock-nominates", "after": "detect-mutant-suspecting-observer-nominates", "outcome": "violation NominationNeedsTrustedClock", "shard": 0},
+{"family": "detect", "name": "detect-mutant-one-vote-nominates", "after": "detect-mutant-untrusted-clock-nominates", "outcome": "violation NominationNeedsQuorum", "shard": 0},
+{"family": "detect", "name": "detect-mutant-brake-ignores-the-observer", "after": "detect-mutant-one-vote-nominates", "outcome": "violation BrakedDeclarationNeedsSecondClass", "shard": 1}
 ]
 }

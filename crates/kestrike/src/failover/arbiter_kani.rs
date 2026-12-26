@@ -54,8 +54,7 @@ mod verification {
         }
     }
 
-    /// Over one symbolic call: an `Ok` carries the observation's target, valid bounds, a healthy observer or a
-    /// declared suspicion,
+    /// An `Ok` names the observation's target and requires valid bounds, a healthy observer,
     /// a suspicion of the observation's generation stamped at or before `now`, a holder past its grace, one to
     /// `hosts` votes that are each `Dead` and in round, and a trusted clock sampled at most `clock_age` before
     /// `now`. A suspicion of another generation never nominates, and under valid bounds and a healthy observer its
@@ -142,7 +141,6 @@ mod verification {
         kani::cover!(
             result == Err(Decline::GrayNeedsSecondClass) && local == Failure::Declared && gray_vote
         );
-        kani::cover!(result.is_ok() && !nomination.observer_healthy);
         // "a retracked generation declines stale evidence"
         if stale {
             assert!(result.is_err());
@@ -155,7 +153,7 @@ mod verification {
             assert_eq!(nominated.target, target);
             // "every decline precedes the nomination": each assertion below excludes one decline.
             assert!(bounds.validate().is_ok());
-            assert!(nomination.observer_healthy || local == Failure::Declared);
+            assert!(nomination.observer_healthy);
             assert!(nomination.suspicion.since <= nomination.now);
             assert!(nomination.holder_since <= nomination.now);
             assert!(nomination.now - nomination.holder_since > bounds.holder_grace);

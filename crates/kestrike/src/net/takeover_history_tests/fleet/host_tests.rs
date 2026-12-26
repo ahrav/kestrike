@@ -19634,3 +19634,21 @@ fn a_standby_that_holds_shards_of_its_own_and_then_the_shard_it_took_is_taken_ov
     assert_eq!(taken(&settled), [(1, H3), (2, H3), (3, H5), (4, owners[2])]);
     assert_eq!(settled.credit(), Verdict::Pass);
 }
+
+#[test]
+fn a_host_held_on_an_unknown_bump_takes_the_shards_of_an_owner_that_is_lost() {
+    let config = Config::unknown_bump(1);
+    let fired = held(&config, 0, &[]).hosts.fired[0].expect("H3's crash fired");
+    let _guards = guards(&config);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    fleet.faults.push(Episode {
+        trigger: Trigger::AtTime(fired),
+        scope: vec![0],
+        action: Action::Crash,
+        heal: None,
+    });
+    let report = fleet.play_script(draws).expect("a run inside the limits");
+    assert_eq!(held_shards(&report), [(4, H3)]);
+    assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
+}

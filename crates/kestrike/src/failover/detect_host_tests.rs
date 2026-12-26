@@ -985,7 +985,7 @@ fn publishes_nomination_only() {
         assert!(!valid(&w, n, 80), "the evidence is two windows old");
         assert!(!valid(&w, n, 59), "a time before the last close");
         assert!(w.revalidate(n, 60, Clock::Untrusted, true).is_none());
-        assert!(w.revalidate(n, 60, clock(60), false).is_none());
+        assert!(w.revalidate(n, 60, clock(60), false).is_some());
     }
 
     w.sync(&records[1..], &placement(), 60).unwrap();
@@ -1152,14 +1152,12 @@ fn an_unobserved_close_withdraws_and_restarts_the_cycle() {
 }
 
 #[test]
-fn an_untrusted_clock_or_unhealthy_observer_publishes_nothing() {
+fn an_untrusted_clock_publishes_nothing_and_an_unhealthy_observer_publishes() {
     let mut w = suspect();
     answer(&mut w, 30, SILENT);
     w.tick(40, Clock::Untrusted, true).unwrap();
     assert!(w.published().is_empty());
     w.tick(50, clock(50), false).unwrap();
-    assert!(w.published().is_empty());
-    tick(&mut w, 60);
     assert_eq!(w.published().len(), 1);
 }
 
@@ -3014,37 +3012,79 @@ fn published(w: &Watch, shard: u32) -> Nominated {
 }
 
 #[test]
-fn an_unhealthy_observer_nominates_a_declared_owner_and_no_silent_one() {
+fn an_unhealthy_observer_nominates_a_declared_owner_and_a_silent_one() {
     let records = [record(1, 11, 2), record(2, 14, 2)];
     let beats = |n: u64| vec![held(11, n)];
     let reading = |suspect: u64| if suspect == 11 { DECLARED } else { SILENT };
+    for healthy in [true, false] {
+        let mut w = watch(&records);
+        assert_eq!(
+            run_observer(&mut w, (1, 3), healthy, &beats, &reading),
+            NONE
+        );
+        assert_eq!(
+            run_observer(&mut w, (4, 4), healthy, &beats, &reading),
+            [1, 2]
+        );
+        let both = [1, 2].map(|shard| published(&w, shard));
+        assert_eq!(
+            run_observer(&mut w, (5, 6), healthy, &beats, &reading),
+            NONE
+        );
+        for nominated in &both {
+            assert!(w.revalidate(nominated, 61, clock(61), healthy).is_some());
+            assert!(w.stands(nominated, 61, clock(61), healthy));
+            assert!(
+                w.revalidate(nominated, 61, Clock::Untrusted, healthy)
+                    .is_none(),
+                "an untrusted clock"
+            );
+        }
+        for t in [70, 80, 90] {
+            w.heartbeat(&held(11, t / H), key, t - 5).unwrap();
+            w.tick(t, clock(t), healthy).unwrap();
+        }
+        for nominated in &both {
+            assert!(
+                w.revalidate(nominated, 91, clock(91), healthy).is_none(),
+                "the votes issued at 50 count through 85"
+            );
+            assert!(
+                w.stands(nominated, 91, clock(91), healthy),
+                "a lapsed quorum"
+            );
+            assert!(!w.stands(nominated, 91, Clock::Untrusted, healthy));
+        }
+    }
+}
+
+#[test]
+fn a_lapsed_quorum_stands_for_no_report_while_the_observer_suspects_itself() {
+    let records = [record(1, 11, 2), record(2, 12, 2), record(3, 14, 2)];
     let mut w = watch(&records);
-    assert_eq!(run_observer(&mut w, (1, 6), true, &beats, &reading), [1, 2]);
-    let mut w = watch(&records);
-    assert_eq!(run_observer(&mut w, (1, 3), false, &beats, &reading), NONE);
-    assert_eq!(run_observer(&mut w, (4, 4), false, &beats, &reading), [1]);
-    let declared = published(&w, 1);
-    assert_eq!(run_observer(&mut w, (5, 6), false, &beats, &reading), NONE);
-    assert!(w.revalidate(&declared, 61, clock(61), false).is_some());
-    assert!(w.stands(&declared, 61, clock(61), false));
-    assert!(
-        w.revalidate(&declared, 61, Clock::Untrusted, false)
-            .is_none(),
-        "an untrusted clock"
+    let two_owners_through_window_4 = |n: u64| match n {
+        1..=4 => vec![beat(12, 7, n, &[]), beat(14, 7, n, &[])],
+        _ => Vec::new(),
+    };
+    assert_eq!(
+        run_observer(&mut w, (1, 4), true, &two_owners_through_window_4, &|_| {
+            SILENT
+        }),
+        [1]
     );
-    for t in [70, 80, 90] {
-        w.heartbeat(&held(11, t / H), key, t - 5).unwrap();
-        w.tick(t, clock(t), false).unwrap();
+    let silent = published(&w, 1);
+    for t in [50, 60] {
+        assert_eq!(tick(&mut w, t), None);
     }
     assert!(
-        w.revalidate(&declared, 91, clock(91), false).is_none(),
-        "the votes issued at 50 count through 85"
+        !valid(&w, &silent, 66),
+        "the votes issued at 30 count through 65"
     );
-    assert!(
-        w.stands(&declared, 91, clock(91), false),
-        "a lapsed quorum beside a declared owner"
-    );
-    assert!(!w.stands(&declared, 91, Clock::Untrusted, false));
+    assert!(w.stands(&silent, 66, clock(66), true), "a lapsed quorum");
+    let demand = tick(&mut w, 70).expect("three silent owners");
+    assert_eq!(demand.suspects, 3);
+    assert!(!w.stands(&silent, 71, clock(71), true));
+    assert!(!valid(&w, &silent, 71));
 }
 
 #[test]

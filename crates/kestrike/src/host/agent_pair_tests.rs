@@ -363,3 +363,59 @@ fn a_standby_back_from_a_cut_that_began_ahead_of_the_owner_s_hold_nominates_no_l
         );
     }
 }
+
+fn beside_a_lost_owner(own_holds: bool) -> usize {
+    let records = [record(1, PEER, Some(OWN)), record(2, OWN, Some(PEER))];
+    let placement = placement();
+    let synced = Synced {
+        records: &records,
+        placement: &placement,
+    };
+    let mut standby = agent_of(OWN, boot_of(host(OWN)), 500);
+    let mut owner = agent_of(PEER, boot_of(host(PEER)), 500);
+    let mut heard: Vec<Vec<u8>> = Vec::new();
+    let mut sent = 0;
+    for now in (0..=WINDOWS * 10).step_by(10) {
+        let owned = if own_holds {
+            Phase::Held
+        } else {
+            Phase::Serving
+        };
+        let replies = votes(&standby, OWN, SILENT);
+        let beats = std::mem::take(&mut heard);
+        let out = standby.turn(
+            now,
+            Inputs {
+                statuses: &[status(2, owned), status(1, Phase::Standby)],
+                heartbeats: &slices(&beats),
+                probes: &slices(&replies),
+                sync: (now == 0).then_some(synced),
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        sent += nominations(&out.messages);
+        if now < 300 {
+            let out = owner.turn(
+                now,
+                Inputs {
+                    statuses: &[status(1, Phase::Serving), status(2, Phase::Standby)],
+                    sync: (now == 0).then_some(synced),
+                    clock: clock(now),
+                    ..Inputs::NONE
+                },
+            );
+            let to_standby = (out.heartbeats.into_iter()).filter(|(to, _)| *to == host(OWN));
+            heard.extend(to_standby.map(|(_, bytes)| bytes));
+        }
+    }
+    sent
+}
+
+#[test]
+fn a_standby_that_holds_a_shard_of_its_own_nominates_the_shard_of_a_lost_owner() {
+    for own_holds in [false, true] {
+        let sent = beside_a_lost_owner(own_holds);
+        assert!(sent > 0, "the standby holds {own_holds}: {sent}");
+    }
+}

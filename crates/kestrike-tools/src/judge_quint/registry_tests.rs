@@ -573,7 +573,7 @@ fn each_cited_control_entry_is_its_control_text() {
     }
 }
 
-const CITED: [(&str, &str, &str); 12] = [
+const CITED: [(&str, &str, &str); 16] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -598,6 +598,26 @@ const CITED: [(&str, &str, &str); 12] = [
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-leave-before-starting",
         "violation startingFirst",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-suspecting-observer-nominates",
+        "violation NominationNeedsHearing",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-untrusted-clock-nominates",
+        "violation NominationNeedsTrustedClock",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-one-vote-nominates",
+        "violation NominationNeedsQuorum",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-brake-ignores-the-observer",
+        "violation BrakedDeclarationNeedsSecondClass",
     ),
     (
         "mint-single-reach-tenure-model",

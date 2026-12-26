@@ -388,23 +388,11 @@ fn every_case_gives_its_texts_and_argv_on_the_tree() {
             _ => assert_eq!(step, None),
         }
     }
-    assert_eq!(counts, [58, 36]);
+    assert_eq!(counts, [63, 36]);
 }
 
 #[test]
-fn the_unhealthy_observer_s_witness_and_control_give_their_fields_texts_and_argv() {
-    let reach = case("detect-reach-witnessUnhealthyDeclaredNominate");
-    let f = reach.fields();
-    assert_eq!(f.expected, Expected::Violation);
-    assert_eq!(f.invariant.as_deref(), Some("unreached"));
-    assert_eq!(
-        f.extra,
-        "  val unreached = not(witnessUnhealthyDeclaredNominate)\n"
-    );
-    assert_eq!(f.settings.entries(), [("BOUND".into(), "10".into())]);
-    assert!(f.mutations.is_empty());
-    let unhealthy =
-        r#"nominate("a", { ...ready, healthy: false, declaredVotes: true, second: false })"#;
+fn the_held_observer_s_witnesses_and_controls_give_their_fields_texts_and_argv() {
     let declared = [
         "beat(1, 1, false)",
         "closeWindow(true, false)",
@@ -414,13 +402,20 @@ fn the_unhealthy_observer_s_witness_and_control_give_their_fields_texts_and_argv
         "closeWindow(true, false)",
         r#"probe("a")"#,
         r#"probe("b")"#,
-        unhealthy,
     ];
-    assert_eq!(f.recipe, declared);
-    let texts = DISPATCH.inputs(&reach, &source()).unwrap();
-    assert!(texts[1].1.contains(&format!(
-        "    all {{ Set(8).contains(turn), {unhealthy} }},\n"
-    )));
+    let silent = [
+        "closeWindow(true, false)",
+        "closeWindow(true, false)",
+        "closeWindow(true, false)",
+        r#"probe("a")"#,
+        r#"probe("b")"#,
+    ];
+    let with = |prefix: &[&str], fields: &str| {
+        let nominate = format!(r#"nominate("a", {{ ...ready, {fields} }})"#);
+        let mut recipe: Vec<String> = prefix.iter().map(|&action| action.to_owned()).collect();
+        recipe.push(nominate);
+        recipe
+    };
     let passed = |case: &Case| {
         let argv = argv(case).unwrap();
         let after = |flag: &str| {
@@ -429,32 +424,80 @@ fn the_unhealthy_observer_s_witness_and_control_give_their_fields_texts_and_argv
         };
         (after("--invariant"), after("--step"))
     };
-    assert_eq!(passed(&reach), ("unreached".into(), "recipe".into()));
-
-    let control = case("detect-mutant-unhealthy-observer-nominates-silent");
-    let f = control.fields();
-    assert_eq!(f.expected, Expected::Violation);
-    assert_eq!(f.settings.entries(), [("BOUND".into(), "7".into())]);
-    let silent = [
-        "closeWindow(true, false)",
-        "closeWindow(true, false)",
-        "closeWindow(true, false)",
-        r#"probe("a")"#,
-        r#"probe("b")"#,
-        r#"nominate("a", { ...ready, healthy: false })"#,
+    let one_class = "held: true, declaredVotes: true, second: false";
+    let braked = "held: true, declarations: 2, declaredVotes: true, second: false";
+    let witnesses = [
+        ("HeldNominatesSilent", with(&silent, "held: true")),
+        ("HeldNominatesDeclared", with(&declared, one_class)),
+        ("BrakedByOwnDeclaration", with(&declared, braked)),
     ];
-    assert_eq!(f.recipe, silent);
-    let rule = r#"else if (not(e.healthy) and p.kind != "Declared") "ObserverUnhealthy""#;
-    let planted = r#"else if (false) "ObserverUnhealthy""#;
-    assert_eq!(f.mutations, [(rule.to_owned(), planted.to_owned())]);
-    let texts = DISPATCH.inputs(&control, &source()).unwrap();
-    let model = crate::quint_check::sweep_tests::source_text(&source(), &texts[0].0);
-    assert_eq!(model.matches(rule).count(), 1);
-    assert_eq!(texts[0].1, model.replacen(rule, planted, 1));
-    assert_eq!(
-        passed(&control),
-        ("UnhealthyNominationIsDeclared".into(), "recipe".into())
-    );
+    for (witness, recipe) in witnesses {
+        let reach = case(&format!("detect-reach-witness{witness}"));
+        let f = reach.fields();
+        assert_eq!(f.expected, Expected::Violation, "{witness}");
+        assert_eq!(
+            f.extra,
+            format!("  val unreached = not(witness{witness})\n")
+        );
+        let bound = (recipe.len() + 1).to_string();
+        assert_eq!(f.settings.entries(), [("BOUND".into(), bound)]);
+        assert!(f.mutations.is_empty(), "{witness}");
+        assert_eq!(f.recipe, recipe, "{witness}");
+        let texts = DISPATCH.inputs(&reach, &source()).unwrap();
+        let last = format!(
+            "    all {{ Set({}).contains(turn), {} }},\n",
+            recipe.len() - 1,
+            recipe[recipe.len() - 1]
+        );
+        assert!(texts[1].1.contains(&last), "{witness}");
+        assert_eq!(passed(&reach), ("unreached".into(), "recipe".into()));
+    }
+
+    let brake = "pure def braked(e: Evidence): bool = e.declarations + (if (e.held) 1 else 0) >= 3";
+    let controls = [
+        (
+            "suspecting-observer-nominates",
+            "NominationNeedsHearing",
+            with(&silent, "held: true, healthy: false"),
+            r#"else if (not(e.healthy)) "ObserverUnhealthy""#,
+            r#"else if (false) "ObserverUnhealthy""#,
+        ),
+        (
+            "untrusted-clock-nominates",
+            "NominationNeedsTrustedClock",
+            with(&silent, "held: true, clock: false"),
+            r#"else if (not(e.clock) or e.clockAge > 3 or e.clockAge < 0) "ClockUntrusted""#,
+            r#"else if (false) "ClockUntrusted""#,
+        ),
+        (
+            "one-vote-nominates",
+            "NominationNeedsQuorum",
+            with(&silent[..4], "held: true, dead: 1, answers: 1"),
+            r#"else if (e.dead < 2 or not(e.distinct)) "Quorum""#,
+            r#"else if (e.dead < 1) "Quorum""#,
+        ),
+        (
+            "brake-ignores-the-observer",
+            "BrakedDeclarationNeedsSecondClass",
+            with(&declared, braked),
+            brake,
+            "pure def braked(e: Evidence): bool = e.declarations >= 3",
+        ),
+    ];
+    for (name, invariant, recipe, rule, planted) in controls {
+        let control = case(&format!("detect-mutant-{name}"));
+        let f = control.fields();
+        assert_eq!(f.expected, Expected::Violation, "{name}");
+        let bound = (recipe.len() + 1).to_string();
+        assert_eq!(f.settings.entries(), [("BOUND".into(), bound)]);
+        assert_eq!(f.recipe, recipe, "{name}");
+        assert_eq!(f.mutations, [(rule.to_owned(), planted.to_owned())]);
+        let texts = DISPATCH.inputs(&control, &source()).unwrap();
+        let model = crate::quint_check::sweep_tests::source_text(&source(), &texts[0].0);
+        assert_eq!(model.matches(rule).count(), 1, "{name}");
+        assert_eq!(texts[0].1, model.replacen(rule, planted, 1), "{name}");
+        assert_eq!(passed(&control), (invariant.into(), "recipe".into()));
+    }
 }
 
 #[test]

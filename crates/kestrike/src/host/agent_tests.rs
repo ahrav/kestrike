@@ -2270,45 +2270,6 @@ fn an_alive_reply_in_the_judging_window_still_vetoes_the_cycle() {
 }
 
 #[test]
-fn an_unhealthy_prober_answers_unknown() {
-    let records = [record(1, 11, Some(OWN)), record(2, 50, Some(11))];
-    let held = [status(2, Phase::Held)];
-    let mut prober = probing_agent_over(50, &probing_placement(), &[], &records, &held);
-    for t in [10, 20, 30] {
-        let out = at(&mut prober, t, &[]);
-        assert!(
-            out.repair.is_none(),
-            "two suspects stay below the threshold"
-        );
-    }
-    assert!(matches!(
-        prober.watch().liveness(host(11)),
-        Some(Liveness::Dead(_))
-    ));
-    assert!(!prober.healthy(30));
-    let (_, out) = probing();
-    let asked: Vec<_> = (out.probes.iter())
-        .filter(|(to, _)| *to == host(50))
-        .map(|(_, bytes)| bytes.to_vec())
-        .collect();
-    let answered = at(&mut prober, 31, &asked);
-    let [(_, reply)] = answered.probes[..] else {
-        panic!("one reply: {:?}", answered.probes);
-    };
-    let decoded = probe::decode(&reply, host(OWN), |h| Some(probe_key(h))).unwrap();
-    assert!(
-        matches!(
-            decoded.2,
-            Message::Reply {
-                reading: Reading::Unknown,
-                ..
-            }
-        ),
-        "{decoded:?}"
-    );
-}
-
-#[test]
 fn each_liveness_reading_answers_its_reply_reading() {
     use crate::failover::detect::{Failure, ObservationGeneration, Suspicion};
     let suspicion = |failure| Suspicion {
@@ -2376,40 +2337,38 @@ fn prober_beside(held: &[Status], declares: bool) -> (Agent, Vec<Vec<u8>>) {
 }
 
 #[test]
-fn an_unhealthy_prober_answers_dead_for_a_suspect_whose_heartbeats_declare_it_failed() {
+fn an_unhealthy_prober_answers_dead_for_a_declared_and_for_a_silent_suspect() {
     use crate::failover::detect::Failure;
     let held = [status(2, Phase::Held)];
-    let (mut prober, asked) = prober_beside(&held, true);
-    assert!(!prober.healthy(30));
-    assert_eq!(
-        reply_under(&mut prober, 31, &asked, clock(31)),
-        Reading::Dead(Failure::Declared)
-    );
-    let (mut prober, asked) = prober_beside(&held, false);
-    assert_eq!(
-        reply_under(&mut prober, 31, &asked, clock(31)),
-        Reading::Unknown,
-        "a silent suspect"
-    );
+    for (declares, failure) in [(true, Failure::Declared), (false, Failure::Silent)] {
+        let (mut prober, asked) = prober_beside(&held, declares);
+        assert!(!prober.healthy(30));
+        assert_eq!(
+            reply_under(&mut prober, 31, &asked, clock(31)),
+            Reading::Dead(failure)
+        );
+    }
 }
 
 #[test]
 fn a_prober_whose_clock_is_untrusted_answers_unknown_for_a_dead_reading() {
     use crate::failover::detect::Failure;
-    let serving = [status(2, Phase::Serving)];
-    for (declares, failure) in [(true, Failure::Declared), (false, Failure::Silent)] {
-        let (mut prober, asked) = prober_beside(&serving, declares);
-        assert!(prober.healthy(30));
-        assert_eq!(
-            reply_under(&mut prober, 31, &asked, clock(31)),
-            Reading::Dead(failure)
-        );
-        let (mut prober, asked) = prober_beside(&serving, declares);
-        assert_eq!(
-            reply_under(&mut prober, 31, &asked, Clock::Untrusted),
-            Reading::Unknown,
-            "{failure:?}"
-        );
+    for phase in [Phase::Serving, Phase::Held] {
+        let owned = [status(2, phase)];
+        for (declares, failure) in [(true, Failure::Declared), (false, Failure::Silent)] {
+            let (mut prober, asked) = prober_beside(&owned, declares);
+            assert_eq!(prober.healthy(30), phase == Phase::Serving);
+            assert_eq!(
+                reply_under(&mut prober, 31, &asked, clock(31)),
+                Reading::Dead(failure)
+            );
+            let (mut prober, asked) = prober_beside(&owned, declares);
+            assert_eq!(
+                reply_under(&mut prober, 31, &asked, Clock::Untrusted),
+                Reading::Unknown,
+                "{phase:?} {failure:?}"
+            );
+        }
     }
 }
 
@@ -6249,14 +6208,14 @@ fn a_lapsed_quorum_excuses_no_other_refusal_and_no_heartbeat_of_the_owner() {
             lapsed,
             none,
             unhealthy,
-            None,
+            stood,
         ),
         (
             "one vote, an unhealthy observer",
             one,
             none,
             unhealthy,
-            None,
+            stood,
         ),
         ("one gray vote", gray, none, sound, None),
         (

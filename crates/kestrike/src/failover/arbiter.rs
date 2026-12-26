@@ -8,10 +8,8 @@
 //! counted votes of two observer classes, whatever else the evidence reads. A nomination whose suspicion and counted
 //! votes each read silent or declared needs the ordinary quorum alone. So a nomination whose counted votes come from
 //! one observer class has a suspicion and counted readings that are each silent or declared.
-//!
-//! An unhealthy observer requires `Failure::Declared` to nominate.
 
-use super::detect::{Failure, Liveness, ObservationGeneration, Suspicion};
+use super::detect::{Liveness, ObservationGeneration, Suspicion};
 use super::retire::Target;
 
 /// Caller-supplied bounds. Durations share one suspend-aware local clock unit; quorum, rounds and hosts are counts.
@@ -34,7 +32,7 @@ pub enum Decline {
     Bounds,
     /// The window is zero or self-suspicion dwell is shorter than that window.
     Dwell,
-    /// An unhealthy observer holds a silent or gray suspicion.
+    /// The observer's detector suspects itself.
     ObserverUnhealthy,
     /// The suspicion names another host observation generation or a future stamp.
     StaleSuspicion,
@@ -127,6 +125,7 @@ pub struct Observation {
 /// clock.
 pub struct Nomination<'a> {
     pub now: u64,
+    /// False while the observer's detector suspects itself.
     pub observer_healthy: bool,
     pub observation: Observation,
     pub suspicion: Suspicion,
@@ -147,8 +146,8 @@ fn age(now: u64, at: u64) -> Result<u64, Decline> {
     now.checked_sub(at).ok_or(Decline::Time)
 }
 
-/// Returns the nomination for `n.observation.target`, or the first refusal in this order: bounds, an unhealthy
-/// observer's silent or gray suspicion,
+/// Returns the nomination for `n.observation.target`, or the first refusal in this order: bounds, a self-suspecting
+/// observer,
 /// stale suspicion, holder grace (or `Time` when `now` precedes `holder_since`), probe bounds, self-suspicion (or
 /// `Time` when its deadline overflows), alive and unknown votes, quorum, gray corroboration and clock trust. A vote
 /// counts only when it names the observation's generation and its suspicion stamp is at or before `now`. Gray
@@ -156,7 +155,7 @@ fn age(now: u64, at: u64) -> Result<u64, Decline> {
 /// vote anywhere in the list needs a second observer class.
 pub fn nominate(b: &ArbiterBounds, n: &Nomination<'_>) -> Result<FlipNomination, Decline> {
     b.validate()?;
-    if !n.observer_healthy && n.suspicion.failure != Failure::Declared {
+    if !n.observer_healthy {
         return Err(Decline::ObserverUnhealthy);
     }
     if n.suspicion.generation != n.observation.generation || n.suspicion.since > n.now {

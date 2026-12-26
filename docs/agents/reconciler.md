@@ -676,7 +676,7 @@ on a refusal with no age. The reading (`Watch::stands` in
 `crates/kestrike/src/failover/detect/host.rs`) asks what a new witness asks,
 with one difference: where the quorum of the probers has lapsed, the
 nomination stands while the probe cycle that reached the quorum holds, the
-host reads itself healthy or its suspicion of the owner reads declared, its
+host does not suspect itself, its
 clock is trusted, each vote that still counts confirms the agent's own
 suspicion of the owner (a vote that reads declared confirms no silent
 suspicion), neither that suspicion nor such a vote needs a second observer

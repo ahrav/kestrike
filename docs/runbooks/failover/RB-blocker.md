@@ -857,9 +857,11 @@ successor observation or a planned exit closed the flip first. It ends at its ne
 While a restart holds (`Exit::Held`), the host agent's health bit reads false where the held shard's record names
 this host owner and a standby on another host (HOST-HEALTH in `host/agent.rs`). The standby's detector reads the
 declared failure and its arbiter nominates on the ordinary quorum while its counted votes read silent or declared
-and fewer than `self_suspect` declarations stand (DECLARED-BRAKE in `failover/detect/host.rs`). A standby whose own
-health bit reads false nominates on that declared failure too, its own declaration counts as one toward the brake,
-and a prober whose own bit reads false votes DEAD on it. Neither acts on a host that reads silent. A DEAD vote that
+and fewer than `self_suspect` declarations stand (DECLARED-BRAKE in `failover/detect/host.rs`). The standby's own
+health bit bars no nomination and a prober's own bit bars no DEAD vote, against a host that reads declared and
+against one that reads silent; a host that suspects its own link, or whose clock is untrusted, does neither. The
+standby's own declaration counts as one toward the brake, and a fault that a host does not declare is outside the
+brake. A DEAD vote that
 reads declared counts toward no quorum beside a silent reading: a standby that stops hearing the declaring host
 nominates no shard of it until its own reading turns declared again. The declaration
 nominates the held shard and each other shard of the host whose tenure the host's unhealthy heartbeat leaves
@@ -2220,7 +2222,9 @@ record the entry and escalate to `{escalation_owner}` with it.
   `entries.named` true, and the host part reads `health` `healthy` and `detector.self_suspect_us` 0. Phase
   `standby` alone shows no such host: a waiting process publishes it for an unnamed host and for one whose pair is
   not enrolled (`standing` in `host/recover.rs`), and only an enrolled standby the record names runs the takeover.
-  The arbiter declines an unhealthy observer that nominates a silent host, and the detector reading describes its
+  A standby whose `health` reads `unhealthy` can take the shard onto a host that already holds a failed shard, and
+  no run shows that such a host loads it; a host that suspects itself nominates nothing, and the detector reading
+  describes its
   last tick only. A standby that fails one of these reads is not live. These reads do not show that the standby's
   nomination forms. `nominate` in `failover/arbiter.rs` declines `Quorum` unless the standby's counted votes name
   at least `k` placement partitions (`QUORUM_MIN` is 2), and `ClockUntrusted` unless the standby's clock is

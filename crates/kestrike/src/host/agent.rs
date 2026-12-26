@@ -91,13 +91,13 @@ use super::duties::STATUS_US;
 use super::gate::HostGate;
 use super::link::{Inbound, Incarnation, Status};
 use crate::failover::arbiter::{Clock, ObserverClass, Partition};
+use crate::failover::detect::Liveness;
 use crate::failover::detect::beat::{self, BeatKey, Entry, Header};
 use crate::failover::detect::host::{
     MAX_PROBERS, Nominated, ProbeReply, ProbeRequest, Reading, RepairDemand, Watch, WatchBounds,
     WatchRefusal,
 };
 use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey};
-use crate::failover::detect::{Failure, Liveness};
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, Detector, Ended, Gauge, Headroom, Health, HeldShape, HostState, MAX_ENTRIES,
@@ -491,13 +491,7 @@ impl Agent {
             }
         }
         for (requester, boot, request) in asked {
-            self.answer(
-                (requester, boot),
-                request,
-                now,
-                (inputs.clock, healthy),
-                &mut out,
-            );
+            self.answer((requester, boot), request, now, inputs.clock, &mut out);
         }
         self.nominate(now, inputs.clock, healthy, &mut out.messages);
         if now >= self.beat_at {
@@ -578,7 +572,7 @@ impl Agent {
         (requester, boot): (Host, [u8; 16]),
         request: ProbeRequest,
         now: u64,
-        (clock, healthy): (Clock, bool),
+        clock: Clock,
         out: &mut Outputs,
     ) {
         let Some(liveness) = self.watch.liveness(request.suspect) else {
@@ -586,9 +580,7 @@ impl Agent {
         };
         let barred = self.suspecting || !self.watch.trusts(clock, now);
         let reading = match reading(liveness) {
-            Reading::Dead(failure) if barred || (!healthy && failure != Failure::Declared) => {
-                Reading::Unknown
-            }
+            Reading::Dead(_) if barred => Reading::Unknown,
             Reading::Alive if !self.watch.hears(request.suspect, now) => Reading::Unknown,
             reading => reading,
         };

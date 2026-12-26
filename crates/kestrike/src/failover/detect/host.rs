@@ -296,13 +296,11 @@ impl Watched {
     }
 }
 
-/// The inputs of one judgment of a peer's evidence: the time, the observer's clock and own health, and whether the
-/// brake on correlated declarations holds.
 #[derive(Debug, Clone, Copy)]
 struct Judged {
     now: u64,
     clock: Clock,
-    healthy: bool,
+    suspecting: bool,
     braked: bool,
 }
 
@@ -1007,7 +1005,7 @@ impl Watch {
         let at = Judged {
             now,
             clock,
-            healthy,
+            suspecting: self.suspects_itself(now),
             braked: self.braked(healthy),
         };
         for k in 0..n {
@@ -1082,7 +1080,7 @@ impl Watch {
         let Judged {
             now,
             clock,
-            healthy,
+            suspecting,
             braked,
         } = at;
         let suspicion = self.suspicion(p, braked).ok_or(Decline::StaleSuspicion)?;
@@ -1106,7 +1104,7 @@ impl Watch {
             &self.bounds.arbiter,
             &Nomination {
                 now,
-                observer_healthy: healthy,
+                observer_healthy: !suspecting,
                 observation: Observation {
                     generation: peer.generation(),
                     target,
@@ -1247,7 +1245,7 @@ impl Watch {
             Some((p, Err(Decline::Quorum))) => {
                 let mut votes = self.counting(p, now).map(|(_, suspicion)| suspicion);
                 self.suspicion(p, braked).is_some_and(|own| {
-                    (healthy || own.failure == Failure::Declared)
+                    !self.suspects_itself(now)
                         && !own.failure.needs_second_class()
                         && votes.all(|s| confirms(own, s) && !s.failure.needs_second_class())
                 }) && clock.trusted(&self.bounds.arbiter, now)
@@ -1270,10 +1268,6 @@ impl Watch {
         healthy: bool,
     ) -> Option<(&Watched, Result<FlipNomination, Decline>)> {
         let target = n.nomination.target;
-        let last = self.last_tick.unwrap_or(0);
-        if self.suspect_until.is_some_and(|u| now < u || last < u) {
-            return None;
-        }
         let publishes = |p: &&Watched| {
             p.host == target.owner
                 && matches!(p.phase, Phase::Held(_))
@@ -1289,10 +1283,15 @@ impl Watch {
         let at = Judged {
             now,
             clock,
-            healthy,
+            suspecting: self.suspects_itself(now),
             braked: self.braked(healthy),
         };
         Some((p, self.nomination(p, target, at)))
+    }
+
+    fn suspects_itself(&self, now: u64) -> bool {
+        let last = self.last_tick.unwrap_or(0);
+        self.suspect_until.is_some_and(|u| now < u || last < u)
     }
 
     /// The latest peer read time in the AZ: the greatest send time of an acknowledged observer heartbeat minus a
