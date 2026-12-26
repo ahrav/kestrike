@@ -954,7 +954,8 @@ fn the_audit_partitions_outcomes_and_fails_on_harness_and_production() {
         "a one-entry queue"
     );
     assert_eq!(drain(&mut near), 1);
-    net.borrow_mut().set_tx_release(TxRelease::Premature);
+    // SAFETY: the case takes no mutable view of `buffer`, the one source sent under the mode, and the queued entry is cleared unread.
+    unsafe { net.borrow_mut().set_tx_release_premature() };
     let retained = Outgoing {
         peer: PeerId(0),
         header: b"r",
@@ -1395,7 +1396,8 @@ fn a_premature_return_alteration_is_a_containment_control() {
     let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
     buffer.bytes_mut()[..4].copy_from_slice(b"abcd");
     let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
-    net.borrow_mut().set_tx_release(TxRelease::Premature);
+    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement, one ahead of the send and one between the send and the receive, the queued entry's one read.
+    unsafe { net.borrow_mut().set_tx_release_premature() };
     {
         let datagram = Outgoing {
             peer: PeerId(0),
@@ -1472,7 +1474,8 @@ fn an_alteration_is_classified_by_its_send_time_release_mode() {
     let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
     buffer.bytes_mut()[..4].copy_from_slice(b"abcd");
     let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
-    net.borrow_mut().set_tx_release(TxRelease::Premature);
+    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement, one ahead of the send and one between the change of mode and the receive, the queued entry's one read.
+    unsafe { net.borrow_mut().set_tx_release_premature() };
     {
         let datagram = Outgoing {
             peer: PeerId(0),
@@ -1506,6 +1509,16 @@ fn an_alteration_is_classified_by_its_send_time_release_mode() {
     assert_eq!(altered.len(), 1);
     assert_eq!(altered[0].class, Class::Containment);
     assert_eq!(net.verdict(&[]), Verdict::Pass);
+}
+
+/// The safe setter refuses the premature return, under which the link reads returned sources through their addresses: the `unsafe` setter alone selects it, and its caller answers for those reads.
+#[test]
+#[should_panic(
+    expected = "the premature release is selected through the unsafe `Net::set_tx_release_premature`"
+)]
+fn the_safe_setter_refuses_the_premature_release() {
+    let (_near, _far, net) = network(8, 8384, 0, [Faults::default(); 2]);
+    net.borrow_mut().set_tx_release(TxRelease::Premature);
 }
 
 /// The link joins a datagram's header and its two payload pieces in that
@@ -1564,7 +1577,12 @@ fn a_frame_cut_into_a_header_and_two_payload_pieces_is_decoded_kept_and_read_who
             0
         };
         let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
-        net.borrow_mut().set_tx_release(release);
+        if release == TxRelease::Premature {
+            // SAFETY: the case's one mutable view of `buffer`, the temporary that fills it, ended ahead of every send.
+            unsafe { net.borrow_mut().set_tx_release_premature() };
+        } else {
+            net.borrow_mut().set_tx_release(release);
+        }
         net.borrow_mut()
             .set_rules(Chain::new(Vec::new(), &[0], &MANIFEST).unwrap());
         let datagram = Outgoing {

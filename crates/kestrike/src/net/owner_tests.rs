@@ -1251,7 +1251,12 @@ fn transfer_twice(
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let (client_end, owner_end, net) = network(64, 8384, seed, [faults; 2]);
-    net.borrow_mut().set_tx_release(release);
+    if release == super::link::TxRelease::Premature {
+        // SAFETY: the returned sources are the owner's read-response buffers, and this fixture takes no mutable view of one. The simulated disk's write into a reacquired buffer is a slice that ends inside the disk's own call, and the link reads its queue only inside a receive, so no such view spans a read.
+        unsafe { net.borrow_mut().set_tx_release_premature() };
+    } else {
+        net.borrow_mut().set_tx_release(release);
+    }
     let published = [
         (key(1), 10, objects[0].as_slice()),
         (key(2), 0, objects[1].as_slice()),

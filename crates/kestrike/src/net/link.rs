@@ -6,7 +6,7 @@
 //!
 //! A burst follows a loss. When a datagram's committed decision is the loss fault and the direction's `burst` is above zero, the link draws a run of 0 to `burst`, and each of that many later datagrams toward that end starts its decision dropped as a burst and makes no loss draw. Only a committed loss arms a run, so each [`Reason::LostBurst`] record follows a [`Reason::Lost`] in carried order. Every datagram that reaches the draws takes one of the run, one a rule delivers included; a dead-end datagram and an injected one take none, and a change of the direction's faults ends the run. Every datagram that reaches the draws, a dropped or unparsed one included, takes a slot of the direction's resend window at every setting, and while the direction's `resend_loss` is above zero a resend no earlier draw dropped draws its loss at its own site ([`ResendKey`]). The rules decide after both, so a rule that delivers clears either drop, and the report's `lost` counts both.
 //!
-//! The link stands in for a zero-copy device. A send copies the header and inline pieces, and takes a device reference to each retained piece's source before it queues the datagram; a datagram it refuses holds none. Delivery reads the retained bytes then, as a device reads them at transmit, applies any corruption to the delivered copy, and moves the references to the device's return queue; [`TxRelease`] returns them at delivery, makes each returnable after a drawn delay, or holds them until a selected [`Net::return_tx`] or [`Net::release_tx`]; a returnable reference returns on its sender's next `reclaim`. [`TxRelease::Premature`] is the negative control: it returns each reference at send and still reads the bytes at delivery. Each direction counts, and audits, the datagrams whose bytes the device read at delivery differ from their bytes at send.
+//! The link stands in for a zero-copy device. A send copies the header and inline pieces, and takes a device reference to each retained piece's source before it queues the datagram; a datagram it refuses holds none. Delivery reads the retained bytes then, as a device reads them at transmit, applies any corruption to the delivered copy, and moves the references to the device's return queue; [`TxRelease`] returns them at delivery, makes each returnable after a drawn delay, or holds them until a selected [`Net::return_tx`] or [`Net::release_tx`]; a returnable reference returns on its sender's next `reclaim`. [`TxRelease::Premature`], which the `unsafe` [`Net::set_tx_release_premature`] alone selects, is the negative control: it returns each reference at send and still reads the bytes at delivery. Each direction counts, and audits, the datagrams whose bytes the device read at delivery differ from their bytes at send.
 //!
 //! A receive writes each datagram into a buffer posted from the caller's pool, as the device would, and hands it back as a lease. An end with a receive ring of `n` posts up to `n` buffers from the caller's pool, refilling every free entry before and after each call that reaches delivery, and keeps them posted across calls; a datagram that arrives while its ring is empty is dropped and counted as missed.
 
@@ -153,7 +153,7 @@ pub(crate) enum TxRelease {
     Delayed(u64),
     /// Until a selected [`Net::return_tx`], [`Net::release_tx`] or the network's drop.
     Withheld,
-    /// At send, before the device reads the bytes: the negative control for retention.
+    /// At send, before the device reads the bytes: the negative control for retention. [`Net::set_tx_release_premature`] selects it and [`Net::set_tx_release`] refuses it.
     Premature,
 }
 
@@ -276,7 +276,7 @@ impl Piece<'_> {
         match self {
             Self::Copied(copied) => copied,
             Self::Held(hold) => hold.bytes(),
-            // SAFETY: the arena outlives the link, the address came from a hold on its mapping, and no mutable view is live while the single-threaded test reads it; the bytes may have changed, which is what the negative control observes.
+            // SAFETY: the arena outlives the link and the address came from a hold on its mapping, so the bytes are live and initialized. A piece is unheld only under the mode `Net::set_tx_release_premature` selects, whose contract lets no mutable view of the returned source be live while the link reads the queued entry; the send's own read runs while the piece's source range still borrows its buffer's handle, which rules out `Buffer::bytes_mut`. The bytes may have changed, which is what the negative control observes.
             Self::Unheld(addr, len) => unsafe { std::slice::from_raw_parts(addr.as_ptr(), *len) },
         }
     }
@@ -384,8 +384,25 @@ impl<'a> Net<'a> {
     }
 
     /// Sets when delivered datagrams' device references return.
+    ///
+    /// # Panics
+    ///
+    /// On [`TxRelease::Premature`]: under that mode the link reads returned sources through their addresses, so only the `unsafe` [`set_tx_release_premature`](Self::set_tx_release_premature), whose caller answers for those reads, selects it.
     pub(crate) fn set_tx_release(&mut self, release: TxRelease) {
+        assert!(
+            release != TxRelease::Premature,
+            "the premature release is selected through the unsafe `Net::set_tx_release_premature`"
+        );
         self.release = release;
+    }
+
+    /// Selects [`TxRelease::Premature`]: from here each send returns its retained pieces' device references before it queues the datagram, and the link reads such a piece in place, through its address, at every read of the queued entry.
+    ///
+    /// # Safety
+    ///
+    /// A returned source is the range of a retained piece whose reference a send under this mode returned. From that send until the datagram's entry leaves the queue, no mutable view of a returned source's bytes may be live while the link reads the entry, which it does at a delivery, at a missed delivery, in [`peek`](Self::peek) and in [`retain`](Self::retain). The caller answers for every such view: its own, and one that the code it drives takes. A later [`set_tx_release`](Self::set_tx_release) ends none of this: the link reads an entry queued under this mode in place whichever mode stands at the read.
+    pub(crate) unsafe fn set_tx_release_premature(&mut self) {
+        self.release = TxRelease::Premature;
     }
 
     /// Returns every device reference the network still holds for delivered datagrams.
