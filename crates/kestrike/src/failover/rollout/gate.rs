@@ -1638,9 +1638,9 @@ impl Gate {
 
     /// The successor takes its predecessor's record at the first successful rebuild, using
     /// `earlier.parted(now_us)` as the base gate.
-    fn succeed(&self, mut earlier: Gate, now_us: u64) -> Gate {
-        earlier.bounds = self.bounds;
+    fn succeed(&self, earlier: Gate, now_us: u64) -> Gate {
         Gate {
+            bounds: self.bounds,
             refused: self.refused,
             surveyed: self.surveyed,
             held_us: self.held_us,
@@ -1670,10 +1670,9 @@ impl Gate {
             self.dispatched.remove(&row.action.id.bytes());
         }
         self.actions.retain(|row| !left(row));
-        let bound_us = self.bounds.progress_us;
         for admitted in &mut self.actions {
             if admitted.progress == Progress::Unverified {
-                admitted.stood_us = admitted.stood(self.ticked_us).min(bound_us);
+                admitted.stood_us = admitted.stood(self.ticked_us);
             }
             admitted.begun_us = admitted.begun_us.map(|_| now_us);
             admitted.action.admitted_us = now_us;
@@ -2048,6 +2047,7 @@ impl Gate {
         if self.rebuilt && self.halt.is_none() && self.hold(observation).is_none() {
             let earlier = |row: &&mut Admitted| {
                 row.progress == Progress::Unverified
+                    && row.begun_us.is_none()
                     && admitted.iter().all(|action| action.id != row.action.id)
             };
             for row in self.actions.iter_mut().filter(earlier) {
@@ -3562,7 +3562,8 @@ impl Gate {
         if let Some(reason) = self.graded(observation).standing_halt(observation) {
             return Err(reason);
         }
-        self.actions[at].begun_us.get_or_insert(observation.now_us);
+        let begun_us = observation.now_us.max(action.admitted_us);
+        self.actions[at].begun_us.get_or_insert(begun_us);
         self.delivers(&action, observation)
     }
 

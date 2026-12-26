@@ -1227,11 +1227,22 @@ fn a_successor_loop_of_a_served_zone_releases_the_handoff_whose_exit_its_predece
             let halts = states
                 .iter()
                 .filter(|(_, state, _)| *state == State::Halted);
-            let last = states.last().map(|&(_, state, reason)| (state, reason));
+            let released = match lost {
+                ..=80 => lost + 46,
+                _ => lost + 26,
+            };
             assert_eq!(
-                (halts.count(), last, report.recon.restarts, report.credit()),
-                (0, Some((State::Idle, Some("NoWave"))), 1, Verdict::Pass),
-                "root {root}, the loop lost at round {lost}: {states:?}"
+                (halts.count(), states.last(), report.recon.restarts),
+                (0, Some(&(released, State::Idle, Some("NoWave"))), 1),
+                "root {root}, the loop lost at round {lost}: its successor starts 6 rounds later and releases \
+                 the handoff where the row's window of 40 rounds from the rebuild ends; behind round 80 the \
+                 lost gate had released it, and the successor reads idle behind its warm-up of 20 rounds. A \
+                 successor that drops the row reads idle there for every loss: {states:?}"
+            );
+            assert_eq!(
+                report.credit(),
+                Verdict::Pass,
+                "root {root}, lost at {lost}"
             );
         }
     }
@@ -1311,6 +1322,12 @@ fn a_handoff_that_never_verifies_halts_one_progress_bound_behind_its_first_copy_
         let report = lost_at(&config, &lost);
         let states = gate_of_zone_1(&report);
         let halt = states.iter().find(|(_, state, _)| *state == State::Halted);
+        let handed = report.waves.transfers.first().and_then(|sent| sent.handed);
+        assert_eq!(
+            (handed, report.credit()),
+            (Some(22), Verdict::Pass),
+            "the loop lost at rounds {lost:?}: the request is handed at round 22 and the cell's lost write is met"
+        );
         assert_eq!(
             (halt, report.recon.restarts),
             (

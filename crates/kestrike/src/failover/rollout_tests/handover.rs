@@ -14,8 +14,7 @@ use crate::failover::zone_loop::directory::MAX_HOSTS;
 
 pub(super) fn successor(earlier: &Gate, world: &World) -> Gate {
     let mut gate = Gate::new(bounds());
-    let log = earlier.unreleased().copied();
-    gate.rebuild(log, [], earlier.handover(), world.now_us)
+    gate.rebuild(earlier.logged(), [], earlier.handover(), world.now_us)
         .unwrap();
     gate
 }
@@ -1376,9 +1375,11 @@ fn a_successor_takes_a_logged_restart_whose_shard_a_released_handoff_moved_as_it
     let command = handoff(&world, 1, 9);
     let moved = tick(&mut earlier, &mut world, vec![command]);
     assert_eq!(admitted_pairs(&moved), [(1, 1)]);
-    run(&mut earlier, &mut world, moved.admitted, 4);
-    let record = world.records.get_mut(&shard(1)).unwrap();
-    record.standby = Some(host(1));
+    world.later(20);
+    world.complete(&moved.admitted[0]);
+    world.records.get_mut(&shard(1)).unwrap().standby = Some(host(1));
+    run(&mut earlier, &mut world, Vec::new(), 3);
+    let record = &world.records[&shard(1)];
     assert_eq!(
         (record.owner, earlier.unreleased().count(), earlier.halt()),
         (host(3), 0, None),

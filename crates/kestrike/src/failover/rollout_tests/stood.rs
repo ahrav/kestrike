@@ -1,63 +1,201 @@
 //! The progress bound of a row counts the time each gate that held the row read behind the row's first copy.
 
-use super::complete::{DONE, read, run};
+use super::complete::{DONE, HELD, Read, crowd, read, run};
+use super::handover::successor;
 use super::rules::handoff;
+use super::wait::refuse_a_rebuild;
 use super::*;
 
-const HOSTS: Read = (State::Held, Some(Reason::Hosts));
 const CANARY: Read = (State::Verifying, Some(Reason::Canary));
 const UNVERIFIED: Read = (State::Halted, Some(Reason::ProgressUnverified));
 
-type Read = (State, Option<Reason>);
-
-fn successor(earlier: &Gate, world: &World) -> Gate {
-    let mut gate = Gate::new(bounds());
-    let rebuilt = gate.rebuild(earlier.logged(), [], earlier.handover(), world.now_us);
-    assert_eq!(rebuilt, Ok(()));
-    gate
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Withheld {
+    Hosts,
+    Store,
+    ControlPlane,
+    WarmUp,
+    Designation,
+    Halt,
+    RebuildWait,
+    KeptBound,
 }
 
-fn held_three_bounds() -> (Gate, World, Action) {
+const WITHHELD: [Withheld; 8] = [
+    Withheld::Hosts,
+    Withheld::Store,
+    Withheld::ControlPlane,
+    Withheld::WarmUp,
+    Withheld::Designation,
+    Withheld::Halt,
+    Withheld::RebuildWait,
+    Withheld::KeptBound,
+];
+
+fn withheld_three_bounds(cause: Withheld) -> (Gate, World, Action) {
     let mut world = solo();
+    let extra = crowd(&mut world);
     let mut gate = gate();
     let first = gate.tick(&world.observation(), vec![start(A, release(1, NEW))]);
     let restart = first.admitted[0];
-    world.inputs.hosts = true;
+    let reads = match cause {
+        Withheld::Hosts => {
+            world.inputs.hosts = true;
+            (State::Held, Some(Reason::Hosts))
+        }
+        Withheld::Store => {
+            world.inputs.store = false;
+            (State::Held, Some(Reason::Store))
+        }
+        Withheld::ControlPlane => {
+            world.inputs.control_plane = false;
+            (State::Held, Some(Reason::ControlPlane))
+        }
+        Withheld::WarmUp => {
+            world.inputs.warming = true;
+            (State::Held, Some(Reason::Rebuilding))
+        }
+        Withheld::Designation => {
+            world.inputs.designating = true;
+            (State::Held, Some(Reason::Enrolling))
+        }
+        Withheld::Halt => {
+            world.inputs.store_alarm = true;
+            (State::Halted, Some(Reason::StoreRegression))
+        }
+        Withheld::RebuildWait => {
+            refuse_a_rebuild(&mut gate, &world);
+            (State::Held, Some(Reason::Rebuilding))
+        }
+        Withheld::KeptBound => {
+            world.omitted.clone_from(&extra);
+            HELD
+        }
+    };
     for held in 1..=30 {
         world.later(1_000);
         let outcome = tick(&mut gate, &mut world, Vec::new());
         assert_eq!(
             read(&outcome),
-            HOSTS,
-            "{held},000 us behind the admission: a bound counted from the admission halts here"
+            reads,
+            "{cause:?}, {held},000 us behind the admission: a bound counted from the admission halts here"
         );
     }
-    world.inputs.hosts = false;
+    let ends = match cause {
+        Withheld::Halt => vec![Command::Resume],
+        _ => Vec::new(),
+    };
+    world.inputs = World::new().inputs;
+    world.omitted.clear();
+    if cause == Withheld::RebuildWait {
+        gate.rebuild([], [], None, world.now_us).unwrap();
+    }
     world.later(1);
-    let cleared = tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(read(&cleared), CANARY);
+    let cleared = tick(&mut gate, &mut world, ends);
+    assert_eq!(read(&cleared), CANARY, "{cause:?}");
     (gate, world, restart)
 }
 
 #[test]
-fn a_hold_ahead_of_an_action_s_first_copy_spends_none_of_its_progress_bound() {
-    let (mut gate, mut world, restart) = held_three_bounds();
-    let (reads, order) = run(&mut gate, &mut world, vec![restart], 12);
-    assert_eq!(reads.last(), Some(&DONE), "{reads:?}");
-    assert_eq!(order, [(1, 5)], "the wave goes on to host 1's other shard");
-    assert_eq!(gate.halt(), None);
+fn a_cause_outside_the_action_that_withholds_its_first_copy_spends_none_of_its_progress_bound() {
+    for cause in WITHHELD {
+        let (mut gate, mut world, restart) = withheld_three_bounds(cause);
+        let (reads, order) = run(&mut gate, &mut world, vec![restart], 12);
+        assert_eq!(reads.last(), Some(&DONE), "{cause:?}: {reads:?}");
+        assert_eq!(
+            order,
+            [(1, 5)],
+            "{cause:?}: the wave goes on to host 1's other shard"
+        );
+        assert_eq!(gate.halt(), None, "{cause:?}");
 
-    let (mut gate, mut world, _) = held_three_bounds();
+        let (mut gate, mut world, _) = withheld_three_bounds(cause);
+        world.later(10_000);
+        let within = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            read(&within),
+            CANARY,
+            "{cause:?}: 10,000 us behind the first copy, and 40,001 behind the admission"
+        );
+        world.later(1);
+        let past = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            read(&past),
+            UNVERIFIED,
+            "{cause:?}: 10,001 us behind the first copy"
+        );
+    }
+}
+
+#[test]
+fn a_copy_that_the_action_s_own_checks_withhold_spends_its_progress_bound() {
+    for (wave, asked) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut world = solo();
+        let mut gate = gate();
+        let command = match wave {
+            true => start(A, release(1, NEW)),
+            false => handoff(&world, 1, 7),
+        };
+        let first = gate.tick(&world.observation(), vec![command]);
+        let id = first.admitted[0].id;
+        world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+        world.later(500);
+        let waiting = match wave {
+            true => (State::Held, Some(Reason::Stale)),
+            false => (State::Verifying, None),
+        };
+        match asked {
+            true => assert_eq!(
+                gate.deliverable(id, &world.observation()),
+                Err(Reason::Stale),
+                "wave {wave}: 500 us behind the admission, with host 3's report stale"
+            ),
+            false => assert_eq!(
+                read(&gate.tick(&world.observation(), Vec::new())),
+                waiting,
+                "wave {wave}: 500 us behind the admission, with host 3's report stale"
+            ),
+        }
+        world.later(10_000);
+        let within = gate.tick(&world.observation(), Vec::new());
+        assert_eq!(
+            (read(&within), gate.halt()),
+            (waiting, None),
+            "wave {wave}, asked {asked}: 10,000 us behind the first refusal of the copy"
+        );
+        world.later(1);
+        let past = gate.tick(&world.observation(), Vec::new());
+        assert_eq!(
+            read(&past),
+            UNVERIFIED,
+            "wave {wave}, asked {asked}: 10,001 us behind that refusal; a clock that starts at the first \
+             `Ok` alone never halts for this action"
+        );
+    }
+}
+
+#[test]
+fn a_view_older_than_the_admission_starts_the_bound_at_the_admission() {
+    let mut world = World::new();
+    let mut gate = gate();
+    let command = handoff(&world, 1, 7);
+    let mut earlier = world.clone();
+    earlier.now_us -= 900;
+    let admitted = gate.tick(&world.observation(), vec![command]).admitted;
+    assert_eq!(
+        gate.deliverable(admitted[0].id, &earlier.observation()),
+        Ok(())
+    );
     world.later(10_000);
-    let within = tick(&mut gate, &mut world, Vec::new());
+    let within = gate.tick(&world.observation(), Vec::new());
     assert_eq!(
         read(&within),
-        CANARY,
-        "10,000 us behind the first copy, and 40,001 behind the admission"
+        (State::Verifying, None),
+        "10,000 us behind the admission, and 10,900 behind the view that passed the copy"
     );
     world.later(1);
-    let past = tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(read(&past), UNVERIFIED, "10,001 us behind the first copy");
+    let past = gate.tick(&world.observation(), Vec::new());
+    assert_eq!(read(&past), UNVERIFIED);
 }
 
 fn halted_behind_the_first_copy(lost_every: Option<usize>) -> u64 {
@@ -127,7 +265,7 @@ fn handed_past_the_bound(held: Option<Reason>) -> (Gate, World) {
 }
 
 #[test]
-fn a_length_past_the_bound_counts_as_the_bound_s_end_whatever_halt_the_earlier_gate_held() {
+fn a_length_past_the_bound_stays_past_it_whatever_halt_the_earlier_gate_held() {
     let halts = [
         Some(Reason::ProgressUnverified),
         Some(Reason::StoreRegression),
@@ -153,55 +291,6 @@ fn a_length_past_the_bound_counts_as_the_bound_s_end_whatever_halt_the_earlier_g
              as absent gives the handoff a second whole bound"
         );
     }
-}
-
-#[test]
-fn a_copy_that_the_action_s_own_checks_withhold_spends_its_progress_bound() {
-    for (wave, asked) in [(false, false), (false, true), (true, false), (true, true)] {
-        let mut world = solo();
-        let mut gate = gate();
-        let command = match wave {
-            true => start(A, release(1, NEW)),
-            false => handoff(&world, 1, 7),
-        };
-        let first = gate.tick(&world.observation(), vec![command]);
-        let id = first.admitted[0].id;
-        world.hosts.get_mut(&host(3)).unwrap().fresh = false;
-        world.later(500);
-        let waiting = match wave {
-            true => (State::Held, Some(Reason::Stale)),
-            false => (State::Verifying, None),
-        };
-        let answered = match asked {
-            true => gate.deliverable(id, &world.observation()),
-            false => read_answer(&gate.tick(&world.observation(), Vec::new()), waiting),
-        };
-        assert_eq!(
-            answered,
-            Err(Reason::Stale),
-            "wave {wave}, asked {asked}: 500 us behind the admission, with host 3's report stale"
-        );
-        world.later(10_000);
-        let within = gate.tick(&world.observation(), Vec::new());
-        assert_eq!(
-            (read(&within), gate.halt()),
-            (waiting, None),
-            "wave {wave}, asked {asked}: 10,000 us behind the first refusal of the copy"
-        );
-        world.later(1);
-        let past = gate.tick(&world.observation(), Vec::new());
-        assert_eq!(
-            read(&past),
-            UNVERIFIED,
-            "wave {wave}, asked {asked}: 10,001 us behind that refusal; a clock that starts at the first \
-             `Ok` alone never halts for this action"
-        );
-    }
-}
-
-fn read_answer(outcome: &TickOutcome, waiting: Read) -> Result<(), Reason> {
-    assert_eq!(read(outcome), waiting);
-    Err(Reason::Stale)
 }
 
 #[test]
