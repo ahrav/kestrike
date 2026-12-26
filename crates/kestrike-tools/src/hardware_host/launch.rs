@@ -350,7 +350,7 @@ fn source_bytes<S: Read>(
 /// The facts of a mappings file whose bytes are `data`, recorded under `path`, as [`mappings_facts`]
 /// states them. The scan for the format stops at its line, and one walk of the fields keeps the
 /// functions, the first volume and the first address as it meets them: beside `data` and its
-/// decoded text, the call holds the values of the facts alone, whatever the count of the lines.
+/// decoded text, what the call holds grows with the functions and with no other line.
 pub(crate) fn facts(path: &OsStr, data: &[u8]) -> Object {
     let text = String::from_utf8_lossy(data);
     let version = text
