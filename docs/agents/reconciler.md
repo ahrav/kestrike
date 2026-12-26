@@ -2251,15 +2251,25 @@ or when the ones it holds have under 10 minutes left, unless the client's
 last read of them began less than 5 s before on the host's wall clock or
 ran under the same deadline, as the pages of one listing do. Each of the
 service's three clients holds its own credentials, and a call with none
-held always makes its own read, so the 5 s hold for held credentials
+held always reads them, so the 5 s hold for held credentials
 alone. The read is three requests to the
 instance metadata service at 169.254.169.254, port 80: one IMDSv2 session
 of 60 s (`PUT /latest/api/token`), the role listing
 (`/latest/meta-data/iam/security-credentials/`) and the listed role's
-document. With no credentials held the three share the shorter of 500 ms
-and the time the call has left; with unexpired
-ones held they share the shorter of 500 ms and half the time the call has
-left. A read that fails with unexpired ones held leaves them in use where
+document. With no credentials held the call waits for the read for the
+shorter of 500 ms and the time the call has left; with unexpired
+ones held it waits the shorter of 500 ms and half the time the call has
+left. The read has a bound of its own: each of its three requests ends
+inside 500 ms, the read starts none later than 1 s after it began, and so
+it ends inside 1.5 s. A client runs one read at a time. A read that
+outlasts its call's wait runs on to that bound, and the client's next
+call takes the credentials it read where the clock reads them unexpired.
+A call that needs credentials while that read still runs waits for it
+inside its own wait, and starts a read of its own inside the same wait
+where the one it waited for fails. So a metadata service that takes
+200 ms a request ends a client's first call with `TimedOut` and serves
+the calls behind it. Neither a client's end nor the process's exit waits
+for a running read, and the exit ends it. A read that fails with unexpired ones held leaves them in use where
 the clock still reads them unexpired behind the read, and prints no line.
 A read that fails with none held, or behind which the held ones read
 expired,
@@ -2281,7 +2291,7 @@ names are those of the instance's metadata options
 | `PermissionDenied`, `permission denied` | A request got status 403: the metadata service is turned off for the instance, or it refuses the request. | `HttpEndpoint` reads `enabled`. |
 | `InvalidInput`, `invalid input parameter` | A request got status 401: the service did not accept the session token the read opened, which it answers for a token that is invalid or has expired. | A session the service keeps for the read: the next read opens a new one, so a kind that repeats goes to the service's owner with the line. |
 | `ResourceBusy`, `resource busy` | A request got status 503, the service's answer to a request it could not complete and asks for again, or 429. | Nothing of the options: the service limits the requests an instance sends it, and the next read asks again. |
-| `TimedOut`, `timed out` | The three requests did not end inside their wait: one got no answer, or the answers came late. | `HttpPutResponseHopLimit` covers the hops between the instance's interface and the service's process: EC2 sends the session's answer across at most that many, 1 by default, so a process one hop behind the interface, as in a container, gets none. |
+| `TimedOut`, `timed out` | The read did not end inside the call's wait: a request got no answer, or the answers came late. Credentials that arrive behind the wait serve the client's next call. | `HttpPutResponseHopLimit` covers the hops between the instance's interface and the service's process: EC2 sends the session's answer across at most that many, 1 by default, so a process one hop behind the interface, as in a container, gets none. |
 
 Every other failure keeps the kind of its own error: `NotFound`
 (`entity not found`) for status 404, an instance with no role or a listed
@@ -2291,9 +2301,8 @@ more than one or with a name that is no single path segment, or a document
 without `Code` `Success`, its three key fields and an `Expiration` still
 ahead; `ConnectionRefused` or `NetworkUnreachable` where nothing listens
 at the address in the service's network namespace; `FileTooLarge` for an
-answer above 64 KiB; and `WouldBlock` (`operation would block`) where both
-of the client's refresh threads are still inside a request of an earlier
-read. A state of the instance in this list stands until someone changes
+answer above 64 KiB; and `WouldBlock` (`operation would block`) where no
+refresh thread of the client can take the read. A state of the instance in this list stands until someone changes
 the instance, and each restart ends the same way until then.
 
 ## Deployment
