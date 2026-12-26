@@ -297,7 +297,8 @@ fn a_process_in_a_shifted_time_namespace_is_refused_on_its_own_reading() {
 
 #[test]
 fn the_assumptions_record_names_the_check_by_two_of_its_lines() {
-    let record = include_str!("../../../../docs/storage-assumptions.md");
+    let record = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/storage-assumptions.md");
+    let record = fs::read_to_string(record).unwrap();
     let source = include_str!("time_namespace.rs");
     let row = (record.lines())
         .find(|line| line.starts_with("| ONE-TIME-NAMESPACE |"))
