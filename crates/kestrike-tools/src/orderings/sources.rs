@@ -2354,7 +2354,10 @@ fn linked(root: &Path, path: &str) -> bool {
 
 /// Whether `path` under `root` names no entry by another spelling than its directories list:
 /// each component is the name of an entry that its directory lists, up to a component at which
-/// no entry stands. A file system that folds case, or that takes several forms of one name,
+/// no entry stands. The path is taken as the operating system opens it: an empty component,
+/// `.` and `..` are steps and are looked up in no listing, and each name is held to the
+/// listing of the directory the steps before it lead to, a name that a later `..` leaves
+/// again among them. A file system that folds case, or that takes several forms of one name,
 /// opens an entry under a spelling its directory does not list, and such a path compares
 /// unequal to the path of the same file as listed. A directory that cannot be listed
 /// establishes no spelling, and a lookup that fails for another reason than a missing entry or
@@ -2362,9 +2365,11 @@ fn linked(root: &Path, path: &str) -> bool {
 fn spelled(root: &Path, path: &str) -> bool {
     let mut walked = root.to_owned();
     for component in path.split('/') {
-        let listed = fs::read_dir(&walked).is_ok_and(|mut entries| {
-            entries.any(|entry| entry.is_ok_and(|entry| entry.file_name() == component))
-        });
+        let step = matches!(component, "" | "." | "..");
+        let listed = step
+            || fs::read_dir(&walked).is_ok_and(|mut entries| {
+                entries.any(|entry| entry.is_ok_and(|entry| entry.file_name() == component))
+            });
         walked.push(component);
         if !listed {
             let status = fs::symlink_metadata(&walked).map_err(|error| error.kind());
@@ -2406,7 +2411,9 @@ fn spelled(root: &Path, path: &str) -> bool {
 /// the components of its path as written, stands outside the crate's source directory, is
 /// reached by one declaration alone among those this root reaches, is read, and holds no lone
 /// `\r`. The root and each file followed have a path that its directories list by that
-/// spelling ([`spelled`]), so the walk's comparisons of paths as texts hold for the files.
+/// spelling ([`spelled`]), so the walk's comparisons of paths as texts hold for the files; a
+/// file followed is held so by its path as the declaration writes it, each name ahead of a
+/// `..` that leaves it among them, and by the place the walk compares.
 ///
 /// # Errors
 ///
@@ -2485,7 +2492,8 @@ fn walked(
         for (written, home, place) in loads {
             let regular = fs::symlink_metadata(tree.join(&place)).is_ok_and(|file| file.is_file());
             let inside = place.starts_with(&format!("{CRATE}/"));
-            if !regular || inside || linked(tree, &written) || !reached.insert(place.clone()) {
+            let named = !linked(tree, &written) && spelled(tree, &written);
+            if !regular || inside || !named || !reached.insert(place.clone()) {
                 return Ok(None);
             }
             open.push((place, home));

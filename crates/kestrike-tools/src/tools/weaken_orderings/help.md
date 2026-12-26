@@ -624,6 +624,10 @@ each file followed and each file the kernel package includes from
 outside it to the names its directories list, component by component:
 on a file system that folds case `SRC` opens `src` under a spelling no
 listing holds, and a directory that cannot be listed spells nothing. A
+file followed is held so by its path as its declaration writes it as
+well: each name the load traverses, one that a later `..` leaves again
+among them, while `.` and `..` are steps and are looked up in no
+listing. A
 path of the package at which no entry stands is a reached file under no
 spelling and is held against nothing.
 Where one of these fails,
