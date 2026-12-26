@@ -32,6 +32,7 @@ use super::crash::{
     Signals, Stream, Timing, UNPROVEN_STOP, checking, filled, filling, filling_with, kill_run,
     kill_words, misses, owing, reported, reusing, ruled, settled, streamed, unreached,
 };
+use super::instant_tests::heard;
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
 use super::owner::{SERVICING, Tenured};
 use super::owner_tests::{Doubled, Run, SEED, rig, shape, tenured_by};
@@ -10152,7 +10153,7 @@ fn a_fill_at_an_instant_exits_1_with_no_record_and_relays_a_record_behind_its_la
                 let (mut now, mut readings, mut rows) = (0, 0, None);
                 let mut clock = || {
                     readings += 1;
-                    now += if late { 1_000_000 } else { 200_000_000 };
+                    now += if late { 100_000 } else { 200_000_000 };
                     if late && readings == 3 {
                         let ledger = Book::open(dir, &exercise.header()).unwrap();
                         rows = ledger.map(|(ledger, _)| ledger.lines.len() as u64);
@@ -11317,10 +11318,9 @@ enum Ends {
     BehindTheRelay,
 }
 
-/// `ended_in_its_stream` runs a streaming fill whose fourth refill ends as a call on a channel that ended, at the
-/// place that `ends` names, and with `unsent` ahead of the request's write. It returns the fill's exit and its
-/// output.
-fn ended_in_its_stream(ends: Ends, unsent: bool) -> (i32, String) {
+/// `ended_in_its_stream` runs a streaming fill whose fourth refill ends with `error`, at the place that `ends`
+/// names, and with `unsent` ahead of the request's write. It returns the fill's exit and its output.
+fn ended_in_its_stream(ends: Ends, error: &str, unsent: bool) -> (i32, String) {
     let given = Given {
         instant: Some(Instant::Streaming),
         rounds: 2,
@@ -11338,7 +11338,7 @@ fn ended_in_its_stream(ends: Ends, unsent: bool) -> (i32, String) {
         tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
             let seen = Arc::new(AtomicBool::new(false));
             let (ended, reached) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
-            // The standing fill's error leaves the ledger free behind the fill's read of the call's error.
+            // The stream's error leaves the ledger free behind the fill's read of the call's error.
             let (over, freed) = (Arc::clone(&ended), Arc::new(AtomicBool::new(false)));
             let (path, header, noted) = (dir.to_owned(), exercise.header(), Arc::clone(&freed));
             let free = move || {
@@ -11374,7 +11374,7 @@ fn ended_in_its_stream(ends: Ends, unsent: bool) -> (i32, String) {
                 Ok(Erring {
                     call,
                     ended: &ended,
-                    error: "the channel ended",
+                    error,
                     unsent,
                 })
             };
@@ -11400,7 +11400,7 @@ fn ended_in_its_stream(ends: Ends, unsent: bool) -> (i32, String) {
             acked.load(Ordering::Acquire)
         ),
         (sent + 3, sent + 3),
-        "{ends:?}: the call that ends with no reply is the stream's fourth refill"
+        "{ends:?}: the call that ends with the error is the stream's fourth refill"
     );
     assert_eq!(
         freed,
@@ -11411,41 +11411,25 @@ fn ended_in_its_stream(ends: Ends, unsent: bool) -> (i32, String) {
 }
 
 /// A call that ends with no reply is the cut only behind the watcher's take of the fill's word. One that ends
-/// ahead of it exits 1, and the watcher that sees the owner's answer afterwards prints no line.
+/// ahead of it exits 1, and the watcher that sees the owner's answer afterwards prints no line, whatever the
+/// call's error says.
 #[test]
 fn a_fill_exits_1_with_no_line_on_a_call_with_no_reply_ahead_of_its_watcher_s_first_line_and_0_on_one_behind_it()
  {
-    for (ends, expected) in [
-        (Ends::AheadOfTheTake, 1),
-        (Ends::InTheFlush, 0),
-        (Ends::BehindTheRelay, 0),
+    for (ends, error, expected) in [
+        (Ends::AheadOfTheTake, "the channel ended", 1),
+        (Ends::AheadOfTheTake, "the reply is of session 9", 1),
+        (Ends::InTheFlush, "the channel ended", 0),
+        (Ends::BehindTheRelay, "the channel ended", 0),
     ] {
-        let (exit, out) = ended_in_its_stream(ends, false);
+        let (exit, out) = ended_in_its_stream(ends, error, false);
         let relayed = out.ends_with("\nINSTANT streaming\n");
         assert_eq!(
             (exit, relayed, out.is_empty()),
             (expected, expected == 0, expected == 1),
-            "{ends:?}: exit 0 behind both lines, or exit 1 and no line: {out}"
+            "{ends:?}, {error}: exit 0 behind both lines, or exit 1 and no line: {out}"
         );
     }
-}
-
-/// `said` runs `body` with this process's standard error on a pipe and returns its value with the lines that were
-/// written there. Its caller is a one-case child, which writes the cell's lines to its own descriptors, and the
-/// pipe holds the few lines of one fill.
-fn said<T>(body: impl FnOnce() -> T) -> (T, String) {
-    use std::io::Read;
-    use std::os::fd::AsFd;
-    let (mut reader, writer) = std::io::pipe().unwrap();
-    let ran = crate::exact_child::on_standard_error(writer.as_fd(), body);
-    drop(writer);
-    let mut text = String::new();
-    reader.read_to_string(&mut text).unwrap();
-    let value = ran.unwrap_or_else(|panic| {
-        eprintln!("{text}");
-        std::panic::resume_unwind(panic)
-    });
-    (value, text)
 }
 
 /// A refill whose request was not written lost no reply: behind the relayed instant the fill states that cut in
@@ -11462,7 +11446,10 @@ fn a_refill_that_ends_unsent_is_a_stated_cut_behind_the_relayed_instant_and_exit
                 (Ends::BehindTheRelay, false, 0, 0),
                 (Ends::AheadOfTheTake, true, 1, 0),
             ] {
-                let ((exit, out), told) = said(|| ended_in_its_stream(ends, unsent));
+                let run = || ended_in_its_stream(ends, "the channel ended", unsent);
+                let (ran, told) = heard(run);
+                let (exit, out) =
+                    ran.unwrap_or_else(|| panic!("{ends:?}, unsent {unsent}: {told}"));
                 let cuts = told.lines().filter(|line| line.contains("lost no reply"));
                 assert_eq!(
                     (exit, out.is_empty(), cuts.count()),
@@ -11504,10 +11491,10 @@ fn a_fill_whose_watcher_first_sees_the_record_behind_the_limit_of_its_wait_print
             let passed = Arc::clone(&expired);
             // The clock's second reading lies past the limit that the wait took from the first. Behind it the
             // fill makes no further reading and goes on to its join of the watcher, for which the pause leaves
-            // it 100 ms.
+            // it a second.
             let turn = move || {
                 let passed = passed.load(Ordering::Acquire);
-                std::thread::sleep(Duration::from_millis(if passed { 100 } else { 0 }));
+                std::thread::sleep(Duration::from_millis(if passed { 1_000 } else { 0 }));
                 passed
             };
             let mut readings = 0;

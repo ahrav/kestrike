@@ -21,10 +21,10 @@
 //!   check's own refills, and open it no second time.
 //! - PASS-THROUGH: [`Relay`] and [`Tap`] hand each request to the connection they hold and return its reply
 //!   unchanged, in the order they were asked.
-//! - INSTANT-IN-FLIGHT: `fill` prints its instant only behind a request it wrote whole, ahead of the first
-//!   error that it reads from a call and ahead of the limit of its wait for the relay. One word,
-//!   [`Noted::word`], orders the three: the fill's watcher takes it ahead of its first line, a call's error or
-//!   the limit closes it, and whichever comes first stands.
+//! - INSTANT-IN-FLIGHT: the watcher of `fill` prints the instant only where it took [`Noted::word`], and it takes
+//!   the word only behind a request that the fill wrote whole, ahead of the first error that the fill reads from
+//!   a call and ahead of the end of the fill's wait for the relay. Each of those two closes the word, which is
+//!   set once.
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session. `reuse` and `check`, whose cell's check refills a key
 //!   that missed, each exit 2 ahead of their connection where the session of the last start's open wrote an
@@ -250,26 +250,18 @@ fn answer(
 }
 
 /// What a fill's word reads once it is no longer open.
-#[derive(PartialEq, Eq)]
 enum Word {
-    /// The watcher took the word ahead of its first line: a call that ends behind that is cut at the instant.
+    /// The watcher took the word ahead of its first line: a call that ends with no reply behind that is the cut.
     Taken,
-    /// A call ended in an error, or the fill's wait for the relay reached its limit: no line follows.
+    /// A call ended in an error, or the fill's wait for the relay ended: the watcher prints no line.
     Closed,
-}
-
-/// The first error of a fill's calls: its text, whether the watcher had taken the fill's word when [`Relay`] read
-/// the error, and whether the call wrote its request whole.
-struct Failure {
-    why: String,
-    taken: bool,
-    written: bool,
 }
 
 /// What the connection of a `fill` notes for its command: the connection itself, kept for the stream behind the
 /// standing fill, with the pattern and the session it was made under; the count of the owner's acknowledgments;
-/// and the first call error. [`Relay`] raises `sent` where the connection runs the hook of a call, so the cell's
-/// connection raises it behind the first request it wrote whole and ahead of the wait for that request's reply.
+/// and the first call error, paired with whether that call wrote its request whole. [`Relay`] raises `sent`
+/// where the connection runs the hook of a call, so the cell's connection raises it behind the first request it
+/// wrote whole and ahead of the wait for that request's reply.
 /// `word` is set once: the fill's watcher takes it ahead of its first write of a line, [`Relay`] closes it where
 /// a call ends in an error, and the fill closes it where its wait for the relay ends. The fill raises `lost` on
 /// the watcher's thread where the watcher ended with an error, behind which no relay can follow.
@@ -280,7 +272,7 @@ pub(super) struct Noted<C> {
     sent: AtomicBool,
     word: OnceLock<Word>,
     pub(super) lost: AtomicBool,
-    failed: RefCell<Option<Failure>>,
+    failed: RefCell<Option<(String, bool)>>,
 }
 
 impl<C> Noted<C> {
@@ -303,11 +295,6 @@ impl<C> Noted<C> {
         let (_, session) = under.as_ref().ok_or("the fill connected to no owner")?;
         session.ok_or_else(|| "the open record names no session".to_owned())
     }
-
-    /// `closed` closes the word where it is open, and returns whether the watcher had taken it.
-    fn closed(&self) -> bool {
-        *self.word.get_or_init(|| Word::Closed) == Word::Taken
-    }
 }
 
 /// `Relay` is the `Call` the standing fill sends through. Beside `streaming` it publishes the fill's one ask
@@ -318,9 +305,9 @@ impl<C> Noted<C> {
 ///
 /// The fill's stream sends refills through `Relay`. `Relay` calls the connection through [`Call::called`] and
 /// raises [`Noted::sent`] in the hook, so the flag stands while the first request awaits its reply and stays down
-/// where the connection ended ahead of that request. A call that ends in an error closes [`Noted::word`], and
-/// `Relay` records the first such error with what the word read and whether the hook ran. An error that the
-/// channel held ahead of the watcher's take, and that `Relay` reads behind it, finds the word taken.
+/// where the connection ended ahead of that request. A call that ends in an error closes [`Noted::word`] where it
+/// is open, and `Relay` records the first such error with whether the hook ran. An error that the channel held
+/// ahead of the watcher's take, and that `Relay` reads behind it, finds the word taken.
 struct Relay<'n, C> {
     noted: &'n Noted<C>,
     ask: Option<(At<'n>, u64, &'n AtomicU64)>,
@@ -351,13 +338,9 @@ impl<C: Call> Call for Relay<'_, C> {
             }
             Ok(_) => {}
             Err(why) => {
-                let taken = noted.closed();
+                let _ = noted.word.set(Word::Closed);
                 let mut failed = noted.failed.borrow_mut();
-                failed.get_or_insert_with(|| Failure {
-                    why: why.clone(),
-                    taken,
-                    written,
-                });
+                failed.get_or_insert_with(|| (why.clone(), written));
             }
         }
         reply
@@ -775,7 +758,7 @@ pub(super) fn filling_with<C: Call>(
             while !watcher.is_finished() && inside(clock(), limit_us) {
                 std::thread::sleep(WATCH);
             }
-            noted.closed();
+            let _ = noted.word.set(Word::Closed);
         }
         drop(ended);
         let relayed = watcher.map_or(Ok(false), |watcher| {
@@ -789,8 +772,9 @@ pub(super) fn filling_with<C: Call>(
         Ok(relayed) => relayed,
         Err(why) => return failed(&why),
     };
-    let failure = noted.failed.into_inner();
-    let cut = failure.filter(|failure| failure.taken && unanswered(&failure.why));
+    // The watcher relays only where it took the word, which a call's error ahead of that take would have closed:
+    // beside a relayed instant the error stands behind the take.
+    let cut = (noted.failed.into_inner()).filter(|(why, _)| unanswered(why));
     match (given.instant, standing, behind) {
         (None, 0, Err(why)) => failed(&why),
         (None, exit, _) => exit,
@@ -799,7 +783,7 @@ pub(super) fn filling_with<C: Call>(
             if let Err(why) = behind {
                 told(format_args!("{why}"));
             }
-            if cut.is_some_and(|cut| !cut.written) {
+            if cut.is_some_and(|(_, written)| !written) {
                 told(format_args!(
                     "the fill was cut behind its instant and ahead of a request: that call lost no reply"
                 ));
@@ -808,7 +792,7 @@ pub(super) fn filling_with<C: Call>(
         }
         (Some(_), 0, Err(why)) => failed(&why),
         (Some(_), 0, Ok(())) => {
-            failed("the fill sent every act and the owner stated no record of the instant")
+            failed("the fill sent every act and relayed no record of the instant inside its limit")
         }
         (Some(_), exit, _) => exit,
     }
