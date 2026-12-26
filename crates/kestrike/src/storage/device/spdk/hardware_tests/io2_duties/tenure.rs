@@ -18,16 +18,24 @@
 //!   adapter's pair in the host-local record, under the key of the attach that the seed writes, a cap, a command table
 //!   and an arena that carry the plan, with the buffers free that the open takes, an attach that a dry run takes, a clock
 //!   that reads, and no entry at the store's name in the state directory.
-//! - SEED-ONCE: the tenure makes the store's directory, by a create that refuses a taken name, directly ahead of the
-//!   client's open, and its watermark log, its shard and its volume record in it. An entry at the store's name refuses
-//!   the tenure, whatever it holds, so every tenure starts fresh and opens cold. The caller owes the tenure the store to
-//!   itself: no other code of this process opens a client over that directory until the tenure has returned, which is
-//!   behind the lane's end. This module's cases that open one keep to that by the order of their calls. No lock refuses
-//!   such a client over the same lock value, and its open can write an older watermark over a newer one. The owner lock
-//!   that the caller holds keeps out the processes that take it. Behind its create the module holds off no process that
-//!   does not take it. Such a process can replace the directory, or put a record in it that the open takes for the
-//!   store's own. A log or a record that it puts there between the look for that name and the rename that publishes it is
-//!   replaced by the rename.
+//! - SEED-ONCE: the tenure makes the store's directory itself, by a create that asks mode 0700 and refuses a taken
+//!   name, directly ahead of the client's open, and it refuses a state directory that holds an entry at the store's
+//!   name, whatever the entry holds. The module does these two things for a fresh store and no more. The client's open
+//!   then creates the watermark log in that directory, and the seed behind it the coverage page, the shard and the
+//!   volume record. For each of the four, the store's look for an absent name and its publication are two steps, the
+//!   publication is a rename that replaces what stands at the name, and the create then reports success. A writer
+//!   outside the store's locks that enters the directory between the tenure's create and the last of the four can
+//!   therefore put a log or a record at its name between the look and the rename, and the rename replaces it. The
+//!   tenure's create narrows that window and does not close it: the directory is not known to be empty at the open, and
+//!   a tenure starts fresh and opens cold only where no such writer came. A second client of this process over the same
+//!   directory is admitted: no lock of the file store refuses it, and its open can write an older watermark over a
+//!   newer one. Keeping one from the tenure's store directory while the tenure lives, from its call until its return,
+//!   is the duty of whoever holds the tenure's lock value, the `watch` hook of a case and its threads among them: that
+//!   hook runs on the tenure's thread while the tenure lives. No code holds that duty. Every return of the tenure, that
+//!   of a refused step and that of a cut that reads unproven among them, comes behind the lane's join and the client's
+//!   drop. The owner lock of the state directory, which the caller holds, keeps out the processes that take it. Behind
+//!   its create the module holds off no process that does not take it: such a process can replace the directory, or put
+//!   a log or a record in it that the open takes for the store's own.
 //! - PAIR-BEFORE-CONNECT: the connect starts the rig's driver only where the host-local record, read again there, holds
 //!   the pair that the adapter's driver issues as and the binding of the tenure's records.
 //! - PASS-OR-FAULT: a tenure whose duties stand at a bound of the plan's layout, its checkpoint slots spent among them,
@@ -330,8 +338,8 @@ where
 
 /// Makes the store's directory in the locked state directory by a create that refuses a taken name, so no store that
 /// came to the name behind the look of [`checked`] is adopted by the open behind it. That open takes the directory that
-/// it finds at the name and looks at no entry of it, and a process that takes no lock can still replace the directory,
-/// or write into it, ahead of the open.
+/// it finds at the name and does not ask that it is empty, and a process that takes no lock can still replace the
+/// directory, or write into it, ahead of the open.
 fn made(lock: &OwnerLock) -> Result<(), Cut> {
     let store = lock.directory().anchored().join(STORE_DIR);
     let made = std::fs::DirBuilder::new().mode(0o700).create(store);
