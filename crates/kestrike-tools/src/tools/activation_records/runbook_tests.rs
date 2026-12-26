@@ -246,7 +246,7 @@ fn a_header_table_without_its_two_column_head_is_refused() {
             "a table's head with no delimiter line",
         ),
     ]);
-    // The text's end closes a table as an empty line does, and an empty text holds no line 1.
+    // The text's end closes a table as an empty line does, and the empty text is refused at line 1.
     let bare = "line 3: a table's head with no delimiter line of `---` cells behind it";
     assert_eq!(
         read("# A runbook\n\n| Row | Content |\n"),
@@ -602,6 +602,7 @@ fn a_table_ahead_of_the_first_step_holds_its_heads_count_of_cells_in_each_line()
         ("| Status | DRAFT |", "| Highest  effect and overlays | none |", 7, "two blanks in a row outside a code span"),
         (lead, &second("| a read | {x} | 61 |\n"), 18, "`{` outside a code span"),
         (lead, &format!("{lead}\n| **Row** | **Content** |\n| --- | --- |\n| Revision | 5 |\n"), 16, "markup in a table's head"),
+        (lead, &format!("{lead}\n| `Row` | `Content` |\n| --- | --- |\n| Revision | 5 |\n"), 16, "markup in a table's head"),
         ("| Row | Content |\n| --- | --- |\n", "| Row | Content |\n| --- |\n", 4, &cells(1, 2)),
     ]);
 }
