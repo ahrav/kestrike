@@ -7,7 +7,7 @@
 # the builtin. A readonly shadowing function ends the lane with status 2. Code such a file ran before
 # the script keeps its effects.
 [[ :$SHELLOPTS: == *:posix:* ]] || POSIXLY_CORRECT=1
-\unset -f unset exit set shopt unalias printf && \unalias -a || {
+\unset -f unset exit set shopt unalias printf readonly && \unalias -a || {
   \printf 'rust-lane.sh: a function under the name of a builtin the lane runs does not unset\n' >&2 || :
   \exit 2
 }
