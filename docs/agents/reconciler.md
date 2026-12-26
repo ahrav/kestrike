@@ -19,7 +19,7 @@ kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new
 kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new --prior /etc/kestrike-reconciler/directory.json.kept.1646ccdc --prior-sha256 <the digest recorded for the kept copy>
-kestrike-reconciler install --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new --sha256 <the digest check printed> --lock /etc/kestrike-reconciler/directory.lock --directory /etc/kestrike-reconciler/directory.json
+kestrike-reconciler install --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new --sha256 <the digest check printed> --lock /run/lock/kestrike-directory.lock --directory /etc/kestrike-reconciler/directory.json
 ```
 
 `kestrike-reconciler --help`, or `-h`, prints the usage and this guide's

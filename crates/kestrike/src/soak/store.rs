@@ -1956,7 +1956,8 @@ fn unguarded(
     ///
     /// The sweep removes the entry under the log's exact staging name that is a file of the sweep's user with
     /// one link, no longer than the longest log file, and that is empty, a watermark with no mark, or a
-    /// watermark with marks that the adjacent log accounts for. The sweep keeps every other entry
+    /// watermark with marks beside a log that loads and, for a converted stage, holds the same marks in the same
+    /// slot count. The sweep keeps every other entry
     /// whose name reads as a staging name of the log's, another spelling of it among them. The look holds the
     /// entry's user to the user of the store's records and counts an entry it cannot read as kept. It syncs
     /// nothing: the look counts a marked entry that the adjacent log accounts for as removed, and the sweep keeps the

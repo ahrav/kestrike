@@ -1100,10 +1100,10 @@ impl Fleet<'_> {
             let fenced = ended && (marked || late || !rising);
             let Some(serving) = here.filter(|_| !fenced) else {
                 if fenced {
-                    if risen && !rising && !marked && !opened {
-                        self.opened(live, at);
+                    let opens = risen && !rising && !marked && !opened;
+                    if !opens || self.opened(live, at) {
+                        self.brought_up(at, tenure, super::BringUp::Fenced);
                     }
-                    self.brought_up(at, tenure, super::BringUp::Fenced);
                 }
                 self.rises.remove(index);
                 self.restart_risen(at, tenure, false);

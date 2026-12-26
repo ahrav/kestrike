@@ -64,7 +64,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   and is not a recorded holder's entry, which raises `RecordedHolderHold` in its place, not one of an `unheld` or
   `unverified` withdrawal or of a recovery check `unheld`, which raises none, and not the diagnostic entry of an
   unknown bump, which reads `RestartHeld` while its host reads live. For every other host the planner reads any entry
-  of the host's last accepted report for the shard and active volume that is a device hold, at whatever tenure: the
+  of the host's last accepted report for the shard and active volume that is a device hold, at whatever tenure, but a
+  sealed refusal of a restart whose check is `bump` or `coverage`, a step of the store: the
   `host` of a row in state `Enrolling` (`enroll`), and on a row in state `NoCandidate` a host with a live attach in
   the active volume's record (DEVICE-HOLD-GUARD) or every candidate left to the shard (`choose`). Another host's hold
   prints ahead of the owner's side, so a row can read this blocker beside an owner's entry that raises
@@ -90,7 +91,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   device seam did not mint behind the bump (`single_reach_check` in `failover/report/recovery.rs`). The routes from
   here to the end of this Action are for the entry of the owner the shard record names: step L1, RB-blocker step 3, a held owner on a live host and step
   D2 each read the record's owner. The planner raises the blocker for another host as well, on any held entry of
-  that host's last accepted report for the shard and active volume that is a device hold, a check
+  that host's last accepted report for the shard and active volume that is a device hold and no sealed refusal with
+  the check `bump` or `coverage`, a check
   `recorded-holder` of kind `lineage` included (`holds_device` and `device_hold` in
   `failover/zone_loop/plan.rs`). For a holding host other than the owner, read its entry and its check and record them
   as this step's first Deviation directs, whatever the owner's entry reads and before a route below leaves this

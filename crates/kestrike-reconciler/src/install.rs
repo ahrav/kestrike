@@ -38,7 +38,7 @@ pub enum Name {
     First,
 }
 
-pub trait Disk {
+pub trait Placing {
     fn sync(&mut self, file: &File, _step: Step) -> io::Result<()> {
         file.sync_all()
     }
@@ -54,7 +54,7 @@ pub trait Disk {
 
 pub struct Real;
 
-impl Disk for Real {}
+impl Placing for Real {}
 
 fn link(file: &File, directory: &File, name: &OsStr) -> io::Result<()> {
     let from = CString::new(format!("/proc/thread-self/fd/{}", file.as_raw_fd()))?;
@@ -287,11 +287,11 @@ fn linked(
     file: &File,
     suffix: &str,
     kind: Name,
-    disk: &mut impl Disk,
+    placing: &mut impl Placing,
 ) -> Result<OsString, String> {
     for attempt in 0..NAMES {
         let name = suffixed(&place.name, suffix, attempt);
-        match disk.link(file, &place.directory, &name, kind) {
+        match placing.link(file, &place.directory, &name, kind) {
             Ok(()) if names(place, file, &name) => return Ok(name),
             Ok(()) => {
                 let shown = place.parent.join(&name);
@@ -311,32 +311,32 @@ fn linked(
     ))
 }
 
-fn keep(place: &Place, former: &[u8], disk: &mut impl Disk) -> Result<Kept, String> {
+fn keep(place: &Place, former: &[u8], placing: &mut impl Placing) -> Result<Kept, String> {
     let text = |error: io::Error| error.to_string();
     let digest = sha256_hex(former);
     let file = written(place, former).map_err(text)?;
-    disk.sync(&file, Step::Kept).map_err(text)?;
+    placing.sync(&file, Step::Kept).map_err(text)?;
     let suffix = format!(".kept.{}", &digest[..8]);
-    let name = linked(place, &file, &suffix, Name::Kept, disk)?;
+    let name = linked(place, &file, &suffix, Name::Kept, placing)?;
     let path = place.parent.join(name);
     Ok(Kept { path, digest })
 }
 
-fn put(place: &Place, new: &File, first: bool, disk: &mut impl Disk) -> Result<(), String> {
+fn put(place: &Place, new: &File, first: bool, placing: &mut impl Placing) -> Result<(), String> {
     if first {
-        let linked = disk.link(new, &place.directory, &place.name, Name::First);
+        let linked = placing.link(new, &place.directory, &place.name, Name::First);
         return linked.map_err(|error| error.to_string());
     }
     let suffix = format!(".install.{}", std::process::id());
-    let stage = linked(place, new, &suffix, Name::Stage, disk)?;
-    let renamed = disk.rename(&place.directory, &stage, &place.name);
+    let stage = linked(place, new, &suffix, Name::Stage, placing)?;
+    let renamed = placing.rename(&place.directory, &stage, &place.name);
     if renamed.is_err() && names(place, new, &stage) {
         let _ = fs::remove_file(place.at(&stage));
     }
     renamed.map_err(|error| error.to_string())
 }
 
-pub fn install(order: &Order<'_>, disk: &mut impl Disk) -> Result<Installed, Stopped> {
+pub fn install(order: &Order<'_>, placing: &mut impl Placing) -> Result<Installed, Stopped> {
     let target = config::target(order.config)
         .map_err(|error| Stopped::Refused(None, Refused::Config(error)))?;
     let configured = target.directory.clone();
@@ -411,7 +411,7 @@ pub fn install(order: &Order<'_>, disk: &mut impl Disk) -> Result<Installed, Sto
     })?;
     let kept = match &copied {
         Some(former) => {
-            let kept = keep(&place, former, disk);
+            let kept = keep(&place, former, placing);
             Some(kept.map_err(|error| unplaced("the copy of the former file", error, None))?)
         }
         None => None,
@@ -419,9 +419,11 @@ pub fn install(order: &Order<'_>, disk: &mut impl Disk) -> Result<Installed, Sto
     let made = kept.as_ref();
     let new = written(&place, &bytes)
         .map_err(|error| unplaced("the write of the new file", text(error), made))?;
-    disk.sync(&new, Step::New)
+    placing
+        .sync(&new, Step::New)
         .map_err(|error| unplaced("the sync of the new file", text(error), made))?;
-    disk.sync(&place.directory, Step::Entries)
+    placing
+        .sync(&place.directory, Step::Entries)
         .map_err(|error| {
             unplaced(
                 "the sync of the directory ahead of the placing",
@@ -429,7 +431,7 @@ pub fn install(order: &Order<'_>, disk: &mut impl Disk) -> Result<Installed, Sto
                 made,
             )
         })?;
-    put(&place, &new, first, disk)
+    put(&place, &new, first, placing)
         .map_err(|error| unplaced("the placing of the new file", error, made))?;
     let unconfirmed = |cause: String, kept| Stopped::Unconfirmed {
         configured: configured.clone(),
@@ -440,7 +442,7 @@ pub fn install(order: &Order<'_>, disk: &mut impl Disk) -> Result<Installed, Sto
         let cause = "another file than that one stands at the name now";
         return Err(unconfirmed(cause.to_owned(), kept));
     }
-    if let Err(error) = disk.sync(&place.directory, Step::Placed) {
+    if let Err(error) = placing.sync(&place.directory, Step::Placed) {
         let cause = format!(
             "the sync of its directory failed: {error}; a crash can still leave what stood there"
         );

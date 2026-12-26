@@ -10,7 +10,7 @@ use kestrike::failover::records::Host;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 use serde_json::{Value, json};
 
-use super::{Disk, Installed, Name, Order, Real, Step, Stopped, install};
+use super::{Installed, Name, Order, Placing, Real, Step, Stopped, install};
 use crate::check::{Change, Prior, Refused, Words};
 use crate::fixture::{DIRECTORY, Scratch};
 use crate::state::LockedState;
@@ -50,7 +50,7 @@ impl Recorded {
     }
 }
 
-impl Disk for Recorded {
+impl Placing for Recorded {
     fn sync(&mut self, file: &File, step: Step) -> io::Result<()> {
         self.note(format!("sync {step:?}"), file)?;
         Real.sync(file, step)
@@ -138,10 +138,10 @@ impl Site {
         candidate: &Path,
         sha256: &str,
         words: &Words,
-        disk: &mut impl Disk,
+        placing: &mut impl Placing,
     ) -> Result<Installed, Stopped> {
         let _unforked = Unforked::new();
-        self.install_held(candidate, sha256, words, disk)
+        self.install_held(candidate, sha256, words, placing)
     }
 
     fn install_held(
@@ -149,9 +149,9 @@ impl Site {
         candidate: &Path,
         sha256: &str,
         words: &Words,
-        disk: &mut impl Disk,
+        placing: &mut impl Placing,
     ) -> Result<Installed, Stopped> {
-        install(&self.order(candidate, sha256, words), disk)
+        install(&self.order(candidate, sha256, words), placing)
     }
 
     fn kept(&self, former: &Path, attempt: u32) -> PathBuf {
@@ -212,7 +212,7 @@ fn an_install_writes_and_syncs_the_kept_copy_and_the_new_file_ahead_of_the_renam
     let (kept, was) = (site.kept(&site.configured, 0), sha256sum(&site.configured));
     let before = (place(&candidate), place(&site.configured));
     let (lock, parent) = (site.lock.clone(), site.scratch.path().to_owned());
-    let mut disk = Recorded::hooked(move |call| {
+    let mut placing = Recorded::hooked(move |call| {
         assert!(
             held_elsewhere(&lock),
             "{call}: the lock file's lock is free"
@@ -224,13 +224,13 @@ fn an_install_writes_and_syncs_the_kept_copy_and_the_new_file_ahead_of_the_renam
         Ok(())
     });
     let installed = site
-        .install(&candidate, &digest, &Words::default(), &mut disk)
+        .install(&candidate, &digest, &Words::default(), &mut placing)
         .unwrap();
-    assert_eq!(disk.calls, ORDER);
+    assert_eq!(placing.calls, ORDER);
     let (new, directory) = (place(&site.configured), place(site.scratch.path()));
     let copy = place(&kept);
     assert_eq!(
-        disk.files,
+        placing.files,
         [copy, copy, new, directory, new, directory, directory],
         "the file each call reached, read from the entries behind the install"
     );
@@ -292,11 +292,11 @@ fn a_digest_other_than_the_candidate_s_bytes_stops_the_install_ahead_of_every_wr
     let other = format!("{}{last}", &digest[..63]);
     let before = site.entries();
     let refused = |sha256: &str, read: &str| {
-        let mut disk = Recorded::new();
+        let mut placing = Recorded::new();
         let stopped = site
-            .install(&candidate, sha256, &Words::default(), &mut disk)
+            .install(&candidate, sha256, &Words::default(), &mut placing)
             .unwrap_err();
-        assert!(disk.calls.is_empty(), "{:?}", disk.calls);
+        assert!(placing.calls.is_empty(), "{:?}", placing.calls);
         assert_eq!(stopped.code(), 7, "{stopped}");
         assert_eq!(
             stopped.to_string(),
@@ -323,11 +323,11 @@ fn a_candidate_rewritten_behind_its_read_leaves_the_approved_bytes_at_the_config
     let (candidate, digest) = site.candidate(raised);
     let inode = place(&candidate);
     let rewritten = candidate.clone();
-    let mut disk = Recorded::hooked(move |call| match call {
+    let mut placing = Recorded::hooked(move |call| match call {
         "sync Entries" => fs::write(&rewritten, "other bytes"),
         _ => Ok(()),
     });
-    let installed = site.install(&candidate, &digest, &Words::default(), &mut disk);
+    let installed = site.install(&candidate, &digest, &Words::default(), &mut placing);
     assert!(installed.is_ok(), "{:?}", installed.err());
     assert_eq!(
         place(&candidate),
@@ -349,9 +349,9 @@ fn a_configured_file_replaced_behind_the_check_is_refused_by_succession_and_stay
         directory["host_roles_max"] = json!(11);
     });
     let before = site.entries();
-    let mut disk = Recorded::new();
+    let mut placing = Recorded::new();
     let stopped = site
-        .install(&candidate, &digest, &words, &mut disk)
+        .install(&candidate, &digest, &words, &mut placing)
         .unwrap_err();
     assert!(
         matches!(
@@ -371,7 +371,7 @@ fn a_configured_file_replaced_behind_the_check_is_refused_by_succession_and_stay
             && text.ends_with(&ends),
         "{text}"
     );
-    assert!(disk.calls.is_empty(), "{:?}", disk.calls);
+    assert!(placing.calls.is_empty(), "{:?}", placing.calls);
     assert!(site.entries() == before, "an entry changed");
 }
 
@@ -388,9 +388,9 @@ fn a_destination_other_than_the_approved_one_stops_the_install_ahead_of_the_lock
     let _unforked = Unforked::new();
     let holder = File::open(&site.lock).unwrap();
     holder.try_lock().unwrap();
-    let mut disk = Recorded::new();
+    let mut placing = Recorded::new();
     let stopped = site
-        .install_held(&candidate, &digest, &words, &mut disk)
+        .install_held(&candidate, &digest, &words, &mut placing)
         .unwrap_err();
     assert_eq!(stopped.code(), 2, "{stopped}");
     assert_eq!(
@@ -401,7 +401,7 @@ fn a_destination_other_than_the_approved_one_stops_the_install_ahead_of_the_lock
             site.configured.display()
         )
     );
-    assert!(disk.calls.is_empty() && site.entries() == before);
+    assert!(placing.calls.is_empty() && site.entries() == before);
 }
 
 #[test]
@@ -414,9 +414,9 @@ fn a_lock_that_another_open_holds_stops_the_install_and_its_release_lets_it_thro
         let _unforked = Unforked::new();
         let holder = File::open(&held).unwrap();
         holder.try_lock().unwrap();
-        let mut disk = Recorded::new();
+        let mut placing = Recorded::new();
         let stopped = site
-            .install_held(&candidate, &digest, &words, &mut disk)
+            .install_held(&candidate, &digest, &words, &mut placing)
             .unwrap_err();
         assert_eq!(stopped.code(), 6, "{stopped}");
         assert_eq!(
@@ -427,7 +427,7 @@ fn a_lock_that_another_open_holds_stops_the_install_and_its_release_lets_it_thro
                 site.configured.display()
             )
         );
-        assert!(disk.calls.is_empty(), "{:?}", disk.calls);
+        assert!(placing.calls.is_empty(), "{:?}", placing.calls);
         assert!(site.entries() == before, "an entry changed");
     }
     let installed = site.install(&candidate, &digest, &words, &mut Recorded::new());
@@ -514,9 +514,9 @@ fn a_step_that_fails_up_to_the_placing_leaves_the_former_file_and_a_second_run_g
         let (candidate, digest) = site.candidate(raised);
         let former = fs::read(&site.configured).unwrap();
         let words = Words::default();
-        let mut disk = Recorded::failing(at);
+        let mut placing = Recorded::failing(at);
         let stopped = site
-            .install(&candidate, &digest, &words, &mut disk)
+            .install(&candidate, &digest, &words, &mut placing)
             .unwrap_err();
         assert_eq!(stopped.code(), 9, "{at}: {stopped}");
         let copied = ORDER.iter().position(|step| step == at).unwrap() > 1;
@@ -536,7 +536,7 @@ fn a_step_that_fails_up_to_the_placing_leaves_the_former_file_and_a_second_run_g
             ),
             "{at}"
         );
-        assert_eq!(disk.calls.last().map(String::as_str), Some(*at));
+        assert_eq!(placing.calls.last().map(String::as_str), Some(*at));
         assert_eq!(fs::read(&site.configured).unwrap(), former, "{at}");
         assert_eq!(sha256sum(&candidate), digest, "{at}");
         let staged = site
@@ -544,16 +544,16 @@ fn a_step_that_fails_up_to_the_placing_leaves_the_former_file_and_a_second_run_g
             .into_iter()
             .any(|(name, ..)| name.to_string_lossy().contains(".install."));
         assert!(!staged, "{at}: a staging name stays behind");
-        let mut disk = Recorded::new();
+        let mut placing = Recorded::new();
         let installed = site
-            .install(&candidate, &digest, &words, &mut disk)
+            .install(&candidate, &digest, &words, &mut placing)
             .unwrap();
         let published = ORDER.iter().position(|step| step == at).unwrap() > 1;
         let mut expected = ORDER.to_vec();
         if published {
             expected.insert(1, "link Kept");
         }
-        assert_eq!(disk.calls, expected, "{at}");
+        assert_eq!(placing.calls, expected, "{at}");
         assert_eq!(sha256sum(&site.configured), digest, "{at}");
         let kept = installed.kept.unwrap();
         let numbered = site.kept(&kept.path, u32::from(published));
@@ -561,7 +561,7 @@ fn a_step_that_fails_up_to_the_placing_leaves_the_former_file_and_a_second_run_g
         assert_eq!(fs::read(&kept.path).unwrap(), former, "{at}");
         assert_eq!(
             place(&kept.path),
-            disk.files[0],
+            placing.files[0],
             "{at}: the copy this run wrote and synced"
         );
     }
@@ -575,9 +575,9 @@ fn a_sync_that_fails_behind_the_placing_reports_the_new_file_in_place_and_a_seco
     let was = sha256sum(&site.configured);
     let former = fs::read(&site.configured).unwrap();
     let words = Words::default();
-    let mut disk = Recorded::failing("sync Placed");
+    let mut placing = Recorded::failing("sync Placed");
     let stopped = site
-        .install(&candidate, &digest, &words, &mut disk)
+        .install(&candidate, &digest, &words, &mut placing)
         .unwrap_err();
     assert_eq!(stopped.code(), 10, "{stopped}");
     assert_eq!(
@@ -589,15 +589,15 @@ fn a_sync_that_fails_behind_the_placing_reports_the_new_file_in_place_and_a_seco
             kept.display()
         )
     );
-    assert_eq!(disk.calls, ORDER);
+    assert_eq!(placing.calls, ORDER);
     assert_eq!(sha256sum(&site.configured), digest);
     assert_eq!(fs::read(&kept).unwrap(), former);
-    let mut disk = Recorded::new();
+    let mut placing = Recorded::new();
     let again = site
-        .install(&candidate, &digest, &words, &mut disk)
+        .install(&candidate, &digest, &words, &mut placing)
         .unwrap();
     assert_eq!(again.checked.change, Change::Repeats(2));
-    assert_eq!(disk.calls, ORDER);
+    assert_eq!(placing.calls, ORDER);
     assert_eq!(sha256sum(&site.configured), digest);
 }
 
@@ -608,23 +608,23 @@ fn a_first_file_goes_in_place_only_where_no_entry_stands_at_the_configured_name(
     fs::remove_file(&site.configured).unwrap();
     let words = Words::default();
     let configured = site.configured.clone();
-    let mut disk = Recorded::hooked(move |call| match call {
+    let mut placing = Recorded::hooked(move |call| match call {
         "link First" => fs::write(&configured, "arrived"),
         _ => Ok(()),
     });
     let stopped = site
-        .install(&candidate, &digest, &words, &mut disk)
+        .install(&candidate, &digest, &words, &mut placing)
         .unwrap_err();
     assert_eq!(stopped.code(), 9, "{stopped}");
     let first = ["sync New", "sync Entries", "link First"];
-    assert_eq!(disk.calls, first);
+    assert_eq!(placing.calls, first);
     assert_eq!(fs::read(&site.configured).unwrap(), b"arrived");
     fs::remove_file(&site.configured).unwrap();
-    let mut disk = Recorded::new();
+    let mut placing = Recorded::new();
     let installed = site
-        .install(&candidate, &digest, &words, &mut disk)
+        .install(&candidate, &digest, &words, &mut placing)
         .unwrap();
-    assert_eq!(disk.calls, [&first[..], &["sync Placed"]].concat());
+    assert_eq!(placing.calls, [&first[..], &["sync Placed"]].concat());
     assert!(matches!(installed.checked.change, Change::First(_)));
     assert_eq!(installed.kept, None);
     assert_eq!(sha256sum(&site.configured), digest);
@@ -770,8 +770,8 @@ fn a_former_file_that_others_may_read_is_kept_under_a_repair_word_and_one_they_m
             );
             assert!(crate::check::check(&site.config, &candidate, &words).is_ok());
             let before = site.entries();
-            let mut disk = Recorded::new();
-            let installed = site.install(&candidate, &digest, &words, &mut disk);
+            let mut placing = Recorded::new();
+            let installed = site.install(&candidate, &digest, &words, &mut placing);
             match kept_mode {
                 Some(kept_mode) => {
                     let kept = installed.unwrap().kept.unwrap().path;
@@ -791,7 +791,7 @@ fn a_former_file_that_others_may_read_is_kept_under_a_repair_word_and_one_they_m
                         stopped.to_string().starts_with(opens),
                         "{repair}: {stopped}"
                     );
-                    assert!(disk.calls.is_empty(), "{repair}: {:?}", disk.calls);
+                    assert!(placing.calls.is_empty(), "{repair}: {:?}", placing.calls);
                     assert!(site.entries() == before, "{repair}: an entry changed");
                 }
             }
@@ -848,8 +848,8 @@ fn a_directory_file_placed_in_the_state_directory_is_refused_and_one_beside_a_lo
         directory: &watermark,
         ..site.order(&candidate, &digest, &uncompared)
     };
-    let mut disk = Recorded::new();
-    let stopped = install(&order, &mut disk).unwrap_err();
+    let mut placing = Recorded::new();
+    let stopped = install(&order, &mut placing).unwrap_err();
     assert_eq!(stopped.code(), 2, "{stopped}");
     let opens = format!(
         "configuration field \"directory\": its file stands in the state directory {} or is reached through it, \
@@ -857,7 +857,7 @@ fn a_directory_file_placed_in_the_state_directory_is_refused_and_one_beside_a_lo
         state.display()
     );
     assert!(stopped.to_string().starts_with(&opens), "{stopped}");
-    assert!(disk.calls.is_empty(), "{:?}", disk.calls);
+    assert!(placing.calls.is_empty(), "{:?}", placing.calls);
     assert_eq!(fs::read(&watermark).unwrap(), marks);
     let names: Vec<_> = fs::read_dir(&state)
         .unwrap()
@@ -889,7 +889,7 @@ fn a_parent_path_that_comes_to_name_another_directory_is_not_reported_as_install
         sha256sum(&second.join("directory.json")),
     );
     let (swapped, target) = (link.clone(), second.clone());
-    let mut disk = Recorded::hooked(move |call| match call {
+    let mut placing = Recorded::hooked(move |call| match call {
         "sync Entries" => {
             fs::remove_file(&swapped)?;
             std::os::unix::fs::symlink(&target, &swapped)
@@ -902,7 +902,7 @@ fn a_parent_path_that_comes_to_name_another_directory_is_not_reported_as_install
         ..site.order(&candidate, &digest, &words)
     };
     let unforked = Unforked::new();
-    let stopped = install(&order, &mut disk).unwrap_err();
+    let stopped = install(&order, &mut placing).unwrap_err();
     drop(unforked);
     assert_eq!(stopped.code(), 10, "{stopped}");
     let names = format!(
@@ -917,6 +917,6 @@ fn a_parent_path_that_comes_to_name_another_directory_is_not_reported_as_install
     assert_eq!(after, untouched, "the directory the path names now");
     assert_eq!(sha256sum(&first.join("directory.json")), digest);
     let directory = place(&first);
-    assert_eq!(disk.files[3], directory, "sync Entries");
-    assert_eq!(disk.files[6], directory, "sync Placed");
+    assert_eq!(placing.files[3], directory, "sync Entries");
+    assert_eq!(placing.files[6], directory, "sync Placed");
 }

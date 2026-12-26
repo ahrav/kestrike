@@ -814,12 +814,16 @@ mod init {
         assert_eq!(binary(&["init".as_ref()]).status.code(), Some(2));
     }
 
+    const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       \
+        kestrike-reconciler run --config <file>\n       \
+        kestrike-reconciler verdict --config <file>\n       \
+        kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] \
+        [--retire <host>]... [--uncompared]\n       \
+        kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
+        --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n";
+
     #[test]
     fn help_prints_the_usage_and_the_guide_s_path_on_standard_output_and_exits_0() {
-        let usage = "usage: kestrike-reconciler init --config <file>\n       \
-                     kestrike-reconciler run --config <file>\n       \
-                     kestrike-reconciler verdict --config <file>\n       \
-                     kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n";
         let guide = "docs/agents/reconciler.md";
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert!(root.join(guide).is_file(), "{guide}");
@@ -829,7 +833,7 @@ mod init {
             assert!(output.stderr.is_empty(), "{word}: {output:?}");
             assert_eq!(
                 String::from_utf8_lossy(&output.stdout),
-                format!("{usage}guide: {guide} (in the source repository)\n"),
+                format!("{USAGE}guide: {guide} (in the source repository)\n"),
                 "{word}"
             );
             let followed = binary(&[word.as_ref(), "init".as_ref()]);
@@ -837,7 +841,7 @@ mod init {
             assert!(followed.stdout.is_empty(), "{word} init: {followed:?}");
             assert_eq!(
                 stderr(&followed),
-                format!("kestrike-reconciler: expected no argument after `{word}`\n{usage}"),
+                format!("kestrike-reconciler: expected no argument after `{word}`\n{USAGE}"),
                 "{word} init"
             );
         }
@@ -875,14 +879,7 @@ mod init {
         assert!(output.stdout.is_empty());
         assert_eq!(
             stderr(&output),
-            "kestrike-reconciler: expected `--config <file>` after the command\n\
-             usage: kestrike-reconciler init --config <file>\n       \
-             kestrike-reconciler run --config <file>\n       \
-             kestrike-reconciler verdict --config <file>\n       \
-             kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 \
-             <digest>] [--retire <host>]... [--uncompared]\n       \
-             kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
-             --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n"
+            format!("kestrike-reconciler: expected `--config <file>` after the command\n{USAGE}")
         );
     }
 
