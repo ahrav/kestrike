@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and its deploy gate admits no planned restart, handoff or host move; all resume when it is cleared. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -167,8 +167,8 @@ stays `Enrolling` in that phase until the hold clears.
   names, who decides nothing new by this text.
   Then, where the run changes the flag, set `zone_hold` to `true` (or `false`) as
   [editing the directory file](README.md#editing-the-directory-file) states: its commands run the reconciler's
-  `check` on the new file ahead of the rename, and the run goes on to the rename only where `check` exits 0 and
-  its line names the `version` raised by one and `zone_hold` alone.
+  `check` on the new file ahead of its `install`, and the run goes on to `install` only where `check` exits 0
+  and its first line names the `version` raised by one and `zone_hold` alone.
 - **Expected invariant:** the next document reads the new `directory_version` and `holds.operator`. After a run
   that wrote nothing, the document reads the `directory_version` the run found and `holds.operator` as the run
   read the flag.

@@ -95,7 +95,7 @@ pub(super) fn cases() -> Vec<Case> {
                         expected: format!("Error: Temporal property {prop} was violated."),
                         ..lifecycle(name, settings, &[], None) });
     }
-    let mutations: [(&str, &Settings, &str, &str, &str); 12] = [
+    let mutations: [(&str, &Settings, &str, &str, &str); 13] = [
         ("publish-missing-range", &none, "PublishedComplete",
          "Complete == \\A w \\in Ranges : ws[1][w] = \"written\"", "Complete == ws[1][0] = \"written\""),
         ("duplicate-credit", &none, "PublishedComplete",
@@ -107,6 +107,9 @@ pub(super) fn cases() -> Vec<Case> {
         ("publish-revoked", &revocation, "PublishedComplete",
          "/\\ o.stage = \"ready\" /\\ Complete /\\ ~o.conflict /\\ ~o.revoked /\\ ~o.lost",
          "/\\ o.stage = \"ready\" /\\ Complete /\\ ~o.conflict /\\ ~o.lost"),
+        ("publish-lost", &loss, "PublishedComplete",
+         "/\\ o.stage = \"ready\" /\\ Complete /\\ ~o.conflict /\\ ~o.revoked /\\ ~o.lost",
+         "/\\ o.stage = \"ready\" /\\ Complete /\\ ~o.conflict /\\ ~o.revoked"),
         ("unverified-chunk", &read, "ChunksVerified",
          "/\\ r.phase = \"reading\" /\\ (r.chunks + 1) \\in r.done",
          "/\\ r.phase = \"reading\" /\\ r.chunks < Chunks"),
