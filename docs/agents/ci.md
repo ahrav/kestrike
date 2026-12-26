@@ -61,7 +61,21 @@ Pull requests and pushes to `main` run, in dependency order:
    handler does, or when the record holds no row of one of the five, and
    the message names that process's figures; credit refuses the same
    records, and a lane script that declares no `LIBRARY_TREE_PEAK_MIB`
-   is a gap of a completed workspace receipt. The two bounds sum to
+   is a gap of a completed workspace receipt. Credit also holds the
+   rows of the five patterns to the run by file name: a row whose
+   executable no `Running` line of the bound `run.txt` names, an
+   executable of those lines that one of the patterns matches and no
+   row names, a name whose rows and `Running` lines differ in number,
+   and a receipt that binds no `run.txt` are each such a gap. A record
+   of another run that holds the same names in the same numbers passes
+   this rule. An empty `UNIT_TEST_PROCESSES` fails the lane and is a
+   gap at credit. Credit reads the lane's four settings
+   for the workspace job alone, and a line of the script that holds a
+   second assignment of one, in the forms that `assigned` of the
+   verifier counts, is a fault of that job's credit. The script makes
+   the four settings and `MOUNT_CASE` read-only behind their
+   declarations, so a later write of one in any form ends the lane.
+   The two bounds sum to
    11264 MiB, 1024 MiB under the 12288 MiB at which a build runner's
    service ends a step, so a full test process and the largest process
    it starts fit a runner together. The tree's figure also holds each
@@ -73,12 +87,17 @@ Pull requests and pushes to `main` run, in dependency order:
    an aarch64 host on 2026-12-22, where the test process itself read
    2,972 to 3,441 MiB in seven runs; the entry of 2026-12-23 under
    "Judges and receipts" in `docs/DECISIONS.md` holds the measurement.
-   A test executable of the `kestrike` crate that the runner started
-   fixes glibc's trim threshold at 128 KiB at its start, behind which
+   A test executable of the `kestrike` crate fixes glibc's trim
+   threshold at 128 KiB at its start where `PEAK_RSS_OWN` and
+   `PEAK_RSS_RUNNER` are set, the process that `PEAK_RSS_RUNNER` names
+   is its parent and its C library is glibc, behind which
    the process of `net_unit` read 2,257 and 2,357 MiB in two runs of
-   the whole executable and 2,517 MiB in one whole run of the lane on
-   2026-12-23, 1,579 MiB under the bound; the entry of the same date
-   under "Tests" holds that measurement.
+   the whole executable, which the entry of 2026-12-23 under "Tests"
+   holds, and 2,518 MiB, 1,578 MiB under the bound, in one whole run
+   of the lane on the same day. That run of the lane used four Cargo
+   jobs at the commit that added the setting, its record's row of
+   `net_unit` holds 2,577,500 KiB as the process's own peak, and it
+   ended at exit 1 on two other suites.
    Where
    `bash scripts/tool.sh peak-rss holds "$EVIDENCE"` exits 0 inside 30 seconds,
    the lane has the runner start each test binary in a Landlock domain
@@ -3834,9 +3853,8 @@ later in the loop's body, or one in a compound assignment's target, reads by
 its place in the text. The
 cases read
 `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
-beside the cell's sources, and those two are the scan's scope. Cases of other
-modules of the library's test process start children with no spawn guard. A
-child that such a case forks outside the guard while a cell case holds a
+beside the cell's sources. A
+child that a case forks outside the guard while a cell case holds a
 ledger open inherits a reference to the ledger's open file description. The
 lock belongs to that description, so the reference keeps the ledger locked
 behind the cell case's close of its descriptor, whether the case took the lock
@@ -3844,7 +3862,88 @@ ahead of the fork or behind it. The child drops its reference where it
 executes (the descriptor is close-on-exec), closes the descriptor or exits,
 and the lock ends with the last reference. So a cell case that closes a ledger
 and opens it again
-meanwhile reads `the ledger has another writer`. The scan's cases are cases of
+meanwhile reads `the ledger has another writer`.
+
+The scanner has three readings of syntax and reads a source under one of
+them: the cell's, for each source of the cell's directory outside its two
+binding forms; the cell's with its form, for those two forms, which adds the
+guard parameter's credit to the cell's rules; and the library's, for every
+other Rust source under `crates/kestrike/src/`. The library case,
+`every_process_start_in_the_library_s_sources_outside_the_cell_has_its_credit_or_its_row`
+of the cases' `library.rs`, holds those other sources to the same rule. The
+library reading gives a guard parameter no credit, fails as the cell's does on
+the name `_spawn_guard` and on a wildcard `let` of the guard helper, and
+differs from the cell's in five rules:
+
+- It reads a `spawn`, `output` or `status` method call with no argument, and a
+  path call that ends in one of those names, as a start only in a source whose
+  tokens write `process::Command`, `process::{`, `process::*` or `process as`.
+  A source that writes none of them and takes a command from a function of
+  another file, or under a name another item gives it, has that command's
+  start unread.
+- It passes a name of the cell reading's list of calls, as `fork`, `unshare`
+  or `syscall`, where the name stands behind one `.`, behind `fn` or `mod`
+  outside an `extern` block, or ahead of `::`, and it passes `kept_threads`
+  ahead of `::` and an identifier other than `child` or `self`. A call
+  written `libc::fork()`, a bare `fork()`, a `use` item's leaf of that name
+  and a binding of that name read as starts.
+- Where no guard is held, it credits to the spawner a call that names the
+  spawner's type with `spawn` or `spawn_under`, or whose path ends in
+  `exact_child::run`, in place of the whole path the cell's reading asks for.
+  It reports `mod`, `as`, `type`, `struct`, `enum` or `union` ahead of
+  `exact_child` or `ExactChild`, since such a word declares that name or gives
+  it to another item; the spawner's own two declarations stand in rows.
+- It credits a start to the one-case child in two places. The first is behind
+  a statement `crate::exact_child::child_only();`, written by that whole path
+  with no argument and no attribute, in the outermost block of the function,
+  closure or async block that holds the start, or of a closure or async block
+  of the same function around it. The second is in a closure that is the last
+  argument of a call the reading reads as the spawner's `run`. `child_only`
+  panics unless the process has the marker that the spawner sets in a case's
+  child, and such a child runs one case, so a process it forks, a thread that
+  takes a descriptor table of its own and a command it spawns hold references
+  to that case's descriptors alone. A start among a macro's tokens, one in a
+  named function inside the function that holds the statement, and one ahead
+  of the statement take no such credit.
+- It names the literal of an `include!` it reads as an item and of a reported
+  `path` attribute in the start's token.
+
+Each start the library reading leaves uncredited stands in a row of `LEFT` in
+`library.rs`: the source, the token, the count of such starts in the source
+and the reason they stand. The case fails where a source's uncredited starts
+of a token have no row or another count than their row's, where a row has no
+such start, where two rows name one source and token, and where a row has no
+reason. A row whose reason is that the walk reads the included file must name,
+from its source's directory, a source the walk read. The count holds the
+number of starts and not their lines, and a reason is prose that a reader
+checks against the source: the case reads no caller of a production start and
+no process a source's cases run in. The cell's own sources stay with the
+cell's case and its two readings.
+
+The library reading has these limits:
+
+- a `child_only` statement in one branch of a closure whose body is a bare
+  `if` or `match` credits a start in another branch of that closure;
+- a closure of a `const` or `static` item written inside a block takes the
+  credit of a `child_only` statement of that block;
+- the spawner's credit for the short forms follows the written names, so a
+  call through a trait or a type parameter named `ExactChild` or
+  `exact_child` takes it;
+- a source whose one item is a `head_form!` call reads as that call's items,
+  where no case holds the macro's definition outside the cell;
+- a listed name ahead of `::<` is passed as a path prefix;
+- a `spawn`, `output` or `status` call in a source that takes `Command`
+  through a glob import and writes none of the four `process` sequences;
+- a row holds no argument of its start, so an `unshare` with other flags in
+  a source whose row states `CLONE_FS` keeps the row's count;
+- a row holds no function, so a start that takes the place of a listed one in
+  the same source keeps the row's count;
+- a `path` attribute inside an inline module is resolved from the directory
+  of the source that writes it;
+- the spawner's case holds `child_only` to its call of `marked` and reads no
+  assertion on that call's value.
+
+The scan's cases are cases of
 the `tools` test executable:
 `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
 them, and the `workspace` job runs them with every case of the crate once its
@@ -3852,7 +3951,9 @@ workflow is enabled. The pre-push hook runs them for a push that changes a
 path at or under the cell's directory, a file under
 `crates/kestrike-tools/tests/cell_start_scan/` or
 `crates/kestrike/src/exact_child.rs`, as
-[the pre-push checks](#pre-push-checks) list.
+[the pre-push checks](#pre-push-checks) list. A change to another source
+under `crates/kestrike/src/` selects no row of the hook, so its writer runs
+the command by hand before the push.
 
 ## Lane admission
 
@@ -5491,25 +5592,30 @@ require:
   `cargo test --locked --package kestrike-tools --test tools -- cell_start_scan::`,
   built into `target/tools` as the host stop controller's row above is. This
   row runs last. The
-  cases parse each Rust source under the measurement cell's test directory
-  `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
+  cases parse each Rust source under the cache crate's source directory
+  `crates/kestrike/src/` and fail on a
   process start there that their read of the source's syntax credits neither
   to a live spawn guard of its function, nor to the guard parameter of a cell
-  start function, nor to the cache crate's spawner
-  written by its whole path, a check the cell's own tests leave to these cases. A
+  start function, nor to the cache crate's spawner, nor
+  to a one-case child, and that stands in no row of the cases' list of the
+  starts they leave, a check the crate's own tests leave to these cases;
+  [the cell start scan](#the-cell-start-scan) states the three readings. A
   change at or under the cases'
   directory `crates/kestrike-tools/tests/cell_start_scan/` runs them at any
   tip; at a tip that lacks the cases the filter matches no case, and the
   weakened-test scan blocks the removal. A change at or under the cell's
   directory, or to `crates/kestrike/src/exact_child.rs`, the cache crate's
-  guarded spawner, which the cases read beside the cell's sources, runs them
+  guarded spawner, runs them
   at a tip that holds `crates/kestrike-tools/tests/cell_start_scan/mod.rs`.
+  A change to another source under `crates/kestrike/src/` selects no row, so
+  its writer runs the command by hand before the push.
   The package and its `tools` test executable compile again at each tip, whose
   worktree has a new path and new file times, so the first row of a tip that runs
   that executable builds it into `target/tools` from that worktree, and a later
   row of the same tip with the same settings runs what that build left; the
-  entry of 2026-12-15 under "Tooling" of `docs/DECISIONS.md` records the time of
-  the row's command as the tip's first such build and the reason it runs. On a
+  entries of 2026-12-15 and 2026-12-24 under "Tooling" of `docs/DECISIONS.md`
+  record the time of the row's command, the reason it runs and the reason
+  its trigger stays at those paths. On a
   host other than Linux the row
   prints that the hook runs the cases on Linux alone and runs nothing.
 
@@ -5602,7 +5708,9 @@ executable alone. Its lists hold its cases' directory
 `crates/kestrike-tools/tests/cell_start_scan/` and what those cases read from
 the tree: the cell's directory
 `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and the file
-`crates/kestrike/src/exact_child.rs`. Its cases take `scratch_root` from
+`crates/kestrike/src/exact_child.rs`. The library case reads every other Rust
+source under `crates/kestrike/src/`, which the row's lists leave out. Its cases
+take `scratch_root` from
 `crates/kestrike-tools/tests/scratch_support.rs` and `fresh` from
 `crates/kestrike-tools/tests/pre_push_checks/push.rs`, neither of which this
 row names, so a writer who changes one of them runs the row's command by hand.
@@ -6727,7 +6835,9 @@ pull request that cites a mutation report, follow
   there. The inventory declares no module unbuilt.
   The cases of `crates/kestrike-tools/src/selector/lane_build_tests.rs`,
   `each_lane_architecture_lists_every_required_control` with the cases of
-  its reader, hold the declarations to the sources: for each libtest target
+  the listing reader in
+  `crates/kestrike-tools/src/verify_receipts/lane_tests.rs`, hold the
+  declarations to the sources: for each libtest target
   whose witnesses the inventory declares, the first
   reads the `cfg` attributes on the way to each required control and each
   test the registry ignores for that target, on each `mod` declaration
@@ -6753,6 +6863,22 @@ pull request that cites a mutation report, follow
   each architecture are compared with those `rustc --print cfg` prints for
   that architecture's Linux target by
   `the_lane_values_are_the_ones_rustc_prints_for_each_architecture`.
+  The case `the_readers_read_each_module_file_of_the_checkout_as_a_parser_does`
+  of `crates/kestrike-tools/src/verify_receipts/parsed_tree_tests.rs` holds
+  the listing reader, and the regression reader's rule for a `#[test]` fn,
+  to a `syn` walk of every module file that those targets and the tools
+  crate's library reach. It asks the listing reader for each module and
+  each `#[test]` fn the walk finds, on both architectures, and for each
+  `fn` and `mod` name of the reader's own index, and it compares the
+  `#[test]` fns of each scope with the ones the regression reader takes.
+  A declaration in a form outside the readers' lists fails the case with
+  its file, its line and its source lines: write the declaration in a form
+  the readers take, or add the form to the reader with a case of its own.
+  A name under a `cfg` option that the lane's tables hold no value for
+  passes where the case's list `REFUSED` names the option. The case reads
+  no module and no test that a macro's expansion declares, but for a
+  `#[test]` fn written in a macro's input, which it asks of the regression
+  reader alone.
 
 ### Intake
 
@@ -7020,7 +7146,7 @@ records with `"outcome": "timeout"`, without a class:
   `verification/barriers/expected.json` declares for a sufficient DMB in the
   site's linked function extent. Where a site's declaration states a count
   as `least`, the scan requires that many sufficient DMB words in the extent;
-  for every other site it counts no barriers. It checks no barrier's
+  for every other site it requires one. It checks no barrier's
   placement: the scan reads an extent's words in address order and the set of
   its call targets, and follows no branch. A count therefore passes where one
   arm of the compiled code holds that many barriers and another arm holds

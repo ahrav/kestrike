@@ -202,22 +202,6 @@ impl Execution<'_> {
             self.fail(text!(id, " unrun: ", unrun));
             return Ok(());
         }
-        for name in PATH_INPUTS {
-            if inputs.iter().any(|input| *input == name) {
-                let value = value_of(&environment, &Text::from(name)).unwrap_or_default();
-                if !value.as_bytes().starts_with(b"/") {
-                    self.fail(text!(
-                        id,
-                        " names a relative ",
-                        name,
-                        " ",
-                        value.repr(),
-                        "; the lane takes an absolute path"
-                    ));
-                    return Ok(());
-                }
-            }
-        }
         let role = self.role().clone();
         let mut declared: Vec<Text> = inputs.clone();
         if let Some(Value::Object(env)) = role.get("env") {
@@ -225,6 +209,26 @@ impl Execution<'_> {
         }
         declared.sort_by(|a, b| a.code_points().cmp(b.code_points()));
         declared.dedup();
+        // A path input selects the case's mappings file whichever of the case and its role's `env`
+        // names it, since the case is given the names of both.
+        let selectors: Vec<&str> = PATH_INPUTS
+            .into_iter()
+            .filter(|name| declared.iter().any(|input| *input == *name))
+            .collect();
+        for name in &selectors {
+            let value = value_of(&environment, &Text::from(*name)).unwrap_or_default();
+            if !value.as_bytes().starts_with(b"/") {
+                self.fail(text!(
+                    id,
+                    " names a relative ",
+                    *name,
+                    " ",
+                    value.repr(),
+                    "; the lane takes an absolute path"
+                ));
+                return Ok(());
+            }
+        }
         let mut given = Object::new();
         for name in &declared {
             if let Some(value) = value_of(&environment, name) {
@@ -251,10 +255,7 @@ impl Execution<'_> {
             }
         };
         entry.insert("mappings", facts.map_or(Value::Null, Value::Object));
-        let names_path = PATH_INPUTS
-            .iter()
-            .any(|name| inputs.iter().any(|input| *input == *name));
-        if names_path {
+        if !selectors.is_empty() {
             match hl::mappings_identity(entry) {
                 Ok(true) => {}
                 Ok(false) => {
