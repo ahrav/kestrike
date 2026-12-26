@@ -628,8 +628,13 @@ file followed is held so by its path as its declaration writes it as
 well: each name the load traverses, one that a later `..` leaves again
 among them, while `.` and `..` are steps and are looked up in no
 listing. A
-path of the package at which no entry stands is a reached file under no
-spelling and is held against nothing.
+file the package includes is held against the reached files by the
+lookup of its whole path. Where that lookup finds no entry, or a
+component that is no directory, the file is none of them and is held
+against nothing, whatever the listing of one of its directories says.
+Where it fails for another reason nothing is known, and every exemption
+is undone. An entry that stands is compared by the place its links lead
+to and by the names its directories list.
 Where one of these fails,
 the root's construct stands as it does for every other binary root, and
 the check exits 1 where the catalog lacks a file the stop makes

@@ -3397,8 +3397,21 @@ pub fn scope_files(
     };
     let included = package_walk(package, root)
         .map(|sources| sources.into_iter().map(located).collect::<Vec<_>>());
-    // A path that opens under a spelling no listing holds can be a reached file by another.
-    let overlaps = |file: &String| survey.reached.contains(file) || !spelled(root, file);
+    // The whole path's lookup answers for a file of the package. Where it finds no entry, the
+    // file is none of the reached ones. Where it fails for another reason, nothing is known. An
+    // entry that stands can be a reached file by the place its links lead to, or by a spelling
+    // that no listing holds.
+    let overlaps = |file: &String| {
+        let real = |path: &String| fs::canonicalize(root.join(path));
+        match real(file).map_err(|error| error.kind()) {
+            Err(io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => false,
+            Err(_) => true,
+            Ok(place) => {
+                let same = |reached: &String| real(reached).map_or(true, |found| found == place);
+                !spelled(root, file) || survey.reached.iter().any(same)
+            }
+        }
+    };
     let exempt = survey.reached.is_empty()
         || !included.as_ref().is_ok_and(|files| {
             files

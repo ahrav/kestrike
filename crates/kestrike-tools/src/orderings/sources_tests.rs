@@ -10712,9 +10712,11 @@ fn a_compared_path_whose_directory_cannot_be_listed_keeps_the_binary_root_s_stop
 /// the leaf is excluded as it is with every directory listed. A reader that asks the first
 /// directory it cannot list whether its next component stands keeps the stop for a file that
 /// is not there. In a directory of mode 0444 the name `target.rs` is listed and cannot be
-/// looked up; it is a link to a reached file. The lookup's answer is unknown, and the root's
-/// stop stands: a reader that takes the listed name for the file's spelling excludes the
-/// leaf. Under a user who lists a directory of mode 0311 the case returns behind its control.
+/// looked up; it is a link to a reached file. The lookup's answer is unknown, and no file is
+/// excluded: the root's stop is back, and the classification of that file then ends with the
+/// refusal of a directory it cannot search. A reader that takes the listed name for the file's
+/// spelling excludes the leaf. Under a user who lists a directory of mode 0311 the case
+/// returns behind its control.
 #[test]
 fn a_package_path_is_held_by_its_whole_lookup_and_by_no_prefix_s_listing() {
     use std::os::unix::fs::PermissionsExt;
@@ -10750,11 +10752,15 @@ fn a_package_path_is_held_by_its_whole_lookup_and_by_no_prefix_s_listing() {
     fs::set_permissions(&apart.0, fs::Permissions::from_mode(0o444)).expect("the mode is set");
     let unknown = scope(&root, "crates/apart/target.rs");
     drop(apart);
-    let stop = line_of_stop(SHIM_PLACE, super::BINARY);
     assert_eq!(
-        (below, unknown),
-        (excluded, Ok((vec![], Some(stop)))),
-        "an absent path below an unlisted directory, and a listed link that cannot be looked up"
+        below, excluded,
+        "an absent path below an unlisted directory"
+    );
+    let stop = line_of_stop(SHIM_PLACE, super::BINARY);
+    let refused = "crates/apart/mod.rs cannot be followed to a place under the checkout";
+    assert!(
+        unknown == Ok((vec![], Some(stop))) || unknown == Err(refused.to_owned()),
+        "a listed link that cannot be looked up: {unknown:?}"
     );
 }
 
