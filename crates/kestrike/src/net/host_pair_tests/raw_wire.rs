@@ -2335,7 +2335,8 @@ fn closing(
 /// where one of its lines did not reach standard error, having served no turn and written no further line where
 /// the readiness line did not. A transport that fails a send or a receive panics inside the turn, ahead of the
 /// ordered teardown, and the port's drop attempts the port's stop on the unwind: the case then fails behind the
-/// function's bus mastering shown off, and its thread parks for good where that is not shown.
+/// function's bus mastering shown off with no request of its own pending, and its thread parks for good where
+/// that is not shown.
 #[test]
 #[ignore = "needs a cell: root, the owner host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, and KESTRIKE_PEER"]
 fn the_owner_answers_prepared_datagrams() {

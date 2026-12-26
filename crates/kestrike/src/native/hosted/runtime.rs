@@ -647,8 +647,9 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///     }
 ///     // A stage refused behind the thread's carries the start's `release`. A refusal that returns
 ///     // shows that the start did not enter native initialization or that its network function's
-///     // bus mastering read off, so the process may end; a held release keeps its memory with
-///     // the process and nothing more. Where neither is shown, `start` does not return.
+///     // bus mastering read off with no request of its own pending, so the process may end; a
+///     // held release keeps its memory with the process and nothing more. Where neither is
+///     // shown, `start` does not return.
 ///     Err(refused) => panic!("{refused:?}"),
 /// };
 ///

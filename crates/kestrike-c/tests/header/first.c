@@ -233,7 +233,8 @@ int main(void)
 	 * Every refusal that a first start returns lets the process end: one
 	 * ahead of any native step, and a stage's number, which the start
 	 * returns only where its call did not enter the environment's native
-	 * initialization or the network function's bus mastering read off.
+	 * initialization or the network function's bus mastering read off
+	 * with no request of its own pending.
 	 */
 	if (answer != KESTRIKE_OK)
 		return 0;

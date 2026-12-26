@@ -132,9 +132,10 @@
 //!   distribution's kernel is not read. Where a hosted start's bring-up
 //!   returns at or behind its call's entry into native initialization with
 //!   no stop of its port proven, the start has the function's bus mastering
-//!   shown off, once: it clears it and reads the clear back where a port of
-//!   its environment shows it to control the function, and it reads the
-//!   function's command register, writing nothing, where none does. Where
+//!   shown off with no request of its own pending, once: it clears it and
+//!   reads the clear back where a port of its environment shows it to
+//!   control the function, and it reads the function's command register,
+//!   writing nothing, where none does. Where
 //!   that does not show bus mastering off, the start does not return
 //!   ([`hosted`]). A caller of [`bring_up`] claims nothing: behind a refused
 //!   registration, caller's attach or port's attach its release stops the

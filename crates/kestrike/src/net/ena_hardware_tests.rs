@@ -642,8 +642,9 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
 /// the body's assertions among them, unwinds out of the bring-up, which
 /// then runs no release stage. Where the start entered its environment's
 /// native initialization, each of these leaves the call only behind the
-/// function's bus mastering shown off, by [`stopped_or_held`]: where it is
-/// not shown, the call neither returns nor unwinds.
+/// function's bus mastering shown off with no request of its own pending,
+/// by [`stopped_or_held`]: where it is not shown, the call neither returns
+/// nor unwinds.
 pub(super) fn served<C>(
     mappings: &Mappings,
     lock: &OwnerLock,
