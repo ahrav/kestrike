@@ -79,6 +79,10 @@ exec /usr/bin/sleep 30"#;
 
 #[test]
 fn a_stop_leaves_no_process_in_the_benchs_directory() {
+    let name = "a_stop_leaves_no_process_in_the_benchs_directory";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
     let bench = Bench::new(STRAYS);
     let interrupt = Interrupt::new();
     let mut stopper = Stopper::within(&interrupt, &seconds(60), Duration::from_millis(200));

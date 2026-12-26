@@ -844,6 +844,30 @@ fn a_start_below_the_top_of_its_repository_is_refused_by_the_top_s_name_with_no_
 }
 
 #[test]
+fn the_read_of_the_top_level_hands_a_git_file_the_kernel_refuses_to_no_shell() {
+    let row = row_named(CLEAN[0]);
+    let run = object(array(row.get("runs")).first());
+    let (state, digest) = state_of(row);
+    Expected::of(&state, run, &digest).answers();
+    let ran = state.path.join("shell-ran");
+    executable(
+        &state.path.join("bin/git"),
+        &format!(": > {}\n", shell_word(&ran)),
+    );
+    let top = state.path.join("tree");
+    let (exit, stdout, stderr) = tool_in(&state, run, &top, &[], &[]);
+    assert!(
+        !ran.exists(),
+        "a shell ran the file: {exit:?}\n{stdout}{stderr}"
+    );
+    assert_eq!(
+        (exit, stdout.lines().next()),
+        (Some(0), Some("not reproduced in 3 attempts")),
+        "{stdout}{stderr}"
+    );
+}
+
+#[test]
 fn a_binary_s_unit_test_is_built_by_bin_and_run_from_the_test_artifact_of_the_kind_bin() {
     let row = row_named(CLEAN[0]);
     let run = object(array(row.get("runs")).first());

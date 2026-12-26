@@ -170,7 +170,8 @@ and its adoption.
   fences are under A5.
   Agreed at: the request, as chaos-contract settles it in KTD4.
 - **A5. Fences.** The campaign runs as the worker's Unix user, with the
-  worker's instance role and the GitHub login of the owner. It must be unable to
+  worker's instance role and the installation of a GitHub App on this repository. It
+  must be unable to
   reach the live fleets' object storage and compute resources, to create a paid
   resource and to push a workflow file. Each of the four has a fence row with a probe
   and a refused receipt under `chaos/receipts/fences/`. The two fleet probes reach no
@@ -648,12 +649,13 @@ chaos-contract's; the sub-items OQ-4.1 to OQ-4.4 are M4-4's (chaos-ledger-holds-
   `excluded` entry of `chaos/ledger.json`, OQ-4.1 to OQ-4.3. OQ-4.4 is a fourth
   exclusion of M4-4, which stands in place of the scenario the unit withdrew:
   - **OQ-4.1** Approval of the exclusion of lying device faults in generated
-    profiles: no generated profile draws one of the six lying kinds, and the
+    profiles: no generated profile draws one of the seven lying kinds, volatile-cache
+    loss on a device that hides its cache or under the early setting among them, and the
     production-cause table of M4-1 gives each the lying reason with honest-lying-tags-simulated, gap G3.
   - **OQ-4.2** Approval of the exclusion of device faults outside the simulated
-    device's fault contract, volatile-cache loss, timeout callbacks and queue-pair
-    failures: the production-cause table of M4-1 gives each its reason, with observed-evidence-model-correspondence,
-    honest-lying-tags-simulated, pinned-table-simulated-device and the `fault-kinds` row of `storage::device::fidelity_tests`.
+    device's fault contract, timeout callbacks and queue-pair failures: the
+    production-cause table of M4-1 gives each its reason, with observed-evidence-model-correspondence,
+    pinned-table-simulated-device and the `fault-kinds` row and the `EXCLUDED` kinds of `storage::device::fidelity_tests`.
   - **OQ-4.3** Approval of the exclusion of the cluster world's unsupported
     lifecycle dimensions, node lifecycle, session lifecycle, membership and
     placement: the cluster world reports them as unavailable dimensions, the
