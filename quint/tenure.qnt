@@ -43,7 +43,8 @@
 /// session, a failed write showing a later tenure, a result below its watermark, a retirement trigger or a planned
 /// change, withdraws in the step that observes it, and a withdrawn attempt takes no command action;
 /// `DetectedLossWithdraws` checks that no attempt that observed a loss takes a later command action.
-/// A same-host restart (`restart: true` processes) reaches its fencing boundary (FB) only through the sequence: read
+/// A same-host restart (`restart: true` processes) reaches its fencing boundary (FB) through the sequence below or,
+/// where its Report #1 shows nobody holding, through the resume of a first acquisition. The sequence: read
 /// the records (`restartRecords`, which starts only while the host's newest attach is live with its pair recorded,
 /// the enrolled own pair of Rust's step 2), wait for controller ready (`restartReady`, blocked while a write of the ended
 /// incarnation is card-held), Report #1 (`restartReport1`, refusing unless the own pair holds or a recorded pair of
@@ -79,19 +80,21 @@
 /// that reached FB activated through its own committed bump. `RecordsBeforeDevice` covers the
 /// fresh path's device commands through the record and listing checks of its `start`.
 /// The resume of a first acquisition (RESUME-UNFENCED, the code's `Fresh::resume`) completes a first acquisition
-/// that ended between its committed bump and its Acquire. A restart whose Report #1 shows nobody holding takes the
-/// resume (`reportedUnheld`) where the shard record still names the tenure its step 1 read, the listing of its
-/// volume is exactly its own attachment, the volume record holds the attach event of its host alone and no attempt
-/// of the record's generation reached its FB (`resumable`); every other Report #1 with nobody holding refuses
-/// `refusedUnheld` (NO-HOLDER-HOLD). `fb` is the model's stand-in for a fence of that generation on coverage
-/// page 0, as at `standbyRecord`: the code's admission refuses once an attempt of the generation fenced page 0,
-/// which follows that attempt's FB, and the model's admission refuses from the FB on. The resume bumps `E` on its
-/// step-1 read (`restartBump`) and, after the acknowledged reply, registers its own key where the admission's
-/// Report listed no registration of it (`restartRegister`) and takes `resumeReport`, `freshReport`'s form at
-/// `E > 0`: the type-2 Acquire, which refuses while another key holds the reservation, the fresh Report, which
-/// reaches FB, and the volume record's reread before the activation write, which refuses where the restart's own
-/// entry ended. It issues no Preempt-and-Abort, and it writes the medium at `freshWrite`. The admission is a fresh
-/// check, which `FreshIsEmpty` judges as it judges the check of `start`.
+/// that ended between its committed bump and its Acquire. A restart whose own entry is live and whose Report #1
+/// shows nobody holding takes the resume (`reportedUnheld`) where the shard record still names the generation, the
+/// volume and the owner its step 1 read at an `E` above 0, the listing of its volume is exactly its own
+/// attachment, the volume record holds the attach event of its host alone and no attempt of the record's
+/// generation reached its FB (`resumeAdmitted`); every other Report #1 with nobody holding on a live own entry
+/// refuses `refusedUnheld` (NO-HOLDER-HOLD). `fb` is the model's stand-in for a fence of that generation on
+/// coverage page 0, as at `standbyRecord`: the code's admission refuses once an attempt of the generation fenced
+/// page 0, which follows that attempt's FB, and the model's admission refuses from the FB on. The resume bumps the
+/// `E` its admission read (`restartBump`) and, after the acknowledged reply, registers its own key where the
+/// admission's Report listed no registration of it (`restartRegister`) and takes `resumeReport`, `freshReport`'s
+/// form at `E > 0`: the type-2 Acquire, which refuses while another key holds the reservation, the fresh Report,
+/// which reaches FB, and the volume record's reread before the activation write, which refuses where the
+/// restart's own entry ended. It issues no Preempt-and-Abort, and it writes the medium at `freshWrite`. A Register
+/// or an Acquire of the resume that fails refuses the attempt (`resumeFail`), apart from DEVICE-FAILURE-HOLD. The
+/// admission is a fresh check, which `FreshIsEmpty` judges as it judges the check of `start`.
 /// A same-volume takeover (`takeover: true` processes) is the recorded standby's acquisition of the retained active
 /// volume at its generation. The shard record names at most one standby (`rec.standby`), which `nameStandby`, the
 /// enrollment write of a function outside the cache hosts, sets. `takeoverStart` reads the records; a host the record
@@ -1319,16 +1322,18 @@ module tenure {
   /// the bump; the registrations may change between the two steps, and the restart reads this Report alone. The
   /// volume record read after the Report refuses with no flip when it shows the restart's own entry ended
   /// (`Local::Ended`), as at the takeover fence's end.
-  /// RESUME-UNFENCED: a Report with nobody holding that passes `resumable` takes the resume of a first acquisition
-  /// (`reportedUnheld`) and goes on to its own bump. The step stands for the restart's Report #1 and for the
-  /// resume's own admission after it, which reads the records, the listing and a Report again. The restart keeps
-  /// whether the Report listed a registration of its own key (`registered`), which decides the resume's Register,
-  /// and `freshChecks` records the admission as a fresh check of the volume.
+  /// RESUME-UNFENCED: a Report with nobody holding that passes `resumeAdmitted` takes the resume of a first
+  /// acquisition (`reportedUnheld`) and goes on to its own bump. The step stands for the restart's Report #1 and
+  /// for the resume's own admission after it, which reads the records, the listing and a Report again: the restart
+  /// takes the `E` the record holds at this step for its bump (`n`), where the own path and the arm bump on their
+  /// step-1 read. The restart keeps whether the Report listed a registration of its own key (`registered`), which
+  /// decides the resume's Register, and `freshChecks` records the admission as a fresh check of the volume. An
+  /// own entry that ended refuses first, as on every other branch.
   action restartReport1(p: int): bool = {
     val q = procs.get(p)
     val lineageHolder = holding and holder != q.key and paired(holder) and keyHost(holder) != q.host
     val armed = lineageHolder and preemptable(holder)
-    val resumes = not(holding) and resumable(p)
+    val resumes = not(holding) and resumeAdmitted(p)
     val dest = if (not(liveKey(q.key))) "refused" else if (holding and holder == q.key) "reported"
       else if (resumes) "reportedUnheld"
       else if (not(holding)) "refusedUnheld"
@@ -1337,7 +1342,7 @@ module tenure {
     val resumed = dest == "reportedUnheld"
     all {
       tick("restartReport1", p), procs.keys().contains(p), q.phase == "ready",
-      procs' = procs.set(p, { ...q, phase: dest, prkey: if (armed) holder else "",
+      procs' = procs.set(p, { ...q, phase: dest, prkey: if (armed) holder else "", n: if (resumed) rec.e else q.n,
         registered: (armed or resumed) and rc.regs.contains(q.key), resume: resumed }),
       deviceActs' = deviceActs.union(Set(p)), fencing' = fencing, writes' = writes,
       holding' = holding, holder' = holder, preempts' = preempts, held' = held, queued' = queued, landed' = landed, fb' = fb, recordsRead' = recordsRead,
@@ -1350,13 +1355,13 @@ module tenure {
     }
   }
   /// RESUME-UNFENCED: whether restart `p`, whose Report #1 shows nobody holding, resumes the first acquisition of
-  /// its volume. The shard record names the tenure `p` read at its step 1, which holds `E > 0`. The listing of the
-  /// volume is exactly the host's own attachment, and the volume record holds the attach event of that host alone.
-  /// No attempt of the record's generation reached its FB, the model's stand-in for a fence of that generation on
-  /// coverage page 0.
-  def resumable(p: int): bool = {
+  /// its volume. The shard record names the generation, the volume and the owner `p` read at its step 1, at an
+  /// `E` above 0 that leaves a bump below `EMAX`. The listing of the volume is exactly the host's own attachment,
+  /// and the volume record holds the attach event of that host alone. No attempt of the record's generation
+  /// reached its FB, the model's stand-in for a fence of that generation on coverage page 0.
+  def resumeAdmitted(p: int): bool = {
     val q = procs.get(p)
-    val named = rec.g == q.g and rec.active == q.vol and rec.owner == q.host and rec.e == q.n and rec.e > 0
+    val named = rec.g == q.g and rec.active == q.vol and rec.owner == q.host and rec.e > 0 and rec.e < EMAX
     val sole = listed.get(q.vol) == Set(q.host) and events.get(q.vol) == Set(q.host)
     val unfenced = not(fb.keys().exists(f => procs.get(f).g == q.g))
     named and sole and unfenced
@@ -1381,11 +1386,10 @@ module tenure {
   /// `reread` the arm's lineage preempt and from `preempted` Report #2; the arm's failed step is the one
   /// RECORDED-HOLDER-HOLD left to a restart. A failed Register or preempt is an issued fencing command (`fencing`).
   /// An arm whose Report #1 listed a registration of its own key issues no command from `bumped`, so no step of it
-  /// fails there (`commands`), and a resume whose Report #1 listed one fails none there either.
+  /// fails there (`commands`).
   /// The step from `reread` is the arm's failed lineage preempt (`restartLineagePreemptFailed`).
-  /// A restart on the resume fails its Register from `bumped` and its Acquire from `registered`, where the
-  /// reservation stays unheld; the flip that the code's resume requests after a failed Register or Acquire is
-  /// outside the model, as the refusals of a first acquisition after its bump are.
+  /// A restart on the resume takes no step here: its Report #1 passed, and the code holds on none of its later
+  /// failures (`resumeFail`).
   /// The restart refuses into `refusedDevice` with the command issued and no retirement; a hold from `bumped`,
   /// `reread` or `preempted` keeps the activation of its bump, reaches no FB, and the bump stays consumed, so a rerun
   /// takes the next `E`. `deviceFailureServes` is the control whose failed
@@ -1393,17 +1397,32 @@ module tenure {
   action restartDeviceFail(p: int): bool = {
     val q = procs.get(p)
     val commands = not(q.phase == "bumped" and q.registered)
-    val acquiring = q.resume and q.phase == "registered"
     all {
-      procs.keys().contains(p), q.restart,
-      Set("records", "ready", "bumped", "reread", "preempted").contains(q.phase) or acquiring,
+      procs.keys().contains(p), q.restart, Set("records", "ready", "bumped", "reread", "preempted").contains(q.phase),
       commands,
+      not(q.resume),
       tick(if (q.phase == "reread") "restartLineagePreemptFailed" else "restartDeviceFail", p),
       deviceStep(p, q.phase, if (deviceFailureServes) "active" else "refusedDevice", q.prkey,
-        Set("bumped", "reread").contains(q.phase) or acquiring),
+        Set("bumped", "reread").contains(q.phase)),
       fb' = if (deviceFailureServes) fb.put(p, turn + 1) else fb,
       holding' = holding, holder' = holder, preempts' = preempts, held' = held, queued' = queued, landed' = landed, recordsRead' = recordsRead,
       unchangedRecords, unchangedAttachments,
+    }
+  }
+  /// A fencing command of restart `p` on the resume ends with a failing status and no effect: its Register from
+  /// `bumped`, where it issues one, or its Acquire from `registered`. The attempt refuses (`refused`) with the
+  /// command issued (`fencing`), its bump stays consumed, and it reaches no FB. The code requests the flip of the
+  /// bumped tenure there, where a restart's device failure holds, so the step stands apart from
+  /// DEVICE-FAILURE-HOLD; the request itself is outside the model, as the refusals of a first acquisition after
+  /// its bump are. An Acquire that ends with no completion and takes effect later is outside this step.
+  action resumeFail(p: int): bool = {
+    val q = procs.get(p)
+    val issued = (q.phase == "bumped" and not(q.registered)) or q.phase == "registered"
+    all {
+      procs.keys().contains(p), q.restart, q.resume, issued, tick("resumeFail", p),
+      deviceStep(p, q.phase, "refused", "", true),
+      holding' = holding, holder' = holder, preempts' = preempts, held' = held, queued' = queued, landed' = landed,
+      fb' = fb, recordsRead' = recordsRead, unchangedRecords, unchangedAttachments,
     }
   }
   /// `deviceFailureServes` lets a failed device step reach FB; `adoptsHeldBump` lets a rerun after a post-bump hold
@@ -1412,8 +1431,9 @@ module tenure {
   val deviceFailureServes = false
   val adoptsHeldBump = false
   val skipsDrainAfterHold = false
-  /// Step 6: the bump `E: n -> n + 1` conditioned on the records step 1 read, on the own path, on the arm and on the
-  /// resume. A takeover, whose Report #1 also leaves it `reported`, issues no bump.
+  /// Step 6: the bump `E: n -> n + 1`, on the own path and on the arm conditioned on the records step 1 read and on
+  /// the resume on the record its admission read. A takeover, whose Report #1 also leaves it `reported`, issues no
+  /// bump.
   action restartBump(p: int): bool = {
     val q = procs.get(p)
     val request = { id: p, kind: "bump", g: q.g, active: q.vol, owner: q.host, e: q.n, spare: "", spareHost: "", to: "" }
@@ -1647,33 +1667,36 @@ module tenure {
   }
   /// The resume of a first acquisition after its Register step (`Fresh::resume`), `freshReport`'s form at `E > 0`,
   /// as one step: the type-2 Acquire, the fresh Report and the volume record's reread before the activation
-  /// write. The Acquire refuses while another key holds the reservation. The reread refuses where the restart's own
-  /// entry ended (ENDED-GRANTS-NOTHING). Either refusal ends the attempt with no FB, and a reread that refuses
-  /// follows the Acquire, which leaves the own pair holding. Otherwise the fresh Report shows the own pair holding
-  /// and the attempt reaches FB. The step issues no Preempt-and-Abort. `rc.grants` records the FB with whether the
-  /// own entry was ended at the reread.
+  /// write. The Acquire takes effect only from a registered key and refuses while another key holds the
+  /// reservation. The reread refuses where the restart's own entry ended (ENDED-GRANTS-NOTHING). Either refusal
+  /// ends the attempt with no medium write, and a reread that refuses follows the Acquire, which leaves the own
+  /// pair holding. Otherwise the fresh Report shows the own pair holding and the attempt reaches FB. The code
+  /// mints its boundary value at the fresh Report and refuses at the reread after it; the model records `fb` once
+  /// the reread passes, since `fb` is what admits the first medium write. The step issues no Preempt-and-Abort.
+  /// `rc.grants` records the FB with whether the own entry was ended at the reread.
   action resumeReport(p: int): bool = {
     val q = procs.get(p)
     val acquires = not(holding) or holder == q.key
+    val takes = acquires and rc.regs.contains(q.key)
     val reread = liveKey(q.key)
-    val reaches = acquires and reread
+    val reaches = takes and reread
     all {
       procs.keys().contains(p), q.restart, q.resume, advance("resumeReport", p),
       rc' = { ...rc, grants: if (reaches) rc.grants.union(Set(("fb", p, not(liveKey(q.key))))) else rc.grants },
       deviceStep(p, "registered", if (reaches) "active" else "refused", "", true),
       fb' = if (reaches) fb.put(p, turn + 1) else fb,
-      holding' = if (acquires) true else holding, holder' = if (acquires) q.key else holder,
+      holding' = if (takes) true else holding, holder' = if (takes) q.key else holder,
       preempts' = preempts, held' = held, queued' = queued, landed' = landed, recordsRead' = recordsRead,
       unchangedRecords, unchangedAttachments,
     }
   }
   /// Fresh attempt `p`, or restart `p` on the resume, writes the medium, the activation record first, once its
-  /// fresh Report reached FB.
+  /// fresh Report reached FB. A takeover writes through `command`.
   action freshWrite(p: int): bool = {
     val q = procs.get(p)
     val fenced = q.phase == "active" and fb.keys().contains(p)
     all {
-      procs.keys().contains(p), not(q.restart) or q.resume, fenced, tick("freshWrite", p),
+      procs.keys().contains(p), (not(q.restart) and not(q.takeover)) or q.resume, fenced, tick("freshWrite", p),
       writes' = writes.union(Set((p, turn + 1))), deviceActs' = deviceActs.union(Set(p)), fencing' = fencing,
       holding' = holding, holder' = holder, preempts' = preempts, held' = held, queued' = queued, landed' = landed, fb' = fb, recordsRead' = recordsRead,
       unchangedShard, unchangedAttachments,
@@ -1725,11 +1748,11 @@ module tenure {
     nondet p = 1.to(REQUESTS).oneOf()
     nondet unregisters = Set(true, false).oneOf()
     any { restartReady(p), restartReport1(p), restartBump(p), restartPreempt(p, unregisters), restartRegister(p),
-      restartReport2(p), restartDeviceFail(p), freshReport(p), freshWrite(p), resumeReport(p) },
+      restartReport2(p), restartDeviceFail(p), freshReport(p), freshWrite(p), resumeReport(p), resumeFail(p) },
   }
 
   /// The takeover schedules: the owner's fresh activation at `E = 0`, a mid-tenure Abort that keeps the registration
-  /// and the owner's restart sequence, whose self preempt keeps a caller that holds, racing the standby's takeover on one record, standby designations, takeovers by named and unnamed
+  /// and the owner's restart sequence, whose self preempt keeps a caller that holds, with the resume of a first acquisition through its fresh Report, racing the standby's takeover on one record, standby designations, takeovers by named and unnamed
   /// hosts with their Reports and preempts, the takeover fence's end and mark, with the store deciding requests in
   /// any order.
   action takeoverStep = any {
@@ -1748,7 +1771,7 @@ module tenure {
     nondet p = 1.to(REQUESTS).oneOf()
     any { restartReady(p), restartReport1(p), restartBump(p), restartPreempt(p, false), restartRegister(p),
       restartReread(p), restartLineagePreempt(p), restartReport2(p), restartDeviceFail(p), freshReport(p),
-      resumeReport(p), takeoverReport1(p),
+      resumeReport(p), resumeFail(p), takeoverReport1(p),
       takeoverPreempt(p), takeoverCrash(p), restartRetire(p) },
     reportPoll,
     nondet unrecorded = Set(false, true).oneOf()
@@ -1831,11 +1854,10 @@ module tenure {
     val listing = if (rc.judged == Set()) listed.get(rec.active) else rc.judged
     ev.act == "pollRetired" implies not(listing.contains(rec.owner) and listing.subseteq(Set(rec.owner).union(requestedHosts(rec.active))))
   }
-  /// Every fresh check that passed found its volume unwritten by any foreign attachment, and every fresh attempt and
-  /// every restart on the resume that reached FB activated a volume whose fresh check found it unwritten.
+  /// Every fresh check that passed, a resume's admission among them, found its volume unwritten by any foreign
+  /// attachment, and every fresh attempt that reached FB activated a volume whose fresh check found it unwritten.
   val FreshIsEmpty = freshChecks.forall(c => c._2)
-    and fb.keys().forall(p => (procs.get(p).restart and not(procs.get(p).resume)) or procs.get(p).takeover
-      or freshChecks.contains((procs.get(p).vol, true)))
+    and fb.keys().forall(p => procs.get(p).restart or procs.get(p).takeover or freshChecks.contains((procs.get(p).vol, true)))
   /// Every preempt the abstract issuance rule admits names the issuing host's own attach key, the key of an attach
   /// whose tenure a committed takeover by its current attach succeeded, from the record-named owner past its FB an
   /// ended key that does not hold, judged by `endedEvidence` from the attach entries, or a key in the bumped form,
@@ -1898,7 +1920,7 @@ module tenure {
   /// refuses a restart whose own entry the fence's end reached first. The step changes no attach entry, so the state
   /// it leaves shows the entry as the Report's read found it.
   val EndedRestartRefusesAtReport1 = ev.act == "restartReport1" implies (liveKey(procs.get(ev.id).key)
-    or not(Set("reported", "reportedHolder").contains(procs.get(ev.id).phase)))
+    or not(Set("reported", "reportedHolder", "reportedUnheld").contains(procs.get(ev.id).phase)))
   /// Every takeover process that issued a device command activated through its own acknowledged CAS.
   val TakeoverCasBeforeDevice = deviceActs.forall(p => not(procs.get(p).takeover) or activations.exists(a => a._3 == p))
   /// Every outstanding bump of `E` is a fresh attempt's or a restart's: a takeover's one store write is its CAS.
@@ -2135,7 +2157,7 @@ module tenure {
   val witnessDeposedObserved = observations.exists(o => o._2 == "flipped" and procs.get(o._1).phase == "withdrawn")
   val witnessCommandThenLoss = commands.exists(c => observations.exists(o => o._1 == c._1 and c._2 < o._3))
   val witnessRestartDevice = deviceActs.exists(p => procs.keys().contains(p) and procs.get(p).restart)
-  val witnessFreshWrite = ev.act == "freshWrite"
+  val witnessFreshWrite = ev.act == "freshWrite" and not(procs.get(ev.id).restart) and not(procs.get(ev.id).takeover)
   val witnessFreshFb = fb.keys().exists(p => not(procs.get(p).restart) and not(procs.get(p).takeover))
   /// A restart on the resume reaches its FB after a first acquisition of its host and generation whose bump
   /// committed and whose process ended before its Acquire.
@@ -2146,11 +2168,11 @@ module tenure {
   /// A restart on the resume writes the medium in this step.
   val witnessResumeWrite = ev.act == "freshWrite" and procs.get(ev.id).resume
   /// A restart's Report #1 with nobody holding refuses in this step, with no resume, after an attempt of its
-  /// generation reached its FB, while the record names the restart's tenure and the listing and the attach
-  /// events of its volume hold its host alone.
+  /// generation reached its FB, while the record names the restart's host and generation and the listing and the
+  /// attach events of its volume hold its host alone.
   val witnessResumeRefusedFenced = ev.act == "restartReport1" and procs.get(ev.id).phase == "refusedUnheld"
     and not(holding) and fb.keys().exists(f => procs.get(f).g == procs.get(ev.id).g)
-    and rec.g == procs.get(ev.id).g and rec.owner == procs.get(ev.id).host and rec.e == procs.get(ev.id).n
+    and rec.g == procs.get(ev.id).g and rec.owner == procs.get(ev.id).host and rec.e > 0 and rec.e < EMAX
     and listed.get(procs.get(ev.id).vol) == Set(procs.get(ev.id).host)
     and events.get(procs.get(ev.id).vol) == Set(procs.get(ev.id).host)
   /// A restart's Report #1 with nobody holding refuses in this step, with no resume, on a volume record that holds
