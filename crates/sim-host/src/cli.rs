@@ -314,6 +314,12 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             return Err(format!("{command} takes no {flag:?}"));
         }
         let value = rest.next().ok_or_else(|| format!("{flag} needs a value"))?;
+        // A word that is one of the command's own flags is no value: taken
+        // as one, it would leave the refusal to name a later word, or pass
+        // as a bucket's name.
+        if allowed.contains(&value.as_str()) {
+            return Err(format!("{flag} needs a value, and {value} follows it"));
+        }
         if values.insert(flag.as_str(), value.as_str()).is_some() {
             return Err(format!("{flag} is given twice"));
         }
@@ -634,5 +640,42 @@ mod tests {
         ] {
             assert!(parse(&args(refused)).is_err(), "{refused:?} is refused");
         }
+    }
+
+    /// A flag that one of the command's flags follows lacks its value, and
+    /// the refusal names that flag. Read as the value, the second flag
+    /// would pass as a bucket's name, or leave the refusal to the word
+    /// behind it: the unit's line with an empty bucket would be refused
+    /// for its `1`.
+    #[test]
+    fn a_flag_that_another_flag_follows_is_named_as_lacking_its_value() {
+        for (line, cause) in [
+            (
+                "run --state --bucket sims",
+                "--state needs a value, and --bucket follows it",
+            ),
+            (
+                "run --state /data/sim-host --bucket --confirm-slots 1 --system-cores 0 \
+                 --disk-reserve 17179869184",
+                "--bucket needs a value, and --confirm-slots follows it",
+            ),
+            (
+                "check --bucket --system-cores",
+                "--bucket needs a value, and --system-cores follows it",
+            ),
+            (
+                "report --bucket --build",
+                "--bucket needs a value, and --build follows it",
+            ),
+        ] {
+            assert_eq!(parse(&args(line)), Err(cause.to_owned()), "{line}");
+        }
+        assert_eq!(
+            parse(&args("status --state --bucket")),
+            Ok(Command::Status {
+                state: "--bucket".into()
+            }),
+            "a word that is no flag of the command stays a value"
+        );
     }
 }
