@@ -177,7 +177,7 @@ fn opens(world: &mut World, c: &mut Serving<'_>, outcome: MetadataOutcome) -> (u
         step: BLOCKS,
         ..suffix_bounds()
     };
-    let opened = c.open_suffix_over(&world.records, bounds, &[]);
+    let opened = c.open_suffix_under_refused_bounds(&world.records, bounds, &[]);
     assert!(opened, "premise: C's suffix opens");
     assert!(c.fill(world, BELOW), "premise: C publishes its first fill");
     seals(c, END);
@@ -336,7 +336,7 @@ impl Arm {
                 step: LATER_BLOCKS,
                 ..suffix_bounds()
             };
-            let opened = d.open_suffix_over(&world.records, bounds, &ends);
+            let opened = d.open_suffix_under_refused_bounds(&world.records, bounds, &ends);
             assert!(opened, "premise, {self:?}: D's suffix opens");
             if self.behind == Behind::Empty {
                 return None;
