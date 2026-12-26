@@ -11278,8 +11278,8 @@ fn a_full_volume_ends_no_attach_for_a_slot_whose_first_record_the_freed_record_p
     assert_eq!(full(&[OWNER, third, 222]), [third], "control");
     assert_eq!(
         full(&[OWNER, third, 222, 300]),
-        [0; 0],
-        "no entry to remove"
+        [third],
+        "the release leaves the entry to remove"
     );
     let stray = |shown: &[u64]| ends(&crowded_slot(three(), shown).plan());
     assert_eq!(stray(&[OWNER, third, 222]), [third], "control");
@@ -11316,6 +11316,38 @@ fn a_full_volume_ends_the_attach_whose_entry_alone_binds_the_slot_host_s_instanc
         plan(&[OWNER, 222], false),
         [0; 0],
         "its pair keeps the binding"
+    );
+}
+
+#[test]
+fn a_full_volume_ends_the_attach_whose_gone_entry_the_slot_host_s_first_record_removes() {
+    use crate::failover::records::MAX_EVENTS;
+    let third = c_host().get();
+    let plan = |shown: &[u64], serves: bool| {
+        let mut held = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
+        bind(&mut held, third);
+        bind(&mut held, 222);
+        while held.events.len() < MAX_EVENTS {
+            gone_entry(&mut held, 300, Some(300));
+        }
+        let mut scene = crowded_slot(held, shown);
+        owner_binds(&mut scene, Some(OWNER));
+        if !serves {
+            scene.shards[0].entries.clear();
+        }
+        ends(&scene.plan())
+    };
+    let (hidden, shown) = ([OWNER, third, 222], [OWNER, third, 222, 300]);
+    assert_eq!(plan(&shown, true), [third], "the released entry is removed");
+    assert_eq!(
+        plan(&hidden, false),
+        [third],
+        "an entry of host 300 is removed"
+    );
+    assert_eq!(
+        plan(&shown, false),
+        [0; 0],
+        "the pair keeps the entry ended"
     );
 }
 

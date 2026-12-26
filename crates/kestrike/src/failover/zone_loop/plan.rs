@@ -2442,17 +2442,27 @@ impl<'a> Zone<'a> {
         let released =
             detach_ready(ended, host, &self.peers, self.stated.last()).filter(|&(at, _)| at == seq);
         let detached = released.zip(surveyed).map(|((_, left), ids)| {
+            let stays = |id: &&String| id.as_str() != left.as_str();
+            ids.iter().filter(stays).cloned().collect::<Vec<String>>()
+        });
+        let gone = detached.as_ref().map(|_| {
+            let mut behind = freed.active.clone();
+            let entry = behind.events.iter_mut().find(|event| event.seq == seq);
+            entry
+                .into_iter()
+                .for_each(|entry| entry.kind = EventKind::Gone);
+            behind
+        });
+        if detached.is_some() {
             let entry = freed
                 .active
                 .events
                 .iter_mut()
                 .find(|event| event.seq == seq);
             entry.into_iter().for_each(|entry| entry.instance = None);
-            let stays = |id: &&String| id.as_str() != left.as_str();
-            ids.iter().filter(stays).cloned().collect::<Vec<String>>()
-        });
+        }
         let listing = detached.as_deref().or(surveyed);
-        let copy = &freed.active;
+        let copy = gone.as_ref().unwrap_or(&freed.active);
         let admits = |host: Host| {
             let row = self.view.directory.host(host);
             row.zip(listing).is_some_and(|(row, listing)| {
@@ -2491,7 +2501,7 @@ impl<'a> Zone<'a> {
             }
             None => chosen(incumbent),
         }?;
-        if self.record_misstated(&freed.active, candidate, listing) {
+        if self.record_misstated(copy, candidate, listing) {
             return None;
         }
         if misstated {
