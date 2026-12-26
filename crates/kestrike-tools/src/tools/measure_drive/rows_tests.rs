@@ -418,7 +418,8 @@ fn saturating_for(seconds: u64) -> String {
 #[test]
 fn the_saturation_phase_sends_for_the_plan_s_span_and_closes_behind_a_request_held_past_it() {
     for seconds in [1, 2] {
-        let case = Case::of(&saturating_for(seconds));
+        let workload = saturating_for(seconds);
+        let case = Case::of(&workload);
         assert_eq!(case.saturation_us, seconds * 1_000_000);
         // The client holds the first saturation GET until one turn behind the span's end.
         let (key, place) = case.saturation_get(0);
@@ -426,6 +427,10 @@ fn the_saturation_phase_sends_for_the_plan_s_span_and_closes_behind_a_request_he
         let mut rig = Rig::get(key, place, Change::Hold(turns));
         let file = case.closes(&mut rig);
         assert_eq!(rig.changed, 1, "the hold reached the driver");
+        // The header names the digest of the run's own workload, the text its tape was made of.
+        let digest = sha256::hex(workload.as_bytes());
+        let named = format!(",\"workload_sha256\":\"{digest}\",");
+        assert!(file.lines[0].contains(&named), "{}", file.lines[0]);
         let saturation = file.span("saturation");
         let (begin_us, end_us) = (saturation.begin_us, saturation.end_us.unwrap());
         // The phase closes with the held GET, one turn behind the span.
