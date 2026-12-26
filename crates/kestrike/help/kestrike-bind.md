@@ -3,7 +3,7 @@ both to `vfio-pci` for Kestrike, or releases them back to their
 kernel drivers.
 
 ```text
-kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--state-dir /run/kestrike]
+kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--earlier-boot] [--state-dir /run/kestrike]
     [--other-state-dir <dir>]...
 kestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>]...
 kestrike-bind --help
@@ -112,6 +112,11 @@ on a host with a guest IOMMU it refuses with `Posture` where that parameter
 is `Y`, with the option or without it. The option states the deployment's
 approval of no-IOMMU operation for this host; the bind reads the parameter
 and leaves its value as the host set it.
+
+`--earlier-boot` is an option of a bind: the bind takes the place of the
+state directory's record of an earlier boot, and runs only over such a
+record that names its devices, as stated below for a bind behind a
+reboot.
 
 An owner binds its volume and its ENI; a client binds its ENI alone. Each
 `--peer` names a peer's IPv4 address, whose next-hop MAC the bind records.
@@ -738,10 +743,12 @@ another user than root or writable by others; `Wc(Kernel)`,
 than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
 no directory (`Mappings(Format("state directory"))`); a record of another
-format than this build writes (`Mappings(Version)`), at a release and,
-for the record of an `--other-state-dir`, at a bind as well; a record of
-another instance or of another boot at a release (`Mappings(Instance)`,
-`Mappings(Boot)`); the identity codes
+format than this build writes (`Mappings(Version)`), at a release, at a
+bind with `--earlier-boot` and, for the record of an `--other-state-dir`,
+at every bind; a record of
+another instance or of another boot at a release and at a bind with
+`--earlier-boot` (`Mappings(Instance)`, `Mappings(Boot)`);
+`EarlierRecord(..)`; the identity codes
 `not-found`, `duplicate`, `serial-stated` and `serial-missing`, and
 `kind-model` and `kind-pci` with the model or pair they read; and
 `Eni(NotFound)`, `Eni(Primary)`, `Eni(NextHop(..))`, `Eni(Management)`
@@ -770,10 +777,13 @@ lines:
   which ends `; --help prints the usage and requirements`.
   `<slip>` is `unknown argument <text>`, `<option> needs a value`,
   `<option> needs UTF-8`, `<option> needs` with the grammar of its value,
+  `<option> needs a path` for an empty value of `--wc-manifest` or of
+  `--state-dir`,
   `<option> given twice`, `choose one action`,
   `--kind and --serial need --volume`,
-  `--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`
-  or `--wc-manifest is required`.
+  `--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`,
+  `--wc-manifest is required`
+  or `--earlier-boot takes no --help and no --version`.
 - `the help text: <error>`: standard output refused the help text.
 - `the version text: <error>`: standard output refused the answer to
   `--version` or `-V`; exit 1.
@@ -890,11 +900,16 @@ these codes:
   directory or record, could not be read. `Format("<field>")`: a field of
   a record is missing, repeated, unknown or malformed, or a record names
   no device. `Version` and `Instance`: a record of another format or
-  instance. `Boot`, at a release: a record of an earlier boot of this
-  instance that the release kept, as stated below.
+  instance. `Boot`, at a release and at a bind with `--earlier-boot`: a
+  record of an earlier boot of this instance that the command kept, as
+  stated below.
 - `NotRecorded(<device>)`: at a release, the device at a recorded address
   has other PCI IDs than the record's, or sits on a driver other than
   `vfio-pci` and the recorded one.
+- `EarlierRecord(<unmet>)`: at a bind with `--earlier-boot`, the record
+  is none the option binds over, and it stays in place. `ThisBoot`: the
+  record holds this boot's ID. `Devices`: the record names other devices
+  than the command.
 - `Network(<device>)`: the ENI's device did not return under its MAC
   behind a release, so its network state was not restored.
 - `Unrestored((<first>, <second>))`: a bind failed with the first code,
@@ -913,13 +928,14 @@ these codes:
   `<device>` is the device's address, driver and override as the tool
   read them behind the step.
 
-A bind refuses with `AlreadyBound` wherever an entry other than a symbolic
+A bind without `--earlier-boot` refuses with `AlreadyBound` wherever an
+entry other than a symbolic
 link stands at `<state-dir>/mappings`, and reads neither its contents nor
 the boot that wrote it. A state directory on a file system that a reboot
 clears, as a tmpfs is, loses its record with the reboot. A state
 directory on persistent storage keeps the record through a reboot: the
-record then names a bind of an earlier boot, and a bind in that directory
-refuses with `AlreadyBound`.
+record then names a bind of an earlier boot, and a bind without
+`--earlier-boot` in that directory refuses with `AlreadyBound`.
 
 A release of such a directory clears the record. Where the record names
 this instance and a boot ID of the kernel's form other than this boot's,
@@ -954,6 +970,69 @@ holds other PCI IDs, sits on another driver or on none, as one bound to
 `vfio-pci` again does, or whose driver link could not be read. For a
 device, the cause line names it with the PCI IDs and the driver the
 release read and the original driver the record names.
+
+A bind with `--earlier-boot` binds again, behind a reboot, the devices
+that the record of an earlier boot names. The record is the bind's one
+licence: the bind runs only where the record names this instance, a boot
+ID other than this boot's, and the devices of the command, which are the
+volume under its `--kind`, with the serial the bind looks up, which is
+the `--serial` or, where the command gives none, the volume ID's `vol`
+form, and the ENI, each by its ID, with no volume and no ENI on one side
+alone. Ahead of every lock of a device and with the record kept, it
+refuses with `Mappings(Io(..))` of kind `NotFound` where the directory
+holds no record, as ahead of a first bind and behind a release, with
+`EarlierRecord(ThisBoot)` where the record holds this boot's ID, and
+with `EarlierRecord(Devices)` where the record names other devices. It
+refuses with `Mappings(Boot)`, as a release does, where the record's
+boot ID or the host's is not of the kernel's form. It reads the record as
+a file that root or the state directory's owner owns and that neither
+group nor others can write, judged on the descriptor whose bytes it
+decodes, and refuses any other file with `Mappings(Io(..))` of kind
+`InvalidData` and the record kept. It reads no device at
+the addresses the record names. Under one hold of the state directory's
+lock it binds as a bind without the option does, with every check, and
+that bind finds each device by its identity: a controller that came back
+at another address binds, and a device that is absent or on another
+driver refuses as at every bind. The consult of another owner's record
+compares addresses, whatever boot that record is of, so a controller that
+came back at an address which the record of an `--other-state-dir` names
+is refused with `OtherOwner`. A state directory that a reboot empties, as
+each one under `/run` and `/var/run` is, the default among them, holds no
+record behind the reboot, and a bind with the option refuses there for an
+absent record at each boot. A bind with the option reads the record
+as a release does, so each refusal of that read carries the two lines a
+release prints for it, and `EarlierRecord` carries two of its own. The
+record of the earlier boot stands until the bind's own
+record takes its name at the bind's `mappings` step, ahead of the first
+driver write, so a bind that refuses ahead of that step leaves it byte
+for byte. Each record write of a bind with the option replaces the entry
+at the record's name by one rename, under the state directory's lock, so
+the directory holds a record at every moment of the run. A bind that
+refuses behind that step with its devices on their kernel drivers, and a
+bind whose `mappings` step fails, writes in the place of its own record
+a record of the earlier boot's ID that names the devices this run
+resolved, at the addresses whose locks the run holds, so the next run
+with the option binds over it. A refused bind whose restore failed keeps
+its own record, as `Unrestored` does at every bind. Where the write of
+the earlier boot's record fails, the tool prints
+`mappings failed: <error>; device now <device>`, with that write's error
+and the bind's refusal in `<error>` and the device at the address this
+run resolved. Where that write failed ahead of its rename, the bind's
+own record stands, of this boot and over devices on their kernel
+drivers, and each later run of this boot with the option refuses with
+`EarlierRecord(ThisBoot)`. A run that a kill ends leaves the record of
+the earlier boot or the record of its own bind, which the next boot
+reads as one of an earlier boot. The same holds behind a power cut on
+XFS and on ext4 with its journal and its write barriers, where a rename
+replaces an entry whole; on another file system the tool states nothing
+for a power cut. The cases behind these sentences end a run by an unwind
+in the test's process on a running host, and no run cut a host's power.
+A bind that completes prints
+`cleared the record of the earlier boot <boot>` and then its `bound`
+line on standard output. A command line whose first word is
+`--earlier-boot` takes no `--help`, `-h`, `--version` and `-V`, at any
+place: it exits 2 with the usage line ahead of every answer, so behind
+that first word exit 0 is a bind that completed.
 
 Beside the bind's record the state directory holds three files that
 `kestrike-bind` neither reads nor writes. An owner's fresh attach of the
