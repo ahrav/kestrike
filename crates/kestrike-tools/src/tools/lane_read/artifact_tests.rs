@@ -372,8 +372,6 @@ fn a_path_that_does_not_resolve_ends_with_the_unresolved_code_and_no_answer() {
     }
 }
 
-/// The word prints the line for the digest the lane measured once the rows file has that SHA-256
-/// and holds well-formed rows.
 #[test]
 fn measured_rows_gives_the_line_of_the_measured_digest_or_the_refusal_of_the_rows() {
     let scratch = Scratch::new("measured-rows");

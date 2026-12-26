@@ -993,8 +993,9 @@ fn provisioned_at(fx: &Fixture, name: &str) -> (std::path::PathBuf, String) {
     (provisioned, reference)
 }
 
-/// The inputs file names the reference at `evidence/pins.txt`, which the lane removes at its
-/// start. A lane that removes first unlinks the reference and reports it missing.
+/// `evidence/pins.txt` is both the reference path and a file the lane removes at its start.
+/// Removing `evidence/pins.txt` before the reference check makes the lane report the reference
+/// as missing.
 #[test]
 fn a_reference_at_a_file_the_lane_removes_is_refused_and_stays_in_place() {
     let fx = Fixture::new();
@@ -1013,10 +1014,9 @@ fn a_reference_at_a_file_the_lane_removes_is_refused_and_stays_in_place() {
     assert_eq!(private_copies(&fx), [] as [&str; 0]);
 }
 
-/// `KESTRIKE_GUEST_INPUTS` names the inputs file at `evidence/pins.txt`, which the lane removes at
-/// its start and writes again ahead of its envelope. A lane that reads the inputs and then
-/// removes them goes on, and its envelope binds the digest of the lane's own `pins.txt` as the
-/// inputs.
+/// `evidence/pins.txt` is both the inputs file and a file the lane removes at its start. If the
+/// lane reads the inputs before cleanup, its envelope binds the digest of the regenerated
+/// `pins.txt` as the inputs.
 #[test]
 fn an_inputs_file_at_a_file_the_lane_removes_is_refused_and_stays_in_place() {
     let fx = Fixture::new();
@@ -1045,9 +1045,9 @@ fn an_inputs_file_at_a_file_the_lane_removes_is_refused_and_stays_in_place() {
     );
 }
 
-/// Each file in `EARLIER` holds an earlier attempt's text when the lane starts on an inputs file
-/// it refuses. A lane that refuses the inputs before its removal leaves those files, and a
-/// removal without `envelope.txt` leaves an earlier refusal of the envelope writer.
+/// Each file in `EARLIER` exists when the lane starts on an inputs file that `guest_inputs`
+/// refuses. The lane removes every file in `EARLIER` before it fails with the refusal of
+/// `guest_inputs`.
 #[test]
 fn refused_inputs_leave_no_file_of_an_earlier_attempt() {
     let fx = Fixture::new();
@@ -1070,9 +1070,9 @@ fn refused_inputs_leave_no_file_of_an_earlier_attempt() {
     }
 }
 
-/// The launcher exits 126 or 127 for one word of `lane-read`. A lane that reads every nonzero
-/// status of `artifact-rows` as the word's refusal reports a refused `archives_sha256` with no
-/// reason.
+/// The fixture's launcher exits with status 126 or 127 for `lane-read artifact-rows`. A lane that
+/// treats every nonzero status of `artifact-rows` as a refusal reports a refused
+/// `archives_sha256` with an empty reason.
 #[test]
 fn a_launcher_that_fails_for_a_word_of_lane_read_is_reported_by_its_status() {
     let fx = Fixture::new();

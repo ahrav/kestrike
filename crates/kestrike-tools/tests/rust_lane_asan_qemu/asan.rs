@@ -576,9 +576,9 @@ fn the_asan_envelope_is_refused_over_rows_replaced_behind_the_lane_s_measurement
     refuses(Case::ReplacedRows, REFUSED_ENVELOPE, &MID);
 }
 
-/// The lane writes the line of the digest it measured into `pins.txt` ahead of its envelope. A
-/// verifier that reads no such line credits a rows file and an envelope's digest that were
-/// replaced together behind the lane.
+/// The case replaces a row of `native-archive-rows.txt` and the envelope's `archives_sha256`
+/// together after the lane ends. The verifier checks the envelope's `archives_sha256` against
+/// the lane's `- measured archives_sha256` line in `pins.txt` and refuses the replaced pair.
 #[test]
 fn the_verifier_refuses_asan_rows_and_an_envelope_replaced_together_behind_the_lane_s_line() {
     let fx = Fixture::new();
@@ -639,9 +639,9 @@ fn the_verifier_refuses_asan_rows_and_an_envelope_replaced_together_behind_the_l
     refusal_codes(&credit, &[], "evidence written before the line");
 }
 
-/// The lane ends ahead of its envelope where `measured-rows` refuses the rows file and where its
-/// start fails. A lane that goes on behind either writes no line, and its receipt reads as one
-/// written before the line.
+/// The lane must stop if `lane-read measured-rows` refuses the rows file or fails to start. The
+/// lane stops before it appends a `- measured archives_sha256` line to `pins.txt` and before it
+/// writes its envelope.
 #[test]
 fn the_asan_lane_ends_where_measured_rows_refuses_the_rows_or_its_start_fails() {
     let fx = Fixture::new();

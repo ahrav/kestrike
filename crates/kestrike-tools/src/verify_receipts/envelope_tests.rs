@@ -376,9 +376,9 @@ fn a_qemu_envelope_s_archives_sha256_is_held_to_the_lane_s_line_in_the_provenanc
     assert_eq!(refusals(Domain::Asan, &asan, &top.0), []);
 }
 
-/// An ASan receipt that holds the lane's line of its measured digest is qualified only when the
-/// envelope names that digest. A verifier that reads no line for ASan credits a rows file and an
-/// envelope's digest that were replaced together behind the lane's line.
+/// An ASan receipt's `tool.provenance` can hold one `- measured archives_sha256` line. The
+/// verifier requires the envelope's `native.archives_sha256` to match the archive-rows digest
+/// recorded in that line.
 #[test]
 fn an_asan_envelope_s_archives_sha256_is_held_to_the_lane_s_measured_line_where_one_stands() {
     let top = top("envelope-measured");

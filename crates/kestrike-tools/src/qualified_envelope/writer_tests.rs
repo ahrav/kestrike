@@ -2381,9 +2381,9 @@ fn the_recorded_documents_first_member_names_its_recording() {
     }
 }
 
-/// A directory or a FIFO with no writer stands at the reference's name. A writer that opens the
-/// reference with a blocking open waits on the FIFO, and one that reads it without a type check
-/// reports the directory with the system's `EISDIR` text.
+/// The case places either a directory or a FIFO with no writer at the reference's name. A writer
+/// that opens the reference with a blocking open waits on the FIFO. A writer that reads the
+/// reference without a type check reports the directory with the system's `EISDIR` text.
 #[test]
 fn the_qemu_envelope_refuses_a_reference_that_is_no_regular_file_with_no_wait() {
     use std::sync::mpsc;
@@ -2405,7 +2405,7 @@ fn the_qemu_envelope_refuses_a_reference_that_is_no_regular_file_with_no_wait() 
                 } else {
                     let named = std::ffi::CString::new(reference.as_os_str().as_bytes())
                         .expect("the path holds no NUL");
-                    // SAFETY: `named` is a NUL-terminated path that outlives the call.
+                    // SAFETY: `named` is a NUL-terminated C string that lives until `mkfifo` returns.
                     assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
                 }
             });
