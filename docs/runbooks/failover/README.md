@@ -482,9 +482,9 @@ and prints one status line, as
 [the reconciler guide](../../agents/reconciler.md#status-output) states. The
 document holds the zone's fields, among them `tick`, `observed_us`,
 `observed_at_us`, `run`, `directory_version`, `directory_read`, `client`,
-`store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `owed`, `holds`, `verdicts`,
+`store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `unit_holders`, `owed`, `holds`, `verdicts`,
 `complete`, `unnamed_volumes`, `gate` and `part`, and one row per shard under `shards`
-(`shard`, `state` and its fields, `blocker`, `closed`, `target`,
+(`shard`, `state` and its fields, `blocker`, `limit`, `closed`, `target`,
 `exposure_us`, `overdue`, `unserved_us`, `unserved_past`, `moved`, `class`). The state and blocker names are those of
 `ShardState` and `Blocker` in
 `crates/kestrike/src/failover/zone_loop/status.rs`. A row's `class` is the
@@ -506,10 +506,17 @@ the two bounds as the loop uses them. `directory_read` states what became of the
 with the `kind` of the failed open or read
 ([the reconciler guide](../../agents/reconciler.md#status-output) states both). A document carries `run` and
 `directory_read` from `"format": 8` on; a document below it prints `null` for both, and `null` counts for
-nothing. A row's `moved` is `null`, or, while the loop holds the
+nothing. A row's `limit` names
+the limit of the configuration that its shard's start or attach step waits
+behind, `AttachStartsPerWindow` or `EnrollInflightMax`, and reads `null` for
+every other row. `unit_holders` lists the shard and host of each unit the
+tick's admission counted against `enroll_inflight_max`
+([the reconciler guide](../../agents/reconciler.md#status-output) states both
+members). A document carries `limit` and
+`unit_holders` from `"format": 9` on. A row's `moved` is `null`, or, while the loop holds the
 shard as moved and unserved, the `count` of owner changes the loop counts for it and the loop time `last_us` of
 the last one (the `moved-unserved` row of [RB-route-standby-capacity](RB-route-standby-capacity.md)); a document
-carries `moved` from `"format": 9` on. `status.json` prints variant names
+carries `moved` from `"format": 10` on. `status.json` prints variant names
 (`StoreUnavailable`, `Halted`, `ProgressUnverified`, `Blocked`); the sealed
 status and the alarm rows read the same values as kebab-case labels
 (`store-unavailable`, `halted`, `progress-unverified`, `blocked`). A runbook

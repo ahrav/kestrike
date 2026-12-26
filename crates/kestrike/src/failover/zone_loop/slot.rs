@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::InstanceId;
-use crate::failover::records::{Host, Reach, VolumeId};
+use crate::failover::records::{Host, Reach, VolumeId, VolumeRecord};
 use crate::failover::report::{Health, Phase};
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
@@ -92,8 +92,16 @@ impl Slots {
     pub(super) fn stepped(&mut self, shard: Shard, host: Host, verdict: Verdict) {
         use Reason::{Budget, Overrun, OwnerNotReady, Settling};
         if let Some(clock) = (self.clocks.get_mut(&shard)).filter(|clock| clock.host == host) {
-            clock.waited |= matches!(verdict, Verdict::Wait(Settling | Budget | Overrun));
+            let enrolling = clock.reached < Reached::Enrolled;
+            let settles = enrolling && verdict == Verdict::Wait(Settling);
+            clock.waited |= settles || matches!(verdict, Verdict::Wait(Budget | Overrun));
             clock.unready &= verdict == Verdict::Wait(OwnerNotReady);
+        }
+    }
+
+    pub(super) fn unit_waits(&mut self, shard: Shard) {
+        if let Some(clock) = self.clocks.get_mut(&shard) {
+            clock.waited = true;
         }
     }
 
@@ -277,6 +285,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let at = (view.hosts).binary_search_by_key(&host, |seen| seen.entry.host);
             at.ok().map(|at| view.hosts[at].entry.instance)
         };
+        let shown = |volume: &VolumeRecord, host: Host| {
+            let event = volume.live(host).and_then(|seq| volume.event(seq))?;
+            let instance = event.instance.or_else(|| instance(host))?;
+            let listing = view.listing(volume.volume)?;
+            Some(listing.iter().any(|id| id == instance.as_str()))
+        };
         // MOVE-BOUND: a shard's first read establishes its baseline owner. A later read counts one move if the owner
         // differs from the previous read.
         for held in &view.shards {
@@ -316,9 +330,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             walks,
             |(shard, host), (.., volume, of)| match read(shard) {
                 Some(Ok(Some(held))) => {
+                    let waits = waits_on(report(host), shard, *volume);
                     *volume == held.record.active
                         && *of == instance(host)
-                        && !waits_on(report(host), shard, *volume)
+                        && (!waits || shown(&held.active, host) == Some(false))
                 }
                 Some(Ok(None) | Err(_)) => true,
                 None => false,
@@ -334,7 +349,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let slot = records.as_ref().and_then(|records| {
                 let (record, volume) = (&records.record, &records.active);
                 let host = census.slot(record.shard)?.host;
-                let named = record.standby == Some(host);
+                let named = record.standby == Some(host) && volume.enrolled(host).is_some();
                 let open = record.reach == Reach::Shared && volume.volume == record.active;
                 let stands = !(passed.get(&(record.shard, host)))
                     .is_some_and(|passed| passed.timed.is_some());
@@ -347,14 +362,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let (record, volume) = (&records.record, &records.active);
             let target = census.slot(record.shard).map(|entry| entry.target);
             let attempt = (target, volume.live(host));
-            let shown = |seq: u32| {
-                let instance = volume.event(seq).and_then(|event| event.instance)?;
-                let listing = view.listing(volume.volume)?;
-                Some(listing.iter().any(|id| id == instance.as_str()))
-            };
+            let shown = shown(volume, host);
             let reached = match volume.live(host) {
                 None => Reached::Reserved,
-                Some(seq) if volume.enrolled(host).is_none() => match shown(seq) {
+                Some(_) if volume.enrolled(host).is_none() => match shown {
                     Some(true) => Reached::Attached,
                     _ => Reached::Recorded,
                 },
@@ -366,6 +377,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     (clock.host, clock.volume, clock.attempt) == (host, record.active, attempt)
                 })
                 .filter(|clock| reached <= clock.reached);
+            let sighted = kept.is_some_and(|clock| clock.reached == Reached::Attached);
+            if record.standby == Some(host) && reached != Reached::Attached && !sighted {
+                clocks.remove(&held.shard);
+                continue;
+            }
             let mut clock = kept.unwrap_or(Clock {
                 host,
                 volume: record.active,
@@ -378,13 +394,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
             let requested = (volume
                 .live(host)
-                .filter(|_| clock.reached < Reached::Enrolled))
+                .filter(|_| clock.reached < Reached::Attached))
             .and_then(|seq| requests.get(&(volume.volume, seq)));
             if let Some(requested) = requested {
                 clock.since_us = clock.since_us.max(requested.last_us);
             }
             let owner = record.owner;
-            if reached == Reached::Waits {
+            if reached == Reached::Waits && shown != Some(false) {
                 clock.since_us = now_us;
             }
             let short = clock.reached == Reached::Enrolled && record.standby.is_some();

@@ -49,7 +49,9 @@
 //!   in this order: a retirement request, a volume state, the `SelfSuspect` or `QuorumUnreachable` of
 //!   QUORUM-PREMISE on a `Protected` shard, `StandbyUnknown`, `MoveBound`, `OwnerNotReady`, the device hold of
 //!   another attached
-//!   host (DEVICE-HOLD-GUARD), and an enrollment blocker. The gate reads a transfer by its target's
+//!   host (DEVICE-HOLD-GUARD), and an enrollment blocker. While the owner's attach is live, a survey that finds no
+//!   slot for an owed mark reports `AttachClosed` with `closed` `EntryCap` on the `Protected` row. `AttachClosed`
+//!   takes precedence over the owner's hold and the standby's `SelfSuspect`. The gate reads a transfer by its target's
 //!   report and a restart by a fresh report of its host, so the view's blocker is its one reading of a held restart
 //!   of a transfer's outgoing owner. The phase therefore gives a shard on which the gate can watch an action this
 //!   tick ([`Gate::watchable`]) and whose records show the owner's hold (`plan::owner_hold`: a
@@ -625,6 +627,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         _ => row.blocker,
                     },
                     enrolled,
+                    capped: row.state == ShardState::Protected && row.closed.is_some(),
                 })
             })
             .collect();
