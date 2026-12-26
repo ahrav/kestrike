@@ -697,6 +697,19 @@ fn a_client_past_the_most_one_key_file_holds_keys_for_is_refused_with_its_key() 
     refused(and(&client(862)) + "color=blue\n", 862);
     refused(and("client.65535=x"), 65_535);
     refused(and("client.900=13@10.0.0.13:4100") + &client(862), 900);
+    // A client's number is one of 32 bits, the width of a principal: 65,536 and the top of 32 bits are refused
+    // by their key, as every number at or past the ceiling is. A number above 32 bits names no client, so
+    // the bytes ahead of its `=` are no key of the format and the line is refused by its number.
+    for peer in [65_536_u64, 4_294_967_295] {
+        let loaded = parse(&and(&format!("client.{peer}=x"))).map(drop);
+        let named =
+            matches!(loaded, Err(ConfigError::Clients(Key::Client(key))) if u64::from(key) == peer);
+        assert!(named, "client.{peer}: {loaded:?}");
+    }
+    assert_eq!(
+        parse(&and("client.4294967296=x")).map(drop),
+        Err(ConfigError::Unknown(26))
+    );
     // The last client inside the ceiling is a client like every other: here its number leaves a gap.
     assert_eq!(
         parse(&and("client.861=13@10.0.0.13:4100")).map(drop),
