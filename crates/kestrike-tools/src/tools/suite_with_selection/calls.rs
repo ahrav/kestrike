@@ -10,9 +10,11 @@
 //! [`Words`] cuts the caller's words and routes them: a word that selects a package goes to the calls that
 //! hold `--workspace`, where Cargo narrows nothing by it, and to no other, where it would add a package
 //! to a row's selection. [`runner`] writes the word under which Cargo starts a test program through the
-//! runner's entry of this tool.
+//! runner's entry of this tool. [`threads`] gives the count of test threads that the calls of a row
+//! with a multiple of its own carry in [`THREADS`].
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::num::NonZero;
 use std::process::Command;
 
 use super::NAME;
@@ -24,10 +26,21 @@ pub(super) const CARGO: &str = "cargo";
 /// The package whose test programs the first two streams run and the last stream excludes.
 const TOOLS: &str = "kestrike-tools";
 
+/// The variable from which libtest reads its count of test threads where its words name none.
+pub(super) const THREADS: &str = "RUST_TEST_THREADS";
+
+/// The test threads the stream `tools` runs on for each one that the caller's settings give libtest.
+/// The cases of that test program start the tools' binary and stand-ins and wait for them, so each of
+/// its test threads holds no CPU for a large share of a run, and a count of one thread a CPU leaves
+/// CPUs idle while cases wait their turn. The commit that set this count states the share and the
+/// run's time at each count it tried.
+const TOOLS_THREADS: usize = 2;
+
 /// The two selections of the build step and of each listing, in the order of their calls.
 const SELECTIONS: [&[&str]; 2] = [&["-p", TOOLS], &["--workspace", "--exclude", TOOLS]];
 
-/// The streams in the table's order: each row's name, which names its files in the work directory, and
+/// The streams in the table's order: each row's name, which names its files in the work directory, the
+/// test threads its test programs run on for each one of the caller's ([`threads`]), and
 /// the words of its `cargo test` calls, which run one after the other. A package that no row names
 /// runs in the last row, which selects by exclusion.
 ///
@@ -43,14 +56,16 @@ const SELECTIONS: [&[&str]; 2] = [&["-p", TOOLS], &["--workspace", "--exclude", 
 /// other build inputs it had; the two excluded here hold none of the tables `dependencies`,
 /// `dev-dependencies`, `build-dependencies`, `target` and `features`,
 /// which a case of the tool holds.
-pub(super) const STREAMS: [(&str, &[&[&str]]); 3] = [
-    ("tools", &[&["-p", TOOLS, "--test", "tools"]]),
+pub(super) const STREAMS: [(&str, usize, &[&[&str]]); 3] = [
+    ("tools", TOOLS_THREADS, &[&["-p", TOOLS, "--test", "tools"]]),
     (
         "library",
+        1,
         &[&["-p", TOOLS, "--lib"], &["-p", TOOLS, "--doc"]],
     ),
     (
         "others",
+        1,
         &[
             &["--workspace", "--exclude", TOOLS, "--tests"],
             &[
@@ -91,6 +106,25 @@ fn quoted(text: &str) -> String {
 pub(super) fn runner(binary: &str, top: &str, errors: &str) -> String {
     let words = [binary, top, NAME, ENTRY, errors].map(quoted);
     format!(r#"target."cfg(all())".runner=[{}]"#, words.join(","))
+}
+
+/// The value of [`THREADS`] for the calls of a row that runs `times` test threads for each one of the
+/// caller's, or `None` where the row's calls keep the caller's variable as it stands. `set` is the
+/// caller's value of the variable and `cpus` the count libtest takes where the variable is unset or
+/// is no text: the host's available parallelism. The caller's count is read as libtest reads it, a
+/// positive decimal integer. A row of one thread for each of the caller's keeps the variable, and so
+/// does every row where the caller's value is no such integer, which each test program then refuses
+/// as it does under one `cargo test`, and where the product passes `usize`. A `--test-threads` word
+/// behind the caller's `--` outranks the variable in libtest, so it holds for every row.
+pub(super) fn threads(set: Option<&OsStr>, cpus: usize, times: usize) -> Option<String> {
+    if times == 1 {
+        return None;
+    }
+    let given = match set.map(OsStr::to_str) {
+        None | Some(None) => cpus,
+        Some(Some(text)) => text.parse::<NonZero<usize>>().ok()?.get(),
+    };
+    Some(given.checked_mul(times)?.to_string())
 }
 
 /// The caller's words, cut at the first `--`.
@@ -158,8 +192,14 @@ impl<'a> Words<'a> {
 
     /// The calls of a stream whose row holds the words `calls`: each with `--no-fail-fast` and the
     /// caller's words on both sides of the cut. A call that starts test programs through Cargo, which is
-    /// each but a `--doc` call, carries the runner word `runner`.
-    pub(super) fn stream(&self, calls: &[&[&str]], runner: &str) -> Vec<Command> {
+    /// each but a `--doc` call, carries the runner word `runner`. Where `threads` holds a count, each
+    /// call carries it as [`THREADS`]; the other calls keep the caller's environment whole.
+    pub(super) fn stream(
+        &self,
+        calls: &[&[&str]],
+        runner: &str,
+        threads: Option<&str>,
+    ) -> Vec<Command> {
         calls
             .iter()
             .map(|words| {
@@ -169,6 +209,9 @@ impl<'a> Words<'a> {
                     self.cargo(words, &["--no-fail-fast", "--config", runner])
                 };
                 call.args(self.behind);
+                if let Some(threads) = threads {
+                    call.env(THREADS, threads);
+                }
                 call
             })
             .collect()

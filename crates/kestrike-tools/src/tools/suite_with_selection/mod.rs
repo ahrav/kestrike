@@ -7,11 +7,20 @@
 //! stream and no judge and prints no closing line, so it is no run of the suite.
 //!
 //! A caller runs this tool where it would run `cargo test --workspace --no-fail-fast`, from the checkout's
-//! root, with the environment it would give that command: the tool changes no variable, so the target
-//! directory, the profile and the toolchain are the caller's. Up to three `cargo test` calls then run
-//! side by side, each under the caller's settings: `RUST_TEST_THREADS`, or a `--test-threads` word
-//! behind `--`, holds for each test program, and Cargo runs up to three test programs at once where
-//! one command runs one. The tool runs four steps in order, each Cargo call with the caller's standard
+//! root, with the environment it would give that command: the tool changes one variable, for one
+//! stream, so the target directory, the profile and the toolchain are the caller's. Up to three
+//! `cargo test` calls then run side by side, each under the caller's settings: `RUST_TEST_THREADS`, or
+//! a `--test-threads` word behind `--`, holds for each test program of the streams `library` and
+//! `others`, and Cargo runs up to three test programs at once where one command runs one. The call of
+//! the stream `tools` carries `RUST_TEST_THREADS` at twice the count that the caller's environment
+//! gives libtest: twice the variable's value where it is a positive integer, and twice the host's
+//! available parallelism where it is unset or is no text. That test program's cases start the tools'
+//! binary and stand-ins and wait for them, so each of its test threads holds no CPU for a large share
+//! of a run. A `--test-threads` word behind `--` outranks the variable in libtest and holds for that
+//! test program too, and a value of the variable that is no positive integer stays as the caller set
+//! it, for each test program to refuse. The cases of that test program start their children under
+//! the doubled variable.
+//! The tool runs four steps in order, each Cargo call with the caller's standard
 //! input:
 //!
 //! 1. The build step: `cargo test SELECTION --no-run` with the caller's words ahead of `--`, once for each
@@ -1283,7 +1292,9 @@ mod linux {
             return Ok(built);
         }
         let mut streams = Vec::new();
-        for (name, calls) in STREAMS {
+        let set = std::env::var_os(calls::THREADS);
+        let cpus = thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        for (name, times, row) in STREAMS {
             // The stream's standard-error file stands before a call of the stream starts: the runner's
             // entry makes none, and the tool prints the file whatever runner the calls ran under.
             let errors = format!("{work}/{name}.err");
@@ -1292,7 +1303,9 @@ mod linux {
                 Some((name, read_of(&made(path)?, path)?))
             };
             let text = under(&format!("{name}.txt"));
-            let (calls, written) = chain(&text, words.stream(calls, &runner(&errors)))?;
+            let threads = calls::threads(set.as_deref(), cpus, times);
+            let row = words.stream(row, &runner(&errors), threads.as_deref());
+            let (calls, written) = chain(&text, row)?;
             streams.push((calls, Text { written, apart }));
         }
         Ok(first(&shown(streams, Some(judged))?))

@@ -889,8 +889,16 @@ runs on every build: each call that selects that package runs the check and
 builds the package's empty test target again. In a `--doc` call rustdoc
 compiles and runs the doc tests. A
 call runs whatever the call ahead of it in its row ended with, and a stream
-runs to its end whatever another's status. The tool changes no variable, so
-`RUST_TEST_THREADS` holds for each test program, and Cargo runs up to three
+runs to its end whatever another's status. The tool changes one variable,
+for one stream: the call of the stream `tools` carries `RUST_TEST_THREADS` at
+twice the count that the caller's environment gives libtest, twice the
+variable's value where it is a positive integer and twice the host's
+available parallelism where it is unset or is no text, since that test program's cases
+start the tools' binary and stand-ins and wait for them, and the cases start
+their children under that value. A value that is no positive integer stays
+as the caller set it. For each test program of the other two streams
+`RUST_TEST_THREADS` holds as the caller set it, a `--test-threads` word
+behind `--` holds for every test program, and Cargo runs up to three
 test programs at once where one command runs one. A package that no row names runs in
 the last stream, so a new member needs no row. `cargo test --doc` runs a
 library's doc tests whatever its `doctest` field says, so the last stream's

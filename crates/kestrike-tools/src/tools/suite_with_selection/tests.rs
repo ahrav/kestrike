@@ -11,9 +11,10 @@
 //! refuses and with a command that stops under a trace; which parent of the work directory the tool
 //! takes; a copy of a work file that lost bytes; and the reader of the markers: its bound on a
 //! line, as the line's bytes stand and as they read once decoded, where it cuts a line, and that a
-//! marker the tool carries is one the judge's reader leaves as it stands.
+//! marker the tool carries is one the judge's reader leaves as it stands. One more holds which stream's
+//! calls carry libtest's variable of test threads, and at what count.
 
-use std::ffi::{CString, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::AsRawFd;
@@ -23,6 +24,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::Command;
 
+use super::calls::{STREAMS, THREADS, Words, threads};
 use super::linux::{End, Markers, ended, parent_by, pieces, read_of, send};
 use super::runner::{appended, appended_within, ends_line, entered, leaf_refusal};
 use crate::paths::tests::Scratch;
@@ -864,4 +866,55 @@ fn a_carried_marker_is_a_marker_that_the_judge_s_reader_leaves_as_it_stands() {
         .expect("a line that is no UTF-8 text is read");
     assert_eq!(undecoded.found(), ["##[error]\u{fffd} was canceled"]);
     assert!(judged_as_it_stands("##[error]\u{fffd} was canceled"));
+}
+
+/// The call of the stream `tools` carries libtest's variable at twice the count that the caller's
+/// environment gives libtest, and each call of the other two streams carries no variable. The rows
+/// state that count by libtest's own rule: the variable's value where it is a positive decimal
+/// integer, and the host's available parallelism where it is unset or is no text. A value that is
+/// no such integer stays the caller's, for the test program to refuse. A variable on every row
+/// would double the threads of the kernel crate's test programs, whose peak bound is stated for
+/// the caller's count; a count read from the host beside a caller's value gives 192 for a caller's
+/// 4 on a host of 96 CPUs.
+#[test]
+fn the_tools_stream_alone_runs_on_twice_the_caller_s_test_threads() {
+    // The caller's value of the variable, the host's available parallelism, and what the call of
+    // `tools` carries.
+    type Row = (Option<&'static [u8]>, usize, Option<&'static str>);
+    let caller = [OsString::from("--locked")];
+    let words = Words::of(&caller);
+    let rows: [Row; 8] = [
+        (Some(b"4"), 96, Some("8")),
+        (Some(b"3"), 4, Some("6")),
+        (None, 4, Some("8")),
+        (None, 96, Some("192")),
+        (Some(b"\xff"), 4, Some("8")),
+        (Some(b"0"), 4, None),
+        (Some(b"four"), 4, None),
+        (Some(b""), 4, None),
+    ];
+    for (set, cpus, doubled) in rows {
+        for (name, times, calls) in STREAMS {
+            let count = threads(set.map(OsStr::from_bytes), cpus, times);
+            let carried: Vec<Vec<(String, Option<String>)>> = words
+                .stream(calls, "runner", count.as_deref())
+                .iter()
+                .map(|call| {
+                    let text = |word: &OsStr| word.to_str().expect("a name or a count").to_owned();
+                    call.get_envs()
+                        .map(|(name, value)| (text(name), value.map(text)))
+                        .collect()
+                })
+                .collect();
+            let expected: Vec<(String, Option<String>)> = doubled
+                .filter(|_| name == "tools")
+                .map(|count| (THREADS.to_owned(), Some(count.to_owned())))
+                .into_iter()
+                .collect();
+            assert_eq!(carried.len(), calls.len(), "{name}");
+            for call in &carried {
+                assert_eq!(call, &expected, "{name} under {set:?} on {cpus} CPUs");
+            }
+        }
+    }
 }
