@@ -2742,7 +2742,9 @@ impl Host {
         // task's link that is absent at the walk can stand at the read.
         let names_link = tasks
             && (entry.strip_prefix(base)).is_ok_and(|below| below.ancestors().any(place_link));
-        let spelled = base.strip_prefix(&self.root).ok();
+        let spelled = (base.strip_prefix(&self.root))
+            .or_else(|_| base.strip_prefix(root))
+            .ok();
         let judge = |origin: &Path| {
             let mut lookups = Vec::new();
             let mut refused = names_link;
