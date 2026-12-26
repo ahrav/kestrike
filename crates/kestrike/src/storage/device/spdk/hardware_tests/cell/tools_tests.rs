@@ -1954,6 +1954,14 @@ fn the_unit_runner_s_reap_names_a_child_that_still_runs_behind_its_kill_and_no_w
     assert_eq!(child.calls, ["try_wait", "kill", "wait"]);
 
     let source = include_str!("tools.rs");
+    let own = &source[source.find("\nimpl Watched for Child {").unwrap()..];
+    let own = &own[..own.find("\n}\n").unwrap()];
+    let bounded = "\n    fn wait(&mut self) -> io::Result<Option<ExitStatus>> {\n        exited_within(self, REAPS)\n    }";
+    assert_eq!(own.matches(bounded).count(), 1, "a child's wait: {own}");
+    assert_eq!(own.matches("fn wait(").count(), 1, "{own}");
+    let count = "\nconst REAPS: u32 = 2_000;\n";
+    assert_eq!(source.matches(count).count(), 1, "the count of exit checks");
+    assert_eq!(source.matches("\n    for check in 0..checks {\n").count(), 1);
     assert_eq!(source.matches("Child::wait(").count(), 0);
     assert_eq!(
         source.matches(".wait()").count(),
