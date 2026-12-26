@@ -102,7 +102,7 @@ pub(crate) fn bounds_with(
         100,
         clock_error,
     )
-    .expect("a window above the Report period, the deadline and the clock error")
+    .expect("a window above the larger of the Report period and the deadline, plus the deadline and the clock error")
 }
 
 /// Crosses `authority`'s serving machine into `Recovering` on `fenced`, or with `None` on the fencing-boundary value

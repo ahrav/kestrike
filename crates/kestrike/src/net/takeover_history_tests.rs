@@ -2972,6 +2972,7 @@ impl<'w> Serving<'w> {
                 commands_step(steps, control, tenure, deposed);
                 withdrawal_step(steps, withdrawn, tenure, owner.authority_report().state);
             }
+            owe_when_due(duties, at);
             let named = duties.turn(owner, at);
             sample_units(records, shard, landed);
             let state = owner.authority_report().state;
@@ -3226,7 +3227,27 @@ impl<'w> Serving<'w> {
         bounds: crate::storage::checkpoint::SuffixBounds,
         ends: &[(u64, u64)],
     ) -> Result<bool, crate::storage::checkpoint::WriteRefused> {
-        use crate::storage::checkpoint::tests::open_suffix;
+        self.opened(records, bounds, ends, true)
+    }
+
+    fn open_suffix_under_refused_bounds(
+        &self,
+        records: &Shared,
+        bounds: crate::storage::checkpoint::SuffixBounds,
+        ends: &[(u64, u64)],
+    ) -> bool {
+        let opened = self.opened(records, bounds, ends, false);
+        opened.unwrap_or_else(|refused| panic!("the suffix reservation: {refused:?}"))
+    }
+
+    fn opened(
+        &self,
+        records: &Shared,
+        bounds: crate::storage::checkpoint::SuffixBounds,
+        ends: &[(u64, u64)],
+        ruled: bool,
+    ) -> Result<bool, crate::storage::checkpoint::WriteRefused> {
+        use crate::storage::checkpoint::tests::{open_suffix, open_suffix_under_refused_bounds};
         use crate::storage::checkpoint::{PossiblyNamed, WriteRefused};
         let mut host = store_client(records);
         let key = crate::storage::store::Key::Shard(self.shard);
@@ -3237,13 +3258,13 @@ impl<'w> Serving<'w> {
         let layout = crate::storage::warm_sim::layout();
         let mut possible = PossiblyNamed::new((self.shard, session), layout, record.checkpoint);
         let own = crate::failover::retire::Target::of(&record);
-        let opened = open_suffix(
-            &mut host,
-            &mut possible,
-            (read, own),
-            (self.storage, ends),
-            bounds,
-        )
+        let (tenure, storing) = ((read, own), (self.storage, ends));
+        let opened = match ruled {
+            true => open_suffix(&mut host, &mut possible, tenure, storing, bounds),
+            false => {
+                open_suffix_under_refused_bounds(&mut host, &mut possible, tenure, storing, bounds)
+            }
+        }
         .0;
         match opened {
             Ok((_, opened)) => {
@@ -3508,6 +3529,34 @@ impl Unarmed {
 impl Drop for Unarmed {
     fn drop(&mut self) {
         write_guard::arm(self.0);
+    }
+}
+
+thread_local! {
+    static OWING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While `OWING` is set, a serving turn owes publication when `duties.capture_due(at)` returns `Some(true)`.
+struct Owing(bool);
+
+impl Owing {
+    fn set() -> Self {
+        Self(OWING.with(|owing| owing.replace(true)))
+    }
+}
+
+impl Drop for Owing {
+    fn drop(&mut self) {
+        OWING.with(|owing| owing.set(self.0));
+    }
+}
+
+fn owe_when_due<S: Store, L: WatermarkLog>(
+    duties: &mut crate::host::Duties<'_, S, L, TestPlatform>,
+    at: u64,
+) {
+    if OWING.with(Cell::get) && duties.capture_due(at) == Some(true) {
+        duties.owe_publication();
     }
 }
 

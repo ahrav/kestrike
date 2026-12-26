@@ -31,8 +31,9 @@
 //!   `Reconciler::flip_for`. These
 //!   refusals request nothing: a read that returned no value or shows another owner, another active volume or
 //!   `E > 0`; a bump that failed its version condition, after which the next start rereads the stored record; a
-//!   deposing or controller-event status on the activation command; a Confirm store outcome that is unavailable,
-//!   unknown or a failed version condition; a shard record superseded before Confirm; every refusal of the
+//!   deposing or controller-event status on the activation command; a Confirm whose write or intervening reread ends
+//!   unavailable or unknown, in `StoreError::Refused(_)` or in [`StoreError::Log`]; a shard record superseded before
+//!   Confirm; every refusal of the
 //!   coverage fence, whose record and pages a replacement volume reads unchanged, and for the same reason a page cap
 //!   below the encoded empty page, which the record checks refuse ([`Check::PageCap`]) before the local record, the
 //!   enrollment and the bump, where the fence would refuse it behind them and every device command; a failed or
@@ -672,8 +673,13 @@ impl Fresh {
         };
         let store_refusal = |error| Refused {
             check: Check::Confirm(error),
-            flip: (!matches!(error, StoreError::Unavailable | StoreError::Unknown)
-                && !uncommitted(&error))
+            flip: (!matches!(
+                error,
+                StoreError::Unavailable
+                    | StoreError::Unknown
+                    | StoreError::Refused(_)
+                    | StoreError::Log
+            ))
             .then_some(own),
         };
         if bumped.value().checkpoint.is_none() {
