@@ -759,8 +759,9 @@ impl Host {
     /// each process reading. When the last try returns [`Try::Moved`] or
     /// [`Try::Listing`], the check returns `Unverifiable` with that try's
     /// label. Before a retry that follows [`Try::Listing`], `check_unused`
-    /// sleeps [`LISTING_PAUSE`] through `walk::slept` and continues when
-    /// the host refuses the sleep.
+    /// sleeps [`LISTING_PAUSE`] through `walk::slept`. If `walk::slept`
+    /// returns an error, `check_unused` returns `Unverifiable` with the
+    /// label of that try.
     ///
     /// # Errors
     ///
@@ -896,9 +897,7 @@ impl Host {
     /// With the panic of a thread that read the ring tables, the listed
     /// processes' start ticks or the kernel's symbol table for the check.
     pub fn check_unused(&self, namespace: &str) -> Result<File, IdentityError> {
-        let pause = |span| {
-            let _slept = slept(span);
-        };
+        let pause = |span| slept(span).is_ok();
         self.check_unused_through(namespace, true, &RefCell::default(), &pause)
             .map(|(claim, _)| claim)
     }
@@ -914,13 +913,16 @@ impl Host {
     /// caller that opens the node again names it without building the path
     /// a second time.
     ///
-    /// The check pushes the cause of each retry to `asked` and calls
-    /// `pause` with [`LISTING_PAUSE`] before a retry that follows
-    /// [`Try::Listing`].
+    /// Before a retry that follows [`Try::Listing`], the check calls
+    /// `pause` with [`LISTING_PAUSE`]. `pause` returns `true` when that
+    /// span passed. The check pushes the cause of each retry to `asked`
+    /// before the retry starts.
     ///
     /// # Errors
     ///
-    /// As [`check_unused`](Self::check_unused).
+    /// As [`check_unused`](Self::check_unused). When `pause` returns
+    /// `false`, the check returns `Unverifiable` with the listing label
+    /// and leaves `asked` unchanged.
     ///
     /// # Panics
     ///
@@ -930,7 +932,7 @@ impl Host {
         namespace: &str,
         closing: bool,
         asked: &RefCell<Vec<&'static str>>,
-        pause: &dyn Fn(Duration),
+        pause: &dyn Fn(Duration) -> bool,
     ) -> Result<(File, Box<Path>), IdentityError> {
         let mut tries = 1;
         loop {
@@ -939,14 +941,11 @@ impl Host {
                 Try::Moved => ("loops", false),
                 Try::Listing(label) => (label, true),
             };
-            if tries == UNUSED_TRIES {
+            if tries == UNUSED_TRIES || (listing && !pause(LISTING_PAUSE)) {
                 return Err(IdentityError::Unverifiable(cause));
             }
             tries += 1;
             asked.borrow_mut().push(cause);
-            if listing {
-                pause(LISTING_PAUSE);
-            }
             #[cfg(test)]
             super::replay_control::act_ahead_of("unusedAgain");
         }

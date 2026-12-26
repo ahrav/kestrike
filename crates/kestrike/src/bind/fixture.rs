@@ -1511,6 +1511,9 @@ pub(super) struct FakeKernel {
     /// `run_cost` for each command line run.
     pub(super) clock: Cell<Instant>,
     pub(super) run_cost: Cell<Duration>,
+    /// When `settle_ends_early` is set, `settle` returns before advancing
+    /// `clock` or invoking `on_settle`.
+    pub(super) settle_ends_early: Cell<bool>,
     pub(super) solicit_fails: Cell<bool>,
     pub(super) fail: RefCell<Option<&'static str>>,
     pub(super) ignore: RefCell<Option<&'static str>>,
@@ -1662,6 +1665,7 @@ impl FakeKernel {
             on_settle: RefCell::new(Vec::new()),
             clock: Cell::new(Instant::now()),
             run_cost: Cell::new(Duration::ZERO),
+            settle_ends_early: Cell::new(false),
             solicit_fails: Cell::new(false),
             fail: RefCell::new(None),
             ignore: RefCell::new(None),
@@ -1893,6 +1897,9 @@ impl Kernel for FakeKernel {
     }
 
     fn settle(&self, interval: Duration) {
+        if self.settle_ends_early.get() {
+            return;
+        }
         self.clock.set(self.clock.get() + interval);
         let mut pending = self.on_settle.borrow_mut();
         if !pending.is_empty() {

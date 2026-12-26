@@ -1024,7 +1024,11 @@ impl<K: Kernel> Binder<K> {
         asked: &RefCell<Vec<&'static str>>,
     ) -> Result<(Controller, DeviceState, File, Box<Path>), BindError> {
         let controller = self.host.resolve(device).map_err(BindError::Identity)?;
-        let pause = |span| self.kernel.settle(span);
+        let pause = |span| {
+            let ends = self.kernel.now().checked_add(span);
+            self.kernel.settle(span);
+            ends.is_some_and(|ends| self.kernel.now() >= ends)
+        };
         let (claim, node) = self
             .host
             .check_unused_through(&controller.namespace, closing, asked, &pause)

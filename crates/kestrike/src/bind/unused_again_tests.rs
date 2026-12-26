@@ -11,10 +11,10 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use super::binder::{BindError, BindRequest, mappings_path};
+use super::binder::{BindError, BindRequest, Binder, mappings_path};
 use super::binder_tests::{ALLOWLISTED, new_binder, observed, untouched};
 use super::entering_task_tests::{Step as Read, played};
-use super::fixture::{BDF, Fixture, VOLUME, hold_ring, ring_info};
+use super::fixture::{BDF, FakeKernel, Fixture, VOLUME, hold_ring, ring_info};
 use super::identity::{IdentityError, LISTING_PAUSE, UNUSED_TRIES, listed, ring_label, walk_label};
 use super::kind::DeviceRequest;
 use super::replay_control::{Ahead, ahead_of};
@@ -91,8 +91,19 @@ type Claimed = Result<(File, Box<Path>), IdentityError>;
 type Pauses = Vec<(usize, Duration)>;
 
 fn paused(fixture: &Fixture, steps: VecDeque<Step>) -> (Vec<&'static str>, Pauses, Claimed) {
+    paused_as(fixture, steps, true)
+}
+
+fn paused_as(
+    fixture: &Fixture,
+    steps: VecDeque<Step>,
+    passed: bool,
+) -> (Vec<&'static str>, Pauses, Claimed) {
     let (asked, pauses) = (RefCell::new(Vec::new()), RefCell::new(Pauses::new()));
-    let pause = |span| pauses.borrow_mut().push((asked.borrow().len(), span));
+    let pause = |span| {
+        pauses.borrow_mut().push((asked.borrow().len(), span));
+        passed
+    };
     let check = || (fixture.host).check_unused_through(NAMESPACE, true, &asked, &pause);
     let answer = under(steps, check);
     (asked.take(), pauses.take(), answer)
@@ -194,7 +205,16 @@ struct Bound {
 }
 
 fn bound(fixture: &Fixture, steps: VecDeque<Step>) -> Bound {
+    bound_on(fixture, steps, |_| ())
+}
+
+fn bound_on(
+    fixture: &Fixture,
+    steps: VecDeque<Step>,
+    prepare: impl FnOnce(&Binder<FakeKernel>),
+) -> Bound {
     let binder = new_binder(fixture);
+    prepare(&binder);
     let manifest = Fixture::manifest_of(&binder.host);
     let request = BindRequest {
         device: Some(DeviceRequest::ebs(VOLUME)),
@@ -678,7 +698,7 @@ fn a_listing_in_the_first_try_alone_is_retried_behind_one_pause_and_granted_as_a
         let (claim, node) = moved.expect("the try behind the listing grants");
         assert_eq!(
             (again, pauses, ran.get()),
-            (vec![label], vec![(1, LISTING_PAUSE)], rounds),
+            (vec![label], vec![(0, LISTING_PAUSE)], rounds),
             "{listing:?}: (retries, pauses, rounds that listed a new process)"
         );
         assert_eq!(
@@ -693,7 +713,7 @@ fn a_listing_in_the_first_try_alone_is_retried_behind_one_pause_and_granted_as_a
 fn a_listing_in_every_try_refuses_after_exactly_four_whole_tries_and_three_pauses() {
     for (label, listing) in [("rings-listing", RINGS), ("processes-listing", WALK)] {
         let rounds = listing[0].1;
-        let pauses: Pauses = (1..=3).map(|asked| (asked, LISTING_PAUSE)).collect();
+        let pauses: Pauses = (0..3).map(|asked| (asked, LISTING_PAUSE)).collect();
         let fixture = Rc::new(Fixture::new(4096));
         let (steps, ran) = listing_tries(&fixture, listing, UNUSED_TRIES + 1);
         let (again, paused_at, answer) = paused(&fixture, steps);
@@ -741,7 +761,7 @@ fn a_mixed_run_of_causes_refuses_after_four_tries_and_pauses_behind_a_listing_al
         (again, pauses, answer.map(drop), ran.get(), fifth.get()),
         (
             vec!["loops", "rings-listing", "loops"],
-            vec![(2, LISTING_PAUSE)],
+            vec![(1, LISTING_PAUSE)],
             Err(IdentityError::Unverifiable("processes-listing")),
             3 * ROUNDS,
             false
@@ -761,7 +781,7 @@ fn a_try_with_a_listing_and_a_moved_count_is_retried_as_a_listing() {
         (again, pauses, answer.map(drop), ran.get()),
         (
             vec!["rings-listing"],
-            vec![(1, LISTING_PAUSE)],
+            vec![(0, LISTING_PAUSE)],
             Ok(()),
             2 * ROUNDS
         ),
@@ -1040,4 +1060,68 @@ fn a_listing_in_the_second_check_is_retried_and_its_last_listing_try_removes_the
         (retried(refused(refusal, 0), 3), 8 * ROUNDS),
         "(the bind, the second check's rounds that listed a new process)"
     );
+}
+
+#[test]
+fn a_pause_that_did_not_pass_refuses_under_the_listing_s_label_with_no_further_try() {
+    for (label, listing) in [("rings-listing", RINGS), ("processes-listing", WALK)] {
+        for passed in [true, false] {
+            let fixture = Rc::new(Fixture::new(4096));
+            let (mut steps, ran) = listing_tries(&fixture, listing, 1);
+            let retried = Rc::new(Cell::new(false));
+            let flag = Rc::clone(&retried);
+            steps.push_back((NEXT_TRY, Box::new(move || flag.set(true))));
+            let (again, pauses, answer) = paused_as(&fixture, steps, passed);
+            let expected = if passed {
+                (vec![label], Ok(()), true)
+            } else {
+                (Vec::new(), Err(IdentityError::Unverifiable(label)), false)
+            };
+            assert_eq!(
+                (again, answer.map(drop), retried.get()),
+                expected,
+                "{label}, the pause passed: {passed}: (retries, answer, a second try began)"
+            );
+            assert_eq!(
+                (pauses, ran.get()),
+                (vec![(0, LISTING_PAUSE)], listing[0].1),
+                "{label}, the pause passed: {passed}: (pauses, rounds that listed a new process)"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_kernel_whose_wait_ends_at_once_refuses_the_bind_under_the_listing_s_label() {
+    let rows = [(false, false), (false, true), (true, false), (true, true)];
+    for (ends_early, second_check) in rows {
+        let fixture = Rc::new(Fixture::new(4096));
+        let (ran, retried) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
+        let flag = Rc::clone(&retried);
+        let mut steps: VecDeque<Step> = VecDeque::new();
+        if second_check {
+            steps.push_back(("secondCapture", Box::new(|| ())));
+        }
+        steps.extend(entering(&fixture, RING_ROUND, 2 * ROUNDS, &ran));
+        steps.push_back((NEXT_TRY, Box::new(move || flag.set(true))));
+        let left = bound_on(&fixture, steps, |binder| {
+            binder.kernel.settle_ends_early.set(ends_early);
+        });
+        let expected = if ends_early {
+            let refusal = IdentityError::Unverifiable("rings-listing");
+            refused(BindError::Identity(refusal), 0)
+        } else {
+            Bound {
+                asked: vec!["rings-listing"],
+                paused: LISTING_PAUSE,
+                ..granted(0)
+            }
+        };
+        assert_eq!(
+            (left, retried.get(), ran.get()),
+            (expected, !ends_early, 2 * ROUNDS),
+            "the wait ends at once: {ends_early}, in the bind's second check: {second_check}: \
+             (the bind, a second try began, rounds that listed a new process)"
+        );
+    }
 }
