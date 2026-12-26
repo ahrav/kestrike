@@ -43,9 +43,9 @@ pub struct Slots {
 
 impl Slots {
     pub(super) fn stepped(&mut self, shard: Shard, host: Host, verdict: Verdict) {
-        use Reason::{Budget, OwnerNotReady, Settling};
+        use Reason::{Budget, Overrun, OwnerNotReady, Settling};
         if let Some(clock) = (self.clocks.get_mut(&shard)).filter(|clock| clock.host == host) {
-            clock.waited |= matches!(verdict, Verdict::Wait(Settling | Budget));
+            clock.waited |= matches!(verdict, Verdict::Wait(Settling | Budget | Overrun));
             clock.unready &= verdict == Verdict::Wait(OwnerNotReady);
         }
     }
