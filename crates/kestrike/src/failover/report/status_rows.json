@@ -258,6 +258,12 @@
     "first_act": "decision table of RB-route-standby-capacity: read the shard rows whose blocker reads StandbySilent, each shard record's standby and active volume, then the last report of that standby's host; an observation"
   },
   {
+    "id": "foreign-volume",
+    "earlier_ticks": null,
+    "names": "`.shards[] | select(.blocker == \"ForeignVolume\") | .shard`; the row names neither the volume nor the shard that the volume's record names",
+    "first_act": "decision table of RB-route-ownership: read the shard rows whose blocker reads ForeignVolume, decode each shard's record, its active volume's record and the record of the shard that volume's record names, and escalate"
+  },
+  {
     "id": "owner-lost-unfenced",
     "earlier_ticks": null,
     "names": "none: the document prints the count and `.part.owners_lost_unfenced_replaced`, and no shard",
