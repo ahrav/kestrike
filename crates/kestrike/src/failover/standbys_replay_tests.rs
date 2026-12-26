@@ -1490,7 +1490,7 @@ impl Replay<'_> {
         let others = others.filter(|&other| other != host(h) && !held.fenced(other));
         let open: BTreeSet<Host> = others.collect();
         let witness = reconciler
-            .detachable(&tenure, volume, host(h), &[])
+            .detachable(Zone(ZONES[0]), &tenure, volume, host(h), &[])
             .map_err(|error| format!("detachable {error:?}"))?;
         let listings = [
             Listing {
