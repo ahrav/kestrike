@@ -1,31 +1,39 @@
 //! These tests exercise [`incarnate`] on a single-reach simulated disk.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::super::{
     Announce, Composition, Device, Held, Incarnated, Opening, Single, Waiting, incarnate, standby,
 };
+use super::unheld_park::{fired, refused_parked, sealed, watched};
 use super::{Wire, attachment, inline, linked};
 use crate::bind::DeviceKind;
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::Refusals;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{Label, LabelState, Reach, ShardRecord, VolumeRecord};
-use crate::failover::report::RecoveryStatus;
+use crate::failover::records::{
+    Label, LabelState, NamedCheckpoint, Reach, ShardRecord, VolumeRecord,
+};
+use crate::failover::report::{
+    Ended, Phase, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryStatus, StoreClass,
+    VolumeEntry,
+};
+use crate::failover::restart::Local;
 use crate::failover::restart::tests::shard_now;
 use crate::failover::single_reach::SingleReachCheck;
 use crate::failover::single_reach::tests::{
-    Locals, execution_bytes, fresh_store, instance, single,
+    Locals, execution_bytes, fresh_store, instance, named_checkpoint, single,
 };
 use crate::host::cause::Cause;
 use crate::host::duties::Periods;
 use crate::host::fencer::{Admitted, Connect, Connected, Release};
 use crate::host::lane::Lane;
-use crate::host::link::Link;
 use crate::host::link::tests::run;
+use crate::host::link::{Link, Status};
 use crate::host::recover::{Role, survey};
 use crate::host::recover_reach_tests::{admitted, compared, mapped_at};
 use crate::host::recover_tests::{inputs, role_pair};
@@ -34,15 +42,19 @@ use crate::host::{Duties, Exit, HostGate, Refusal, Rerun};
 use crate::net::link::{Faults, network};
 use crate::net::owner_tests::{Mux, collect, sourced_client};
 use crate::net::{Outcome as Fetched, Owner, Releases, SessionState};
+use crate::storage::device::connect::ConnectError;
 use crate::storage::device::sim::{Media, SimDisk, media, sim_attached};
 use crate::storage::gate_fixture::{ZeroClock, arena_with, bounds_with, limits};
-use crate::storage::store::sim::{MemLog, Recorder, Request, Shared};
-use crate::storage::store::{Client, Key};
+use crate::storage::page_coverage::{FenceRefused, FencingRefusal};
+use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
+use crate::storage::store::{Client, Key, StoreError};
 use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, MEDIA, config_for, facts, root_formats};
 use crate::storage::warm_sim::{SuffixRecord, invalidation_of, object_key, storage};
-use crate::storage::{CaptureEntry, EngineBudget, IO_UNIT, OpenReason, Operation, ServingClock};
+use crate::storage::{
+    CaptureEntry, EngineBudget, IO_UNIT, OpenReason, Operation, ServingClock, SpdkAttachError,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Handed {
@@ -68,6 +80,10 @@ struct Ran {
     fetched: Vec<(Fetched, Vec<u8>)>,
     writes_at_fetch: usize,
     custody: Option<&'static str>,
+    took: Vec<Vec<Status>>,
+    reported: Vec<Vec<VolumeEntry>>,
+    fired: BTreeMap<String, (&'static str, u64)>,
+    last: Option<Status>,
 }
 
 type Serving<'s, 'a, 'm> = Owner<'s, 'a, 'm, TestPlatform, SimDisk, Mux<'a>>;
@@ -84,6 +100,8 @@ where
 }
 
 const WINDOW_US: u64 = 20_000;
+
+const PARK_CALLS: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Drive {
@@ -232,7 +250,8 @@ fn incarnation_over<C: Connect<SimDisk>>(
     let peer = RefCell::new(peer);
     let mut budget = EngineBudget::new(1 << 26);
     let stop = AtomicBool::new(false);
-    let link = Link::default();
+    let link: &'static Link = Box::leak(Box::default());
+    let (mut watch, turns) = watched(fixed.holder().host, store, link);
     let unbound = |_| None;
     let (mut lines, mut sink, mut opens) = (Vec::new(), Vec::new(), Vec::new());
     let turn = Rc::new(Cell::new(0_u64));
@@ -242,7 +261,7 @@ fn incarnation_over<C: Connect<SimDisk>>(
     };
     let composition = Composition {
         announce: Announce {
-            link: &link,
+            link,
             run: run(2),
             ended: None,
             tries: std::num::NonZeroU32::MIN,
@@ -340,9 +359,12 @@ fn incarnation_over<C: Connect<SimDisk>>(
         custody.set(Some(name));
         proven.then_some(()).ok_or(())
     };
+    let mut parks = 0;
     let park = |_: u64| {
-        stop.store(true, Ordering::Release);
-        true
+        watch();
+        parks += 1;
+        stop.store(parks == PARK_CALLS, Ordering::Release);
+        parks % 2 == 0
     };
     let gate = HostGate::qualified();
     let incarnated = inline(|| {
@@ -370,6 +392,10 @@ fn incarnation_over<C: Connect<SimDisk>>(
         fetched: fetched.into_inner(),
         writes_at_fetch: writes_at_fetch.get(),
         custody: custody.get(),
+        reported: sealed(&turns),
+        fired: fired(&turns),
+        took: turns.take().into_iter().map(|turn| turn.took).collect(),
+        last: link.status.take(),
     }
 }
 
@@ -580,6 +606,53 @@ enum Refused {
     Leaves,
 }
 
+fn alarms(kind: RecoveryKind, check: RecoveryCheck) -> BTreeMap<String, (&'static str, u64)> {
+    let row = |name: &str, severity, at| (name.to_owned(), (severity, at));
+    let fresh = (kind == RecoveryKind::Fresh).then(|| row("fresh-refused", "ticket", 3));
+    let suffix = (check == RecoveryCheck::SuffixOnly).then(|| row("suffix-only", "page", 1));
+    fresh.into_iter().chain(suffix).collect()
+}
+
+fn reads_its_entry(
+    ran: &Ran,
+    (kind, check, store): (RecoveryKind, RecoveryCheck, Option<StoreClass>),
+    arm: &str,
+) {
+    assert_eq!(
+        ran.left,
+        Some(Exit::Stopped),
+        "{arm}: the park's stop ends it"
+    );
+    let holder = *inputs().holder();
+    let parked = refused_parked(&holder, run(2), (kind, check), (RecoveryNext::Stop, store));
+    assert_eq!(
+        ran.took,
+        vec![vec![parked]; PARK_CALLS],
+        "{arm}: each wait of the park takes the refusal's entry"
+    );
+    let entry = VolumeEntry {
+        phase: Some(Phase::Parked),
+        ended: Some(Ended::Refused),
+        ..parked.entry.expect("the status's entry")
+    };
+    assert_eq!(
+        ran.reported,
+        vec![vec![entry]; PARK_CALLS],
+        "{arm}: each report"
+    );
+    assert_eq!(ran.fired, alarms(kind, check), "{arm}: the alarm rows");
+}
+
+fn parked_in_silence(ran: &Ran, arm: &str) {
+    let holder = inputs().holder().volume;
+    let starting = Status::idle(shard(), holder, run(2), Phase::Starting);
+    let mut took = vec![vec![]; PARK_CALLS];
+    took[0] = vec![starting];
+    assert_eq!(ran.took, took, "{arm}: the park publishes nothing");
+    let refusals = (ran.reported.iter().flatten()).filter(|entry| entry.recovery.check.is_some());
+    assert_eq!(refusals.count(), 0, "{arm}: no report holds the refusal");
+}
+
 fn refused_with_nothing_written(
     (store, mut local): (Shared, Locals),
     (handed, connector): (Handed, Connector),
@@ -599,6 +672,17 @@ fn refused_with_nothing_written(
             assert_eq!(ran.open, Opening::Refused(cause), "{arm}");
             assert_eq!(ran.left, Some(Exit::Stopped), "{arm}: the park ran");
             assert_eq!(ran.custody, Some("transport"), "{arm}");
+            let label = match &ran.exit {
+                Exit::Refused(Refusal::SingleReach(SingleReachCheck::Unsupplied)) => {
+                    RecoveryCheck::Driver
+                }
+                _ => RecoveryCheck::Records,
+            };
+            match (before.reach, before.attempts) {
+                (Reach::Shared, _) => parked_in_silence(&ran, arm),
+                (_, 0) => reads_its_entry(&ran, (RecoveryKind::Fresh, label, None), arm),
+                (_, _) => reads_its_entry(&ran, (RecoveryKind::Restart, label, None), arm),
+            }
         }
         Refused::Leaves => {
             let Exit::Fault(text) = &ran.exit else {
@@ -608,15 +692,22 @@ fn refused_with_nothing_written(
             let cause = Cause::Exit(ran.exit.clone());
             assert_eq!(ran.open, Opening::Refused(cause), "{arm}");
             assert_eq!(ran.left, None, "{arm}: no park runs behind a fault");
+            let entry = ran.last.expect("the Starting status").entry;
+            assert_eq!((ran.took.len(), entry), (0, None), "{arm}: no entry");
             assert_eq!(ran.custody, None, "{arm}: no stop runs behind a fault");
         }
     }
     assert_eq!((ran.connects, ran.admits), (0, 0), "{arm}: no closure ran");
-    let reads = (ran.requests.iter()).all(|request| matches!(request, Request::Read(_)));
-    assert!(
-        reads && !ran.requests.is_empty(),
-        "{arm}: {:?}",
-        ran.requests
+    let volume = inputs().holder().volume;
+    let role_read = [Key::Volume(volume), Key::Shard(shard())].map(Request::Read);
+    let role_reads = match refused {
+        Refused::Parks => 1 + PARK_CALLS / 2,
+        Refused::Leaves => 1,
+    };
+    assert_eq!(
+        ran.requests,
+        vec![role_read; role_reads].concat(),
+        "{arm}: the role reads alone"
     );
     assert_eq!(
         (local.persists, local.markers, local.stands()),
@@ -767,10 +858,203 @@ fn a_connector_of_another_kind_than_the_record_s_reach_is_refused_ahead_of_every
 
 #[test]
 fn a_refused_single_reach_fencer_ends_the_incarnation_with_its_check_and_nothing_written() {
-    let handed = (Handed::SingleUnsupplied(instance()), Connector::Admitting);
-    let unsupplied = (SingleReachCheck::Unsupplied, Refused::Parks);
-    refused_with_nothing_written(fresh_at(instance()), handed, unsupplied.clone(), "fresh");
-    refused_with_nothing_written(restart_at(instance()), handed, unsupplied, "restart");
+    for reach in [instance(), attached()] {
+        let handed = (Handed::SingleUnsupplied(reach), Connector::Admitting);
+        let unsupplied = (SingleReachCheck::Unsupplied, Refused::Parks);
+        let arm = |role| format!("{role}, {reach:?}");
+        refused_with_nothing_written(fresh_at(reach), handed, unsupplied.clone(), &arm("fresh"));
+        refused_with_nothing_written(restart_at(reach), handed, unsupplied, &arm("restart"));
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Meets {
+    Nothing,
+    Config,
+    Behind(fn(&Shared)),
+}
+
+fn naming(checkpoint: NamedCheckpoint) -> impl Fn(ShardRecord) -> ShardRecord {
+    move |record| ShardRecord {
+        checkpoint: Some(checkpoint),
+        cut: 5,
+        ..record
+    }
+}
+
+fn restart_over(edit: impl FnOnce(ShardRecord) -> ShardRecord) -> (Shared, Locals) {
+    let (store, local) = restart_at(instance());
+    crate::failover::takeover::tests::rewrite(&store, edit);
+    (store, local)
+}
+
+fn suffixed(record: ShardRecord) -> ShardRecord {
+    use crate::failover::records::{Ancestry, Suffix};
+    let suffix = Suffix {
+        session: crate::net::ownership::session_of(record.generation.get() as u32, 2),
+        start: 0,
+        certified: 3,
+        end: 3,
+    };
+    ShardRecord {
+        checkpoint: None,
+        cut: 0,
+        ancestry: Ancestry::new(&[suffix]).expect("one suffix"),
+        ..record
+    }
+}
+
+fn past_the_last_lsn() -> (Shared, Locals) {
+    use crate::storage::store_tests::{ending_at, plant_chain};
+    let label = Label {
+        state: LabelState::Committed,
+        id: crate::storage::FormatId([0x5a; 16]),
+    };
+    let (store, local) = restart_over(|record| ShardRecord {
+        label: Some(label),
+        ..record
+    });
+    let past = ending_at(shard_now(&store), crate::storage::LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    (store, local)
+}
+
+fn raced(store: &Shared) {
+    crate::failover::takeover::tests::rewrite(store, naming(named_checkpoint()));
+}
+
+fn raced_and_unread(store: &Shared) {
+    raced(store);
+    store.schedule(Arm::Pass);
+    store.schedule(Arm::Unavailable);
+}
+
+#[test]
+fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_report() {
+    use RecoveryKind::{Fresh, Restart};
+    use SingleReachCheck as C;
+    let named = |session| NamedCheckpoint {
+        session,
+        ..named_checkpoint()
+    };
+    let another = named(crate::storage::session_at(2, 0).get());
+    let own_generation = shard_now(&restart_at(instance()).0).generation.get();
+    assert_ne!(another.session >> 32, own_generation, "premise");
+    let checkpointed = |checkpoint| restart_over(naming(checkpoint));
+    let under_the_hold = || {
+        let held = Locals::holding(crate::failover::assignment_tests::record(), true);
+        (checkpointed(named_checkpoint()).0, held)
+    };
+    let capped = |record| ShardRecord {
+        page_cap: crate::failover::restart::tests::below_the_empty_page(),
+        ..record
+    };
+    let at_e_zero = || {
+        let (store, local) = fresh_at(instance());
+        raced(&store);
+        (store, local)
+    };
+    let page_cap = FenceRefused::Fencing(FencingRefusal::PageCap);
+    let past = crate::failover::records::PastLimit {
+        version: 7,
+        ..crate::failover::restart::tests::past_limit(3)
+    };
+    let unread = StoreError::Unavailable;
+    let rows = [
+        (
+            restart_over(suffixed),
+            Meets::Nothing,
+            (C::SuffixOnly, 3),
+            (Restart, RecoveryCheck::SuffixOnly, None),
+        ),
+        (
+            checkpointed(another),
+            Meets::Nothing,
+            (C::Named, 3),
+            (Restart, RecoveryCheck::Named, None),
+        ),
+        (
+            under_the_hold(),
+            Meets::Nothing,
+            (C::Unconfirmed, 3),
+            (Restart, RecoveryCheck::Named, None),
+        ),
+        (
+            past_the_last_lsn(),
+            Meets::Nothing,
+            (C::PastLimit(past), 3),
+            (Restart, RecoveryCheck::Records, None),
+        ),
+        (
+            (restart_at(instance()).0, Locals::default()),
+            Meets::Nothing,
+            (C::Local(Local::Absent), 3),
+            (Restart, RecoveryCheck::Local, None),
+        ),
+        (
+            restart_over(capped),
+            Meets::Nothing,
+            (C::Coverage(page_cap), 3),
+            (Restart, RecoveryCheck::Coverage, None),
+        ),
+        (
+            restart_at(instance()),
+            Meets::Config,
+            (C::Attach(SpdkAttachError::Config), 3),
+            (Restart, RecoveryCheck::Driver, None),
+        ),
+        (
+            at_e_zero(),
+            Meets::Nothing,
+            (C::Named, 0),
+            (Fresh, RecoveryCheck::Named, None),
+        ),
+        (
+            fresh_at(instance()),
+            Meets::Behind(raced),
+            (C::Named, 1),
+            (Fresh, RecoveryCheck::Named, None),
+        ),
+        (
+            fresh_at(instance()),
+            Meets::Behind(raced_and_unread),
+            (C::Reread(unread), 1),
+            (Fresh, RecoveryCheck::Confirm, Some(StoreClass::Unavailable)),
+        ),
+    ];
+    for ((store, mut local), meets, (check, attempts), entry) in rows {
+        let arm = format!("{check:?} at E = {attempts}");
+        let (device, behind) = (media(MEDIA), store.clone());
+        let connector = |disk: SimDisk, own: Pair, connects: Rc<Cell<u32>>| {
+            Admitted(move |_| {
+                connects.set(connects.get() + 1);
+                match meets {
+                    Meets::Nothing => {}
+                    Meets::Config => return Err(ConnectError::Attach(SpdkAttachError::Config)),
+                    Meets::Behind(edit) => edit(&behind),
+                }
+                Ok((disk, own, compared()))
+            })
+        };
+        let handed = (Handed::Single(instance()), false);
+        let world = (&store, &device);
+        let ran = incarnation_over(world, &mut local, handed, Drive::Stops, connector);
+        let exit = Exit::Refused(Refusal::SingleReach(check));
+        assert_eq!(ran.exit, exit, "{arm}: {:?}", ran.open);
+        assert_eq!(shard_now(&store).attempts, attempts, "{arm}");
+        reads_its_entry(&ran, entry, &arm);
+    }
+}
+
+#[test]
+#[should_panic(expected = "each wait of the park takes the refusal's entry")]
+fn negative_control_a_park_that_publishes_nothing_fails_the_entry_s_rule() {
+    let (store, mut local) = restart_at(Reach::Shared);
+    let device = media(MEDIA);
+    let handed = (Handed::Single(instance()), false);
+    let ran = incarnation((&store, &device), &mut local, handed, Drive::Stops);
+    let records = (RecoveryKind::Restart, RecoveryCheck::Records, None);
+    reads_its_entry(&ran, records, "a shared record beside a single-host device");
 }
 
 #[test]
@@ -863,6 +1147,7 @@ fn a_retired_role_keeps_its_exit_beside_a_device_the_build_attaches_no_kind_of()
     let handed = (Handed::SingleUnsupplied(instance()), false);
     let ran = incarnation((&store, &device), &mut local, handed, Drive::Stops);
     assert_eq!(ran.exit, Exit::Retired, "{:?}", ran.open);
+    parked_in_silence(&ran, "a retired role");
     assert_eq!(ran.open, Opening::Refused(Cause::Exit(Exit::Retired)));
     assert_eq!((ran.connects, ran.admits), (0, 0));
     assert_eq!((shard_now(&store), local.persists), (before, 0));
