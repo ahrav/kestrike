@@ -44,6 +44,8 @@ use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
 /// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.
 const SERVED: &str =
     "native::hosted_tests::the_service_manager_s_ready_and_stop_reach_a_served_start";
+const INTERRUPTED: &str = "native::hosted_tests::a_sigint_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does";
+const HUNG_UP: &str = "native::hosted_tests::a_sighup_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does";
 const EARLY: &str = "native::hosted_tests::a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line";
 const UNTOLD: &str = "native::hosted_tests::a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one";
 const FAULTED: &str = "native::hosted_tests::a_served_start_whose_listener_fails_behind_ready_stops_releases_and_ends_at_one";
@@ -4129,8 +4131,12 @@ fn stop_the_unit() {
 )]
 #[test]
 fn the_service_manager_s_ready_and_stop_reach_a_served_start() {
-    crate::exact_child::run(SERVED, DEADLINE, || {
-        let state = scratch("served");
+    crate::exact_child::run(SERVED, DEADLINE, || served_until("served", stop_the_unit));
+}
+
+fn served_until(scratch_name: &str, stop_the_unit: fn()) {
+    {
+        let state = scratch(scratch_name);
         let name = format!("kestrike-hosted-{}", state.file_name().unwrap().display());
         let address = SocketAddr::from_abstract_name(&name).unwrap();
         let manager = UnixDatagram::bind_addr(&address).unwrap();
@@ -4166,6 +4172,48 @@ fn the_service_manager_s_ready_and_stop_reach_a_served_start() {
         assert!(lines[1].contains(" ok=true"), "{lines:?}");
         assert_eq!(value(&record(&state, "end"), "ok"), "true");
         let _ = std::fs::remove_dir_all(&state);
+    }
+}
+
+fn sent_to_the_process(signal: libc::c_int) {
+    // SAFETY: `kill` takes this process's own id and a valid signal number, and reads no memory.
+    assert_eq!(unsafe { libc::kill(libc::getpid(), signal) }, 0);
+}
+
+fn default_and_unblocked(signal: libc::c_int) {
+    let open = crate::net::serving::only(signal);
+    // SAFETY: `SIG_DFL` selects the kernel's default action for `signal` alone, `open` is an initialized set,
+    // and a null old mask is valid.
+    unsafe {
+        assert_ne!(libc::signal(signal, libc::SIG_DFL), libc::SIG_ERR);
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()),
+            0
+        );
+    }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_sigint_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does() {
+    crate::exact_child::run(INTERRUPTED, DEADLINE, || {
+        default_and_unblocked(libc::SIGINT);
+        served_until("interrupted", || sent_to_the_process(libc::SIGINT));
+    });
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_sighup_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does() {
+    crate::exact_child::run(HUNG_UP, DEADLINE, || {
+        default_and_unblocked(libc::SIGHUP);
+        served_until("hung-up", || sent_to_the_process(libc::SIGHUP));
     });
 }
 

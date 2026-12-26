@@ -354,7 +354,7 @@ fn notice(line: std::fmt::Arguments<'_>) {
 
 pub(super) fn announced(run: Duration) -> Serving {
     let serving = Serving::installed();
-    startup_notice(Serving::banner(run));
+    startup_notice(serving.banner(run));
     serving
 }
 
@@ -1663,7 +1663,8 @@ pub(super) fn soaked<'s, 'a, P: Platform, D: Disk, W: Write>(
         }
         if Serving::requested() {
             notice(format_args!(
-                "close requested by SIGTERM after {:?}",
+                "close requested by {} after {:?}",
+                Serving::asked(),
                 started.elapsed()
             ));
             soak.interrupt();

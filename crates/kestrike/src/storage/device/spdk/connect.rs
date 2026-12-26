@@ -577,6 +577,8 @@ thread_local! {
     pub(crate) static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
 }
 
+const ENDS: &str = "kestrike: a kill, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained";
+
 /// Parks the calling thread for good, after at most one attempt at a notice on standard error. The thread first
 /// blocks `SIGXFSZ` and `SIGPIPE` on itself, by one mask call: a notice written past the file size limit, or into
 /// a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`, would end the
@@ -585,6 +587,7 @@ thread_local! {
 /// standard error
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
 pub(crate) fn hold(why: &str) -> ! {
+    crate::net::serving::ignore_terminal_signals();
     let mut signals = crate::net::serving::only(libc::SIGXFSZ);
     // SAFETY: `signals` is an initialized set and `SIGPIPE` is a signal's number; a null old mask is valid, and
     // `pthread_sigmask` changes the mask of the calling thread alone.
@@ -595,7 +598,7 @@ pub(crate) fn hold(why: &str) -> ! {
     if blocked {
         let _ = writeln!(
             std::io::stderr().lock(),
-            "kestrike: {why}; custody stays held until the host is contained"
+            "kestrike: {why}; custody stays held until the host is contained\n{ENDS}"
         );
     }
     #[cfg(test)]

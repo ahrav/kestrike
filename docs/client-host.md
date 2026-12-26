@@ -68,8 +68,15 @@ signal, before it kills the process. It bounds no stop of the program: the
 port's stop and the pools' release run under no deadline, `--teardown-ms`
 covers the watched steps behind them alone, and a stop that reaches a start
 behind its signal guard and ahead of ready first waits out the rest of the
-bring-up. Stops of a served client on one
+bring-up. `--teardown-ms` and `--recovery-ms` each take 1000 to 86400000,
+and a value outside that range is refused with the usage, at 2, ahead of
+every lock and record. Stops of a served client on one
 device host took 0.26 to 0.27 s; that reading sizes nothing.
+
+Behind its signal guard a SIGINT or a SIGHUP stops a client as the service
+manager's SIGTERM does, each where the client was not started with that
+signal ignored. Ahead of the guard each keeps the action the client was
+started with.
 
 A client parks, in place of exiting, where its custody of the device may not
 end. The parked process is that custody and does not exit by itself. The
@@ -83,7 +90,11 @@ the unit ends a park while serving, and one inside the client's own stop, the
 same way. None of these
 contains the device. As it parks, the client makes at most one attempt at a
 line that ends `custody stays held until the host is contained`, so a
-journal without that line shows nothing.
+journal without that line shows nothing. The same attempt writes a second
+line: `kestrike: a kill, another fatal signal or a unit's stop timeout ends
+this custody, and none of them proves the device contained`. A parked client
+ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and
+quit end no park.
 
 A client's stop is unresolved where it parked, where its process is gone
 with neither an `END` line of its run nor a refusal ahead of its first stage

@@ -130,14 +130,19 @@ copy, whole, into an absent `soak-store`. Make and restore a copy with no
 run, bind or owner at work on the state directory.
 
 SIGTERM asks a run to stop in order once the run has printed `owner serving
-until`; ahead of that line it can end the process where it stands. That
+until`; ahead of that line it can end the process where it stands. SIGINT
+and SIGHUP ask the same from that line on, each where the run was not
+started with it ignored, as under `nohup`. The line names each of the two
+that the run took, as `owner serving until 60s or SIGTERM, SIGINT, SIGHUP`,
+and the notice `soak: close requested by <signal> after <time>` names the
+first signal that asked. That
 order holds until the write of the receipt's `concluded` line has returned,
-and the run's last lines on standard error follow it under the signal's
+and the run's last lines on standard error follow it under each signal's
 inherited action. A drained
 stop exits 1 with `Interrupted` behind a teardown that succeeds, and the
 soak line of its receipt reads `lifecycle: drained` and its last line
-`"concluded": "failed"`. SIGINT and SIGHUP end a
-run where it stands.
+`"concluded": "failed"`. SIGQUIT ends a run where it stands, and a SIGINT
+or a SIGHUP that the run was started with ignored does nothing.
 
 `KESTRIKE_SOAK_RECEIPT` names the line-oriented receipt file. A receipt
 takes a terminal, a file or a pipe with a reader; the run refuses a FIFO
@@ -334,7 +339,12 @@ outstanding commands held, so the run returns no exit status. Where the
 volume's stop stays unproven or the quiesced volume keeps its driver, the
 run prints, ahead of the park's notice, the failure it recorded with its
 cause, or that it recorded none, and then the park's own act. Every other
-park prints its notice alone. While the process is
+park prints its notice alone. The notice is two lines, `kestrike: <reason>;
+custody stays held until the host is contained` and `kestrike: a kill,
+another fatal signal or a unit's stop timeout ends this custody, and none of
+them proves the device contained`. A parked process ignores SIGINT, SIGHUP
+and SIGQUIT, so the terminal's interrupt, hangup and quit do not end it, and
+it takes SIGTERM without closing. While the process is
 parked, send it no signal and start no release, bind, zeroing or run on
 the host: the park holds the
 custody of commands the device still owns.
@@ -346,7 +356,7 @@ notices and its line `owner serving until` have one second as well. A bound
 ends the program's wait for a write, and the run goes on. The write itself
 can still complete: the stream can hold the first part of a text whose bound
 passed, and a write in flight at the bound can still arrive. A close that a
-SIGTERM asked for reads from the receipt's lifecycle and `concluded` lines,
+signal asked for reads from the receipt's lifecycle and `concluded` lines,
 which name `Interrupted`, whatever standard error took of its notice.
 A line that standard error refuses, or does not take within the bound,
 leaves the exit status as it stands. The answer's writes to standard output

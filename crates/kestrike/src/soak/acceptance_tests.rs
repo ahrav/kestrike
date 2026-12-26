@@ -727,18 +727,21 @@ fn terminate() {
 
 /// A step that met a SIGTERM: nothing printed, the teardown in its order, status 2 with the mode's line.
 fn stopped_by_the_request(ran: Ran, out: &[u8]) {
+    stopped_by(ran, out, "SIGTERM");
+}
+
+fn stopped_by(ran: Ran, out: &[u8], name: &str) {
     assert!(out.is_empty(), "the step printed {out:?}");
     assert_eq!(ran.judged, Judged::Refused);
-    assert_eq!(ran.printed, unprinted(STOPPED));
+    assert_eq!(ran.printed, unprinted(&format!("{name}: {STOPPED}")));
     assert_eq!(ran.log, TORN);
     assert_eq!(
         exit_status(ran.outcome),
         (
             2,
-            Some(
-                "kestrike-soak: SIGTERM: the acceptance mode stopped before it printed a record"
-                    .to_owned()
-            )
+            Some(format!(
+                "kestrike-soak: {name}: the acceptance mode stopped before it printed a record"
+            ))
         )
     );
 }
@@ -966,6 +969,52 @@ fn a_sigterm_during_a_connect_that_returns_a_driver_stops_it_unprinted_with_stat
             assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
             stopped_by_the_request(ran, &out);
         },
+    );
+}
+
+fn stopped_inside_connect(signal: libc::c_int, name: &str) {
+    let open = crate::net::serving::only(signal);
+    // SAFETY: `SIG_DFL` selects the kernel's default action for `signal` alone, `open` is an initialized set,
+    // and a null old mask is valid.
+    unsafe {
+        assert_ne!(libc::signal(signal, libc::SIG_DFL), libc::SIG_ERR);
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()),
+            0
+        );
+    }
+    let _serving = crate::net::serving::Serving::try_installed().unwrap();
+    let mut out = Vec::new();
+    let ran = hooked(0, Live::Recorded, "0000:5c:1a.6", &mut out, || {
+        Scripted::on_connect(Box::new(move || {
+            // SAFETY: `raise` sends `signal` to the calling thread.
+            assert_eq!(unsafe { libc::raise(signal) }, 0);
+        }));
+    });
+    let at = |call| ran.calls.iter().position(|&c| c == call);
+    let stop = [Call::Disconnect, Call::Registers, Call::Free, Call::Detach].map(at);
+    assert!(
+        stop.iter().all(Option::is_some) && stop.is_sorted(),
+        "{name}: the attached driver stopped in order: {:?}",
+        ran.calls
+    );
+    assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
+    stopped_by(ran, &out, name);
+}
+
+#[test]
+fn a_sigint_during_a_connect_that_returns_a_driver_stops_it_unprinted_with_status_2_and_its_name() {
+    child(
+        "a_sigint_during_a_connect_that_returns_a_driver_stops_it_unprinted_with_status_2_and_its_name",
+        || stopped_inside_connect(libc::SIGINT, "SIGINT"),
+    );
+}
+
+#[test]
+fn a_sighup_during_a_connect_that_returns_a_driver_stops_it_unprinted_with_status_2_and_its_name() {
+    child(
+        "a_sighup_during_a_connect_that_returns_a_driver_stops_it_unprinted_with_status_2_and_its_name",
+        || stopped_inside_connect(libc::SIGHUP, "SIGHUP"),
     );
 }
 
@@ -4596,7 +4645,7 @@ fn a_sigterm_at_the_start_of_the_mode_s_native_half_reaches_the_mode_s_guard_and
             assert_eq!(log.take(), TORN);
             assert_eq!(
                 exit_status(outcome),
-                (2, Some(format!("kestrike-soak: {STOPPED}")))
+                (2, Some(format!("kestrike-soak: SIGTERM: {STOPPED}")))
             );
             assert_eq!(
                 std::fs::read(unprinted.join("out")).unwrap(),

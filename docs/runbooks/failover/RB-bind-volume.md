@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -318,8 +318,11 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   ground for a release or a new bind. A cleanup at a clean end repairs no registration that earlier runs or
   crashes left. The unregistration the soak's teardown names is the DMA arena's.
 - The stop: SIGTERM asks a run to stop in order once the run has printed `owner serving until`; ahead of that
-  line it can end the process where it stands. That order holds until the write of the receipt's `concluded`
-  line has returned; the run's last lines on standard error follow it under the signal's inherited action.
+  line it can end the process where it stands. SIGINT and SIGHUP ask the same from that line on, each where the
+  run was not started with it ignored, as under `nohup`: the line names each of the two that the run took, as
+  `owner serving until 60s or SIGTERM, SIGINT, SIGHUP`, and the notice
+  `soak: close requested by <signal> after <time>` names the first signal that asked. That order holds until the write of the receipt's `concluded`
+  line has returned; the run's last lines on standard error follow it under each signal's inherited action.
   The receipt's lifecycle line is written ahead of the controller's
   stop, the unregistration and the detach. Where these succeed, a drained stop exits 1 with `Interrupted`, its
   receipt's soak line reading `lifecycle: drained`; where one fails, the run exits 2 behind the same receipt
@@ -329,15 +332,19 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   line, where the receipt takes it, reads `concluded: error` and the run exits 2; a stop between the two
   attaches of a start writes no line, since it comes ahead of the run line; a build that writes no
   `concluded` line ends its receipt at the lifecycle
-  line. SIGINT and SIGHUP end a run where it stands. The run's `soak:` notices and its line
+  line. SIGQUIT ends a run where it stands, and a SIGINT or a SIGHUP that the run was started with ignored does
+  nothing. The run's `soak:` notices and its line
   `owner serving until` have one second each on standard error; a notice whose bound passes can be lost, and
   the receipt's lifecycle and `concluded` lines then name the close. A parked soak, whose stop the device did not prove, holds
   its mappings and commands and ignores SIGTERM; ahead of the park's notice it prints the failure it recorded
   with its cause, or that it recorded none, and then the park's own act: send the process no signal, start no
   run, release, bind or zeroing on the host, and escalate with the lines. That print stands at the volume's two
   parks, where its stop stayed unproven or the quiesced volume kept its driver; every other park prints its
-  notice alone. A kill, a closed session or a unit's stop timeout ends its
-  custody, so no timeout fences a park. A next run's pass behind a stop is shown on the simulated device alone.
+  notice alone. The notice is two lines, `kestrike: <reason>; custody stays held until the host is contained`
+  and `kestrike: a kill, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`.
+  A parked soak ignores SIGINT, SIGHUP and SIGQUIT as well, so the terminal's interrupt, hangup and quit do not
+  end it. A kill, another fatal signal or a unit's stop timeout ends its
+  custody, and none of them proves the device contained, so no timeout fences a park. A next run's pass behind a stop is shown on the simulated device alone.
   An abrupt end takes step 3's rule for a killed owner: no release, no new bind, and an escalation to
   `{escalation_owner}`.
 - The verdict's reach: the device acceptance mode judges S1 and S2 and reads S3's `reservations=` and S4. Its
@@ -1737,7 +1744,10 @@ What the read does not see:
     may not end: it keeps its memory and its locks, so that no other process takes memory the device may still
     write. As it parks it makes at most one attempt at one of two lines on its error stream, which a unit's
     journal can hold where the attempt was made and the stream took it. Each line is best effort, and even a
-    write that the error stream took need not appear in the unit's journal. The first,
+    write that the error stream took need not appear in the unit's journal. Behind either line the same attempt
+    writes `kestrike: a kill, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`,
+    and a parked client ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and quit end no
+    park. The first,
     `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`,
     is the line of a client asked to contain: by its port behind a stop that stayed unproven, by a recovery of
     its transport that passed its deadline, or by the release's watchdog at a passed deadline. That client
