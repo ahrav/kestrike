@@ -2588,7 +2588,8 @@ fn a_named_standby_s_unknown_host_reads_unknown_in_every_survey_state() {
 }
 
 #[test]
-fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_the_first_whole_one_behind() {
+fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_whole_ones_that_show_it_in_state_error()
+ {
     use crate::failover::records::VolumeId;
     type Step = (
         (bool, bool),
@@ -2607,12 +2608,12 @@ fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_the_first_
             (failed, unjudged, None, 1),
             (failed, unjudged, None, 1),
             (error, impaired, None, 1),
-            (error, impaired, None, 0),
+            (error, impaired, None, 1),
         ],
         &[
             (error, lost, None, 1),
-            (error, impaired, None, 0),
-            (failed, unjudged, None, 0),
+            (error, impaired, None, 1),
+            (failed, unjudged, None, 1),
         ],
         &[
             (error, lost, None, 1),
@@ -2624,14 +2625,14 @@ fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_the_first_
             (error, lost, None, 1),
             (failed, unjudged, None, 1),
             (error, unjudged, None, 1),
-            (error, unjudged, None, 0),
+            (error, unjudged, None, 1),
         ],
         &[
             (error, lost, None, 1),
             (failed, None, None, 0),
             (failed, unjudged, None, 1),
             (error, lost, None, 1),
-            (error, unjudged, None, 0),
+            (error, unjudged, None, 1),
         ],
         &[
             (error, lost, None, 1),
