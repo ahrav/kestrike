@@ -54,15 +54,17 @@ use crate::host::recover_tests::{
 };
 use crate::host::serve::clock_line_tests::Dropping;
 use crate::host::serve::tests::{
-    Wire, attachment, earlier_format, endpoint, host_over, inline, turns, warm_volume_with,
+    Wire, attachment, earlier_format, endpoint, endpoint_on, host_over, inline, turns,
+    warm_volume_with,
 };
 use crate::host::serve::{
-    Attachment, Handover, Rising, bring_up, ended_short, start_up, teardown, turn_up,
+    Attachment, Endpoint, Handover, Rising, bring_up, ended_short, start_up, teardown, turn_up,
 };
 use crate::host::{Duties, Exit, HostGate, Refusal, Rerun};
-use crate::net::Owner;
-use crate::net::owner_tests::Mux;
+use crate::net::link::{Faults, network};
+use crate::net::owner_tests::{Mux, collect, keyed_client};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
+use crate::net::{KEY_LEN, Keys, Outcome as Fetched, Owner, Releases, SessionState};
 use crate::storage::device::connect::ConnectError;
 use crate::storage::device::sim::{Media, SimControl, Unwind};
 use crate::storage::gate_fixture::{
@@ -74,7 +76,7 @@ use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Recorder, Request, S
 use crate::storage::store::{Client, Item, Key, Outcome, Store, StoreError, Unavailable, Write};
 use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::storage;
+use crate::storage::warm_sim::{object_key, storage};
 use crate::storage::{
     AttachError, CaptureConfig, EngineBudget, LoadCause, LoadRefusal, OpenReason, QuiesceProgress,
     ServingClock, SpdkAttachError, Storage, WarmSource,
@@ -414,6 +416,7 @@ struct Drive<'d> {
     /// The step that persists the local record of a standby role's enrollment ([`Composition::persist`]).
     persist: Box<dyn FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>>,
     storage: fn() -> Storage<TestPlatform>,
+    keyed: Option<(Keys<'d>, [u8; KEY_LEN])>,
 }
 
 /// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
@@ -491,6 +494,7 @@ impl Drive<'_> {
             window_us: 2 * STATUS_US,
             persist: Box::new(|_| panic!("an enrolled standby persists no local record")),
             storage: || storage(1),
+            keyed: None,
         }
     }
 }
@@ -537,6 +541,7 @@ struct Ran {
     /// For each serving turn whose duties returned an exit, the events that stood at the point of that exit.
     duty_ends: Vec<usize>,
     charged: usize,
+    client: Option<(SessionState, Option<Fetched>)>,
 }
 
 /// The custody a caller's stop was handed.
@@ -756,6 +761,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         window_us,
         mut persist,
         storage: stored,
+        keyed,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -779,6 +785,22 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     };
     let wire = Wire::new();
     let receive = wire.pool();
+    let client_wire = Wire::new();
+    let client_pool = client_wire.pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).expect("the release board");
+    let (endpoint, outside) = match keyed {
+        None => (endpoint(&wire, &receive), None),
+        Some((keys, held)) => {
+            let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+            let client = keyed_client(0, &held, &client_pool, &releases, client_end);
+            let endpoint = Endpoint {
+                keys,
+                ..endpoint_on(&wire, &receive, owner_end)
+            };
+            (endpoint, Some((RefCell::new(client), net)))
+        }
+    };
+    let (asked, fetched, client_end) = (Cell::new(None), RefCell::new(Vec::new()), Cell::new(None));
     let mut budget = EngineBudget::new(budget);
     let stop = AtomicBool::new(false);
     let events = Rc::new(RefCell::new(Vec::new()));
@@ -844,7 +866,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             clock: physical,
             ..attachment(&volume)
         },
-        endpoint: endpoint(&wire, &receive),
+        endpoint,
         budget: &mut budget,
         serving,
         stop: &stop,
@@ -994,6 +1016,30 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             turned.set(turned.get() + 1);
             let ran_on = turned.get() == 100_000;
             let never = ran_on.then(|| Exit::Fault("the tenure never ended".to_owned()));
+            if let Some((client, _)) = &outside {
+                let mut client = client.borrow_mut();
+                let get = match (client.state(), asked.get()) {
+                    (SessionState::Idle, _) => {
+                        client.session(now);
+                        return never;
+                    }
+                    (SessionState::Opening, _) => return never,
+                    (SessionState::Active, None) => {
+                        let get = client.get(object_key(1), 1 << 16, 1 << 20, now, 30_000_000);
+                        asked.set(Some(get.expect("an admitted GET")));
+                        return never;
+                    }
+                    (SessionState::Active | SessionState::Failed, get) => get,
+                };
+                if let Some(get) = get {
+                    collect(&mut client, get, &mut fetched.borrow_mut());
+                }
+                let outcome = get.map(|get| client.outcome(get));
+                if outcome == Some(None) {
+                    return never;
+                }
+                client_end.set(Some((client.state(), outcome.flatten())));
+            }
             if entered && owner.report_entry(now, &duties.observed()).is_none() {
                 return never;
             }
@@ -1038,7 +1084,12 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                 drained.set(drained.get() + 1);
                 drain(&control, drained.get());
             }
-            ticks()
+            let at = ticks();
+            if let Some((client, net)) = &outside {
+                net.borrow_mut().advance(at / 100);
+                client.borrow_mut().poll(at);
+            }
+            at
         };
         incarnate(
             gates,
@@ -1100,6 +1151,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         soured: soured.load(Ordering::SeqCst),
         duty_ends: duty_ends.take(),
         charged: budget.used(),
+        client: client_end.take(),
     };
     if !twice {
         assert_eq!(one_line(&ran), Ok(()), "{:?}", ran.order);
