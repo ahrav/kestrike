@@ -451,12 +451,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let free = possible.free_slot().is_some();
         let view_us = self.periods.view_us;
-        // `with_suffix` fails `Unavailable`, `Poisoned` or `Closed`, each an error the start's own arms read. `place`
+        // `with_suffix_counted` fails `Unavailable`, `Poisoned` or `Closed`, each an error the start's own arms read,
+        // and counts an `Unavailable` as one lost try of the owner thread. `place`
         // positions a log that never opened and leaves an opened one as it is.
         let placed = match (self.open_again, &self.read) {
             (true, Some(read)) => {
                 let start = checkpoint::suffix_start(read.value());
-                owner.storage().with_suffix(|log| log.place(start))
+                owner.storage().with_suffix_counted(|log| log.place(start))
             }
             _ => Ok(false),
         };

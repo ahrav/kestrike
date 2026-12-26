@@ -1919,11 +1919,11 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// inside the guard's item.
 /// The owner binary's file holds one `main`, its last item, and one lab line. Under the lab cfg `main` calls its
 /// `answered` with the process's words, ahead of the default build's two statements, and the literal below
-/// holds `main` whole. `answered`, which answers the three lab words `init`, `reset` and `run`, opens with the
-/// setting of the write signals and, behind it, the one write of the lab line whole, its words, the pair the
-/// lab module renders from the kernel crate's item and the line feed in one buffer, by its text: an `answered`
-/// that hands the line to standard error in pieces, as a formatting write does on that unbuffered stream,
-/// fails here, and so does one that writes the line ahead of the signals' setting.
+/// holds `main` whole. `answered`, which answers the five lab words (`init`, `reset`, `run`, `supervise` and
+/// `status`), opens with the setting of the write signals and, behind it, the one write of the lab line whole,
+/// its words, the pair the lab module renders from the kernel crate's item and the line feed in one buffer, by
+/// its text: an `answered` that hands the line to standard error in pieces, as a formatting write does on that
+/// unbuffered stream, fails here, and so does one that writes the line ahead of the signals' setting.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);

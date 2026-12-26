@@ -9,7 +9,7 @@
 //!   device, store or port, and a refusal of any of them ends the run with the status of a refusal. So is the
 //!   endpoint's caps, which the plan gives over the storage it initialized (`Plan::owner`): the engine's
 //!   memory is no device, store or port. The configuration is loaded through the admission the lab's other
-//!   two words pass (`lab_provision`), which judges its places with it: the state directory by the walk that
+//!   words pass (`lab_provision`), which judges its places with it: the state directory by the walk that
 //!   holds it private to its user, and the configuration and the key file under no name that a record write,
 //!   the lock's sweep or the mark of the boot takes. So against other users the lock is taken in an admitted
 //!   directory alone, and its sweep removes no file the run was given: the same user or root can exchange

@@ -199,6 +199,7 @@ const MIXED: &[&str] = &[
     "a GET under an exhausted read pool ended without its typed pressure",
     "a PUT frame naming a GET changed more than its counter",
     "a cancel released custody before the read's terminal",
+    "a cancelled GET's read end sent a frame or changed its successor",
     "a cancelled upload whose DATA was accepted claimed no effect",
     "a checkpoint with a torn unit was named",
     "a close released DATA the device still held",

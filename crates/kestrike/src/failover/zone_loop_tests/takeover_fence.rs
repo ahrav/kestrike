@@ -603,6 +603,48 @@ fn an_end_actuated_past_the_nomination_s_remaining_budget_keeps_the_owner_live()
     }
 }
 
+#[test]
+fn an_end_whose_clock_passes_the_nomination_s_budget_behind_the_entry_reading_keeps_the_owner_live()
+{
+    let silent_us = super::config::bounds().silent_us();
+    let tick_us = super::config::bounds().config().tick_us;
+    for (past_us, wanted) in [
+        (0, None),
+        (1, Some(Reason::Moved)),
+        (tick_us, Some(Reason::Overrun)),
+    ] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let seq = cell.volume(1).live(owner).unwrap();
+        let age_us = silent_us - tick_us / 2;
+        let entry = nomination(&cell, Some(age_us));
+        let survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        assert!(plans_end(&survey, owner), "{past_us}");
+        let budget_us = silent_us - held_of(&survey, standby) - age_us;
+        assert!(budget_us + 1 < tick_us, "{budget_us}");
+        cell.stall_us = Some(match past_us {
+            past_us if past_us < tick_us => budget_us + past_us,
+            past_us => past_us,
+        });
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        let ended = outcomes.iter().any(advanced_end(owner));
+        assert_eq!(ended, wanted.is_none(), "{past_us}: {outcomes:?}");
+        if let Some(reason) = wanted {
+            let waits = |outcome: &Outcome| {
+                matches!(outcome.step, Step::End { host, .. } if host == owner)
+                    && outcome.verdict == Verdict::Wait(reason)
+            };
+            assert!(outcomes.iter().any(waits), "{past_us}: {outcomes:?}");
+            assert_eq!(cell.volume(1).live(owner), Some(seq), "{past_us}");
+            assert_eq!(detach_calls(&cell, owner), 0, "{past_us}");
+        }
+    }
+}
+
 fn held_of(survey: &Survey, host: Host) -> u64 {
     let zone = survey.observation().zone.as_ref().ok().unwrap();
     let view = zone.hosts.iter().find(|view| view.entry.host == host);
@@ -3133,12 +3175,16 @@ fn an_abandoned_spare_gives_the_owner_s_end_back_to_the_takeover_fence() {
 
 /// The helper writes the modified shard 1 record directly to the store.
 pub(super) fn plant_shard(cell: &Cell, change: impl FnOnce(&mut ShardRecord)) {
-    use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
-    let key = Key::Shard(super::actuate::shard(1));
-    let mut store = cell.store().clone();
-    let item = store.0.borrow().current(&key).cloned().unwrap();
     let mut planted = cell.shard(1);
     change(&mut planted);
+    plant_shard_of(cell.store(), planted);
+}
+
+pub(super) fn plant_shard_of(store: &crate::storage::store::sim::Shared, planted: ShardRecord) {
+    use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
+    let key = Key::Shard(super::actuate::shard(1));
+    let mut store = store.clone();
+    let item = store.0.borrow().current(&key).cloned().unwrap();
     let write = Write::Exact {
         expect: item.version,
         value: planted.encoded(&key).unwrap(),

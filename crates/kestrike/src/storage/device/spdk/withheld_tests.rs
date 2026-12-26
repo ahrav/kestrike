@@ -10,11 +10,14 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::attach_tests::CONFIG;
+use super::attach_tests::{CONFIG, Live, recorded_attach, stop};
 use super::connect::{ConnectError, Unready};
 use super::connect_tests::{bound, reservation_calls};
-use super::disk::{BoundClaim, HostIdFailure, SpdkAttachError, SpdkDisk, attached};
-use super::disk_tests::{Call, SCRIPT, Scripted, calls, ready_masks};
+use super::device_request_tests::{ONE_CONTROLLER, attach_under_one_controller};
+use super::disk::{
+    BoundClaim, HostIdFailure, PICKS_PER_REMOVAL_READ, SpdkAttachError, SpdkDisk, attached,
+};
+use super::disk_tests::{Call, SCRIPT, Scripted, calls, device_handle, ready_masks};
 use super::withheld::{Handed, Pending, StopCause};
 use crate::bind::authority_tests::{Placement, Setup};
 use crate::bind::{DEVICE_LOCKS, DeviceLock, INSTANCE_MARK, InstanceMark};
@@ -23,7 +26,8 @@ use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
 use crate::failover::restart::LocalSource;
 use crate::native::{ArenaRegistration, Environment, registration_tests};
-use crate::storage::device::disk::{CommandToken, DmaRange};
+use crate::storage::ControllerEvent;
+use crate::storage::device::disk::{CommandToken, CompletionSink, DmaRange};
 use crate::storage::gate_fixture::{Ticking, foreign, limits};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
@@ -527,6 +531,74 @@ fn a_restart_s_install_sets_and_confirms_the_record_s_identifier_on_the_one_atta
         .expect("the installed driver admits its own pair's Register");
     assert_eq!(reservation_calls(), [(Call::Register, 0)]);
     released(Handed::Driver(disk), registration);
+}
+
+/// The one-controller reservation lasts from the withheld attach to the detach behind the driver's stop.
+#[test]
+fn a_device_request_ends_an_installed_driver_and_its_stop_ends_the_one_controller_reservation() {
+    let _serial = ONE_CONTROLLER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let picks = PICKS_PER_REMOVAL_READ as usize;
+    let (bdf, second) = ("0000:bb:01.0", "0000:bb:01.1");
+    let (other_env, other_arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut other_registration = registration_tests::ready(&other_env, &other_arena);
+    let other = recorded_attach(0, Live::Recorded, second);
+
+    let rig = rig(bdf);
+    SCRIPT.with_borrow_mut(|script| script.one_controller = true);
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let pending = rig.checked(&mut registration);
+    let connected = SCRIPT
+        .with_borrow(|script| script.connected_ctrlr)
+        .expect("premise: the withheld attach connected a controller");
+    let refused = |stage: &str, registration: &mut ArenaRegistration<'_>| {
+        let logged = calls().len();
+        let refused = attach_under_one_controller(&other, registration).err();
+        assert_eq!(
+            (refused, calls().len() - logged),
+            (Some(SpdkAttachError::OtherController), 0),
+            "{stage}"
+        );
+    };
+    refused("the attachment is pending", &mut other_registration);
+    let (mut disk, _) = pending
+        .install_restart(&registration, rig.local())
+        .unwrap_or_else(|error| panic!("the install: {error:?}"));
+
+    SCRIPT.with_borrow_mut(|script| script.requested = true);
+    let logged = calls().len();
+    let mut out = Vec::with_capacity(1);
+    let mut pick = |disk: &mut SpdkDisk<'_, Scripted>| {
+        disk.pick_completions(&mut CompletionSink::new(&mut out, 1));
+    };
+    for _ in 1..picks {
+        pick(&mut disk);
+    }
+    assert_eq!(
+        (calls().len() - logged, disk.lost()),
+        (0, false),
+        "the picks ahead of the read make no native call"
+    );
+    pick(&mut disk);
+    let handles = SCRIPT.with_borrow(|script| script.handles[logged..].to_vec());
+    assert_eq!(
+        (calls()[logged..].to_vec(), handles),
+        (vec![Call::Requested], vec![device_handle(connected)]),
+        "pick {picks} reads the flag of the device the attach read"
+    );
+    assert_eq!(
+        (disk.lost(), disk.controller_event()),
+        (true, Some(ControllerEvent::DeviceRequest))
+    );
+    refused("the driver is gone", &mut other_registration);
+
+    released(Handed::Driver(disk), registration);
+    assert!(!attached().contains(bdf));
+    let live = recorded_attach(0, Live::Recorded, second);
+    let disk = attach_under_one_controller(&live, &mut other_registration)
+        .expect("another address attaches behind the detach");
+    stop(disk, other_registration);
 }
 
 /// The wrong fence: an installed driver keeps its medium withheld through a gate pass for another pair, and opens

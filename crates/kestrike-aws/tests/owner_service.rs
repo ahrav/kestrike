@@ -30,21 +30,17 @@ mod unit {
         ("Service", "UMask", "0077"),
     ];
 
-    /// The keys that would limit the unit's starts, change what a stop sends or give the unit an environment:
-    /// the unit holds none of them beyond the values [`SETTINGS`] lists.
-    const ABSENT: [&str; 9] = [
-        "StartLimitBurst",
-        "StartLimitAction",
-        "SendSIGKILL",
-        "RestartKillSignal",
-        "FinalKillSignal",
-        "Environment",
-        "EnvironmentFile",
-        "PassEnvironment",
-        "LoadCredential",
+    /// The keys that describe the unit and place it among the host's units, which state no setting of the
+    /// supervisor: the unit holds these and the keys of [`SETTINGS`], and no other key.
+    const DESCRIPTIVE: [(&str, &str); 4] = [
+        ("Unit", "Description"),
+        ("Unit", "Wants"),
+        ("Unit", "After"),
+        ("Install", "WantedBy"),
     ];
 
-    /// The drain bound of an owner's teardown in seconds, which the unit's stop timeout stands above.
+    /// The drain bound of an owner's teardown in seconds, `PATIENCE_US` of the word `run`, which the unit's
+    /// stop timeout stands above.
     const TEARDOWN_S: u64 = 30;
 
     /// The seconds the supervisor's policy states for an incarnation's run behind its last status, and the
@@ -76,8 +72,11 @@ mod unit {
     }
 
     /// What `unit` holds otherwise than the supervisor's unit does: a listed setting that is absent, given
-    /// twice or given another value, a key of [`ABSENT`], a stop timeout at or below the owner's teardown, and
-    /// one that, with a status period, passes the policy's bound on a run behind its last status.
+    /// twice or given another value, a key that is neither a listed setting's nor one of [`DESCRIPTIVE`], a
+    /// stop timeout at or below the 30 s drain of the owner's teardown, and one that, with a status period,
+    /// passes the policy's bound on a run behind its last status. The whole key set is compared, so a key
+    /// that limits the unit's starts or its run time, changes what a stop sends or gives the unit an
+    /// environment is a finding under whatever name it stands.
     fn judged(unit: &str) -> Vec<String> {
         let found = settings(unit);
         let mut findings = Vec::new();
@@ -90,7 +89,9 @@ mod unit {
             }
         }
         for (section, key) in found.keys() {
-            if ABSENT.contains(&key.as_str()) {
+            let pair = (section.as_str(), key.as_str());
+            let listed = |(section, key, _): &(&str, &str, &str)| (*section, *key) == pair;
+            if !SETTINGS.iter().any(listed) && !DESCRIPTIVE.contains(&pair) {
                 findings.push(format!(
                     "[{section}] holds {key}, which the unit leaves out"
                 ));
@@ -104,7 +105,7 @@ mod unit {
         let seconds = stop.and_then(seconds);
         if !seconds.is_some_and(|seconds| seconds > TEARDOWN_S) {
             findings.push(format!(
-                "the stop timeout is not above the owner's teardown of {TEARDOWN_S} s"
+                "the stop timeout is not above the {TEARDOWN_S} s drain of the owner's teardown"
             ));
         }
         if !seconds.is_some_and(|seconds| seconds + STATUS_S <= RUN_BEHIND_S) {
@@ -117,10 +118,11 @@ mod unit {
 
     /// The unit holds each of its settings once with the stated value: it starts the supervisor directly,
     /// restarts it after every end but the two statuses that wait for an operator, a second apart and with no
-    /// limit on its starts; a stop sends SIGTERM to the control group and waits above the owner's teardown and,
-    /// with one status period, inside the policy's bound on a run behind its last status; the
-    /// memory lock is unlimited and the core limit is 1 byte. It is a template, one instance a volume, whose
-    /// command line names the instance's configuration file, and it gives its processes no environment.
+    /// limit on its starts; a stop sends SIGTERM to the control group and waits above the 30 s drain of the
+    /// owner's teardown and, with one status period, inside the policy's bound on a run behind its last
+    /// status; the memory lock is unlimited and the core limit is 1 byte. It is a template, one instance a
+    /// volume, whose command line names the instance's configuration file, and it gives its processes no
+    /// environment.
     #[test]
     fn the_unit_file_holds_the_supervisor_s_settings_and_no_limit_on_its_starts() {
         assert_eq!(judged(UNIT), Vec::<String>::new());
@@ -140,10 +142,24 @@ mod unit {
     }
 
     /// Control: a fixture unit that limits its starts, by an interval and a burst, fails the judge on both
-    /// lines, and so does one whose stop timeout stands at the owner's teardown and one whose stop timeout,
-    /// with a status period, passes the policy's bound.
+    /// lines, and so does one whose stop timeout stands at the drain of the owner's teardown and one whose stop
+    /// timeout, with a status period, passes the policy's bound. A fixture unit that gains one key the unit
+    /// does not hold fails on that key: a timeout of both the start and the stop, a bound on the run time, and
+    /// a start limit's interval under its older name in the service's section. A judge that refused a list of
+    /// named keys alone would pass each of the three.
     #[test]
     fn control_a_unit_with_a_start_limit_fails_the_supervisor_s_settings() {
+        for added in [
+            "TimeoutSec=90",
+            "RuntimeMaxSec=86400",
+            "StartLimitInterval=10",
+        ] {
+            let gained = UNIT.replace("[Service]\n", &format!("[Service]\n{added}\n"));
+            assert_ne!(gained, UNIT);
+            let key = added.split('=').next().expect("a key");
+            let finding = format!("[Service] holds {key}, which the unit leaves out");
+            assert_eq!(judged(&gained), [finding]);
+        }
         let limited = UNIT.replace(
             "StartLimitIntervalSec=0",
             "StartLimitIntervalSec=10\nStartLimitBurst=5",
@@ -157,7 +173,7 @@ mod unit {
         let short = UNIT.replace("TimeoutStopSec=40", "TimeoutStopSec=30");
         let findings = [
             "[Service] TimeoutStopSec is Some([\"30\"]), where the unit states 40",
-            "the stop timeout is not above the owner's teardown of 30 s",
+            "the stop timeout is not above the 30 s drain of the owner's teardown",
         ];
         assert_eq!(judged(&short), findings);
         let long = UNIT.replace("TimeoutStopSec=40", "TimeoutStopSec=42");
