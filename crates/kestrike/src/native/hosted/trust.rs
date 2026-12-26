@@ -82,11 +82,19 @@ pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result
     WALKED.with_borrow_mut(|walked| walked.iter_mut().for_each(|walked| walked(directory)));
     admitted.map_err(|refused| {
         let entry = refused.path;
+        let unexamined = |line: String| match &refused.cause {
+            Some(error) => format!("{line}: {error}"),
+            None => line,
+        };
+        let absent = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
         match refused.fault {
             PathFault::Proc => format!(
                 "{entry:?} is an entry of a proc file system, which names another directory to another process"
             ),
-            PathFault::Unread => no_entry(&entry).unwrap_or_else(|| unread(&entry)),
+            PathFault::Unread if refused.cause.as_ref().is_some_and(absent) => {
+                format!("{entry:?} names no entry")
+            }
+            PathFault::Unread => unexamined(unread(&entry)),
             PathFault::FileSystem(kind) => format!(
                 "{entry:?} is to stand on a local file system type: its file system's type reads {kind:#x}"
             ),
@@ -99,9 +107,9 @@ pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result
             PathFault::Writable(mode) => format!(
                 "{entry:?} is to be writable by root and this user alone: its mode reads {mode:04o}"
             ),
-            PathFault::Unresolved => format!(
+            PathFault::Unresolved => unexamined(format!(
                 "{entry:?} could not be resolved: its canonical form, the current directory or a link's target is unreadable, or the path passes more links than the kernel follows"
-            ),
+            )),
         }
     })
 }
@@ -128,12 +136,6 @@ pub(super) fn pinned(lock: &OwnerLock, entry: &Path) -> Result<std::io::Result<F
         Ok(_) => Ok(Ok(pin)),
         Err(_) => Err(unread(entry)),
     }
-}
-
-fn no_entry(entry: &Path) -> Option<String> {
-    let absent = |error: std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
-    let absent = std::fs::symlink_metadata(entry).is_err_and(absent);
-    absent.then(|| format!("{entry:?} names no entry"))
 }
 
 pub(super) fn two_mounts(state: &Path, state_mount: u64, bound: &Path, bound_mount: u64) -> String {

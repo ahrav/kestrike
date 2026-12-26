@@ -6,12 +6,25 @@ Runs the bound soak of the volume the state directory's mappings record, or,
 with KESTRIKE_DEVICE_ACCEPTANCE set, the device acceptance mode. The program
 reads its inputs from the environment. Its command line takes one word,
 --help or -h, which prints this text, or --version or -V at any place among
-its words, which answers ahead of the help and of every refusal. On a
-command line with neither --version nor -V, any other word, and a second
-word, ends the program with exit status 2 and one line on standard error
-that names the first word it refuses. The program reads its command line
-ahead of either mode: ahead of the mappings, the receipt, the state
-directory's lock and any device step.
+its words, which answers ahead of the help and of every refusal, or
+`clock-reading` alone, which prints one reading of the owner reader's clock
+and ends. On a command line with neither --version nor -V, any other word,
+and a second word, ends the program with exit status 2 and one line on
+standard error that names the first word it refuses. The program reads its
+command line ahead of either mode and ahead of `clock-reading`: ahead of the
+mappings, the receipt, the state directory's lock and any device step.
+
+`clock-reading` constructs the reader the soak's start constructs, from the
+same paths, scale, read attempts, suspend-bracket limit and clock contract,
+and waits up to the start's `START_WAIT` (30 s) under the same stop. It then
+takes one monotonic sample and one reading and judges them by
+`Recovery::verdict`, the warm load's own check. The line on standard output
+names the trust and the reason, the earliest and latest bounds, the
+contract's maximum uncertainty, whether the monotonic sample stood ahead,
+and the daemon digest the reader parsed. Exit status 0 is a reading a warm
+load takes. Exit status 1 is a reading under which a warm load that may hold a present expiry pair is refused. The word opens no cache
+device, sends no store request and changes no record. A reading it prints
+ahead of a start is no reading at the start: the start judges its own again.
 
 --version or -V prints `kestrike-soak <revision>` on standard output, then
 one line for each format the program reads or writes,
@@ -38,6 +51,11 @@ The soak run:
       [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] \
       [KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] \
       kestrike-soak
+
+Beside the receipt, keep a note of two things for each run: the UTC time
+at which the run started and its exit status. The receipt holds no exit
+status, and the start that its run line holds is the host's own clock
+alone; a receipt that ends `passed` is a pass only beside exit status 0.
 
 The soak run requires eight counts and times:
 
@@ -123,7 +141,14 @@ limits do not hold the reservation share: a queue that grants 2 commands or
 fewer, or a largest transfer below the Report's bytes. That refusal reads
 `kestrike-soak: attach: SpdkAttachError::ReservationLimits` and exits 2
 once the attach's rollback has disabled and detached the controller; where
-the rollback leaves the controller attached, the process parks.
+the rollback leaves the controller attached, the process parks. A run
+attaches once where the driver's largest usable transfer is 262,144 bytes
+or more. Under a smaller transfer whose buffer holds the record chunk it
+stops its first controller, attaches a second time under the selected
+shape, and serves under that attach. A line that starts
+`kestrike-soak: identity: ` says that the second attach did not name the
+serial and the namespace that the first named: the run served nothing and
+exits 2. Start no further run, keep the line and escalate.
 
 The state directory must be a 0700 directory of the running user under
 ancestors only root or that user can write, outside `/run` and `/var/run`.
@@ -165,6 +190,7 @@ and the notice `soak: close requested by <signal> after <time>` names the
 first signal that asked. That
 order holds until the write of the receipt's `concluded` line has returned,
 with the rename of a partial receipt behind it,
+or that line's bound of 30 seconds has passed,
 and the run's last lines on standard error follow it under each signal's
 inherited action. A drained
 stop exits 1 behind a teardown that succeeds, and the soak line of its
@@ -262,12 +288,23 @@ another device: `/dev/stdout`, `/dev/stderr` and a descriptor's path
 (`/dev/fd/<n>`) are such links, and the first write empties a regular file
 that the link leads to.
 
-The receipt's lines, in their order. The line of the inputs comes first.
-The run line follows in the same write, behind the volume's attach and
+The receipt's lines, in their order. The line of the inputs comes first. Its
+`revision` is the source that the build's command stated: the revision that
+--version prints, and `unrecorded` for a build whose command gave none.
+The run line follows in the same write, behind the attach that serves and
 ahead of the first step: it is the first line of section `soak` and names
 the seed, the seconds, the workload's six constants, the device (kind,
 volume, serial, PCI address, reach), the instance and the boot of the
-mappings record, and the session the run took from the soak store. It holds
+mappings record, the session the run took from the soak store, and the
+shape of the attach that serves, as `attach` with `buffer_bytes`,
+`table_depth` and `read_ahead`. A run that attaches twice writes one run
+line, behind its second attach, and a refusal ahead of that line, between
+the two attaches or behind the second, writes none. A receipt of a build
+that wrote no `attach` member holds the
+other members alone. The run line's
+`occupied_bytes` is the span of the run's storage, from the volume's start,
+and no count of bytes written or read, and `volume_bytes` beside it is the
+volume's size. It holds
 the host's wall clock at the run's start, in seconds since the Unix epoch,
 as `own_wall_clock_unix_seconds`, or null where that clock reads a time
 before the epoch. That number is the host's own reading: no other party
@@ -293,10 +330,43 @@ an empty file do not hold, since a run's files can come back short or
 absent. A receipt that takes its lines in place reads the
 same way in its one file: a run line with no `concluded` line is a run that
 has not concluded, and a file with no run line comes from an earlier build,
+from a run refused ahead of its run line,
 or from a first write that failed. A last line whose write outlasts its bound can
 still land whole, so a receipt can end `passed` beside status 1 with
 `Receipt`: that is no pass. A receipt that ends `passed` ran for at least the
-seconds that its run line sets.
+seconds that its run line sets. No line of the receipt holds the exit status
+or what the run wrote to standard error: a receipt that is passed on needs
+both beside it, so record them with the receipt.
+
+Four members and the witnesses, each with what it says:
+
+  credits_reported  in a cut line, the lease credits the storage reports
+                    reserved, or null where it gives no report. A cut
+                    where it differs from `leases`, the count the soak's
+                    ledger holds, fails the run `Credits`.
+  tape_sha256       in a cut line, the SHA-256 of the decisions the
+                    workload drew in the window. No verdict reads it.
+  reason_code       in the lifecycle line, how the volume opened: `opened
+                    fresh` where the run formatted it, `opened cold` where
+                    its format stood, and on a volume that did not open
+                    the code of the outcome it stood at.
+  aborted_fill      in the lifecycle line, true once the close, or a record
+                    window that read closed, ended a fill unpublished. A
+                    pass can hold true.
+  witnesses         in the lifecycle line, five marks of what the run
+                    reached. `queue_full`: the volume refused a read
+                    because every read operation was live. `held_read`: a
+                    read was live across a cut. `near_capacity`:
+                    maintenance evicted to keep the volume's headroom, or
+                    a fill's reservation met a full volume, full object
+                    slots or a full index. `healed`: behind a burst of
+                    held leases, a fill was published and its read came
+                    back whole. `served`: the run's authority read
+                    Serving at a poll ahead of the close.
+
+A pass asks for no witness but `served`, which every pass holds, since a
+run that never served fails `NeverServing`. Each of the other four says
+what the run happened to reach, and false beside a pass is no fault.
 
 The receipt grows by one cut line a window and is neither capped nor
 rotated. In a test build over the simulated device, three runs of 10
@@ -320,15 +390,23 @@ that the run recorded no failure, that every record the soak held at its
 close read back whole, and that the teardown ended. A pass leaves unshown
 what the soak did not hold at its close (a record evicted, expired or
 invalidated earlier), the device's behaviour across a power cut, and any
-earlier run on the volume. The read-back and the drain share one patience
+earlier run on the volume. A run's storage spans the first 64 MiB of the
+volume and holds at most 32 records of up to 200,000 bytes there at a time:
+a pass shows nothing of a byte that no record and no metadata of the run
+took, inside that span or behind it, and of its speed only that each fill
+the run published took at most 30 seconds and that each read had ended by
+the first poll behind its 30 seconds. The read-back and the drain
+share one patience
 from the read-back's first submit attempt: a read-back read still live at
 its end fails the run `Stalled`, whether or not another record is still
 unread, and where no read-back read is live there and a record is still
-unread, the run fails `Inconclusive`. A read whose completion stands at
-the one poll behind the patience counts as whole, since its bytes are
-checked, and that holds for a read of the workload that is still out there
-as for a read of the read-back: the patience ends the wait for a read that
-does not come, and the
+unread, the run fails `Inconclusive`. A run whose record window closed
+ahead of the read-back's end fails `Unrenewed`. A read whose completion
+stands at the one poll behind the patience counts as whole where one
+command serves it, since its bytes are checked, and that holds for a read
+of the workload that is still out there as for a read of the read-back; a
+record that takes two commands can end `Stalled` there. The patience ends
+the wait for a read that does not come, and the
 read-back submits no read behind it. A withdrawal of the run's authority
 that the close learns of, up to the end of the volume's close, fails a run
 that served `Withdrawn` where it recorded no other failure, or one whose
@@ -437,7 +515,8 @@ Exit status, each with what stands behind it:
      record accepts every supply, and the record stands on standard
      output. For --help or -h, this text stands on standard output. For
      --version or -V, the answer of a build that recorded a revision stands
-     on standard output.
+     on standard output. For `clock-reading`, the reading's line stands on
+     standard output and a warm load would take that reading.
   1  The soak run recorded a failure, a failed receipt write included, or
      ended inconclusive. Standard error holds three lines: the failure,
      `kestrike-soak: cause:` with the sentence that states why the run
@@ -451,7 +530,7 @@ Exit status, each with what stands behind it:
      them. A receipt that refuses the
      run's last line turns a run with no failure into this status. A
      receipt that takes its lines in place holds the lines the run wrote,
-     and a failed receipt write leaves it short of them. A regular receipt
+     and a failed receipt write can leave it short of them. A regular receipt
      at its own name keeps what stood there while its partial receipt
      stands, which then holds the lines the run wrote; where the rename had
      begun, the receipt's name holds them. Where the run's receipt is not
@@ -463,7 +542,10 @@ Exit status, each with what stands behind it:
      line of this run. In the device
      acceptance mode the attach or a supply is refused, and the refusal or
      the record stands on standard output. For --version or -V, the build
-     recorded no revision or standard output refused the answer.
+     recorded no revision or standard output refused the answer. For
+     `clock-reading`, the reading's line stands on standard output and a
+     warm load that may hold a present expiry pair is refused under that
+     reading.
   2  The program ended on an error: a word of the command line it does not
      take, a usage error, a receipt the run cannot open or create, a
      composition error, a stop, unregistration or detach error, or a
@@ -485,6 +567,12 @@ Exit status, each with what stands behind it:
      ends `"concluded": "error"`; where that line or an earlier one did
      not reach the receipt, a line on standard error ahead of the error
      says that the receipt is not confirmed as the run's whole receipt.
+     A stop that is refused behind a failure
+     the run recorded prints one line, the stop's error with `ahead of
+     this stop the run recorded the failure` and that failure behind it,
+     and no cause line and no act: start no run, release, bind or zeroing
+     on the volume, and escalate with the line and the receipt. A stop that
+     is refused behind an error of the run prints the stop's error alone.
      In the device
      acceptance mode the status is a usage or composition error, or a stop
      or teardown error behind a printed record or refusal; the mode opens
@@ -495,7 +583,8 @@ Exit status, each with what stands behind it:
      and for --help or -h the write of this text, returned an error or
      outlasted its bound of 30 seconds, or the stream could not be
      prepared for the write. The record, the refusal or the text is not
-     known to stand whole on standard output.
+     known to stand whole on standard output. For `clock-reading`, the same
+     holds for the write of the reading's line.
 
 A stop that stays unproven keeps the process parked with its mappings and
 outstanding commands held, so the run returns no exit status. A proven stop
