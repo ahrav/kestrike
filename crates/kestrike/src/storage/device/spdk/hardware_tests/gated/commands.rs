@@ -143,6 +143,21 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
         ));
     }
     let armed = hold::armed(point.or(state), dir, scope).map_err(|why| instant::refused(&why))?;
+    let pointing = match armed {
+        hold::Armed::Later(..) => hold::pointing(dir).map_err(|why| instant::refused(&why))?,
+        _ => None,
+    };
+    if pointing.is_some_and(|pointing| pointing != point.is_some()) {
+        let (own, other) = match point {
+            None => (instants::POINT, instant::INSTANT),
+            Some(_) => (instant::INSTANT, instants::POINT),
+        };
+        let (own, other) = (Reader::name(own), Reader::name(other));
+        return Err(instant::refused(&format!(
+            "{WRITES} states a hold that {own} armed, and this command names {other}: both starts of a \
+             cycle take the same words"
+        )));
+    }
     Ok(match armed {
         hold::Armed::First(instant) if point.is_some() => hold::Armed::Pointed(instant),
         armed => armed,

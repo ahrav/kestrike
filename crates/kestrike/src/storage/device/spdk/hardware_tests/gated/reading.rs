@@ -543,7 +543,7 @@ impl Parked {
 /// no name, and an edge that is no byte a layout's regions begin at: each is a whole number of units,
 /// the delta region begins at or past the first checkpoint slot's unit, and the payload begins at or
 /// past the delta region's first byte.
-fn armed_by(line: &Value) -> Option<(Instant, (u64, u64), bool)> {
+pub(crate) fn armed_by(line: &Value) -> Option<(Instant, (u64, u64), bool)> {
     let armed = line.get("armed")?.as_object()?;
     let instant = Instant::parse(armed.get("instant")?.as_str()?)?;
     let edge = |name: &str| {
@@ -1296,6 +1296,7 @@ pub(crate) fn replay_within(
         landed,
         stood,
         published: counted,
+        pointed: regions.is_some_and(|(_, behind)| behind),
         reach,
         sha256: sha256_of(record),
     })
@@ -2609,6 +2610,7 @@ pub(crate) struct Replay {
     /// `published` counts the publications ahead of the held write ([`publications`]). It is `Some` only
     /// for a hold whose `armed` line states `behind`.
     pub(crate) published: Option<u64>,
+    pub(crate) pointed: bool,
     /// The furthest byte a line of the record states, as the byte behind it, with the number of the first
     /// line that states it: a write's line, a read's line, a hold's line and the line of an arming that
     /// ended with no hold each state a range. `None` for a record with no such line. The wrapper

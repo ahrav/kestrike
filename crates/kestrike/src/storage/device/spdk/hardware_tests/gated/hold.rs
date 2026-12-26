@@ -338,6 +338,18 @@ pub(crate) fn standing(dir: &Path) -> Result<Option<Header>, String> {
         .ok_or_else(|| format!("{WRITES} opens with no header of the record"))
 }
 
+pub(crate) fn pointing(dir: &Path) -> Result<Option<bool>, String> {
+    let read = state::read_bounded(dir, WRITES, HEADER_LIMIT - 1)
+        .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?;
+    let second = read.as_deref().and_then(|bytes| {
+        let mut lines = bytes.split_inclusive(|byte| *byte == b'\n').skip(1);
+        lines.next()?.strip_suffix(b"\n")
+    });
+    let armed = second.and_then(|line| serde_json::from_slice::<Value>(line).ok());
+    let armed = armed.as_ref().and_then(super::reading::armed_by);
+    Ok(armed.map(|(_, _, behind)| behind))
+}
+
 /// `created_by` holds the writes record that stands in `dir` to the start `writer`: its header states that
 /// start and binds it, by the digest it states, to the start record that stands at that ordinal
 /// ([`Header::created`]). A command that armed beside the record reads the header again here, so a record

@@ -1179,6 +1179,11 @@ A root slot is no point. The cache writes a root slot at a cold open's RESET or 
 tenure's first payload write, so no kill behind a publication meets one. `root-slot-write` and
 `root-slot-landed` stay words of `KESTRIKE_CELL_INSTANT`.
 
+A cycle is the variable's that armed it. The `armed` line of `cell-writes` states whether a point armed
+the hold. A later start or owner that names the other variable than that line states exits 2, though the
+word is the same. The check of `gated::commands` under `KESTRIKE_CELL_INSTANT` reads `check:reading` for a
+cycle that a point armed: it takes that record as one that does not replay.
+
 **The hold.** A start under a point arms the writes record's hold as a start under a state does: one hold a
 tenure, by the recording wrapper, with `cell-writes`, `cell-trip` and the mark as "The hold and the trip
 record" states them. A `-write` point keeps its write from the device, and a `-landed` point passes it on
