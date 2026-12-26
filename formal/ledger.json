@@ -1865,7 +1865,7 @@
     },
     {
       "item": "report-window-bound-leaves-no-slack-for-late-submit",
-      "why": "About `new` in crates/kestrike/src/failover/bounds.rs: Bounds::new accepts a window of P_report + T_report + tau + 1, the owner submits its next Report more than tau + 1 after the Report period because a tick or a full queue delays it, and that Report is certified at its deadline, so the window of the previous Report ends before the certification and the owner refuses admissions in between with no fault. Needs a Report submitted later than the slack the bound is sized for. Bounds::new refuses a window at or below the needed sum (bounds.rs:69), as the rule says; whether a tick or a full queue delays a submission beyond that slack is a timing premise outside the arithmetic. For the owner, with a measurement of the submit delay."
+      "why": "About `new` in crates/kestrike/src/failover/bounds.rs: Bounds::new accepts a window of max(P_report, T_report) + T_report + tau + 1, a Report is certified at its deadline, the owner submits its next Report more than tau + 1 after the later of the Report period and that certification because a tick or a full queue delays it, and that Report is certified at its deadline as well, so the window of the previous Report ends before the certification and the owner refuses admissions in between with no fault. Needs a Report submitted later than the slack the bound is sized for. Bounds::new refuses a window at or below the needed sum (bounds.rs:74), as the rule says; whether a tick or a full queue delays a submission beyond that slack is a timing premise outside the arithmetic. For the owner, with a measurement of the submit delay."
     },
     {
       "item": "retirement-frame-for-spare-darkens-live-route",
