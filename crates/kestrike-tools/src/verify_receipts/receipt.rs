@@ -300,13 +300,19 @@ impl<'a> Held<'a> {
     ///
     /// # Errors
     ///
-    /// `record` returns the faults of [`Held::bytes`].
+    /// `record` returns the faults of [`Held::bytes`], and the crash of [`json_of`] for a parse
+    /// that found no room ([`Fault::found_no_room`]): such a read says nothing of the record,
+    /// so it is no record the parse refuses.
     fn record(&mut self, name: &str) -> Result<Value, Fault> {
         let path = named(self.evidence, name);
-        let parsed = self
-            .bytes(name)?
-            .and_then(|bytes| json_of(&path, &bytes, NUMBER_BYTES, json::try_parse).ok());
-        Ok(parsed.unwrap_or(Value::Null))
+        let Some(bytes) = self.bytes(name)? else {
+            return Ok(Value::Null);
+        };
+        match json_of(&path, &bytes, NUMBER_BYTES, json::try_parse) {
+            Ok(record) => Ok(record),
+            Err(crash) if crash.found_no_room() => Err(crash.into()),
+            Err(_) => Ok(Value::Null),
+        }
     }
 
     /// `digest` returns the recorded digest of `name`, or `None` for a recorded absence. A name

@@ -105,12 +105,20 @@ fn record(evidence: &Path, name: &str) -> Result<Record, Fault> {
 /// `barrier_scan` judges the lane's `extents.json` against the committed declaration and
 /// returns the scan's members of [`SCAN_FIELDS`], or the reason no judgment ran: an extents
 /// record that cannot be read, or one the judge finds malformed.
+///
+/// # Errors
+///
+/// `barrier_scan` returns the crash of an extents record whose read found no room
+/// ([`Crash::found_no_room`]): such a read says nothing of the record, so it is no record that
+/// cannot be read. It returns a `RecursionError` fault for a record the judge cannot walk and
+/// a fault for a record that lacks `sha256` or `machine`.
 fn barrier_scan(
     sites: &[Site],
     extents: &Result<Value, Crash>,
 ) -> Result<Result<Object, Text>, Fault> {
     let extents = match extents {
         Ok(extents) => extents,
+        Err(crash) if crash.found_no_room() => return Err(crash.clone().into()),
         Err(crash) => {
             return Ok(Err(text!(
                 "the lane holds no extents.json to judge its scan from: ",
@@ -176,6 +184,13 @@ fn held<'a>(members: &'a Object, name: &str) -> &'a Value {
 /// identity's, an `identity.json` that cannot be read or differs from the report's identity, a
 /// build identity whose `sha256` is null or differs from the extents record's, and a build
 /// identity that names another executable than the report.
+///
+/// # Errors
+///
+/// `barrier_receipt` returns a fault for a `report.json` that cannot be read or holds no
+/// object, for a declaration the scan refuses, for the callers' crash and for a member of a
+/// kind its rule cannot read. An `extents.json` or an `identity.json` whose read found no room
+/// ([`Crash::found_no_room`]) is that read's crash and earns no refusal.
 pub fn barrier_receipt(
     top: &Path,
     evidence: &Path,
@@ -275,6 +290,7 @@ pub fn barrier_receipt(
     }
     let built = record(evidence, "identity.json")?;
     match &built.value {
+        Err(crash) if crash.found_no_room() => return Err(crash.clone().into()),
         Err(crash) => refuse(text!(
             "the lane left no build identity to read: ",
             crash.sentence()

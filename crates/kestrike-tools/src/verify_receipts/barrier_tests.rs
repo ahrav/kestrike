@@ -622,3 +622,42 @@ fn a_list_of_gaps_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_
     assert_eq!(refusals(|| limited(ROOM, read)), (blamed.clone(), 0));
     assert_eq!(read(), blamed);
 }
+
+/// An extents record or a build identity whose read finds no room is the fault of that read,
+/// and no record the lane fails to hold. Each record stands as the honest lane wrote it with
+/// one member more, an array of 16,384 numbers. Under the thread's limit the reader is
+/// refused the one reservation that takes the array past 4,096 values, room for one more
+/// value, and the receipt ends with the crash that names the file and that reservation. With
+/// the limit lifted the same record is read and the receipt is derived. A receipt that takes
+/// every crash of the read as a record it cannot read is derived under the limit, with the
+/// refusal `unbound-input` for the extents record and `identity` for the build identity.
+#[test]
+fn a_record_whose_read_finds_no_room_is_the_fault_of_the_read_and_no_record_the_lane_lacks() {
+    use crate::heap::{limited, refusals};
+    use crate::verify_receipts::test_support::{ROOM, no_room, wide};
+
+    for name in ["extents.json", "identity.json"] {
+        let lane = Lane::new();
+        let path = lane.evidence().join(name);
+        let honest = fs::read_to_string(&path).unwrap();
+        let widened = honest.replacen('{', &format!(r#"{{"samples": {}, "#, wide("0", "0")), 1);
+        fs::write(&path, &widened).unwrap();
+        let receipt = || {
+            let derived = barrier_receipt(&lane.scratch.0, &lane.evidence(), &no_gap);
+            derived
+                .map(|(_, refusals)| refusals.len())
+                .map_err(|fault| (fault.to_string(), fault.found_no_room()))
+        };
+        let fault = format!(
+            "Crash: unreadable {}: {}",
+            path.display(),
+            no_room(&widened)
+        );
+        let under = refusals(|| limited(ROOM, receipt));
+        assert_eq!(under, (Err((fault, true)), 1), "{name}");
+        assert!(
+            receipt().is_ok(),
+            "{name}: with room the receipt is derived"
+        );
+    }
+}

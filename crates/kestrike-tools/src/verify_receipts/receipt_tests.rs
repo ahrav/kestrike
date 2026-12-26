@@ -1258,3 +1258,33 @@ fn a_judged_document_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_oth
     assert_eq!(under, (blamed.clone(), 0));
     assert_eq!(read(&no_json), blamed);
 }
+
+/// An embedded record whose parse finds no room is the fault of that read, and no record the
+/// lane lacks. The enveloped lane's `qualified.json` holds an array of 16,384 numbers. Under
+/// the thread's limit the reader is refused the one reservation that takes the array past
+/// 4,096 values, room for one more value, and the receipt ends with the crash that names the
+/// file and that reservation. With the limit lifted the same record stands in the receipt. A
+/// receipt that takes every crash of the parse as a record it refuses is built under the
+/// limit with a null `qualified`.
+#[test]
+fn an_embedded_record_whose_parse_finds_no_room_is_the_fault_of_the_read_and_no_null_record() {
+    use crate::heap::{limited, refusals};
+    use crate::verify_receipts::test_support::{ROOM, WIDE, no_room, wide};
+
+    let record = format!(r#"{{"samples": {}}}"#, wide("0", "0"));
+    let planted = Planted::new(&[("qualified.json", &record)]);
+    let embedded = || {
+        let receipt = planted.receipt("asan");
+        receipt.map(|receipt| match at(&receipt, &["qualified"]) {
+            Value::Null => None,
+            record => crate::python::len(at(record, &["samples"])),
+        })
+    };
+    let fault = format!(
+        "Crash: unreadable {}: {}",
+        planted.evidence().join("qualified.json").display(),
+        no_room(&record)
+    );
+    assert_eq!(refusals(|| limited(ROOM, embedded)), (Err(fault), 1));
+    assert_eq!(embedded(), Ok(Some(WIDE)));
+}
