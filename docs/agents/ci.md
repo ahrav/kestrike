@@ -7600,7 +7600,7 @@ Each Linux VM has eight vCPUs, 32 GiB RAM, and a 256 GiB disk. Each of its two
 runner services uses a separate non-admin account and work directory, a
 four-CPU quota, and a 12 GiB memory maximum, with autostart enabled. Each job
 uses four Cargo workers and four Rust test threads, except the workspace
-lane's step, which the workflow gives two Cargo workers, the ASan lane's three
+lane's step, which the workflow gives two Cargo workers, the ASan lane's five
 build steps, which name two Cargo jobs (`ASAN_BUILD_JOBS`) on their command
 lines, and the qualified lanes
 of a libtest target, which `rust-lane.sh` runs on one test thread so libtest

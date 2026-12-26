@@ -7988,7 +7988,8 @@ fn an_asan_entry_that_names_cell_unit_with_other_modules_than_the_target_s_three
     const ABOVE: &str = "storage::device::spdk::hardware_tests";
     const IO2: &str = "storage::device::spdk::hardware_tests::io2";
     let refusal = format!(
-        "the asan entry's modules of cell_unit are other than ['{BATCH_MODULE}', '{CELL_MODULE}', '{GATED_MODULE}']"
+        "the asan entry's witnesses of cell_unit are other than \
+         {{'modules': ['{BATCH_MODULE}', '{CELL_MODULE}', '{GATED_MODULE}'], 'tests': []}}"
     );
     let scratch = Top::new();
     let problems_with = |modules: &[&str]| {
@@ -8019,6 +8020,15 @@ fn an_asan_entry_that_names_cell_unit_with_other_modules_than_the_target_s_three
     for modules in rows {
         assert_eq!(problems_with(modules), refused, "{modules:?}");
     }
+    problems_with(&[BATCH_MODULE, CELL_MODULE, GATED_MODULE]);
+    let tests = ["asan", "required", "cell_unit", "tests"];
+    let absent = format!("{CELL_MODULE}::a_test_no_source_defines");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_name(inventory, &tests, &absent);
+    });
+    let mut named = rule(&scratch, super::asan_entry);
+    named.sort();
+    assert_eq!(named, refused, "{absent}");
     let mut err = Vec::new();
     let (code, _) = checked(&scratch.scratch.0, &mut err);
     let printed = String::from_utf8_lossy(&err);

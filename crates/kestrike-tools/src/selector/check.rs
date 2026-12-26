@@ -1278,14 +1278,12 @@ fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         unit(&["storage"]),
         "witnesses of storage_unit",
     );
-    if at(declared, &["asan", "required", "cell_unit"]).is_some() {
-        let trees: Vec<&str> = CELL_UNIT.iter().map(|tree| tree.module).collect();
-        expect(
-            &["asan", "required", "cell_unit", "modules"],
-            strings_value(&trees),
-            "modules of cell_unit",
-        );
-    }
+    let trees: Vec<&str> = CELL_UNIT.iter().map(|tree| tree.module).collect();
+    expect(
+        &["asan", "required", "cell_unit"],
+        unit(&trees),
+        "witnesses of cell_unit",
+    );
     let shim = [
         "shim_tests::a_one_byte_header_read_is_reported_at_the_shim_frame",
         "shim_tests::the_golden_header_checksums_to_its_published_value",
