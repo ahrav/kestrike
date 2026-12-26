@@ -84,6 +84,8 @@ fn stopped(polls: usize, detached: bool) -> Vec<Call> {
 
 fn refused(row: usize, bdf: &str, config: SpdkConfig, plant: impl FnOnce(&mut Script)) -> Left {
     let setup = recorded_attach(row, Live::Recorded, bdf);
+    let kind = setup.lock.mappings().unwrap().nvme.unwrap().kind;
+    let _selected = (kind != DeviceKind::Ebs).then(|| super::super::acceptance::assume_label(kind));
     SCRIPT.with_borrow_mut(plant);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
