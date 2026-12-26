@@ -1460,7 +1460,7 @@ fn served<D: Disk>(
                 for client in &mut clients {
                     client.poll(now);
                 }
-                if turn.get() % pace.get() == 0 {
+                if turn.get().is_multiple_of(pace.get()) {
                     control.tick(64);
                 }
                 now
