@@ -321,6 +321,7 @@ fn a_receipt_encodes_its_stored_bytes() {
         held: true,
         released: false,
         fence: None,
+        judged: None,
     };
     let stored = |format: u8, held: u8, released: u8| {
         [
