@@ -272,12 +272,12 @@ pub(super) trait Sink {
     fn print(&mut self, record: String) -> std::io::Result<()>;
 }
 
-/// One output thread owns `writer` and drops it on exit. The output thread blocks `SIGXFSZ`, `SIGPIPE` and
-/// `SIGTTOU` before its first write and keeps them blocked until exit.
 const OUTLASTED: &str = "an earlier write outlasted its bound";
 
 const UNHEARD: &str = "the writer ended with no result";
 
+/// One output thread owns `writer` and drops it on exit. The output thread blocks `SIGXFSZ`, `SIGPIPE` and
+/// `SIGTTOU` before its first write and keeps them blocked until exit.
 pub(super) struct Threaded {
     records: Result<std::sync::mpsc::Sender<(String, Instant)>, &'static str>,
     written: std::sync::mpsc::Receiver<std::io::Result<bool>>,
