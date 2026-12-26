@@ -10042,7 +10042,9 @@ fn leaf_under(
 /// outside the crate's source directory, and excludes the leaf as the same tree without the root
 /// does. A reader that keeps the stop for every binary root that declares a module file lists
 /// the leaf as production under the stop. The ordering in the grandchild is no finding of the
-/// classification: it adds no refusal.
+/// classification: it adds no refusal. `include_str!` and `include_bytes!` in a reached file load
+/// no Rust source and keep the exclusion: a reader that takes every name that starts with
+/// `include` for the macro `include!` stops there.
 #[test]
 fn a_binary_root_of_the_program_s_shape_excludes_what_the_tree_without_it_excludes() {
     let excluded = (vec![], vec![LEAF.to_owned()], vec![], None);
@@ -10053,6 +10055,9 @@ fn a_binary_root_of_the_program_s_shape_excludes_what_the_tree_without_it_exclud
     let plain = "#[path = \"../../program/mod.rs\"]\nmod program;\n\nfn main() -> std::process::ExitCode {\n    program::main()\n}\n";
     let (_scratch, root) = program_checkout(&PROGRAM_TREE, &[("bin/tool.rs", plain)], &[]);
     assert_eq!(stopped(&root, LEAF), excluded, "a root with no doc comment");
+    let texts = "const TEXT: &str = include_str!(\"notes.txt\");\nconst BYTES: &[u8] = include_bytes!(\"notes.txt\");\n";
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &[(GRANDCHILD, texts)], &[]);
+    assert_eq!(stopped(&root, LEAF), excluded, "a reached file's texts");
 }
 
 /// One changed tree: its label, the files written over the program's tree and the links made.
@@ -10080,6 +10085,8 @@ const ADAPTED: &str = "mod grandchild;\n\npub(crate) fn main() -> std::process::
 /// lifts the stop by the root's text alone, or that reads the first outside file and no further,
 /// excludes the leaf in the rows that return into the crate; one that follows a link, takes the
 /// first of two candidate files, or passes over a load it cannot place excludes it in the others.
+/// One that knows `include!` by its own name alone excludes it in the two rows that give the
+/// macro another name, where the compiler loads the leaf into the binary.
 /// In the rows that return to the leaf, the leaf is also a file the package includes; the row that
 /// returns to another file of the crate holds the rule on the crate's source directory by itself.
 #[test]
@@ -10148,6 +10155,22 @@ fn a_load_the_walk_cannot_prove_out_of_the_crate_keeps_the_binary_root_s_stop() 
         (
             "an `include!`",
             one(GRANDCHILD, "include!(\"extra.rs\");\n"),
+            vec![],
+        ),
+        (
+            "an `include!` of the leaf under a name that a `use` gives the macro",
+            one(
+                GRANDCHILD,
+                "use std::include as inc;\ninc!(\"../../src/real/target.rs\");\n",
+            ),
+            vec![],
+        ),
+        (
+            "an `include!` of the leaf by a macro that is handed the word `include`",
+            one(
+                GRANDCHILD,
+                "macro_rules! pull {\n    ($name:ident, $file:literal) => {\n        $name!($file);\n    };\n}\npull!(include, \"../../src/real/target.rs\");\n",
+            ),
             vec![],
         ),
         (
