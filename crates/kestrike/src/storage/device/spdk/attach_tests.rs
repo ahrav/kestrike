@@ -212,6 +212,29 @@ pub(super) fn configure_binding<'l>(
     }
 }
 
+enum Formed {
+    Attached(DeviceAcceptance),
+    Unsupplied(DeviceAcceptance),
+    Refused(SpdkAttachError),
+}
+
+fn formed(binding: &NvmeBinding, limits: crate::storage::ReservationLimits) -> (Formed, Vec<Call>) {
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let outcome = configure_binding(binding, &mut registration, CONFIG, limits);
+    let order = calls();
+    let formed = match outcome {
+        Ok(disk) => {
+            let record = disk.acceptance().clone();
+            stop(disk, registration);
+            Formed::Attached(record)
+        }
+        Err(SpdkAttachError::Unsupplied(record)) => Formed::Unsupplied(*record),
+        Err(refused) => Formed::Refused(refused),
+    };
+    (formed, order)
+}
+
 #[test]
 fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_through_the_stop() {
     let bdf = "scripted:identify";
@@ -1007,11 +1030,14 @@ fn holds(
     *record.durable().reading() == Observation::Read(cache)
         && *record.atomic().reading() == Observation::Read(atomic)
         && *record.ownership().reading() == Observation::Read(ownership)
-        && *record.loss().reading() == LossReading::NothingAtAttach
+        && matches!(record.loss().reading(), LossReading::LabelAtOpen { .. })
+            == (verdicts[3] == LABEL_AT_OPEN)
         && record.verdicts() == verdicts
 }
 
 const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMechanism);
+
+const LABEL_AT_OPEN: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::LabelAtOpen);
 
 const SINGLE_REACH: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::SingleReach);
 
@@ -1031,6 +1057,17 @@ pub(super) const EARLY_DETACH: [Call; 10] = [
 pub(super) const ROLLBACK: [Call; 4] =
     [Call::Disconnect, Call::Admin, Call::Registers, Call::Detach];
 
+pub(super) const ATTACHED_UNIDENTIFIED: [Call; 8] = [
+    Call::ControllerData,
+    Call::Pci,
+    Call::ActiveNamespace,
+    Call::Namespace,
+    Call::NamespaceData,
+    Call::NamespaceFacts,
+    Call::AllocQpair,
+    Call::RegisterTimeout,
+];
+
 fn local_verdicts(recorded: &Recorded) -> [SupplyVerdict; 4] {
     let durable = ACCEPTED[0];
     let cached = SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Ineligible(
@@ -1042,7 +1079,7 @@ fn local_verdicts(recorded: &Recorded) -> [SupplyVerdict; 4] {
             durable,
             SupplyVerdict::Accepted(Mechanism::Sealed),
             SINGLE_REACH,
-            NO_MECHANISM,
+            LABEL_AT_OPEN,
         ],
         (DeviceKind::Hdd, (0x1d0f, 0xcd02)) => [cached, cached, SINGLE_REACH, NO_MECHANISM],
         (DeviceKind::Hdd, (0x1d0f, 0x8061)) => [durable, ACCEPTED[1], SINGLE_REACH, NO_MECHANISM],
@@ -1051,11 +1088,11 @@ fn local_verdicts(recorded: &Recorded) -> [SupplyVerdict; 4] {
 }
 
 fn unsupplied_record() -> DeviceAcceptance {
-    let facts = super::super::identify_fixture::facts(NVME_CD01);
+    let facts = super::super::identify_fixture::facts(HDD_CD02);
     let identity =
-        recorded_identity(&RECORDED[1].binding("0000:ab:1c.0", facts.identity.capacity)).unwrap();
+        recorded_identity(&RECORDED[2].binding("0000:ab:1c.0", facts.identity.capacity)).unwrap();
     DeviceAcceptance::form(
-        DeviceKind::Nvme,
+        DeviceKind::Hdd,
         identity.address,
         identity.model,
         identity.pci,
@@ -1093,7 +1130,7 @@ fn local_cases() -> [Local; 7] {
             registrants: 2048,
             report_bytes: 131_200,
             ownership: reads(false, false, false),
-            verdicts: [durable, sealed, SINGLE_REACH, NO_MECHANISM],
+            verdicts: [durable, sealed, SINGLE_REACH, LABEL_AT_OPEN],
         },
         Local {
             name: "nvme cd01 with one 4096-byte block",
@@ -1107,7 +1144,7 @@ fn local_cases() -> [Local; 7] {
             registrants: 2048,
             report_bytes: 131_200,
             ownership: reads(false, false, false),
-            verdicts: [durable, atomic, SINGLE_REACH, NO_MECHANISM],
+            verdicts: [durable, atomic, SINGLE_REACH, LABEL_AT_OPEN],
         },
         Local {
             name: "hdd cd02",
@@ -1160,7 +1197,9 @@ fn local_cases() -> [Local; 7] {
 }
 
 #[test]
-fn unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_and_the_qpair() {
+fn an_authority_attaches_no_nvme_or_hdd_device_and_with_none_the_nvme_record_accepts_and_the_hdd_record_ends_unsupplied()
+ {
+    use crate::failover::admission::AdmissionError;
     let mut wrong = Vec::new();
     let cases = local_cases();
     let each = |case| [(case, "fresh"), (case, "qualification"), (case, "restart")];
@@ -1178,7 +1217,10 @@ fn unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_an
         assert!(attached().remove(&bdf));
         let limits = crate::storage::ReservationLimits::new(case.registrants, 2, 10, 10).unwrap();
         assert_eq!(limits.report_bytes(), case.report_bytes, "{}", case.name);
-        let refused = match name {
+        let under_authority = name != "qualification";
+        let held_lock =
+            under_authority.then(|| super::connect_tests::held_device_lock(&setup, &bdf));
+        let ended = match name {
             "fresh" => SpdkDisk::<Scripted>::attach(
                 &host,
                 &setup.lock,
@@ -1204,6 +1246,7 @@ fn unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_an
                 limits,
             ),
         };
+        drop(held_lock);
         let order = calls();
         let identity = AcceptedIdentity {
             address: bdf.clone(),
@@ -1215,29 +1258,45 @@ fn unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_an
             capacity: 64 << 30,
         };
         let (cache, atomic, _) = readings(recorded, recorded.unit, case.ownership.share_fits);
-        let unsupplied = match &refused {
-            Err(SpdkAttachError::Unsupplied(record)) => {
-                record.kind() == recorded.kind
-                    && *record.identity() == identity
-                    && holds(record, (cache, atomic, case.ownership), case.verdicts)
+        let judged = |record: &DeviceAcceptance| {
+            record.kind() == recorded.kind
+                && *record.identity() == identity
+                && holds(record, (cache, atomic, case.ownership), case.verdicts)
+        };
+        let connect = [Call::ConnectOptions, Call::Connect];
+        let nvme = recorded.kind == DeviceKind::Nvme;
+        let (held, refusal) = match (name, ended) {
+            (
+                "fresh" | "restart",
+                Err(refusal @ SpdkAttachError::Authority(AdmissionError::Unattached)),
+            ) => (order.is_empty(), Some(refusal)),
+            ("qualification", Ok(disk)) if nvme => {
+                let accepted = judged(disk.acceptance())
+                    && disk.acceptance().accepted()
+                    && order == [&connect[..], &ATTACHED_UNIDENTIFIED].concat();
+                stop(disk, registration);
+                (accepted, None)
             }
-            _ => false,
+            ("qualification", Err(SpdkAttachError::Unsupplied(record))) if !nvme => (
+                judged(&record) && order == [&connect[..], &EARLY_DETACH].concat(),
+                Some(SpdkAttachError::Unsupplied(record)),
+            ),
+            (_, other) => (false, other.err()),
         };
         let lock = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), &bdf);
-        if !unsupplied
-            || order != [&[Call::ConnectOptions, Call::Connect][..], &EARLY_DETACH].concat()
+        if !held
             || attached().contains(&bdf)
             || lock.is_err()
             || std::fs::read(setup.state.join("authority")).unwrap() != authority
         {
-            wrong.push(format!(
-                "{} {name} {bdf}: {:?} {order:?}",
-                case.name,
-                refused.err()
-            ));
+            wrong.push(format!("{} {name} {bdf}: {refusal:?} {order:?}", case.name));
         }
     }
-    assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!(
+        wrong,
+        Vec::<String>::new(),
+        "an admission that follows the table attaches nvme under an authority and confirms nothing of its owner, and one that refuses behind the device lock reads the lock the case holds"
+    );
 }
 
 #[test]
@@ -1515,7 +1574,8 @@ fn an_undecodable_snapshot_reads_undecodable_in_the_record_of_each_kind_s_attach
             *record.durable().reading() == Observation::Undecodable(malformed)
                 && *record.atomic().reading() == Observation::Undecodable(malformed)
                 && *record.ownership().reading() == Observation::Undecodable(malformed)
-                && *record.loss().reading() == LossReading::NothingAtAttach
+                && matches!(record.loss().reading(), LossReading::LabelAtOpen { .. })
+                    == (verdicts[3] == LABEL_AT_OPEN)
                 && record.verdicts() == verdicts
         };
         for (index, recorded) in RECORDED.iter().enumerate() {
@@ -1565,7 +1625,20 @@ fn an_undecodable_snapshot_reads_undecodable_in_the_record_of_each_kind_s_attach
                     }
                     stop(disk, registration);
                 }
-                (DeviceKind::Nvme | DeviceKind::Hdd, Err(SpdkAttachError::Unsupplied(record)))
+                (DeviceKind::Nvme, Ok(disk)) => {
+                    let judged = [derive, derive, SINGLE_REACH, LABEL_AT_OPEN];
+                    if !undecodable(disk.acceptance(), judged)
+                        || disk.acceptance().accepted()
+                        || order != ATTACHED_UNIDENTIFIED
+                    {
+                        wrong.push(format!(
+                            "{malformed:?} nvme: {:?} {order:?}",
+                            disk.acceptance()
+                        ));
+                    }
+                    stop(disk, registration);
+                }
+                (DeviceKind::Hdd, Err(SpdkAttachError::Unsupplied(record)))
                     if undecodable(&record, [derive, derive, SINGLE_REACH, NO_MECHANISM])
                         && order == EARLY_DETACH
                         && !attached().contains(&bdf) => {}
@@ -1622,8 +1695,6 @@ fn an_ebs_command_below_the_atomic_unit_refuses_s2_alone_as_the_volume_s_profile
 
 #[test]
 fn a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme_and_hdd() {
-    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-    let mut registration = registration_tests::ready(&env, &arena);
     let fits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
     let over = crate::storage::ReservationLimits::new(2, 8, 10, 10).unwrap();
     type Adjust = fn(&mut super::disk_tests::Script);
@@ -1682,13 +1753,33 @@ fn a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme
             SCRIPT.take();
             script_recorded(&bdf, recorded, sectors);
             SCRIPT.with_borrow_mut(adjust);
-            let refused = configure_binding(
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let mut registration = registration_tests::ready(&env, &arena);
+            let outcome = configure_binding(
                 &recorded.binding(&bdf, 1 << 30),
                 &mut registration,
                 CONFIG,
                 limits,
-            )
-            .err();
+            );
+            let order = calls();
+            let refused = match outcome {
+                Ok(disk) => {
+                    let judged = recorded.kind == DeviceKind::Nvme
+                        && name == "share"
+                        && order == ATTACHED_UNIDENTIFIED
+                        && holds(
+                            disk.acceptance(),
+                            readings(recorded, recorded.unit, false),
+                            local_verdicts(recorded),
+                        );
+                    stop(disk, registration);
+                    if !judged || attached().contains(&bdf) {
+                        wrong.push(format!("{} {name}: attached {order:?}", recorded.kind));
+                    }
+                    continue;
+                }
+                Err(refused) => Some(refused),
+            };
             let error = match (recorded.kind, error) {
                 (DeviceKind::Ebs, None) => Some(SpdkAttachError::ReservationLimits),
                 (_, error) => error,
@@ -1696,6 +1787,7 @@ fn a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme
             let expected = match &refused {
                 Some(SpdkAttachError::Unsupplied(record)) => {
                     error.is_none()
+                        && recorded.kind == DeviceKind::Hdd
                         && holds(
                             record,
                             readings(recorded, recorded.unit, false),
@@ -1704,7 +1796,6 @@ fn a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme
                 }
                 other => *other == error,
             };
-            let order = calls();
             let calls = match name {
                 "capture" => &[&EARLY_DETACH[..5], &ROLLBACK].concat(),
                 _ => &EARLY_DETACH[..],
@@ -2289,8 +2380,6 @@ fn a_kept_address_stays_marked_through_a_later_refusal_that_detaches() {
 
 #[test]
 fn the_s3_reading_holds_ctratt_bit_0_and_oncs_bit_5_apart_on_nvme() {
-    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-    let mut registration = registration_tests::ready(&env, &arena);
     let mut wrong = Vec::new();
     for (ctratt, reservations) in [(true, false), (false, true), (true, true), (false, false)] {
         let bdf = format!("scripted:s3-apart-{ctratt}-{reservations}");
@@ -2313,29 +2402,34 @@ fn the_s3_reading_holds_ctratt_bit_0_and_oncs_bit_5_apart_on_nvme() {
             oncs.set_compare(1);
             controller.oncs = oncs;
         });
-        let refused = configure_binding(
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let outcome = configure_binding(
             &live.binding(&bdf, 1 << 30),
             &mut registration,
             CONFIG,
             crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
-        )
-        .err();
+        );
         let expected = OwnershipReading {
             extended_host_id: ctratt,
             reservations,
             share_fits: true,
             shared_namespace: false,
         };
-        let read = match &refused {
-            Some(SpdkAttachError::Unsupplied(record)) => *record.ownership().reading(),
-            _ => Observation::Undecodable(super::super::IdentifyMalformed::Text),
-        };
         let order = calls();
+        let (read, refused) = match outcome {
+            Ok(disk) => {
+                let read = *disk.acceptance().ownership().reading();
+                stop(disk, registration);
+                (read, None)
+            }
+            Err(refused) => (
+                Observation::Undecodable(super::super::IdentifyMalformed::Text),
+                Some(refused),
+            ),
+        };
         if read != Observation::Read(expected)
-            || order.last() != Some(&Call::Detach)
-            || [Call::GetFeature, Call::AllocQpair, Call::RegisterTimeout]
-                .iter()
-                .any(|call| order.contains(call))
+            || order != ATTACHED_UNIDENTIFIED
             || attached().contains(&bdf)
         {
             wrong.push(format!("{ctratt} {reservations}: {refused:?} {order:?}"));
@@ -2367,31 +2461,36 @@ fn a_complete_identify_page_that_does_not_decode_reads_its_malformation_in_the_a
         *record.durable().reading() == Observation::Undecodable(malformed)
             && *record.atomic().reading() == Observation::Undecodable(malformed)
             && *record.ownership().reading() == Observation::Undecodable(malformed)
-            && *record.loss().reading() == LossReading::NothingAtAttach
     };
     let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
     for (index, recorded) in RECORDED.iter().enumerate().skip(1) {
         let bdf = format!("scripted:undecoded-page-{index}");
         script(&bdf, recorded);
-        let refused = configure_binding(
-            &recorded.binding(&bdf, 1 << 30),
-            &mut registration,
-            CONFIG,
-            limits,
-        )
-        .err();
-        let Some(SpdkAttachError::Unsupplied(record)) = &refused else {
-            panic!("{} on {:04x?}: {refused:?}", recorded.kind, recorded.pci);
+        let at = format!("{} on {:04x?}", recorded.kind, recorded.pci);
+        let (record, loss, order) = match formed(&recorded.binding(&bdf, 1 << 30), limits) {
+            (Formed::Attached(record), order) if recorded.kind == DeviceKind::Nvme => {
+                assert_eq!(order, ATTACHED_UNIDENTIFIED, "{at}");
+                assert!(!record.accepted(), "{at}: {record}");
+                (record, LABEL_AT_OPEN, order)
+            }
+            (Formed::Unsupplied(record), order) if recorded.kind == DeviceKind::Hdd => {
+                assert_eq!(order, EARLY_DETACH, "{at}");
+                (record, NO_MECHANISM, order)
+            }
+            (Formed::Attached(_) | Formed::Unsupplied(_), order) => panic!("{at}: {order:?}"),
+            (Formed::Refused(refused), order) => panic!("{at}: {refused:?} {order:?}"),
         };
-        assert!(undecodable(record), "{record:?}");
+        assert!(undecodable(&record), "{record:?}");
+        assert_eq!(
+            matches!(record.loss().reading(), LossReading::LabelAtOpen { .. }),
+            loss == LABEL_AT_OPEN,
+            "{at}"
+        );
         assert_eq!(
             record.verdicts(),
-            [derive, derive, SINGLE_REACH, NO_MECHANISM],
-            "{} on {:04x?}",
-            recorded.kind,
-            recorded.pci
+            [derive, derive, SINGLE_REACH, loss],
+            "{at}: {order:?}"
         );
-        assert_eq!(calls(), EARLY_DETACH, "{}", recorded.kind);
         assert!(!attached().contains(&bdf));
     }
     let bdf = "scripted:undecoded-page-ebs";
@@ -2406,6 +2505,7 @@ fn a_complete_identify_page_that_does_not_decode_reads_its_malformation_in_the_a
     .expect("a derive refusal leaves the ebs driver attached");
     let record = disk.acceptance().clone();
     assert!(undecodable(&record), "{record:?}");
+    assert_eq!(*record.loss().reading(), LossReading::NothingAtAttach);
     assert_eq!(
         record.verdicts(),
         [derive, derive, ACCEPTED[2], ACCEPTED[3]]
@@ -2510,22 +2610,16 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
         SCRIPT.take();
         script_recorded(&bdf, &nvme, 1 << 21);
         SCRIPT.with_borrow_mut(reads);
-        let refused = configure_binding(
-            &nvme.binding(&bdf, 1 << 30),
-            &mut registration,
-            CONFIG,
-            limits,
-        )
-        .err();
-        let read = match &refused {
-            Some(SpdkAttachError::Unsupplied(record)) => match record.ownership().reading() {
+        let (attached, order) = formed(&nvme.binding(&bdf, 1 << 30), limits);
+        let read = match &attached {
+            Formed::Attached(record) => match record.ownership().reading() {
                 Observation::Read(reading) => Some(reading.share_fits),
                 Observation::Undecodable(_) => None,
             },
-            _ => None,
+            Formed::Unsupplied(_) | Formed::Refused(_) => None,
         };
         if read != Some(fits) {
-            wrong.push(format!("nvme {row}: {refused:?}"));
+            wrong.push(format!("nvme {row}: {order:?}"));
         }
         let bdf = format!("scripted:share-bound-ebs-{case}-{registrants}-{commands}");
         SCRIPT.take();
@@ -2647,24 +2741,17 @@ fn an_nvme_attach_walks_the_active_list_to_a_namespace_behind_two_others() {
     SCRIPT.with_borrow_mut(|script| {
         script.list_namespaces(&[2, 5, 9], 9);
     });
-    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-    let mut registration = registration_tests::ready(&env, &arena);
-    let refused = configure_binding(
-        &NvmeBinding {
-            nsid: 9,
-            ..nvme.binding(bdf, 1 << 30)
-        },
-        &mut registration,
-        CONFIG,
-        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
-    )
-    .err();
-    let Some(SpdkAttachError::Unsupplied(record)) = refused else {
-        panic!("{refused:?}");
+    let ninth = NvmeBinding {
+        nsid: 9,
+        ..nvme.binding(bdf, 1 << 30)
+    };
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let (Formed::Attached(record), order) = formed(&ninth, limits) else {
+        panic!("the nvme attach returned no driver");
     };
     assert_eq!(record.identity().nsid, 9);
     assert_eq!(
-        calls(),
+        order,
         [
             Call::ControllerData,
             Call::Pci,
@@ -2674,10 +2761,8 @@ fn an_nvme_attach_walks_the_active_list_to_a_namespace_behind_two_others() {
             Call::Namespace,
             Call::NamespaceData,
             Call::NamespaceFacts,
-            Call::Disconnect,
-            Call::Admin,
-            Call::Registers,
-            Call::Detach,
+            Call::AllocQpair,
+            Call::RegisterTimeout,
         ],
         "one walk call for each of the IDs 2, 5 and 9, then the lookup"
     );
@@ -2915,7 +3000,7 @@ fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
     assert!(
         record
             .to_string()
-            .starts_with("address=0000:ab:1c.0 kind=nvme serial=AWS1F2E3D4C5B6A79801 nsid=1\n"),
+            .starts_with("address=0000:ab:1c.0 kind=hdd serial=AWS1F2E3D4C5B6A79802 nsid=1\n"),
         "{record}"
     );
     let reason = crate::storage::OpenReason::Driver(SpdkAttachError::Unsupplied(Box::new(record)));

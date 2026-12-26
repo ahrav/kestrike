@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-host-report-authenticated-bounded-and-authority-free-latched-volume-entry",
+  "kind": "contract-change",
+  "changed": "In the invariant of host-report-authenticated-bounded-and-authority-free, the AGENT clause on the source of a volume's entry read: \"with one entry per status it received within three status periods that carries its owner's report entry, each with that status's phase and exit\". It now reads: \"with one entry per status it received within three status periods that carries its owner's report entry, except that a final held status seals only from HELD-RESTART-LATCH and, while latched, alone can supply its volume's entry, each with that status's phase and exit\". The property and the rest of the invariant stand. The tests gain a reference to the existing case for the fresh standby beside the latch; the controls stand.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property stands. Agent::seal in crates/kestrike/src/host/agent.rs takes a latched volume's entry, phase and exit from its final held status, not from its fresh row. In a_collided_load_s_latched_entry_is_its_volume_s_one_entry_beside_a_fresh_row in crates/kestrike/src/host/agent_tests.rs the waiting standby still has a fresh row carrying its own entry. For both the collided and metadata-failed loads the report holds the final entry alone for that volume."
+  }
+}
