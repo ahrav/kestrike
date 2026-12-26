@@ -1807,10 +1807,10 @@ fn a_route_through_an_ipv6_gateway_binds_only_at_an_mtu_that_carries_ipv6() {
 /// `net.ipv6.conf.default.disable_ipv6`, and the kernel refuses every IPv6
 /// next hop on a device with IPv6 disabled. A setting the capture cannot
 /// read as `0` refuses, and a route through an IPv4 gateway binds whatever
-/// the setting. A setting of `0` refuses as well where the file the capture
-/// kept for it stands on another mount than the one the cover rule
-/// accepted, here one a fixture plants beside the setting: a capture that
-/// read the setting by its name behind the verdict would bind.
+/// the setting. A setting of `0` refuses as well where a fixture plants a
+/// mount for the file the capture kept for it and its table accepts none:
+/// a capture that read the setting by its name behind the verdict would
+/// bind.
 #[test]
 fn a_route_through_an_ipv6_gateway_binds_only_where_a_new_device_starts_with_ipv6() {
     let setting = "proc/sys/net/ipv6/conf/default/disable_ipv6";
@@ -1821,7 +1821,7 @@ fn a_route_through_an_ipv6_gateway_binds_only_where_a_new_device_starts_with_ipv
         assert!(binds_with(setting, "0\n", route), "{route}: refused");
         assert!(
             !binds_with(&planted, "99\n", route),
-            "{route}: bound on a setting whose kept file stands on a mount the table does not hold"
+            "{route}: bound on a setting whose kept file stands on a mount the table does not accept"
         );
     }
     assert!(

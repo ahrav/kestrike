@@ -8786,9 +8786,9 @@ fn an_entry_under_both_bases_is_refused_with_the_admitted_bind_and_without_it() 
             "the IOMMU class, absent, sys at proc/sys, with {table}"
         );
         assert_eq!(
-            nested.kernel_text(&boot),
-            None,
-            "the boot ID, sys at proc/sys, with {table}"
+            (nested.kernel_text(&boot), nested.evidence_text(&boot)),
+            (None, None),
+            "the boot ID, read by name and through a kept file, sys at proc/sys, with {table}"
         );
         assert_eq!(
             merged.guest_iommu(),
@@ -8821,9 +8821,9 @@ fn an_entry_under_both_bases_is_refused_with_the_admitted_bind_and_without_it() 
             "premise: the IOMMU class under sys alone, proc at sys/proc, with {table}"
         );
         assert_eq!(
-            inner.kernel_text(&within),
-            None,
-            "the boot ID, proc at sys/proc, with {table}"
+            (inner.kernel_text(&within), inner.evidence_text(&within)),
+            (None, None),
+            "the boot ID, read by name and through a kept file, proc at sys/proc, with {table}"
         );
     }
 }
@@ -9208,7 +9208,8 @@ fn a_mount_answers_for_an_entry_only_where_the_base_as_spelled_stands_on_it() {
 /// the running host's root and a plain directory as its `proc` base stands on the mount of the file system that
 /// holds the directory. A table that lists a whole `proc` mount at the directory's name shows the boot ID below
 /// it under the ID of that mount and covers it under any other ID: the table's mount and the base's are two
-/// mounts under one canonical name.
+/// mounts under one canonical name. An evidence read gives the same two answers: outside a fixture it holds the
+/// file it kept to the accepted mount by the mount ID `statx` reports for the descriptor, with no plant.
 #[test]
 fn a_base_outside_a_fixture_is_held_to_the_mount_id_statx_reports_for_it() {
     let fixture = Fixture::new(4096);
@@ -9245,6 +9246,12 @@ fn a_base_outside_a_fixture_is_held_to_the_mount_id_statx_reports_for_it() {
             live.kernel_text(&boot).as_deref(),
             read,
             "a whole proc at the base's name under {layout}"
+        );
+        assert_eq!(
+            live.evidence_text(&boot).as_deref(),
+            read,
+            "the same through a kept file, held to that mount by the ID statx reports for the descriptor, \
+             under {layout}"
         );
     }
 }
@@ -10225,7 +10232,9 @@ fn an_evidence_read_gives_the_text_of_the_file_it_kept_where_another_takes_its_n
 /// opened under a mount gone before the table's read. Under the admitted bind the accepted mount is the bind, the
 /// mount on top on the entry's lookup: each entry reads where its file stands on the bind and is refused where it
 /// stands on the whole `proc` the bind is attached to. The binder's read of the instance and boot IDs gives no pair
-/// where the boot ID's file stands on another mount. A read that holds the file to no mount reads each of them.
+/// where the boot ID's file stands on another mount. The bind is the accepted mount only for an entry whose lookup
+/// passes it: under the same table an entry below `proc` and outside `proc/sys` reads on the whole `proc` and is
+/// refused on the bind. A read that holds the file to no mount reads each of them.
 #[test]
 fn an_evidence_read_is_refused_where_the_file_it_kept_stands_on_another_mount_than_the_accepted_one()
  {
@@ -10241,18 +10250,20 @@ fn an_evidence_read_is_refused_where_the_file_it_kept_stands_on_another_mount_th
         fixture.table(rows);
         for (entry, text) in EVIDENCE {
             let entry = host.proc.join(entry);
-            let planted = entry.parent().unwrap().join(super::identity::PLANTED_KEPT);
+            let planted = entry.with_file_name(super::identity::PLANTED_KEPT);
             fs::write(&planted, format!("{accepted}\n")).unwrap();
             assert_eq!(
                 host.evidence_text(&entry).as_deref(),
                 Some(text),
                 "{entry:?}, its kept file on mount {accepted}, the accepted one, under {layout}"
             );
-            assert_eq!(
-                host.shown_instance_and_boot(),
-                pair,
-                "the pair, {entry:?} on the accepted mount, under {layout}"
-            );
+            if text == BOOT {
+                assert_eq!(
+                    host.shown_instance_and_boot(),
+                    pair,
+                    "the pair, the boot ID's kept file on the accepted mount, under {layout}"
+                );
+            }
             fs::write(&planted, format!("{other}\n")).unwrap();
             assert_eq!(
                 host.evidence_text(&entry),
@@ -10269,14 +10280,28 @@ fn an_evidence_read_is_refused_where_the_file_it_kept_stands_on_another_mount_th
             fs::remove_file(&planted).unwrap();
         }
     }
+    let uptime = host.proc.join("uptime");
+    let read = host.kernel_text(&uptime);
+    assert!(read.is_some(), "premise: the uptime reads by its name");
+    let planted = uptime.with_file_name(super::identity::PLANTED_KEPT);
+    for (on, read) in [(22, read), (23, None)] {
+        fs::write(&planted, format!("{on}\n")).unwrap();
+        assert_eq!(
+            host.evidence_text(&uptime),
+            read,
+            "an entry below proc and outside proc/sys, its kept file on mount {on}, under the admitted bind"
+        );
+    }
 }
 
-/// An evidence read follows no link of `proc` that leads to a held place and not along a path. The running
-/// kernel's `root` link of the test's own process is such a link, and the case puts it on the way twice: in a
-/// link the fixture holds under the boot ID's name, whose text leads through it to a copy of the file, and in the
-/// spelling of a host's `proc` base. The rule shows both entries under the whole `proc` alone, and the read is
-/// refused at its open; the boot ID by a path with no such link reads. A read that opens the entry by its name
-/// follows the link and reads the copy.
+/// An evidence read keeps the file at the entry's own names below `proc`. It follows no link below the base: the
+/// case puts a link to another file beside it under the boot ID's name, as a mount could supply one while the entry
+/// is opened; the rule shows the entry, a read by name reads the other file, and the evidence read is refused. In
+/// the spelling of the base it follows no link of `proc` that leads to a held place and not along a path: the
+/// running kernel's `root` link of the test's own process is such a link, the rule shows the boot ID below a host
+/// whose `proc` base is spelled through it, and the read is refused at its open. The boot ID by a path with
+/// neither link reads. A base that is a link along a path reads too, which the cases on a base the table names
+/// under another spelling hold.
 #[test]
 fn an_evidence_read_follows_no_link_of_proc_that_leads_to_a_held_place() {
     let fixture = Fixture::new(4096);
@@ -10287,7 +10312,7 @@ fn an_evidence_read_follows_no_link_of_proc_that_leads_to_a_held_place() {
     assert_eq!(
         host.evidence_text(&boot).as_deref(),
         Some(BOOT),
-        "premise: the boot ID by a path with no such link"
+        "premise: the boot ID by a path with no link below the base"
     );
     let spelled = Host {
         proc: through(&fs::canonicalize(&host.proc).unwrap()),
@@ -10303,19 +10328,33 @@ fn an_evidence_read_follows_no_link_of_proc_that_leads_to_a_held_place() {
         None,
         "the boot ID below a base spelled through a process's root link"
     );
-    let copy = fs::canonicalize(&host.proc).unwrap().join("copy");
-    fs::write(&copy, format!("{BOOT}\n")).unwrap();
-    fs::remove_file(&boot).unwrap();
-    symlink(through(&copy), &boot).unwrap();
+    let unfollowed = Err(Some(libc::ELOOP));
     assert_eq!(
-        (fs::read_to_string(&boot).ok(), host.kernel(&boot).is_ok()),
-        (Some(format!("{BOOT}\n")), true),
-        "premise: the link leads to the copy and the rule shows the entry"
+        spelled
+            .keep(&entry)
+            .map(drop)
+            .map_err(|error| error.raw_os_error()),
+        unfollowed,
+        "that read is refused at its open, by the link it does not follow"
+    );
+    fixture.file("proc/sys/kernel/random/other", "another file\n");
+    fs::remove_file(&boot).unwrap();
+    symlink("other", &boot).unwrap();
+    assert_eq!(
+        (
+            host.kernel_text(&boot).as_deref(),
+            host.evidence_text(&boot)
+        ),
+        (Some("another file"), None),
+        "the boot ID's name as a link to another file beside it: the rule shows the entry, a read by name \
+         reads the other file, and the evidence read keeps no file that a link leads to"
     );
     assert_eq!(
-        host.evidence_text(&boot),
-        None,
-        "the boot ID through a link whose text passes a process's root link"
+        host.keep(&boot)
+            .map(drop)
+            .map_err(|error| error.raw_os_error()),
+        unfollowed,
+        "that read is refused at its open as well"
     );
 }
 

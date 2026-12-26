@@ -246,15 +246,13 @@ impl Host {
     /// registered that `matches` accepts, once each, in ascending order:
     /// the last path component of each slot `fdinfo` lists, an empty slot's
     /// placeholder included where the kernel prints one. The list can hold
-    /// more than the names, as [`Scan`] states. The pass judges by
+    /// more than the names, as [`Scan`] states. The pass judges a table by
     /// `release`, the text of `sys/kernel/osrelease` as its caller read it,
-    /// for
-    /// [`Scan`]; no release or an unparsable one, and a release of
-    /// Linux 6.15 whose patch level does not read as above 0 or that names
-    /// a release candidate, reads as one that prints the `UserFiles` count
-    /// outside the ring's lock, as [`counts_under_lock`] states. The pass
-    /// opens the release by no name of its own: the in-use check hands it
-    /// the text it read through the file it kept and judged.
+    /// as [`Scan`] states: no release or an unparsable one, and a release
+    /// of Linux 6.15 whose patch level does not read as above 0 or that
+    /// names a release candidate, reads as one that prints the `UserFiles`
+    /// count outside the ring's lock, as [`counts_under_lock`] states. The
+    /// pass opens the release by no name of its own.
     ///
     /// The readers call `matches` concurrently, for each slot whose name
     /// they have not kept, and copy a name only when `matches` accepts it.
@@ -828,16 +826,15 @@ struct Pass {
     moved: bool,
 }
 
-/// The kernel facts [`Host::registered_through`] takes on entry, which every
-/// [`Reader`] of its rounds shares.
+/// The kernel facts [`Host::registered_through`] settles on entry, which
+/// every [`Reader`] of its rounds shares.
 #[derive(Clone, Copy)]
 pub(super) struct Kernel {
     /// Whether [`numbers_tasks_as_kcmp`] holds for the host's `proc`.
     kcmp: bool,
     /// Whether the release the caller read from `sys/kernel/osrelease`
-    /// reads as one that
-    /// prints a ring's `UserFiles` count only under the ring's lock, as
-    /// [`counts_under_lock`] states.
+    /// reads as one that prints a ring's `UserFiles` count only under the
+    /// ring's lock, as [`counts_under_lock`] states.
     counts_under_lock: bool,
 }
 

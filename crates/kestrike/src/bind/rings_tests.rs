@@ -21,7 +21,7 @@ use super::fixture::{
     ring_info_listing,
 };
 use super::host::CHUNK;
-use super::identity::{IdentityError, ring_label};
+use super::identity::{IdentityError, PLANTED_KEPT, ring_label};
 use super::reading_label_tests::printed;
 use super::rings::{Kernel, registered_files};
 use super::walk::Unanswered;
@@ -423,28 +423,52 @@ fn a_record_without_a_count_is_listed_short_on_a_kernel_that_counts_under_the_lo
 /// path shows its own text there, here a release that counts under the
 /// lock, so an older kernel's short listing would read as an empty table.
 /// The check has no answer under the cover; the same release with no mount
-/// over it admits the namespace.
+/// over it admits the namespace. The check reads the release through the
+/// file it kept ahead of its table's read and has no answer either where
+/// that file stands on a mount the table does not hold, which a fixture
+/// plants beside the release: a check that read the release by its name
+/// behind the verdict would admit the namespace. A release that is absent
+/// cannot be kept: the check judges its name as it judges its other process
+/// entries and reads the count alone as under no release.
 #[test]
 fn a_release_a_mount_covers_does_not_show_a_count_alone_whole() {
     let empty = ring_info_listing(Slots::Filled, &["<none>", "<none>"]);
-    let checked = |tail: &str| {
+    let checked = |tail: &str, kept_on: Option<u64>| {
         let fixture = Fixture::new(4096);
         fixture.file("proc/sys/kernel/osrelease", "6.16.1\n");
         fixture.mounts(&format!(
             "/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\n{tail}"
         ));
+        if let Some(mount) = kept_on {
+            let planted = format!("proc/sys/kernel/{PLANTED_KEPT}");
+            fixture.file(&planted, &format!("{mount}\n"));
+        }
         hold_ring(&fixture, "4242", 5, &empty);
         fixture.host.check_unused("nvme1n1").map(drop)
     };
     assert_eq!(
-        checked(""),
+        checked("", None),
         Ok(()),
         "premise: the release as the kernel shows it"
     );
     assert_eq!(
-        checked("tmpfs /proc/sys/kernel/osrelease tmpfs rw 0 0\n"),
+        checked("tmpfs /proc/sys/kernel/osrelease tmpfs rw 0 0\n", None),
         Err(IdentityError::Unverifiable("processes-covered")),
         "a covered release admitted"
+    );
+    assert_eq!(
+        checked("", Some(99)),
+        Err(IdentityError::Unverifiable("processes-covered")),
+        "a release whose kept file stands on a mount the table does not hold admitted"
+    );
+    let fixture = Fixture::new(4096);
+    fs::remove_file(fixture.root.join("proc/sys/kernel/osrelease")).unwrap();
+    fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\n");
+    hold_ring(&fixture, "4242", 5, &empty);
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("rings-reads")),
+        "an absent release: no mount covers its name, and the count alone reads short as under no release"
     );
 }
 

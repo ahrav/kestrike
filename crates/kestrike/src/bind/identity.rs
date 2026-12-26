@@ -928,7 +928,7 @@ impl Host {
         // The release is evidence the ring pass rests on, so its file is
         // kept ahead of the read of the table it is judged by.
         let printed = self.proc.join("sys/kernel/osrelease");
-        let held = self.keep(&printed);
+        let kept_release = self.keep(&printed);
         let text = self.mount_table().map_err(unreadable)?;
         let mounts = Mounts::of(&text, self).map_err(unreadable)?;
         let shown = |entry: &Path| self.judged(&mounts, "dev", entry).ok().and_then(Self::read);
@@ -1060,12 +1060,15 @@ impl Host {
             // release that could not be kept is judged by its name, as the
             // others are, and read as unreadable.
             let walked = ["loadavg", "uptime", "stat"];
-            let release = match held {
-                Ok(held) => self.kept_shown(&mounts, COVERED, held).map(Some),
-                Err(_) => self.judged(&mounts, COVERED, &printed).map(|_| None),
+            let covered = |_| IdentityError::Unverifiable(COVERED);
+            let release = match kept_release {
+                Ok(kept) => Self::text(self.kept_shown(&mounts, COVERED, kept).map_err(covered)?),
+                Err(_) => {
+                    self.judged(&mounts, COVERED, &printed).map_err(covered)?;
+                    None
+                }
             };
             if self.process_covered(&mounts)
-                || release.is_err()
                 || (walked.iter()).any(|read| {
                     self.judged(&mounts, COVERED, &self.proc.join(read))
                         .is_err()
@@ -1073,7 +1076,6 @@ impl Host {
             {
                 return Err(IdentityError::Unverifiable(COVERED));
             }
-            let release = release.ok().flatten().and_then(Self::text);
             // The kernel refuses a caller without `CAP_SYS_PTRACE` the
             // descriptors of another user's process, and a ring reading
             // meets that refusal as a failed read of its own. The walk's
@@ -2253,7 +2255,7 @@ impl Host {
     /// top at that name. A base spelled through the working directory, a
     /// descriptor link or a link whose text names a `..` can stand on
     /// another mount under the same name, the lower of two mounts stacked
-    /// at one place among them. [`covered`](Self::covered) therefore takes
+    /// at one place among them. [`answer`](Self::answer) therefore takes
     /// a mount's answer for an entry only where this holds for that mount.
     /// An ID that cannot be read refuses.
     fn stands_on(&self, base: &Path, id: u64) -> bool {
@@ -2293,10 +2295,10 @@ impl Host {
     /// the entry counts as coverage unless `sys` as spelled is the root of
     /// a mount, the table names that mount by its ID as a `sysfs` mount
     /// whose root is `/`, and these rules pass the entry from that mount's
-    /// place, as [`covered`](Self::covered) states. Resolution
+    /// place, as [`answer`](Self::answer) states. Resolution
     /// failures and paths outside `sys` also count as
     /// coverage, and so does an entry whose walk hands on a place outside
-    /// `sys`, as [`covered`](Self::covered) states of a place under
+    /// `sys`, as [`answer`](Self::answer) states of a place under
     /// neither name of a base.
     fn sysfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
         self.covered(mounts, &self.sys, "sysfs", entry)
@@ -2372,7 +2374,13 @@ impl Host {
     /// mount's root, that record is the whole `sysfs` and the rule passes
     /// the lookup from that record's place.
     fn procfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
-        self.covered(mounts, &self.proc, "proc", entry)
+        matches!(self.procfs_answer(mounts, entry), Answer::Covered)
+    }
+
+    /// What the rule [`procfs_covered`](Self::procfs_covered) states
+    /// answers for `entry`, with the mount that shows it.
+    fn procfs_answer(&self, mounts: &Mounts<'_>, entry: &Path) -> Answer {
+        self.answer(mounts, &self.proc, "proc", entry)
     }
 
     /// The calling thread's mount table, the one text every cover is judged
@@ -2579,25 +2587,39 @@ impl Host {
         Self::read(self.kernel(entry).ok()?)
     }
 
-    /// Opens `entry`, an evidence file below [`proc`](Self::proc), by its
-    /// name and keeps it. A caller keeps the file ahead of the read of the
-    /// mount table it is judged by, so what the name leads to behind the
-    /// open changes nothing of what [`kept_shown`](Self::kept_shown) reads.
-    /// The open follows no link of `proc` that leads to a held place and
-    /// not along a path, a descriptor link or a task's `root` among them,
-    /// in the entry or in the spelling of its base.
+    /// Opens `entry`, an evidence file below [`proc`](Self::proc), and
+    /// keeps it. A caller keeps the file ahead of the read of the mount
+    /// table it is judged by, so what the name leads to behind the open
+    /// changes nothing of what [`kept_shown`](Self::kept_shown) reads.
+    ///
+    /// The open takes two steps through [`opened`]. It opens `proc` as
+    /// spelled and follows there no link of `proc` that leads to a held
+    /// place and not along a path, a descriptor link or a task's `root`
+    /// among them. It then opens the entry below that directory and follows
+    /// no link at all and no step above it. The kept file is therefore the
+    /// file at the entry's own names below `proc`: a link that a mount
+    /// supplies under one of those names while the entry is opened does not
+    /// lead the open to another file of the mount the rule accepts.
     ///
     /// # Errors
     ///
-    /// The error of the open, `ELOOP` for such a link among them, and
-    /// `InvalidInput` for a file that is not regular.
+    /// `InvalidInput` for an entry that is not below `proc` and for a file
+    /// that is not regular; otherwise the error of an open, `ELOOP` for a
+    /// link it does not follow. Both opens need `openat2`, Linux 5.6: on a
+    /// host whose kernel or system call policy refuses the call the entry
+    /// is not kept, and its read gives nothing.
     pub(super) fn keep<'a>(&self, entry: &'a Path) -> io::Result<Kept<'a>> {
+        let unkept = || io::Error::from(io::ErrorKind::InvalidInput);
+        let below = entry.strip_prefix(&self.proc).map_err(|_| unkept())?;
+        let directory = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;
+        let base = opened(None, &self.proc, directory, libc::RESOLVE_NO_MAGICLINKS)?;
         let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
-        let file = opened(None, entry, flags, libc::RESOLVE_NO_MAGICLINKS)?;
+        let resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS;
+        let file = opened(Some(&base), below, flags, resolve)?;
         if file.metadata()?.is_file() {
             Ok(Kept { entry, file })
         } else {
-            Err(io::Error::from(io::ErrorKind::InvalidInput))
+            Err(unkept())
         }
     }
 
@@ -2606,15 +2628,15 @@ impl Host {
     /// mount [`answer`](Self::answer) accepted for the entry. The caller
     /// reads the kernel's text through the returned file and opens nothing
     /// by the entry's name. A file opened under a mount that was gone when
-    /// the table was read stands on another mount than the accepted one and
-    /// is refused. `what` labels the entry as [`judged`](Self::judged)
+    /// the table was read stands on that mount and not on the accepted one,
+    /// and is refused. `what` labels the entry as [`judged`](Self::judged)
     /// does.
     ///
     /// # Errors
     ///
-    /// An error of a kind other than `NotFound` when the entry is not below
-    /// `proc` alone, when a mount covers it, or when the kept file stands
-    /// on another mount than the accepted one or its mount cannot be read.
+    /// An error of a kind other than `NotFound` when the entry lies under
+    /// both bases, when a mount covers it, or when the kept file stands on
+    /// another mount than the accepted one or its mount cannot be read.
     pub(super) fn kept_shown(
         &self,
         mounts: &Mounts<'_>,
@@ -2623,10 +2645,10 @@ impl Host {
     ) -> io::Result<File> {
         let entry = kept.entry;
         (mounts.judged.borrow_mut()).push((entry.to_owned(), what));
-        let answer = if entry.starts_with(&self.proc) && !entry.starts_with(&self.sys) {
-            self.answer(mounts, &self.proc, "proc", entry)
-        } else {
+        let answer = if entry.starts_with(&self.sys) {
             Answer::Covered
+        } else {
+            self.procfs_answer(mounts, entry)
         };
         if self.kept_on(&kept, answer) {
             Ok(kept.file)
@@ -2645,28 +2667,26 @@ impl Host {
         // plants none, the file stands on the mount the rule accepted.
         #[cfg(test)]
         if self.file_nodes || self.root != Path::new("/") {
-            let planted = (kept.entry.parent()).map(|directory| directory.join(PLANTED_KEPT));
-            return match (answer, planted.map(fs::read_to_string)) {
-                (Answer::Covered, _) | (_, None) => false,
-                (Answer::Shown(id), Some(Ok(planted))) => planted.trim_end().parse() == Ok(id),
-                (Answer::Unplanted, Some(Ok(_))) => false,
-                (_, Some(Err(unplanted))) => unplanted.kind() == io::ErrorKind::NotFound,
+            return match fs::read_to_string(kept.entry.with_file_name(PLANTED_KEPT)) {
+                Ok(planted) => {
+                    matches!(answer, Answer::Shown(id) if planted.trim_end().parse() == Ok(id))
+                }
+                Err(unplanted) => {
+                    !matches!(answer, Answer::Covered)
+                        && unplanted.kind() == io::ErrorKind::NotFound
+                }
             };
         }
-        match answer {
-            Answer::Shown(id) => mount_id(kept.file.as_raw_fd(), c"", libc::AT_EMPTY_PATH)
-                .is_some_and(|found| found.stx_mnt_id == id),
-            Answer::Covered => false,
-            #[cfg(test)]
-            Answer::Unplanted => false,
-        }
+        let Answer::Shown(id) = answer else {
+            return false;
+        };
+        mount_id(kept.file.as_raw_fd(), c"", libc::AT_EMPTY_PATH)
+            .is_some_and(|found| found.stx_mnt_id == id)
     }
 
     /// The file of the evidence `entry` below [`proc`](Self::proc), the
     /// kernel's own by the mount table read now: [`keep`](Self::keep) ahead
-    /// of the table's read, then [`kept_shown`](Self::kept_shown). A mount
-    /// placed behind the open changes nothing of what the caller reads
-    /// through the file.
+    /// of the table's read, then [`kept_shown`](Self::kept_shown).
     ///
     /// # Errors
     ///
@@ -3076,7 +3096,7 @@ impl Host {
         mount_id(libc::AT_FDCWD, &spelled, 0).and_then(|found| mount_root(&found))
     }
 
-    /// What one `statx` on `base` as spelled tells [`covered`](Self::covered)
+    /// What one `statx` on `base` as spelled tells [`answer`](Self::answer)
     /// of the directory a read through `base` starts at: its [`Place`], and
     /// the ID of the mount whose root it is, as
     /// [`base_mount`](Self::base_mount) reads it. Both come from one record,
@@ -3740,7 +3760,8 @@ struct OpenHow {
 
 /// Opens `at` through `openat2` with `flags`, resolved by the rules of
 /// `resolve`: from the directory `from` holds, or from the working directory
-/// and, for an absolute path, the root where `from` is `None`.
+/// and, for an absolute path, the root where `from` is `None`. An answer of
+/// 0 reads as a refused open.
 fn opened(from: Option<&File>, at: &Path, flags: libc::c_int, resolve: u64) -> io::Result<File> {
     let path = CString::new(at.as_os_str().as_bytes())?;
     let how = OpenHow {
@@ -3766,9 +3787,15 @@ fn opened(from: Option<&File>, at: &Path, flags: libc::c_int, resolve: u64) -> i
     if opened < 0 {
         return Err(io::Error::last_os_error());
     }
+    // A system call filter's error answer can return 0. Owning that value
+    // would close the process's standard input, so it reads as a refused
+    // open and stays as it is.
+    if opened == 0 {
+        return Err(io::Error::other("openat2 answered descriptor 0"));
+    }
     let opened = RawFd::try_from(opened).map_err(io::Error::other)?;
-    // SAFETY: a non-negative result is a descriptor the kernel opened for
-    // this call, which nothing else owns.
+    // SAFETY: a positive result is a descriptor the kernel opened for this
+    // call, which nothing else owns.
     Ok(unsafe { File::from_raw_fd(opened) })
 }
 
@@ -4076,8 +4103,9 @@ pub(super) struct Mounts<'a> {
     /// that root, each resolved at its first use. `None` caches a failed
     /// resolution or containment check.
     bases: [OnceCell<Option<PathBuf>>; 3],
-    /// Each entry [`Host::shown`] judged under this table, with the label
-    /// [`Host::judged`] recorded for it or `mounts`.
+    /// Each entry [`Host::shown`] or [`Host::kept_shown`] judged under this
+    /// table, with the label [`Host::judged`] or `kept_shown` recorded for
+    /// it, or `mounts`.
     judged: RefCell<Vec<(PathBuf, &'static str)>>,
 }
 
