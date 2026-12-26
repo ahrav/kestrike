@@ -493,8 +493,9 @@ fn the_open_s_bound_counts_from_behind_the_seed_and_holds_at_each_reading() {
 ///
 /// A store that stands refuses the tenure too and keeps its bytes, also where it holds its watermark log and no record,
 /// as the open of its client leaves it. So does a link at the store's name that leads nowhere, which stays that link:
-/// the tenure looks at the entry of that name and follows no link. A directory that comes to the name behind that look
-/// refuses the tenure at its claim of the name and keeps the record that it holds.
+/// the tenure looks at the entry of that name and follows no link. Both are refused in that look's own words, which the
+/// claim behind it does not use. A directory that comes to the name behind that look refuses the tenure at its claim of
+/// the name and keeps the record that it holds.
 ///
 /// A marker that names no directory is no refusal: the tenure removes it and serves.
 #[test]
@@ -638,9 +639,10 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
         Err(ErrorKind::NotFound),
         "a refused tenure made a store"
     );
+    let look = format!("store: the state directory's {STORE_DIR} reads ");
     let nowhere = state.join("nowhere");
     std::os::unix::fs::symlink(&nowhere, &store).unwrap();
-    refused(doubled(), &arena, |_| {}, "store: ");
+    refused(doubled(), &arena, |_| {}, &look);
     assert_eq!(std::fs::read_link(&store).ok(), Some(nowhere));
     std::fs::remove_file(&store).unwrap();
     let (name, held) = (store.clone(), store.join("volume-restored"));
@@ -674,7 +676,7 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     };
     let stood = bytes();
     assert!(!stood.is_empty(), "the store's open leaves a log");
-    refused(doubled(), &arena, |_| {}, "store: ");
+    refused(doubled(), &arena, |_| {}, &look);
     assert_eq!(bytes(), stood, "a refused tenure wrote to the store");
 
     let setup = owner_setup();
