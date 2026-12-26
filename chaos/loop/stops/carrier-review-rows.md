@@ -76,9 +76,9 @@ receipts bind by each row's digest:
   behind that return, equals the one it read ahead of its first command, where it read
   that the value restates the sweep's closing verification, read as the sweep's return;
 - `oracle` of the invariant row `ks-no-fill-admitted-after-close` gains one sentence: a
-  break of the row under a scripted history fails every run of that history, so the
-  sweep lists the history under `no_pass` and the run reads invalid and never broken,
-  and such a run is read by hand;
+  break of the row that fails every run of a scripted history that expects a pass leaves
+  it no pass and no catch, so a sweep with at least 64 runs of it lists the history under
+  `no_pass` and the run reads invalid and not broken, and such a run is read by hand;
 - by the ruling Q550, made in the owner's place on 24 December 2026, the same row's
   `oracle` says when a double admission ends under the row's rule text, and its
   `control.how` names the history `k9-placement-judged-open` as the k9 check's control
@@ -242,3 +242,73 @@ functions they change, the chaos tools call one: `process::pidfd`, which `starte
 only to a process whose descriptor 0 is closed, and the Rust standard library opens the
 null device on each closed standard descriptor ahead of `main`, so the harness gets the
 descriptor it got.
+
+## Answers, added on 2026-12-26
+
+The three requests at the head of this note are answered. The authority for the first two
+is the one `chaos/loop/stops/closed-owner-admits-no-fill.md` states under "The authority":
+the owner's direction hands each question that a rule of the repository keeps for him to a
+decision panel in his place, whose record lies outside the repository. The session that
+wrote this section read each answer as it was given to it with its task, and no record of
+a vote.
+
+**The pairs.** Entry Q593 of 2026-12-26 lets the fifteen `-1225` pairs with their 34
+receipts leave in the one commit that adds all fifteen replacements, and names no other
+pair. Its words stand under "Answer" in `chaos/loop/stops/record-guard-main-bound.md`.
+
+**The ledger texts.** The ruling Q596 of 2026-12-26, made in the owner's place, in its
+first paragraph, word for word:
+
+> RULED, option 1, in the owner's place: the texts of `chaos/ledger.json` stand as
+> `ledger-texts.diff` has them (result blob c0d873cb55), and the make binds them. The two
+> rows on faults that no generated profile draws keep `approval: open`; this ruling
+> approves how their words divide the faults and is cited as no approval of either
+> exclusion.
+
+`ledger-texts.diff` is the diff of `chaos/ledger.json` that was put to the ruling, and the
+blob it names is that file's at `d74edad219129b865840922318b025921a20cf8d`. The ruling
+covers the texts of the file as that commit held them, the three of this note's second
+request and the two of the section of 26 December above among them.
+
+**One clause changed behind the ruling, ahead of the first probe.** The ruling asked that
+a reader who did not write the texts hold them to the code ahead of the first probe, and
+that a sentence under which one history can still pass be written for the histories it
+holds. On 2026-12-26 the reader held four texts to the code at
+`d74edad219129b865840922318b025921a20cf8d`, by file and line and by reading alone, with
+nothing built or run: the `restoration` text, the sentence the `oracle` of
+`ks-no-fill-admitted-after-close` gained, `enforced_by` of `ks-no-workflow-file-push` and
+the two rows on faults that no generated profile draws. Three stand as they read. The
+sentence of the `oracle` was too wide. Five histories declare the row's violation and
+count such runs as caught, `k5-open-fill-judged-closed`, `k9-placement-judged-open`,
+`k9-promise-judged-kept`, `k9-grant-judged-refused` and `k9-promise-judged-open`, so a
+named control reads broken, as the row's control run of record does. The sentence now
+opens: "A break of this row that fails every run of a scripted history that expects a pass
+leaves it no pass and no catch, so a sweep with at least 64 runs of it lists the history
+under no_pass, and the run reads invalid and not broken;". The rest of the sentence
+stands, and no other text of `chaos/ledger.json` changes with it. The commit that holds
+this section holds that clause, ahead of the first probe and the first run of the make, so
+each run binds the row as it reads now. The third item of the list of ledger texts under
+"The change" gives the sentence in this form.
+
+The reader also read the fifteen runs of record for the scripted control
+`pc2-cache-hidden`: none scheduled it. Each `sweep-status.json` lists it with `begun` 0 and
+`runs` 0, and no `run.json` names it among the profiles of its sweep. The session that
+wrote this section read the same in the fifteen `-1225` directories.
+
+**The open approval.** The loss of a volatile cache on a device that reports its cache
+honestly is held by neither a generated profile nor a scripted history.
+`pc3-cache-reported` shows only that the attach to such a device is refused. The device's
+own unit cases cut such a device with no Kestrike volume above it. The earlier text of the
+row named this loss with no limit; no text claims coverage of it now.
+
+**A text still open.** `text` of the scenario row `ks-escape-2075` says that
+`k9-placement-across-close` declares its violation and that the sweep counts at least 500
+caught runs of it. The simulation harness lists that history as one that expects a pass
+(`crates/kestrike/src/net/world_tests/histories/keyops.rs`), as the item of `trusted_base`
+on the witness minimums says. No run and no receipt of record names that row, so the text
+binds no verdict. Its words wait for an answer of their own and change in a later commit.
+
+**The workflow fence.** The third request is settled as the section of 26 December above
+states: the contract check prints no `stale-probe` on `main`, and the session fence check
+of "Run a scenario" of `docs/agents/chaos.md` probes each of the five fences ahead of the
+first run.

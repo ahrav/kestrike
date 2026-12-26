@@ -207,3 +207,26 @@ read of the same day, made for the first wording of the item, gave the first rul
 rule and the same word on bypass. The fence receipts show the installation of a GitHub
 App on one repository as the credential that `gh` had stored on the worker; no probe
 reads whether a session holds a GitHub login elsewhere, and the item says so.
+
+## Answer, added on 2026-12-26
+
+Entry Q593 of 2026-12-26, the answer of the sitting on the exact diff, given in the owner's
+place. The authority is the one `chaos/loop/stops/closed-owner-admits-no-fill.md` states
+under "The authority": the owner's direction hands each question that a rule of the
+repository keeps for him to a decision panel in his place, whose record lies outside the
+repository. The session that wrote this section read the answer as it was given to it with
+its task, and no record of the vote. Its words:
+
+> The exact diff c6f4f6d25fc6343a976657b958a3ca9bbc82b703c8083dde79c6195b8cc65ce4 over the
+> 64 frozen paths goes to main as it stands, and the fifteen pairs of record with their 34
+> receipts leave in the one commit that adds all fifteen replacements. The guard of the
+> pre-push hook keeps main's bytes.
+
+That is option 1. The pairs are the fifteen `-1225` pairs of the table under "What the
+change makes stale", with their 34 receipts, and the answer names no other pair. The digest
+is the SHA-256 of `git diff --full-index` over the 64 entries of `frozen_paths`, in the
+order of `chaos/project.yaml`, from `main` at `3e41960a341ddd493541266d96de956d07e0a02c` to
+the commit that merges it into the branch of the change. It was read again on 2026-12-26 at
+that commit, on an aarch64 Linux worker, and is the digest the answer names. The answer
+says nothing of a ledger text: the answer on those stands in
+`chaos/loop/stops/carrier-review-rows.md`.
