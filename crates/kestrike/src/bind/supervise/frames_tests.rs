@@ -273,3 +273,28 @@ fn the_relay_writes_each_status_of_its_cell_and_the_publisher_s_last_statuses_fo
     drop(pipe);
     closed(&mut read);
 }
+
+/// A cell that holds two statuses at its publisher's end gives both to the pipe: a status of the incarnation
+/// and the final status of a bring-up held on a load that ended `collided`, which the cell keeps beside the
+/// first and gives behind it. A finish that takes the cell once writes the first frame alone and leaves the
+/// hold's final status in the cell.
+#[test]
+fn the_last_frames_carry_both_statuses_a_cell_holds_at_its_publisher_s_end() {
+    use crate::host::agent::tests::{OWN, collided_load_final, record};
+    let (mut read, mut pipe) = piped();
+    let cell = StatusCell::default();
+    let run = crate::host::link::tests::run(7);
+    let wrote = record(1, OWN, None);
+    let held = collided_load_final(&wrote, run);
+    let recovering = Status::idle(held.shard, held.volume, run, Phase::Recovering);
+    assert!(cell.publish(recovering) && cell.publish(held));
+    finish(&cell, &mut pipe, None);
+    let mut framed = || match next(&mut read) {
+        Next::Frame(status) => Some(*status.unwrap()),
+        Next::Empty | Next::Closed => None,
+    };
+    assert_eq!(framed(), Some(recovering));
+    assert_eq!(framed(), Some(held), "the hold's final status");
+    assert_eq!(framed(), None);
+    assert!(!cell.waiting(), "a status is left in the cell");
+}

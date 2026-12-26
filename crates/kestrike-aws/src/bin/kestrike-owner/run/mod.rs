@@ -84,7 +84,7 @@
 //!   status period, and a relay on a thread of its own, placed on the recovery CPUs, takes each status of
 //!   the link's cell and writes it to that descriptor as one frame of the link codec, whole or not at all:
 //!   the `Starting` status first, which the incarnation waits a status period at the most for the relay to
-//!   take; then the tenure's statuses and a park's; and last the status the cell still holds at the
+//!   take; then the tenure's statuses and a park's; and last each status the cell still holds at the
 //!   incarnation's end and the final status the incarnation returned unpublished (`tenure`). A run with no
 //!   status descriptor publishes to a cell that nothing takes from, and its tenure publishes no status.
 //! - The statuses stand in one table (`exits`), which the usage text prints.

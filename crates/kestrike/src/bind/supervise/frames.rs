@@ -19,7 +19,7 @@
 //!   the write end of a pipe that neither waits nor splits a write, and marks the number close-on-exec, so
 //!   the pipe ends with the child.
 //! - LAST-FRAMES-BEHIND-THE-RELAY: the relay ends when its publisher drops the sender it holds, and takes
-//!   nothing behind that. The status the cell holds then, and a final status the publisher kept out of the
+//!   nothing behind that. Each status the cell holds then, and a final status the publisher kept out of the
 //!   cell, are written behind the relay's join ([`finish`]), so a run's last status rests on no ordering
 //!   between the publisher's thread and the relay's.
 //!
@@ -150,12 +150,14 @@ pub fn relay(cell: &StatusCell, pipe: &mut impl Write, ended: Receiver<Infallibl
     }
 }
 
-/// Writes the last frames of a publisher that has ended and whose relay has returned: the status `cell`
-/// still holds, and behind it `unpublished`, the final status the publisher kept out of the cell. A frame
-/// the pipe refuses is dropped.
+/// Writes the last frames of a publisher that has ended and whose relay has returned: each status `cell`
+/// still holds, in the order of its takes, and behind them `unpublished`, the final status the publisher
+/// kept out of the cell. The cell holds the final status of a bring-up held on a load that ended `collided`
+/// or `metadata-failed` beside a status of the incarnation, so two takes leave it empty. A frame the pipe
+/// refuses is dropped.
 pub fn finish(cell: &StatusCell, pipe: &mut impl Write, unpublished: Option<&Status>) {
-    let left = cell.take();
-    for status in left.iter().chain(unpublished) {
+    let left = [cell.take(), cell.take()];
+    for status in left.iter().flatten().chain(unpublished) {
         let _ = write(status, pipe);
     }
 }

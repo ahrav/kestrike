@@ -65,7 +65,7 @@
 //!   beside the owner's poll. A relay whose placement fails relays nothing, and the body says so once,
 //!   ahead of the incarnation. The incarnation
 //!   holds a sender for as long as it runs, and the relay ends when that sender drops, at the
-//!   incarnation's return and where it unwinds. The status the cell still holds and the final status the
+//!   incarnation's return and where it unwinds. Each status the cell still holds and the final status the
 //!   incarnation returned unpublished are then written from the body's thread, so the run's last frame
 //!   rests on no ordering between the two threads. A run with no descriptor starts no relay, publishes to a
 //!   cell that nothing takes from, and its tenure publishes no status.
@@ -560,7 +560,7 @@ where
         )
     });
     let install = install.take();
-    // The relay has returned: the status the cell still holds and, behind it, the final status the
+    // The relay has returned: each status the cell still holds and, behind them, the final status the
     // incarnation returned unpublished are the run's last frames (STATUSES-RELAYED).
     let last_frames = |unpublished: Option<&Status>| {
         if let Some(mut pipe) = status {
