@@ -2417,6 +2417,11 @@
      "path": "crates/kestrike/src/storage/portable/expiry.rs",
      "symbol": "pub fn portable",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/plan.rs",
+     "symbol": "const CAPTURE_CEILING_NS",
+     "sha256": null
     }
    ],
    "alarms": [

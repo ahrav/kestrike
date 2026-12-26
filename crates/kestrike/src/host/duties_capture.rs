@@ -79,10 +79,12 @@ pub(super) struct Capture {
     pub(super) refused: u64,
     pub(super) abandoned: u64,
     pub(super) side_list: bool,
-    /// The turns on which the journal cell refused a pass's unit command `Busy`, at its write or at its read-back.
-    /// At either site the pass holds no command of its own in the cell, so the cell refuses it for the suffix: a block
-    /// write staged or outstanding, its result not yet taken, or a sealed block that waits. The count rises for as
-    /// long as records keep the suffix sealing blocks ahead of the pass.
+    /// The turns on which the journal cell refused a pass's unit command `Busy`, at its write or at its read-back,
+    /// over every pass of the tenure, from zero when the tenure's duties take their capture policy. At either site
+    /// the pass holds no command of its own in the cell, so the cell refuses it for the suffix: a block write staged
+    /// or outstanding, its result not yet taken, or a sealed block that waits. The count is of refused attempts and
+    /// measures no time: a turn that attempts no stage, because a suffix step holds the set, the policy paces the
+    /// write or the capture mutex is busy, counts none. [`Duties::captures`] does not report it.
     pub(super) busy: u64,
     #[cfg(test)]
     pub(super) published: u64,
