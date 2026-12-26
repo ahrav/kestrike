@@ -723,6 +723,7 @@ pub enum WriteRefused {
     /// each suffix's start and end. A retry of the opening therefore reads a record the same rule refuses, so its
     /// caller stops in place of retrying.
     Manifest,
+    Bounds(BoundsRefusal),
     /// [`open_suffix`] returns `Spent` when [`suffix_start`] equals `LSN_LIMIT + 1`, the tenure's session has an
     /// empty suffix and each certification write of the call committed. A certification write that failed returns
     /// its own error, beside the same decision of the call.
@@ -1025,7 +1026,16 @@ pub enum BoundsRefusal {
     Region { step: u64, margin: u64, region: u64 },
 }
 
+fn region_over(span: u64) -> u64 {
+    span + 1
+}
+
 impl SuffixBounds {
+    /// [`SuffixBounds::admitted`] requires `step` to exceed `widest_span()` by at least one delta block.
+    pub fn least_region() -> u64 {
+        region_over(widest_span())
+    }
+
     /// # Errors
     ///
     /// If several checks fail, `admitted` returns the first error in this order: [`BoundsRefusal::Limits`],
@@ -1038,7 +1048,7 @@ impl SuffixBounds {
         if margin < span {
             return Err(BoundsRefusal::Margin { margin, span });
         }
-        if step <= span {
+        if step < region_over(span) {
             return Err(BoundsRefusal::Step { step, span });
         }
         Ok(())
@@ -1079,6 +1089,7 @@ impl SuffixBounds {
 /// `open_suffix` returns, in its result, the first [`WriteRefused`] from [`certify_suffixes`] or [`reserve_suffix`].
 /// Earlier committed writes remain committed.
 /// When `read.value().checkpoint` and `storage.block_write()` are both `Some`, `open_suffix` returns `WriteRefused::Tenure` before any store request if `storage.attached_pair() != Some(possible.tenure)` or `possible.holds(read.value(), own)` is `false`.
+/// `open_suffix` returns `WriteRefused::Tenure` before any store request if `ends` comes from an attach under a tenure other than `possible.tenure` or for a volume other than the active volume in `read`.
 /// It then returns `WriteRefused::Layout` before any store request and any change of the log if `storage.admits_layout(possible.layout())` is `false` or `possible.layout().check_floor()` fails, so the log maps its blocks only by a layout the attached volume admits and that passes its floor.
 /// It then returns `WriteRefused::Manifest` before any store request and any change of the log if the checkpoint `read` names has a slot or a unit count that does not fit `possible.layout()`, so this call reserves and opens a suffix only over a checkpoint whose coordinates fit the layout.
 /// It returns `WriteRefused::Manifest` at the same point if the record's last suffix is of the tenure's session and ends past its start plus the `J` blocks of the layout's delta region: a replay counts such a suffix overlong and a warm load refuses it, so this call reuses a recorded suffix only within the region. A suffix that ends at its start plus `J` is reused.
@@ -1087,9 +1098,33 @@ impl SuffixBounds {
 pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
-    (read, own): (Read<ShardRecord>, Target),
-    (storage, ends): (&super::Storage<P>, &[(u64, u64)]),
+    tenure: (Read<ShardRecord>, Target),
+    storing: (&super::Storage<P>, &super::LoadedEnds),
     bounds: SuffixBounds,
+    lost: &mut LostTries,
+) -> (Result<(Read<ShardRecord>, bool), WriteRefused>, bool) {
+    let bounded = bounds.admitted_over(delta_blocks(possible.layout()));
+    open_bounded(client, possible, tenure, storing, (bounds, bounded), lost)
+}
+
+#[cfg(test)]
+pub(crate) fn open_suffix_under_refused_bounds<S: Store, L: WatermarkLog, P: super::Platform>(
+    client: &mut Client<S, L>,
+    possible: &mut PossiblyNamed,
+    tenure: (Read<ShardRecord>, Target),
+    storing: (&super::Storage<P>, &super::LoadedEnds),
+    bounds: SuffixBounds,
+    lost: &mut LostTries,
+) -> (Result<(Read<ShardRecord>, bool), WriteRefused>, bool) {
+    open_bounded(client, possible, tenure, storing, (bounds, Ok(())), lost)
+}
+
+fn open_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
+    client: &mut Client<S, L>,
+    possible: &mut PossiblyNamed,
+    (read, own): (Read<ShardRecord>, Target),
+    (storage, ends): (&super::Storage<P>, &super::LoadedEnds),
+    (bounds, bounded): (SuffixBounds, Result<(), BoundsRefusal>),
     lost: &mut LostTries,
 ) -> (Result<(Read<ShardRecord>, bool), WriteRefused>, bool) {
     let Some(named) = read.value().checkpoint else {
@@ -1098,13 +1133,18 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     if storage.block_write().is_none() {
         return (Ok((read, false)), false);
     }
-    if storage.attached_pair() != Some(possible.tenure) || !possible.holds(read.value(), own) {
+    let own_attach = storage.attached_pair() == Some(possible.tenure)
+        && ends.loaded_by(possible.tenure, read.value());
+    if !own_attach || !possible.holds(read.value(), own) {
         return (Err(WriteRefused::Tenure), false);
     }
     // The log maps each block to a prefix unit by the set's layout, so it opens only over a layout the attached
     // volume admits for its writes and that passes its floor, as a warm load requires of the layout it reads.
     if !storage.admits_layout(possible.layout()) || possible.layout().check_floor().is_err() {
         return (Err(WriteRefused::Layout), false);
+    }
+    if let Err(refused) = bounded {
+        return (Err(WriteRefused::Bounds(refused)), false);
     }
     // A warm load reads the named checkpoint at its slot under the layout, so the opening reserves and opens a
     // suffix only over a checkpoint whose slot and unit count fit the layout.
@@ -1126,11 +1166,12 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     let spent = suffix_spent(read.value(), session);
     #[cfg(test)]
     let spent = spent && !planted(Plant::Unspent);
+    let owed = ends.owed(read.value());
     let opened = open_checked(
         client,
         possible,
         (read, own),
-        (storage, ends),
+        (storage, &owed),
         (bounds, spent),
         lost,
     );
@@ -1298,12 +1339,37 @@ struct Sampled {
 /// the step asks the store to record by the delta region of the layout it opened over, so a step samples the log,
 /// certifies and reserves only where the attach, the set and an opened log name one layout. A log that never opened
 /// holds no layout and passes under a set the attached volume admits.
+/// An attach publishes its tenure pair and layout together. The step holds the capture mutex across the tenure match and layout admission check so both use the same attachment.
 pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
+    client: &mut Client<S, L>,
+    possible: &mut PossiblyNamed,
+    tenure: (Read<ShardRecord>, Target),
+    storage: &super::Storage<P>,
+    bounds: SuffixBounds,
+    lost: &mut LostTries,
+) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
+    let bounded = bounds.admitted_over(delta_blocks(possible.layout()));
+    step_bounded(client, possible, tenure, storage, (bounds, bounded), lost)
+}
+
+#[cfg(test)]
+pub(crate) fn suffix_step_under_refused_bounds<S: Store, L: WatermarkLog, P: super::Platform>(
+    client: &mut Client<S, L>,
+    possible: &mut PossiblyNamed,
+    tenure: (Read<ShardRecord>, Target),
+    storage: &super::Storage<P>,
+    bounds: SuffixBounds,
+    lost: &mut LostTries,
+) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
+    step_bounded(client, possible, tenure, storage, (bounds, Ok(())), lost)
+}
+
+fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
     (read, own): (Read<ShardRecord>, Target),
     storage: &super::Storage<P>,
-    bounds: SuffixBounds,
+    (bounds, bounded): (SuffixBounds, Result<(), BoundsRefusal>),
     lost: &mut LostTries,
 ) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
     let held = possible.holds(read.value(), own);
@@ -1315,8 +1381,6 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     });
     // The store records what a later recovery replays under the layout the attach bound, and the log bounds what
     // the step asks of the store by the delta region of the layout it opened over.
-    let admitted =
-        storage.admits_layout(possible.layout()) && possible.layout().check_floor().is_ok();
     let state = storage.with_suffix_attached(|log, attachment| {
         // The storage's attached pair and an opened log's pair must each equal `possible.tenure`; on a mismatch the
         // step returns `read` with `None` for the signals and leaves the log as it found it.
@@ -1324,6 +1388,9 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         if log.of_another(tenure) || attached != Some(tenure) {
             return None;
         }
+        // The capture mutex keeps the matched pair and this admission check tied to the same attachment.
+        let admitted =
+            storage.admits_layout(possible.layout()) && possible.layout().check_floor().is_ok();
         // Behind the pair test and ahead of every change of the log, the step refuses a set whose layout the
         // attached volume does not admit, and an opened log that maps its blocks by another layout than the set's.
         if !admitted
@@ -1332,6 +1399,9 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
                 .is_some_and(|opened| opened != *possible.layout())
         {
             return Some(Err(WriteRefused::Layout));
+        }
+        if let Err(refused) = bounded {
+            return Some(Err(WriteRefused::Bounds(refused)));
         }
         // Behind both tests, an unused log packs under the verdict of the storage its tenure is attached to.
         log.seals(write);

@@ -170,7 +170,6 @@ use crate::failover::rollout::grade::{
     Grade, admitted_entries, entry_of, exiting, exiting_entry, grade, graded, in_progress,
     owner_entry, records, standby_of, target, transfer_entries,
 };
-use crate::failover::serving::State as Serving;
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::{Color, MAX_HOSTS, Placement};
 use crate::failover::zone_loop::sources::ListedVolume;
@@ -537,7 +536,9 @@ pub enum Reason {
     Incompatible,
     /// A shard of a watched action reports a refused or held restart, a hold or a retirement request, or its row
     /// carries `ForeignVolume`, the survey's blocker of an active volume whose record names another shard, which
-    /// every sequence of the shard refuses. The gate
+    /// every sequence of the shard refuses. The planner's
+    /// device hold and the grade read the final entry of a hold on a `collided` or `metadata-failed` load
+    /// ([`VolumeEntry::held_unrefused_load`]) as no entry, so neither halts on it. The gate
     /// watches each unreleased action, and each restart of the installed release from its basic evidence to its full
     /// evidence while its host owns the shard.
     /// Before the first install the gate watches each restart it holds short of full evidence (HANDED).
@@ -548,7 +549,8 @@ pub enum Reason {
     /// A host at the target digest reports a withdrawal other than the planned one.
     Withdrawal,
     /// A renewed tenure's warm load ended refused, or reports slot damage, a suffix whose first hole is damage, or
-    /// omitted entries.
+    /// omitted entries. The final entry of a hold on a `collided` or `metadata-failed` load
+    /// ([`VolumeEntry::held_unrefused_load`]) grades none of these, whatever its account reports.
     LoadDamage,
     /// The reconciler's store client raised a regression alarm.
     StoreRegression,
@@ -4495,9 +4497,9 @@ fn shard_halt(fact: &ShardFact<'_>, acted: &dyn Fn(Shard) -> bool) -> Option<Rea
     (refused && acted(fact.shard)).then_some(Reason::RestartRefused)
 }
 
-/// A serving owner entry with nothing withheld and no refusal.
+/// An owner entry in present service ([`VolumeEntry::in_service`]) with nothing withheld and no refusal.
 fn usable(entry: &VolumeEntry) -> bool {
-    entry.serving == Some(Serving::Serving) && !entry.withheld && entry.refusal.is_none()
+    entry.in_service() && !entry.withheld && entry.refusal.is_none()
 }
 
 /// `entry`'s volume may hold either role in its shard's pair when `volume_state` is `None`, `Provisioning`,
