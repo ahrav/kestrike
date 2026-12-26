@@ -30,7 +30,7 @@ use super::crash_tests::{
 };
 use super::damage::{
     Account, Behind, Damage, First, Kind, Place, Reads, UNACCOUNTED, Volume, chosen,
-    damage_command, damaging, owing, refused, served, tail, tail_damaged,
+    damage_command, damaging, lost_on, owing, refused, served, tail, tail_damaged,
 };
 use super::hold_tests::Scratch;
 use super::instants::{Flight, Given, Instant, Record, Watch, line, recorded};
@@ -68,6 +68,9 @@ struct Laid {
     /// The byte of the volume file at which its last whole block starts, the marker's: two units above the
     /// exercise's bytes unless a case moves it.
     marked: u64,
+    /// Whether `damage` opens the volume file to append. Linux then puts each positioned write at the file's end,
+    /// so a run writes and syncs its unit and reads the unit it aimed at back whole.
+    appends: bool,
 }
 
 impl Laid {
@@ -75,6 +78,7 @@ impl Laid {
         Self {
             media: media(cycle.shape.bytes + IO_UNIT as u64),
             marked: cycle.base().bytes + LAST,
+            appends: false,
             cycle,
             doubled: Doubled::new(),
             scratch: Scratch::new(),
@@ -179,9 +183,11 @@ impl Laid {
             assert_eq!((namespace, serial), ("nvme1n1", own.as_str()));
             let start = OwnerLock::acquire(self.cycle.dir());
             assert!(start.is_err(), "the command holds a start off the volume");
+            let other = commands::lifecycle(self.cycle.dir());
+            assert!(other.is_err(), "the command holds the lifecycle lock");
             let mut options = std::fs::OpenOptions::new();
-            let file = options.read(true).write(true).open(path);
-            Ok(Volume::over(file.unwrap()))
+            let options = options.read(true).write(true).append(self.appends);
+            Ok(Volume::over(options.open(path).unwrap()))
         };
         let mut out = Vec::new();
         let over = (units, &mut clock_us as &mut dyn FnMut() -> Option<u64>);
@@ -202,6 +208,20 @@ impl Laid {
     fn land(&self, path: &PathBuf) {
         let file = std::fs::File::open(path).unwrap();
         file.read_exact_at(&mut self.media.borrow_mut(), 0).unwrap();
+    }
+
+    /// `land_damage` puts `wrote`, a unit that a run wrote as a chunk kind's damage, on the unit of the medium that
+    /// it is the damage of: the one with the same bytes but for the first behind its record header.
+    fn land_damage(&self, wrote: &[u8; IO_UNIT]) {
+        let mut whole = *wrote;
+        whole[116] ^= 0xff;
+        let mut media = self.media.borrow_mut();
+        let aimed = |at: &usize| media[*at..*at + IO_UNIT] == whole;
+        let aimed: Vec<usize> = (0..media.len()).step_by(IO_UNIT).filter(aimed).collect();
+        let [at] = aimed[..] else {
+            panic!("premise: the run aimed its write at one unit, of {aimed:?}");
+        };
+        media[at..at + IO_UNIT].copy_from_slice(wrote);
     }
 
     /// The bytes of the volume file at `path` that a command could reach: the medium's, and the last block.
@@ -518,7 +538,19 @@ fn each_kind_takes_the_unit_at_its_place_and_inside_the_exercise_s_bytes() {
         let mut options = std::fs::OpenOptions::new();
         let file = options.read(true).write(true).open(&path).unwrap();
         let (mut volume, of) = (Volume::over(file), (&suffix, 33, written));
-        let row = tail_damaged(&mut volume, Kind::BlocksUncertified, &reads, of);
+        // The run's trace is lodged once, with no block written yet, and not at all ahead of a refusal.
+        let traces = std::cell::Cell::new(0);
+        let trace = || {
+            let unwritten = std::fs::read(&path)
+                .unwrap()
+                .iter()
+                .all(|byte| *byte == 0xff);
+            assert!(unwritten, "a block was written ahead of the trace");
+            traces.set(traces.get() + 1);
+            Ok(())
+        };
+        let row = tail_damaged(&mut volume, Kind::BlocksUncertified, &reads, of, trace);
+        assert_eq!(traces.get(), u32::from(row.is_ok()), "{written}");
         let bytes = std::fs::read(&path).unwrap();
         let zero = |unit: &[u8]| unit.iter().all(|byte| *byte == 0);
         let units = bytes.chunks(IO_UNIT).map(zero);
@@ -594,12 +626,176 @@ fn damage_leaves_the_volume_and_the_records_as_they_stood_at_each_refusal() {
     laid.marked = bytes - IO_UNIT as u64;
     let inside = "a marker inside the exercise's bytes";
     refused(&mut laid, &good, block, &mut idle(), inside);
-    assert_eq!(laid.record(1), None, "no refusal leaves a record");
-    // The medium keeps its bytes, so the unit that a second run would take passes its reader.
     laid.marked = bytes;
+    // An entry at the record's staging name refuses the run ahead of its trace, and so ahead of its write.
+    let staging = laid.cycle.dir().join("cell-damage.1.tmp");
+    std::fs::write(&staging, "").unwrap();
+    let staged = "an entry at the record's staging name";
+    refused(&mut laid, &good, block, &mut idle(), staged);
+    std::fs::remove_file(&staging).unwrap();
+    let record = record_name("damage", 1);
+    let lodged = laid.cycle.dir().join(record).exists();
+    assert!(!lodged, "no refusal leaves a record or a trace");
+    // The medium keeps its bytes, so the unit that a second run would take passes its reader.
     let path = laid.volume(&good);
     assert_eq!(laid.damage(&path, (block, MARKER), &mut idle()).0, 0);
     refused(&mut laid, &good, block, &mut idle(), "behind a record");
+}
+
+/// `refill` fills each of `keys` again through the owner of the last start, at the version of its last row, and
+/// writes the ledger's row of each.
+fn refill(exercise: &Exercise, acts: &Acts, keys: &[u64]) {
+    let (_, opening) = last_open(exercise, &exercise.snapshot().unwrap()).unwrap();
+    let mut call = commands::remote(exercise, acts, &opening).unwrap();
+    let book = Book::open(&exercise.base.state, &exercise.header());
+    let (ledger, mut book) = book.unwrap().unwrap();
+    for &key in keys {
+        let (op, version) = (Op::Fill, ledger.last(key).unwrap().version);
+        let class = acts.class(key);
+        let request = Request {
+            op,
+            key,
+            version,
+            class,
+        };
+        let reply = call.call(request).unwrap();
+        assert_eq!(reply.replied, Replied::Acked, "the fill of key {key}");
+        book.append(op, key, version, reply.session).unwrap();
+    }
+}
+
+/// What a cycle reads behind a run that failed behind its write: the `check` of the next start, whether the run
+/// left a trace that is no record, and a second run behind the same start with the bytes it added to the volume
+/// file.
+///
+/// One damage record stands, of the wide checkpoint's second data unit, and a clean warm start behind it. The
+/// checkpoint then holds the one data unit that was left, whose loss has the next open refused. With `refilled`
+/// that start fills the lost keys again and one more start stops clean behind it, whose checkpoint holds two data
+/// units again, and the loss of the second leaves the first to a warm open. The run's volume file is opened to
+/// append, so it takes the write at its end: the run writes and syncs its unit, reads the unit it aimed at back
+/// whole and fails. The case then lands the written unit where the run aimed it, as a volume holds a write that its
+/// writer did not read back.
+fn failed_behind_its_write(refilled: bool) -> Unrecorded {
+    let mut laid = Laid::wide();
+    let given = given(Kind::UnitChunk);
+    let exercise = laid.cycle.exercise.clone();
+    assert_eq!(laid.start((1, &given), |_| fill(&exercise, &given)).1.0, 0);
+    assert_eq!(laid.start((2, &given), |_| ()).0.open, Opened::Warm);
+    laid.damaged(Kind::UnitChunk);
+    let (named, acts) = (laid.record(2).unwrap().keys, laid.cycle.acts.clone());
+    let (third, judged) = laid.start((3, &given), |_| {
+        let judged = check(&exercise);
+        if refilled {
+            refill(&exercise, &acts, &named);
+        }
+        judged
+    });
+    assert_eq!(third.open, Opened::Warm);
+    ruled(judged, (true, "warm"), "opened warm");
+    let (last, next) = match refilled {
+        true => (4, Opened::Warm),
+        false => (3, Opened::Refused),
+    };
+    if refilled {
+        assert_eq!(laid.start((last, &given), |_| ()).0.open, Opened::Warm);
+    }
+    let path = laid.volume(&marker(MARKER));
+    let len = |path: &PathBuf| std::fs::metadata(path).unwrap().len();
+    let (end, ahead) = (len(&path), laid.bytes(&path));
+    let chunk = (Kind::UnitChunk, MARKER);
+    laid.appends = true;
+    assert_eq!(laid.damage(&path, chunk, &mut idle()), none());
+    assert_eq!(len(&path) - end, IO_UNIT as u64, "premise: the run wrote");
+    assert!(laid.bytes(&path) == ahead, "premise: the unit reads whole");
+    let trace = recorded::<Damage>(laid.cycle.dir(), "damage", last, laid.cycle.base());
+    let again = laid.damage(&path, chunk, &mut idle());
+    let again = (again, len(&path) - end - IO_UNIT as u64);
+    let mut wrote = [0; IO_UNIT];
+    let file = std::fs::File::open(&path).unwrap();
+    file.read_exact_at(&mut wrote, end).unwrap();
+    laid.land_damage(&wrote);
+    // A warm open's `check` runs beside its owner, and a refused open's behind the start.
+    let judging = |_: &AtomicBool| refilled.then(|| check(&exercise));
+    let (opened, inside) = laid.start((last + 1, &given), judging);
+    assert_eq!(opened.open, next, "refilled: {refilled}");
+    let judged = inside.unwrap_or_else(|| check(&exercise));
+    (judged, trace.is_err(), again)
+}
+
+/// The `check` behind a run, whether the run left a trace, and a second run with the bytes it added.
+type Unrecorded = ((i32, String), bool, ((i32, String), u64));
+
+/// Behind a refused next start and behind a warm one, the trace of the run that failed has `check` give no verdict.
+/// With no trace it credits the refused open by that start's account beside the earlier record, and fails the warm
+/// one for the keys that no record names.
+#[test]
+fn a_run_that_fails_behind_its_write_leaves_a_trace_that_a_second_run_and_the_check_refuse() {
+    let read = [false, true].map(failed_behind_its_write);
+    let judged = read.each_ref().map(|(judged, ..)| judged.clone());
+    assert_eq!(judged, [none(), none()], "a verdict behind the run");
+    for (_, traced, again) in read {
+        assert!(traced, "the run left no trace, or a record");
+        assert_eq!(again, (none(), 0), "a run behind the trace");
+    }
+}
+
+/// The state directory's entries by name, each regular file with its bytes.
+fn entries(dir: &Path) -> Vec<(std::ffi::OsString, Option<Vec<u8>>)> {
+    let entry = |entry: std::io::Result<std::fs::DirEntry>| {
+        let entry = entry.unwrap();
+        let regular = entry.file_type().unwrap().is_file();
+        let bytes = regular.then(|| std::fs::read(entry.path()).unwrap());
+        (entry.file_name(), bytes)
+    };
+    let mut entries = Vec::from_iter(std::fs::read_dir(dir).unwrap().map(entry));
+    entries.sort();
+    entries
+}
+
+/// A start holds the lifecycle lock while it binds the volume, with the owner lock free and no unit active yet.
+/// `damage` takes the lifecycle lock first: while another command holds it, the run ends as a start, a fill or a
+/// check does there, and writes nothing.
+#[test]
+fn damage_is_busy_and_writes_nothing_while_another_command_holds_the_lifecycle_lock() {
+    let mut laid = Laid::small();
+    let plain = Given::default();
+    let exercise = laid.cycle.exercise.clone();
+    assert_eq!(laid.start((1, &plain), |_| fill(&exercise, &plain)).1.0, 0);
+    let path = laid.volume(&marker(MARKER));
+    let block = (Kind::BlockHeader, MARKER);
+    let other = commands::lifecycle(laid.cycle.dir()).unwrap();
+    let ahead = (laid.bytes(&path), entries(laid.cycle.dir()));
+    assert_eq!(laid.damage(&path, block, &mut idle()), (2, String::new()));
+    let behind = (laid.bytes(&path), entries(laid.cycle.dir()));
+    assert!(behind == ahead, "a busy run wrote");
+    drop(other);
+    assert_eq!(laid.damage(&path, block, &mut idle()).0, 0);
+}
+
+/// The keys that a checkpoint unit's record names stood in the unit's bytes ahead of the write. Of a made loss of
+/// every filled key, those of the intact unit beside the damaged unit's, the record's keys are the damaged unit's
+/// alone: a reader that loses an entry of an intact unit has its key named by no record.
+#[test]
+fn a_checkpoint_unit_s_record_names_no_key_that_its_reader_lost_from_an_intact_unit() {
+    let mut laid = Laid::wide();
+    let plain = Given::default();
+    let exercise = laid.cycle.exercise.clone();
+    assert_eq!(laid.start((1, &plain), |_| fill(&exercise, &plain)).1.0, 0);
+    assert_eq!(laid.start((2, &plain), |_| ()).0.open, Opened::Warm);
+    let path = laid.volume(&marker(MARKER));
+    let ahead = laid.bytes(&path);
+    let chunk = (Kind::UnitChunk, MARKER);
+    assert_eq!(laid.damage(&path, chunk, &mut idle()).0, 0);
+    let at = usize::try_from(laid.record(2).unwrap().offset).unwrap();
+    let unit: &[u8; IO_UNIT] = ahead[at..at + IO_UNIT].try_into().unwrap();
+    let (filled, on) = (laid.filled(), keys_in(unit, exercise.keys));
+    assert!((1..filled.len()).contains(&on.len()), "premise: {on:?}");
+    let lost = filled.iter().map(|key| key_bytes(*key)).collect();
+    let named = lost_on(unit, &lost);
+    let named: BTreeSet<u64> = (0..exercise.keys)
+        .filter(|key| named.contains(&key_bytes(*key)))
+        .collect();
+    assert_eq!(named, on);
 }
 
 /// `ruled` holds the `RESULT` of a `check` that exits 0 to `ok`, the kind of its open and its reason code.
@@ -769,6 +965,12 @@ fn a_damaged_block_or_lone_data_unit_gives_a_refused_open_whose_account_covers_i
         undamaged.first = None;
         std::fs::write(&name, line(&undamaged)).unwrap();
         ruled(check(&exercise), (false, "refused"), UNACCOUNTED);
+        // A damage beside another code than the open record's gives no cause.
+        let mut coded = account.clone();
+        coded.refusal = Some("LoadRefusal::Limits".to_owned());
+        std::fs::write(&name, line(&coded)).unwrap();
+        ruled(check(&exercise), (false, "refused"), UNACCOUNTED);
+        std::fs::write(&name, line(&undamaged)).unwrap();
         let lost = *laid.filled().first().unwrap();
         for record in ["start", "tenure", "open", "account"] {
             let at = |ordinal| exercise.base.state.join(record_name(record, ordinal));
@@ -777,6 +979,8 @@ fn a_damaged_block_or_lone_data_unit_gives_a_refused_open_whose_account_covers_i
             std::fs::write(at(last + 2), text.replace(&of, &by)).unwrap();
         }
         let (cold, ()) = laid.start((last + 3, &given), |_| {
+            ruled(check(&exercise), (false, "cold"), UNACCOUNTED);
+            std::fs::write(&name, line(&coded)).unwrap();
             ruled(check(&exercise), (false, "cold"), UNACCOUNTED);
             std::fs::write(&name, line(&account)).unwrap();
             ruled(check(&exercise), (true, "cold"), "opened cold");
@@ -821,7 +1025,9 @@ fn an_account_holds_each_count_of_the_report_and_the_guard_s_drop_ends_it_and_th
         assert_eq!(SHORT.get(), Some(None), "the plant stands");
         panic!("the tenure unwinds");
     }));
-    assert!(unwound.is_err());
+    // A failed assertion of the closure unwinds too, with its own message: the payload tells the tenure's panic.
+    let payload = unwound.expect_err("the tenure unwinds");
+    assert_eq!(payload.downcast_ref(), Some(&"the tenure unwinds"));
     let put = put.into_inner();
     let codes: Vec<_> = put.iter().map(|(_, record)| &record["refusal"]).collect();
     assert_eq!(codes, [&Value::Null, &json!("code")]);
@@ -1318,9 +1524,9 @@ fn a_key_is_owed_by_rows_at_or_below_the_stated_end_and_excused_by_one_above_it_
 }
 
 /// Made accounts of one refused start, with no act on a volume: the rule on a refused open and on the cold open
-/// behind it. An account gives the loss a cause by the refusal's code beside a failed unit, an unread unit, a
-/// damaged suffix or a first unit damage, and the report states the account that the rule judged by with its
-/// fall back.
+/// behind it. An account gives the loss a cause by the reason code of the refused open beside a failed unit, an
+/// unread unit, a damaged suffix or a first unit damage, and by no other code. The report states the account that
+/// the rule judged by with its fall back.
 #[test]
 fn an_account_gives_a_refused_open_a_cause_by_its_code_beside_a_damage_and_the_report_states_it() {
     let code = "LoadRefusal::StaleWrite cause=Saved";
@@ -1350,6 +1556,7 @@ fn an_account_gives_a_refused_open_a_cause_by_its_code_beside_a_damage_and_the_r
         ("suffix-tails", Value::Null, Some(code), false),
         ("installed", Value::Null, Some(code), false),
         ("failed-units", unit, None, false),
+        ("failed-units", Value::Null, Some("another code"), false),
     ];
     let ledger = rows_of(&[(Op::Fill, 0, 1, SESSION)]);
     for (count, first, refusal, accounts) in cases {
@@ -1371,8 +1578,14 @@ fn an_account_gives_a_refused_open_a_cause_by_its_code_beside_a_damage_and_the_r
                 (&json!(accounts), &json!(code), &json!(word)),
                 "{count}"
             );
+            // The report states the account that the rule judged by: behind a cold open none where none gave the
+            // refused open a cause.
+            let kept = match open == Opened::Refused || accounts {
+                true => &stated,
+                false => &Value::Null,
+            };
             let read = (&report["account"], &report["fallback"]);
-            assert_eq!(read, (&stated, &stated["fallback"]), "{count}: {word}");
+            assert_eq!(read, (kept, &kept["fallback"]), "{count}: {word}");
         };
         // Behind the refused open the account is the judged start's own, and no key is read.
         let own = Behind {
@@ -1380,10 +1593,11 @@ fn an_account_gives_a_refused_open_a_cause_by_its_code_beside_a_damage_and_the_r
             ..behind(Kind::BlockChunk, &[])
         };
         judged(own, Opened::Refused, code, &[]);
-        // Behind the cold open that follows, the judged start's own account holds no refusal.
+        // Behind the cold open that follows, the judged start's own account holds no refusal, and the records' reader
+        // kept the refused start's account only where it gives that start's open a cause.
         let later = Behind {
             account: Some(made("installed", Value::Null, None)),
-            refused: Some(account.clone()),
+            refused: accounts.then(|| account.clone()),
             ..behind(Kind::BlockChunk, &[])
         };
         judged(later, Opened::Cold, "opened cold", &[0]);
