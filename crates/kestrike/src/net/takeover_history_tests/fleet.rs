@@ -2549,6 +2549,8 @@ fn play_within(
     draws: impl FnOnce() -> Draws,
     wait: u32,
 ) -> Result<Report, Stopped> {
+    // The fleet's scripts and its pinned runs were drawn at one unit a command of a capture pass.
+    let _pace = crate::host::duties::capture_tests::OneUnitRun::held();
     config.shape.check().map_err(Stopped::Shape)?;
     bounds::tenures(config.slots()).map_err(Stopped::Shape)?;
     bounds::requests(config.requests).map_err(Stopped::Shape)?;
@@ -4348,6 +4350,7 @@ impl<'c> Fleet<'c> {
     ///
     /// On a shape `Shape::check` refuses.
     fn seeded(config: &'c Config, draws: &mut Draws, wait: u32) -> Result<Self, Refusal> {
+        let _pace = crate::host::duties::capture_tests::OneUnitRun::held();
         let shape = &config.shape;
         let checked = shape.check();
         assert_eq!(checked, Ok(()), "a fleet is seeded from a checked shape");
@@ -4583,6 +4586,8 @@ impl<'c> Fleet<'c> {
             crate::storage::INLINE_RECOVERY.with(std::cell::Cell::get),
             "a fleet's script plays under inline recovery"
         );
+        // A caller that plays a seeded fleet itself keeps the pace `play_within` holds its runs to.
+        let _pace = crate::host::duties::capture_tests::OneUnitRun::held();
         let mut fleet = self;
         let boot = fleet.order(&mut draws, false)?;
         let mut members: Vec<usize> = (fleet.cells.iter())

@@ -107,6 +107,7 @@ struct Plan {
     cells: usize,
     /// Units one checkpoint-unit write carries at most.
     checkpoint_run: u32,
+    capture_run: u32,
     read_share: ReadShare,
     following: Option<super::following::Following>,
 }
@@ -297,6 +298,10 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// `checkpoint_run` caps each checkpoint-unit write at 1 unit when `write_join` is 0; otherwise the cap is
     /// `max(1, min(write_join, maintenance buffer length, recovery I/O share's bulk room) / UNIT_LEN)` units.
     pub(super) checkpoint_run: u32,
+    /// `capture_run` caps each unit command of a serving tenure's capture pass, a write of the pass's stage or its
+    /// read-back, whatever `write_join` holds: `max(1, min(maintenance buffer length, the device's largest
+    /// transfer, recovery I/O share's bulk room) / UNIT_LEN)` units, so it is never below `checkpoint_run`.
+    pub(super) capture_run: u32,
     /// The most chunks a header whose lengths fill at most `max_units` units can name: each read slot's share of `crcs`.
     pub(super) max_chunks: u32,
     /// Units of the largest admissible extent; a read of a longer locator is refused.
@@ -481,6 +486,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             io,
             cells,
             checkpoint_run,
+            capture_run,
             read_share,
             following,
         } = match checked() {
@@ -555,7 +561,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         };
         *budget = charged;
-        let mut metadata = Metadata::new(area, storage.metadata_retries, cells, authority.label);
+        let mut metadata = Metadata::new(
+            area,
+            storage.metadata_retries,
+            cells,
+            authority.label,
+            capture_run,
+        );
         metadata.warm_source =
             (authority.warm.take().zip(warm)).map(|(source, plan)| Box::new((*source, plan)));
         Ok(Self {
@@ -576,6 +588,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_windows,
             write_max,
             checkpoint_run,
+            capture_run,
             max_chunks,
             max_units,
             header_max,
@@ -805,6 +818,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let write_sets =
             u32::try_from(storage.fill_records.saturating_add(pinned)).unwrap_or(u32::MAX);
         let response_buffers = pools.pool(PoolKind::ReadResponse).count as usize;
+        let capture_bound = (pools.pool(PoolKind::Maintenance).buffer_len)
+            .min(geometry.max_transfer())
+            / UNIT_LEN as u32;
+        let capture_bound = capture_bound.max(1);
         // Saturating, so a sum past `usize` meets the envelope check, which refuses it.
         let arrays = [
             Records::<ReadRecord<'a>>::metadata_bytes(read_ops),
@@ -831,7 +848,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         + size_of::<(crate::failover::evidence::Pair, u64)>())
             }),
             cells.saturating_mul(size_of::<Option<super::metadata::Command<'a>>>()),
-            UNIT_LEN,
+            // The read-back's copies hold a capture run together, which the buffer and the transfer bound here and
+            // the share's bulk room below: a run of one unit charges the one unit an attach charged before it.
+            (capture_bound as usize).saturating_mul(UNIT_LEN),
             size_of::<super::metadata::Copies>(),
             root_area_len(&area, authority.label),
             storage
@@ -883,6 +902,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let maintenance = pools.pool(PoolKind::Maintenance).buffer_len;
         let bytes = u64::from(write_join.min(maintenance));
         let checkpoint_run = (bytes.min(io.bulk_room()) / UNIT_LEN as u64).max(1) as u32;
+        let capture_run =
+            (io.bulk_room() / UNIT_LEN as u64).clamp(1, u64::from(capture_bound)) as u32;
         Ok(Plan {
             read_windows,
             write_max,
@@ -896,6 +917,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             io,
             cells,
             checkpoint_run,
+            capture_run,
             read_share: facts.read_share,
             following: super::following::Following::on(facts, read.limit()),
         })

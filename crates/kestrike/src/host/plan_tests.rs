@@ -1951,3 +1951,102 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
         assert_eq!(*ends, vec![Fetched::Complete; ends.len()]);
     }
 }
+
+/// A capture pass of an owner started from the plan writes its stage and reads it back a capture run a command: the
+/// plan's one maintenance buffer of 16 KiB carries four units of 4 KiB, where the attach's shape holds the
+/// checkpoint run of the measurement cell's clean stop to one unit. The tenure is fresh: its first pass, one time
+/// ceiling behind its start, names an empty checkpoint and opens the suffix; one client then PUTs 410 objects of
+/// 1 KiB, one behind another, each with an hour to live, so none expires under the second pass; the second pass,
+/// one ceiling behind the first, checkpoints them. 410 entries take ten units of 41 rows behind the stage's count
+/// unit, eleven units, which is two runs of four and one of three. The case reads the commands the simulated
+/// device accepted between the hundredth round ahead of the second ceiling, with the PUTs long ended, and the round
+/// the store's record names the second checkpoint: three writes and three reads. A pass of one unit a command
+/// takes eleven of each.
+#[test]
+fn a_capture_pass_of_the_plan_s_owner_writes_and_reads_back_its_units_a_run_a_command() {
+    use crate::storage::Operation;
+    const MEMBERS: u64 = 410;
+    let key = |n: u64| {
+        let mut key = [0_u8; 32];
+        key[..8].copy_from_slice(&n.to_le_bytes());
+        key[31] = 0xA5;
+        key
+    };
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the lab configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1024];
+    let (mut upload, mut published): (Upload, u64) = (None, 0);
+    let (mut rounds, mut opened) = (0_u64, None);
+    let (mut before, mut named) = (None, None);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        let Some(empty) = opened else {
+            if rounds >= CEILING_ROUNDS {
+                let record = volume.shard();
+                if record.checkpoint.is_some() && !record.ancestry.as_slice().is_empty() {
+                    opened = Some(record.checkpoint);
+                }
+            }
+            assert!(rounds < CEILING_ROUNDS + 1_000, "the suffix never opened");
+            return;
+        };
+        if published < MEMBERS {
+            // As `put` of this module, with an hour to live in place of its minute.
+            let client = &mut round.clients[0];
+            match upload {
+                None => {
+                    let begun = client.put(key(published), CacheVersion(0), round.now, 2_000_000);
+                    upload = begun.ok().map(|id| (id, false, false));
+                }
+                Some((id, prepared, supplied)) => {
+                    if let Some(outcome) = client.put_outcome(id) {
+                        assert!(client.retire(id), "an ended upload retires");
+                        assert_eq!(outcome, UploadOutcome::Published, "PUT {published}");
+                        upload = None;
+                        published += 1;
+                    } else if !prepared {
+                        let prepared = client.prepare(id, 0, object.len() as u32, 3_600_000);
+                        assert!(matches!(prepared, Ok(()) | Err(PrepareRefused::Phase)));
+                        upload = Some((id, prepared.is_ok(), false));
+                    } else if !supplied {
+                        let supplied = client.supply(id, 0, &object).is_ok();
+                        upload = Some((id, true, supplied));
+                    }
+                }
+            }
+            assert!(
+                rounds < 2 * CEILING_ROUNDS - 1_000,
+                "the PUTs ran into the second ceiling"
+            );
+            return;
+        }
+        let accepted = (
+            round.control.accepted(Operation::Read),
+            round.control.accepted(Operation::Write),
+        );
+        if rounds == 2 * CEILING_ROUNDS - 100 {
+            before = Some(accepted);
+        }
+        if rounds > 2 * CEILING_ROUNDS - 100 {
+            let now = volume.shard().checkpoint;
+            if now != empty {
+                named = Some((accepted, now));
+                round.stop.store(true, Ordering::Relaxed);
+            }
+        }
+        assert!(
+            rounds < 2 * CEILING_ROUNDS + 1_000,
+            "no second checkpoint named"
+        );
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+    assert_eq!(exit, Exit::Stopped);
+    let (before, (after, checkpoint)) = (before.unwrap(), named.unwrap());
+    assert_eq!(checkpoint.map(|named| named.units), Some(11));
+    assert_eq!((after.0 - before.0, after.1 - before.1), (3, 3));
+}

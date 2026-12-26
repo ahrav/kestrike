@@ -346,7 +346,15 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
             volume,
             &control,
             &time,
-            (Target::UnitRead { slot, unit }, case.0, case.1),
+            (
+                Target::UnitRead {
+                    slot,
+                    unit,
+                    count: 1,
+                },
+                case.0,
+                case.1,
+            ),
             |volume| {
                 volume
                     .stage_unit_read(&possible, (slot, unit))

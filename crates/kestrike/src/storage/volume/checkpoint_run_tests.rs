@@ -155,6 +155,64 @@ fn a_run_writes_the_slot_s_contiguous_range_with_the_stage_s_bytes_in_order() {
     assert_eq!(slot_writes(&dev, slot), [(slot_start(slot), JOIN)]);
 }
 
+/// At a `write_join` of 0 the checkpoint run holds one unit and the capture run the maintenance buffer's four. A
+/// capture run's write and its read-back are one device command each. The read-back verifies each unit of its
+/// run on its own: with the first bytes of the slot's third unit overwritten on the device, a second read-back of
+/// the run leaves that unit alone unverified. A write of five units, a read-back of five and a read-back of none
+/// each return `Err(UnitRefused::Range)` and reach no device.
+#[test]
+fn a_capture_run_is_one_write_and_one_read_back_that_verifies_each_unit_on_its_own() {
+    let storage = storage(0);
+    let buffers = arena_maintaining(2, JOIN);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
+    published(&storage, &mut dev, 1..=3);
+    let runs = (dev.volume.checkpoint_run(), dev.volume.capture_run());
+    assert_eq!(runs, (1, RUN), "premise: the two runs");
+    let mut possible = PossiblyNamed::new(dev.pair(), test_layout(), None);
+    let mut stage = staged(&mut possible, (BlockWrite::Atomic, 2), &entries());
+    let slot = stage.slot();
+    assert_eq!(stage.units().len(), RUN as usize, "premise: four units");
+    dev.control.clear_capture();
+    let reads = dev.control.accepted(Operation::Read);
+    assert_eq!(
+        dev.volume
+            .stage_capture_run(&possible, &mut stage, (0, RUN + 1)),
+        Err(UnitRefused::Range)
+    );
+    for count in [0, RUN + 1] {
+        assert_eq!(
+            dev.volume.stage_read_run(&possible, (slot, 0, count)),
+            Err(UnitRefused::Range)
+        );
+    }
+    dev.volume
+        .stage_capture_run(&possible, &mut stage, (0, RUN))
+        .unwrap();
+    let written = UnitDone::Written {
+        slot,
+        unit: 0,
+        count: RUN,
+    };
+    assert_eq!(finish(&mut dev), written);
+    assert_eq!(slot_writes(&dev, slot), [(slot_start(slot), JOIN)]);
+    let read = UnitDone::Read { slot, unit: 0 };
+    dev.volume
+        .stage_read_run(&possible, (slot, 0, RUN))
+        .unwrap();
+    assert_eq!(finish_for(&mut dev, &mut stage), read);
+    assert!(stage.verified(), "every unit of the run reads back equal");
+    let third = slot_start(slot) as usize + 2 * UNIT_LEN;
+    dev.control.write_device(third, &[0xA5; 64]);
+    dev.volume
+        .stage_read_run(&possible, (slot, 0, RUN))
+        .unwrap();
+    assert_eq!(finish_for(&mut dev, &mut stage), read);
+    let verified: Vec<bool> = (0..RUN).map(|unit| stage.unit_verified(unit)).collect();
+    assert_eq!(verified, [true, true, false, true]);
+    assert_eq!(dev.control.accepted(Operation::Read), reads + 2);
+    assert_eq!(slot_writes(&dev, slot), [(slot_start(slot), JOIN)]);
+}
+
 /// With `write_join` set to 0, a two-unit run returns `Err(UnitRefused::Range)`. A one-unit run and a unit write
 /// each write one 4096-byte unit.
 #[test]

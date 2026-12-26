@@ -3396,11 +3396,11 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 14 short of the ledger and 12 over a durable floor;",
-        " 18 that changed payload bytes under a waiting two-unit write;",
-        " 45 behind an acknowledged cover;",
-        " 46 ahead of the first named checkpoint and 18 behind it over a served object;",
-        " chain 8 cuts, 1 over a ledger; identity b320d761e4972b57",
+        " 26 short of the ledger and 24 over a durable floor;",
+        " 6 that changed payload bytes under a waiting two-unit write;",
+        " 10 behind an acknowledged cover;",
+        " 39 ahead of the first named checkpoint and 17 behind it over a served object;",
+        " chain 8 cuts, 1 over a ledger; identity 1efa5b3d7efac4c0",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }

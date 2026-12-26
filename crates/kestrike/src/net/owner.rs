@@ -4607,6 +4607,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// `Unadmitted` after a turn unwound or the owner closed; otherwise as the volume's method.
+    #[cfg(test)]
     pub(crate) fn stage_unit_write(
         &mut self,
         possible: &PossiblyNamed,
@@ -4622,6 +4623,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// As [`Owner::stage_unit_write`].
+    #[cfg(test)]
     pub(crate) fn stage_unit_read(
         &mut self,
         possible: &PossiblyNamed,
@@ -4629,6 +4631,42 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ) -> Result<(), UnitRefused> {
         self.unit_open()?;
         self.volume.stage_unit_read(possible, (slot, unit))
+    }
+
+    /// The most units one unit command of a capture pass carries, as the volume's `capture_run`.
+    pub(crate) fn capture_run(&self) -> u32 {
+        self.volume.capture_run()
+    }
+
+    /// Stages one write of units `unit..unit + count` of `staged` into its reserved slot, as the volume's
+    /// `stage_capture_run`, for a later poll's tick to submit.
+    ///
+    /// # Errors
+    ///
+    /// As [`Owner::stage_unit_write`].
+    pub(crate) fn stage_capture_run(
+        &mut self,
+        possible: &PossiblyNamed,
+        staged: &mut StagedCheckpoint,
+        (unit, count): (u32, u32),
+    ) -> Result<(), UnitRefused> {
+        self.unit_open()?;
+        self.volume
+            .stage_capture_run(possible, staged, (unit, count))
+    }
+
+    /// Stages one read-back of units `unit..unit + count` of slot `slot`, as the volume's `stage_read_run`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Owner::stage_unit_write`].
+    pub(crate) fn stage_read_run(
+        &mut self,
+        possible: &PossiblyNamed,
+        (slot, unit, count): (u32, u32, u32),
+    ) -> Result<(), UnitRefused> {
+        self.unit_open()?;
+        self.volume.stage_read_run(possible, (slot, unit, count))
     }
 
     /// The last unit command's result once it ended, with a read-back of `staged`'s slot recorded in `staged`.

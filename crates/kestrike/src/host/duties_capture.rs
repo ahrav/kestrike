@@ -1,7 +1,7 @@
 //! The capture pass of a serving tenure: one walk of the membership at a cut, the stage's slot reservation, the
 //! cut's whole encode on the recovery helpers, one checkpoint-unit command at a time to write and read back every
-//! unit, then the Publish on the store lane. A turn makes at most one transition of the pass and stages at most one
-//! unit command.
+//! unit, a capture run of consecutive units a command ([`Owner::capture_run`]), then the Publish on the store lane.
+//! A turn makes at most one transition of the pass and stages at most one unit command.
 //!
 //! Invariants:
 //!
@@ -57,9 +57,9 @@ use crate::storage::{
     Platform, Readiness, SideMark, UnitDone, UnitRefused, Unvisited,
 };
 
-/// The failed or unequal commands of one unit that a pass stages again; one more ends the pass abandoned. The count
-/// starts again at each unit that read back equal, so isolated transient faults across a large stage do not add up,
-/// and a unit that keeps failing ends the pass.
+/// The failed or unequal commands of one run of units that a pass stages again; one more ends the pass abandoned.
+/// The count starts again at each run that read back equal, so isolated transient faults across a large stage do not
+/// add up, and a run that keeps failing ends the pass.
 const UNIT_RETRIES: u32 = 3;
 
 /// An owner's held INVALIDATE pairs number at least the slots the walk visits in a turn, the order
@@ -149,7 +149,8 @@ pub(super) enum Pass {
     },
 }
 
-/// A unit command to stage (`Write`, `Read`) or one staged whose result is still to come (`Written`, `Reading`).
+/// A unit command to stage (`Write`, `Read`) or one staged whose result is still to come (`Written`, `Reading`),
+/// each with the first unit of its run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unit {
     Write(u32),
@@ -166,6 +167,9 @@ thread_local! {
     pub(super) static ADMIT_ARENA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Setting `ADMIT_SIDE_LIST` to `true` bypasses the `SideList` refusal in tests.
     pub(super) static ADMIT_SIDE_LIST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Setting `ONE_UNIT_RUN` to `true` holds a pass's unit commands to one unit each, for the seeded histories that
+    /// were drawn at that pace.
+    pub(super) static ONE_UNIT_RUN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Why [`Duties::capturing`] refuses a capture policy.
@@ -657,11 +661,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         Pass::Finishing { counter }
     }
 
-    /// Stages or adopts one unit command: a write the policy paces, then its read-back. A busy journal cell, an
-    /// unavailable buffer, a command the volume does not admit now and a busy capture mutex keep the command for a
-    /// later turn. A failed command and a unit that read back unequal are staged again, at most [`UNIT_RETRIES`]
-    /// times a unit; past that, and on any other refusal, the pass ends abandoned. Units go in order, so every unit
-    /// below the one read back is verified and the read-back checks that unit's flag alone.
+    /// Stages or adopts one unit command: a write the policy paces, then its read-back, each of one run of units,
+    /// the volume's capture run or the stage's last units. A busy journal cell, an unavailable buffer, a command the
+    /// volume does not admit now and a busy capture mutex keep the command for a later turn. A failed command and a
+    /// run with a unit that read back unequal are staged again from the run's write, at most [`UNIT_RETRIES`] times
+    /// a run; past that, and on any other refusal, the pass ends abandoned. Runs go in order, so every unit below
+    /// the run read back is verified and the read-back checks the flags of its own units alone.
     pub(super) fn unit<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
@@ -695,6 +700,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             | UnitRefused::Layout => None,
         };
         let units = staged.units().len() as u32;
+        // A command carries the capture run's units, or the stage's last ones: a run from a unit is the same count
+        // at its write, at its read-back and at a retry.
+        let run = owner.capture_run();
+        #[cfg(test)]
+        let run = if ONE_UNIT_RUN.get() { 1 } else { run };
+        let count = |at: u32| run.min(units - at);
         // A halted pass ends at a unit with no command outstanding, so the volume keeps the custody of one it issued.
         if matches!(unit, Unit::Write(_) | Unit::Read(_)) && self.halted(owner) {
             self.end_stage(staged);
@@ -707,7 +718,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 if self.counts().policy.unit_due(nanos(now), 0) {
                     let possible = self.here();
                     let written = storage.submit_capture_unit(counter, || {
-                        owner.stage_unit_write(possible, &mut staged, at)
+                        owner.stage_capture_run(possible, &mut staged, (at, count(at)))
                     });
                     match written {
                         Ok(Ok(())) => {
@@ -722,10 +733,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     Some(unit)
                 }
             }
-            Unit::Read(at) => match owner.stage_unit_read(self.here(), (staged.slot(), at)) {
-                Ok(()) => Some(Unit::Reading(at)),
-                Err(refused) => kept(refused),
-            },
+            Unit::Read(at) => {
+                match owner.stage_read_run(self.here(), (staged.slot(), at, count(at))) {
+                    Ok(()) => Some(Unit::Reading(at)),
+                    Err(refused) => kept(refused),
+                }
+            }
             Unit::Written(at) => match owner.take_unit_for(&mut staged) {
                 None => Some(unit),
                 Some(UnitDone::Failed { .. }) => again(Unit::Write(at)),
@@ -740,13 +753,17 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 Some(UnitDone::Written { .. }) => {
                     unreachable!("the journal cell holds one unit command: the staged read-back")
                 }
-                Some(UnitDone::Read { .. }) if !staged.unit_verified(at) => again(Unit::Write(at)),
-                Some(UnitDone::Read { .. }) if at + 1 == units => {
+                Some(UnitDone::Read { .. })
+                    if !(at..at + count(at)).all(|unit| staged.unit_verified(unit)) =>
+                {
+                    again(Unit::Write(at))
+                }
+                Some(UnitDone::Read { .. }) if at + count(at) == units => {
                     return Pass::Proving { counter, staged };
                 }
                 Some(UnitDone::Read { .. }) => {
                     retries = 0;
-                    Some(Unit::Write(at + 1))
+                    Some(Unit::Write(at + count(at)))
                 }
             },
         };

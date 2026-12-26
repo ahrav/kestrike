@@ -70,6 +70,24 @@ use crate::storage::{
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
 
+/// Holds the capture passes of the calling thread's tenures to one unit a command until its drop, which restores
+/// what the thread held before: the pace the seeded histories of the replacement cases and of the fleet's runs were
+/// drawn at. A history's rounds follow its passes' commands, so under a capture run of several units its script
+/// meets its faults at other rounds.
+pub(crate) struct OneUnitRun(bool);
+
+impl OneUnitRun {
+    pub(crate) fn held() -> Self {
+        Self(super::capture::ONE_UNIT_RUN.replace(true))
+    }
+}
+
+impl Drop for OneUnitRun {
+    fn drop(&mut self) {
+        super::capture::ONE_UNIT_RUN.set(self.0);
+    }
+}
+
 fn policy() -> CapturePolicy {
     policy_every(1_000_000)
 }
@@ -238,7 +256,8 @@ fn step_of(pass: &Pass) -> (u8, Option<Unit>) {
     }
 }
 
-/// Whether a turn may move the pass from `from` to `to`: no move, or one edge of the pass or of its unit commands.
+/// Whether a turn may move the pass from `from` to `to`: no move, or one edge of the pass or of its unit commands,
+/// the edge from a run's read-back to the write of the run behind it among them.
 fn one_transition(from: (u8, Option<Unit>), to: (u8, Option<Unit>)) -> bool {
     let unit = |unit: Option<Unit>| match unit {
         Some(Unit::Write(at)) => (0, at),
@@ -251,7 +270,7 @@ fn one_transition(from: (u8, Option<Unit>), to: (u8, Option<Unit>)) -> bool {
         _ if from == to => true,
         ((4, a), (4, b)) => {
             let ((a, at), (b, bt)) = (unit(a), unit(b));
-            (b == a + 1 && at == bt) || (a == 3 && b == 0 && bt == at + 1)
+            (b == a + 1 && at == bt) || (a == 3 && b == 0 && bt > at)
         }
         ((4, _), (5, _)) | ((5, _), (6, _)) | ((6, _), (7, _)) => true,
         ((7, _), (0, _)) | ((0, _), (1, _)) | ((1, _), (2, _)) | ((2, _), (3, _)) => true,

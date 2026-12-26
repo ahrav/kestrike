@@ -175,11 +175,18 @@ pub(super) struct Metadata<'a> {
     /// or of the serving table's admission, and the failed writes of the block at the head of the queue. The count
     /// is a `u64`, so it holds `retries + 1` for every `u32` value of `retries`.
     pub(super) delta_retry: (u64, u64),
+    /// The bytes of the units behind the first of the last checkpoint-unit read-back, a capture run less one unit,
+    /// held from attach beside `copies`' first unit. A volume whose capture run is one unit holds none.
+    pub(super) unit_rest: Box<[u8]>,
+    /// The units the last checkpoint-unit read-back returned: the first in `copies` and the others at the head of
+    /// `unit_rest`.
+    pub(super) unit_run: u32,
 }
 
 /// `Copies` owns the boxed bytes from the last checkpoint-unit read-back, the root-area copy, and its read marks. Boxing `Copies` preserves the size of `Metadata` and the offsets of its other fields. The attach plan budgets `size_of::<Copies>()` (32 bytes) per attach.
 pub(super) struct Copies {
-    /// The bytes of the last checkpoint-unit read-back, held from attach so a read-back's terminal allocates nothing.
+    /// The bytes of the first unit of the last checkpoint-unit read-back, held from attach so a read-back's terminal
+    /// allocates nothing.
     pub(super) unit_bytes: Box<[u8; super::super::recovery::checkpoint::UNIT_LEN]>,
     pub(super) root_area: Option<Box<[u8]>>,
     /// Bit `n` is set once a read returned piece `n` of [`UNIT_BYTES`] bytes of `root_area`.
@@ -284,8 +291,8 @@ pub(super) enum Target {
     Delta(u64),
     /// The write covers units `unit..unit + count` in checkpoint slot `slot`.
     UnitWrite { slot: u32, unit: u32, count: u32 },
-    /// The read-back of unit `unit` of checkpoint slot `slot`.
-    UnitRead { slot: u32, unit: u32 },
+    /// The read-back of units `unit..unit + count` of checkpoint slot `slot`.
+    UnitRead { slot: u32, unit: u32, count: u32 },
 }
 
 const _: () = assert!(ROOT_AREA as u64 / UNIT_BYTES <= u64::BITS as u64);
@@ -346,11 +353,9 @@ pub(super) fn unit_failed(target: Target) -> Option<super::checkpoint::UnitDone>
         Target::UnitWrite { slot, unit, count } => {
             Some(super::checkpoint::UnitDone::Failed { slot, unit, count })
         }
-        Target::UnitRead { slot, unit } => Some(super::checkpoint::UnitDone::Failed {
-            slot,
-            unit,
-            count: 1,
-        }),
+        Target::UnitRead { slot, unit, count } => {
+            Some(super::checkpoint::UnitDone::Failed { slot, unit, count })
+        }
         _ => None,
     }
 }
@@ -394,7 +399,13 @@ pub(super) enum Phase {
 }
 
 impl<'a> Metadata<'a> {
-    pub(super) fn new(area: Area, retries: u32, cells: usize, label: Labeled) -> Self {
+    pub(super) fn new(
+        area: Area,
+        retries: u32,
+        cells: usize,
+        label: Labeled,
+        capture_run: u32,
+    ) -> Self {
         let root_area = root_area_len(&area, label);
         Self {
             area,
@@ -439,6 +450,13 @@ impl<'a> Metadata<'a> {
             unit_unwound: false,
             delta: None,
             delta_retry: (0, 0),
+            unit_rest: vec![
+                0;
+                (capture_run.max(1) as usize - 1)
+                    * super::super::recovery::checkpoint::UNIT_LEN
+            ]
+            .into_boxed_slice(),
+            unit_run: 0,
         }
     }
 
@@ -1086,11 +1104,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             (Terminal::Written { .. }, Target::UnitWrite { slot, unit, count }) if admits => {
                 self.metadata.unit = Some(UnitDone::Written { slot, unit, count });
             }
-            (Terminal::Read { done, .. }, Target::UnitRead { slot, unit }) if admits => {
-                self.metadata
-                    .copies
-                    .unit_bytes
-                    .copy_from_slice(&done.bytes()[..super::super::recovery::checkpoint::UNIT_LEN]);
+            (Terminal::Read { done, .. }, Target::UnitRead { slot, unit, count }) if admits => {
+                let unit_len = super::super::recovery::checkpoint::UNIT_LEN;
+                let (first, rest) = done.bytes()[..count as usize * unit_len].split_at(unit_len);
+                self.metadata.copies.unit_bytes.copy_from_slice(first);
+                self.metadata.unit_rest[..rest.len()].copy_from_slice(rest);
+                self.metadata.unit_run = count;
                 self.metadata.unit = Some(UnitDone::Read { slot, unit });
             }
             (ended, _) => drop(ended),
