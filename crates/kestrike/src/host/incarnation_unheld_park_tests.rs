@@ -13,7 +13,7 @@ pub(super) struct Turned {
     at: u64,
     pub(super) took: Vec<Status>,
     report: Vec<u8>,
-    healthy: bool,
+    pub(super) healthy: bool,
 }
 
 pub(super) type Turns = Rc<RefCell<Vec<Turned>>>;
