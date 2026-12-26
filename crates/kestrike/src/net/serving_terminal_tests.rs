@@ -21,7 +21,7 @@ const PROMPT: Duration = Duration::from_secs(10);
 const SETTLED: Duration = Duration::from_millis(200);
 const WHY: &str = "the case's park";
 const NOTICE: &str = "kestrike: the case's park; custody stays held until the host is contained\n\
-     kestrike: a kill, another fatal signal or a unit's stop timeout ends this custody, and none of them \
+     kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them \
      proves the device contained\n";
 
 fn id(name: &str) -> String {

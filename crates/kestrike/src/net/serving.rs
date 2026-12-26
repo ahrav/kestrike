@@ -1,4 +1,5 @@
-//! The SIGTERM handler sets `REQUESTED` through an async-signal-safe atomic
+//! The close handler, which a guard installs for SIGTERM and for each of SIGINT and SIGHUP that it does not
+//! find ignored, sets `REQUESTED` through an async-signal-safe atomic
 //! store. `Serving::installed` saves the inherited `sigaction` with its handler, flags and
 //! mask, and opens the signal on the installing thread, so a SIGTERM sent to a process that
 //! started with it blocked reaches the handler. `drop` runs on that thread. It blocks the
@@ -16,6 +17,7 @@ use std::time::Instant;
 
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
+/// The number of the first signal whose handler asked for the close, 0 while none has.
 static ASKED: AtomicI32 = AtomicI32::new(0);
 
 /// Whether a [`Serving`] holds the SIGTERM disposition, or a [`Claim`] holds it ahead of one; at most one
@@ -46,6 +48,8 @@ fn close_action() -> libc::sigaction {
     }
 }
 
+/// Sets SIGINT, SIGHUP and SIGQUIT ignored for the process, ahead of a park. A guard's drop and a later guard
+/// leave SIGINT and SIGHUP so.
 pub(crate) fn ignore_terminal_signals() {
     let mut parked = PARKED.lock().unwrap_or_else(PoisonError::into_inner);
     *parked = true;
@@ -349,7 +353,8 @@ impl Drop for Serving {
     }
 }
 
-/// The stop request of a lab owner process: the guard of the process's SIGTERM and the flag its handler sets.
+/// The stop request of a lab owner process: the guard of the process's SIGTERM, with SIGINT and SIGHUP where
+/// neither was inherited ignored, and the flag its handler sets.
 /// While the value lives, SIGTERM's action is the close handler and the signal is open on the thread that
 /// installed it. The value is neither `Send` nor `Sync`: its drop runs on the installing thread, where it
 /// blocks the signal again if that thread had it blocked and then tries to put back the action the install

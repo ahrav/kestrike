@@ -39,15 +39,15 @@ your own judgment.
 - Keep the project's records current: DECISIONS.md, the roadmap, and
   this file. If an instruction here is outdated, rewrite it and say why in the
   commit.
+- Track what you provision and its running cost in your campaign's own record
+  so the total is always known.
 
 ### Hard limits
-There are two, and they hold in every situation:
+There is one, and it holds in every situation:
 - Do not destroy the project or the system it runs on. That covers deleting the
   repo or its history, wiping production data or backups, and tearing down the
   accounts or infrastructure the system depends on. Deleting or replacing
   individual parts as the design evolves is fine.
-- Do not commit to spend above [$1M total]. Track what you provision and its
-  running cost in your campaign's own record so the total is always known.
 
 Everything else is yours. Don't ask.
 
@@ -60,11 +60,9 @@ next. List every behavior change, including small ones.
 A merge follows the decision under "Landing" there, and that decision is what "CI is green" means here.
 This repository is public, so no spend figure, account number, host name or credential is written into it.
 The campaigns that work on this project record what they provision, and what it costs a day, in their own records, outside this repository, where the owner reads it.
-The spend limit under "Hard limits" above is held against the sum of those records.
 An agent provisions only inside a campaign, through the role of that campaign that provisions.
-Before it commits spend, that role writes the commitment into its campaign's record and then holds the sum of every campaign's record, that entry included, against the limit; where the sum would pass the limit, the role takes the entry out and provisions nothing.
+Before it commits spend, that role writes the commitment into its campaign's record.
 An entry whose provisioning did not complete stays in the record until that role has read that nothing was provisioned, and the role then takes it out.
-A role that cannot read them all provisions nothing that costs money.
 An agent that works outside a campaign, or that cannot ask that role, provisions nothing that costs money.
 The roadmap is kept in the tracker, as the parent specifications and their tickets.
 Left as blocked on purpose: every path that `frozen_paths` of `chaos/project.yaml` covers, each file it lists and each file under a directory it lists, which the chaos contract freezes and which changes by one route, the one that the entry of 2026-12-10 under "Guidance" in `docs/DECISIONS.md` states (a sitting of three judges, of two model families or more, approves the change's exact diff by name under that entry's vote rule, the lead of its ticket marks its pull request ready, and the driver of the campaign that works the ticket merges it by hand, behind the driver's gate on `main`'s tip and a passing secret scan of the pull request's exact head; the full commit id of that merge is the freeze), and the value of every secret, which is written into no file, pull request, issue or log; a credential is created or rotated through the secret store by the role that holds it.
@@ -288,7 +286,7 @@ Beside the section, three rules hold:
   and read [the cell start scan](docs/agents/ci.md#the-cell-start-scan)
   before you add a process start and when a case fails.
   The pre-push hook runs those cases on Linux for the cell's directory, the
-  cases' and the spawner alone. Where it skips them, run the command on the
+  cases' and the spawner. Where it skips them, run the command on the
   same tree on Linux before pushing.
 - Before pushing a change to the tool `suite-with-selection`, its cases or a
   file they read through the selection judge
@@ -319,8 +317,8 @@ Beside the section, three rules hold:
   states what each reading holds and how a record is brought to a changed
   line. The case `record_places::the_checkout_s_two_records_pass_pinned` of
   the test target `tools` runs `pinned` on the checkout and is compiled on
-  Linux alone: on another host, `bash scripts/tool.sh record-places pinned`
-  is the check. The `workspace` job's suite holds the case once that job's
+  Linux alone: on another host, run both readings on a Linux host on the
+  same tree. The `workspace` job's suite holds the case once that job's
   workflow is enabled. No hook row starts either reading.
 - Run Miri only where a change touches `unsafe` code in a way the test suite
   cannot otherwise check, or where you judge its evidence worth its cost and

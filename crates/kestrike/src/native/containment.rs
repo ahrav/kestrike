@@ -1,6 +1,7 @@
 //! The first `contain` call sends the request; every call returns only after
 //! the controller acknowledges it. A lost channel parks each calling thread
-//! for the life of the process.
+//! for the life of the process, with SIGINT, SIGHUP and SIGQUIT set
+//! ignored and no notice printed.
 //!
 //! The channel carries frames of at most [`FRAME`] bytes, each ended by one
 //! `\n`; an acknowledgement matches when the bytes before it are exactly
