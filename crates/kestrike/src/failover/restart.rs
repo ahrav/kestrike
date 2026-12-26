@@ -1200,6 +1200,7 @@ fn completable(shard: &ShardRecord, layout: &Layout) -> Result<(), Check> {
     if tests::planted(tests::Plant::NoPreflight) {
         return Ok(());
     }
+    shard.within_limit().map_err(Check::PastLimit)?;
     if !layout_holds(shard, layout) {
         return Err(Check::Named);
     }

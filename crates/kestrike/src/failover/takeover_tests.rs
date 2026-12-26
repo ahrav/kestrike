@@ -4484,6 +4484,73 @@ fn a_takeover_over_a_chain_past_the_last_lsn_refuses_before_its_compare_and_swap
     assert_eq!(card.log, FULL);
 }
 
+/// An out-of-bounds final record fails preflight with `Check::PastLimit` before `completable` checks the layout.
+#[test]
+fn a_takeover_judges_the_final_records_lsn_bound_before_its_warm_source() {
+    use crate::failover::records::{Ancestry, Suffix};
+    use crate::storage::LSN_LIMIT;
+
+    fn crossed(record: ShardRecord, end: u64) -> ShardRecord {
+        let later = restart_tests::named_later_at(record, 1);
+        let suffix = later.ancestry.as_slice()[0];
+        ShardRecord {
+            cut: end - 16,
+            ancestry: Ancestry::new(&[Suffix {
+                start: end - 16,
+                certified: end,
+                end,
+                ..suffix
+            }])
+            .unwrap(),
+            ..later
+        }
+    }
+
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let before = restart_tests::fences(&store);
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
+    let hooked = store.clone();
+    card.on_second = Some(Box::new(move || {
+        rewrite(&hooked, |record| crossed(record, LSN_LIMIT + 2));
+    }));
+    let path = takeover_of(&store, c_host());
+    let refused = path
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .expect_err("the final record exceeds this writer's LSN bound");
+    assert_eq!(refused.recovery, Some(own_target()));
+    assert!(matches!(refused.check, Check::PastLimit(_)), "{refused:?}");
+    assert!(matches!(path.next(&refused), Next::Restart(_)));
+    assert_eq!(restart_tests::fences(&store), before, "no page is fenced");
+}
+
+#[test]
+fn a_wide_record_flips_to_a_narrow_cold_record_under_a_narrow_writer() {
+    use crate::failover::records::{Ancestry, SHARD_VERSION};
+    use crate::storage::LSN_LIMIT;
+    use crate::storage::store_tests::{ending_at, plant_chain};
+
+    for wide in [false, true] {
+        let record = ending_at(shard_record(), LSN_LIMIT + u64::from(wide) * 2);
+        let store = restart_tests::store(shard_record(), with_c());
+        plant_chain(&store, &record);
+        let mut writer = client(&store);
+        let read = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let spare = record.spare.expect("the fixture names a spare");
+        writer.flip(&read).expect("the flip needs no journal");
+        let next = shard_now(&store);
+        assert_eq!(next.generation.get(), record.generation.get() + 1);
+        assert_eq!((next.active, next.owner), (spare.0, spare.1));
+        assert_eq!(next.attempts, 0);
+        assert_eq!(next.checkpoint, None);
+        assert_eq!(next.cut, 0);
+        assert_eq!(next.ancestry, Ancestry::default());
+        assert_eq!(next.standby, None);
+        assert!(next.version() <= SHARD_VERSION);
+        assert!(next.within_limit().is_ok());
+    }
+}
+
 /// A takeover over a shard record whose named checkpoint lies at the volume layout's slot count, a slot the layout
 /// does not hold, refuses `Named` at step 1: no read of the host-local record, no compare-and-swap, no device command
 /// and no page write, with no recovery hint, so the takeover's next step is a stop and the predecessor keeps its

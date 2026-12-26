@@ -606,6 +606,7 @@ impl<'a> Takeover<'a> {
 /// names (`restart::layout_holds`), and the record's page cap must hold an empty coverage page
 /// (`Fencing::page_bytes`, the judgment step 9's fencing makes).
 fn completable(record: &ShardRecord, layout: &Layout) -> Result<(), Check> {
+    record.within_limit().map_err(Check::PastLimit)?;
     if !layout_holds(record, layout) {
         return Err(Check::Named);
     }
