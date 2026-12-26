@@ -607,7 +607,8 @@ fn listed(dir: &Path) -> Vec<String> {
 
 #[test]
 fn a_shipped_provider_whose_segment_or_marker_does_not_open_refuses_the_open_and_writes_no_store() {
-    let files = scratch(&owner_setup());
+    let own = owner_setup();
+    let files = scratch(&own);
     let (segment, marker) = (files.join("shm0"), files.join("vmclock0"));
     let rows = [(false, false), (false, true), (true, false)];
     for (with_segment, with_marker) in rows {
