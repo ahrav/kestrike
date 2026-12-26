@@ -2553,7 +2553,12 @@ const MODULE_BELOW: &str =
     " stands above a mod item, whose tests the library's target and cell_unit would both build";
 const CALL_BELOW: &str = " stands above an item macro call whose expansion can declare a module, whose tests the library's target and cell_unit would both build";
 
-fn module_below(loaded: &Loaded, path: &Path, start: usize) -> Result<Option<&'static str>, Error> {
+fn module_below(
+    top: &Path,
+    exempt: &Exempt,
+    path: &Path,
+    start: usize,
+) -> Result<Option<&'static str>, Error> {
     let text = rust_source(path)?;
     let tokens = tokens_of(path, &text)?;
     let entries = siblings(&tokens, None);
@@ -2574,9 +2579,9 @@ fn module_below(loaded: &Loaded, path: &Path, start: usize) -> Result<Option<&'s
     if unlisted_call(&tokens, &text, below).is_some() {
         return Ok(Some(CALL_BELOW));
     }
-    let source = loaded.top.join(SOURCE);
+    let source = top.join(SOURCE);
     for name in listed_calls(&tokens, &text, below) {
-        if !loaded.exempt.holds(&source, name)? {
+        if !exempt.holds(&source, name)? {
             return Ok(Some(CALL_BELOW));
         }
     }
@@ -3707,19 +3712,23 @@ impl Split {
         }))
     }
 
+    /// The problems of the tree's `unit_test!` definitions, which the sources below `top`
+    /// alone decide, or the one problem of a `mod.rs` whose own definition no rule reads:
+    ///
     /// - `mod.rs` passes its tests to the dedicated target's macro and places its `unit_test!`
     ///   before all module declarations.
-    /// - Each module test in `placed.named`, the names a lane selects in the library target, starts
-    ///   with a `library` prefix.
-    /// - Each `library` prefix starts a test in `placed.named` that the library target builds.
+    /// - The files that define a `unit_test!` of their own are the `library` files, each in a
+    ///   form this check reads.
     /// - A test in `placed.named` under a keeper that the Loom build alone compiles is one that a
     ///   `loom` entry of the kernel library names and no source outside Loom places.
-    fn routing(&self, loaded: &Loaded, placed: &Placed) -> Result<Result<Routing, Text>, Error> {
+    fn forms(
+        &self,
+        top: &Path,
+        exempt: &Exempt,
+        placed: &Placed,
+    ) -> Result<Result<Vec<Text>, Text>, Error> {
         let (named, loom, outside) = (&placed.named, &placed.loom, &placed.outside);
-        let directory = loaded
-            .top
-            .join("crates/kestrike/src")
-            .join(self.directory());
+        let directory = top.join(SOURCE).join(self.directory());
         let root = directory.join("mod.rs");
         let text = rust_source(&root)?;
         let definitions = unit_tests(&root, &text)?;
@@ -3795,7 +3804,7 @@ impl Split {
             };
             problems.extend(refusals.into_iter().map(of_file));
             if self.commands
-                && let Some(words) = module_below(loaded, &directory.join(file), item.start)?
+                && let Some(words) = module_below(top, exempt, &directory.join(file), item.start)?
             {
                 problems.push(of_file(words));
             }
@@ -3815,6 +3824,22 @@ impl Split {
                 }
             }
         }
+        Ok(Ok(problems))
+    }
+
+    /// The routing of the tree's tests, with the problems of [`Self::forms`] and of the
+    /// names that lanes and the inventory hold:
+    ///
+    /// - Each module test in `placed.named`, the names a lane selects in the library target, starts
+    ///   with a `library` prefix.
+    /// - Each `library` prefix starts a test in `placed.named` that the library target builds.
+    /// - Each cited test that the dedicated target builds stands in that target's list.
+    fn routing(&self, loaded: &Loaded, placed: &Placed) -> Result<Result<Routing, Text>, Error> {
+        let problems = match self.forms(loaded.top, &loaded.exempt, placed)? {
+            Ok(problems) => problems,
+            Err(problem) => return Ok(Err(problem)),
+        };
+        let (named, module, target) = (&placed.named, self.module, self.target);
         let mut routing = Routing {
             problems,
             prefixes: self.prefixes(),
@@ -3945,8 +3970,8 @@ struct NetLibrary {
 /// candidate `.rs` file under `net` only where [`chain`] returns `Declared` for it. Such a file
 /// whose one `unit_test!` [`unit_tests`] and [`keeper_refusals`] accept, and for which [`chain`]
 /// returns `Declared(None)`, has the prefix of the module that holds the definition.
-fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
-    let directory = loaded.top.join(NET);
+fn net_library(top: &Path, exempt: &Exempt) -> Result<Result<NetLibrary, Text>, Error> {
+    let directory = top.join(NET);
     let root = directory.join("mod.rs");
     let text = rust_source(&root)?;
     let definitions = unit_tests(&root, &text)?;
@@ -3995,7 +4020,7 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
             }
         })
     })?;
-    let mounted = path_mounted(&loaded.exempt, &directory, unreached, &mut parents)?;
+    let mounted = path_mounted(exempt, &directory, unreached, &mut parents)?;
     for (file, items, problem) in mounted {
         chains.insert(file.clone(), problem);
         own.push((file, items));
@@ -4048,7 +4073,7 @@ fn cited(loaded: &Loaded) -> BTreeSet<Text> {
 }
 
 fn net_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let NetLibrary { kept, mut problems } = match net_library(loaded)? {
+    let NetLibrary { kept, mut problems } = match net_library(loaded.top, &loaded.exempt)? {
         Ok(found) => found,
         Err(problem) => return Ok(vec![problem]),
     };
@@ -4296,7 +4321,11 @@ const CENSUSED: [&str; 4] = ["failover", "host", "net", "storage"];
 const OUTSIDE: &str = " defines a unit_test! outside failover, host, net and storage, the trees whose keepers this check reads";
 
 fn outside_keepers(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let source = loaded.top.join(SOURCE);
+    keepers_outside(loaded.top)
+}
+
+fn keepers_outside(top: &Path) -> Result<Vec<Text>, Error> {
+    let source = top.join(SOURCE);
     let mut files = Vec::new();
     let mut pending = vec![source.clone()];
     while let Some(directory) = pending.pop() {
@@ -4319,7 +4348,7 @@ fn outside_keepers(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             continue;
         }
         if !unit_tests(&path, &rust_source(&path)?)?.is_empty() {
-            let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
+            let shown = path.strip_prefix(top).unwrap_or(&path);
             problems.push(text!(shown.display().to_string(), OUTSIDE));
         }
     }
@@ -5635,7 +5664,11 @@ const LATER_ROOTS: [&str; 2] = ["cell_unit_test", "command_unit_test"];
 /// the root macros that tree defines, and a file of [`LIBRARY_BESIDE`] builds its tests in the library's
 /// target.
 fn laid_roots(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let source = loaded.top.join("crates/kestrike/src");
+    later_roots(loaded.top)
+}
+
+fn later_roots(top: &Path) -> Result<Vec<Text>, Error> {
+    let source = top.join(SOURCE);
     let mut files = Vec::new();
     let mut pending: Vec<(PathBuf, &str)> = LAID_TREES
         .iter()
@@ -5658,7 +5691,7 @@ fn laid_roots(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             continue;
         }
         let tokens = tokens_of(&path, &text)?;
-        let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
+        let shown = path.strip_prefix(top).unwrap_or(&path);
         for name in LATER_ROOTS {
             let named = tokens.entries().iter().any(|entry| {
                 matches!(entry.kind(), Token::Ident { .. }) && unraw(word(&text, entry)) == name
@@ -5669,6 +5702,118 @@ fn laid_roots(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         }
     }
     Ok(problems)
+}
+
+/// The kernel package and the test target of its library, which the inventory lists under
+/// the package's name.
+const LIBRARY: &str = "kestrike";
+
+/// The declaration by which a root of the kernel package brings in the attribute that hands
+/// each test function to the `unit_test!` in scope.
+const ATTRIBUTE: &str = "extern crate unit_test_attribute";
+
+/// What [`Keepers::kept`] answers for a unit test that a root declares.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Kept {
+    /// The root brings in no unit-test attribute: the test is a standard `#[test]` of the
+    /// target that compiles the root, and no `unit_test!` hands it elsewhere.
+    Plain,
+    /// The targets whose builds keep the test, the library's by the package's name.
+    In(Vec<&'static str>),
+    /// A problem of the `unit_test!` definitions that decide for the test: they stand in a
+    /// form no rule of this check reads, so no target is proved to keep the test.
+    Unread(Text),
+}
+
+/// `Keepers` answers which test targets of the kernel package keep a unit test that one of
+/// the package's roots declares, by the lists
+/// and the source forms that the rules of this check hold the package to: [`net_library`]
+/// for `net`, [`Split::forms`] for each tree of a dedicated target, and [`keepers_outside`]
+/// for the sources outside them. It reads a tree at the first test asked below it and keeps
+/// the answer, so a lookup below one tree reads no other.
+#[derive(Default)]
+pub(crate) struct Keepers {
+    exempt: Exempt,
+    /// Whether each root asked brings in the unit-test attribute, read once.
+    attributed: BTreeMap<PathBuf, bool>,
+    /// The first problem of each tree read, by the tree's module: `net` for the tree of
+    /// `net_unit`, and the empty name for the sources outside every tree.
+    read: BTreeMap<&'static str, Option<Text>>,
+    /// The prefixes of the `net` tests that the library's target keeps.
+    net: BTreeSet<String>,
+}
+
+impl Keepers {
+    /// `kept` answers for the unit test `name` that the root at `root`, a path from `top`,
+    /// declares.
+    ///
+    /// # Errors
+    ///
+    /// The faults of the root's read and of the source reads of the rules that [`Keepers`]
+    /// names.
+    pub(crate) fn kept(&mut self, top: &Path, root: &Path, name: &Text) -> Result<Kept, Error> {
+        let attributed = match self.attributed.get(root) {
+            Some(attributed) => *attributed,
+            None => {
+                let text = rust_source(&top.join(root))?;
+                let found = crate::rust_text::code(&text).contains(ATTRIBUTE);
+                self.attributed.insert(root.to_owned(), found);
+                found
+            }
+        };
+        if !attributed {
+            return Ok(Kept::Plain);
+        }
+        if root.parent() != Some(Path::new(SOURCE)) {
+            let outside = " brings in the unit-test attribute outside crates/kestrike/src, \
+                           the one tree whose unit_test! definitions this check reads";
+            return Ok(Kept::Unread(text!(root.display().to_string(), outside)));
+        }
+        let inner = CELL_UNIT.iter().map(|tree| (*tree, true));
+        let mut trees = inner.chain([&FAILOVER, &HOST, &STORAGE].map(|tree| (tree, false)));
+        let tree = trees.find(|(tree, _)| name.starts_with(&tree.prefixes().module));
+        let module = match tree {
+            Some((tree, _)) => tree.module,
+            None if name.starts_with(&Text::from("net::")) => "net",
+            None => "",
+        };
+        if !self.read.contains_key(module) {
+            let problems = match tree {
+                Some((tree, inner)) => {
+                    let forms = tree.forms(top, &self.exempt, &Placed::default())?;
+                    let mut problems = forms.unwrap_or_else(|problem| vec![problem]);
+                    if inner {
+                        problems.extend(tree.mount(&STORAGE, top)?);
+                    }
+                    if tree.module.starts_with(STORAGE.module) {
+                        problems.extend(later_roots(top)?);
+                    }
+                    problems
+                }
+                None if module == "net" => match net_library(top, &self.exempt)? {
+                    Ok(library) => {
+                        self.net = library.kept;
+                        library.problems
+                    }
+                    Err(problem) => vec![problem],
+                },
+                None => keepers_outside(top)?,
+            };
+            self.read.insert(module, problems.into_iter().next());
+        }
+        if let Some(problem) = &self.read[module] {
+            return Ok(Kept::Unread(problem.clone()));
+        }
+        let opens = |kept: &String| name.starts_with(&Text::from(kept.as_str()));
+        Ok(Kept::In(match tree {
+            Some((tree, _)) if !tree.prefixes().kept(name) => vec![tree.target],
+            // A file of commands hands its tests to a root macro that the library's root and
+            // the tree's own both keep.
+            Some((tree, _)) if tree.commands => vec![LIBRARY, tree.target],
+            None if module == "net" && !self.net.iter().any(opens) => vec!["net_unit"],
+            _ => vec![LIBRARY],
+        }))
+    }
 }
 
 fn cell_command(id: &str) -> bool {
@@ -5709,7 +5854,7 @@ fn twin_problems(loaded: &Loaded) -> Vec<Text> {
 }
 
 fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let kept = match net_library(loaded)? {
+    let kept = match net_library(loaded.top, &loaded.exempt)? {
         Ok(library) => library.kept,
         Err(problem) => return Ok(vec![problem]),
     };

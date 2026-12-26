@@ -996,6 +996,15 @@ fn judging(
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
+    judging_at(&top, inventory, records)
+}
+
+/// What [`judging`] answers in the checkout at `top`, whose sources stand.
+fn judging_at(
+    top: &Scratch,
+    inventory: &Value,
+    records: &[String],
+) -> Result<Vec<(Value, String, String)>, Fault> {
     let Value::Object(members) = inventory else {
         panic!("the inventory is a map");
     };
@@ -1004,7 +1013,7 @@ fn judging(
         json::line(members.get("baseline").expect("a baseline")),
         records.join(", ")
     );
-    let quint = listing(&top, "[]");
+    let quint = listing(top, "[]");
     let library = lane_library(inventory);
     let declaration = QuintDeclaration::new(&top.0);
     let mut judge =
@@ -5100,4 +5109,231 @@ fn a_gate_on_the_way_with_a_trailing_comma_is_weighed_and_an_applied_cfg_is_refu
     let fault = judged(&["applied::t"]).unwrap_err();
     let words = fault.to_string();
     assert!(words.contains("crates/k/src/lib.rs"), "{words}");
+}
+
+/// A root of a kernel crate whose tests one `unit_test!` hands to one target: the module
+/// tree, and behind it the declaration that brings in the unit-test attribute.
+const SPLIT_ROOT: &str = "::core::include!(\"mod.rs\");\n\n#[cfg(test)]\n#[macro_use]\nextern crate unit_test_attribute;\n";
+
+/// The sources of a kernel crate split as the selector's check reads `net`: `net/mod.rs`
+/// declares `above_tests` ahead of its `unit_test!`, which hands the tests of each module
+/// below it to `net_unit`, and `net/client.rs` defines a `unit_test!` of its own that hands
+/// its tests to the macro `keeper` names. `plain` stands outside every split tree, and the
+/// integration target `cli` has a root of its own that brings in no unit-test attribute.
+fn split_sources(keeper: &str) -> Vec<(&'static str, String)> {
+    let hands = |to: &str| {
+        format!(
+            "#[cfg(test)]\nmacro_rules! unit_test {{\n    ($($test:tt)*) => {{ $crate::{to}! {{ $($test)* }} }};\n}}\n"
+        )
+    };
+    let manifest = "[package]\nname = \"kestrike\"\n\n[[test]]\nname = \"net_unit\"\npath = \"src/net_unit.rs\"\n\n[[test]]\nname = \"cli\"\npath = \"tests/cli.rs\"\n";
+    let net = format!(
+        "#[cfg(test)]\nmod above_tests;\n\n{}\npub mod client;\n#[cfg(test)]\nmod moved_tests;\n",
+        hands("net_unit_test")
+    );
+    let client = format!("{}\n#[test]\nfn kept() {{}}\n", hands(keeper));
+    vec![
+        ("crates/kestrike/Cargo.toml", manifest.to_owned()),
+        ("crates/kestrike/src/lib.rs", SPLIT_ROOT.to_owned()),
+        ("crates/kestrike/src/net_unit.rs", SPLIT_ROOT.to_owned()),
+        (
+            "crates/kestrike/src/mod.rs",
+            "pub mod net;\nmod plain {\n    #[test]\n    fn t() {}\n}\n".to_owned(),
+        ),
+        ("crates/kestrike/src/net/mod.rs", net),
+        (
+            "crates/kestrike/src/net/above_tests.rs",
+            "#[test]\nfn kept_above() {}\n".to_owned(),
+        ),
+        ("crates/kestrike/src/net/client.rs", client),
+        (
+            "crates/kestrike/src/net/moved_tests.rs",
+            "#[test]\nfn moved() {}\n".to_owned(),
+        ),
+        (
+            "crates/kestrike/tests/cli.rs",
+            "mod words {\n    #[test]\n    fn t() {}\n}\n".to_owned(),
+        ),
+    ]
+}
+
+/// An inventory that lists the tests of `library` in the kernel crate's library, the holder
+/// of the `workspace` job, and those of `unit` in the dedicated target `target`.
+fn split_inventory(library: &[&str], (target, unit): (&str, &[&str])) -> Value {
+    let listed = |tests: &[&str]| format!("{tests:?}");
+    let inventory = format!(
+        r#"{{"baseline": "b1", "loom": {{}}, "qualified": {{}}, "ordinary": {{
+             "kestrike": {{"required": {{"kestrike": {{"catalog": "workspace", "tests": {}}},
+                                        "{target}": {{"tests": {}}}}},
+                          "ignored": {{}}}}}}}}"#,
+        listed(library),
+        listed(unit)
+    );
+    json::parse(&inventory).unwrap()
+}
+
+/// The refusals of one `workspace` record that cites each test of `library` and of `unit`,
+/// under [`split_inventory`] for them, in a checkout of `sources`.
+fn split_judged(
+    sources: &[(&str, String)],
+    library: &[&str],
+    (target, unit): (&str, &[&str]),
+) -> Vec<(String, String)> {
+    let sources: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(name, text)| (*name, &**text))
+        .collect();
+    let cited = [library, unit].concat();
+    let inventory = split_inventory(library, (target, unit));
+    let found = judged_in(&sources, &inventory, &[cites("a", &cited, &[])]);
+    of_record(&found, "a")
+}
+
+/// The refusal of a unit test placed in `target`, whose build drops it, for `kept`.
+fn dropped(test: &str, target: &str, kept: &str) -> (String, String) {
+    let reason = format!(
+        "{test} is placed in the target {target} of crate kestrike, whose build drops it: \
+         the `unit_test!` in scope hands the test to the target {kept}"
+    );
+    ("nonexistent-test".to_owned(), reason)
+}
+
+/// A root that brings in the unit-test attribute hands each test function to the
+/// `unit_test!` in scope, and one target keeps it: the function stands in the text of each
+/// such root and is a test of one. The admission takes the keeping target from the routing
+/// that the selector's check reads. `net/mod.rs` hands the tests below its `unit_test!` to
+/// `net_unit`, and a module that defines its own, as `client` does, or that stands above
+/// it, keeps its tests in the library. A citation placed in the target that keeps its test
+/// is admitted, and one placed in the other is refused with both targets, in each
+/// direction. Where a keeper's `unit_test!` stands in a form the check does not read, no
+/// target is proved to keep a test of `net`, and a test outside `net` is admitted. A test
+/// of a root that brings in no unit-test attribute is a standard test of its own target,
+/// and a root of another crate that brings the attribute in has no routing the check reads.
+#[test]
+fn a_unit_test_is_admitted_in_the_target_whose_build_keeps_it_alone() {
+    let (moved, kept) = ("net::moved_tests::moved", "net::client::kept");
+    let (above, plain) = ("net::above_tests::kept_above", "plain::t");
+    let read = split_sources("library_unit_test");
+    let judged = |library: &[&str], unit: &[&str]| split_judged(&read, library, ("net_unit", unit));
+    assert_eq!(judged(&[kept, above, plain], &[moved]), []);
+    assert_eq!(split_judged(&read, &[kept], ("cli", &["words::t"])), []);
+    assert_eq!(
+        judged(&[kept, moved], &[]),
+        [dropped(moved, "kestrike", "net_unit")]
+    );
+    assert_eq!(
+        judged(&[plain], &[moved, kept]),
+        [dropped(kept, "net_unit", "kestrike")]
+    );
+    assert_eq!(
+        judged(&[plain], &[moved, above]),
+        [dropped(above, "net_unit", "kestrike")]
+    );
+    let unread = split_sources("other_unit_test");
+    let found = split_judged(&unread, &[kept, plain], ("net_unit", &[moved]));
+    let unproved = |test: &str, target: &str| {
+        let reason = format!(
+            "{test} is placed in the target {target} of crate kestrike, and no target is \
+             proved to keep it, since the selector's check does not read the `unit_test!` \
+             definitions that decide for it: the unit_test! of crates/kestrike/src/net/client.rs \
+             hands its tests to another macro than library_unit_test!"
+        );
+        ("nonexistent-test".to_owned(), reason)
+    };
+    assert_eq!(
+        found,
+        [unproved(kept, "kestrike"), unproved(moved, "net_unit")]
+    );
+    let foreign = [
+        ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
+        (
+            "crates/k/src/lib.rs",
+            "mod m {\n    #[test]\n    fn t() {}\n}\n#[macro_use]\nextern crate unit_test_attribute;\n",
+        ),
+    ];
+    let inventory = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+        "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t"]}}, "ignored": {}}}}"#;
+    let inventory = json::parse(inventory).unwrap();
+    let found = judged_in(&foreign, &inventory, &[cites("a", &["m::t"], &[])]);
+    let outside = "m::t is placed in the target k of crate k, and no target is proved to keep \
+                   it, since the selector's check does not read the `unit_test!` definitions \
+                   that decide for it: crates/k/src/lib.rs brings in the unit-test attribute \
+                   outside crates/kestrike/src, the one tree whose unit_test! definitions this \
+                   check reads";
+    let expected = [("nonexistent-test".to_owned(), outside.to_owned())];
+    assert_eq!(of_record(&found, "a"), expected);
+}
+
+/// The files of `from` and of the directories below it, copied to `to`.
+fn copied(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copied(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// A module of `storage` that defines its own `unit_test!` hands its tests back to the
+/// library, where `storage/mod.rs` hands the tests of every other module of the tree to
+/// `storage_unit`. The selector's check holds the tree to its list of such keepers file by
+/// file, so the case reads a copy of the checkout's own `storage` below roots of its own,
+/// with one test planted in the keeper `publication_tests` and one in `hit_tests`. Each is
+/// admitted in the target that keeps it and refused in the other, with both targets. A
+/// file of commands in a tree of `cell_unit` hands its tests to a root macro that the
+/// library's root and `cell_unit`'s both keep: a test planted there is admitted in each of
+/// the two and refused in `storage_unit`, which drops it, with both.
+#[test]
+fn a_test_of_a_storage_keeper_is_the_library_s_and_its_neighbour_storage_unit_s() {
+    let top = Scratch::new("catalog-split-storage");
+    let source = top.0.join("crates/kestrike/src");
+    let storage = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/src/storage");
+    copied(&storage, &source.join("storage"));
+    let table = |name: &str| format!("\n[[test]]\nname = \"{name}\"\npath = \"src/{name}.rs\"\n");
+    let manifest = format!(
+        "[package]\nname = \"kestrike\"\n{}{}",
+        table("storage_unit"),
+        table("cell_unit")
+    );
+    fs::write(top.0.join("crates/kestrike/Cargo.toml"), manifest).unwrap();
+    for root in ["lib.rs", "storage_unit.rs", "cell_unit.rs"] {
+        fs::write(source.join(root), SPLIT_ROOT).unwrap();
+    }
+    fs::write(source.join("mod.rs"), "pub mod storage;\n").unwrap();
+    let commands = "device/spdk/hardware_tests/cell/commands.rs";
+    for file in ["publication_tests.rs", "hit_tests.rs", commands] {
+        let path = source.join("storage").join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(
+            path,
+            format!("{text}\n#[test]\nfn planted_by_the_case() {{}}\n"),
+        )
+        .unwrap();
+    }
+    let kept = "storage::publication_tests::planted_by_the_case";
+    let moved = "storage::hit_tests::planted_by_the_case";
+    let command = "storage::device::spdk::hardware_tests::cell::commands::planted_by_the_case";
+    let judged = |library: &[&str], target: &str, unit: &[&str]| {
+        let inventory = split_inventory(library, (target, unit));
+        let records = [cites("a", &[library, unit].concat(), &[])];
+        of_record(&judging_at(&top, &inventory, &records).unwrap(), "a")
+    };
+    assert_eq!(judged(&[kept, command], "storage_unit", &[moved]), []);
+    assert_eq!(
+        judged(&[kept, moved], "storage_unit", &[]),
+        [dropped(moved, "kestrike", "storage_unit")]
+    );
+    assert_eq!(
+        judged(&[], "storage_unit", &[kept, moved]),
+        [dropped(kept, "storage_unit", "kestrike")]
+    );
+    assert_eq!(judged(&[kept], "cell_unit", &[command]), []);
+    assert_eq!(
+        judged(&[kept], "storage_unit", &[command]),
+        [dropped(command, "storage_unit", "kestrike and cell_unit")]
+    );
 }
