@@ -47,7 +47,8 @@
 //! wait the shard record, an unnamed host's wait the volume record's unenrolled attach, a park's wait the parking exit
 //! that ended its restart or its tenure, a queued takeover an agent's nomination, a restart its host's return, its
 //! volume's cleared stall or its volume's failure (`Fleet::fail_volume`), a rerun the exit that named it or, for a
-//! process that holds, the script's rerun of the hold (`Fleet::rerun_held`), and a fresh activation the flip that made
+//! process that holds, the script's rerun of the hold (`Fleet::rerun_held`) or, under the fleet's rerun arm, the
+//! hold itself (`Fleet::held_rerun_rounds`), and a fresh activation the flip that made
 //! its replacement volume active and, while it stays due, each retry (`Fleet::fresh_dues`). None of them is a
 //! candidate, so the decision by itself refuses no difference in them. A replay that differs in one is refused where
 //! the difference reaches a recorded decision: a returning host's restart is a choice among the queued ones at
@@ -141,6 +142,7 @@ pub(crate) mod ended;
 pub(crate) mod faults;
 pub(crate) mod handoff;
 pub(crate) mod handoff_faults;
+pub(crate) mod held_attach;
 pub(crate) mod hosts;
 pub(crate) mod oracles;
 pub(crate) mod owners;
@@ -168,6 +170,10 @@ mod fallback_tests;
 #[cfg(test)]
 mod handoff_tests;
 #[cfg(test)]
+mod held_attach_tests;
+#[cfg(test)]
+mod hold_tests;
+#[cfg(test)]
 mod host_tests;
 #[cfg(test)]
 mod owner_tests;
@@ -187,6 +193,10 @@ mod serving_tests;
 mod successive_tests;
 #[cfg(test)]
 pub(super) mod tests;
+#[cfg(test)]
+mod undelivered_transfer_tests;
+#[cfg(test)]
+mod unlisted_standby_tests;
 #[cfg(test)]
 mod volume_tests;
 #[cfg(test)]
@@ -1871,6 +1881,9 @@ pub(crate) struct Evidence {
     pub(crate) host_use: Vec<HostUse>,
     /// Each checkpoint drop the driver recorded, in commit order ([`Fleet::fall_back`]).
     pub(crate) drops: Vec<Dropped>,
+    /// The accounts of each shard's history, one row a cell in the cells' order: one account for each activation that
+    /// names a cut, in activation order, and none for a history that does not pass.
+    pub(crate) accounts: Vec<Vec<Preserved>>,
 }
 
 /// `version` identifies the store commit in which `tenure` cleared `checkpoint` from `shard`'s record, and `cause`
@@ -2513,6 +2526,7 @@ type SharedRuns = Vec<(Config, Arc<std::sync::OnceLock<Result<Report, Stopped>>>
 #[cfg(test)]
 pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
     refuse_armed_controls();
+    held_attach::refuse_armed("a shared run");
     let seeded = volumes::SEEDED.get();
     assert!(
         seeded.is_none(),
@@ -2545,6 +2559,8 @@ pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
 ///
 /// As `play_within` states.
 pub(crate) fn replay(config: &Config, recording: &Recording) -> Result<Report, Stopped> {
+    #[cfg(test)]
+    held_attach::refuse_armed("a replay");
     let replayed = config.identity();
     if replayed != recording.identity {
         let recorded = recording.identity.clone();
@@ -2855,12 +2871,14 @@ fn refuse_armed_controls() {
     let shrinks = SHRINKS.with(std::cell::Cell::get);
     assert!(!shrinks, "the coverage merge's SHRINKS is armed: {shrinks}");
     use crate::storage::warm_sim::{
-        FLOORLESS, HOLD_SKIPS_RESTORE, NO_QUEUE, OVER_RESERVE, REFUSE_ABSENT, RETAIN_ABSENT,
+        FLOORLESS, HOLD_SKIPS_RESTORE, KEPT_PAIRS_ALONE, NO_QUEUE, OVER_RESERVE, REFUSE_ABSENT,
+        RETAIN_ABSENT,
     };
     let warm = [
         ("HOLD_SKIPS_RESTORE", &HOLD_SKIPS_RESTORE),
         ("REFUSE_ABSENT", &REFUSE_ABSENT),
         ("RETAIN_ABSENT", &RETAIN_ABSENT),
+        ("KEPT_PAIRS_ALONE", &KEPT_PAIRS_ALONE),
         ("OVER_RESERVE", &OVER_RESERVE),
     ];
     for (name, control) in warm {
@@ -3651,9 +3669,14 @@ impl Cell {
     /// names, so a cut that leaves out a live entry loses that entry at the next host loss, whichever tenure
     /// loads it.
     fn judged(&self) -> Judged {
-        match self.world.judged() {
+        self.judgment().0
+    }
+
+    /// [`Cell::judged`] beside the accounts of a history that passes, and beside none for another.
+    fn judgment(&self) -> (Judged, Vec<Preserved>) {
+        let failed = match self.world.judged() {
             Ok(accounts) if accounted(&accounts, &self.warm()) => match self.world.off_walk[..] {
-                [] => Judged::Passed,
+                [] => return (Judged::Passed, accounts),
                 _ => Judged::Violated(oracles::OFF_WALK),
             },
             Ok(_) => Judged::Violated(oracles::ACCOUNT),
@@ -3662,7 +3685,8 @@ impl Cell {
                 Some((_, rule)) => Judged::Violated(rule),
                 None => Judged::Undecided,
             },
-        }
+        };
+        (failed, Vec::new())
     }
 }
 
@@ -3993,6 +4017,12 @@ struct Fleet<'c> {
     hosts: Vec<HostActor>,
     faults: Faults,
     log: HostLog,
+    /// The blocker of each takeover whose own period was refused and ended its process for a rerun
+    /// (`Rerun::Takeover`), with the index of its row in [`HostLog::takeovers`], in the order the fleet logged the
+    /// rows. The row's `refused` reads `None` once the next incarnation acquired a tenure, and this list keeps the
+    /// blocker that period named. It stands beside the host log and in no report, so no report line and no digest
+    /// reads it: a case reads it inside its run.
+    takeover_blockers: Vec<(usize, String)>,
     nominated: VecDeque<(
         usize,
         crate::failover::records::VolumeId,
@@ -4122,7 +4152,7 @@ struct Fleet<'c> {
     /// completes the return in the zone log.
     returning: std::collections::BTreeSet<(usize, usize)>,
     /// The processes that hold (`Exit::Held`) from a returned host's restart ([`Fleet::restart_returned`]), by cell
-    /// and member. When the hold's rerun is queued ([`Fleet::rerun_held`]) the entry moves to `returning`, so
+    /// and member. When the hold's rerun is queued ([`Fleet::queue_held`]) the entry moves to `returning`, so
     /// `returning` holds an entry only while a next incarnation is queued. The restart a stall's end queues for the
     /// record's owner ([`Fleet::restart_named`]) takes the entry and runs as the return's restart. A new hold of the
     /// same process replaces the entry ([`Fleet::held`]).
@@ -4132,8 +4162,9 @@ struct Fleet<'c> {
     /// counts its rounds from that round.
     rerun_starts: std::collections::BTreeMap<(usize, usize), u64>,
     /// The refusals that recurred, by cell and member: an entry of `refused` that the rerun of a refused incarnation
-    /// queued, and a fresh activation's retry that was refused again. The host loop runs on for a refusal outside
-    /// this set until its next incarnation's turn, and ends over one inside it.
+    /// queued ([`Fleet::rerun_refused`]), and a fresh activation's retry, which takes the mark as it starts, ahead
+    /// of its result ([`Fleet::activate_fresh`]), so that a refusal of the retry stands marked. The host loop runs
+    /// on for a refusal outside this set until its next incarnation's turn, and ends over one inside it.
     recurred: std::collections::BTreeSet<(usize, usize)>,
     /// The checkpoint drops the store committed, in commit order, which the report's evidence carries.
     drops: Vec<Dropped>,
@@ -4149,7 +4180,9 @@ struct Fleet<'c> {
     /// (`host::Exit::Rerun`, or a role read that failed), by cell and member, with the round it ended and whether it
     /// followed a loss. A standby wait's period that read its host named owner is such a view period. A held process
     /// (`Exit::Held`) whose next incarnation is a restart joins them once the device of the cell's volume completes
-    /// commands again, with the round before that one ([`Fleet::rerun_held`]), and stays while its rerun finds no
+    /// commands again, with the round before that one ([`Fleet::rerun_held`]), or, under the fleet's rerun arm
+    /// ([`Fleet::held_rerun_rounds`]), where its hold is recorded, with the round before the one its next
+    /// incarnation is due in ([`Fleet::held_as_marked`]), and stays while its rerun finds no
     /// free tenure slot ([`Fleet::rerun_refused`]). The host loop runs the next incarnation from the round after
     /// that, as the process's supervisor starts it.
     ///
@@ -4176,6 +4209,38 @@ struct Fleet<'c> {
     /// Whether the host loop runs a due rerun of [`Fleet::refused`] ahead of a queued takeover in the same pass: the
     /// order of a held process's rerun and a standby's takeover that both became due in one round.
     rerun_first: bool,
+    /// The fleet's rerun arm: the rounds behind the round a process ended `Exit::Held` after which its next
+    /// incarnation is due, with no event of the script. `None`, which every standing history keeps, queues nothing
+    /// for a hold, and a script's event reruns one ([`faults::Action::Rerun`]). With `Some(rounds)`, each place
+    /// that records the hold of an incarnation the production composition ran ([`Fleet::held_as_marked`]) queues
+    /// the process's next incarnation as [`Fleet::rerun_held`] does, with its entry due `rounds` rounds behind the
+    /// round the incarnation ended, and leaves the device of the cell's volume as it is; the due round is the
+    /// earliest the entry runs: the host loop gives it its turn at its first pass at or behind that round in which
+    /// its host is not paused, which comes later where a recovery sweep or a takeover ahead of it in the pass
+    /// takes rounds, and a turn that finds no free tenure slot runs no incarnation. Two paths mark a hold as a
+    /// refusal that recurred ([`Fleet::recurred`]), and a marked hold keeps no host loop open, a due retry of an
+    /// activation with no free tenure slot aside, which this doc states below. A returned host's restart that
+    /// holds is a second exception: it takes the return's marker ([`Fleet::returning`]) again at each rerun,
+    /// whether or not its entry is marked, and the settle phase of the drawn cycles starts only once no entry
+    /// carries that marker, as [`Fleet::returns_done`] states.
+    /// [`Fleet::rerun_refused`] marks a hold recorded inside the incarnation that a turn of the queue ran, also
+    /// where it is the process's first hold behind a rerun exit. [`Fleet::activate_fresh`] marks an activation's
+    /// retry as it starts, ahead of its result, so a hold of that retry which is queued as the activation's next
+    /// retry stands marked, also where it is the process's first hold. Every other hold, a first activation's and
+    /// a later hold of the same process outside a turn of the queue among them, is queued as a first refusal and
+    /// keeps the host loop open to its rerun's turn as [`Fleet::refused_first`]
+    /// and [`Fleet::fresh_first`] state. A held entry that its turn put back for want of a free tenure slot
+    /// stays what it was: one marked as a refusal that recurred keeps the mark and keeps no host loop open, and
+    /// a first refusal stays one. An activation's retry is no entry of that queue: from its due round it keeps
+    /// the host loop open while its owner holds no free tenure slot, whether or not its refusal is marked, and
+    /// each pass of the loop that comes to the due activations and finds no owner of one with a free slot
+    /// counts it unslotted ([`Fleet::run_hosts`]). A stated zero reads as one: an entry is due no earlier than
+    /// the round behind the one its incarnation ended in. A count past the last round saturates there, and its
+    /// entry never comes due. The queueing reads no state of the volume, so the arm reruns every process whose
+    /// hold those places record, whatever held it. The rounds are the harness's own scale and state no seconds:
+    /// one backoff of the production policy (`host::supervise`), 1 s to 8 s, is 10,000 to 80,000 rounds against
+    /// a horizon of [`hosts::HORIZON_ROUNDS`].
+    held_rerun_rounds: Option<u64>,
     cycles: cycles::CycleLog,
     /// Each zone double's create, attach and detach requests the zone loop sent, in double order.
     zone_requests: Vec<[u32; 3]>,
@@ -4190,6 +4255,8 @@ struct Fleet<'c> {
     /// version counts a retirement alone, and a loop refuses a listing that changed at an unchanged version
     /// (`Directory::succeeds`).
     draining: Vec<u64>,
+    /// `Some((start, Some(end)))` holds for rounds `start..end`; `Some((start, None))` holds for rounds `start..`.
+    zone_hold: Option<(u64, Option<u64>)>,
     /// The cells whose tenures' serving duties are built with no capture policy and no roll cap, a build no deployed
     /// host has: such a tenure publishes no checkpoint and starts no roll at its bound. Empty unless a case that
     /// needs such an owner names its cell.
@@ -4373,6 +4440,7 @@ impl<'c> Fleet<'c> {
             hosts: Vec::new(),
             faults,
             log: HostLog::default(),
+            takeover_blockers: Vec::new(),
             nominated: VecDeque::new(),
             retries: std::collections::BTreeSet::new(),
             readings: std::collections::BTreeMap::new(),
@@ -4446,8 +4514,10 @@ impl<'c> Fleet<'c> {
             retaken: std::collections::BTreeMap::new(),
             witnessed: std::collections::BTreeMap::new(),
             rerun_first: false,
+            held_rerun_rounds: None,
             capturing: Vec::new(),
             draining: Vec::new(),
+            zone_hold: None,
             plain,
             also_invalidated: Vec::new(),
             horizon: hosts::HORIZON_ROUNDS,
@@ -5052,11 +5122,13 @@ impl<'c> Fleet<'c> {
         if self.repairs() {
             self.reconcile_round();
         }
+        self.stall_land();
         self.publish_listings();
         self.advance_clocks(live);
         if self.config.scenario.serving() {
             self.serving_round(live);
         }
+        self.stall_watch(live);
         self.ended_round(live);
         self.device_errors(live);
         for (slot, serving) in live.iter_mut().enumerate() {
@@ -6391,7 +6463,23 @@ impl<'c> Fleet<'c> {
     }
 
     /// Judges the run. The caller closed every tenure first.
+    ///
+    /// # Panics
+    ///
+    /// When the drop rows of a shard's history are not the shard's recorded drops, in order, by tenure, cut and cause.
+    /// A passing verdict does not show it: a refusal row excuses the members that a drop releases, so with no later
+    /// activation of the shard the history can pass with a drop row that is missing or one too many.
     fn report(&self, live: &Live<'_>, decisions: u64, tape: Vec<u8>) -> Report {
+        for cell in &self.cells {
+            let (world, shard) = (&cell.world, cell.placement.shard);
+            let rows = world.events.iter().filter_map(|event| match event {
+                super::Event::Dropped { tenure, cut, cause } => Some((*tenure, *cut, *cause)),
+                _ => None,
+            });
+            let drops = self.drops.iter().filter(|drop| drop.shard == shard);
+            let drops = drops.map(|drop| (drop.tenure, world.cut_of(drop.checkpoint), drop.cause));
+            assert!(rows.eq(drops), "the drop rows of shard {shard:?}");
+        }
         let histories: Vec<_> = (self.cells.iter())
             .map(|cell| (cell.placement.shard, cell.history(&self.store)))
             .collect();
@@ -6404,6 +6492,21 @@ impl<'c> Fleet<'c> {
         let activations: Vec<_> = (self.activations.iter())
             .map(|&(at, tenure, host)| (self.cells[at].placement.shard, tenure, host))
             .collect();
+        // The World's history records each capture, the seeded one and each the serving duties published, and
+        // no certified suffix. A planned scenario's later recovery that loads the seeded checkpoint restores
+        // from the suffix its predecessor's duties certified, so it stays undecided there; its sweep is still
+        // judged.
+        let judgments = self
+            .cells
+            .iter()
+            .zip(&histories)
+            .map(|(cell, (_, history))| {
+                match self.config.scenario.plans() && restored_a_suffix(history, &cell.recoveries) {
+                    true => (Judged::Undecided, Vec::new()),
+                    false => cell.judgment(),
+                }
+            });
+        let (judged, accounts): (Vec<Judged>, Vec<Vec<Preserved>>) = judgments.unzip();
         let retention: Vec<Retention> = (self.cells.iter().enumerate())
             .map(|(at, cell)| Retention {
                 shard: cell.placement.shard,
@@ -6420,16 +6523,7 @@ impl<'c> Fleet<'c> {
                     })
                     .count(),
                 sweeps: cell.recoveries.iter().map(|r| r.sweep).collect(),
-                // The World's history records each capture, the seeded one and each the serving duties published, and
-                // no certified suffix. A planned scenario's later recovery that loads the seeded checkpoint restores
-                // from the suffix its predecessor's duties certified, so it stays undecided there; its sweep is still
-                // judged.
-                judged: match self.config.scenario.plans()
-                    && restored_a_suffix(&histories[at].1, &cell.recoveries)
-                {
-                    true => Judged::Undecided,
-                    false => cell.judged(),
-                },
+                judged: judged[at],
             })
             .collect();
         let settle: Vec<Settle> = (self.cells.iter().zip(live).zip(&histories))
@@ -6536,6 +6630,7 @@ impl<'c> Fleet<'c> {
             neighbour_gets,
             overlapped,
             retention,
+            accounts,
             settle,
             host_use,
             drops: self.drops.clone(),
