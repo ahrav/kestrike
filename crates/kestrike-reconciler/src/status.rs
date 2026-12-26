@@ -22,9 +22,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::AsFd;
 use std::path::PathBuf;
 
 use kestrike::bind::HeldDirectory;
@@ -535,8 +533,6 @@ pub fn publish(
     document: &Value,
     sealed: Option<&[u8]>,
 ) -> io::Result<()> {
-    // The duplicate shares `directory`'s open file description, so its sync reports that description's errors.
-    let synced = || File::from(directory.as_fd().try_clone_to_owned()?).sync_all();
     let mut text = serde_json::to_vec_pretty(document).map_err(io::Error::other)?;
     text.push(b'\n');
     let json = stage(directory, JSON, &text).map_err(named(JSON))?;
@@ -554,11 +550,11 @@ pub fn publish(
             _ => {}
         },
     }
-    synced().map_err(named(SEALED))?;
+    directory.sync().map_err(named(SEALED))?;
     directory
         .rename(OsStr::new(&json), OsStr::new(JSON))
         .map_err(named(JSON))?;
-    synced().map_err(named(JSON))
+    directory.sync().map_err(named(JSON))
 }
 
 #[cfg(test)]

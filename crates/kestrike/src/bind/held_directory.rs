@@ -211,6 +211,13 @@ impl HeldDirectory {
         self.0.try_clone().map(Self)
     }
 
+    /// # Errors
+    ///
+    /// `sync` returns `EBADF` for a directory held through `O_PATH` and propagates every other `fsync` error.
+    pub fn sync(&self) -> io::Result<()> {
+        self.0.sync_all()
+    }
+
     /// The returned `Self` keeps the directory open after the caller closes `directory`.
     pub fn duplicate(directory: std::os::fd::BorrowedFd<'_>) -> io::Result<Self> {
         let held = Self(File::from(directory.try_clone_to_owned()?));

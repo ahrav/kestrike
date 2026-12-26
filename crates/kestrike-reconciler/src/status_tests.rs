@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -1085,6 +1085,70 @@ fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
             (name.to_string_lossy().into_owned(), bytes)
         })
         .collect()
+}
+
+/// `RLIMIT_NOFILE` belongs to the process, so the case runs alone in a process of this test binary.
+/// The case closes descriptor 0 and sets `RLIMIT_NOFILE` to the lowest free descriptor above 2.
+/// The staged file opens at descriptor 0. Duplication fails with `EMFILE` because `RLIMIT_NOFILE` equals the
+/// lowest free descriptor.
+#[test]
+fn a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicate() {
+    const ID: &str = "status::tests::a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicate";
+    const MARK: &str = "KESTRIKE_RECONCILER_FULL_TABLE_CASE";
+    if std::env::var(MARK).ok().as_deref() != Some(ID) {
+        crate::fixture_tests::run_alone(
+            std::process::Command::new("timeout")
+                .args(["--kill-after=5s", "90s"])
+                .arg(std::env::current_exe().expect("the test executable has a path"))
+                .env(MARK, ID),
+            ID,
+        );
+        return;
+    }
+    let scratch = Scratch::new("publish-full-table");
+    let directory = open(scratch.path());
+    publish(&directory, &json!({ "tick": 1 }), Some(b"sealed-1")).unwrap();
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is writable for one `rlimit`.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+        0
+    );
+    let free = directory.as_fd().try_clone_to_owned().unwrap();
+    let full = libc::rlimit {
+        rlim_cur: libc::rlim_t::try_from(free.as_raw_fd()).unwrap(),
+        ..limit
+    };
+    drop(free);
+    // SAFETY: The isolated case has exclusive use of descriptor 0 and releases it for the staged file.
+    assert_eq!(unsafe { libc::close(0) }, 0);
+    // SAFETY: `full` is one initialized `rlimit`, and the lowered limit stays inside this one-case process.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &full) }, 0);
+    let duplicate = directory.as_fd().try_clone_to_owned().map(drop);
+    let published = publish(&directory, &json!({ "tick": 2 }), Some(b"sealed-2"));
+    // SAFETY: `limit` is one initialized `rlimit`.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    assert_eq!(
+        duplicate.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EMFILE)),
+        "premise: a duplicate finds no free descriptor"
+    );
+    assert_eq!(
+        (
+            published.map_err(|error| error.to_string()),
+            files(scratch.path())
+        ),
+        (
+            Ok(()),
+            BTreeMap::from([
+                (JSON.to_owned(), b"{\n  \"tick\": 2\n}\n".to_vec()),
+                (SEALED.to_owned(), b"sealed-2".to_vec())
+            ])
+        )
+    );
 }
 
 #[test]

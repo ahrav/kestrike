@@ -2651,9 +2651,9 @@ The unit sets no `LimitNOFILE=`, `TasksMax=` or `MemoryMax=`. A site that
 adds one keeps it above what a run takes:
 
 - Descriptors. A run that holds one idle connection for each of its three
-  clients holds nine between ticks: its three standard streams, two on the
+  clients holds ten between ticks: its three standard streams, three on the
   state directory, `watermark` and the three connections. A status publish
-  opens a tenth, each credential refresh in flight one more, and a name
+  opens an eleventh, each credential refresh in flight one more, and a name
   lookup in flight opens descriptors of its own. A whole replace of
   `watermark`, which a raise makes where it brings two or more new marks or
   finds no free slot, opens its staging file and its directory on top of
