@@ -16320,6 +16320,29 @@
       "reference": "the step closure's run count, the episode value set before each call, the mock port's call count and stage record, and the supervisor's containment count"
     },
     {
+      "id": "no-shard-is-created-with-more-coverage-than-a-start-loads",
+      "property": "a shard record is created only where its coverage pages hold at most the entries that a start loads inside its budget",
+      "transition": "Client::create_shard and Client::create of a shard record over the simulated store, and Reconciler::create_first under the shard-provisioning principal for each reach, each for a record whose pages times the entries of a page at its cap come to the ceiling, to one page more, to a cap one entry larger and to 3,670,016, the entries that fill the ceiling's table one at a time; a reservation on an empty coverage for the count loaded_within returns and for one entry more; and, for the largest sizing the plan admits, 917,504 keys, over a full journal on the simulated device, the fence and the attach's charge over a shard that create_first created at the ceiling with every page full, over one whose pages fit the store's item limit, one entry below the ceiling, and over a planted record one entry past it",
+      "invariant": "coverage_ceiling is 3,670,015, seven times 2^19 less one: the most entries for which one reservation on an empty coverage builds a table inside a fifth of the start's budget of 2^30 bytes, a table of 2^19 groups at 392 bytes a group beside the per-page vectors of 65,535 pages; loaded_within returns 13, 27 and 3,670,015 for the bytes of 2, 4 and 2^19 groups and for every byte count below the doubled table, a reservation of that count holds exactly those bytes and a reservation of one entry more holds the doubled table; a record whose pages hold the ceiling's entries is created by both client paths and by the act for each reach, and each of the three records past it is refused StoreError::Codec(CodecError::Coverage) with its own product and the ceiling, before any request and with no record stored, a single-reach record under the test build's admission of its format among them; the shard created at the ceiling, with every page full, fences into a coverage of 2^19 groups, and the warm attach's charge over it, with the arena, the endpoint and the side list, is inside the start's budget; the charges beside the coverage are inside four fifths of the budget; the planted record of one entry more fences into 2^20 groups and its charge passes the budget",
+      "job": "workspace",
+      "tests": [
+        "storage::cache::coverage::tests::loaded_within_is_the_most_entries_one_reservation_holds_within_the_bytes",
+        "storage::cache::coverage::tests::one_reservation_of_an_entry_past_the_count_passes_the_bytes",
+        "storage::store_tests::a_create_commits_only_a_shard_whose_pages_hold_at_most_the_entries_a_start_loads",
+        "failover::create_first_tests::each_record_the_store_would_refuse_is_refused_before_any_request",
+        "failover::create_first_tests::the_act_creates_a_record_whose_pages_hold_the_entries_of_the_ceiling",
+        "failover::create_first_tests::a_single_reach_record_past_the_ceiling_is_refused_under_the_admission_of_its_format",
+        "host::plan::tests::a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_starts_budget"
+      ],
+      "controls": [
+        {
+          "test": "storage::cache::coverage::tests::negative_control_entries_added_one_at_a_time_fill_the_table_one_past_the_count",
+          "violation": "one entry past the count passes the bytes"
+        }
+      ],
+      "reference": "host/plan.rs coverage_ceiling and COVERAGE_SHARE; storage/cache/coverage.rs loaded_within, capacity and Coverage::groups_for, the growth rule that Coverage::reserve uses; failover/records.rs ShardRecord::loadable and CodecError::Coverage; storage/store/client.rs, where the creation of a shard record asks loadable behind the name's check and ahead of the format's; the entry of 2026-12-26 on the coverage ceiling in docs/DECISIONS.md and step 8 of docs/runbooks/failover/RB-activation.md state the ceiling with its formula; the expected figures are worked by hand: 392 bytes a group from a control word of 8 bytes and eight slots of 48, 589,815 bytes of per-page vectors from 65,535 pages at 9 bytes, a reservation for n entries builds the least power of two of groups that hold n * 8 / 7 + 1 slots, so 2^19 groups hold up to 7 * 2^19 - 1 entries, and the products 5 * 734,003, 6 * 734,003, 5 * 734,004, 678 * 5,413 and 3,584 * 1,024; the attach's charge is the attach's own figure, Volume::attach_charge, and the case runs no warm load at that size; the pages of the record at the ceiling hold 734,003 entries each, above the store's item limit of 400 KiB, which the case raises on the simulated store for that record alone, since 3,670,015 is 5 times the prime 734,003 and no record whose pages fit the item limit has that product; the control loads one entry past the count by adding entries one at a time, which fills the table to seven eighths with no growth, and fails at the assertion that its should_panic names"
+    },
+    {
       "id": "node-list-read-fails-closed-and-closes",
       "property": "node-list-read-fails-closed-and-closes",
       "transition": "LinuxPlatform topology and its node-list reader under ordered open/read/close scripts",
