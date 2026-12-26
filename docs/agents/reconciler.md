@@ -1635,9 +1635,10 @@ two builds of one schema can carry two catalogs. A start behind a stop, a
 failure or a boot takes no reader check: it runs the file at the unit's
 path, and it is a first start only where the same change placed another
 file there. Where the evaluator holds no reader of the schema a run
-seals, the service keeps running, and `status-absent` fires only for a
-writer and zone of which the evaluator accepted a status ahead of the
-silence, so the check ahead of the install is the one guard at a zone's
+seals, the service keeps running, and `status-late` fires, and
+`status-absent` 40 s behind it, only for a writer and zone of which the
+evaluator accepted a status ahead of the silence; both rows are tickets.
+So the check ahead of the install is the one guard at a zone's
 first start. An executable
 that answers `--version` with `unknown command` and exit 2 is of a build
 earlier than that answer, and its schema is unread from the file. The one

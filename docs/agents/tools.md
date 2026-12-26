@@ -787,12 +787,12 @@ registry leaves that blob as it is.
 A recording whose header holds `again` took the rows it names over a later tree: each path of
 `again.paths` taken from the commit `again.commit`, at the blob that `again.blobs` names, or the
 head's `blobs` where `again` holds none, and each path of `again.changed` written from the
-document that holds its text. In `judge_quint/view_recorded.json` and `quint_check/run_recorded.json`
-the header's `again` is a list of such objects, one for each set of rows the recording took over a
-later tree, the set taken first standing first, and each member named here reads for each object
-of the list. The tenure model whose takeover fences every host other than the
-successor and its 21 replay traces were laid this way under the 500 tenure rows of
-`sweep_listing_recorded.json` and of `sweep_recorded.json`, the tenure rows of
+document that holds its text. A header's `again` is one such object, or a list of such objects, one
+for each set of rows the recording took over a later tree, and each member this paragraph names,
+`again.command` among them, reads for each object of a list. In `judge_quint/view_recorded.json` and
+`quint_check/run_recorded.json` the set taken first stands first. The tenure model whose takeover
+fences every host other than the successor and its 21 replay traces were laid this way under the
+500 tenure rows of `sweep_listing_recorded.json` and of `sweep_recorded.json`, the tenure rows of
 `traces_recorded.json`, `run_recorded.json` and `judge_quint/view_recorded.json` and every row of
 `tests/quint_tenure_replay_recorded.json`. The rows `the-workers-option` and
 `the-tenure-family-runs-a-case` of `tests/quint_check_command_recorded.json` took the model alone.
