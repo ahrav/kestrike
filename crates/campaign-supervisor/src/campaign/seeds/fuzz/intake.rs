@@ -132,28 +132,29 @@ pub(super) fn still(
     }
 }
 
-pub(super) fn standing_under(base: &HeldDir, path: &[&str], dir: &HeldDir) -> Result<(), Error> {
+pub(super) fn standing_under(base: &HeldDir, path: &[&str], dir: &HeldDir) -> Result<(), Unhanded> {
     let refusal = || {
         let path = path.join("/");
-        format!("{path} gives another entry than the directory the run holds")
+        let refusal = format!("{path} gives another entry than the directory the run holds");
+        Unhanded::Another(Error::Held(refusal))
     };
     let Some((name, parents)) = path.split_last() else {
-        return Err(Error::Held(refusal()));
+        return Err(refusal());
     };
     let mut parent = None;
     for name in parents {
         let above = parent.as_ref().unwrap_or(base);
-        let Some(next) = directory(above, OsStr::new(name))? else {
-            return Err(Error::Held(refusal()));
+        let Some(next) = opened_under(above, OsStr::new(name))? else {
+            return Err(refusal());
         };
         parent = Some(next);
     }
-    still(
-        parent.as_ref().unwrap_or(base),
-        OsStr::new(name),
-        dir,
-        refusal,
-    )
+    let above = parent.as_ref().unwrap_or(base);
+    match above.holds(OsStr::new(name), dir) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(refusal()),
+        Err(error) => Err(Unhanded::Fault(held(error))),
+    }
 }
 
 /// When a concurrent caller creates `name` first, `made` opens that
@@ -185,22 +186,25 @@ impl From<Unhanded> for Error {
     }
 }
 
+/// `opened_under` classifies `NotADirectory` and `ELOOP` as entry
+/// refusals (`Unhanded::Another`) and all other open errors as host
+/// faults (`Unhanded::Fault`).
+fn opened_under(dir: &HeldDir, name: &OsStr) -> Result<Option<HeldDir>, Unhanded> {
+    dir.subdirectory(name).map_err(|error| {
+        let other = error.kind() == io::ErrorKind::NotADirectory
+            || error.raw_os_error() == Some(libc::ELOOP);
+        let refusal = unopened(name, error);
+        match other {
+            true => Unhanded::Another(refusal),
+            false => Unhanded::Fault(refusal),
+        }
+    })
+}
+
 fn handed(beside: &HeldDir, name: &OsStr, job: &Job) -> Result<HeldDir, Unhanded> {
-    let artifacts = match beside.subdirectory(name) {
-        Ok(Some(artifacts)) => artifacts,
-        Ok(None) => {
-            let absent = unopened(name, io::ErrorKind::NotFound.into());
-            return Err(Unhanded::Another(absent));
-        }
-        Err(error) => {
-            let other = error.kind() == io::ErrorKind::NotADirectory
-                || error.raw_os_error() == Some(libc::ELOOP);
-            let refusal = unopened(name, error);
-            return Err(match other {
-                true => Unhanded::Another(refusal),
-                false => Unhanded::Fault(refusal),
-            });
-        }
+    let Some(artifacts) = opened_under(beside, name)? else {
+        let absent = unopened(name, io::ErrorKind::NotFound.into());
+        return Err(Unhanded::Another(absent));
     };
     let identity = artifacts.identity();
     let identity = identity.map_err(|error| Unhanded::Fault(held(error)))?;
@@ -2275,7 +2279,8 @@ impl Session<'_> {
             let failure = failure.under(self.root, &["runs", &number]);
             self.drained(&origin, &failure, pen.filter(|_| same))?;
         }
-        standing_under(self.root, &["runs", &number], &run)
+        standing_under(self.root, &["runs", &number], &run)?;
+        Ok(())
     }
 
     /// Files `failure` under the root once for each failing input while
@@ -2334,17 +2339,21 @@ impl Session<'_> {
     ///
     /// # Errors
     ///
-    /// As [`standing_under`].
+    /// `standing_run` records only entry refusals under the run's number.
     pub(super) fn standing_run(&self, run: &HeldDir) -> Result<(), Error> {
-        let number = self.number;
-        standing_under(self.root, &["runs", &number.to_string()], run)?;
-        let made = self.run.get().map(NewDir::identity);
-        if made == Some(run.identity().map_err(held)?) {
-            return Ok(());
-        }
-        Err(Error::Held(format!(
-            "runs/{number} gives another entry than the directory this run made"
-        )))
+        let number = self.number.to_string();
+        let standing = || {
+            standing_under(self.root, &["runs", &number], run)?;
+            let made = self.run.get().map(NewDir::identity);
+            let named = run.identity();
+            if made == Some(named.map_err(|error| Unhanded::Fault(held(error)))?) {
+                return Ok(());
+            }
+            Err(Unhanded::Another(Error::Held(format!(
+                "runs/{number} gives another entry than the directory this run made"
+            ))))
+        };
+        standing().map_err(|unhanded| self.unhanded(number.clone(), unhanded))
     }
 }
 

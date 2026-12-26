@@ -1508,10 +1508,12 @@ impl Session<'_> {
             return Err(Error::Held("the run already has its directory".into()));
         }
         let standing = || {
-            let run = HeldDir::open(&self.directory)
-                .map_err(|error| Error::Held(format!("runs/{number} by the root's path: {error}")));
-            run.and_then(|run| self.standing_run(&run))
-                .map_err(refusing)
+            let run = HeldDir::open(&self.directory).map_err(|error| {
+                refusing(Error::Held(format!(
+                    "runs/{number} by the root's path: {error}"
+                )))
+            })?;
+            self.standing_run(&run)
         };
         standing()?;
         pruned(&runs).map_err(held)?;
@@ -1868,7 +1870,7 @@ impl Session<'_> {
     /// [`Error::Held`] when the name gives another entry or none, and for
     /// a failed status query.
     fn standing(&self, control: &crate::store::HeldDir) -> Result<(), Error> {
-        intake::standing_under(self.root, &["control"], control)
+        Ok(intake::standing_under(self.root, &["control"], control)?)
     }
 
     /// Counts a control that ran to its end and stores the record:
@@ -1976,8 +1978,7 @@ impl Session<'_> {
             let Some((mut one, log)) = self.waited(pen, &job, slot)? else {
                 break;
             };
-            self.standing_run(&run)
-                .map_err(|refusal| self.refusing(self.number.to_string(), refusal))?;
+            self.standing_run(&run)?;
             let run_number = self.number.to_string();
             let failure = Failure::of("campaign", &run, OsStr::new(&name), &job, &one, &log)
                 .map_err(|unhanded| self.unhanded(name.clone(), unhanded))?
@@ -2075,8 +2076,7 @@ impl Session<'_> {
             let Some((mut ended, log)) = self.waited(pen, &job, slot)? else {
                 return Ok(None);
             };
-            self.standing_run(&run)
-                .map_err(|refusal| self.refusing(self.number.to_string(), refusal))?;
+            self.standing_run(&run)?;
             let number = self.number.to_string();
             let failure = Failure::of("campaign", &run, OsStr::new("merge"), &job, &ended, &log)
                 .map_err(|unhanded| self.unhanded("merge".into(), unhanded))?

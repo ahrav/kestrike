@@ -8689,9 +8689,37 @@ fn a_failure_behind_a_staging_that_aborted_beside_a_directory_at_its_name_keeps_
 }
 
 #[test]
-fn a_run_directory_the_run_did_not_make_is_refused_at_the_handoff() {
-    session!(case, plan, worker, session);
-    session.standing_run(&session.held_run().unwrap()).unwrap();
+fn a_run_directory_check_stores_another_entry_and_leaves_a_host_fault_unstored() {
+    use crate::step::{Outcome, Script, Step};
+    session!(case, plan, worker, session, locked);
+    let refused = || read(&plan.root).unwrap().unwrap().last.unwrap().refused;
+    let files = [
+        ("first-failure.input", "i"),
+        ("first-failure.claim", "a claim\n"),
+    ];
+    let kept = left(&session, "w0", &files);
+    let run = session.held_run().unwrap();
+    session.standing_run(&run).unwrap();
+    let nth = Some((Step::Open, 0, Outcome::Errno(libc::EMFILE)));
+    crate::step::install(Some(Script {
+        nth,
+        ..Default::default()
+    }));
+    let faulted = session.standing_run(&run);
+    crate::step::install(None);
+    assert!(
+        matches!(&faulted, Err(Error::Held(reason)) if reason.contains("the directory runs")),
+        "{faulted:?}"
+    );
+    drop((run, session));
+    let session = started(&plan, &worker, PEN, &locked).unwrap();
+    let keys: Vec<Value> = findings(&plan.root)
+        .iter()
+        .map(|line| line["key"].clone())
+        .collect();
+    assert_eq!(keys, ["a claim"]);
+    assert!(names(&kept).is_empty(), "{:?}", names(&kept));
+
     std::fs::rename(&session.directory, plan.root.join("aside")).unwrap();
     std::fs::create_dir(&session.directory).unwrap();
     let held = session.standing_run(&session.held_run().unwrap());
@@ -8699,6 +8727,7 @@ fn a_run_directory_the_run_did_not_make_is_refused_at_the_handoff() {
         matches!(&held, Err(Error::Held(reason)) if reason.contains("this run made")),
         "{held:?}"
     );
+    assert_eq!(refused(), [session.number.to_string()]);
 }
 
 #[test]
