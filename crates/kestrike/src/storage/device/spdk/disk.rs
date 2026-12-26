@@ -643,6 +643,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// `Authority(AdmissionError::Binding)` for a changed reread, `Identity` for the recorded identity,
     /// `KernelBinding`), each ahead of the device lock; then the lock's, `Connect` for an address the transport
     /// parse refuses, `AlreadyAttached`, and the native connect's.
+    ///
+    /// `attach_single_restart` returns `Identity(IdentityPart::Namespace)` for a namespace ID of zero or `0xFFFF_FFFF`.
     pub fn attach_single_restart(
         host: &Host,
         lock: &'l OwnerLock,
