@@ -5199,5 +5199,46 @@ fn a_confirm_that_adopts_a_publish_of_unknown_outcome_ends_the_hold_of_a_lost_un
     });
 }
 
+#[test]
+fn a_stopped_open_under_a_roll_leaves_the_end_of_a_tenure_with_a_lost_unit_to_the_roll() {
+    staged_over_a_lost_unit(|mut stage| {
+        let mut duties = capture_duties(&stage).rolling(super::roll_tests::deadline());
+        let mut ends = None;
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                if ends.is_some() {
+                    return None;
+                }
+                if !duties.roll_active() {
+                    duties.capture.as_mut().unwrap().start_at = now + VIEW_US;
+                    duties.roll_due |= duties.open == Open::Opened;
+                    return duties.turn(owner, now);
+                }
+                duties.open = Open::Stopped;
+                duties.rolling.as_mut().unwrap().capture = None;
+                let capture = duties.capture.as_mut().unwrap();
+                (capture.publish_due, capture.start_at) = (true, 0);
+                let exit = duties.capture(owner, now);
+                let refused_later = duties.capture.as_ref().unwrap().start_at == u64::MAX;
+                ends = Some((owner.replacing(), refused_later, exit));
+                ended.set(true);
+                None
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            ends,
+            Some((true, true, None)),
+            "the volume waits for its slot's replacement, the stopped open refuses every later start, and the roll keeps the tenure's end"
+        );
+    });
+}
+
 #[path = "duties_capture_side_list_tests.rs"]
 mod side_list_tests;

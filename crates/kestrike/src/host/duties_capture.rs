@@ -458,7 +458,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         if self.counts().start_at == u64::MAX {
             self.planned_pass(None, Published::Refused);
-            return self.unreplaced(owner, planned);
+            let exiting = self.roll_active() || self.restart_accepted();
+            return self.unreplaced(owner, planned || exiting);
         }
         // A planned exit under way and an accepted restart each hold the elective starts.
         if (self.roll_active() || self.restart_accepted()) && !planned {
