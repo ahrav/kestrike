@@ -363,37 +363,66 @@ fn two_timed_out_reports_fill_the_reserve_and_a_late_terminal_frees_a_buffer_for
     let deadline = volume.authority.bounds.report_deadline();
     let stale = volume.report().stale;
 
-    // What the tenure and its table show: the state, the report's refusal, the read gate's answer, the submission
-    // reading of the Report the volume holds out, the reservation commands the driver logged, the table's
-    // detached and attached reservation commands with its admission, the reserve's quarantined buffers, the
-    // volume's loss and the late terminals it counted.
+    /// What the tenure and its table show at one sample.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Shown {
+        /// `AuthorityReport::state`, `AuthorityReport::refusal` and the read gate's answer.
+        state: State,
+        refusal: Option<AuthorityRefusal>,
+        read: Result<crate::failover::serving::Token, Denial>,
+        /// The submission reading of the Report the volume holds out.
+        out: Option<u64>,
+        /// Reservation commands the driver logged; the gate logs three.
+        logged: usize,
+        /// The table's timed-out Reports that wait for their late terminals, its attached reservation commands
+        /// and its admission.
+        detached: u32,
+        attached: u32,
+        admission: Admission,
+        /// The reserve's quarantined buffers.
+        quarantined: u32,
+        /// Whether the volume is lost, and the late terminals it counted since the gate.
+        lost: bool,
+        late: u64,
+    }
     let shown = |volume: &super::Volume<'_, '_, _, _>| {
         let report = volume.authority_report();
         let table = volume.table.report();
-        (
-            (
-                report.state,
-                report.refusal,
-                volume.admit_authority(Operation::Read, Some(token)),
-            ),
-            volume.authority.report.map(|(_, _, at)| at),
-            registry.borrow().log.len(),
-            (table.abandoned, table.reservations, table.admission),
-            arena.report(PoolKind::Reservation).quarantined,
-            volume.lost,
-            volume.report().stale - stale,
-        )
+        Shown {
+            state: report.state,
+            refusal: report.refusal,
+            read: volume.admit_authority(Operation::Read, Some(token)),
+            out: volume.authority.report.map(|(_, _, at)| at),
+            logged: registry.borrow().log.len(),
+            detached: table.abandoned,
+            attached: table.reservations,
+            admission: table.admission,
+            quarantined: arena.report(PoolKind::Reservation).quarantined,
+            lost: volume.lost,
+            late: volume.report().stale - stale,
+        }
     };
-    let serving = (State::Serving, None, Ok(token));
-    let refusing = (
-        State::Serving,
-        Some(AuthorityRefusal::ReportTimeout),
-        Err(Denial::WindowExpired),
-    );
-    let open = Admission::Open;
+    let serving = Shown {
+        state: State::Serving,
+        refusal: None,
+        read: Ok(token),
+        out: None,
+        logged: 3,
+        detached: 0,
+        attached: 0,
+        admission: Admission::Open,
+        quarantined: 0,
+        lost: false,
+        late: 0,
+    };
+    let refusing = Shown {
+        refusal: Some(AuthorityRefusal::ReportTimeout),
+        read: Err(Denial::WindowExpired),
+        ..serving
+    };
     assert_eq!(
         shown(&volume),
-        (serving, None, 3, (0, 0, open), 0, false, 0),
+        serving,
         "premise: the tenure serves reads behind the gate's three commands"
     );
 
@@ -401,17 +430,29 @@ fn two_timed_out_reports_fill_the_reserve_and_a_late_terminal_frees_a_buffer_for
     let first = 10 + period;
     time.set(first);
     ticks(&mut volume, &control, 1);
+    let out = Shown {
+        out: Some(first),
+        logged: 4,
+        attached: 1,
+        ..serving
+    };
     assert_eq!(
         shown(&volume),
-        (serving, Some(first), 4, (0, 1, open), 0, false, 0),
+        out,
         "premise: the first periodic Report is out and its terminal withheld"
     );
     let timed = first + deadline + 1;
     time.set(timed);
     ticks(&mut volume, &control, 1);
+    let one = Shown {
+        logged: 4,
+        detached: 1,
+        quarantined: 1,
+        ..refusing
+    };
     assert_eq!(
         shown(&volume),
-        (refusing, None, 4, (1, 0, open), 1, false, 0),
+        one,
         "the first Report timed out: the window closed, the state stands, and the table keeps the Report's \
          slot and its quarantined buffer"
     );
@@ -420,15 +461,26 @@ fn two_timed_out_reports_fill_the_reserve_and_a_late_terminal_frees_a_buffer_for
     let second = timed + 1;
     time.set(second);
     ticks(&mut volume, &control, 1);
+    let both = Shown {
+        out: Some(second),
+        logged: 5,
+        attached: 1,
+        ..one
+    };
     assert_eq!(
         shown(&volume),
-        (refusing, Some(second), 5, (1, 1, open), 1, false, 0),
+        both,
         "the second Report went out on the other buffer"
     );
     let full = second + deadline + 1;
     time.set(full);
     ticks(&mut volume, &control, 1);
-    let filled = (refusing, None, 5, (2, 0, open), 2, false, 0);
+    let filled = Shown {
+        logged: 5,
+        detached: 2,
+        quarantined: 2,
+        ..refusing
+    };
     assert_eq!(
         shown(&volume),
         filled,
@@ -457,9 +509,18 @@ fn two_timed_out_reports_fill_the_reserve_and_a_late_terminal_frees_a_buffer_for
     registry.borrow_mut().budget = Some(1);
     let closed = volume.authority.machine.window_start();
     ticks(&mut volume, &control, 1);
+    let freed = Shown {
+        out: Some(third),
+        logged: 6,
+        detached: 1,
+        attached: 1,
+        quarantined: 1,
+        late: 1,
+        ..refusing
+    };
     assert_eq!(
         shown(&volume),
-        (refusing, Some(third), 6, (1, 1, open), 1, false, 1),
+        freed,
         "the first Report's late terminal freed its slot and buffer, and the next Report went out at once"
     );
     assert_eq!(
@@ -476,9 +537,14 @@ fn two_timed_out_reports_fill_the_reserve_and_a_late_terminal_frees_a_buffer_for
         Some(third),
         "the third Report's terminal, inside its deadline, renewed the window from its submission"
     );
+    let renewed = Shown {
+        logged: 6,
+        late: 2,
+        ..serving
+    };
     assert_eq!(
         shown(&volume),
-        (serving, None, 6, (0, 0, open), 0, false, 2),
+        renewed,
         "the read gate admits again, and the second Report's late terminal ended the last detached custody"
     );
     volume.close();

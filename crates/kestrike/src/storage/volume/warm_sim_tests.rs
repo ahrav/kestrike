@@ -2290,24 +2290,21 @@ fn at_the_live_transfer_target<R>(
     named: NamedCheckpoint,
     body: impl for<'s, 'a> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, 'a>, &SimControl) -> R,
 ) -> R {
-    at_a_live_transfer_target(storage(1), |_| {}, media, named, body)
+    at_a_live_transfer_target(storage(1), &shard_store(named, false), media, body)
 }
 
-/// [`at_the_live_transfer_target`] whose target attaches `storage`, over a shard's store that `acknowledged` changed
-/// ahead of A's transfer: what A recorded there while it owned the shard.
+/// [`at_the_live_transfer_target`] whose target attaches `storage`, over the shard's store `records` as A holds it
+/// ahead of its transfer: the record names A's checkpoint, with whatever else A recorded while it owned the shard.
 fn at_a_live_transfer_target<R>(
     storage: Storage<TestPlatform>,
-    acknowledged: impl FnOnce(&Shared),
+    records: &Shared,
     media: &Media,
-    named: NamedCheckpoint,
     body: impl for<'s, 'a> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, 'a>, &SimControl) -> R,
 ) -> R {
     use crate::failover::reconcile::StandbyGate;
     use crate::storage::Session;
     use crate::storage::store::{Key, Outgoing};
-    let records = shard_store(named, false);
-    acknowledged(&records);
-    let mut owner = client(&records);
+    let mut owner = client(records);
     let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
     let session = Session::activate(owner.bump(&read).unwrap()).unwrap();
     let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
@@ -2325,7 +2322,7 @@ fn at_a_live_transfer_target<R>(
         shard(),
         crate::failover::takeover::tests::holder_of(c_host()),
     )
-    .run(&mut client(&records), &stored_c(), &mut card)
+    .run(&mut client(records), &stored_c(), &mut card)
     .expect("C's restart reaches its fencing boundary");
     assert!(restarted.lineage(), "C's restart took the lineage arm");
     assert_eq!(card.preempted, [restart_tests::own().key]);
@@ -2541,8 +2538,8 @@ const WIDE: u8 = 61;
 /// recorded attempt then lands at its own address; without, the target's own attempt lands there a second time.
 /// Returns each read that failed its rule: every object of the cut but the invalidated one delivers its own bytes,
 /// the replaced object the bytes of the cut, and the invalidated object misses; the target's object delivers its own
-/// bytes whole, or, once A's write lies on its second unit, only the chunks that end ahead of that unit, and its read
-/// ends at the first chunk on it.
+/// bytes whole, or, once A's write lies on its second unit, no byte: the object's first chunk reaches into that unit,
+/// and the read ends at that chunk's checksum.
 fn a_held_write_on_a_later_unit_of_the_target_s_extent(late: bool) -> Vec<String> {
     let old = |n: u8| [&key(n)[..4], &[n; 40][..]].concat();
     let (a, replacement) = tenure_replacing(
@@ -2571,102 +2568,80 @@ fn a_held_write_on_a_later_unit_of_the_target_s_extent(late: bool) -> Vec<String
     assert_ne!(below, key(REPLACED));
     let media = a.media.clone();
     let wide = storage_changed(|config| config.body_cap = 3 * IO_UNIT);
-    let invalidate = |records: &Shared| acknowledged_invalidation(records, below);
-    at_a_live_transfer_target(
-        wide,
-        invalidate,
-        &media,
-        a.named,
-        |storage, volume, control| {
-            let mut failures = Vec::new();
-            assert_eq!(
-                volume.recovery_report().warm.omitted,
-                1,
-                "premise: the target's load omits the invalidated object"
-            );
-            let own = Suffix {
-                session: volume.authority.session().get(),
-                start: 0,
-                certified: 0,
-                end: 8,
-            };
-            let open = (SUFFIX_LIMITS, &layout());
-            let opened =
-                storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
-            assert_eq!(opened, Ok(true), "the target's suffix opens");
-            control.record_attempts();
-            let body = vec![WIDE; 2 * IO_UNIT];
-            fill(storage, volume, control, &key(WIDE), &body, u64::MAX)
-                .expect("the target publishes its own object");
-            let mut reader = storage.register().unwrap();
-            let lease = lookup(&mut reader, &key(WIDE), 4).expect("the target's object is indexed");
-            let locator = storage.live_pool().unwrap().records()[lease.id().slot_index()].locator();
-            let first = prefix() + locator.start_unit();
-            assert_eq!(
-                (first + 1, locator.len_units()),
-                (u64::from(unit), 3),
-                "premise: the target's extent of three units takes the unit A's held write names as its second"
-            );
-            let own_attempt = (control.attempts().into_iter())
-                .find(|attempt| attempt.covers(u64::from(unit)))
-                .expect("premise: the target's device recorded its write of that unit");
-            assert!(
-                !held.covers(first) && held.covers(u64::from(unit)),
-                "premise: A's attempt lies behind the extent's first unit"
-            );
-            let landed = if late { &held } else { &own_attempt };
-            let before = media.borrow()[at..at + IO_UNIT].to_vec();
-            landed.land(&media);
-            assert_eq!(
-                media.borrow()[at..at + IO_UNIT] != before[..],
-                late,
-                "premise: A's attempt changes the unit and the target's own leaves it"
-            );
-            for entry in &a.entries {
-                let n = (1..=u8::MAX).find(|&n| key(n) == entry.key).unwrap();
-                match lookup(&mut reader, &entry.key, 4) {
-                    Ok(lease) => {
-                        let delivered = read_back(volume, control, &lease);
-                        if (delivered.status, &delivered.bytes) != (ReadStatus::Complete, &old(n)) {
-                            failures.push(format!(
-                                "object {n} of the cut read {:?} with {:?}",
-                                delivered.status, delivered.bytes
-                            ));
-                        }
+    let records = shard_store(a.named, false);
+    acknowledged_invalidation(&records, below);
+    at_a_live_transfer_target(wide, &records, &media, |storage, volume, control| {
+        let mut failures = Vec::new();
+        assert_eq!(
+            volume.recovery_report().warm.omitted,
+            1,
+            "premise: the target's load omits the invalidated object"
+        );
+        let session = volume.authority.session().get();
+        super::suffix_sim_tests::record_changes(storage, session, &layout());
+        control.record_attempts();
+        let body = vec![WIDE; 2 * IO_UNIT];
+        fill(storage, volume, control, &key(WIDE), &body, u64::MAX)
+            .expect("the target publishes its own object");
+        let mut reader = storage.register().unwrap();
+        let lease = lookup(&mut reader, &key(WIDE), 4).expect("the target's object is indexed");
+        let locator = storage.live_pool().unwrap().records()[lease.id().slot_index()].locator();
+        assert_eq!(
+            (prefix() + locator.start_unit() + 1, locator.len_units()),
+            (u64::from(unit), 3),
+            "premise: the target's extent of three units takes the unit A's held write names as its second"
+        );
+        let own_attempt = (control.attempts().into_iter())
+            .find(|attempt| attempt.covers(u64::from(unit)))
+            .expect("premise: the target's device recorded its write of that unit");
+        let landed = if late { &held } else { &own_attempt };
+        let before = media.borrow()[at..at + IO_UNIT].to_vec();
+        landed.land(&media);
+        assert_eq!(
+            media.borrow()[at..at + IO_UNIT] != before[..],
+            late,
+            "premise: A's attempt changes the unit and the target's own leaves it"
+        );
+        for entry in &a.entries {
+            let n = (1..=u8::MAX).find(|&n| key(n) == entry.key).unwrap();
+            match lookup(&mut reader, &entry.key, 4) {
+                Ok(lease) => {
+                    let delivered = read_back(volume, control, &lease);
+                    if (delivered.status, &delivered.bytes) != (ReadStatus::Complete, &old(n)) {
+                        failures.push(format!(
+                            "object {n} of the cut read {:?} with {:?}",
+                            delivered.status, delivered.bytes
+                        ));
                     }
-                    Err(LookupError::Missing) if entry.key == below => {}
-                    Err(other) => failures.push(format!("object {n} of the cut: {other:?}")),
                 }
+                Err(LookupError::Missing) if entry.key == below => {}
+                Err(other) => failures.push(format!("object {n} of the cut: {other:?}")),
             }
-            let delivered = read_back(volume, control, &lease);
-            let own_bytes = [&key(WIDE)[..4], &body[..]].concat();
-            let ruled = match late {
-                true => {
-                    matches!(delivered.status, ReadStatus::ChunkMismatch { .. })
-                        && delivered.bytes.len() < own_bytes.len()
-                        && own_bytes.starts_with(&delivered.bytes)
-                }
-                false => delivered.status == ReadStatus::Complete && delivered.bytes == own_bytes,
-            };
-            if !ruled {
-                failures.push(format!(
-                    "the target's object read {:?} with {} bytes, of which {} are its own prefix",
-                    delivered.status,
-                    delivered.bytes.len(),
-                    (delivered.bytes.iter().zip(&own_bytes))
-                        .take_while(|(read, own)| read == own)
-                        .count()
-                ));
-            }
-            failures
-        },
-    )
+        }
+        let delivered = read_back(volume, control, &lease);
+        let own_bytes = [&key(WIDE)[..4], &body[..]].concat();
+        let expected = match late {
+            true => (ReadStatus::ChunkMismatch { index: 0 }, &[][..]),
+            false => (ReadStatus::Complete, &own_bytes[..]),
+        };
+        if (delivered.status, &delivered.bytes[..]) != expected {
+            failures.push(format!(
+                "the target's object read {:?} with {} bytes, of which the first {} are its own",
+                delivered.status,
+                delivered.bytes.len(),
+                (delivered.bytes.iter().zip(&own_bytes))
+                    .take_while(|(read, own)| read == own)
+                    .count()
+            ));
+        }
+        failures
+    })
 }
 
 /// `NoPredecessorEffectAfterFB` for the transfer target, for a held write of the predecessor that lands on a unit
 /// other than the first of an extent the target's fill of several units reused: the header on the extent's first
-/// unit still checks, the read hands off only chunks of the target's own bytes and ends at the checksum of the first
-/// chunk that holds a byte of the landed unit, so no byte of the late write is exposed, and every object of the cut
+/// unit still checks, the checksum of the object's first chunk, which reaches into the landed unit, does not, and
+/// the read ends there with no byte handed off, so no byte of the late write is exposed, and every object of the cut
 /// keeps its own bytes. The sibling that lands the target's own attempt again serves the object whole.
 #[test]
 fn a_write_the_owner_issued_before_its_withdrawal_lands_on_a_later_unit_of_the_target_s_extent_and_no_byte_of_it_is_read()

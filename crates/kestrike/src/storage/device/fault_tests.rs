@@ -555,6 +555,7 @@ tagged_faults! {
     Short => [Read, Write], [Fault::Short { units: 1 }, WHOLE_SHORT];
     LandedStatus => [Write], [
         Fault::LandedStatus(DeviceStatus::Kernel(-libc::EIO)),
+        Fault::LandedStatus(DeviceStatus::Kernel(LEN as i32 / 4)),
         Fault::LandedStatus(DeviceStatus::Nvme(0x0004)),
     ];
     CorruptSuccess => [Read, Write], [Fault::CorruptSuccess];

@@ -517,10 +517,11 @@ fn a_landed_status_is_refused_with_a_status_that_classifies_as_success_and_on_a_
             Some(facts) => attached(&media(CAPACITY), facts),
             None => sim(config(Mode::Direct)),
         };
-        let (write, read) = (
+        let (mut write, read) = (
             arena.acquire(PoolKind::ReceiveWrite).unwrap(),
             arena.acquire(PoolKind::ReadResponse).unwrap(),
         );
+        write.bytes_mut().fill(0xE7);
         submit(&mut disk, Operation::Write, 1, unit, &write).unwrap();
         submit(&mut disk, Operation::Read, 2, unit, &read).unwrap();
         let (draw, events) = (control.peek_rng(), control.events());
@@ -547,24 +548,25 @@ fn a_landed_status_is_refused_with_a_status_that_classifies_as_success_and_on_a_
         let mut picked = pick(&mut disk, 2).0;
         picked.sort_by_key(|completion| completion.token.raw());
         assert_eq!(
-            picked
-                .iter()
-                .map(|completion| (completion.token, completion.status.classify(UNIT)))
-                .collect::<Vec<_>>(),
-            [1, 2].map(|raw| (token(raw), Classification::Success)),
-            "each refused command carries no fault and completes with success"
+            picked,
+            [1, 2].map(|raw| Completion {
+                token: token(raw),
+                status: DeviceStatus::Nvme(0x0001)
+            }),
+            "each refused command carries no fault and completes with the device's own success"
         );
-        assert!(
-            control.device(0, UNIT as usize) == write.bytes()[..UNIT as usize],
+        assert_eq!(
+            control.device(0, UNIT as usize),
+            vec![0xE7; UNIT as usize],
             "the refused write executes whole"
         );
         drop((write, read));
     }
 }
 
-/// Beside the landed status a qualified write refuses a torn and a short landing by name, as it did: the landing
-/// rule allows all old or all new bytes behind an error status and no part of the write. The same command then
-/// admits the landed status, which is its one fault and lands the write whole behind its failure.
+/// Beside the landed status a qualified write refuses a torn and a short landing by name: the landing rule allows
+/// all old or all new bytes behind an error status and no part of the write. The same command then admits the
+/// landed status, and no admission or refusal moved a byte.
 #[test]
 fn a_torn_or_short_landing_on_a_qualified_write_stays_refused_beside_the_landed_status() {
     let arena = arena();
@@ -580,28 +582,14 @@ fn a_torn_or_short_landing_on_a_qualified_write_stays_refused_beside_the_landed_
             "{fault:?}"
         );
     }
-    let failure = DeviceStatus::Nvme(0x0004);
     assert_eq!(
-        control.try_fault(token(1), Fault::LandedStatus(failure)),
+        control.try_fault(token(1), Fault::LandedStatus(DeviceStatus::Nvme(0x0004))),
         Ok(())
     );
-    assert_eq!(
-        control.try_fault(token(1), Fault::TornWrite { sectors: 8 }),
-        refused(ScriptReason::Faulted(token(1))),
-        "the landed status is the command's one fault"
-    );
     assert_eq!(control.device(0, UNIT as usize), vec![0; UNIT as usize]);
-    control.tick(u32::MAX);
-    assert_eq!(control.device(0, UNIT as usize), vec![0xE7; UNIT as usize]);
-    assert_eq!(
-        pick(&mut disk, 1).0,
-        [Completion {
-            token: token(1),
-            status: failure
-        }]
-    );
     control.set_quiesce(QuiesceMode::Reset);
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    drop(buffer);
 }
 
 /// How the predecessor's device moves while the contract's first half runs.

@@ -279,7 +279,7 @@ pub(crate) const CAUSES: [Cause; 35] = [
         "write error over all new bytes",
         Device::Table(LANDED_STATUS),
         "the cluster's device faults carry no rate for it, so no cluster shape draws one: a drawn write error attaches the no-byte status, the other outcome the landing rule allows behind an error status on a qualified range, and the device's and the bootstrap's cases script this one",
-        "`net::world_tests::cluster::DeviceFaults`; the `storage::device::profile` module documentation (landing rule); the fault table of the `storage::device::sim` module documentation, row `Error status, all new bytes`",
+        "`net::world_tests::cluster::DeviceFaults`; the `storage::device::profile` module documentation (landing rule); the fault table of the `storage::device::sim` module documentation, row `Error status, all new bytes`; the `storage::device::persistence_tests` module; `storage::volume::bootstrap_tests::a_reset_write_that_fails_over_all_new_bytes_retries_at_its_slot_and_the_volume_opens`",
     ),
     undrawn(
         "short count",

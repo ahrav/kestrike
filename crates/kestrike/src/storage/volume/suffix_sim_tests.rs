@@ -54,7 +54,7 @@ use super::sim_tests::{
     PREFIX, SUFFIX_LIMITS, cold, cold_under, layout, load, predecessor_session, shard_store_with,
     storage, takeover, tenure,
 };
-use super::tests::{live, read_or_miss, tick, units};
+use super::tests::{live, read_or_miss, resident, tick, units};
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::retire::Target as Own;
@@ -2907,6 +2907,35 @@ fn published_pass<'s, D: Disk>(
     record
 }
 
+/// The successor's first own change: it fills [`SUCCESSORS`], which missed, the fill is acknowledged, and the
+/// media hold its INSERT as the one block of the successor's suffix, whose first LSN is `start`.
+fn successor_fill<'s, D: Disk>(
+    storage: &'s Storage<TestPlatform>,
+    (volume, control): (
+        &mut super::super::Volume<'s, '_, TestPlatform, D>,
+        &SimControl,
+    ),
+    (media, start): (&super::super::super::device::sim::Media, u64),
+) {
+    use super::sim_tests::{fill_beside, range_records};
+    let successor = volume.authority.session().get();
+    let own_key = key(SUCCESSORS);
+    let refilled = fill_beside(storage, volume, control, &own_key, (&own_key, &REFILL));
+    assert_eq!(
+        refilled,
+        (Some(LookupError::Missing), Ok(())),
+        "premise: the successor's own fill is acknowledged"
+    );
+    settle(storage, volume, control);
+    serve(storage);
+    let durable = storage.with_suffix(|log| log.durable()).unwrap();
+    let written = range_records(&media.borrow(), successor, start..durable);
+    assert!(
+        matches!(&written[..], [Record::Insert(entry)] if entry.key == own_key),
+        "premise: the successor's suffix holds, on the media, the INSERT of its own fill: {written:?}"
+    );
+}
+
 /// What the successor of one late-last-block history showed, in plain values that the test judges once the
 /// fixtures are gone.
 #[derive(Debug)]
@@ -2915,20 +2944,23 @@ struct LateLast {
     loaded: [Option<Vec<u8>>; 3],
     landed: [Option<Vec<u8>>; 3],
     /// The blocks of the first two LSNs of the successor's own suffix as the media holds them behind its second
-    /// fill, `None` for a unit that does not decode as that block, whether that fill was acknowledged, and what the
+    /// fill, `None` for a unit that does not decode as that block, that fill's lookup and outcome, and what the
     /// successor's two keys then served.
     suffix: [Option<Vec<Record>>; 2],
-    refilled: bool,
+    refilled: (
+        Option<LookupError>,
+        Result<(), super::sim_tests::FillRefused>,
+    ),
     own: [Option<Vec<u8>>; 2],
-    /// The session of the checkpoint the store's record names behind the successor's pass, and the keys its units
-    /// hold on the media, in order.
-    named: u64,
+    /// The keys the units of the checkpoint the successor published behind the landing hold on the media.
     checkpoint: Vec<[u8; 32]>,
 }
 
 /// The last suffix block of a tenure, held at the device, lands after the next tenure's warm load has ended. What
-/// this history holds is what that next tenure does behind the landing; what a later warm load applies from the
-/// late block is no claim of it, and
+/// this history holds is what that next tenure does behind the landing, under NoPredecessorEffectAfterFB of
+/// `failover::restart`: the block stands at or above the end that load's tenure certifies, and the tenure serves
+/// and records behind the landing as it did ahead of it. What a later warm load
+/// applies from the late block is no claim of this history, and
 /// [`a_predecessors_block_that_lands_after_its_successors_load_is_not_applied_by_the_next_load`] holds that.
 ///
 /// 1. A tenure over an open suffix turns its device's recording of write attempts on, publishes the bystander and
@@ -2944,7 +2976,9 @@ struct LateLast {
 ///    in its suffix on the media, and publishes a checkpoint of its resident set through the store double.
 ///
 /// Steps 1 to 4 are premises, which the history asserts as it runs. The returned value is what the successor read
-/// at step 3 and what step 5 read.
+/// at step 3 and what step 5 read. Step 5 also judges through its helpers: a read that does not complete, a pass
+/// that does not publish and a checkpoint unit that does not decode stop the history there, and each such stop
+/// is a failure of what the history holds.
 fn late_last_block(lands: bool) -> LateLast {
     use super::super::super::publication_tests::{DEADLINE, filled};
     use super::super::super::publish_tests::{TRIES, budget};
@@ -3036,21 +3070,7 @@ fn late_last_block(lands: bool) -> LateLast {
             let loaded = keys.map(|n| served(storage, volume, control, &key(n)));
             let (mut possible, start) = follow_on(storage, volume, &records);
             let successor = volume.authority.session().get();
-            let own_key = key(SUCCESSORS);
-            let refilled = fill_beside(storage, volume, control, &own_key, (&own_key, &REFILL));
-            assert_eq!(
-                refilled,
-                (Some(LookupError::Missing), Ok(())),
-                "premise: the successor's own fill is acknowledged"
-            );
-            settle(storage, volume, control);
-            serve(storage);
-            let durable = storage.with_suffix(|log| log.durable()).unwrap();
-            let written = range_records(&media.borrow(), successor, start..durable);
-            assert!(
-                matches!(&written[..], [Record::Insert(entry)] if entry.key == own_key),
-                "premise: the successor's suffix holds, on the media, the INSERT of its own fill: {written:?}"
-            );
+            successor_fill(storage, (&mut *volume, control), (&media, start));
 
             // Step 4.
             if lands {
@@ -3066,7 +3086,7 @@ fn late_last_block(lands: bool) -> LateLast {
             // Step 5.
             let landed = keys.map(|n| served(storage, volume, control, &key(n)));
             let other = key(OTHER);
-            let filled = fill_beside(storage, volume, control, &other, (&other, &[OTHER; 40]));
+            let refilled = fill_beside(storage, volume, control, &other, (&other, &[OTHER; 40]));
             settle(storage, volume, control);
             serve(storage);
             let suffix = [start, start + 1].map(|lsn| {
@@ -3081,9 +3101,8 @@ fn late_last_block(lands: bool) -> LateLast {
                 loaded,
                 landed,
                 suffix,
-                refilled: filled == (Some(LookupError::Missing), Ok(())),
+                refilled,
                 own,
-                named: named.session,
                 checkpoint: checkpoint.iter().map(|entry| entry.key).collect(),
             }
         },
@@ -3113,7 +3132,7 @@ fn a_predecessors_last_block_that_lands_after_its_successors_load_changes_nothin
         assert!(
             inserts(&seen.suffix[0], SUCCESSORS)
                 && inserts(&seen.suffix[1], OTHER)
-                && seen.refilled
+                && seen.refilled == (Some(LookupError::Missing), Ok(()))
                 && seen.own == own.map(|(n, body)| Some(bytes(&key(n), body))),
             "lands {lands}: the successor's own suffix goes on: the block it wrote ahead of the landing stands \
              on the media, its later fill is acknowledged with its INSERT in the next block, and both keys are \
@@ -3124,10 +3143,9 @@ fn a_predecessors_last_block_that_lands_after_its_successors_load_changes_nothin
         resident.sort();
         written.sort();
         assert_eq!(
-            (seen.named != predecessor_session().get(), written),
-            (true, resident),
-            "lands {lands}: the successor's checkpoint goes on: the record names its pass, whose units hold \
-             its four resident objects: {seen:?}"
+            written, resident,
+            "lands {lands}: the successor's checkpoint goes on: the units of the pass it published hold its \
+             four resident objects: {seen:?}"
         );
     }
 }
@@ -3136,9 +3154,11 @@ fn a_predecessors_last_block_that_lands_after_its_successors_load_changes_nothin
 /// tests judge once the fixtures are gone.
 #[derive(Debug)]
 struct LaterLoad {
-    /// How the third tenure's warm load ended, and the checkpoint units its report counts failed.
+    /// How the third tenure's warm load ended, the checkpoint units its report counts failed, and the entries
+    /// its pool then holds resident.
     outcome: MetadataOutcome,
     failed_units: u32,
+    resident: usize,
     /// What its lookups of the member, of the bystander and of the successor's own key gave, `None` when the load
     /// did not end open.
     member: Option<Looked>,
@@ -3166,6 +3186,7 @@ fn later_load(
             let mut seen = LaterLoad {
                 outcome: volume.metadata_outcome(),
                 failed_units: volume.recovery_report().warm.failed_units,
+                resident: resident(storage),
                 member: None,
                 bystander: None,
                 own: None,
@@ -3174,6 +3195,7 @@ fn later_load(
                 return seen;
             }
             live(storage, volume);
+            seen.resident = resident(storage);
             let mut reader = storage.register().unwrap();
             let mut looked = |n: u8| {
                 let lease = lookup(&mut reader, &key(n), 4);
@@ -3192,7 +3214,10 @@ fn later_load(
 /// A recorded attempt of a tenure on a block of its suffix lands again over a block the next tenure's own suffix
 /// has written since. The first tenure's suffix spans the layout's whole delta region, so the suffix that follows
 /// it starts on the unit of the first tenure's block of LSN 0, which lies below the cut of the first tenure's
-/// checkpoint and which no replay reads again.
+/// checkpoint and which no replay reads again. The property is CHECK-BEFORE-APPLY of
+/// `storage::recovery::delta_replay` with row `block-header` of the corruption classes of `storage::recovery`: a
+/// block applies only behind its identity check, and a unit that holds a block of another session and LSN is a
+/// hole of the suffix that is read there.
 ///
 /// 1. A tenure over an open suffix of the region's length turns its device's recording of write attempts on and
 ///    publishes the member, whose INSERT seals and lands as the block of LSN 0: a recorded attempt, which the
@@ -3207,7 +3232,7 @@ fn later_load(
 /// Steps 1 to 3 are premises, which the history asserts as it runs. The returned value is what the third tenure
 /// read.
 fn reused_block(lands: bool) -> LaterLoad {
-    use super::sim_tests::{block_unit, fill_beside, range_records, region, whole_block_records};
+    use super::sim_tests::{block_unit, range_records, region, whole_block_records};
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let end = region();
@@ -3284,22 +3309,7 @@ fn reused_block(lands: bool) -> LaterLoad {
                 (end, DELTA),
                 "premise: the successor's suffix starts on the unit of the first tenure's block of LSN 0"
             );
-            let successor = volume.authority.session().get();
-            let own_key = key(SUCCESSORS);
-            let refilled = fill_beside(storage, volume, control, &own_key, (&own_key, &REFILL));
-            assert_eq!(
-                refilled,
-                (Some(LookupError::Missing), Ok(())),
-                "premise: the successor's own fill is acknowledged"
-            );
-            settle(storage, volume, control);
-            serve(storage);
-            let durable = storage.with_suffix(|log| log.durable()).unwrap();
-            let landed = range_records(&media.borrow(), successor, start..durable);
-            assert!(
-                matches!(&landed[..], [Record::Insert(entry)] if entry.key == own_key),
-                "premise: the successor's suffix holds, on that unit, the INSERT of its own fill: {landed:?}"
-            );
+            successor_fill(storage, (&mut *volume, control), (&media, start));
 
             // Step 3.
             if lands {
@@ -3343,23 +3353,31 @@ fn an_earlier_tenures_block_that_lands_over_a_block_of_the_next_tenures_suffix_i
             "lands {lands}: the third tenure applies no INSERT of the first tenure's block, so the member \
              serves its replacement: {seen:?}"
         );
-        let own = match lands {
-            true => Some(Err(LookupError::Missing)),
-            false => Some(Ok((ReadStatus::Complete, bytes(&key(SUCCESSORS), &REFILL)))),
+        let (resident, own) = match lands {
+            true => (4, Some(Err(LookupError::Missing))),
+            false => (
+                5,
+                Some(Ok((ReadStatus::Complete, bytes(&key(SUCCESSORS), &REFILL)))),
+            ),
         };
         assert_eq!(
-            seen.own, own,
-            "lands {lands}: the successor's key is restored from its block alone: {seen:?}"
+            (seen.resident, &seen.own),
+            (resident, &own),
+            "lands {lands}: the third tenure holds the four objects of the checkpoint and, from the successor's \
+             block alone, the successor's key: {seen:?}"
         );
     }
 }
 
 /// A recorded attempt of a tenure on a unit of one of its checkpoints lands again over a unit the next tenure's
-/// own checkpoint has written since.
+/// own checkpoint has written since. The property is rows `header-identity` and `unit-header` of the corruption
+/// classes of `storage::recovery`: a unit of another capture and session adds no row and is listed as failed, and
+/// the attach refuses `Unloadable(StaleWrite)` when the failed data units left no whole entry of the slot.
 ///
 /// 1. A tenure over an open suffix turns its device's recording of write attempts on, publishes the bystander and
 ///    the member, and publishes a first checkpoint of both through the store double. The device recorded the write
-///    of that checkpoint's data unit, which holds both rows, as an attempt, which the history asserts.
+///    of that checkpoint's data unit as an attempt, whose bytes are the unit the media hold and whose slot decodes
+///    to both rows, which the history asserts.
 /// 2. The tenure publishes a replacement of the member and a second checkpoint, which takes another slot and which
 ///    the record then names. No checkpoint the record names from here on holds the member's first entry.
 /// 3. The tenure is lost. The standby takes the volume over, loads warm, records its own suffix and publishes
@@ -3371,6 +3389,7 @@ fn an_earlier_tenures_block_that_lands_over_a_block_of_the_next_tenures_suffix_i
 /// Steps 1 to 4 are premises, which the history asserts as it runs. The returned value is what the third tenure
 /// read.
 fn reused_checkpoint_unit(lands: bool) -> LaterLoad {
+    use super::sim_tests::checkpoint_entries;
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
@@ -3407,6 +3426,15 @@ fn reused_checkpoint_unit(lands: bool) -> LaterLoad {
         (stale.start, stale.bytes.len(), earlier.units),
         (at as u64, IO_UNIT, 2),
         "premise: the recorded attempt is the one data unit of the first checkpoint"
+    );
+    let mut rows: Vec<[u8; 32]> = (checkpoint_entries(&storage, &media, (shard(), earlier)).iter())
+        .map(|entry| entry.key)
+        .collect();
+    rows.sort();
+    assert!(
+        media.borrow()[at..at + IO_UNIT] == stale.bytes[..]
+            && rows == [key(BYSTANDER), key(REPLACED)],
+        "premise: the attempt's bytes are the data unit of the first checkpoint, which holds both rows: {rows:?}"
     );
 
     // Step 2.
@@ -3448,12 +3476,11 @@ fn reused_checkpoint_unit(lands: bool) -> LaterLoad {
                  the member's first entry"
             );
             let (mut possible, _) = follow_on(storage, volume, &records);
-            let own = (0..3)
-                .map(|_| {
-                    published_pass(storage, (&mut *volume, control), (&records, &mut possible))
-                })
-                .filter_map(|record| record.checkpoint)
-                .find(|named| named.slot == earlier.slot);
+            let own = (0..3).find_map(|_| {
+                let record =
+                    published_pass(storage, (&mut *volume, control), (&records, &mut possible));
+                record.checkpoint.filter(|named| named.slot == earlier.slot)
+            });
             let successor = volume.authority.session().get();
             assert!(
                 matches!(own, Some(named) if named.session == successor && named.units == 2),
@@ -3469,6 +3496,10 @@ fn reused_checkpoint_unit(lands: bool) -> LaterLoad {
             // Step 4.
             if lands {
                 stale.land(&media);
+                assert!(
+                    media.borrow()[at..at + IO_UNIT] == stale.bytes[..],
+                    "premise: the unit holds the first tenure's data unit again"
+                );
             }
         },
     );
@@ -3479,34 +3510,35 @@ fn reused_checkpoint_unit(lands: bool) -> LaterLoad {
 
 /// A recorded attempt of an earlier tenure on a checkpoint unit that lands over a unit the next tenure's own
 /// checkpoint has written since gives a later load no row: the third tenure's load counts the landed unit failed
-/// and, since that unit held every row of the slot, refuses the slot whole as a stale write, so the member, whose
-/// first entry the landed unit names and the successor never held, is not live, and no other entry is. The sibling
-/// with no landing restores both objects of the successor's checkpoint.
+/// and, since that unit held every row of the slot, refuses the slot whole as a stale write and holds no entry
+/// resident, so the member's first entry, which the landed unit names and the successor never held, is not live.
+/// The sibling with no landing restores both objects of the successor's checkpoint and serves their bytes.
 #[test]
 fn an_earlier_tenures_checkpoint_unit_that_lands_over_a_unit_of_the_next_tenures_checkpoint_gives_a_later_load_no_row()
  {
     use super::super::super::recovery::LoadRefusal;
     for lands in [true, false] {
         let seen = reused_checkpoint_unit(lands);
-        let (outcome, held) = match lands {
-            true => (MetadataOutcome::Unloadable(LoadRefusal::StaleWrite), None),
-            false => (MetadataOutcome::Open, Some(())),
+        let (outcome, resident) = match lands {
+            true => (MetadataOutcome::Unloadable(LoadRefusal::StaleWrite), 0),
+            false => (MetadataOutcome::Open, 2),
         };
-        let held =
-            |n: u8, body: &[u8]| held.map(|()| Ok((ReadStatus::Complete, bytes(&key(n), body))));
         assert_eq!(
-            (seen.outcome, seen.failed_units),
-            (outcome, u32::from(lands)),
-            "lands {lands}: the third tenure's load refuses the landed unit and, with it, the slot: {seen:?}"
+            (seen.outcome, seen.failed_units, seen.resident),
+            (outcome, u32::from(lands), resident),
+            "lands {lands}: the third tenure's load refuses the landed unit and, with it, the slot, and takes \
+             no row of it, so no entry the successor never held is live: {seen:?}"
         );
+        let served =
+            |n: u8, body: &[u8]| (!lands).then(|| Ok((ReadStatus::Complete, bytes(&key(n), body))));
         assert_eq!(
             (&seen.member, &seen.bystander),
             (
-                &held(REPLACED, &REPLACEMENT),
-                &held(BYSTANDER, &[BYSTANDER; 40])
+                &served(REPLACED, &REPLACEMENT),
+                &served(BYSTANDER, &[BYSTANDER; 40])
             ),
-            "lands {lands}: the third tenure takes no row of the landed unit, so no entry the successor never \
-             held is live: {seen:?}"
+            "lands {lands}: with no landing the third tenure serves both objects of the successor's \
+             checkpoint, and behind the refusal it looks none up: {seen:?}"
         );
     }
 }
