@@ -5916,32 +5916,97 @@ fn a_wide_scope_below_conditional_paths_is_the_rule_s_fault_at_the_walk_s_second
 }
 
 #[test]
-fn a_long_name_below_conditional_paths_is_the_rule_s_fault_at_the_walk_s_byte_bound() {
-    let nested = |depth: usize, leaf: &str| {
-        let open = "#[cfg_attr(loom, path = \"moved\")]\nmod inner {\n".repeat(depth);
-        format!("{open}mod {leaf};\n{}", "}\n".repeat(depth))
+fn a_long_name_a_long_path_value_and_two_files_below_conditional_paths_reach_the_walk_s_byte_bound()
+{
+    let nested = |leaf: &str| {
+        let open = "#[cfg_attr(loom, path = \"moved\")]\nmod inner {\n".repeat(10);
+        format!("{open}{leaf}\n{}", "}\n".repeat(10))
     };
+    let named = |long: usize, wide: usize| {
+        let name = "a".repeat(long - 2);
+        let leaves: String = (0..wide)
+            .map(|at| format!("mod {name}{at:02};\n"))
+            .collect();
+        nested(&leaves)
+    };
+    let pathed = |long: usize| {
+        let value = "a".repeat(long);
+        nested(&format!("#[path = \"{value}.rs\"]\nmod leaf;"))
+    };
+    let rows = [
+        ("a name of 200 bytes", vec![named(200, 1)], false),
+        ("a name of 16,000 bytes", vec![named(16_000, 1)], true),
+        ("a path value of 200 bytes", vec![pathed(200)], false),
+        ("a path value of 16,000 bytes", vec![pathed(16_000)], true),
+        (
+            "one file of twelve names of 250 bytes",
+            vec![named(250, 12)],
+            false,
+        ),
+        (
+            "two files of twelve names of 250 bytes",
+            vec![named(250, 12), named(250, 12)],
+            true,
+        ),
+    ];
     let mut found = Vec::new();
-    for long in [200, 16_000] {
+    for (row, sources, over) in rows {
         let scratch = Top::new();
         let net = with_net(&scratch);
-        append_to(&net.join("mod.rs"), "#[cfg(test)]\nmod holder;\n");
-        let holder = net.join("holder.rs");
-        fs::write(&holder, nested(10, &"a".repeat(long))).expect("the file is written");
+        let mut holders = Vec::new();
+        for (module, source) in ["holder", "second"].iter().zip(&sources) {
+            append_to(
+                &net.join("mod.rs"),
+                &format!("#[cfg(test)]\nmod {module};\n"),
+            );
+            let holder = net.join(format!("{module}.rs"));
+            fs::write(&holder, source).expect("the file is written");
+            holders.push(holder);
+        }
         let keeper = format!("#[cfg(test)]\n{KEEPER}");
         fs::write(net.join("stale_tests.rs"), keeper).expect("the file is written");
         let fault = super::net_unit_cited(&scratch.loaded())
             .err()
             .map(|error| shown(&[super::problem_of(&error)]).join(""));
-        let expected = (long == 16_000).then(|| {
+        let at_the_bound = |holder: &PathBuf| {
             format!(
                 "unexpected {}: the walk of its tree builds more than 67108864 bytes of module paths",
                 holder.display()
             )
-        });
-        found.push((long, fault == expected, fault));
+        };
+        let held = match &fault {
+            Some(fault) => over && holders.iter().any(|holder| *fault == at_the_bound(holder)),
+            None => !over,
+        };
+        found.push((row, held, fault));
     }
     assert!(found.iter().all(|(_, held, _)| *held), "{found:#?}");
+}
+
+#[test]
+fn a_source_under_another_suffix_that_yields_more_than_the_read_s_bound_is_the_rule_s_fault() {
+    let grown = std::io::Read::take(std::io::repeat(b' '), 268_435_457);
+    let fault = super::marked_in(grown, Path::new("grown.inc"))
+        .err()
+        .map(|error| shown(&[super::problem_of(&error)]).join(""));
+    let expected = "unexpected grown.inc: over 268435456 bytes".to_owned();
+    assert_eq!(fault, Some(expected));
+}
+
+#[test]
+fn an_entry_under_another_suffix_that_does_not_open_is_the_rule_s_fault() {
+    let scratch = Scratch::new("selector-check");
+    let kept = scratch.0.join("kept.inc");
+    fs::write(&kept, KEEPER).expect("the file is written");
+    let link = scratch.0.join("link.inc");
+    std::os::unix::fs::symlink("kept.inc", &link).expect("the link is made");
+    assert!(matches!(super::marked(&kept), Ok(true)));
+    let fault = super::marked(&link)
+        .err()
+        .map(|error| shown(&[super::problem_of(&error)]).join(""));
+    let looped = std::io::Error::from_raw_os_error(libc::ELOOP);
+    let expected = format!("unexpected {}: {looped}", link.display());
+    assert_eq!(fault, Some(expected));
 }
 
 #[test]
