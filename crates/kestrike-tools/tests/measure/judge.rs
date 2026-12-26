@@ -6,7 +6,7 @@ use kestrike_tools::measure::samples::{Op, Outcome, Phase, PhaseName, Row, Sampl
 use kestrike_tools::measure::workload::Workload;
 use kestrike_tools::tools::measure_judge::{Link, Publication};
 
-use super::{BINARY, Bench, golden, hexdigest, package, read, tool};
+use super::{BINARY, Bench, Value, golden, hexdigest, package, parse, read, tool};
 
 fn read_samples() -> Samples {
     Samples::read(&read(&golden("samples.jsonl"))).expect("the golden samples file reads")
@@ -505,6 +505,42 @@ fn fio_job_prints_the_golden_job_file_of_the_ebs_workload() {
     let named = named.expect("a job of the golden file names a digest");
     let expected = held.replace(named, &hexdigest(&read(&sealed)));
     assert_eq!(String::from_utf8(run.stdout).expect("UTF-8"), expected);
+}
+
+#[test]
+fn the_hdd_workload_holds_the_ebs_workload_but_for_its_kind_its_inputs_and_four_figures() {
+    let members = |name: &str| {
+        let targets = package().join("../../verification/measurement/targets");
+        let Ok(Value::Object(mut members)) = parse(&read(&targets.join(name))) else {
+            panic!("{name} reads as an object");
+        };
+        members.retain(|(key, _)| key != "inputs");
+        members
+    };
+    let (hdd, mut expected) = (members("workload-hdd.json"), members("workload-ebs.json"));
+    for (outer, inner, figure) in [
+        ("kind", None, Value::Text("hdd".to_owned())),
+        ("sizes", Some("population_objects"), Value::Integer(410_000)),
+        ("rates", Some("requests_per_second"), Value::Integer(70)),
+        ("rates", Some("raw_flush"), Value::Bool(true)),
+        ("durations", Some("refill_cap_s"), Value::Integer(5_400)),
+    ] {
+        let named = |members: &mut Vec<(String, Value)>, key: &str| {
+            let at = members.iter().position(|(name, _)| name == key);
+            at.unwrap_or_else(|| panic!("the ebs file holds {key}"))
+        };
+        let at = named(&mut expected, outer);
+        let held = match (&mut expected[at].1, inner) {
+            (Value::Object(inside), Some(inner)) => {
+                let at = named(inside, inner);
+                &mut inside[at].1
+            }
+            (held, _) => held,
+        };
+        assert_ne!(*held, figure, "{outer} {inner:?}: the ebs file's figure");
+        *held = figure;
+    }
+    assert_eq!(hdd, expected);
 }
 
 #[test]
