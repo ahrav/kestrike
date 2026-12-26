@@ -1738,7 +1738,9 @@ when the step's test selection or the nightly pin changes.
   `rust_lane_workflows::every_lane_keeps_its_prerequisite_and_run_deadlines`
   of `crates/kestrike-tools/tests/rust_lane_workflows/` holds that margin at
   ten minutes or more. Each of the three runs ended with status 0 and gave
-  the result of all six executables. The rule of
+  the result of all six executables. They ran the lane's commands by hand;
+  no run of the scheduled job on its runner class has ended with `cell_unit`
+  in it yet, and whether that class has the memory is open. The rule of
   ten times a run keeps the job's limit inside a day only while a run stays
   below about 107 minutes beside these builds; a run past that needs
   another rule. A build

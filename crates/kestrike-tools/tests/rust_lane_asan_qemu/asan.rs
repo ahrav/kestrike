@@ -384,11 +384,11 @@ fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count:
             .map(|found| found.extract::<2>().1)
             .collect::<Vec<_>>(),
         [
-            ["build", "75m"],
-            ["build-net", "75m"],
-            ["build-failover", "56m"],
-            ["build-storage", "44m"],
-            ["build-cell", "49m"]
+            ["build", "83m"],
+            ["build-net", "83m"],
+            ["build-failover", "65m"],
+            ["build-storage", "50m"],
+            ["build-cell", "54m"]
         ],
         "{}",
         lane.stdout
