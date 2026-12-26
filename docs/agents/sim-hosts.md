@@ -997,9 +997,20 @@ shares the socket's name; a runner in another network namespace does
 not. The socket is close-on-exec, and the kernel frees the name when the
 runner exits, a kill included, so the lock has no file to clean up and no
 clock. Where `SIM_HOST_METADATA` is set, the name is
-`sim-host-run.<instance-id>.<address>`, so the lock belongs to the id that
-address gave; a host leaves the variable unset, and two runners given
-different addresses do not exclude each other.
+`sim-host-run.<instance-id>.<address>`, with the socket address that
+gave the id: the peer address of the connection that answered the id
+request, as the kernel reports it. Both metadata requests connect to the
+first address the variable's text resolves to, in the one lookup of the
+start. So the lock belongs to the id that address gave: two texts that
+the kernel connects to one service address, as `127.1:<port>`,
+`127.0.0.1:<port>` and `0.0.0.0:<port>` for a service on the loopback
+address, name one lock, an IPv4-mapped address names the lock of its
+IPv4 form, and a peer at the default address names the lock of an unset
+variable. A text that
+resolves to no address refuses the start at the id read. A host name
+whose first answer differs between two starts names two locks. A host
+leaves the variable unset, and two runners whose requests reach
+different service addresses do not exclude each other.
 
 The lock orders runner processes and nothing else. A put that a killed
 runner had already sent can still reach the bucket after its successor
@@ -1007,7 +1018,14 @@ stored a record. An abstract name has no owner or mode: any process in
 the host's network namespace that binds the name refuses the runner the
 same way. A `sim-host`
 built before the lock binds no name, so it and a newer runner do not
-exclude each other under two state directories.
+exclude each other under two state directories. A `sim-host` that names
+the lock by the text of `SIM_HOST_METADATA` and one that names it by the
+peer's address share a name where the variable is unset, or where its
+text is that address's own form, is no IPv4-mapped address and names another
+address than the default, as `127.0.0.1:<port>`. Under any other text of
+the variable the two builds
+name two locks: stop every runner of the instance before a runner of the
+other build starts, on an upgrade and on a rollback alike.
 
 ## Confirmation
 
@@ -1398,20 +1416,31 @@ A suspect line names the `build`, `campaign`, `profile`, `run` and
    anything runs:
 
    ```sh
-   aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/archive.tar" archive.tar
-   aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/campaign" campaign
-   tar -xf archive.tar                                  # makes ./archive
-   test "$(sha256sum archive/build | cut -d' ' -f1)" = "$BUILD"
-   REVISION=$(jq -r .record.provenance.revision archive/build)
-   aws s3api get-object --bucket "$BUCKET" --key "commits/$REVISION.json" commit.json
-   test "$(jq -r .build commit.json)" = "$BUILD"
-   test "$(sha256sum campaign | cut -d' ' -f1)" = "$(jq -r .campaign commit.json)"
-   chmod 0755 campaign
+   [ -n "${BUILD:-}" ] &&
+     aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/archive.tar" archive.tar &&
+     aws s3api get-object --bucket "$BUCKET" --key "builds/$BUILD/campaign" campaign &&
+     tar -xf archive.tar &&                             # makes ./archive
+     [ "$(sha256sum archive/build | cut -d' ' -f1)" = "$BUILD" ] &&
+     REVISION=$(jq -er .record.provenance.revision archive/build) &&
+     aws s3api get-object --bucket "$BUCKET" --key "commits/$REVISION.json" commit.json &&
+     [ "$(jq -er .build commit.json)" = "$BUILD" ] &&
+     SUM=$(jq -er .campaign commit.json) &&
+     [ "$(sha256sum campaign | cut -d' ' -f1)" = "$SUM" ] &&
+     chmod 0755 campaign &&
+     echo "build $BUILD checked: the build record and campaign match; campaign verifies the archive's other files at each use" ||
+     { echo "build ${BUILD:-} is NOT checked" >&2; false; }
    ```
 
-   Stop at the first `test` that fails. The checks find a binary or an
-   archive that differs from the records in the bucket; they do not
-   authenticate the records.
+   The block ends at the first download or check that fails, an empty
+   `BUILD` first. It then writes `build <BUILD> is NOT checked` to standard
+   error and returns 1, which ends a script that runs under `set -e`. It
+   prints the line `build <BUILD> checked` only when every download and
+   check passed. Run `campaign` only after that line. Without it the binary
+   is unchecked, also where an earlier run left its execute bit set. The
+   block hashes the build record `archive/build` and `campaign`; `campaign`
+   verifies the archive's other files at each use. The checks find a binary
+   or a build record that differs from the records in the bucket; they do
+   not authenticate the records.
 
 2. In a delegated cgroup, configure a state directory as step 3 of
    [Run a supervised campaign](../../crates/campaign-supervisor/README.md#run-a-supervised-campaign)
@@ -1848,7 +1877,10 @@ on standard output: `roots`, `read` (the roots read from the bucket),
 made), `hosts_event` (the key of the event stored or found present, or
 `null`), `failures` (the records created or found present), `waiting`
 (the identities still due), `digest` (the key of the summary stored or
-found present, or `null`) and `seconds` (the whole cycle). A cycle that
+found present, or `null`) and `seconds` (the whole cycle). A line that
+standard output refuses is dropped, and the cycle and the watch go on: the
+cycle's report stands in the bucket. The publisher drops a refused pass
+line in the same way, behind its record. A cycle that
 fails prints its error on standard error and no line. Before the failed
 call it can have replaced `reports/latest.json`, stored its host event
 and saved the open alerts, and created some failure records; no printed
@@ -2188,6 +2220,11 @@ prints `unknown`; an error field with no error prints `null`. With no readable r
 | 1 | confirmation is `backlog` or `failed`, the stint's share is below 0.9, or an assignment, upload, fetch or cleanup error is recorded |
 | 0 | otherwise |
 
+Where standard output refuses the record, `status` writes
+`sim-host status: standard output: <error>` on standard error. A verdict
+of 1 or 2 keeps its exit, and a verdict of 0 exits 3, so no caller reads
+success beside a record it did not get.
+
 ## `check`
 
 `sim-host check --bucket NAME [--cgroup DIR] [--confirm-slots N] [--system-cores N] [--system-memory BYTES]`
@@ -2212,7 +2249,9 @@ partition, and exits 2 when any of these holds, 0 otherwise:
 The unit keeps the `--system-memory` default; the
 [measured partition](#measured-partition) records no system memory
 figure. `check` exits 2 as well when the assignment, the cgroup, the
-affinity mask or `MemTotal` cannot be read.
+affinity mask or `MemTotal` cannot be read, and when standard output
+refuses the partition, with `sim-host check: standard output: <error>` on
+standard error.
 
 `check` bounds the assignment's `memory` from 1 byte upward, the bound
 every read of the document holds it to, and from above by the sum it
@@ -2279,9 +2318,10 @@ Prepare the host once, as root unless a step says otherwise:
    reads `/usr/local/lib/pkgconfig`.
 
    The install holds the patch set of one revision, and every archive
-   the host builds links it. The archive build checks two of the
-   patches, by the symbols of the NVMe archive and of the environment
-   archive, so it links an install built from a patch set that differs
+   the host builds links it. The archive build checks three of the
+   patches, two by the symbols of the NVMe archive and of the environment
+   archive and one by the code of the ENA driver's two queue release
+   functions, so it links an install built from a patch set that differs
    in another patch and reports nothing. Take the patches from a
    clean checkout of the revision the first archive is built at, and
    keep that revision's commit id with the host's records as the

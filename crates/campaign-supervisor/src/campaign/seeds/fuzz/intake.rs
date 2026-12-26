@@ -31,13 +31,14 @@
 //! A filing removes the files of its own input and leaves the file
 //! libFuzzer wrote for another, which a merge's processes can leave in
 //! their shared directory. [`Session::drained`] files such a directory
-//! once per failing input; the worker keeps a claim for the first alone,
-//! so a later input's key is its libFuzzer file's.
+//! once per failing input. The worker records the first failing input's
+//! claim in `first-failure.claim`.
 //!
 //! A rerun's process takes paths as its arguments. The rerun keeps
 //! its output in the staged directory even when a symlink replaces
 //! `failures/` after staging.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -54,7 +55,9 @@ use super::super::{Error, KEY_BOUND, KEYS, OTHER, escaped, held, key};
 use super::{BOUNDS, Ended, Filing, Job, Session, Slot, entry, form, opening, store, tail_of};
 use crate::record::{Digest, Provenance, Text};
 use crate::sim::input::{RECORD, Tag};
-use crate::store::{Found, HeldDir, Identity, ListFile, Name, NewDir, Opened, Unreadable};
+use crate::store::{
+    Found, HeldDir, Identity, ListFile, Name, NewDir, Opened, Unreadable, not_a_directory,
+};
 
 mod report;
 
@@ -92,10 +95,14 @@ pub(super) struct Failure<'a> {
     pub killed: bool,
     pub memory: bool,
     log: Option<&'a Opened>,
-    reports: OnceLock<BTreeMap<String, (String, String)>>,
+    reports: OnceLock<Reports>,
     above: Option<(&'a HeldDir, Vec<String>)>,
     skipped: RefCell<BTreeSet<OsString>>,
 }
+
+/// `Reports` maps file names to (place, error type) pairs and claims,
+/// respectively.
+type Reports = (BTreeMap<String, (String, String)>, BTreeMap<String, String>);
 
 fn unopened(name: &OsStr, error: io::Error) -> Error {
     let name = name.to_string_lossy();
@@ -127,28 +134,29 @@ pub(super) fn still(
     }
 }
 
-pub(super) fn standing_under(base: &HeldDir, path: &[&str], dir: &HeldDir) -> Result<(), Error> {
+pub(super) fn standing_under(base: &HeldDir, path: &[&str], dir: &HeldDir) -> Result<(), Unhanded> {
     let refusal = || {
         let path = path.join("/");
-        format!("{path} gives another entry than the directory the run holds")
+        let refusal = format!("{path} gives another entry than the directory the run holds");
+        Unhanded::Another(Error::Held(refusal))
     };
     let Some((name, parents)) = path.split_last() else {
-        return Err(Error::Held(refusal()));
+        return Err(refusal());
     };
     let mut parent = None;
     for name in parents {
         let above = parent.as_ref().unwrap_or(base);
-        let Some(next) = directory(above, OsStr::new(name))? else {
-            return Err(Error::Held(refusal()));
+        let Some(next) = opened_under(above, OsStr::new(name))? else {
+            return Err(refusal());
         };
         parent = Some(next);
     }
-    still(
-        parent.as_ref().unwrap_or(base),
-        OsStr::new(name),
-        dir,
-        refusal,
-    )
+    let above = parent.as_ref().unwrap_or(base);
+    match above.holds(OsStr::new(name), dir) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(refusal()),
+        Err(error) => Err(Unhanded::Fault(held(error))),
+    }
 }
 
 /// When a concurrent caller creates `name` first, `made` opens that
@@ -164,20 +172,50 @@ pub(super) fn made(base: &HeldDir, name: &str) -> Result<HeldDir, Error> {
     }
 }
 
-fn created(artifacts: &HeldDir, name: &OsStr, made: &NewDir) -> Result<(), Error> {
-    if artifacts.identity().map_err(held)? == made.identity() {
-        return Ok(());
-    }
-    let name = name.to_string_lossy();
-    Err(Error::Held(format!(
-        "the artifact directory {name} is another directory than the one the run created"
-    )))
+#[derive(Debug)]
+pub(super) enum Unhanded {
+    /// `Another` covers a missing artifact entry, a `NotADirectory` or `ELOOP`
+    /// open error, or a directory identity mismatch.
+    Another(Error),
+    Fault(Error),
 }
 
-fn handed(beside: &HeldDir, name: &OsStr, job: &Job) -> Result<HeldDir, Error> {
-    let artifacts = entered(beside, name)?;
-    created(&artifacts, name, job.artifacts)?;
-    Ok(artifacts)
+impl From<Unhanded> for Error {
+    fn from(unhanded: Unhanded) -> Self {
+        match unhanded {
+            Unhanded::Another(error) | Unhanded::Fault(error) => error,
+        }
+    }
+}
+
+/// `opened_under` classifies a refusal that [`not_a_directory`] accepts as
+/// another entry (`Unhanded::Another`) and every other open error as a host
+/// fault (`Unhanded::Fault`).
+fn opened_under(dir: &HeldDir, name: &OsStr) -> Result<Option<HeldDir>, Unhanded> {
+    dir.subdirectory(name).map_err(|error| {
+        let other = not_a_directory(&error);
+        let refusal = unopened(name, error);
+        match other {
+            true => Unhanded::Another(refusal),
+            false => Unhanded::Fault(refusal),
+        }
+    })
+}
+
+fn handed(beside: &HeldDir, name: &OsStr, job: &Job) -> Result<HeldDir, Unhanded> {
+    let Some(artifacts) = opened_under(beside, name)? else {
+        let absent = unopened(name, io::ErrorKind::NotFound.into());
+        return Err(Unhanded::Another(absent));
+    };
+    let identity = artifacts.identity();
+    let identity = identity.map_err(|error| Unhanded::Fault(held(error)))?;
+    if identity == job.artifacts.identity() {
+        return Ok(artifacts);
+    }
+    let name = name.to_string_lossy();
+    Err(Unhanded::Another(Error::Held(format!(
+        "the artifact directory {name} is another directory than the one the run created"
+    ))))
 }
 
 impl<'a> Failure<'a> {
@@ -209,7 +247,7 @@ impl<'a> Failure<'a> {
         job: &'a Job,
         ended: &Ended,
         log: &'a Opened,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, Unhanded> {
         Ok(Self {
             target,
             arguments: &job.arguments,
@@ -271,20 +309,30 @@ impl<'a> Failure<'a> {
     ///
     /// As [`Failure::output`].
     fn reported(&self, file: &OsStr) -> Result<Option<&(String, String)>, Error> {
-        let reports = match self.reports.get() {
-            Some(reports) => reports,
-            None => {
-                let output = if self.name == OsStr::new("merge") {
-                    self.output(|log| opening(log, BOUNDS.output))?
-                } else {
-                    let tail = self.output(tail_of)?;
-                    tail.map(|tail| String::from_utf8_lossy(&tail).into_owned())
-                };
-                let paired = output.map_or_else(BTreeMap::new, |output| report::paired(&output));
-                self.reports.get_or_init(|| paired)
-            }
+        let (placed, _) = self.reports()?;
+        Ok(file.to_str().and_then(|file| placed.get(file)))
+    }
+
+    fn claimed(&self, file: &OsStr) -> Result<Option<&str>, Error> {
+        let (_, claimed) = self.reports()?;
+        let claim = file.to_str().and_then(|file| claimed.get(file));
+        Ok(claim.map(String::as_str))
+    }
+
+    fn reports(&self) -> Result<&Reports, Error> {
+        if let Some(reports) = self.reports.get() {
+            return Ok(reports);
+        }
+        let output = if self.name == OsStr::new("merge") {
+            self.output(|log| opening(log, BOUNDS.output))?
+        } else {
+            let tail = self.output(tail_of)?;
+            tail.map(|tail| String::from_utf8_lossy(&tail).into_owned())
         };
-        Ok(file.to_str().and_then(|file| reports.get(file)))
+        let read = output.map_or_else(Reports::default, |output| {
+            (report::paired(&output), report::claimed(&output))
+        });
+        Ok(self.reports.get_or_init(|| read))
     }
 
     fn standing(&self) -> Result<(), Error> {
@@ -376,12 +424,34 @@ struct Evidence {
 /// error type for the failure key.
 const PLACED: [&str; 3] = ["libfuzzer: crash", "libfuzzer: timeout", "libfuzzer: leak"];
 
+const UNCLAIMED: &str = "worker: input without a claim";
+
 impl Evidence {
     /// # Errors
     ///
     /// As [`Failure::reported`].
-    fn placed(&mut self, failure: &Failure<'_>) -> Result<(), Error> {
+    fn placed(
+        &mut self,
+        failure: &Failure<'_>,
+        owned: &[(OsString, Option<Identity>)],
+    ) -> Result<(), Error> {
         let own = self.input.as_deref();
+        if self.claim.is_none() && matches!(self.key.as_str(), UNCLAIMED | "libfuzzer: crash") {
+            let same = owned.iter().filter(|(_, matched)| matched.is_some());
+            let files = own
+                .into_iter()
+                .chain(same.map(|(file, _)| file.as_os_str()));
+            for file in files {
+                if let Some(claim) = failure.claimed(file)? {
+                    self.key = claimed(claim);
+                    self.claim = Some(Bytes::new(format!("{claim}\n").into_bytes()));
+                    return Ok(());
+                }
+            }
+            if let Some(bytes) = self.bytes.as_deref().filter(|_| self.key == UNCLAIMED) {
+                self.key = format!("{UNCLAIMED}: {}", Digest::of(bytes));
+            }
+        }
         let Some(input) = own.filter(|_| PLACED.contains(&self.key.as_str())) else {
             return Ok(());
         };
@@ -508,13 +578,58 @@ fn whole(opened: &mut Opened) -> io::Result<Vec<u8>> {
 
 const ESCAPE: &str = "claim: ";
 
+const PANICKED: &str = "the run panicked at ";
+
+/// A panic key uses this marker for message values.
+const VALUE: char = '#';
+
+/// For a claim of the form `the run panicked at FILE:LINE:COLUMN:
+/// MESSAGE`, the key preserves the location and normalizes only the
+/// first line of `MESSAGE`.
+fn sited(claim: &str) -> Cow<'_, str> {
+    let located = claim.strip_prefix(PANICKED);
+    let Some((at, message)) = located.and_then(|panic| panic.split_once(": ")) else {
+        return claim.into();
+    };
+    let mut parts = at.rsplitn(3, ':');
+    let number = |part: Option<&str>| {
+        part.is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    let numbered = number(parts.next()) && number(parts.next());
+    if !numbered || parts.next().is_none_or(str::is_empty) {
+        return claim.into();
+    }
+    let mut key = claim[..claim.len() - message.len()].to_owned();
+    let mut rest = message.lines().next().unwrap_or_default();
+    let mut valued = None;
+    while let Some(first) = rest.chars().next() {
+        let word = first.is_alphanumeric();
+        let end = rest.find(|next: char| next.is_alphanumeric() != word);
+        let (run, behind) = rest.split_at(end.unwrap_or(rest.len()));
+        rest = behind;
+        match (word && run.contains(char::is_numeric), valued) {
+            (true, Some(length)) => key.truncate(length),
+            (true, None) => {
+                key.push(VALUE);
+                valued = Some(key.len());
+            }
+            (false, _) => {
+                key.push_str(run);
+                valued = valued.filter(|_| !word);
+            }
+        }
+    }
+    key.into()
+}
+
 /// Escapes reserved claim keys so a claim named [`OTHER`] stays distinct
 /// from the overflow key, and one that starts as a key [`evidence`]
 /// derives from a process's end or a libFuzzer file from that key. A
 /// claim that starts with [`ESCAPE`] is escaped too, so it stays distinct
 /// from an escaped claim.
 fn claimed(claim: &str) -> String {
-    let text = key(claim.strip_suffix('\n').unwrap_or(claim));
+    let sited = sited(claim.strip_suffix('\n').unwrap_or(claim));
+    let text = key(&sited);
     let reserved = [ESCAPE, "worker: ", "libfuzzer: "];
     if text == OTHER || reserved.iter().any(|prefix| text.starts_with(prefix)) {
         key(&format!("{ESCAPE}{text}")).to_owned()
@@ -558,7 +673,7 @@ fn evidence(
     if !skipped.contains(stated) {
         let (bytes, identity) = artifact(artifacts, stated)?.unzip();
         read.push((stated.to_owned(), identity));
-        claim = bytes;
+        claim = bytes.filter(|claim| !claim.is_empty());
     }
     let mut kept = None;
     if !skipped.contains(input) {
@@ -583,7 +698,7 @@ fn evidence(
     let ending = written.first().filter(|(kind, _)| *kind <= KINDS.len());
     let key = match (&claim, &kept, ending) {
         (Some(claim), ..) => claimed(&String::from_utf8_lossy(claim)),
-        (None, Some(_), _) => "worker: input without a claim".to_owned(),
+        (None, Some(_), _) => UNCLAIMED.to_owned(),
         (None, None, Some((kind, _))) => KINDS
             .get(*kind)
             .map_or("libfuzzer: other artifact".to_owned(), |kind| {
@@ -611,14 +726,17 @@ fn evidence(
 
 /// Whether `artifacts` holds a failure's file: a claim, a kept input or a
 /// file libFuzzer wrote for an input that ended its process.
-fn failing(artifacts: &HeldDir, skipped: &BTreeSet<OsString>) -> Result<bool, Error> {
+pub(super) fn failing(artifacts: &HeldDir, skipped: &BTreeSet<OsString>) -> Result<bool, Error> {
     let found = evidence(artifacts, skipped, false, false)?;
     Ok(found.claim.is_some() || found.input.is_some())
 }
 
 /// Prints `line`; a closed standard output leaves the finding stored.
 fn printed(line: &str) {
-    crate::output::print(|out| out.write_all(line.as_bytes()));
+    let _ = crate::step::last(crate::step::Step::Print, || {
+        crate::output::print(|out| out.write_all(line.as_bytes()));
+        Ok(())
+    });
 }
 
 /// The digest two runs of one input share: the SHA-256 of the records
@@ -816,30 +934,38 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
     } else {
         failures.sync().map_err(held)?;
     }
-    for (name, read) in stored {
-        standing(&name, &read)?;
-        let line = line(&name, &read.record);
-        if !holds(&listed, &name, &read.record) {
-            let list = match &mut list {
-                Some(list) => list,
-                vacant => {
-                    let mut opened = base.list(&file).map_err(held)?;
-                    opened.trim(LIST_BOUND).map_err(held)?;
-                    opened.sync().map_err(held)?;
-                    listed = rows(&opened)?;
-                    vacant.insert(opened)
+    let mut appended = Vec::new();
+    let repair = (|| -> Result<(), Error> {
+        for (name, read) in stored {
+            standing(&name, &read)?;
+            let line = line(&name, &read.record);
+            if !holds(&listed, &name, &read.record) {
+                let list = match &mut list {
+                    Some(list) => list,
+                    vacant => {
+                        let mut opened = base.list(&file).map_err(held)?;
+                        opened.trim(LIST_BOUND).map_err(held)?;
+                        opened.sync().map_err(held)?;
+                        listed = rows(&opened)?;
+                        vacant.insert(opened)
+                    }
+                };
+                let relisted = listed.contains_key(&name) && keys.contains_key(&read.key);
+                if !relisted && !holds(&listed, &name, &read.record) {
+                    list.append_within(line.as_bytes(), LIST_BOUND)
+                        .map_err(held)?;
+                    appended.push(line);
                 }
-            };
-            let relisted = listed.contains_key(&name) && keys.contains_key(&read.key);
-            if !relisted && !holds(&listed, &name, &read.record) {
-                list.append_within(line.as_bytes(), LIST_BOUND)
-                    .map_err(held)?;
-                printed(&line);
             }
+            keys.entry(read.key).or_insert(1);
         }
-        keys.entry(read.key).or_insert(1);
+        Ok(())
+    })();
+    drop(list);
+    for line in &appended {
+        printed(line);
     }
-    Ok(())
+    repair
 }
 
 const RERUNS: [&str; 4] = ["reproduced", "unreproduced", "diverged", "not run"];
@@ -996,7 +1122,7 @@ fn stored(base: &HeldDir, key: &str) -> Result<Option<Stored>, Error> {
 /// Whether `filed`, the control's failure under `base`, is a complete
 /// violation of the `planted` target, reproduced by its rerun and stored
 /// with directory and line. The key holds the terminal's class and event
-/// masks, and the stored bundle alone records the rule the run violated.
+/// masks.
 /// A caught control shows that a failure of the planted target reaches
 /// its line through intake.
 pub(super) fn caught(base: &HeldDir, filed: &Filed) -> Result<bool, Error> {
@@ -1787,7 +1913,6 @@ impl Session<'_> {
             failure.killed,
             failure.memory,
         )?;
-        found.placed(failure)?;
         if let Some(input) = found.input.clone() {
             let vanished = || held(io::ErrorKind::NotFound.into());
             let (bytes, identity) = artifact(&failure.artifacts, &input)?.ok_or_else(vanished)?;
@@ -1803,6 +1928,7 @@ impl Session<'_> {
         for (file, matched) in owned.iter().filter(|(_, matched)| matched.is_some()) {
             found.capture(file, *matched);
         }
+        found.placed(failure, &owned)?;
         let rooted = base.path == self.plan.root;
         let entry = |key: &str| (base.path.to_owned(), key.to_owned());
         // `reserved` is declared before the lock guard `filing`, so on
@@ -1848,6 +1974,7 @@ impl Session<'_> {
             Some(stored) => !stored.replays()?,
             None => false,
         };
+        let mut line = None;
         let rerun = if repeat {
             None
         } else {
@@ -1871,7 +1998,7 @@ impl Session<'_> {
             } else {
                 filing.refused.insert(entry(&key));
             }
-            let line = match published {
+            let published = match published {
                 Ok(line) => line,
                 Err(error) => {
                     // Once a root directory's rename is synced, the key
@@ -1885,12 +2012,13 @@ impl Session<'_> {
                     return Err(error);
                 }
             };
-            if let Some(line) = line.filter(|_| rooted) {
-                printed(&line);
-            }
+            line = published.filter(|_| rooted);
             Some(rerun)
         };
-        if rooted && !stale {
+        let counted = (|| -> Result<(), Error> {
+            if !rooted || stale {
+                return Ok(());
+            }
             let charged = filing.charged.contains(&key);
             let keys = &mut filing.record.keys;
             // For a repeat missing from `keys`, syncing `failures/` makes
@@ -1907,10 +2035,14 @@ impl Session<'_> {
             }
             let count = keys.entry(key.clone()).or_insert(u64::from(repeat));
             *count = count.saturating_add(1);
-            store(base.dir, &filing.record).map_err(held)?;
-        }
+            store(base.dir, &filing.record).map_err(held)
+        })();
         drop(filing);
         drop(reserved);
+        if let Some(line) = line {
+            printed(&line);
+        }
+        counted?;
         if key == OTHER {
             let _ = self.stop.set("key table full");
         }
@@ -2146,30 +2278,7 @@ impl Session<'_> {
             build: &last.build,
             provenance: same.then_some(&self.worker.provenance),
         };
-        let mut directories = Vec::new();
-        for name in run.names_within(crate::scan_bound()).map_err(held)? {
-            let text = name.to_string_lossy();
-            let canonical = |number: &str| {
-                let parsed = number.parse::<u64>();
-                parsed.is_ok_and(|parsed| parsed.to_string() == number)
-            };
-            let worker = text.strip_prefix('w').is_some_and(canonical);
-            let known = (worker || text == "merge") && !refused(&text);
-            let known = known.then(|| Name::new(&text));
-            let Some(known) = known.flatten() else {
-                continue;
-            };
-            match run.found(&known).map_err(held)? {
-                Found::Directory(listed) => directories.push((name, listed.identity())),
-                Found::Other => {}
-                Found::Vacant => {
-                    return Err(Error::Held(format!(
-                        "runs/{number}/{text} left its name behind the run directory's listing"
-                    )));
-                }
-            }
-        }
-        directories.sort();
+        let directories = artifact_directories(&run, &number, |name| !refused(name))?;
         for (name, listed) in directories {
             let failure = Failure::new("campaign", &[], &run, &name)?;
             if failure.artifacts.identity().map_err(held)? != listed {
@@ -2181,7 +2290,8 @@ impl Session<'_> {
             let failure = failure.under(self.root, &["runs", &number]);
             self.drained(&origin, &failure, pen.filter(|_| same))?;
         }
-        standing_under(self.root, &["runs", &number], &run)
+        standing_under(self.root, &["runs", &number], &run)?;
+        Ok(())
     }
 
     /// Files `failure` under the root once for each failing input while
@@ -2240,18 +2350,83 @@ impl Session<'_> {
     ///
     /// # Errors
     ///
-    /// As [`standing_under`].
+    /// `standing_run` records only entry refusals under the run's number.
     pub(super) fn standing_run(&self, run: &HeldDir) -> Result<(), Error> {
-        let number = self.number;
-        standing_under(self.root, &["runs", &number.to_string()], run)?;
-        let made = self.run.get().map(NewDir::identity);
-        if made == Some(run.identity().map_err(held)?) {
-            return Ok(());
-        }
-        Err(Error::Held(format!(
-            "runs/{number} gives another entry than the directory this run made"
-        )))
+        let number = self.number.to_string();
+        let standing = || {
+            standing_under(self.root, &["runs", &number], run)?;
+            let made = self.run.get().map(NewDir::identity);
+            let named = run.identity();
+            if made == Some(named.map_err(|error| Unhanded::Fault(held(error)))?) {
+                return Ok(());
+            }
+            Err(Unhanded::Another(Error::Held(format!(
+                "runs/{number} gives another entry than the directory this run made"
+            ))))
+        };
+        standing().map_err(|unhanded| self.unhanded(number.clone(), unhanded))
     }
+}
+
+fn canonical(number: &str) -> bool {
+    let parsed = number.parse::<u64>();
+    parsed.is_ok_and(|parsed| parsed.to_string() == number)
+}
+
+type Directories = Vec<(OsString, (u64, u64))>;
+
+fn artifact_directories(
+    run: &HeldDir,
+    number: &str,
+    admits: impl Fn(&str) -> bool,
+) -> Result<Directories, Error> {
+    let mut directories = Vec::new();
+    for name in run.names_within(crate::scan_bound()).map_err(held)? {
+        let text = name.to_string_lossy();
+        let worker = text.strip_prefix('w').is_some_and(canonical);
+        let known = (worker || text == "merge") && admits(&text);
+        let known = known.then(|| Name::new(&text));
+        let Some(known) = known.flatten() else {
+            continue;
+        };
+        match run.found(&known).map_err(held)? {
+            Found::Directory(listed) => directories.push((name, listed.identity())),
+            Found::Other => {}
+            Found::Vacant => {
+                return Err(Error::Held(format!(
+                    "runs/{number}/{text} left its name behind the run directory's listing"
+                )));
+            }
+        }
+    }
+    directories.sort();
+    Ok(directories)
+}
+
+/// `unfiled` returns, as `runs/N/NAME` in sorted order, each artifact
+/// directory under `root` that holds a failure's file.
+pub(super) fn unfiled(root: &HeldDir) -> Result<Vec<String>, Error> {
+    let Some(runs) = directory(root, OsStr::new("runs"))? else {
+        return Ok(Vec::new());
+    };
+    let mut holding = Vec::new();
+    for number in runs.names().map_err(held)? {
+        let text = number.to_string_lossy();
+        let run = Name::new(&text).filter(|_| canonical(&text));
+        let Some(Found::Directory(_)) =
+            run.map(|run| runs.found(&run)).transpose().map_err(held)?
+        else {
+            continue;
+        };
+        let run = entered(&runs, &number)?;
+        for (name, _) in artifact_directories(&run, &text, |_| true)? {
+            if failing(&entered(&run, &name)?, &BTreeSet::new())? {
+                holding.push(format!("runs/{text}/{}", name.to_string_lossy()));
+            }
+        }
+    }
+    holding.sort();
+    Ok(holding)
 }
 
 #[cfg(test)]

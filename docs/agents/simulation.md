@@ -1010,9 +1010,14 @@ and two error types are two findings. The report stands in
 the output's last 64 KiB, in `runs/N/merge.stderr` of the run that
 `record.json` names, while that run is one of the 16 the root keeps; step 2's rerun starts the worker with no `PATH`, so its
 own report names no frame.
-The key `worker: input without a claim` is the exception: the worker
-kept the input as a failure and its claim file is missing, and
-`stderr.tail` can hold the worker's line for it.
+A key `worker: input without a claim: <SHA-256 of the input>` is the
+exception: the worker kept the input as a failure, its claim file is
+missing or empty, and the output that intake read holds no
+`fuzz: audited and tore down` line for the input. Where intake's rerun
+kept a claim, read it in `rerun/first-failure.claim` of the finding's
+directory. A root that an earlier `campaign` wrote can hold the key
+`worker: input without a claim` with no digest, under which that build
+counted every such input.
 
 1. Read `record.json`: the key, the run, the build digest, the revision,
    `dirty` and `untracked`, and the rerun's result. A revision from a
@@ -1072,7 +1077,9 @@ kept the input as a failure and its claim file is missing, and
    The rerun repeats the key when `$OUT/first-failure.claim` and
    `failures/$ID/claim` hold one text through the bytes of its JSON form
    that the key keeps: 256, or 249 for a claim keyed with the `claim: `
-   prefix. For a finding with no `claim`, it repeats the
+   prefix. For a panic at a known place, compare the first lines of
+   the two claims with each value read as `#`, as the key table
+   states. For a finding with no `claim`, it repeats the
    key when the worker ran the input, ended nonzero and wrote no claim;
    a worker whose output shows that it ended before it ran the input
    gives no result. The stored `rerun` also compares the two runs'
@@ -1228,7 +1235,7 @@ A frame of one in a backtrace reads `net_unit::net::world_tests::`.
 
 The unit tests of `storage` build in a fourth unit-test target,
 `storage_unit`, but for those of the 36 modules that define their own
-`unit_test!`: the SPDK hardware tests with the measurement cell and
+`unit_test!`: the SPDK hardware tests with
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which
 `STORAGE_LIBRARY` of `crates/kestrike-tools/src/selector/check.rs` lists. After a change
@@ -1236,9 +1243,11 @@ under `crates/kestrike/src/storage/`, run
 `cargo test -p kestrike --test storage_unit -- storage::` and then
 `cargo test -p kestrike --lib -- storage::` as two commands. A frame of a
 test of `storage_unit` reads `storage_unit::storage::`. The workspace lane
-builds the target in its step `build-storage`, with a deadline of 11
-minutes, twice the 325 s the step took behind the steps ahead of it; the
-lane's deadlines sum to 298 minutes in the workflow's 303-minute step. In
+builds the target in its step `build-storage`, with a deadline of 12
+minutes, the least whole minute that holds 1.8 times the step's 377 s in
+the lane's record of 2026-12-26 with 10 s added, the rule
+[the CI guide](ci.md) states for each build step; the
+lane's deadlines sum to 317 minutes, 14 above the workflow's 303-minute step. In
 the cycle that made the move, on an aarch64 host in a cgroup of 12 GiB with
 no swap and four CPUs, on two Cargo jobs, the library's test compiler read
 9,673 MiB behind the move, against 12,014 MiB before it, and

@@ -681,7 +681,7 @@ fn a_swap_killed_at_each_step_is_recovered_to_one_whole_corpus() {
     let (swap, reached) = cut(None);
     swap.unwrap().unwrap();
     let steps = [
-        Step::Sync,
+        Step::SyncFilesystem,
         Step::Open,
         Step::Check,
         Step::Check,
@@ -5066,7 +5066,7 @@ fn keeps_its_first_error(exit: &'static str, first: io::ErrorKind, left: &[&str]
         original: std::fs::metadata(root.join("corpus")).unwrap().ino(),
     };
     let script = crate::step::Script {
-        nth: Some((Step::Sync, 3, Outcome::Errno(libc::ENOSPC))),
+        nth: Some((Step::Sync, 2, Outcome::Errno(libc::ENOSPC))),
         ..leaving(&root, exit)
     };
     let failed = swapped_under(script, &root, &merged)
@@ -5173,7 +5173,7 @@ fn names_each_failure(
         original: std::fs::metadata(root.join("corpus")).unwrap().ino(),
     };
     let script = crate::step::Script {
-        nth: Some((Step::Sync, 3, Outcome::Errno(libc::ENOSPC))),
+        nth: Some((Step::Sync, 2, Outcome::Errno(libc::ENOSPC))),
         ..leaving(&root, exit)
     };
     let failed = swapped_under(script, &root, &merged)
@@ -5267,7 +5267,7 @@ fn holds_the_original_under_the_swap_s_record(
         original: std::fs::metadata(root.join("corpus")).unwrap().ino(),
     };
     let script = crate::step::Script {
-        nth: unwritten.then_some((Step::Sync, 3, Outcome::Errno(libc::ENOSPC))),
+        nth: unwritten.then_some((Step::Sync, 2, Outcome::Errno(libc::ENOSPC))),
         ..leaving(&root, exit)
     };
     swapped_under(script, &root, &merged)
@@ -5553,7 +5553,7 @@ fn a_start_holds_on_the_original_at_the_backup_s_name_behind_a_swap_that_read_it
 fn keeps_its_refusal_s_kind_where_its_record_write_fails(at: usize, refusal: &str) {
     let case = Case::new();
     let root = case.root.join("fuzz");
-    for (sync, published) in [(1, false), (2, true)] {
+    for (sync, published) in [(0, false), (1, true)] {
         let merged = merged_root(&root);
         let (watch, observe) = watched(&root, &[], backed_up_at_check(&root, at));
         let script = crate::step::Script {
@@ -6433,9 +6433,9 @@ fn a_swap_that_finds_no_corpus_returns_the_error_of_its_failed_record_write() {
     let case = Case::new();
     let root = case.root.join("fuzz");
     for (sync, published, moved_to) in [
-        (1, false, "aside"),
-        (2, true, "aside"),
-        (1, false, "corpus.old"),
+        (0, false, "aside"),
+        (1, true, "aside"),
+        (0, false, "corpus.old"),
     ] {
         let merged = merged_root(&root);
         std::fs::rename(root.join("corpus"), root.join(moved_to)).unwrap();
