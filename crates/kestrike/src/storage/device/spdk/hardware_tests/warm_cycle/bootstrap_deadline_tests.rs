@@ -383,7 +383,7 @@ fn a_load_read_waits_for_the_gate_and_one_the_driver_refuses_is_counted_and_sent
     };
     assert_eq!(state(&timing), (LOAD - 1, 1, None));
     timing.refill();
-    let buffers = [1, 2, 3].map(|_| arena.acquire(PoolKind::ReadResponse).unwrap());
+    let buffers = [0; 4].map(|_| arena.acquire(PoolKind::ReadResponse).unwrap());
     let submit = |timing: &mut Timing<'_, SimDisk>, at: usize| {
         let command = (at as u64, Some(Operation::Read));
         // SAFETY: `buffers` outlives `timing`'s commands, and the test leaves its bytes untouched.
@@ -405,12 +405,13 @@ fn a_load_read_waits_for_the_gate_and_one_the_driver_refuses_is_counted_and_sent
     pick(&mut timing);
     submit(&mut timing, 2);
     timing.refill();
+    submit(&mut timing, 3);
     assert_eq!(state(&timing), (LOAD, 3, Some(LOAD - 1)));
     assert_eq!(timing.span.borrow().loads, 2);
-    (0..3).for_each(|at| control.release(CommandToken::from_raw(at)));
+    (0..4).for_each(|at| control.release(CommandToken::from_raw(at)));
     let mut handed = drained(&mut timing, &control);
     handed.sort_unstable();
-    assert_eq!(handed, [0, 1, 2]);
+    assert_eq!(handed, [0, 1, 2, 3]);
     assert_eq!(timing.span.borrow().refused_loads, 3);
 }
 
