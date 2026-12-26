@@ -2600,7 +2600,7 @@ fn a_segment_made_anew_behind_a_restart_is_opened_again_at_the_next_admission() 
 }
 
 #[test]
-fn a_live_case_s_image_reads_its_writer_s_cause_101_seconds_behind_its_write() {
+fn a_live_case_s_image_dated_101_seconds_back_reads_its_writer_s_cause() {
     use super::clock::PhysicalClock;
 
     let live = Live::new("segment-v2-aged");
@@ -2617,15 +2617,23 @@ fn a_live_case_s_image_reads_its_writer_s_cause_101_seconds_behind_its_write() {
 
 #[test]
 fn a_sleeper_dropped_while_it_runs_is_killed_and_reaped() {
+    use std::os::unix::fs::FileExt;
+
     let child = sleeper();
-    let stat = format!("/proc/{}/stat", child.id());
-    let living = || {
-        let line = std::fs::read(&stat).ok()?;
-        super::clock_writer::living_start(&line)
+    let stat = std::fs::File::open(format!("/proc/{}/stat", child.id())).unwrap();
+    let living = || -> Result<bool, Option<i32>> {
+        let mut line = [0; 1024];
+        let read = stat.read_at(&mut line, 0);
+        let read = read.map_err(|error| error.raw_os_error())?;
+        Ok(super::clock_writer::living_start(&line[..read]).is_some())
     };
-    let start = living().expect("premise: the sleeper lives");
+    assert_eq!(living(), Ok(true), "premise: the sleeper lives");
     drop(child);
-    assert_ne!(living(), Some(start), "the dropped sleeper still lives");
+    assert_eq!(
+        living(),
+        Err(Some(libc::ESRCH)),
+        "the held descriptor of the dropped sleeper's line"
+    );
 }
 
 #[test]

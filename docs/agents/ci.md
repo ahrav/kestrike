@@ -4091,7 +4091,7 @@ path at or under the cell's directory, a file under
 [the pre-push checks](#pre-push-checks) list. On a ref line with a comparison
 base, a change to another source under `crates/kestrike/src/` does not select
 the scan's row, so its writer runs the command by hand before the push; the
-hook's other rows select by their own paths.
+hook can still run other rows for that push.
 
 ## Lane admission
 

@@ -667,22 +667,54 @@ fn probe(id: &str, standing: &str) -> ExactChild {
 /// `Failed` stdout. It preserves report order. Every other outcome, and a `Failed` with no summary line, is
 /// `None`.
 fn probed(outcome: &Outcome) -> Option<((u32, u32), Vec<String>)> {
-    let stdout = match outcome {
+    let (status, stdout) = match outcome {
         Outcome::Completed { reports } => return Some(((1, 0), reports.clone())),
-        Outcome::Failed { stdout, .. } => stdout,
+        Outcome::Failed { status, stdout, .. } => (status, stdout),
         _ => return None,
     };
-    let counts = stdout.iter().find_map(|line| {
+    let counts: (u32, u32) = stdout.iter().find_map(|line| {
         let (_, counts) = line.strip_prefix("test result: ")?.split_once(". ")?;
         let (passed, rest) = counts.split_once(" passed; ")?;
         let (failed, _) = rest.split_once(" failed; ")?;
         Some((passed.parse().ok()?, failed.parse().ok()?))
     })?;
+    if counts == (1, 0) || status.success() != (counts.1 == 0) {
+        return None;
+    }
     let reports = stdout
         .iter()
         .filter_map(|line| line.split_once("exact child: "))
         .map(|(_, report)| report.to_owned());
     Some((counts, reports.collect()))
+}
+
+#[test]
+fn probed_takes_a_one_case_pass_from_a_completed_outcome_alone() {
+    use std::os::unix::process::ExitStatusExt;
+    let failed = |code: i32, summary: &str| Outcome::Failed {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: vec![format!("test result: {summary}")],
+        stderr: Vec::new(),
+    };
+    let rest = "0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+    let one = format!("ok. 1 passed; 0 failed; {rest}");
+    let two = format!("ok. 2 passed; 0 failed; {rest}");
+    let mixed = format!("FAILED. 1 passed; 1 failed; {rest}");
+    let read = [
+        (1, &one, None),
+        (0, &one, None),
+        (101, &two, None),
+        (0, &mixed, None),
+        (0, &two, Some(((2, 0), Vec::new()))),
+        (101, &mixed, Some(((1, 1), Vec::new()))),
+    ];
+    for (code, summary, expected) in read {
+        assert_eq!(
+            probed(&failed(code, summary)),
+            expected,
+            "{code}: {summary}"
+        );
+    }
 }
 
 #[test]

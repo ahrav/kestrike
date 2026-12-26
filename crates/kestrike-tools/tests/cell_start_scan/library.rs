@@ -63,10 +63,11 @@ const LEFT: &[Row] = &[
          `spawn_holding` a tool that keeps the caller's open file. The scan reads no caller of \
          either; `stand_ins` of `interrupted_listing_tests.rs` starts through the first under \
          the guard, and the two cases of `route_step_lock_tests.rs` that start through the \
-         second run in a one-case child, as do the namespace cases of `network_tests.rs`, \
-         whose route replays reach it in the child that `in_namespace` starts. The ignored \
-         release case of `group_hardware_tests.rs` reaches it through a route replay, alone \
-         in its process where the hardware lane or the module's documented command runs it",
+         second run in a one-case child. The namespace cases of `network_tests.rs` reach it \
+         where a route is replayed, in the one-case child that `spawn_namespace` starts. The \
+         ignored release case of `group_hardware_tests.rs` reaches it where its binding holds \
+         an ENI with routes to replay, alone in its process where the hardware lane or the \
+         module's documented command runs it",
     ),
     ("bind/host.rs", "spawn", 3, OWN_START),
     (
