@@ -5345,7 +5345,19 @@ require:
   row is the pushing checkout's tool on the tip's tree: it starts the image the
   hook runs with the tip's worktree as the checkout, so a tip cut before the
   tool is judged by the pushing checkout's tool as well. On a host without
-  `/proc`, macOS among them, the hook refuses the push;
+  `/proc`, macOS among them, the hook refuses the push. The tool's refusal
+  `judge-verus: inventory source <path> changed since its digest was reviewed`
+  names the first path, in ascending order, whose bytes are not the bytes
+  whose SHA-256 the member `sources` of `verification/verus/inventory.json`
+  records for it, or that is no regular file at the tip, as behind a removal
+  or a rename. A change of one byte, in a comment too, gives it. The refusal
+  names no digest, and the tool's `-h` lists its words and states the use of
+  none. Read each row of the inventory's `rows` whose `source` is `<path>`
+  against the change, and rewrite a row that is no longer true to what the
+  code does, under the rule of `AGENTS.md` that no change weakens the
+  inventory to pass. Then write the first word that `sha256sum <path>` prints
+  as the value of `<path>` under `sources`, in the change that edits the
+  file, and run the command again, since one run names one path;
 - the links check, `bash scripts/tool.sh model-links check`, for a change to
   `verification/models/links.json`, a model it enrolls, a file one of its rows
   cites, or a file at or under `crates/kestrike-tools/src/`. The hook parses registry dependencies with the
