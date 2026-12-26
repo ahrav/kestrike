@@ -5,8 +5,10 @@
 //! generations of a fill's content: one for a fill, at its first offer and behind the offer of an
 //! older call that waits, however many turns the
 //! fill waits for its admission and whatever hits the driver compares meanwhile. The generator of a
-//! case can take time on the clock the driver reads, so a case holds a fill's stamps to the clock
-//! at its call, behind the generation of its content, and a request that comes due while a
+//! case can take time on the clock the driver reads, so a case holds a fill's `attempted_us` to the
+//! clock at its first call and its `start_us` to the clock at the call the client admits, each
+//! behind the generation of its content, a load fill's `intended_us` to its `start_us`, and a
+//! request that comes due while a
 //! fill's content is generated to a first offer ahead of the next turn.
 
 use std::cell::{Cell, RefCell};
@@ -413,33 +415,50 @@ impl Client for Timed {
 #[test]
 fn a_fill_s_stamps_are_read_behind_the_generation_of_its_content() {
     // Each content the driver generates takes seven microseconds of the clock the driver reads,
-    // which stands still otherwise between two turns.
+    // which stands still otherwise between two turns. The client answers the first PUT of a new
+    // key `busy`.
     TRACE.with_borrow_mut(Vec::clear);
     GENERATED_US.set(0);
     COST_US.set(7);
     COSTS_FROM.set(0);
-    let mut client = Timed::default();
+    let mut client = Timed {
+        busy_fills: 1,
+        ..Timed::default()
+    };
     let mut out = Vec::new();
     let ended = driver::drive(&mut client, &span_tests::tape(), false, None, &mut out);
     assert!(ended.is_ok(), "{ended:?}");
-    let generations = generated(|_| true) as u64;
-    assert_eq!(GENERATED_US.get(), 7 * generations, "the generator moved");
+    // The run's first call is the PUT of the load's first fill. No turn has moved the stand-in's
+    // clock by then, so the clock the driver reads holds the generation of that fill's content
+    // and nothing else.
+    assert_eq!(client.puts[0], (0, 7), "the generator moved the clock");
     // Each fill row in the file's order: its key, its first offer and its admission.
     let text = String::from_utf8(out).expect("the samples file is UTF-8");
-    let fill = |line: &str| {
-        let values: Vec<&str> = line.trim_matches(['[', ']']).split(',').collect();
-        let number = |at: usize| values[at].parse::<u64>().expect("a number of a row");
-        (number(4), number(8), number(1))
-    };
-    let fills = text.lines().filter(|line| line.contains(",\"fill\","));
-    let fills: Vec<(u64, u64, u64)> = fills.map(fill).collect();
-    assert!(fills.iter().any(|(key, _, _)| new(*key)), "{fills:?}");
-    // The stand-in admits each PUT at its first offer, in the file's order, and the sample clock
-    // is the client's, which read 0 as the run started. A fill's first offer and its admission
-    // are the clock at its call: the generation of its content stands ahead of both stamps.
+    let file = File::read(&text);
+    let rows = file.spans.iter().flat_map(|span| &span.rows);
+    let fills = rows.filter(|row| row.op == "fill");
+    let fills: Vec<(u64, u64, u64)> = fills
+        .map(|row| (row.key, row.attempted_us, row.start_us))
+        .collect();
+    // The sample clock is the client's, which read 0 as the run started, and the client admits
+    // each PUT at its first offer, in the file's order, but the first PUT of a new key: a fill's
+    // first offer and its admission are the clock at its call, so the generation of its content
+    // stands ahead of both stamps.
     let puts = client.puts.iter();
-    let puts: Vec<(u64, u64, u64)> = puts.map(|(key, at_us)| (*key, *at_us, *at_us)).collect();
+    let mut puts: Vec<(u64, u64, u64)> = puts.map(|(key, at_us)| (*key, *at_us, *at_us)).collect();
+    // The fill the client answered `busy` is offered again in the next call of a PUT, which the
+    // client admits: its first offer is the clock at the first of the two calls and its
+    // admission the clock at the second.
+    let busy = puts.iter().position(|(key, ..)| new(*key));
+    let busy = busy.expect("the steady phase fills a new key");
+    let (key, offered_us, _) = puts.remove(busy);
+    assert_eq!(puts[busy].0, key, "the fill is offered again");
+    puts[busy].1 = offered_us;
     assert_eq!(fills, puts);
+    // A fill of the load is intended at its start, behind the generation of its content.
+    for row in &file.span("load").rows {
+        assert_eq!(row.intended_us, row.start_us, "{}", row.line);
+    }
 }
 
 /// The time the generator takes for the content of a new key in the two cases below: longer
