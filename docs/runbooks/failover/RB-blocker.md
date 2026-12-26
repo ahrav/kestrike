@@ -941,14 +941,14 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   that holds its unit total to the entries it restores omits that entry again by its coverage and counts no unit
   for it ([RB-rollback](RB-rollback.md#what-the-code-does) states what a build without that rule does over such a
   history). An evicted or replaced entry whose removal stands there and that no coverage excludes is omitted by
-  its pair alone: a load omits it where the earliest bound of its reading has reached the pair's deadline, and a
-  later load under a reading whose earliest bound lies below that deadline restores it as a member that reads
-  expired and holds its units. Where fills that hold none of those units stand beside it and the restored units
-  pass the capacity, that load refuses `Units` with the cause `Limit`. It holds as every refused load does. A
-  later start whose reading omits the entry again opens. A start behind a drop opens cold, where this section's
-  fallback drops the checkpoint: the record leaves an LSN for a suffix of the refusing tenure, the drop's write
-  commits, and the owner's composition calls the fallback. At this head no deployed composition calls it, as the
-  end of this section states;
+  its pair alone: a load omits it where the pair's deadline lies at or below the earliest bound of the load's
+  reading, less one second on a stepped scale, and a later load whose bound so taken lies below that deadline
+  restores it as a member that reads expired and holds its units. Where fills that hold none of those units stand
+  beside it and the restored units pass the capacity, that load refuses `Units` with the cause `Limit`. It holds
+  as every refused load does. A later start whose reading omits the entry again opens where the load's other
+  checks pass. A start behind a drop opens cold, where this section's fallback drops the checkpoint: the record
+  leaves an LSN for a suffix of the refusing tenure, the drop's write commits, and the owner's composition calls
+  the fallback. At this head no deployed composition calls it, as the end of this section states;
 - the tenure's authority neither withdrew nor closed;
 - the device's identity stands: the volume the sequence checked on `ebs`, and on single reach a committed label
   that the valid roots carry;

@@ -383,12 +383,11 @@ free of a `0x8005` root.
   device before it writes them, so the second list holds each build that ran as an owner. The floor of the
   rollback is an artifact whose declared row for the shard record reads
   up to 7.
-  The stop on a rule that no version shows: a build that ends a suffix where the next session's suffix says, or
-  that counts a warm load's units over the entries it restores, can leave a shard record that an artifact
-  without that rule opens wrongly or refuses at each start (both rules stand under
-  [What the code does](#what-the-code-does)). The first rule came with the commit `6f909fc15d` and the second with
-  `9e2579bfaa`. Where a build of the second list carries either rule and the earlier
-  artifact's source revision does not, the procedure ends here the same way: no declared set names the rule, and
+  The stop on the unit total, which no version shows: a build that counts a warm load's units over the entries it
+  restores can leave a shard record that an artifact without that rule refuses at each start
+  ([What the code does](#what-the-code-does)). The rule came with the commit `9e2579bfaa`. Where a build of the
+  second list carries the rule and the earlier artifact's source revision does not, the procedure ends here the
+  same way: no declared set names the rule, and
   no read of this step shows that every shard's checkpoint has ended that state. A source revision that is unread,
   the artifact's or a listed build's, ends the procedure too.
   Where a listed build's declared format set cannot be read, the procedure ends here the same way: a set that
@@ -401,9 +400,12 @@ free of a `0x8005` root.
   that a fresh host of the zone reports is not shown to carry the rule that What the code does states for a
   followed suffix, the procedure ends here the same way, with no `Rollback` sent and no host moved outside the
   gate. A build that is not shown to carry the rule counts as one without it. The read that shows it:
-  `TBD - BLOCKS EXECUTION`. `kestrike-inspect format-set`, which prints a build's declared format set, prints no
-  line of the rule and would have to print one, as a line `closed-end-rule` read from the artifact itself: a format set and a record version read the same on both
-  sides of the rule. This stop reads the builds and no shard record, so it holds whatever suffix a record holds
+  `TBD - BLOCKS EXECUTION`. The rule came with the commit `6f909fc15d`, so a source revision that holds that commit
+  shows it for a build whose digest is bound to the revision; the read that binds the two is the one that
+  [RB-activation](RB-activation.md) step 11 marks `TBD - BLOCKS EXECUTION`. `kestrike-inspect format-set`, which
+  prints a build's declared format set, prints no line of the rule and would have to print one, as a line
+  `closed-end-rule` read from the artifact itself: a format set and a record version read the same on both sides
+  of the rule. This stop reads the builds and no shard record, so it holds whatever suffix a record holds
   at the read. Each later read of this step's stops, ahead of a send, a renewal, a `Resume` and a host's move
   outside the gate, applies this stop again.
   Then read `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)) and the shard record of every shard row ([reading a store record](README.md#reading-a-store-record)). Then read the stored shard records: list every `shard#` key of `{store_table}` to its last page, as
