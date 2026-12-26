@@ -35,7 +35,7 @@ fn a_configuration_without_limits_takes_the_owner_defaults_and_the_directory_sha
     assert_eq!(config.tick_us, TICK_US);
     assert_eq!(config.debt_max_us, 3 * config.detach_settle_us);
     assert_eq!(config.population_cap, 2);
-    assert_eq!(config.name, "us-east-1a");
+    assert_eq!(config.name, "zz-fixture-1a");
     assert_eq!(service.writer.get(), 900);
     assert_eq!(service.state, scratch.path().join("state"));
 }
@@ -110,9 +110,18 @@ fn a_debt_bound_the_file_gives_is_validated_as_given() {
     let service = load(&given(DEBT_MAX_US + 1)).unwrap();
     assert_eq!(service.bounds.config().debt_max_us, DEBT_MAX_US + 1);
     for (bound_us, refusal) in [
-        (DEBT_MAX_US, "zone configuration refused: DebtMax"),
-        (DEBT_MAX_US - 1, "zone configuration refused: DebtMax"),
-        (0, "zone configuration refused: Zero(DebtMaxUs)"),
+        (
+            DEBT_MAX_US,
+            "zone configuration refused: DebtMax: `debt_max_us` must be above `detach_settle_us`",
+        ),
+        (
+            DEBT_MAX_US - 1,
+            "zone configuration refused: DebtMax: `debt_max_us` must be above `detach_settle_us`",
+        ),
+        (
+            0,
+            "zone configuration refused: Zero(DebtMaxUs): `debt_max_us` must be above 0",
+        ),
     ] {
         let error = load(&given(bound_us)).err().map(|error| error.to_string());
         assert_eq!(error.as_deref(), Some(refusal), "{bound_us}");
@@ -159,7 +168,7 @@ fn an_unknown_directory_field_is_refused_by_its_position() {
     let path = scratch.config(|_| {});
     scratch.directory(|directory| directory["hosts"][0]["role"] = json!("owner"));
     let error = load(&path).err().unwrap();
-    let ConfigError::Directory(DirectoryError::Syntax(message)) = &error else {
+    let ConfigError::Directory(_, DirectoryError::Syntax(message)) = &error else {
         panic!("{error:?}");
     };
     assert!(
@@ -203,7 +212,7 @@ fn a_directory_error_quotes_no_text_of_the_file() {
         assert!(
             matches!(
                 error,
-                ConfigError::Directory(DirectoryError::Syntax(_) | DirectoryError::Value(_))
+                ConfigError::Directory(_, DirectoryError::Syntax(_) | DirectoryError::Value(_))
             ),
             "{place}: {error:?}"
         );
@@ -420,7 +429,7 @@ fn a_zero_number_or_a_malformed_instance_is_refused_by_its_field() {
         scratch.directory(|directory| edit(directory));
         let error = load(&path).err().unwrap();
         assert!(
-            matches!(&error, ConfigError::Directory(DirectoryError::Value(text)) if text == named),
+            matches!(&error, ConfigError::Directory(_, DirectoryError::Value(text)) if text == named),
             "{named}: {error:?}"
         );
     }
@@ -491,10 +500,13 @@ fn the_first_failed_zone_check_is_the_one_named() {
     );
     assert_eq!(
         error.to_string(),
-        "zone configuration refused: Zero(TickUs)"
+        "zone configuration refused: Zero(TickUs): `tick_us` must be above 0"
     );
     let floor = refusal(&scratch, |config| config["tick_us"] = json!(10));
-    assert_eq!(floor.to_string(), "zone configuration refused: TickFloor");
+    assert_eq!(
+        floor.to_string(),
+        "zone configuration refused: TickFloor: `tick_us` must be at least 1000"
+    );
     let loss = refusal(&scratch, |config| config["loss_ticks"] = json!(1));
     assert!(
         matches!(loss, ConfigError::Zone(ConfigRefusal::LossTicks)),
@@ -544,7 +556,7 @@ fn a_file_of_another_format_is_refused_by_its_format() {
     });
     let error = load(&path).err().unwrap();
     assert!(
-        matches!(error, ConfigError::Directory(DirectoryError::Format(3))),
+        matches!(error, ConfigError::Directory(_, DirectoryError::Format(3))),
         "{error:?}"
     );
 }
@@ -572,7 +584,7 @@ fn a_directory_readable_by_others_is_refused() {
     assert!(
         matches!(
             error,
-            ConfigError::Directory(DirectoryError::File(FileError::Shared))
+            ConfigError::Directory(_, DirectoryError::File(FileError::Shared))
         ),
         "{error:?}"
     );
@@ -587,7 +599,7 @@ fn a_directory_refusal_names_the_listing_check() {
     assert!(
         matches!(
             error,
-            ConfigError::Directory(DirectoryError::Refused(DirectoryRefusal::DuplicateHost(host)))
+            ConfigError::Directory(_, DirectoryError::Refused(DirectoryRefusal::DuplicateHost(host)))
                 if host.get() == 11
         ),
         "{error:?}"
@@ -595,7 +607,7 @@ fn a_directory_refusal_names_the_listing_check() {
     scratch.directory(|directory| directory["report_keys"][1]["key"] = json!("12"));
     let error = load(&path).err().unwrap();
     assert!(
-        matches!(error, ConfigError::Directory(DirectoryError::Value(_))),
+        matches!(error, ConfigError::Directory(_, DirectoryError::Value(_))),
         "{error:?}"
     );
 }
@@ -607,7 +619,7 @@ fn a_directory_of_another_zone_is_refused() {
     scratch.directory(|directory| directory["zone"] = json!(2));
     let error = load(&path).err().unwrap();
     assert!(
-        matches!(error, ConfigError::DirectoryZone { config, directory } if config.0 == 1 && directory.0 == 2),
+        matches!(error, ConfigError::DirectoryZone { config, directory, .. } if config.0 == 1 && directory.0 == 2),
         "{error:?}"
     );
 }
@@ -619,17 +631,17 @@ fn a_status_key_other_than_64_hexadecimal_digits_is_refused() {
     scratch.write("status.key", "abcd\n");
     assert!(matches!(
         load(&path).err().unwrap(),
-        ConfigError::StatusKeyDigits
+        ConfigError::StatusKeyDigits(_)
     ));
     scratch.write("status.key", &"A".repeat(64));
     assert!(matches!(
         load(&path).err().unwrap(),
-        ConfigError::StatusKeyDigits
+        ConfigError::StatusKeyDigits(_)
     ));
     scratch.write("status.key", &format!("{}\n\n", "a".repeat(64)));
     assert!(matches!(
         load(&path).err().unwrap(),
-        ConfigError::StatusKey(FileError::TooLarge(65))
+        ConfigError::StatusKey(_, FileError::TooLarge(65))
     ));
     scratch.write("status.key", &"a".repeat(64));
     assert!(load(&path).is_ok());
@@ -637,7 +649,7 @@ fn a_status_key_other_than_64_hexadecimal_digits_is_refused() {
     fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).unwrap();
     assert!(matches!(
         load(&path).err().unwrap(),
-        ConfigError::StatusKey(FileError::Shared)
+        ConfigError::StatusKey(_, FileError::Shared)
     ));
 }
 
@@ -663,20 +675,28 @@ fn a_load_names_the_first_failed_check_in_the_order_of_its_files() {
     let shared =
         "a key file must belong to this process's user and grant no group or other permission";
     let named = |path: &std::path::Path| load(path).err().unwrap().to_string();
+    let file = |name: &str| scratch.path().join(name).display().to_string();
     let path = scratch.config(|config| config["name"] = json!("eu-west-1a"));
     assert_eq!(named(&path), "configuration field \"name\": invalid value");
     widen("status.key", 0o640);
-    assert_eq!(named(&path), format!("status key file: {shared}"));
+    let key_shared = format!("status key file: {}: {shared}", file("status.key"));
+    assert_eq!(named(&path), key_shared);
     scratch.directory(|directory| directory["zone_hold"] = json!(true));
-    assert_eq!(named(&path), format!("status key file: {shared}"));
+    assert_eq!(named(&path), key_shared);
     scratch.config(|config| {
         config["name"] = json!("eu-west-1a");
         config["tick_us"] = json!(0);
     });
     widen("status.key", 0o640);
-    assert_eq!(named(&path), "zone configuration refused: Zero(TickUs)");
+    assert_eq!(
+        named(&path),
+        "zone configuration refused: Zero(TickUs): `tick_us` must be above 0"
+    );
     widen("directory.json", 0o640);
-    assert_eq!(named(&path), format!("directory file: {shared}"));
+    assert_eq!(
+        named(&path),
+        format!("directory file: {}: {shared}", file("directory.json"))
+    );
     scratch.config(|config| {
         config["name"] = json!("eu-west-1a");
         config["tick_us"] = json!(0);
@@ -752,7 +772,7 @@ fn a_tick_of_999_microseconds_is_refused_and_one_of_1000_loads() {
     };
     assert_eq!(
         loaded(999),
-        Err("zone configuration refused: TickFloor".to_owned())
+        Err("zone configuration refused: TickFloor: `tick_us` must be at least 1000".to_owned())
     );
     assert_eq!(loaded(1_000), Ok(1_000));
 }

@@ -473,7 +473,12 @@ fn threaded(row: &Object, scratch: &Tree, commit: Option<&str>) -> Gave {
 /// `left` returns an exit status only when all three reads succeed and `exit` parses as a
 /// decimal `i32`. `left` returns an empty stream for each failed `stdout` or `stderr` read.
 fn left(place: &Path) -> Gave {
-    let read = |name: &str| regular(&place.join(name), CAPTURED).ok();
+    let read = |name: &str| {
+        let bytes = regular(&place.join(name), CAPTURED);
+        bytes
+            .inspect_err(|error| eprintln!("the started process left no {name}: {error}"))
+            .ok()
+    };
     let (exit, stdout, stderr) = (read("exit"), read("stdout"), read("stderr"));
     let exit = exit
         .filter(|_| stdout.is_some() && stderr.is_some())
@@ -847,18 +852,27 @@ fn a_link_or_a_flood_at_a_file_of_the_token_s_directory_gives_no_exit_status() {
 #[test]
 fn the_started_process_keeps_no_result_through_a_link_in_the_token_s_directory() {
     let scratch = Tree::made("chaos-contract-freeze-one");
-    let place = scratch.path();
-    for (name, data) in [("args", &b""[..]), ("stack", b"1048576"), ("held", b"kept")] {
-        created(&place.join(name), data).expect("a file of the case is made");
+    let files = [
+        ("stdout", "standard output"),
+        ("stderr", "standard error"),
+        ("exit", "the exit status"),
+    ];
+    for (name, file) in files {
+        let place = scratch.path().join(name);
+        fs::create_dir(&place).expect("a directory of the case is made");
+        for (staged, data) in [("args", &b""[..]), ("stack", b"1048576"), ("held", b"kept")] {
+            created(&place.join(staged), data).expect("a file of the case is made");
+        }
+        symlink("held", place.join(name)).expect("the link is made");
+        let ended = std::panic::catch_unwind(|| one(&place));
+        let target = fs::read(place.join("held")).map_err(|error| error.kind());
+        let fault = ended.expect_err("the write at the link ends the started process");
+        let said = fault
+            .downcast_ref::<String>()
+            .expect("the fault holds its words");
+        let lead = format!("{file} is kept: ");
+        assert!(said.starts_with(&lead), "{name}: {said}");
+        assert!(said.contains("AlreadyExists"), "{name}: {said}");
+        assert_eq!(target, Ok(b"kept".to_vec()), "{name}");
     }
-    symlink("held", place.join("stdout")).expect("the link is made");
-    let ended = std::panic::catch_unwind(|| one(place));
-    let target = fs::read(place.join("held")).map_err(|error| error.kind());
-    let fault = ended.expect_err("the write at the link ends the started process");
-    let said = fault
-        .downcast_ref::<String>()
-        .expect("the fault holds its words");
-    assert!(said.starts_with("standard output is kept: "), "{said}");
-    assert!(said.contains("AlreadyExists"), "{said}");
-    assert_eq!(target, Ok(b"kept".to_vec()));
 }

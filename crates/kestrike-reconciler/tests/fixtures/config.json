@@ -1,13 +1,13 @@
 {
   "format": 1,
   "state": "@DIR@/state",
-  "region": "us-east-1",
+  "region": "zz-fixture-1",
   "table": "kestrike-store",
   "pages": 4,
   "writer": 900,
   "status_key": "@DIR@/status.key",
   "zone": 1,
-  "name": "us-east-1a",
+  "name": "zz-fixture-1a",
   "directory": "@DIR@/directory.json",
   "report_period_us": 10000000,
   "owner": {

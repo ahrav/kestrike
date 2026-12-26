@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::vec::Vec;
 
 use crate::metadata::{
-    Answers, LinkPlan, QUERIES, SPDK_VERSION, answers, check_archive_members, check_env_init_log,
-    check_spdk_version, link_plan, modules_link_from,
+    Answers, LinkPlan, QUERIES, SPDK_VERSION, answers, check_archive_members,
+    check_ena_queue_release, check_env_init_log, check_spdk_version, link_plan, modules_link_from,
 };
 use crate::select::{digest_words, include_root, sanitizer};
 use crate::select_tests::JOINED;
@@ -635,6 +635,129 @@ fn an_environment_archive_that_names_err_print_errors_fp_is_refused() {
     assert_eq!(
         check_env_init_log(archive, &std::format!("{env}{undefined}")),
         Err("/opt/spdk/lib/libspdk_env_dpdk.a defines no spdk_env_init".to_string())
+    );
+}
+
+fn disassembled(function: &str, test: &[&str]) -> String {
+    let mut body =
+        std::format!("0000000000000000 <{function}>:\n   0:\tldr\tx19, [x0, x1, lsl #3]\n");
+    for (at, instruction) in test.iter().enumerate() {
+        body.push_str(&std::format!("{:4x}:\t{instruction}\n", 4 + 4 * at));
+    }
+    body.push_str("  40:\tret\n\n");
+    body
+}
+
+/// The fixtures use `objdump --disassemble --no-show-raw-insn` instruction lines for AArch64
+/// and, in AT&T syntax, for x86-64.
+#[test]
+fn an_ena_archive_whose_queue_release_holds_no_branch_on_a_64_bit_zero_test_is_refused() {
+    let archive = Path::new("/opt/spdk/lib/librte_net_ena.a");
+    let (rx, tx) = ("ena_rx_queue_release", "ena_tx_queue_release");
+    let header = "\nena_ethdev.c.o:     file format elf64-littleaarch64\n\n\n\
+                  Disassembly of section .text:\n\n";
+    let guards: [&[&str]; 7] = [
+        &["cbz\tx19, 74 <ena_tx_queue_release+0x74>"],
+        &["cbnz\tx0, 20 <ena_rx_queue_release+0x20>"],
+        &[
+            "cmp\tx0, #0x0",
+            "b.ne\t40 <ena_rx_queue_release+0x40>  // b.any",
+        ],
+        &[
+            "cmp\tx0, #0x0",
+            "b.eq\t40 <ena_rx_queue_release+0x40>  // b.none",
+        ],
+        &["test   %rbx,%rbx", "je     7e <ena_rx_queue_release+0x7e>"],
+        &["cmp    $0x0,%rax", "jne    37 <ena_rx_queue_release+0x37>"],
+        &[
+            "cmpq   $0x0,-0x18(%rbp)",
+            "jne    37 <ena_rx_queue_release+0x37>",
+        ],
+    ];
+    let unguarded: [&[&str]; 13] = [
+        &["ldr\tx0, [x19, #216]", "bl\t0 <rte_free>"],
+        &["cbz\tw19, 74 <ena_tx_queue_release+0x74>"],
+        &["cbnz\tw0, 20 <ena_rx_queue_release+0x20>"],
+        &[
+            "cmp\tw0, #0x0",
+            "b.ne\t40 <ena_rx_queue_release+0x40>  // b.any",
+        ],
+        &[
+            "cmp\tx0, #0x1",
+            "b.ne\t40 <ena_rx_queue_release+0x40>  // b.any",
+        ],
+        &["cmp\tx0, #0x0", "cset\tw0, eq  // eq = none"],
+        &["test   %ebx,%ebx", "je     7e <ena_rx_queue_release+0x7e>"],
+        &["test   %rbx,%rax", "je     7e <ena_rx_queue_release+0x7e>"],
+        &["test   %rbx,%rbx", "mov    0x28(%rbx),%rdi"],
+        &["cmp    $0x1,%rax", "jne    37 <ena_rx_queue_release+0x37>"],
+        &["cmp    $0x0,%eax", "jne    37 <ena_rx_queue_release+0x37>"],
+        &[
+            "cmpq   $0x1,-0x18(%rbp)",
+            "jne    37 <ena_rx_queue_release+0x37>",
+        ],
+        &["cmpq   $0x0,-0x18(%rbp)", "mov    0x28(%rbx),%rdi"],
+    ];
+    let both = |first: (&str, &[&str]), second: (&str, &[&str])| {
+        std::format!(
+            "{header}{}{}",
+            disassembled(first.0, first.1),
+            disassembled(second.0, second.1)
+        )
+    };
+    for guard in guards {
+        let listing = both((tx, guard), (rx, guard));
+        assert_eq!(
+            check_ena_queue_release(archive, &listing),
+            Ok(()),
+            "{listing}"
+        );
+    }
+    let refusal = |function: &str| {
+        std::format!(
+            "/opt/spdk/lib/librte_net_ena.a's {function} holds no branch on a 64-bit zero test, \
+             the null test of a queue slot that 0002-ena-skip-null-queue-release.patch adds, so \
+             the close of a port that holds a null slot reads through a null pointer; rebuild \
+             with crates/spdk-sys/native/install.sh"
+        )
+    };
+    for plain in unguarded {
+        for (function, listing) in [
+            (rx, both((tx, guards[0]), (rx, plain))),
+            (tx, both((tx, plain), (rx, guards[0]))),
+            (rx, both((rx, plain), (tx, plain))),
+        ] {
+            assert_eq!(
+                check_ena_queue_release(archive, &listing),
+                Err(refusal(function)),
+                "{listing}"
+            );
+        }
+    }
+    // `check_ena_queue_release` requires each matching function body to contain its own guard,
+    // even when the listing repeats the function or `ena_queue_start` contains a guard.
+    let other = disassembled("ena_queue_start", guards[0]);
+    let split = std::format!(
+        "{other}{}{}",
+        both((rx, guards[0]), (tx, guards[0])),
+        disassembled(tx, unguarded[0])
+    );
+    assert_eq!(check_ena_queue_release(archive, &split), Err(refusal(tx)));
+    for (function, defined) in [(rx, tx), (tx, rx)] {
+        let listing = std::format!("{header}{other}{}", disassembled(defined, guards[0]));
+        assert_eq!(
+            check_ena_queue_release(archive, &listing),
+            Err(std::format!(
+                "/opt/spdk/lib/librte_net_ena.a defines no {function}"
+            ))
+        );
+    }
+    let suffixed = both(("eth_ena_rx_queue_release", guards[0]), (tx, guards[0]));
+    assert_eq!(
+        check_ena_queue_release(archive, &suffixed),
+        Err(std::format!(
+            "/opt/spdk/lib/librte_net_ena.a defines no {rx}"
+        ))
     );
 }
 

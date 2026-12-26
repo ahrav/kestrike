@@ -505,8 +505,8 @@ fn output_bindings(record: &Text, outputs: &Text) -> Result<Text, Refusal> {
 ///
 /// `artifact_reference` reports the first failure in this order:
 ///
-/// 1. `unreadable artifact reference <path>: <reason>` if reading the file, decoding UTF-8 or
-///    parsing JSON fails.
+/// 1. `unreadable artifact reference <path>: <reason>` if [`reference_document`] refuses the
+///    file.
 /// 2. `the artifact reference <path> lacks <names>`.
 /// 3. `the artifact reference names install record <name>, which <installs> lacks`.
 /// 4. The refusals of [`output_bindings`] and then of [`recorded`].
@@ -517,7 +517,7 @@ fn output_bindings(record: &Text, outputs: &Text) -> Result<Text, Refusal> {
 /// `artifact_reference` faults if the JSON root is an array, a string, a number, a boolean or null,
 /// and propagates the faults of the readers it calls.
 pub(super) fn artifact_reference(path: &Text, top: &Path) -> Result<Artifact, Refusal> {
-    let document = read_json(path, "artifact reference")?;
+    let document = reference_document(path)?;
     let Value::Object(mut document) = document else {
         return Err(WriterFault::Reference {
             path: path.clone(),
@@ -643,7 +643,8 @@ pub(super) fn read_regular(path: &Text, limit: u64) -> Result<Vec<u8>, Unread> {
     }
 }
 
-pub(super) fn reference_rows_digest(path: &Text) -> Result<Option<Text>, Refusal> {
+/// `reference_document` parses the artifact reference at `path` as JSON.
+fn reference_document(path: &Text) -> Result<Value, Refusal> {
     let what = Some("artifact reference");
     let unreadable = |reason: &str| unreadable(what, path, reason);
     let bytes = read_regular(path, REGULAR_BYTES_MAX).map_err(|unread| match unread {
@@ -656,14 +657,19 @@ pub(super) fn reference_rows_digest(path: &Text) -> Result<Option<Text>, Refusal
         return Err(unreadable("the bytes are no UTF-8"));
     };
     let exhausted = || WriterFault::Exhausted { path: path.clone() };
-    match json::try_parse(&read).map_err(|_| exhausted())? {
-        Ok(Value::Object(document)) => rows_digest(&document, path),
-        Ok(other) => Err(WriterFault::Reference {
+    json::try_parse(&read)
+        .map_err(|_| exhausted())?
+        .map_err(|error| unreadable(&error.to_string()))
+}
+
+pub(super) fn reference_rows_digest(path: &Text) -> Result<Option<Text>, Refusal> {
+    match reference_document(path)? {
+        Value::Object(document) => rows_digest(&document, path),
+        other => Err(WriterFault::Reference {
             path: path.clone(),
             found: type_name(&other),
         }
         .into()),
-        Err(error) => Err(unreadable(&error.to_string())),
     }
 }
 

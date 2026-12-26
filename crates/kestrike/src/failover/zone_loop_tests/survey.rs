@@ -288,6 +288,7 @@ impl Scene {
                 down: self.verdicts[&entry.host.get()] == HostEvidence::Lost,
                 held_us: 0,
                 gap_us: None,
+                over_us: 0,
             })
             .collect();
         let shards = (self.shards.iter())
@@ -314,6 +315,7 @@ impl Scene {
                 unnamed: Some(0),
             }),
             dropped: 0,
+            refused: Vec::new(),
         }
     }
 

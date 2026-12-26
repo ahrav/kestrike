@@ -19,7 +19,8 @@ pub enum IdentityPart {
     SerialRule,
     /// SPDK returned no controller Identify data.
     Controller,
-    /// The namespace of the recorded ID is absent from the controller, or differs between the attach's two reads.
+    /// The recorded namespace ID names no individual namespace, which an attach refuses ahead of its connect; or the
+    /// namespace of the recorded ID is absent from the controller, or differs between the attach's two reads.
     Namespace,
     /// `read: Some` holds a serial that differs from the recorded serial; `read: None` means the serial failed to
     /// decode as text.
@@ -74,7 +75,8 @@ pub(crate) enum Unattached {
 }
 
 /// If `binding` breaks multiple rules, [`unattached`] reports the first in this order: `Kind`, `Identity`,
-/// `Namespace`, `Geometry`.
+/// `Namespace`, `Geometry`. The driver's connect refuses a recorded binding by the last three rules in the same
+/// order, ahead of its kernel-binding check, the device lock it takes and the native connect.
 pub(crate) fn unattached(binding: &NvmeBinding) -> Option<Unattached> {
     if !crate::storage::device::attaches_kind(binding.kind, binding.pci) {
         Some(Unattached::Kind)
