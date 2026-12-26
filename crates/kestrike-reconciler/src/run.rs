@@ -289,6 +289,7 @@ where
             Err(unstamped) => (None, Some(unstamped)),
         };
     let floor_us = last_us.map_or(0, |last_us| last_us.saturating_add(1));
+    let mut stamped_us = 0;
     let mut lifted = false;
     let mut unread = status::Unread::default();
     let mut refused = RefusedReports::default();
@@ -350,8 +351,9 @@ where
             .and_then(|failed| failed.fault.as_deref());
         let stamp_us = wall_us.max(floor_us);
         let sealed = writer.seal(std::slice::from_ref(&tick.part), stamp_us, now_us);
-        if let Err(error) = &sealed {
-            cli::report(format_args!("the tick's status did not seal: {error:?}"));
+        match &sealed {
+            Ok(_) => stamped_us = stamped_us.max(stamp_us),
+            Err(error) => cli::report(format_args!("the tick's status did not seal: {error:?}")),
         }
         let ended_us = match loop_us(&mut clock, origin) {
             Ok(ended_us) => ended_us,
@@ -393,6 +395,7 @@ where
         if let Some(last_us) = last_us
             && sealed.is_ok()
             && wall_us <= last_us
+            && stamped_us == floor_us
             && !std::mem::replace(&mut lifted, true)
         {
             cli::report(format_args!(
