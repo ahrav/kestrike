@@ -462,15 +462,15 @@ fn base_invariants(catalog: &Value, fuzz: &[Text]) -> Result<HashMap<Text, Value
 /// # Errors
 ///
 /// `base_contract` returns a `Crash` [`Fault`] when a Git child cannot run, when `base` names no
-/// commit of the checkout's own repository, a checkout that holds no repository among them,
-/// when the commit shares no history with
+/// commit, when the commit shares no history with
 /// `HEAD`, when the tree, the catalog or the
 /// inventory cannot be read, when either file exceeds [`READ_LIMIT`] bytes, contains invalid
 /// UTF-8 or is no strict JSON, when the parse of either finds no room, which the crash says
 /// with the reservation, and when the catalog fails [`records_of`] or holds an item
 /// the shape rule fails: that crash ends in `record`, the item's name and the sentence of the
 /// failed rule. It returns a `UnicodeDecodeError` [`Fault`] when Git prints a commit id
-/// containing invalid UTF-8. On Linux it returns the crash of `confined` as well.
+/// containing invalid UTF-8. On Linux it returns the crash of `confined` as well, and a `base`
+/// that only a repository above the checkout holds names no commit.
 pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base, Fault> {
     #[cfg(target_os = "linux")]
     let environ = &confined(top, environ)?;
