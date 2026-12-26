@@ -1501,9 +1501,9 @@ pub(crate) fn census(reports: &[Ran]) -> Result<Vec<(Class, Site, Status)>, Refu
     census_of(&REQUIRED, &runs)
 }
 
-/// The configuration of the drawn cycles' row on `root`: the `large` layout under [`Kinds::DRAWN`], drawn spread, so
-/// each run meets every kind that stays legal and the row's runs meet the kinds in more orders than a draw with
-/// return gives them. A case that draws `Config::large` or names a set of its own keeps the draw with return.
+/// The configuration of the drawn cycles' row on `root`: the `large` layout under [`Kinds::DRAWN`], drawn spread
+/// ([`Kinds::spread`]), so a run of the row takes a kind again only once no legal kind is left that it has not
+/// taken. A case that draws `Config::large` or names a set of its own keeps the draw with return.
 pub(crate) fn row_config(root: u64) -> Config {
     Config {
         drawn: Kinds::DRAWN.spread(),
