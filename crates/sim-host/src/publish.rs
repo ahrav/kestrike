@@ -4,6 +4,7 @@
 //! last, so every commit record names objects already stored. A head that
 //! is refused for its content is skipped while `origin/main` names it.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Condvar, Mutex, PoisonError};
@@ -253,7 +254,8 @@ pub fn publish(options: &Publish) -> u8 {
         let kept = || skipped.as_ref().map(|(_, reason)| reason.clone());
         let (outcome, reason) = match ended {
             Ok((outcome, report)) => {
-                println!("{report}");
+                // The publisher records the pass's `outcome` even when writing `report` to stdout fails.
+                let _ = writeln!(std::io::stdout().lock(), "{report}");
                 (outcome, kept().filter(|_| outcome == Outcome::Skipped))
             }
             Err(Failure::Refused(error)) => {

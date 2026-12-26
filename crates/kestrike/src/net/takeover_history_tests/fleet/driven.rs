@@ -2125,7 +2125,7 @@ fn a_hold_after_a_recovery_that_served_counts_both_attempts() {
             let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
             for attempts in [2, 3] {
                 fleet.held(0, member, super::volumes::Held::of_restart(Some(refusal)));
-                let (_, held, _) = fleet.holds(&live, member).next().expect("the hold");
+                let (_, held) = fleet.holds(&live, member).next().expect("the hold");
                 assert_eq!(held.status().recovery(0).attempts, Some(attempts));
             }
         },
@@ -2157,7 +2157,7 @@ fn a_hold_after_its_hosts_crash_counts_from_one() {
             let idle: Live<'_> = fleet.cells.iter().map(|_| None).collect();
             let held = |fleet: &mut Fleet<'_>| {
                 fleet.held(0, member, super::volumes::Held::of_restart(Some(refusal)));
-                let (_, held, _) = fleet.holds(&idle, member).next().expect("the hold");
+                let (_, held) = fleet.holds(&idle, member).next().expect("the hold");
                 held.status().recovery(0).attempts
             };
             assert_eq!(held(fleet), Some(2), "the boot recovery and the hold");

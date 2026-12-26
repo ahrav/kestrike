@@ -15,17 +15,14 @@ use crate::index::ShardIndex;
 use crate::storage::CacheVersion;
 use crate::storage::page_coverage::Fencing;
 use crate::storage::{
-    BeginError, Crc32c, Decision, Disk, EngineBudget, EngineBudgetExceeded, FillAttempt,
-    FillFailure, FillPublishError, FillReserveError, Ineligible, PlacingFill, Platform,
-    ReceiveError, Volume, WorkBudget, WorkKind, WritableFill, expired,
+    BeginError, Decision, Disk, EngineBudget, EngineBudgetExceeded, FillAttempt, FillFailure,
+    FillPublishError, FillReserveError, Ineligible, PlacingFill, Platform, ReceiveError, Volume,
+    WorkBudget, WorkKind, WritableFill, expired,
 };
 
-use super::auth::{KeyRing, TAG_LEN};
+use super::data_hash::DataHash;
 use super::datagram::{HEADER_LEN, MAX_DATAGRAM, PeerId};
-use super::frame::{
-    Direction, Header, Kind, MAX_WINDOW, MacInput, Status, encode_with_body_crc, mac_input_for,
-    raw_body_crc,
-};
+use super::frame::{DATA_DIGEST_LEN, Header, Kind, MAX_WINDOW, Status, raw_body_crc};
 use super::namespace::{Cached, Operation, Refusal, Route};
 use super::packet::PacketLease;
 use super::permit::PutPermits;
@@ -33,7 +30,6 @@ use super::requests::{RequestId, RequestTable};
 use super::serve::{Manifest, PutReply, ServeCore};
 use super::served::{Outcome, Request, Requests};
 use super::session::Admitted;
-use super::sha_lanes::LANES;
 
 const NANOS: u64 = 1_000_000_000;
 
@@ -350,147 +346,33 @@ fn replay(
 
 struct Lane<'m> {
     ring: Box<[Option<PacketLease<'m>>]>,
-    /// The lane records each fragment's sequence and verified tag on ring entry and retains them for comparison with resends of consumed indices while it holds the attempt.
-    sequences: Box<[u64]>,
-    tags: Box<[[u8; TAG_LEN]]>,
+    /// The lane records each fragment's digest under the owner's resend key on ring entry and retains it for comparison with resends of consumed indices while it holds the attempt.
+    digests: Box<[[u8; DATA_DIGEST_LEN]]>,
 }
 
-impl Lane<'_> {
-    fn evidence(&self, index: usize) -> Evidence {
-        Evidence {
-            sequence: self.sequences[index],
-            tag: self.tags[index],
+/// `ResendKey` holds the owner's 16-byte resend key and the POLYVAL state initialized from that key.
+pub(super) struct ResendKey {
+    bytes: [u8; DATA_DIGEST_LEN],
+    hash: DataHash,
+}
+
+impl ResendKey {
+    fn new(bytes: [u8; DATA_DIGEST_LEN]) -> Self {
+        Self {
+            bytes,
+            hash: DataHash::new(bytes),
         }
     }
-}
 
-/// The send sequence and verified tag of the DATA frame that delivered a fragment. Every other authenticated field of a PUT DATA header follows from the attempt, its session and the fragment index, so the frame's authenticated header can be rebuilt from a resend's header and this sequence.
-#[derive(Clone, Copy)]
-struct Evidence {
-    sequence: u64,
-    tag: [u8; TAG_LEN],
-}
-
-/// `Resend` pairs an authenticated PUT DATA frame for a consumed fragment with evidence from the frame that delivered the fragment.
-struct Resend<'b> {
-    peer: PeerId,
-    header: &'b Header,
-    body: &'b [u8],
-    crc: u32,
-    evidence: Evidence,
-}
-
-/// `Retag` recomputes resend tags using the original frames' sequences for comparison with retained evidence.
-pub(super) struct Retag<'r> {
-    pub(super) ring: &'r KeyRing,
-    pub(super) endpoint: u32,
-    pub(super) crc: Crc32c,
-}
-
-impl Retag<'_> {
-    /// `compare` checks resend bodies against retained evidence by restoring each original sequence and comparing tags in constant time. Equal tags for unequal bodies require a collision of HMAC-SHA256 truncated to 128 bits. Each result contains the original sequence and tag equality; an entry is `None` when the resend is absent or header encoding, MAC input construction, or tagging fails.
-    fn compare<const N: usize>(&self, resends: [Option<Resend<'_>>; N]) -> [Option<Verdict>; N] {
-        const { assert!(N <= LANES) };
-        let encoded: [Option<[u8; HEADER_LEN]>; N] = std::array::from_fn(|at| {
-            let resend = resends[at].as_ref()?;
-            let original = Header {
-                sequence: resend.evidence.sequence,
-                ..*resend.header
-            };
-            let mut out = [0; HEADER_LEN];
-            encode_with_body_crc(
-                self.crc,
-                &original,
-                [resend.body, &[]],
-                resend.crc,
-                &mut out,
-            )
-            .ok()?;
-            Some(out)
-        });
-        let inputs: [Option<(PeerId, MacInput<'_>, Evidence)>; N] = std::array::from_fn(|at| {
-            let resend = resends[at].as_ref()?;
-            let input = mac_input_for(
-                encoded[at].as_ref()?,
-                [resend.body, &[]],
-                self.endpoint,
-                Direction::ClientToOwner,
-            )?;
-            Some((resend.peer, input, resend.evidence))
-        });
-        let Some(&first) = inputs.iter().flatten().next() else {
-            return [None; N];
-        };
-        let (mut picked, mut slots, mut count) = ([first; N], [0; N], 0);
-        for (at, input) in inputs.iter().enumerate() {
-            if let Some(input) = input {
-                (picked[count], slots[count]) = (*input, at);
-                count += 1;
-            }
-        }
-        let group = |k: usize| (picked[k].0, &picked[k].1);
-        let tags = match count {
-            4 => self
-                .ring
-                .tag_group(std::array::from_fn::<_, 4, _>(group))
-                .map(pad),
-            3 => self
-                .ring
-                .tag_group(std::array::from_fn::<_, 3, _>(group))
-                .map(pad),
-            2 => self
-                .ring
-                .tag_group(std::array::from_fn::<_, 2, _>(group))
-                .map(pad),
-            _ => self
-                .ring
-                .tag_group(std::array::from_fn::<_, 1, _>(group))
-                .map(pad),
-        };
-        #[cfg(test)]
-        RETAG_GROUPS.with(|groups| {
-            let mut seen = groups.get();
-            seen[count] += 1;
-            groups.set(seen);
-        });
-        let mut verdicts = [None; N];
-        let Some(tags) = tags else {
-            return verdicts;
-        };
-        for (k, &at) in slots[..count].iter().enumerate() {
-            let evidence = picked[k].2;
-            verdicts[at] = Some(Verdict {
-                sequence: evidence.sequence,
-                equal: bool::from(tags[k].ct_eq(&evidence.tag)),
-            });
-        }
-        verdicts
+    /// The POLYVAL of `body`, zero-padded to whole 16-byte blocks, under this key.
+    fn digest(&self, body: &[u8]) -> [u8; DATA_DIGEST_LEN] {
+        self.hash.digest([body, &[]])
     }
-}
-
-fn pad<const K: usize>(tags: [[u8; TAG_LEN]; K]) -> [[u8; TAG_LEN]; LANES] {
-    let mut out = [[0; TAG_LEN]; LANES];
-    out[..K].copy_from_slice(&tags);
-    out
 }
 
 #[cfg(test)]
 thread_local! {
-    pub(super) static RETAG_GROUPS: std::cell::Cell<[usize; LANES + 1]> = const { std::cell::Cell::new([0; LANES + 1]) };
-}
-
-pub(super) type DataFrame<'f> = (Admitted, &'f Header, &'f [u8], u32);
-
-#[derive(Clone, Copy)]
-pub(super) struct Verdict {
-    sequence: u64,
-    equal: bool,
-}
-
-impl Verdict {
-    fn for_sequence(self, stored: u64) -> Option<bool> {
-        (self.sequence == stored).then_some(self.equal)
-    }
+    pub(super) static RESEND_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn debit_comparison(copy: &mut WorkBudget, header: &Header) -> bool {
@@ -564,6 +446,8 @@ pub struct PutReport {
 }
 
 pub(super) struct PutCore<'m> {
+    /// `PutCore` uses the same key for lane fragment digests and resend digests.
+    key: ResendKey,
     config: PutConfig,
     report: PutReport,
     linger_us: u64,
@@ -690,7 +574,7 @@ pub(super) struct PutLimits {
 }
 
 impl<'m> PutCore<'m> {
-    /// The returned byte count covers the allocations in [`new`](Self::new): each lane's record, receive ring, sequence and tag per fragment, and free-list entry; each peer's PUT and write-command counts and its observation mark; each lane's holder and its bit in `holding`; the `occupied`, `waiting`, `marked_waiters` and `acks` slot bitmaps; each slot's rank; each rank's slot and its live and waiting bits; and the deadline heap.
+    /// The returned byte count covers the allocations in [`new`](Self::new): each lane's record, receive ring, digest per fragment, and free-list entry; each peer's PUT and write-command counts and its observation mark; each lane's holder and its bit in `holding`; the `occupied`, `waiting`, `marked_waiters` and `acks` slot bitmaps; each slot's rank; each rank's slot and its live and waiting bits; and the deadline heap.
     pub(super) fn charge(
         config: &PutConfig,
         (peers, slots): (u16, u32),
@@ -698,7 +582,7 @@ impl<'m> PutCore<'m> {
     ) -> Option<usize> {
         let lane = (config.window as usize)
             .checked_mul(size_of::<Option<PacketLease<'m>>>())?
-            .checked_add((fragments as usize).checked_mul(size_of::<u64>() + TAG_LEN)?)?
+            .checked_add((fragments as usize).checked_mul(DATA_DIGEST_LEN)?)?
             .checked_add(size_of::<Lane<'m>>() + size_of::<u16>())?;
         let words = (slots as usize).div_ceil(u64::BITS as usize);
         let ranks = ranks(config, slots);
@@ -717,6 +601,7 @@ impl<'m> PutCore<'m> {
     pub(super) fn new<C, F>(
         config: PutConfig,
         limits: &PutLimits,
+        key: [u8; DATA_DIGEST_LEN],
         requests: &Requests<C, F>,
         budget: &mut EngineBudget,
     ) -> Result<Self, EngineBudgetExceeded> {
@@ -730,11 +615,11 @@ impl<'m> PutCore<'m> {
         let lanes = (0..config.puts)
             .map(|_| Lane {
                 ring: (0..config.window).map(|_| None).collect(),
-                sequences: vec![0; limits.fragments as usize].into_boxed_slice(),
-                tags: vec![[0; TAG_LEN]; limits.fragments as usize].into_boxed_slice(),
+                digests: vec![[0; DATA_DIGEST_LEN]; limits.fragments as usize].into_boxed_slice(),
             })
             .collect();
         Ok(Self {
+            key: ResendKey::new(key),
             config,
             linger_us: limits.linger_us,
             max_wait_us: limits.max_wait_us,
@@ -1688,61 +1573,17 @@ impl<'m> PutCore<'m> {
         }
     }
 
-    /// `compare_resends` compares each frame that resends a fragment its attempt already consumed with that fragment's evidence, re-tagging the group's resends in one [`Retag::compare`] pass. Consumed-fragment resends pay the comparison debit before re-tagging, including when re-tagging fails and produces `None`.
-    pub(super) fn compare_resends<C, P: Platform, const N: usize>(
-        &mut self,
-        requests: &Requests<C, Put<'_, '_, P>>,
-        retag: &Retag<'_>,
-        frames: [Option<DataFrame<'_>>; N],
-    ) -> [Option<Verdict>; N] {
-        let resends = frames.map(|frame| {
-            let (session, header, body, crc) = frame?;
-            let evidence = self.resend_evidence(requests, session, header)?;
-            Some(Resend {
-                peer: session.peer,
-                header,
-                body,
-                crc,
-                evidence,
-            })
-        });
-        retag.compare(resends)
+    pub(super) fn keyed_by(&self, drawn: &[u8; DATA_DIGEST_LEN]) -> bool {
+        bool::from(self.key.bytes.ct_eq(drawn))
     }
 
-    fn resend_evidence<C, P: Platform>(
-        &mut self,
-        requests: &Requests<C, Put<'_, '_, P>>,
-        session: Admitted,
-        header: &Header,
-    ) -> Option<Evidence> {
-        let id = RequestId::from_wire(header.request);
-        let Route::Same {
-            active: Some(table),
-            ..
-        } = requests.lookup(session.peer, id, Operation::Put)
-        else {
-            return None;
-        };
-        let Some(Request::Put(put)) = requests.table().get(table) else {
-            return None;
-        };
-        if !put.takes(session, header)
-            || header.index >= put.consumed
-            || !debit_comparison(&mut self.copy, header)
-        {
-            return None;
-        }
-        Some(self.lanes[usize::from(put.lane)].evidence(header.index as usize))
-    }
-
-    /// Consumed-index resends use comparison results from [`compare_resends`](Self::compare_resends); `data` drops the frame when `verdict` lacks a result for the stored sequence. For ring-held resends, `data` charges the comparison budget before comparing payload bytes. A differing resend ends the attempt with `Status::ConflictingData`.
+    /// `data` charges the budget before each resend comparison and drops resends that exceed the remaining budget. For consumed indices, `data` compares the body's digest under the owner's resend key with the stored digest in constant time. For ring-held indices, `data` compares payload bytes. A mismatch ends the attempt with `Status::ConflictingData`.
     pub(super) fn data<C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
         serve: &mut ServeCore,
         (session, header): (Admitted, &Header),
         mut lease: PacketLease<'m>,
-        verdict: Option<Verdict>,
         now_us: u64,
     ) -> bool {
         let id = RequestId::from_wire(header.request);
@@ -1763,11 +1604,13 @@ impl<'m> PutCore<'m> {
         let lane = &mut self.lanes[usize::from(put.lane)];
         let at = (header.index % window) as usize;
         let conflict = if header.index < put.consumed {
-            let stored = lane.sequences[header.index as usize];
-            let Some(equal) = verdict.and_then(|verdict| verdict.for_sequence(stored)) else {
+            if !debit_comparison(&mut self.copy, header) {
                 return false;
-            };
-            !equal
+            }
+            #[cfg(test)]
+            RESEND_COMPARISONS.with(|count| count.set(count.get() + 1));
+            let resent = self.key.digest(&lease.bytes()[HEADER_LEN..]);
+            !bool::from(resent.ct_eq(&lane.digests[header.index as usize]))
         } else if let Some(held) = &lane.ring[at] {
             if !debit_comparison(&mut self.copy, header) {
                 return false;
@@ -1777,9 +1620,8 @@ impl<'m> PutCore<'m> {
             if lease.retain_as_data().is_err() {
                 return false;
             }
+            lane.digests[header.index as usize] = self.key.digest(&lease.bytes()[HEADER_LEN..]);
             lane.ring[at] = Some(lease);
-            lane.sequences[header.index as usize] = header.sequence;
-            lane.tags[header.index as usize] = header.tag;
             put.held += 1;
             while put.base < put.granted && lane.ring[(put.base % window) as usize].is_some() {
                 put.base += 1;
