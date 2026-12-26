@@ -1629,10 +1629,11 @@ pub(crate) fn reconciler_client(
         return Err("soak store: the state directory holds no store directory".to_owned());
     }
     let (dir, owner) = held_dir(lock, held)?;
+    let shown = dir.shown();
     let store = Shared::over(dir, owner).map_err(|error| format!("soak store: {error}"))?;
     let store = crate::storage::store::sim::AsReconciler(store);
     let log = crate::storage::store::sim::MemLog::default();
-    let client = Client::open(store, log).map_err(|error| unopened(error).text())?;
+    let client = Client::open(store, log).map_err(|error| unopened(error, &shown).text())?;
     Ok((client, Shard::new(SHARD).expect("nonzero shard")))
 }
 
