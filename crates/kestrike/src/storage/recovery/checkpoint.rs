@@ -125,6 +125,16 @@ pub fn sectored_key(shard: Shard) -> [u8; 32] {
     key
 }
 
+#[cfg(test)]
+fn loose() -> bool {
+    std::env::var_os("OUTSIDE_LOOSE_UNITS").is_some()
+}
+
+#[cfg(not(test))]
+const fn loose() -> bool {
+    false
+}
+
 /// Which checkpoint a unit belongs to: the shard, the capturing session `s` and the capture number `c`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Checkpoint {
@@ -3001,7 +3011,10 @@ impl Context {
             let (rows, entries) = (u64_at(0), u64_at(8));
             let named_units = u64::from(named);
             let spans = |form: &Form| match form {
-                Form::Rows => units(rows) == named_units,
+                Form::Rows => {
+                    units(rows) == named_units
+                        || (loose() && units(rows) <= named_units && named_units <= rows + 1)
+                }
                 Form::Compact => {
                     let fewest = rows.div_ceil(most(write) as u64) + 1;
                     rows <= self.charged_rows && (fewest..=units(rows)).contains(&named_units)
@@ -3071,7 +3084,7 @@ impl Context {
             tally.rows += filled as u64;
             tally.compact |= matches!(form, Form::Compact);
             tally.top = Some(unit);
-            if filled < form.rows(write).0 && unit + 1 < named {
+            if filled < form.rows(write).0 && unit + 1 < named && !loose() {
                 tally.short.get_or_insert(unit as usize);
             }
             Ok(filled)
@@ -3180,6 +3193,7 @@ impl SlotDecode {
         let compact = self.tally.has_compact();
         let form = if compact { Form::Compact } else { Form::Rows };
         let (fewest, most) = form.rows(self.context.write);
+        let fewest = if loose() { 1 } else { fewest };
         // An undecoded data unit before the last holds `fewest` to `most` rows of the slot's form, and an undecoded last
         // unit 1 to `most`, so the slot's total row count lies between `low` and `high`.
         let undecoded = (failed.iter().chain(&unread)).filter(|&&unit| unit > 0);

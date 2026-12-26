@@ -3466,3 +3466,6 @@ fn a_decode_naming_more_units_than_its_slot_holds_is_refused() {
     assert!(decode(3).is_some(), "a slot holds the units it names");
     assert!(decode(4).is_none(), "one unit past the slot");
 }
+
+#[path = "outside_leaf_tests.rs"]
+mod outside_leaf;
