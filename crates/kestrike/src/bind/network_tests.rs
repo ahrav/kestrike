@@ -1357,13 +1357,20 @@ fn holders(routes: &[Value], destination: &str, metric: u64) -> Vec<(String, Opt
         .collect()
 }
 
-/// The namespace's main-table IPv4 routes, as one `ip -j` dump prints them.
-fn main_routes() -> Vec<Value> {
-    let output = run("ip", &["-j", "-4", "route", "show", "table", "main"]);
+/// The routes one `ip -j` dump of `listing` prints, where `listing` holds
+/// the words of a route listing behind `ip -j`.
+fn dumped_routes(listing: &[&str]) -> Vec<Value> {
+    let args: Vec<&str> = ["-j"].iter().chain(listing).copied().collect();
+    let output = run("ip", &args);
     let Ok(Value::Array(routes)) = serde_json::from_str(&output) else {
         panic!("ip prints a JSON array: {output}");
     };
     routes
+}
+
+/// The namespace's main-table IPv4 routes, as one `ip -j` dump prints them.
+fn main_routes() -> Vec<Value> {
+    dumped_routes(&["-4", "route", "show", "table", "main"])
 }
 
 /// What `ip` prints on standard error for `command`, which must fail.
@@ -1814,12 +1821,17 @@ fn a_namespace_custom_label_refuses_the_capture() {
 /// Each unrepresented attribute set in the real kernel refuses the capture
 /// with the detail that names it, IPv6 routes and rules and rules naming
 /// the device's altname included, and removing it admits the device again.
+/// Ahead of them, while the namespace holds no IPv6 address, an IPv6 route
+/// that the kernel lists and no listing's `table` word shows refuses with
+/// `tables`, and its removal admits the device
+/// ([`an_ipv6_route_refuses_in_a_namespace_with_no_ipv6_address`]).
 #[test]
 #[ignore = "needs the disposable QEMU guest namespace campaign with ip, unshare, mount and umount"]
 fn a_namespace_refuses_each_unrepresented_attribute() {
     in_namespace(
         "bind::network_tests::a_namespace_refuses_each_unrepresented_attribute",
         |namespace| {
+            an_ipv6_route_refuses_in_a_namespace_with_no_ipv6_address(namespace);
             ip(&format!(
                 "link add d0 address {MAC} type dummy
                  link property add dev d0 altname eniA
@@ -2048,6 +2060,172 @@ fn a_namespace_refuses_each_unrepresented_attribute() {
             }
         },
     );
+}
+
+/// The IPv6 routes of every table of the child's namespace, as one `ip -j`
+/// dump prints them: a route outside the main table holds a `table` member.
+fn routes6() -> Vec<Value> {
+    dumped_routes(&["-6", "route", "show", "table", "all"])
+}
+
+/// The lines of the kernel's own listing of the routes of every IPv6 table
+/// of the calling thread's namespace that are none of the entries the
+/// kernel keeps at a table's root. A root's entry is read here in every
+/// word but its reference count: the destination `::/0`, no source, no
+/// gateway, the metric `ffffffff`, a use count of zero, the flags of a
+/// reject route with no next hop and the loopback device.
+///
+/// # Panics
+///
+/// `listed_routes6` panics where the listing cannot be read or holds no
+/// root's entry.
+fn listed_routes6() -> Vec<String> {
+    let listing = fs::read_to_string("/proc/thread-self/net/ipv6_route").unwrap();
+    let zero = "0".repeat(32);
+    let root = |line: &&str| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let [
+            destination,
+            "00",
+            source,
+            "00",
+            gateway,
+            metric,
+            _,
+            used,
+            flags,
+            "lo",
+        ] = fields[..]
+        else {
+            return false;
+        };
+        [destination, source, gateway] == [zero.as_str(); 3]
+            && [metric, used, flags] == ["ffffffff", "00000000", "00200200"]
+    };
+    assert!(
+        listing.lines().any(|line| root(&line)),
+        "premise: the kernel lists the entry at a table's root: {listing:?}"
+    );
+    (listing.lines().filter(|line| !root(line)))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The capture's answers in a namespace that holds no IPv6 address, on a
+/// real kernel: the namespace's loopback is down and the ENI's address
+/// generation is off. The capture judges the IPv6 listings of such a
+/// namespace by the kernel's own listing of its IPv6 routes, and each step
+/// holds, beside the capture's answer, what that listing and an
+/// independent `ip -j` dump print. The steps start in a namespace with no
+/// device but its loopback and leave it so.
+///
+/// With the ENI down the namespace holds no IPv6 route: the kernel lists
+/// the entries at its tables' roots alone, and the capture returns the
+/// record. An `unreachable` route then stands in the main table, on the
+/// loopback device by the kernel's own choice and with the flags of a
+/// root's entry, so no route of the namespace lists a table while the
+/// kernel lists a route: the capture refuses with `tables`, where a
+/// capture that asked nothing of such listings would return the record.
+/// With the ENI up the kernel holds its `multicast ff00::/8` in the local
+/// table and the namespace still no address: that route lists its table,
+/// so the capture returns a record with the `unreachable` route standing.
+/// A route the ENI gains in the main table then refuses with `routes`, and
+/// with that route gone, the ENI down and the `unreachable` route removed,
+/// the capture returns the first record again.
+fn an_ipv6_route_refuses_in_a_namespace_with_no_ipv6_address(namespace: &Namespace) {
+    let addresses = || fs::read_to_string("/proc/thread-self/net/if_inet6").unwrap();
+    // Whether an `ip -j` dump holds a route to `dst` on `dev` that lists `table`.
+    let dumped_as = |dumped: &[Value], dst: &str, dev: &str, table: Option<&str>| {
+        dumped.iter().any(|route| {
+            ["dst", "dev", "table"].map(|key| route.get(key).and_then(Value::as_str))
+                == [Some(dst), Some(dev), table]
+        })
+    };
+    // Whether the kernel's listing holds a route to `route`, its destination and prefix length in
+    // the listing's words, that ends in `end`.
+    let listed_as = |listed: &[String], route: &str, end: &str| {
+        (listed.iter()).any(|line| line.starts_with(route) && line.ends_with(end))
+    };
+    ip(&format!(
+        "link add d0 address {MAC} type dummy
+         link set d0 addrgenmode none
+         addr add 10.0.1.5/24 dev d0"
+    ));
+    assert_eq!(
+        (addresses(), routes6(), listed_routes6()),
+        (String::new(), Vec::new(), Vec::new()),
+        "premise: the namespace holds no IPv6 address and no IPv6 route"
+    );
+    let first = namespace.capture("d0");
+    assert!(
+        first.is_ok(),
+        "beside the entries at the tables' roots alone: {first:?}"
+    );
+    ip("-6 route add unreachable 2001:db8:9::/64");
+    let (dumped, listed) = (routes6(), listed_routes6());
+    assert!(
+        addresses().is_empty()
+            && dumped.len() == 1
+            && dumped_as(&dumped, "2001:db8:9::/64", "lo", None),
+        "premise: the namespace holds no IPv6 address, and its one IPv6 route lists no table: \
+         {dumped:?}"
+    );
+    assert!(
+        listed.len() == 1
+            && listed_as(
+                &listed,
+                "20010db8000900000000000000000000 40 ",
+                " 00200200       lo"
+            ),
+        "premise: the kernel lists that route alone beside its tables' roots, on the loopback \
+         device with the flags of a root's entry: {listed:?}"
+    );
+    assert_eq!(
+        namespace.capture("d0"),
+        Err(EniError::Unverifiable("tables")),
+        "beside a main-table route the kernel lists as {listed:?} and ip as {dumped:?}"
+    );
+    ip("link set d0 up");
+    let (dumped, listed) = (routes6(), listed_routes6());
+    assert!(
+        addresses().is_empty()
+            && dumped_as(&dumped, "ff00::/8", "d0", Some("local"))
+            && dumped_as(&dumped, "2001:db8:9::/64", "lo", None),
+        "premise: the ENI, up with no IPv6 address, holds the kernel's multicast entry in the \
+         local table beside the unreachable route: {dumped:?}"
+    );
+    assert!(
+        listed_as(&listed, "ff000000000000000000000000000000 08 ", " d0"),
+        "premise: the kernel lists the ENI's multicast entry: {listed:?}"
+    );
+    let up = namespace.capture("d0");
+    assert!(
+        up.as_ref().is_ok_and(|net| net.up),
+        "beside a route that lists its table: {up:?}"
+    );
+    ip("-6 route add 2001:db8:1::/64 dev d0");
+    let (dumped, listed) = (routes6(), listed_routes6());
+    assert!(
+        dumped_as(&dumped, "2001:db8:1::/64", "d0", None)
+            && listed_as(&listed, "20010db8000100000000000000000000 40 ", " d0"),
+        "premise: the ENI gained a main-table route, which ip dumps as {dumped:?} and the kernel \
+         lists as {listed:?}"
+    );
+    assert_eq!(
+        namespace.capture("d0"),
+        Err(EniError::Unverifiable("routes")),
+        "a main-table route the ENI gained, beside listings of every table"
+    );
+    ip("-6 route del 2001:db8:1::/64 dev d0
+        link set d0 down
+        -6 route del unreachable 2001:db8:9::/64");
+    assert_eq!(
+        (addresses(), routes6(), listed_routes6()),
+        (String::new(), Vec::new(), Vec::new()),
+        "premise: the namespace holds no IPv6 address and no IPv6 route again"
+    );
+    assert_eq!(namespace.capture("d0"), first);
+    ip("link del d0");
 }
 
 /// Runs every namespace case of the inventory, each in its own child.
