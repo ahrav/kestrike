@@ -3,6 +3,7 @@ use std::num::NonZeroU64;
 
 use super::{
     Agent, HostSample, Inputs, Keys, Outputs, RESTART_GRACE_US, ReportSink, STALE_US, Synced,
+    Unbuilt,
 };
 use crate::failover::arbiter::{Clock, Partition};
 use crate::failover::attachments::InstanceId;
@@ -30,6 +31,7 @@ use crate::failover::zone_loop::directory::{
 };
 use crate::host::link::tests::{incarnation, run};
 use crate::host::link::{Inbound, Incarnation, Run, Status};
+use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use crate::host::{Exit, HostGate};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, VolumeState};
 use crate::storage::store_tests::record as base_record;
@@ -300,7 +302,7 @@ pub(crate) const REPORT_US: u64 = 3 * H;
 
 pub(crate) fn agent() -> Agent {
     Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(OWN), BOOT, 500),
         bounds(),
         keys(host(OWN)),
@@ -2035,7 +2037,7 @@ fn wide_agent() -> Agent {
     let mut wide = bounds();
     wide.shards = MAX_ENTRIES + 1;
     Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(OWN), BOOT, 500),
         wide,
         keys(host(OWN)),
@@ -2270,7 +2272,7 @@ fn a_report_holds_one_entry_per_fresh_status_and_verifies_under_its_report_key()
     let own = (host(OWN), BOOT, 500);
     let unread = (writer, build, None);
     let built = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         own,
         bounds(),
         keys(host(OWN)),
@@ -2427,7 +2429,7 @@ fn probing_agent_bounded(
     watch: WatchBounds,
 ) -> Agent {
     let mut agent = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(own), boot_of(host(own)), 500),
         watch,
         keys(host(own)),
@@ -2647,7 +2649,7 @@ fn keys_from_a_host_projection_check_a_peers_probe_tags() {
     let keys = hosts.iter().flat_map(derived).collect();
     let directory = Directory::<HostProjection>::new(listing, keys).unwrap();
     let mut agent = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(1), BOOT, 500),
         bounds(),
         Keys::of(&listed_key(1)),
@@ -3110,7 +3112,7 @@ fn late_prober(at: u64, watch: WatchBounds) -> Agent {
     let records = [record(1, 11, Some(OWN))];
     let placement = probing_placement();
     let mut prober = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(50), boot_of(host(50)), 500),
         watch,
         keys(host(50)),
@@ -3500,7 +3502,7 @@ fn a_reply_to_a_request_of_an_earlier_boot_never_binds() {
     let placement = probing_placement();
     let booted = |boot: [u8; 16]| {
         let mut agent = Agent::new(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             (host(OWN), boot, 500),
             bounds(),
             keys(host(OWN)),
@@ -6582,6 +6584,80 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
     assert_eq!(built(&unread, Some(load), completed), None);
 }
 
+fn built_under(time: &Source<'_>, watch: WatchBounds) -> Result<Agent, Unbuilt> {
+    Agent::new(
+        (&HostGate::qualified(), time),
+        (host(OWN), BOOT, 500),
+        watch,
+        keys(host(OWN)),
+        reporting(host(OWN), REPORT_US),
+    )
+}
+
+fn refused_bounds() -> WatchBounds {
+    WatchBounds {
+        per_tick: 0,
+        ..bounds()
+    }
+}
+
+#[test]
+fn an_agent_in_the_initial_time_namespace_is_built_and_its_bounds_are_judged() {
+    for time in [Source::INITIAL, Source::SINGLE] {
+        let mut agent = built_under(&time, bounds()).unwrap();
+        assert!(agent.healthy(0));
+        let out = agent.turn(0, Inputs::NONE);
+        assert!(out.refused.is_empty() && out.messages.is_empty());
+        let refused = Unbuilt::Watch(WatchRefusal::Bounds);
+        assert_eq!(built_under(&time, refused_bounds()).err(), Some(refused));
+    }
+}
+
+#[test]
+fn an_agent_in_another_time_namespace_is_refused_ahead_of_its_bounds_check() {
+    let other = PROC_TIME_INIT_INO + 1;
+    let refused = Unbuilt::TimeNamespace(Refused::Other { inode: other });
+    for watch in [bounds(), refused_bounds()] {
+        let built = built_under(&Source::reading(other), watch);
+        assert_eq!(built.err(), Some(refused));
+    }
+}
+
+#[test]
+fn an_agent_whose_time_namespace_is_unread_is_refused_ahead_of_its_bounds_check() {
+    let kind = std::io::ErrorKind::NotFound;
+    let refused = Unbuilt::TimeNamespace(Refused::Unverified { kind });
+    for watch in [bounds(), refused_bounds()] {
+        let built = built_under(&Source::unreadable(kind), watch);
+        assert_eq!(built.err(), Some(refused));
+    }
+}
+
+#[test]
+fn an_agent_that_is_not_built_prints_the_line_of_its_refusal() {
+    let line = |time: &Source<'_>, watch: WatchBounds| {
+        let refused = built_under(time, watch).err();
+        refused.map(|refused| refused.to_string())
+    };
+    let own = bounds;
+    assert_eq!(
+        line(&Source::reading(4_026_532_916), own()).as_deref(),
+        Some(
+            "time_namespace::Refused::Other inode=4026532916 initial=4026531834 rule=ONE-TIME-NAMESPACE"
+        )
+    );
+    assert_eq!(
+        line(&Source::unreadable(std::io::ErrorKind::NotFound), own()).as_deref(),
+        Some(
+            "time_namespace::Refused::Unverified kind=NotFound path=/proc/thread-self/ns rule=ONE-TIME-NAMESPACE"
+        )
+    );
+    assert_eq!(
+        line(&Source::INITIAL, refused_bounds()).as_deref(),
+        Some("WatchRefusal::Bounds")
+    );
+}
+
 const ATTEMPT_US: u64 = 1_000;
 
 fn waiting(target: Target, outcome: RecoveryOutcome, sampled_us: Option<u64>) -> Status {
@@ -6979,7 +7055,7 @@ fn a_seal_past_the_last_status_s_life_holds_no_entry_and_a_fresh_refusal_ages_to
     let placement = placement();
     for lag in 0..PUBLISHES {
         let mut agent = Agent::new(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             (host(OWN), BOOT, 500),
             watch,
             keys(host(OWN)),

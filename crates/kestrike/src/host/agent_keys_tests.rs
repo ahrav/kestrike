@@ -26,6 +26,7 @@ use crate::failover::zone_loop::directory::{
 };
 use crate::host::HostGate;
 use crate::host::link::Status;
+use crate::host::time_namespace::Source;
 
 const OWNER: u64 = 11;
 const PROBERS: [u64; 2] = [21, 22];
@@ -59,7 +60,7 @@ fn placed(hosts: &[u64]) -> Vec<(Host, Partition)> {
 
 fn agent_of(own: u64) -> Agent {
     Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(own), boot_of(host(own)), 500),
         bounds(),
         keys(host(own)),
@@ -70,7 +71,7 @@ fn agent_of(own: u64) -> Agent {
 
 fn agent_under(own: u64, host_key: &[u8; 32], boot: u8) -> Agent {
     Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(own), [boot; 16], 500 + u64::from(boot)),
         bounds(),
         Keys::of(host_key),

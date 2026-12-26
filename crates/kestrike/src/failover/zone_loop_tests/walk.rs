@@ -21,6 +21,7 @@ use crate::host::agent::tests::{boot_of, directory, keys, reporting, slices};
 use crate::host::agent::{Agent, HostSample, Inputs, RESTART_GRACE_US, Synced, UNSERVED_STARTS};
 use crate::host::link::tests::run;
 use crate::host::link::{Inbound, Status};
+use crate::host::time_namespace::Source;
 
 use super::actuate::{Cell, take_over};
 use super::moves::{BOUND, Row, enrolls, row, zone};
@@ -140,7 +141,8 @@ impl Walk {
             let identity = (*own, boot_of(*own), 500);
             let writer = reporting(*own, 3 * S);
             let gate = HostGate::qualified();
-            Agent::new(&gate, identity, bounds(), keys(*own), writer).unwrap()
+            let gate = (&gate, &Source::INITIAL);
+            Agent::new(gate, identity, bounds(), keys(*own), writer).unwrap()
         };
         let placement: Vec<(Host, Partition)> = (1..=HOSTS)
             .map(|number| (host(number), Partition(number as u32)))

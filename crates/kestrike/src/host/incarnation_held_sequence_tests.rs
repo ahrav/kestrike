@@ -31,7 +31,7 @@ impl Watcher {
     fn over(world: &World, period_us: u64) -> Self {
         let own = shard_now(&world.store).owner;
         let agent = Agent::new(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             (own, boot_of(own), 1_000),
             watch_bounds(),
             keys(own),

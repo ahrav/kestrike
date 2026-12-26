@@ -1558,7 +1558,7 @@ fn refusal_mark(refusal: Option<&OpenReason>) -> Option<String> {
         Some(
             OpenReason::Load(LoadRefusal::StaleWrite)
                 | OpenReason::Caused(LoadRefusal::StaleWrite, _)
-                | OpenReason::Clocked(LoadRefusal::StaleWrite, _)
+                | OpenReason::Clocked(LoadRefusal::StaleWrite, _, _)
         )
     );
     (!stale).then(|| {

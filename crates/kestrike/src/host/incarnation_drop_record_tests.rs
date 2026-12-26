@@ -66,7 +66,7 @@ impl Hosting {
         let record = shard_now(&world.store);
         let own = record.owner;
         let agent = Agent::new(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             (own, boot_of(own), 1_000),
             watch_bounds(),
             keys(own),
@@ -241,7 +241,9 @@ fn across(caller: Caller) -> Across {
     let link: &'static Link = Box::leak(Box::default());
     let before = shard_now(&world.store);
     let hosting = Rc::new(RefCell::new(Hosting::over(&world, link)));
-    let core = Rc::new(RefCell::new(Core::new(policy(), Incarnation::new(1))));
+    let core = Rc::new(RefCell::new(
+        Core::new(policy(), Incarnation::new(1), &Source::INITIAL).unwrap(),
+    ));
     let mut keeper = Unpublished::new();
     hosting.borrow_mut().turn(100);
 

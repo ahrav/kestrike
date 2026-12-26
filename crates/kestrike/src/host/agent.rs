@@ -152,6 +152,7 @@ use subtle::ConstantTimeEq;
 use super::duties::STATUS_US;
 use super::gate::HostGate;
 use super::link::{Inbound, Incarnation, Status};
+use super::time_namespace;
 use crate::failover::arbiter::{Clock, ObserverClass, Partition};
 use crate::failover::attachments::InstanceId;
 use crate::failover::detect::Liveness;
@@ -485,18 +486,40 @@ pub struct Agent {
 /// One synced record as [`Agent::stands`] reads it.
 type Listed = (Shard, ShardGeneration, u32, Option<VolumeId>);
 
+/// Reasons [`Agent::new`] refuses construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unbuilt {
+    /// [`time_namespace::check`] rejected the agent process's time namespace.
+    TimeNamespace(time_namespace::Refused),
+    Watch(WatchRefusal),
+}
+
+impl std::fmt::Display for Unbuilt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TimeNamespace(refused) => write!(f, "{refused}"),
+            Self::Watch(refused) => write!(f, "WatchRefusal::{refused:?}"),
+        }
+    }
+}
+
 impl Agent {
     /// `new` builds the detector with the self-suspicion threshold [`SELF_SUSPECT`] in place of `watch`'s. `boot` is a
     /// nonce drawn fresh at each agent start, and `booted_at_us` the host's wall clock at that start in microseconds
     /// since the Unix epoch, which peers order this host's boots by. `writer` seals the host's reports at the zone's
     /// report period, and `build` is the build identity every report carries.
+    ///
+    /// # Errors
+    ///
+    /// [`Agent::new`] checks `time` before validating the watch.
     pub fn new(
-        _gate: &HostGate,
+        (_gate, time): (&HostGate, &time_namespace::Source<'_>),
         (own, boot, booted_at_us): (Host, [u8; 16], u64),
         watch: WatchBounds,
         keys: Keys,
         (writer, build, instance): (Writer, BuildIdentity, Option<InstanceId>),
-    ) -> Result<Self, WatchRefusal> {
+    ) -> Result<Self, Unbuilt> {
+        time_namespace::check(time).map_err(Unbuilt::TimeNamespace)?;
         let bounds = WatchBounds {
             self_suspect: SELF_SUSPECT,
             ..watch
@@ -506,7 +529,7 @@ impl Agent {
             boot,
             booted_at_us,
             h: bounds.detect.h,
-            watch: Watch::new(own, boot, bounds)?,
+            watch: Watch::new(own, boot, bounds).map_err(Unbuilt::Watch)?,
             keys: Prepared {
                 own: PeerKeys {
                     host: own,

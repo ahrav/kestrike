@@ -19,6 +19,7 @@ use crate::host::link::{Link, Status};
 use crate::host::recover::Role;
 use crate::host::recover_tests::{own_holds, recovered_on, role_pair, tenure};
 use crate::host::serve::tests::host_over;
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
 use crate::storage::device::sim::SimControl;
 use crate::storage::gate_fixture::{Ticking, arena_with};
@@ -79,7 +80,7 @@ fn agent() -> Agent {
         self_suspect: 3,
     };
     Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (a_host(), boot_of(a_host()), 1_000),
         bounds,
         keys(a_host()),
@@ -214,7 +215,7 @@ fn risen_in(
     };
     let brought = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             acquired,
             attachment(&volume_storage),
             endpoint(&wire, &receive),

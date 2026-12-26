@@ -148,6 +148,7 @@ pub enum Selected<T> {
     Version,
     /// `Help` requires `words` to contain exactly `--help` or `-h` as its sole element.
     Help,
+    Clock,
     /// `Refused` stores a lossy string conversion of the second word if the first is `--help` or `-h`, and of the
     /// first word otherwise.
     Refused(String),
@@ -185,9 +186,11 @@ pub(super) fn selected_behind<T>(
         }));
     };
     let help = first == "--help" || first == "-h";
+    let clock = first == "clock-reading";
     Ok(match words.next() {
         None if help => Selected::Help,
-        Some(second) if help => Selected::Refused(second.to_string_lossy().into_owned()),
+        None if clock => Selected::Clock,
+        Some(second) if help || clock => Selected::Refused(second.to_string_lossy().into_owned()),
         _ => Selected::Refused(first.to_string_lossy().into_owned()),
     })
 }

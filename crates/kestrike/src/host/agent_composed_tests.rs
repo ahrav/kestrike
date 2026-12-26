@@ -49,6 +49,7 @@ use crate::failover::takeover::tests::{
     c_host, c_pair, fence_owner, holder_of, instance_of, stored_c,
 };
 use crate::failover::withhold::W_US;
+use crate::host::time_namespace::Source;
 use crate::net::ownership::ActivatedEpoch;
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::EngineBudget;
@@ -109,7 +110,7 @@ fn clock(now: u64) -> Clock {
 fn agent_of(own: Host, store: &Shared) -> Agent {
     let boot = super::agent::tests::boot_of(own);
     let mut agent = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (own, boot, 1_000),
         watch_bounds(),
         keys(own),
@@ -312,7 +313,11 @@ fn succeed_beside(
         |disk, arena, fencing_clock, serving| {
             let fencer = fencer_of(disk, c_pair(), arena, fencing_clock);
             let recovery = stand_by(
-                (&HostGate::qualified(), &StandbyGate::qualified()),
+                (
+                    &HostGate::qualified(),
+                    &StandbyGate::qualified(),
+                    &Source::INITIAL,
+                ),
                 (&inputs_of(c_host()), &instance),
                 &mut client(store),
                 &stored_c(),

@@ -3,6 +3,7 @@ use super::agent::tests::{boot_of, directory, keys, record, reporting, slices};
 use super::agent::{Agent, HostSample, Inputs, RESTART_GRACE_US, Synced};
 use super::link::tests::run;
 use super::link::{Inbound, Status};
+use super::time_namespace::Source;
 use crate::failover::arbiter::{ArbiterBounds, Clock, Partition};
 use crate::failover::detect::DetectBounds;
 use crate::failover::detect::host::{Revalidated, WatchBounds};
@@ -120,7 +121,8 @@ impl Zone {
         let agent = |own: &Host| {
             let identity = (*own, boot_of(*own), 500);
             let writer = reporting(*own, 3 * SECOND);
-            Agent::new(&HostGate::qualified(), identity, b, keys(*own), writer).unwrap()
+            let gate = (&HostGate::qualified(), &Source::INITIAL);
+            Agent::new(gate, identity, b, keys(*own), writer).unwrap()
         };
         let placement: Vec<(Host, Partition)> = (1..=HOSTS)
             .map(|n| (host(n), Partition(n as u32)))
