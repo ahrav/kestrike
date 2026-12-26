@@ -649,7 +649,7 @@ fn the_check_before_the_stop_holds_the_approvals_lapse_and_the_run_windows_end()
     };
     assert_eq!(
         ready("1970-01-01T00:01:49Z", 400.0, 100.0).expect("admitted"),
-        START
+        (START, START + super::plane::MONOTONIC)
     );
     for (name, lapse, end, cut) in [
         (

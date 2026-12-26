@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -122,7 +122,7 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
   window; the row fires again once a status has ended the firing, as one outside warm-up that counts none and
   reads `zones.flags.store` true does (`run` of the reference evaluator in `failover/report/alarm_tests/mod.rs`).
 - **Expected invariant:** the record's live attaches, entries and pairs match the bound named; a row whose
-  `closed` reads null names no bound: go on to step 2, which routes it.
+  `closed` reads null names no bound: go on to step 2, which routes it by its blocker.
 - **Timeout:** none.
 - **Deviation:** `attach-failed` fired instead: a rise in `zones.events.attaches.failed`, an attach request EC2
   refused (`AttachRefusal` `State`, `Limit` or `Other` in `failover/zone_loop/sources.rs`), not a `Closed` shard.
@@ -163,7 +163,12 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
 - **Target proof:** the volume record.
 - **Action:** match the record to a stall. Try the bullets in the order listed; the first that fits names the
   stall. The row's `closed` names the first check that fails for the one host the plan judged. A row whose
-  `closed` reads null judged no host: the active volume's record admits no census reservation, because its
+  `closed` reads null and whose blocker reads `ForeignVolume` stands over a volume whose record names another
+  shard, and the plan drops the bound with the blocker it replaces (`ShardPlan::name_foreign` in
+  `failover/zone_loop/plan.rs`): go to
+  [RB-shard-unserved step 3](RB-shard-unserved.md#step-3-read-a-volume-record-that-names-another-shard), and take
+  no bullet below. A row whose `closed` reads null under the blocker `AttachClosed`
+  judged no host: the active volume's record admits no census reservation, because its
   state is neither fresh nor active, or its origin is no longer intact (`reservable` in
   `failover/reconcile.rs`, which `Zone::enroll` reads ahead of `Closed::of`). No stall of this runbook fits
   such a row and no bullet below applies: read the record's state, creation source, lineage, modification and

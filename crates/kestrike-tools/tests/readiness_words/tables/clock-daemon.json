@@ -176,7 +176,7 @@
    "region": [{"step": "1", "field": "Action"}],
    "in": [
     "The stop on the clock:",
-    "Where read 3 of a run is not trusted with `writer=admitted`, or a run cannot be made,"
+    "Where read 3 of a run does not pass as check 12.2 passes it, or does not end in `writer=admitted`, or a run cannot be made,"
    ],
    "order": ["The stop on the clock:", "Where no stop above applies, check that the format comparison record holds a verified set"]
   }
