@@ -85,10 +85,9 @@ tick raise one page together. A monitor that starts behind a page hears that sha
   class. The attempts are the `attempts:` line of `kestrike-record 'shard#<shard>'`
   ([reading a store record](README.md#reading-a-store-record)). A blocker that the table leaves out says why the shard
   has no standby: take the class for what holds the owner, and
-  [RB-route-standby-capacity](RB-route-standby-capacity.md) for the standby. Where such a blocker is `StandbySilent`,
-  `LossUnconfirmed` or `ControlPlaneUnavailable`, decode the active volume's record first
-  (`kestrike-record 'volume#<volume id>'`) and take step 3 where its `shard:` line names another shard: the row keeps
-  these blockers ahead of `ForeignVolume`, and a standby that waits over such a volume reads silent.
+  [RB-route-standby-capacity](RB-route-standby-capacity.md) for the standby. Where such a blocker is `LossUnconfirmed` or
+  `ControlPlaneUnavailable`, decode the active volume's record first (`kestrike-record 'volume#<volume id>'`) and take
+  step 3 where its `shard:` line names another shard: the row keeps these two blockers ahead of `ForeignVolume`.
 - **Expected invariant:** one line fits.
 - **Timeout:** none.
 - **Deviation:** no line fits, or the runbook it names ends at its own escalation or at an act marked

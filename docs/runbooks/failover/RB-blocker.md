@@ -349,8 +349,7 @@ no takeover and no replacement follows from it. The page fires under another sha
 record names another shard while the shard record still names this host owner of the active volume, the park of
 a restart that refused `unheld` publishes the same status, with its entry, and that status ages as above. Read
 the volume record's shard first (step U1), and take no exit from the hold while that record names another shard.
-The shard's row then carries the blocker `ForeignVolume`, or `StandbySilent` once a named standby that waits over
-the volume reads silent
+The shard's row then carries the blocker `ForeignVolume`
 ([RB-shard-unserved step 3](RB-shard-unserved.md#step-3-read-a-volume-record-that-names-another-shard)).
 
 The status adds no silence to the host's health bit while the agent's last receipt of it is at most

@@ -860,7 +860,7 @@ fn zoned(turns: &Turns, store: &Shared, bounds: ZoneBounds) -> Zoned {
 #[test]
 fn a_park_under_another_shard_s_name_pages_shard_unserved_and_the_zone_s_row_names_the_cause() {
     use crate::failover::report::alarm_tests::{catalog, fired_on_parts};
-    use crate::failover::zone_loop::status::Blocker;
+    use crate::failover::zone_loop::status::{Blocker, ShardState};
     use crate::failover::zone_loop::tests::config::config_of;
     let plain: Customize = |_, drive| drive;
     let named_warm: fn() -> World = || {
@@ -901,14 +901,11 @@ fn a_park_under_another_shard_s_name_pages_shard_unserved_and_the_zone_s_row_nam
             assert_eq!(fires(zone.parts.len()), 1, "{exit}");
             let row = crate::failover::report::alarm_tests::row(&catalog(), "shard-unserved");
             assert_eq!(row["severity"], "page");
-            let behind = match shard_now(&world.store).standby {
-                Some(_) => Blocker::StandbySilent,
-                None => Blocker::ForeignVolume,
-            };
-            let blockers: Vec<_> = zone.rows[1..].iter().map(|row| row.blocker).collect();
-            let mut read = vec![Some(Blocker::ForeignVolume); 10];
-            read.resize(blockers.len(), Some(behind));
-            assert_eq!(blockers, read, "{exit}");
+            for row in &zone.rows[zone.warmed..] {
+                assert_eq!(row.blocker, Some(Blocker::ForeignVolume), "{exit}: {row:?}");
+            }
+            let silent = zone.rows.last().unwrap().state == ShardState::StandbySilent;
+            assert_eq!(silent, shard_now(&world.store).standby.is_some(), "{exit}");
         }
     }
 }

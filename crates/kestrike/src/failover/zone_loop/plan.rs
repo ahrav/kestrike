@@ -22,7 +22,8 @@
 //!   host's designation wins the shard record's write. A host whose pair is enrolled on the active volume is a
 //!   candidate, and takes the designation, only while its held report holds its own wait entry
 //!   (`Zone::waits`). From the volume checks on, the shard's row carries `Blocker::StandbySilent` for as long as the
-//!   standby reads silent, and reads `StandbySilent` where no host holds or takes the census slot
+//!   standby reads silent, or `Blocker::ForeignVolume` where the active volume's record names another shard, and reads
+//!   `StandbySilent` where no host holds or takes the census slot
 //!   (`ShardPlan::name_silent`). The rule ends no attach.
 //! - HELD-RESTART: a shard whose owner's live report holds a held restart's diagnostic entry at the record's tenure or
 //!   one attempt below it (`ShardRecords::held`) carries `Blocker::RestartHeld` as its host-side blocker, ahead of the
@@ -466,7 +467,8 @@ impl ShardPlan {
                 | Blocker::Headroom
                 | Blocker::OwnerNotReady
                 | Blocker::Placement
-                | Blocker::PerHostCap,
+                | Blocker::PerHostCap
+                | Blocker::StandbySilent,
             ) => true,
             Some(
                 Blocker::ControlPlaneUnavailable
@@ -481,7 +483,6 @@ impl ShardPlan {
                 | Blocker::ReplacementExhausted
                 | Blocker::QuorumUnreachable
                 | Blocker::RestartHeld
-                | Blocker::StandbySilent
                 | Blocker::ForeignVolume,
             ) => false,
         };
