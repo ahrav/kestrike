@@ -14629,7 +14629,7 @@ pub(super) fn two_held_hosts_and_a_silent_one_at_a_threshold_of_three_nominate_t
     let run = declared(root, Holds::TwoAndSilent, None);
     let report = &run.report;
     assert_eq!(two_declared_judged(&run), Ok(()), "{run:?}");
-    assert_eq!(report.hosts.exempt, BTreeSet::from([1, 2, 3, 4, 5]));
+    assert_eq!(report.hosts.exempt, BTreeSet::from([4, 5]));
     assert_eq!(report.hosts.repair_demands, 0);
     assert_eq!(taken(report), [(6, H1)], "H1 takes s5 over and serves it");
     assert_eq!(shard_owner_changes(report), [0, 0, 0, 1, 0, 1]);
@@ -14643,7 +14643,7 @@ pub(super) fn two_held_hosts_and_a_silent_one_at_a_threshold_of_three_nominate_t
     let s5 = report.shards[5].recoveries.last().expect("H1's recovery");
     assert_eq!(s5.host.get(), H1);
     assert!(s5.sweep.is_some_and(|(of, served)| of > 0 && of == served));
-    passes_its_fleet_checks(report, Verdict::Unrun(oracles::NO_NEIGHBOUR));
+    passes_its_fleet_checks(report, Verdict::Pass);
     assert_eq!(
         report.credit(),
         Verdict::Unrun(hosts::NO_TAKEOVER),

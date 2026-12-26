@@ -368,9 +368,11 @@ free of a `0x8005` root.
   The stop on a rule that no version shows: a build that ends a suffix where the next session's suffix says, or
   that counts a warm load's units over the entries it restores, can leave a shard record that an artifact
   without that rule opens wrongly or refuses at each start (both rules stand under
-  [What the code does](#what-the-code-does)). Where a build of the second list carries either rule and the earlier
+  [What the code does](#what-the-code-does)). The first rule came with the commit `6f909fc15d` and the second with
+  `9e2579bfaa`. Where a build of the second list carries either rule and the earlier
   artifact's source revision does not, the procedure ends here the same way: no declared set names the rule, and
-  no read of this step shows that every shard's checkpoint has ended that state.
+  no read of this step shows that every shard's checkpoint has ended that state. A source revision that is unread,
+  the artifact's or a listed build's, ends the procedure too.
   Where a listed build's declared format set cannot be read, the procedure ends here the same way: a set that
   was not read shows none of that build's writes. The stop on a list that cannot be read holds whatever the
   earlier artifact's set declares, also for an artifact that reads volume format 4, receipt format 2, shard record formats up to 7
