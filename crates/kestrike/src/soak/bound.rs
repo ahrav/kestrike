@@ -1330,11 +1330,6 @@ pub(super) struct Recorded {
     pub(super) nvme: NvmeBinding,
 }
 
-/// `recorded` returns the NVMe binding only when both recorded identifiers match the host's current instance and boot.
-///
-/// # Errors
-///
-/// `lock.mappings()` fails, or [`current`] refuses the file it read.
 fn ruled(lock: &OwnerLock, trusted: Trusted) -> Result<Result<Mappings, Undecoded>, String> {
     let named = lock.state_dir().join(MAPPINGS_NAME);
     ruled_mappings(lock, &named, trusted)
@@ -1347,6 +1342,11 @@ fn told(unread: Undecoded) -> String {
     }
 }
 
+/// `recorded` returns the NVMe binding only when both recorded identifiers match the host's current instance and boot.
+///
+/// # Errors
+///
+/// `lock.mappings()` fails, or [`current`] refuses the file it read.
 pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String> {
     let recorded = ruled(lock, trust()?)?.map_err(told)?;
     current(host, lock.state_dir(), recorded)

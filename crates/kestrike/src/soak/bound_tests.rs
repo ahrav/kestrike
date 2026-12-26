@@ -4425,6 +4425,7 @@ fn a_mappings_file_of_another_user_or_one_any_user_can_write_is_refused_ahead_of
     let rows = [
         ("another user's file", own + 1, 0o644, false),
         ("a file any user can write", own, 0o666, false),
+        ("a file its group can write", own, 0o664, false),
         ("the owner's rewrite", own + 1, 0o600, true),
     ];
     for (case, user, mode, rewritten) in rows {
@@ -4443,6 +4444,13 @@ fn a_mappings_file_of_another_user_or_one_any_user_can_write_is_refused_ahead_of
         }
         fs::set_permissions(&named, fs::Permissions::from_mode(mode)).unwrap();
         let held = fs::read(&named).unwrap();
+        let entries = |state: &std::path::Path| {
+            let listed = fs::read_dir(state).unwrap();
+            let mut names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+            names.sort();
+            names
+        };
+        let stood = entries(&setup.state);
         let called = Cell::new(false);
         let trusted = Trusted::read(user).unwrap();
         let refused = receipted_under(&host, &mut setup.lock, trusted, |_| {
@@ -4456,6 +4464,8 @@ fn a_mappings_file_of_another_user_or_one_any_user_can_write_is_refused_ahead_of
         assert_eq!(refused, Err(sentence), "{case}");
         assert!(!called.get(), "{case}: the receipt's callback ran");
         assert_eq!(store_files(&setup.state), None, "{case}: a soak store");
+        let stands = entries(&setup.state);
+        assert_eq!(stands, stood, "{case}: an entry of the state directory");
         assert_eq!(fs::read(&named).unwrap(), held, "{case}");
         fs::set_permissions(&named, fs::Permissions::from_mode(0o644)).unwrap();
         let taken = receipted(&host, &mut setup.lock, |_| Ok(()));
