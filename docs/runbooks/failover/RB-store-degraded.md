@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -35,14 +35,22 @@
   shard-record read is older than `W_US` (5 s) and an admitted peer of its zone reports a successful
   shard-record read more than `M_US` (1 s) after this tenure's first failed one (`failover/withhold.rs`): a
   host-local partition. The owner's entry reads `entries.withheld` true while it withholds.
-- INVALIDATEs stay held until their coverage page write is acknowledged. Behind the acknowledged write the owner
-  queues INVALIDATED in the peer's reply ring, whose capacity the owner's configuration sets. A full ring refuses
+- An INVALIDATE stays held until a coverage page write that carries its entry is acknowledged. Behind the
+  acknowledged write the owner queues INVALIDATED in the peer's reply ring, whose capacity the owner's
+  configuration sets. A wire INVALIDATE whose entry an acknowledged page write of the tenure already blocks, and
+  whose key and interval match no pair still held, is answered when the owner takes its frame, with no page write
+  and no held pair (`Owner::hold_invalidation` in `net/owner.rs`). The owner reads that from the page value of
+  its last acknowledged write, so it answers such a frame in a store outage as well, while a later write of the
+  page has no outcome. A full ring refuses
   the INVALIDATED and counts no drop (`queue_invalidated` in `net/serve.rs`), and the owner keeps the answer of an
   asker whose session is still its peer's active one: it offers the answer again on every turn, until the ring
   takes it or the asker's session ends (`Owner::cover_end` and `offer_kept` in `net/owner.rs`). The kept answers
   take the slots a send frees ahead of the next turn's replies: a ring's room for a client's other replies in a
   turn is its capacity less the answers kept for that client, and where none is left the ring drops and counts
-  them, the client's PUT replies among them (`ServeConfig::replies` in `net/serve.rs`). At
+  them, the client's PUT replies among them (`ServeConfig::replies` in `net/serve.rs`). The INVALIDATED of a
+  frame that the owner answers when it takes it enters the ring in that turn's receive step, so a client's
+  resends of committed pairs can fill its ring within one turn, and the ring then drops and counts that
+  client's later replies of the turn, its PUT replies among them. At
   `INVALIDATIONS` (64) held and kept pairs together an owner that otherwise admits a new pair refuses it
   `Contended` (`net/owner.rs`), which the wire path answers by dropping the frame as declined, with no typed
   reply; `mutation-backlog-full` reads that gauge, held plus kept. A spent tenure refuses each new pair
@@ -50,7 +58,9 @@
   its kept answers frees reopens nothing there. A full gauge beside quiet store counters can therefore be answers that wait
   for ring space, and no store outage. The bound is the owner's and no peer's: answers kept for one client whose
   replies leave slowly can hold every place, and the owner then refuses each new pair, a local one and every
-  other client's among them, until a ring takes an answer or that client's session ends. The client keeps 64
+  other client's among them, until a ring takes an answer or that client's session ends. Resends of one
+  committed pair suffice for that: each one that the owner answers behind a full ring takes a place of its own.
+  The client keeps 64
   untaken acknowledgments (`INVALIDATED_INBOX` in `net/client.rs`) and drops the next. So a wire caller cannot
   tell four cases apart: a hold refused at 64 pairs, a held pair waiting for its page write, a committed pair
   whose answer waits for room in the reply ring, and a committed pair whose acknowledgment was dropped.
@@ -263,7 +273,8 @@
 - **Target proof:** as step 1.
 - **Action:** read `entries.invalidations` on each owner across consecutive reports: the INVALIDATEs held through
   the outage write their pages, and the gauge falls below its limit (`INVALIDATIONS`, 64) and stays below it.
-  INVALIDATEs that arrive after the store answers hold until their own page write, so a busy owner's gauge need
+  INVALIDATEs of new entries that arrive after the store answers hold until a page write carries them, so a busy
+  owner's gauge need
   not reach 0. The gauge also counts each acknowledged INVALIDATE whose INVALIDATED waits for room in its asker's
   reply ring. Such an answer leaves the gauge when the ring takes it or when its asker's session ends, ahead of
   any send, so a falling gauge shows no answer sent or received. A wire caller whose INVALIDATE is unacknowledged resends it,
@@ -288,6 +299,7 @@
   resend behind a pair that committed can end a version that was filled since, while one that matches a pair
   still held removes nothing anew
   ([what an invalidate removes and fences](../../agents/hosted-client.md#what-an-invalidate-removes-and-fences)).
+  A resend that the owner answers when it takes its frame, with no pair held, removes as a newly held one does.
   The caller therefore puts no newer version of that key that it wants kept until the last invalidate it sent
   for that key and interval ends acknowledged, and it bounds its resends: the acknowledgment of an earlier call
   shows the interval covered and settles no later call already sent, whose removal can still end the newer
@@ -298,8 +310,11 @@
   of its pair while the owner's coverage is open and the write is in flight when its reply is applied
   (`Owner::cover_end` in `net/owner.rs`). A withdrawal, a close or a spent tenure drops the held rows with no
   reply, and a spent tenure refuses each later INVALIDATE with no typed reply (`Owner::refuse_mutations`); the
-  caller's own wait and escalation then decide. A resend of a committed pair is held
-  as a new pair, under the same limit, which a page write of its own acknowledges. The resend's bound is this
+  caller's own wait and escalation then decide. A resend of a committed pair that matches no row still held is
+  answered when the owner takes its frame, with no page write, while the page value that the tenure's
+  acknowledged write committed still blocks its entry; behind a re-read of that page, and on a successor until
+  its own first acknowledged write of that page, the resend is held as a new pair, under the same limit, which
+  a page write acknowledges. The resend's bound is this
   step's `{store_wait}`: counted from the Precondition (the store answering again), on the operator's clock at
   each report read, and not restarted by a resend; behind it, the Deviation's escalation stands. An INVALIDATE
   succeeds only on an acknowledged coverage write. Read `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` across reports

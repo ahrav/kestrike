@@ -683,7 +683,7 @@ Step 2 is a fenced zero and no local refusal. The put got a ticket and a complet
 
 ### What an invalidate removes and fences
 
-- A newly held invalidate removes the key's current object whatever its version and ends the key's fill in flight; `low..=high` is the interval it fences from then on. One whose key and interval match an invalidate still held removes nothing anew; an error removes nothing; a read already holding the object finishes with it.
+- A newly held invalidate removes the key's current object whatever its version and ends the key's fill in flight; `low..=high` is the interval it fences from then on. One whose key and interval match an invalidate still held removes nothing anew; one that the owner answers at once, because a page it committed already fences the interval and it holds no invalidate of that key and interval, removes as a newly held one does; an error removes nothing; a read already holding the object finishes with it.
 - Rely on the fence for the interval, not on removal outside it. Ending the fill revokes its right to publish; the owner need not destroy the fill at that instant. The hold fences the interval in this tenure; submitting an invalidate alone does not make the fence durable.
 - When the owner's reply for the revocation decides the put, the put ends `Failed` with status 3 (`Contended`). A service may put a version outside the interval again as a new write, with no promise that every such version can refill. Other intervals can still exclude that version. Any held interval for the key excludes version 0. If the key's coverage page saturates, it excludes every version of the key. An invalidate is no receipt for a prior put.
 

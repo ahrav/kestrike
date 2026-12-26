@@ -136,6 +136,11 @@
 {"family": "watchdog", "name": "watchdog-run-latch-at-deadline-reached", "after": "watchdog-run-latch-at-deadline", "outcome": "violation runWitness", "shard": 0},
 {"family": "watchdog", "name": "watchdog-run-disarm-at-deadline", "after": "watchdog-run-latch-at-deadline-reached", "outcome": "ok runSafety", "shard": 0},
 {"family": "watchdog", "name": "watchdog-run-disarm-at-deadline-reached", "after": "watchdog-run-disarm-at-deadline", "outcome": "violation runWitness", "shard": 0},
-{"family": "watchdog", "name": "watchdog-mutant-disarm-reads-past-the-deadline", "after": "watchdog-mutant-WorkerOutlivesDisarm", "outcome": "violation runSafety", "shard": 1}
+{"family": "watchdog", "name": "watchdog-mutant-disarm-reads-past-the-deadline", "after": "watchdog-mutant-WorkerOutlivesDisarm", "outcome": "violation runSafety", "shard": 1},
+{"family": "coverage", "name": "coverage-run-repeatRestsOnAcknowledgedWrite", "after": "coverage-run-fencedBeforeFirstFill", "outcome": "ok runSafety", "shard": 1},
+{"family": "coverage", "name": "coverage-mutant-repeat-from-coverage", "after": "coverage-mutant-ack-on-failed-reply", "outcome": "violation NoAckBeforeAuthoritative", "shard": 1},
+{"family": "coverage", "name": "coverage-mutant-repeat-on-committed-timeout", "after": "coverage-mutant-repeat-from-coverage", "outcome": "violation NoAckBeforeAuthoritative", "shard": 0},
+{"family": "coverage", "name": "coverage-run-repeatBesideSuccessorsFences", "after": "coverage-run-repeatRestsOnAcknowledgedWrite", "outcome": "ok runSafety", "shard": 1},
+{"family": "coverage", "name": "coverage-mutant-repeat-without-acknowledged-write", "after": "coverage-mutant-repeat-on-committed-timeout", "outcome": "violation NoAckBeforeAuthoritative", "shard": 0}
 ]
 }
