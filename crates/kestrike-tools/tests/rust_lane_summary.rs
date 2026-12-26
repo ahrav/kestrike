@@ -1121,12 +1121,20 @@ fn a_failure_txt_that_is_a_fifo_or_a_link_ends_the_summary_with_its_line_within_
     }
     assert_eq!(ended, expected);
     unlink(&report_json, false);
-    let named = evidence.join("failure.txt");
-    write(&named, "the lane's refusal\n");
+    let root = checkout(&lane, &[]);
+    let evidence = root.join("evidence");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&evidence)
+        .unwrap_or_else(|error| panic!("{}: {error}", evidence.display()));
+    write(&evidence.join("failure.txt"), "the lane's refusal\n");
     let step = report(&lane, &root, &["miri", "evidence", ""]);
-    assert_eq!(step.stderr, "", "{step:?}");
-    holds(&step.stdout, ": red\n");
-    holds(&step.stdout, "\n- reason: the lane's refusal\n");
+    assert_eq!((step.code, step.stderr.as_str()), (Some(0), ""), "{step:?}");
+    holds(&step.stdout, "### Miri ownership corpus: red\n");
+    holds(
+        &step.stdout,
+        "\n- listing not reached; run not judged; reason: the lane's refusal\n",
+    );
 }
 
 const REASON_LIMIT: usize = 1 << 16;

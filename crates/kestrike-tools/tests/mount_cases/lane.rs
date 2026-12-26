@@ -54,7 +54,7 @@ fn program(script: &str, declared: &str, after: &str) -> String {
         .map(|name| function(script, name))
         .collect();
     format!(
-        "set -Eeuo pipefail\nSTABLE_CARGO=(cargo \"+$STABLE\")\n{declared}\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
+        "umask 002\nset -Eeuo pipefail\nSTABLE_CARGO=(cargo \"+$STABLE\")\n{declared}\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
          {functions}unheld_case\n[ -z \"${{KESTRIKE_REQUIRE_BODY+set}}\" ]\necho started > \"$SUITE\"\n{after}\n\
          unheld_kept\n"
     )
@@ -1117,7 +1117,7 @@ fn refusing_behind(
     bin: Option<&Path>,
 ) -> Option<Ran> {
     let program = format!(
-        "set -Eeuo pipefail\n{prelude}{}fail \"$1\"\n",
+        "umask 002\nset -Eeuo pipefail\n{prelude}{}fail \"$1\"\n",
         function(&lane_script(), "fail")
     );
     let mut command = Command::new("bash");
