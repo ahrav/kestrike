@@ -881,7 +881,7 @@ fn the_257th_key_is_stored_under_other_and_pauses_the_root() {
         "{:?}",
         next.as_ref().err()
     );
-    let unfiled = "; failure files that have no line stand in runs/0/w1";
+    let unfiled = "; directories that still hold failure files: runs/0/w1";
     assert!(
         matches!(&next, Err(Error::Held(reason)) if reason.ends_with(unfiled)),
         "{:?}",

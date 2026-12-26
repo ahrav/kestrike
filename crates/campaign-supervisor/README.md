@@ -1987,7 +1987,7 @@ worker is: under a new key it is counted under `other` and its files
 stay. The
 refusal of each later start names each directory under `runs/` that
 still holds a failure's file, behind the words
-`failure files that have no line stand in`. A held start prunes no run
+`directories that still hold failure files:`. A held start prunes no run
 directory, so those files stay.
 
 `campaign fuzz` exits by this table:

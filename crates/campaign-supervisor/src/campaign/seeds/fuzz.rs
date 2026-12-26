@@ -1412,7 +1412,7 @@ fn opened<'a>(
         let unfiled = match unfiled.is_empty() {
             true => String::new(),
             false => format!(
-                "; failure files that have no line stand in {}",
+                "; directories that still hold failure files: {}",
                 unfiled.join(", ")
             ),
         };
