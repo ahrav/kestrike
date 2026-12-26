@@ -1832,6 +1832,10 @@ impl Datagrams<'_> for Counting<'_> {
         0
     }
 
+    fn rx_drawn(&self) -> u64 {
+        unreachable!("a refused initialization reads the receive ring's size alone")
+    }
+
     fn reclaim(&mut self) {
         unreachable!("a refused initialization reads the receive ring's size alone")
     }
