@@ -2078,15 +2078,23 @@ fn a_challenge_behind_the_replacing_ready_in_one_poll_hides_no_activation() {
             let generation = scene.driver.session_generation(0);
             (generation, report.activations, client.state(), report.stale)
         };
-        let (.., stale) = counts(&scene);
+        let before = counts(&scene);
+        let sessions = scene.driver.client_mut().sessions_mut();
+        let drawn = sessions.view(PeerId(0)).bootstrap_sent;
         assert_eq!(
-            (ready.kind, counts(&scene), scene.take(id)),
+            (
+                ready.kind,
+                ready.sequence,
+                (before.0, before.1, before.2),
+                scene.take(id)
+            ),
             (
                 Kind::Ready,
-                (1, 1, SessionState::Opening, stale),
+                drawn,
+                (1, 1, SessionState::Opening),
                 Taken::Pending
             ),
-            "premise: the replacing READY stands on the link, unread, and the invalidate is pending under the first session"
+            "premise: the replacing READY stands on the link, unread, with the echo of the client's last bootstrap frame, and the invalidate is pending under the first session"
         );
         let echoing = super::session::Bootstrap {
             tenure: None,
@@ -2107,7 +2115,7 @@ fn a_challenge_behind_the_replacing_ready_in_one_poll_hides_no_activation() {
         scene.round();
         assert_eq!(
             (counts(&scene), scene.net.borrow().pending(0)),
-            ((2, 2, SessionState::Active, stale + 1), 0),
+            ((2, 2, SessionState::Active, before.3 + 1), 0),
             "the poll took the READY and the session table refused the CHALLENGE behind it as stale: the client stays active, and the driver counts the activation the table counts"
         );
         assert!(

@@ -353,7 +353,7 @@ impl Sessions {
         Ok(state)
     }
 
-    /// Takes a client's next bootstrap sequence for `peer`, for a frame of `kind`, retiring the peer when it is exhausted.
+    /// Takes a client's next bootstrap sequence for `peer`, for a frame of `kind`, and records whether that frame is a HELLO, retiring the peer when the sequence is exhausted.
     fn bootstrap_sequence(&mut self, peer: PeerId, kind: Kind) -> Result<u64, SessionReject> {
         let state = self.peer_mut(peer)?;
         match state.bootstrap_sent.checked_add(1) {
@@ -478,7 +478,7 @@ impl Sessions {
         Ok(reply(peer, Kind::Challenge, handshake, header.sequence))
     }
 
-    /// A client's answer to the CHALLENGE that echoes its last HELLO: the pending handshake it names, with the challenge's caps met against this end's, and its CONFIRM. The kind of the client's last bootstrap frame decides, and not the absence of a pending handshake: a CHALLENGE to the last HELLO is taken beside an active session and behind an opening whose resends were spent, and one that echoes a CONFIRM is refused ahead of that CONFIRM's READY and behind the activation, where no handshake is pending. A CHALLENGE refused as `Stale` is counted and changes nothing else: it draws no sequence, installs no handshake, returns no CONFIRM, and leaves the active session and the repeats as they were.
+    /// A client's answer to the CHALLENGE that echoes its last HELLO: the pending handshake it names, with the challenge's caps met against this end's, and its CONFIRM. The kind of the client's last bootstrap frame alone decides: a CHALLENGE to the last HELLO is taken beside an active session and behind an opening whose resends were spent, and one that echoes a CONFIRM is refused ahead of that CONFIRM's READY and behind the activation, where no handshake is pending. A CHALLENGE refused as `Stale` is counted and changes nothing else: it draws no sequence, installs no handshake, returns no CONFIRM, and leaves the active session and the repeats as they were.
     ///
     /// # Errors
     ///
