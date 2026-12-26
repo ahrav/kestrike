@@ -6,8 +6,8 @@ use std::sync::atomic::Ordering;
 
 use super::capture::{Pass, Unit, nanos};
 use super::capture_tests::{
-    CaptureDuties, Unanswered, capture_duties_under, change_behind, policy_bounded, policy_every,
-    published, replaced, shard_record,
+    CaptureDuties, Unanswered, capture_duties_under, change_behind, cut_covers_the_log,
+    policy_bounded, policy_every, published, replaced, shard_record,
 };
 use super::tests::{Filling, records};
 use super::view_tests::{Events, Listing};
@@ -1005,6 +1005,8 @@ pub(super) struct Reached {
     pub(super) checks: u64,
     /// The cycles whose stop left the record a certified suffix block above its cut that the next cycle loaded.
     pub(super) suffix_loads: u64,
+    /// Counts cycles that stop with a durable suffix end that the shard record has yet to certify.
+    pub(super) tails: u64,
     pub(super) identity: u64,
 }
 
@@ -1016,6 +1018,7 @@ impl Default for Reached {
             removals: 0,
             checks: 0,
             suffix_loads: 0,
+            tails: 0,
             identity: 0xcbf2_9ce4_8422_2325,
         }
     }
@@ -1189,9 +1192,18 @@ pub(super) fn run_cycle_as(
                     published_at = Some((mutations, published(&duties)));
                 }
                 let behind = published_at.map(|(at, first)| (mutations - at, published(&duties) - first));
-                let finished = behind.is_some_and(|(mutated, _)| mutated >= 3);
-                let owed = behind.is_none_or(|(mutated, passes)| mutated as u64 <= passes);
-                let mutating = roll.is_some() || !finished && (owed || duties.roll_due());
+                let finished = behind.is_some_and(|(mutated, _)| mutated >= 5);
+                let certified = |store: &Shared| {
+                    let record = shard_record(store);
+                    let end = (record.ancestry.as_slice().last()).map(|suffix| suffix.certified);
+                    settled_end(storage).is_some_and(|durable| end >= Some(durable))
+                };
+                let owed = behind.is_none_or(|(mutated, passes)| match mutated {
+                    0..=2 => mutated as u64 <= passes || duties.roll_due(),
+                    3 => true,
+                    _ => certified(&store),
+                });
+                let mutating = roll.is_some() || !finished && owed;
                 let before = held.len();
                 // A rolling tenure's drain refuses FILLs and then INVALIDATEs `Closed`.
                 let draining = |owner: &TestOwner<'_>| {
@@ -1258,13 +1270,11 @@ pub(super) fn run_cycle_as(
                     owner.authority_event(Event::Withdraw(Cause::Planned), now);
                     return Some(Exit::Rerun(crate::host::Rerun::Planned));
                 }
-                let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
-                let certified = |store: &Shared| {
-                    let record = shard_record(store);
-                    let end = (record.ancestry.as_slice().last()).map(|suffix| suffix.certified);
-                    settled_end(storage).is_some_and(|durable| end >= Some(durable))
-                };
-                ended.set(roll.is_none() && finished && idle && certified(&store));
+                let stopped = roll.is_none() && finished && settled_end(storage).is_some();
+                if stopped && !ended.get() && !certified(&store) {
+                    reached.tails += 1;
+                }
+                ended.set(stopped);
                 exit
             },
         );
@@ -1364,7 +1374,9 @@ pub(crate) fn publishing_cycles(
         let mut reached = Reached::default();
         let mut volume = warm_volume_certified(0);
         let mut loaded = shard_record(&volume.0).checkpoint;
+        let mut tail_loads = 0;
         for at in 0..cycles {
+            let tails = reached.tails;
             let (next, named, suffixed) = contained((seed, at), || {
                 cycle(volume, &mut held, &mut choices, &mut reached)
             })?;
@@ -1381,7 +1393,15 @@ pub(crate) fn publishing_cycles(
             if suffixed && at + 1 < cycles {
                 reached.suffix_loads += 1;
             }
+            if reached.tails > tails && at + 1 < cycles {
+                tail_loads += 1;
+            }
             (volume, loaded) = (next, named);
+        }
+        if cycles > 1 && tail_loads == 0 {
+            return Err(format!(
+                "seed {seed}: no cycle loaded a durable suffix record above the certified end"
+            ));
         }
         lines.push(format!(
             "publishing: seed {seed} cycles {cycles}: every warm load held the published cut plus the suffix; \
@@ -1528,11 +1548,11 @@ fn a_panic_in_a_cycle_fails_with_its_seed_and_cycle() {
 }
 
 const PINNED: [&str; 3] = [
-    "publishing: seed 1 cycles 2: every warm load held the published cut plus the suffix; publications 6; fills 7; \
-     removals 7; checks 24; suffix loads 1; identity ba766a5eec6969ce",
-    "publishing: seed 2 cycles 2: every warm load held the published cut plus the suffix; publications 6; fills 7; \
-     removals 7; checks 24; suffix loads 1; identity 932e82358997f56a",
-    "publishing: 2 seeds of 2 restarts; publications 12; fills 14; removals 14; checks 48",
+    "publishing: seed 1 cycles 2: every warm load held the published cut plus the suffix; publications 6; fills 10; \
+     removals 8; checks 24; suffix loads 1; identity 53a35b9bb1531e3d",
+    "publishing: seed 2 cycles 2: every warm load held the published cut plus the suffix; publications 6; fills 9; \
+     removals 9; checks 24; suffix loads 1; identity 88a29abdba5f94f0",
+    "publishing: 2 seeds of 2 restarts; publications 12; fills 19; removals 17; checks 48",
 ];
 
 /// The shard record's version in `store`.
@@ -2293,6 +2313,71 @@ fn a_warm_publish_lost_before_its_commit_starts_another_pass_once_the_set_settle
     assert_ne!(lost.named, Some(lost.slot), "the Publish did not commit");
     assert!(!lost.settled.contains(&lost.slot));
     assert!(lost.restarted, "the publication still due started a pass");
+}
+
+/// A removal behind the tenure's first Publish starts a second pass at the next time ceiling. When the second
+/// Publish times out before commit, the first checkpoint's cut still precedes the removal's log record, so the
+/// following ceiling starts a third pass with the membership unchanged, and that pass publishes.
+#[test]
+fn a_pass_whose_publish_is_lost_leaves_its_change_to_the_next_ceiling_s_pass() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let store = Unanswered::over(&stage.store, Arm::Timeout { commit: false });
+        let armed = Rc::clone(&store.armed);
+        let policy = Some(policy_every(CEILING_US * 1_000));
+        let mut duties = step_duties_on(&stage, store, policy, STEP_US);
+        let (storage, shared) = (stage.storage, stage.store.clone());
+        let (mut starts, mut running, mut changed) = (Vec::new(), false, false);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if duties.open != Open::Opened {
+                    return exit;
+                }
+                tick_fills(storage, now);
+                let capture = duties.capture.as_ref().unwrap();
+                let idle = matches!(capture.pass, Pass::Idle);
+                if !idle && !running {
+                    starts.push(now);
+                }
+                running = !idle;
+                if capture.published == 1 && idle && !changed {
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let invalidated = owner.invalidate(&object_key(4), 4, &mut budget);
+                    let removed = invalidated.map(|invalidation| invalidation.removed.is_some());
+                    assert_eq!(removed, Ok(true), "object 4 is resident");
+                    changed = true;
+                }
+                if starts.len() == 2 && matches!(capture.pass, Pass::Proving { .. }) {
+                    armed.set(true);
+                }
+                let last = starts.last().copied().unwrap_or(now);
+                ended.set(capture.published == 2 && idle || now >= last + 4 * CEILING_US);
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let capture = duties.capture.as_ref().unwrap();
+        assert_eq!(
+            (starts.len(), capture.published, capture.abandoned),
+            (3, 2, 1),
+            "the second pass ends abandoned and a third publishes: {starts:?}"
+        );
+        let ceiling = starts[1] + CEILING_US;
+        assert!(
+            (ceiling..=ceiling + VIEW_US).contains(&starts[2]),
+            "the third pass starts one ceiling behind the second's start: {starts:?}"
+        );
+        assert!(
+            cut_covers_the_log(&shared, storage),
+            "the third pass's cut covers the removal's record"
+        );
+    });
 }
 
 /// Adopts an acknowledged Confirm of a tenure whose open runs again after a refused suffix reservation, while a

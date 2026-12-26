@@ -3908,6 +3908,14 @@ struct Placed {
 /// duties owe the log reopen, a publication and a planned capture start, and the capture's turn runs with the mutex
 /// and the storage as `at` says. Returns what that turn did.
 fn placement_under(at: AtPlacement) -> Placed {
+    capture_turn_under(at, true).0
+}
+
+/// With `owed` set, the helper stages a log reopen, a publication, and a rolling `Asked::Start` request before the
+/// capture attempt. With `owed` clear, the helper attempts capture on the first otherwise-ready turn where
+/// `duties.capture_due(now) == Some(true)`. Returns what that turn did and whether `capture_due` reads `Some(true)`
+/// after it.
+fn capture_turn_under(at: AtPlacement, owed: bool) -> (Placed, bool) {
     use super::roll::Asked;
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties(&stage).rolling(super::roll_tests::deadline());
@@ -3930,14 +3938,17 @@ fn placement_under(at: AtPlacement) -> Placed {
                     && duties.open == Open::Opened
                     && duties.read.is_some()
                     && duties.set_here()
-                    && !duties.writing;
+                    && !duties.writing
+                    && (owed || duties.capture_due(now) == Some(true));
                 if !ready {
                     return duties.turn(owner, now);
                 }
-                duties.open_again = true;
-                let capture = duties.capture.as_mut().unwrap();
-                (capture.publish_due, capture.start_at) = (true, 0);
-                duties.rolling.as_mut().unwrap().capture = Some(Asked::Start);
+                if owed {
+                    duties.open_again = true;
+                    let capture = duties.capture.as_mut().unwrap();
+                    (capture.publish_due, capture.start_at) = (true, 0);
+                    duties.rolling.as_mut().unwrap().capture = Some(Asked::Start);
+                }
                 let refused = duties.capture.as_ref().unwrap().refused;
                 match at {
                     AtPlacement::Busy => {
@@ -3945,10 +3956,7 @@ fn placement_under(at: AtPlacement) -> Placed {
                         let exit = storage.with_suffix(|_| duties.capture(owner, now));
                         assert_eq!(exit, Ok(None));
                         let lost = storage.capture_lost() - lost;
-                        assert_eq!(
-                            lost, 1,
-                            "the placement's one try, lost, in the pool's count"
-                        );
+                        assert_eq!(lost, 1, "the turn's one try, lost, in the pool's count");
                     }
                     AtPlacement::Poisoned => {
                         let unwound =
@@ -3972,13 +3980,14 @@ fn placement_under(at: AtPlacement) -> Placed {
                 let capture = duties.capture.as_ref().unwrap();
                 assert!(matches!(capture.pass, Pass::Idle), "{at:?}: a pass started");
                 let roll = duties.rolling.as_ref().unwrap();
-                *placed.borrow_mut() = Some(Placed {
+                let left = Placed {
                     refused_later: capture.start_at == u64::MAX,
                     released: capture.kept.is_empty(),
                     planned: roll.published,
                     asked: roll.capture == Some(Asked::Start),
                     counted: capture.refused != refused,
-                });
+                };
+                *placed.borrow_mut() = Some((left, duties.capture_due(now) == Some(true)));
                 None
             },
         );
@@ -4048,6 +4057,41 @@ fn a_busy_capture_at_the_reopen_s_placement_keeps_the_start_owed() {
             released: false,
             planned: None,
             asked: true,
+            counted: false,
+        }
+    );
+}
+
+/// Retryable: a time ceiling's read of the log that finds the capture mutex held leaves the policy due, keeps the
+/// kept unit buffers, and raises the pool's count of lost tries by one.
+#[test]
+fn a_busy_capture_at_a_ceiling_s_read_of_the_log_keeps_the_ceiling_due() {
+    let (left, due) = capture_turn_under(AtPlacement::Busy, false);
+    assert_eq!(
+        left,
+        Placed {
+            refused_later: false,
+            released: false,
+            planned: None,
+            asked: false,
+            counted: false,
+        }
+    );
+    assert!(due, "the next turn reads the log again");
+}
+
+/// Terminal: a time ceiling's read of the log under a poisoned capture mutex goes on to the start, which refuses
+/// every later start and releases the kept unit buffers.
+#[test]
+fn a_poisoned_capture_at_a_ceiling_s_read_of_the_log_refuses_every_later_start() {
+    let (left, _) = capture_turn_under(AtPlacement::Poisoned, false);
+    assert_eq!(
+        left,
+        Placed {
+            refused_later: true,
+            released: true,
+            planned: None,
+            asked: false,
             counted: false,
         }
     );
