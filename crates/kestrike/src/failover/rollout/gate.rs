@@ -3656,22 +3656,19 @@ impl Gate {
         }
         let action = admitted.action;
         let serving = target(&action).unwrap_or(action.host);
+        let (shard, generation, attempts) = action.shard;
+        let record = observation.shard(shard).and_then(|fact| fact.record);
         let retry = Action {
             id: retry_identity(action.id, 1),
             retry: 1,
             seen: seen(observation, serving),
             admitted_us: observation.now_us,
+            saved: action.saved || record.is_some_and(saved),
             ..action
         };
         if self.find(retry.id).is_some() {
             return (State::Held, Some(Reason::Resumed));
         }
-        let (shard, generation, attempts) = action.shard;
-        let record = observation.shard(shard).and_then(|fact| fact.record);
-        let retry = Action {
-            saved: action.saved || record.is_some_and(saved),
-            ..retry
-        };
         let standing = record.is_some_and(|record| {
             record.owner == action.host
                 && record.generation == generation

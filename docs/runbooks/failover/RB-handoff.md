@@ -626,13 +626,13 @@
   `entries.withdrawal` other than `planned` halts `withdrawal`; and, once the record stands at
   the admitted generation and at `E + 2` or above with the entry at the record's tenure, an `entries.load_refusal`,
   an `entries.read_defects` above 0, an `entries.retention` with `first_damage` set, `suffix_damage` above 0 or
-  `omitted` above 0, or, where the record named a checkpoint at the admission (`Action::saved`), an
-  `entries.metadata` `open` with no `entries.retention`, which is a cold open, halts
+  `omitted` above 0, or an `entries.metadata` `open` with no `entries.retention`, which is a cold open of a
+  target whose transfer's write named a checkpoint (`Action::saved` reads true for every transfer), halts
   `load-damage`. So a target that reads `serving` with a served count and one of these is not released, and neither
   is a target whose warm load ended refused, which holds and serves nothing: read those eight fields with condition
-  4, and follow [RB-wave](RB-wave.md) step 5 for the halt. Where the record named a checkpoint at the admission,
-  the gate releases the transfer only on an entry that holds `entries.retention`, the account the target's warm
-  load records.
+  4, and follow [RB-wave](RB-wave.md) step 5 for the halt. The gate releases the transfer only on an entry that
+  holds `entries.retention`, the account the target's warm load records, and that states `entries.read_defects`
+  0.
 
   A target that completes no read at its tenure keeps `entries.served` at 0: the action then stays unreleased
   whatever else holds. Until its release the action keeps its slot, the gate refuses a `Start`, a `Rollback` and a

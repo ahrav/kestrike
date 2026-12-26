@@ -197,8 +197,8 @@ the deployment runs on AArch64.
 | --- | --- | --- | --- |
 | Steps 7, 9 and 10's conditions | Step 7 | 582 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
 | Steps 7, 9 and 10's conditions | Step 9 | 779 | a store client that keeps its observed checkpoint presence across its own restart |
-| Steps 7, 9 and 10's conditions | Step 9 | 840 | the bound of a recovery adopted against its measured figure with its margin |
 | Steps 7, 9 and 10's conditions | Step 9 | 833 | the carrier that hands a cold incarnation the recovery status of the one that cleared its checkpoint |
+| Steps 7, 9 and 10's conditions | Step 9 | 840 | the bound of a recovery adopted against its measured figure with its margin |
 | Steps 7, 9 and 10's conditions | Step 10 | 895 | the stated rollout of a change of the report schema |
 | Step 7's entry read | Step 7 | 592 | the read that shows an owner entry's status published after the bound |
 | Step 7's entry read | Step 7 | 601 | the read of the send the bound counts from |
@@ -826,10 +826,10 @@ the deployment runs on AArch64.
   takes the status from its caller (`Composition::recovery`), and a caller whose incarnation is one process gives
   `RecoveryStatus::NO_ATTEMPT`. The cold incarnation's entry then reads no `entries.load_refusal` and no
   `entries.load_cause`, and the row `load-refused` does not fire for the clear. A rollout gate halts that restart
-  `load-damage` with no such status: it keeps whether the shard record named a checkpoint at the action's
-  admission (`Action::saved`) and reads the cold open from the entry, `entries.metadata` `open` with no
-  `entries.retention` (`unhealthy` in `failover/rollout/grade.rs`; [RB-wave](RB-wave.md) step 5). A restart that
-  no gate admitted reports the clear in no row. The carrier of the status across a process end and a host reboot:
+  `load-damage` with no such status where the action's checkpoint reading is set (`Action::saved`; [RB-wave](RB-wave.md) states when it is): it reads the cold open from the entry,
+  `entries.metadata` `open` with no `entries.retention` (`unhealthy` in `failover/rollout/grade.rs`; RB-wave step 5). A restart that
+  no gate admitted reports the clear in no row, and neither does a clear that committed behind an unanswered write or an unwound attempt, which records no drop in any status.
+  The carrier of the status and of such a clear's outcome across a process end and a host reboot:
   `TBD - BLOCKS EXECUTION`.
 
   Every change that opens a production gate of a sealed kind, whether or not a place of it calls the cold fallback,

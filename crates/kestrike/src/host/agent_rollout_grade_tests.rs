@@ -28,7 +28,7 @@ use crate::net::ownership::session_of;
 use crate::storage::owner_fixture::reserve_at;
 use crate::storage::portable::{Reading as ClockReading, Untrusted};
 use crate::storage::warm_sim::{storage_changed, storage_of};
-use crate::storage::{CacheVersion, EngineBudget, Storage, WorkBudget, WritableFill};
+use crate::storage::{CacheVersion, Storage, WorkBudget, WritableFill};
 
 /// The objects the warm volume's checkpoint and suffix hold.
 const WARM: [u8; 4] = [1, 2, 3, 4];
@@ -740,13 +740,8 @@ fn narrow() -> Storage<TestPlatform> {
     storage_of(8, [4, 4])
 }
 
-/// The release that restarts A from the first build to the second, and the one that restarts it back.
+/// The release that restarts A from the first build to the second.
 const FORTH: Release = (1, gate_tests::OLD, gate_tests::NEW);
-const BACK: Release = (2, gate_tests::NEW, gate_tests::OLD);
-/// The saved set behind a restarted tenure that filled one object.
-const BOTH: [u8; 11] = [1, 2, 3, 4, 20, 21, 22, 23, 24, 25, SECOND];
-/// The first object a tenure behind a rollback fills.
-const THIRD: u8 = 60;
 /// The restart of the sixth shard's owner.
 const NEXT: (u64, u32) = (OTHER.0, 6);
 
@@ -803,6 +798,7 @@ fn last_read(waved: &Waved) -> Read {
 #[test]
 fn a_restart_under_the_first_tenure_s_storage_reads_the_saved_set_and_the_wave_goes_on() {
     let (waved, _) = wave(first(), restarted(same, 1, 1), FORTH);
+    assert_eq!(waved.ahead, (State::Verifying, Some(Reason::Canary)));
     assert_eq!(waved.second.installed, 10);
     assert_eq!(saved_reads(&waved, &SAVED), (10, 0, 0));
     assert_eq!(fresh_reads(&waved, &SAVED), (1, 1));
@@ -898,35 +894,6 @@ fn a_restart_that_reads_one_damaged_saved_object_halts_the_wave_as_load_damage()
     halted_on_defects(&waved);
     let last = last_read(&waved);
     assert_eq!((last.served, last.read_defects), (Some(10), Some(1)));
-}
-
-#[test]
-fn a_rollback_behind_a_tenure_of_the_other_chunk_length_is_released_ahead_of_its_first_read_defect()
-{
-    let (_, left) = wave(first(), restarted(chunk_4096, 1, 1), FORTH);
-    let mut back = restarted(same, 1, 1);
-    back.plan.saved = &BOTH;
-    back.plan.fresh = THIRD;
-    assert_eq!(left.sealed.entry.read_defects, Some(10));
-    let (waved, _) = wave(left, back, BACK);
-    assert_eq!(
-        waved.ahead,
-        (State::Verifying, Some(Reason::Canary)),
-        "the read defects of the tenure the rollback ends halt nothing"
-    );
-    assert_eq!(waved.second.installed, 11);
-    assert_eq!(saved_reads(&waved, &SAVED), (10, 0, 0));
-    let (n, outcome, bytes) = &waved.second.gets[SAVED.len()];
-    assert_eq!(
-        (*n, *outcome, bytes.len()),
-        (SECOND, Fetched::Failed(Wire::IntegrityError), 0)
-    );
-    let released = (waved.reads.iter()).position(|read| !read.unreleased);
-    let defective = (waved.reads.iter()).position(|read| read.read_defects > Some(0));
-    assert_eq!((released, defective), (Some(0), Some(1)));
-    assert_eq!(waved.reads[0].grade, Grade::Healthy { full: true });
-    let last = last_read(&waved);
-    assert_eq!((last.served, last.read_defects), (Some(11), Some(1)));
 }
 
 #[test]

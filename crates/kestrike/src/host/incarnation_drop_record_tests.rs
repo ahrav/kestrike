@@ -7,7 +7,6 @@ use crate::failover::report::tests::carried;
 use crate::failover::report::{Gauge, Metadata, VolumeEntry};
 use crate::failover::rollout::tests::{self as zone, Hosted};
 use crate::failover::rollout::{Action, Gate, Grade, Reason, State as Wave, grade};
-use crate::host::link::Incarnation;
 use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event as Supervised, Output, PUBLISH_TRIES, Policy, Terms,
     Unpublished,
@@ -404,8 +403,8 @@ fn cold_entries(run: &Across) -> Vec<(&Sealed, VolumeEntry)> {
     assert!(!entries.is_empty());
     for (_, entry) in &entries {
         assert_eq!(
-            (entry.metadata, entry.ended, entry.retention),
-            (Some(Metadata::Open), Some(Label::Held), None)
+            (entry.metadata, entry.ended, entry.retention, entry.served),
+            (Some(Metadata::Open), Some(Label::Held), None, Some(0))
         );
     }
     entries

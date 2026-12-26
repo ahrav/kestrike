@@ -5756,6 +5756,12 @@ fn a_renewed_tenure_that_reports_a_read_defect_halts_the_load() {
     assert!(gate.unreleased().any(|held| held.id == action.id));
 }
 
+fn saved_world() -> World {
+    let mut world = solo();
+    super::handed::checkpoint_shard_1(&mut world);
+    world
+}
+
 #[test]
 fn a_renewed_tenure_is_released_only_on_a_known_count_of_zero_read_defects() {
     for transfer in [false, true] {
@@ -5793,30 +5799,44 @@ fn a_renewed_tenure_is_released_only_on_a_known_count_of_zero_read_defects() {
 }
 
 #[test]
-fn a_rebuild_refuses_a_retry_that_drops_the_checkpoint_reading_of_its_parent() {
-    let (world, restart, retry) = retried();
-    let target = world.records[&shard(1)].standby.unwrap();
-    let kinds = [restart.kind, ActionKind::Transfer { target }];
-    for kind in kinds {
-        let row = |saved: bool, of: Action| Action { saved, kind, ..of };
-        let (parent, dropped) = (row(true, restart), row(false, retry));
-        let conflict = Err(RebuildError::Conflict(dropped.id));
-        for log in [[parent, dropped], [dropped, parent]] {
-            let mut rebuilt = Gate::new(bounds());
-            assert_eq!(rebuilt.rebuild(log, [], None, world.now_us), conflict);
-        }
-        let mut held = Gate::new(bounds());
-        held.rebuild([parent], [], None, world.now_us).unwrap();
-        let mut successor = Gate::new(bounds());
-        let taken = successor.rebuild([dropped], [], held.handover(), world.now_us);
-        assert_eq!(taken, conflict, "a parent held from the record");
-        for log in [
-            [row(false, restart), row(true, retry)],
-            [parent, row(true, retry)],
-        ] {
-            let mut rebuilt = Gate::new(bounds());
-            assert_eq!(rebuilt.rebuild(log, [], None, world.now_us), Ok(()));
-        }
+fn a_renewed_tenure_that_opened_cold_halts_the_load_where_the_admitted_record_named_a_checkpoint() {
+    for named in [true, false] {
+        let mut world = if named { saved_world() } else { solo() };
+        let mut gate = gate();
+        let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        let action = first.admitted[0];
+        assert_eq!(action.saved, named);
+        world.later(20);
+        world.entry(1).retention = None;
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Inconclusive,
+            "an open entry with no account at the admitted tenure, named {named}"
+        );
+        let before = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((before.state, gate.halt()), (State::Verifying, None));
+        world.complete(&action);
+        world.entry(1).retention = None;
+        let (cold, unread) = match named {
+            true => (Grade::Unhealthy(Reason::LoadDamage), Grade::Inconclusive),
+            false => (Grade::Healthy { full: true }, Grade::Healthy { full: true }),
+        };
+        world.entry(1).metadata = None;
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            unread,
+            "an entry with no metadata outcome and no account, named {named}"
+        );
+        world.entry(1).metadata = Some(Metadata::Open);
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            cold,
+            "an open entry with no account, named {named}"
+        );
+        let ticked = tick(&mut gate, &mut world, Vec::new());
+        let halted = (ticked.state, ticked.reason) == (State::Halted, Some(Reason::LoadDamage));
+        assert_eq!(halted, named);
+        assert_eq!(gate.unreleased().any(|held| held.id == action.id), named);
     }
 }
 
@@ -5882,67 +5902,86 @@ fn a_restart_admitted_ahead_of_its_first_checkpoint_halts_on_a_cold_open_once_a_
     }
 }
 
-fn saved_world() -> World {
-    let mut world = solo();
-    let record = world.records.get_mut(&shard(1)).unwrap();
-    let session = session_of(record.generation.get() as u32, record.attempts * 2);
-    record.checkpoint = Some(NamedCheckpoint {
-        session,
-        ..NamedCheckpoint::default()
-    });
-    world
-}
-
 #[test]
-fn a_renewed_tenure_that_opened_cold_halts_the_load_where_the_admitted_record_named_a_checkpoint() {
-    use crate::failover::report::Metadata;
-    for named in [true, false] {
-        let mut world = if named { saved_world() } else { solo() };
+fn a_retry_keeps_the_checkpoint_reading_of_the_action_it_replaces_and_reads_the_record_again() {
+    let rows = [
+        (true, false, true),
+        (false, true, true),
+        (false, false, false),
+    ];
+    for (first, again, expected) in rows {
+        let mut world = if first { saved_world() } else { solo() };
         let mut gate = gate();
-        let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
-        let action = first.admitted[0];
-        assert_eq!(action.saved, named);
-        world.later(20);
-        world.complete(&action);
-        world.entry(1).retention = None;
-        let (cold, unread) = match named {
-            true => (Grade::Unhealthy(Reason::LoadDamage), Grade::Inconclusive),
-            false => (Grade::Healthy { full: true }, Grade::Healthy { full: true }),
-        };
-        world.entry(1).metadata = None;
-        assert_eq!(
-            grade(&action, &world.observation(), &bounds()),
-            unread,
-            "an entry with no metadata outcome and no account, named {named}"
-        );
-        world.entry(1).metadata = Some(Metadata::Open);
-        assert_eq!(
-            grade(&action, &world.observation(), &bounds()),
-            cold,
-            "an open entry with no account, named {named}"
-        );
-        let ticked = tick(&mut gate, &mut world, Vec::new());
-        let halted = (ticked.state, ticked.reason) == (State::Halted, Some(Reason::LoadDamage));
-        assert_eq!(halted, named);
-        assert_eq!(gate.unreleased().any(|held| held.id == action.id), named);
+        let action = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+        assert_eq!(action.saved, first);
+        world.later(1);
+        world.entry(1).exit = exit(action.id, resumed());
+        tick(&mut gate, &mut world, Vec::new());
+        world.records.get_mut(&shard(1)).unwrap().checkpoint = None;
+        if again {
+            super::handed::checkpoint_shard_1(&mut world);
+        }
+        world.later(100);
+        let retry = tick(&mut gate, &mut world, Vec::new()).admitted[0];
+        assert_eq!((retry.retry, retry.saved), (1, expected), "{first} {again}");
     }
 }
 
 #[test]
-fn a_retry_keeps_the_checkpoint_reading_of_the_action_it_replaces() {
-    let mut world = saved_world();
-    let mut gate = gate();
-    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
-    let action = first.admitted[0];
-    assert!(action.saved);
-    world.later(1);
-    world.entry(1).exit = exit(action.id, resumed());
-    tick(&mut gate, &mut world, Vec::new());
-    world.records.get_mut(&shard(1)).unwrap().checkpoint = None;
-    world.later(100);
-    let retried = tick(&mut gate, &mut world, Vec::new());
-    let retry = retried.admitted[0];
-    assert_eq!((retry.retry, retry.saved), (1, true));
+fn a_rebuild_refuses_a_retry_that_drops_the_checkpoint_reading_of_its_parent() {
+    let (world, restart, retry) = retried();
+    let target = world.records[&shard(1)].standby.unwrap();
+    let kinds = [restart.kind, ActionKind::Transfer { target }];
+    for kind in kinds {
+        let row = |saved: bool, of: Action| Action { saved, kind, ..of };
+        let (parent, dropped) = (row(true, restart), row(false, retry));
+        let conflict = Err(RebuildError::Conflict(dropped.id));
+        for log in [[parent, dropped], [dropped, parent]] {
+            let mut rebuilt = Gate::new(bounds());
+            assert_eq!(rebuilt.rebuild(log, [], None, world.now_us), conflict);
+        }
+        let mut held = Gate::new(bounds());
+        held.rebuild([parent], [], None, world.now_us).unwrap();
+        let mut successor = Gate::new(bounds());
+        let taken = successor.rebuild([dropped], [], held.handover(), world.now_us);
+        assert_eq!(taken, conflict, "a parent held from the record");
+        for log in [
+            [row(false, restart), row(true, retry)],
+            [parent, row(true, retry)],
+        ] {
+            let mut rebuilt = Gate::new(bounds());
+            assert_eq!(rebuilt.rebuild(log, [], None, world.now_us), Ok(()));
+        }
+    }
+}
+
+#[test]
+fn a_gate_rebuilt_from_the_log_alone_or_from_the_record_alone_keeps_the_checkpoint_reading() {
+    for record_alone in [false, true] {
+        let mut world = saved_world();
+        let mut first = gate();
+        let action = tick(&mut first, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+        assert!(action.saved);
+        world.later(1);
+        let mut rebuilt = Gate::new(bounds());
+        let taken = match record_alone {
+            true => rebuilt.rebuild([], [], first.handover(), world.now_us),
+            false => rebuilt.rebuild([action], [], None, world.now_us),
+        };
+        assert_eq!(taken, Ok(()));
+        assert!(rebuilt.unreleased().all(|held| held.saved));
+        world.later(20);
+        world.complete(&action);
+        world.entry(1).retention = None;
+        tick(&mut rebuilt, &mut world, Vec::new());
+        assert_eq!(
+            rebuilt.halt(),
+            Some(Reason::LoadDamage),
+            "record alone {record_alone}"
+        );
+        let unreleased: Vec<_> = rebuilt.unreleased().map(|held| held.id).collect();
+        assert_eq!(unreleased, [action.id]);
+    }
 }
 
 #[test]
@@ -6510,7 +6549,12 @@ fn second_restart_between_basic_and_full_evidence(spacing_us: u64) -> (World, Ga
 fn each_fault_of_a_restart_between_basic_and_full_evidence_halts_until_a_resume_that_finds_it_cleared()
  {
     type Spoil = fn(&mut World, u32);
-    let cases: [(&str, Spoil, Reason); 7] = [
+    let cases: [(&str, Spoil, Reason); 8] = [
+        (
+            "read defect",
+            |world, at| world.entry(at).read_defects = Some(1),
+            Reason::LoadDamage,
+        ),
         (
             "takeover recovery",
             |world, at| {

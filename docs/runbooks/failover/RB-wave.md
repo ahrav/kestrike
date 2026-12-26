@@ -216,7 +216,7 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   action releases it and ends the refusal. The gate's unreleased actions therefore name one owner and tenure for each shard, which
   a rebuild requires of an action log (`Gate::rebuild`).
 - Grading (`failover/rollout/grade.rs`): a restart refusal or an unhealthy result halts (`restart-refused`,
-  `withdrawal`, `load-damage`, `takeover`); an omitted entry at the record's tenure above the action's attempt grades `load-damage` under either clock; a read defect at that tenure, `entries.read_defects` above 0, grades `load-damage` as well, whatever the tenure has served; an entry at that tenure that reads `entries.metadata` `open` with no `entries.retention` opened cold, and it grades `load-damage` where the shard record named a checkpoint at the action's admission (`Action::saved`), and the gate releases such an action only on an entry that holds `entries.retention`, the account a warm load records; a restart whose warm load is refused with a cause the cold fallback covers holds and reopens cold at the next incarnation ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): the refusing tenure clears the named checkpoint, and the gate halts on the cold incarnation's entry whether or not that entry carries the refusal; a missing or stale report grades `Inconclusive` until
+  `withdrawal`, `load-damage`, `takeover`); an omitted entry at the record's tenure above the action's attempt grades `load-damage` under either clock; a read defect at that tenure, `entries.read_defects` above 0, grades `load-damage` as well, whatever the tenure has served; an entry at that tenure that reads `entries.metadata` `open` with no `entries.retention` opened cold, and it grades `load-damage` where the action's checkpoint reading is set (`Action::saved`): at the admission where the shard record named a checkpoint, at every transfer, at a retry that reads one, and by a tick that reads the record at the admitted tenure naming a checkpoint or the owner's report of the action's exit as withdrawn, waiting or exited for the plan; the gate releases such an action only on an entry that holds `entries.retention`, the account a warm load records, and releases every action only on an entry that states `entries.read_defects` 0; a restart whose warm load is refused with a cause the cold fallback covers holds and reopens cold at the next incarnation ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): the refusing tenure clears the named checkpoint, and the gate halts on the cold incarnation's entry where that reading is set or the entry carries the refusal, while a restart admitted ahead of its shard's first checkpoint, whose checkpoint and planned exit no tick read, is released on that cold open; a missing or stale report grades `Inconclusive` until
   it arrives; an unreleased action that the gate has not read resumed in place and stays
   unverified past the progress bound halts as `progress-unverified` (`Gate::action_halt`). A resumed first
   attempt is exempt from the bound and waits for its one retry (`Gate::retry`): the gate then reads `Held` with
@@ -1412,18 +1412,23 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `entries.phase` held with `entries.recovery.store` `refused`, check `bump` and next `hold`, the restart holds
   on a bump that was not sent: the shard's row prints no `RestartHeld` for it, and its procedure is
   [the store hold](RB-blocker.md#a-restart-held-on-a-store-error) in the place of RB-unknown-write),
-  `withdrawal`, `load-damage` (four readings of the serving host's entry at the record's tenure give this reason,
-  and the entry tells them apart: `entries.load_refusal`, a warm load that ended refused, with its
-  `entries.load_cause`; `entries.retention` with `first_damage` set, `suffix_damage` above 0 or `omitted` above 0,
-  a warm load that committed and lost entries, as the load of a host whose recovery clock is refused omits every
-  saved entry while the shard record keeps its checkpoint; `entries.read_defects` above 0, a read of the tenure
-  that failed its header or chunk check, which is every read of a saved object where the tenure runs under another
-  record chunk length than the one that wrote it; and `entries.metadata` `open` with no `entries.retention`, a
-  cold open over a record that named a checkpoint at the action's admission, where the saved set is gone and the
-  record names no checkpoint or one of the tenure's own session. The last entry reads the dropped load's
+  `withdrawal`, `load-damage` (four readings of the serving host's entry at the record's tenure give this reason;
+  read `entries.metadata`, `entries.load_refusal`, `entries.retention` and `entries.read_defects` of that one
+  entry: `entries.load_refusal` beside `entries.metadata` `unloadable`, a warm load that ended refused and holds,
+  with its `entries.load_cause`; `entries.retention` with `first_damage` set, `suffix_damage` above 0 or `omitted`
+  above 0, which beside `open` is a warm load that committed and lost or omitted entries, as the load of a host
+  whose recovery clock is refused omits every saved entry while the shard record keeps its checkpoint, and beside
+  another outcome is the account of a load that ended with no commit; `entries.read_defects` above 0, a read of
+  the tenure that failed its header or chunk check or met another key's record at its extent, which is every read
+  of a saved object where the tenure runs under another record chunk length than the one that wrote it; and
+  `entries.metadata` `open` with no `entries.retention`, a cold open under a set checkpoint reading of the action
+  (`Action::saved`), where the saved set is gone. That last entry reads the dropped load's
   `entries.load_refusal` only where its incarnation was handed the recovery status of the one that cleared the
-  checkpoint ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)); read
-  `entries.retention` and `entries.metadata` to tell it from the load that omitted), `takeover` (a shard record changed owner with no transfer of the gate behind it,
+  checkpoint ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)). None of the four
+  clears within the tenure, and a `Resume` latches the halt again while a fresh report holds the reading:
+  escalate to `{escalation_owner}` with the entry, the shard record and the action, and record the cause of a
+  cold open as unconfirmed while the controller's action log, which holds the action's reading, is unread),
+  `takeover` (a shard record changed owner with no transfer of the gate behind it,
   also on the tick that lists again a shard the directory had omitted, read against the owner of the shard's
   last listing (step 4), and behind a `Resume` for a change that a tick read under the halt that `Resume`
   ended, for which the gate names no shard (step 6's Deviation), a
