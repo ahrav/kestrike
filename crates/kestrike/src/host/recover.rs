@@ -57,8 +57,13 @@
 //!   one reading of the turn clock, as the status is built, and the park publishes that status as it stands
 //!   (ONE-EXIT in `incarnation`), so the part's age stays at that reading for as long as the park lasts. What
 //!   the agent seals of the status and counts for it is the agent's rule for a parked status, which this end
-//!   leaves as it is: it seals the entry while the park publishes it and counts it as the owned role's, since
-//!   the process still runs. The
+//!   leaves as it is: a report carries the entry only while the agent's last receipt of the status is within
+//!   `STALE_US`, no later status of the volume has replaced it and the entry fits under the report's cap of 128
+//!   entries, and the agent counts a sealed entry as the owned role's, since the process still runs. A report
+//!   without the entry does not show that the park ended. A fresh request behind a bump whose reply is unknown
+//!   and that committed parks over a record at `E = 1`: the park's first role read returns the restart role and
+//!   ends the park (ONE-EXIT), so the park offers the status once and the entry may reach no report, while the
+//!   request stays admissible at `E + 1`. The
 //!   status confers nothing, as every report entry (`ReportsConferNoAuthority`). A restart's request to retire
 //!   parks on no such status: its incarnation hands the request to its caller (RETIRE-HANDED in `incarnation`).
 

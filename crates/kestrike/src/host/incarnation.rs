@@ -26,9 +26,15 @@
 //!   ended with parks on the status that carries the entry of that request (REQUEST-PARK in
 //!   [`recover`](mod@super::recover)): [`begin`] builds the fresh acquisition's, and the bring-up's is built
 //!   from the owner in its custody and kept only where [`settle`] leaves the exit the request. The park
-//!   publishes it ahead of each call of `park`, as every parked status, so the host's agent seals the entry in
-//!   each report while the process stays parked, and once the process ends the entry leaves the reports with
-//!   the agent's staleness bound, three status periods behind the last publication. A volume record that names
+//!   offers it to the cell as it begins and ahead of each call of `park`, as every parked status. A report carries
+//!   the entry only while the agent's last receipt of that status is within its staleness bound
+//!   ([`STALE_US`](super::agent::STALE_US)), no later status of the volume has replaced it in the agent's table and
+//!   the entry fits under the report's cap of 128 entries, so a report without the entry does not show that the
+//!   park ended; once the process ends the entry leaves the reports with that bound, three status periods behind
+//!   the agent's last receipt. A restart refused for want of a holder ([`Unbegun::unheld`]) is one exception more:
+//!   its park publishes the parked status that carries its refusal, from its start, and keeps that status while
+//!   another shard's name comes and goes on the volume's record, since it judges no role read for the name. A
+//!   volume record that names
 //!   another shard while the shard record still names this
 //!   host owner and that volume active parks on a parked status with no entry, since a known local refusal is no
 //!   silence on the host's detector. Where
@@ -356,6 +362,8 @@ pub struct Unbegun<'a, D: Disk> {
     /// held behind its bump, whether the bump's reply is unknown or the bump was refused as unsent, or the
     /// status of a fresh acquisition's refusal that reruns (`recover::fresh_rerun_status`).
     pub unpublished: Option<Box<Status>>,
+    /// The parked status of a restart refused for want of a holder, which the park behind this end publishes from
+    /// its start and keeps under another shard's name (ONE-EXIT). `None` for every other end.
     pub unheld: Option<Status>,
     /// The parked status of a fresh first acquisition that refused with a request to retire (REQUEST-PARK in
     /// [`recover`](mod@super::recover)), which the park behind this end publishes from its start. `None` for

@@ -284,8 +284,11 @@ pub(crate) enum Scenario {
     /// [`ZONE_DOWN_ROUNDS`] rounds and returns.
     ZonePaused,
     /// The warm earlier-format volume of [`Scenario::EarlierFormat`] under a shard seeded with no standby. s3's boot
-    /// restart parks with its retirement request, which reaches no status row of the zone loop, so the loop reserves
-    /// a standby for s3 and plans its attach record on the refused volume. At loop 0's first `RecordAttach` step of
+    /// restart parks with its retirement request. `host::incarnation::settle` returns that request's parked status
+    /// with its entry, which a driver's park publishes; the stepped fleet publishes no parked status of a request,
+    /// so the request reaches no status row of the zone loop, and the scenario holds only under that silence: the
+    /// loop reserves a standby for s3 and plans its attach record on the refused volume. At loop 0's first
+    /// `RecordAttach` step of
     /// s3 the operator serves the request through RB-retirement exit B, with the spare on the host that step
     /// records, and the flip's shard write is delayed: the store parks it, its reply is unknown, and it applies
     /// behind the step's shard read and page-0 read and ahead of the step's volume write

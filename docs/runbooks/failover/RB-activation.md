@@ -452,7 +452,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   one names a row or a monitor for it, or the gate stays closed. Of the five rows, two read an entry that code of
   this tree publishes. `owner-stalled` reads a serving owner's entry: the serving duties publish it, and the host
   agent seals it. `retirement-parked-fresh` reads the entry of a fresh acquisition's retirement request: its park
-  publishes it, and the host agent seals it while the process stays parked. Two rows, `fresh-refused` and
+  offers the status that carries it ahead of each of its waits, and a report carries the entry only while the host agent's last receipt of that status is within `STALE_US`, no later status of the volume has replaced it and the entry fits under the cap of 128 entries; a report without the entry does not show that the park ended. Two rows, `fresh-refused` and
   `metadata-unsupported`, read the entry of a final status the host code hands over as its incarnation ends, unless
   that end unwound: a fresh refusal that reruns, and a hold over a root of an unsupported version. The supervisor that
   hands such a status to a host agent ships on no tree. Neither of the two fires in a deployment until a build seals

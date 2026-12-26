@@ -46,8 +46,10 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   volume and a standby on another host, silence past `RESTART_GRACE_US` (60 s) from receipt of `Starting` sets the
   host-wide health bit false. The standby can receive a nomination on that declared failure. A fresh acquisition or a
   bring-up short of `Live` that parks on `Exit::Retire` offers `Parked` labelled `retire` with the entry of its
-  request, which the agent seals in each report while the process stays parked: a fresh acquisition's entry names no
-  tenure, and a bring-up's names its own. While the
+  request ahead of each of its waits: a fresh acquisition's entry names no
+  tenure, and a bring-up's names its own. A report carries that entry only while the agent's last receipt of the
+  status is within `STALE_US`, no later status of the volume has replaced it and the entry fits under the cap of 128
+  entries, so a report without the entry does not show that the park ended. While the
   agent keeps `Parked` as the last status for this volume, silence from that process alone does not set the bit false
   or cause a nomination. The restart's park supplies no owner entry for this volume: its incarnation hands the
   request to the caller of the driver, and the command that reads a kept handover is `TBD - BLOCKS EXECUTION`. For
@@ -1173,10 +1175,12 @@ classes it `recovering` or `withdrawn`, which `shard-blocked` does not count; a 
 state of the shard such as an impaired volume, can still class it `blocked`, and step 1 then routes it by that
 state first. `owner-ended-fault` (ticket, this slug) fires on an owner entry that reads
 `entries.ended` `fault`; step 3 sends both here. On this tree the host code builds a final status with an entry
-for a bring-up that held or faulted at the ends the list below states, and a parked status with the entry of its
-request for one that parked on a retirement request, and the
+for a bring-up that held or faulted at the ends the list below states, and the
 supervisor that hands such a status to a host agent ships on no tree, so neither row fires on such a bring-up's
-own entry in a deployment until a build seals it. The label `fault` reaches one more entry: the next incarnation carries its
+own entry in a deployment until a build seals it. A bring-up that parked on a retirement request stands apart from
+that limit: its park publishes the parked status with the entry of its request, and neither of the two rows reads
+that entry. No production binary runs an owner process or a host agent on this tree. The label `fault` reaches one
+more entry: the next incarnation carries its
 predecessor's exit label on every status but a final one that states its own exit (a held status, a parked one
 and the final status of an end ahead of serving, EARLY-END in `host/recover.rs`), the serving duties
 publish it
@@ -1216,9 +1220,11 @@ The code tells a volume of another format from a damaged one by the root pair:
   root of this build's version, the bootstrap ends `MetadataOutcome::ForeignFormat { slot, version }` (FOREIGN-FORMAT
   in `storage/recovery/root.rs`), cold or warm, with no other read and no write; the sealed items below state
   the one root a cold attach refuses and a warm one reads as invalid. The owner's entry reads
-  `entries.metadata` `foreign-format` and `entries.readiness` `withheld`, and while the tenure's authority stands,
+  `entries.metadata` `foreign-format`, and while the tenure's authority stands,
   neither withdrawn nor closed, the bring-up parks with `Exit::Retire` at the tenure's `(g, owner, E)`
   (STORED-FORMAT-RETIRES in `host/serve.rs`): the retirement request a restart refused on `Check::Volume` raises.
+  The parked entry of that request carries no readiness: `entries.readiness` reads null on it, since the park
+  builds the entry at no clock sample and under no serving duties.
   A bring-up whose authority withdrew with no flip request, or closed, by the turn that reads the refusal holds
   (`Exit::Held`), and on a shard of shared reach the tenure that next attaches the volume raises the request. A single-reach tenure (the shard
   record's `reach` reads `Instance` or `Attached`) whose authority stands raises no retirement request: its record names no spare and the
@@ -1612,7 +1618,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   (`held_load_status`), a fresh
   first acquisition that refused with no retirement request and reruns (`fresh_rerun_status`), a bring-up that
   ended on a setup fault (`setup_fault_status`) and a bring-up that held over a root of an unsupported version
-  (`unsupported_status`). A park publishes a parked status with the entry of its request for two ends more: a fresh
+  (`unsupported_status`). A park publishes a parked status with an entry for three ends more: a restart refused for
+  want of a holder, whose entry carries that refusal and names no tenure
+  ([its section](#a-restart-that-finds-nobody-holding)), a fresh
   first acquisition that parked on a retirement request, whose entry names no tenure, and a bring-up that parked on
   one short of `Live`, whose entry names the bring-up's own tenure. So which entry and which exit label of a bring-up
   that held or faulted at another end reach the host
@@ -1688,8 +1696,9 @@ While the remedy is open, the operator does not:
   `failover/rollout/formats.rs`, the set [RB-rollback](RB-rollback.md) step 1 compares). The tool that prints a
   build's format set reads `TBD - BLOCKS EXECUTION`. A changed digest alone shows a deploy: every rebuild changes
   it, also one that keeps the root version.
-- **Expected invariant:** one of six readings. A volume of another format: `entries.metadata` `foreign-format`,
-  `entries.readiness` `withheld` and `entries.recovery.outcome` `completed`; where `entries.serving` reads a state
+- **Expected invariant:** one of six readings. A volume of another format: `entries.metadata` `foreign-format`
+  and `entries.recovery.outcome` `completed`, with no readiness on the parked entry of the request, whose
+  `entries.readiness` reads null; where `entries.serving` reads a state
   other than `withdrawn` or `closed`, on a shard of shared reach `entries.ended` reads `retire` once the
   incarnation's end is published and the shard row reads `RetirementRequested`, and on a shard of single reach
   `entries.ended` reads `fault` once the incarnation's end is published, `entries.flip` reads false and the

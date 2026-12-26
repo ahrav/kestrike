@@ -2509,9 +2509,11 @@ fn a_volume_whose_record_names_another_shard_reads_retired_for_every_host() {
 /// acquisition whose record read the store fails ends for a rerun with no request and reads the second row's
 /// control, `next` `stop`; one whose coverage fence refuses a malformed page behind its acknowledged bump parks with
 /// no request and reads the clean twin's, `next` `restart`. Each row fires once on the entry the report contract
-/// carries for its state, built here from those values, since no production code seals that entry: the request's
-/// park publishes its label with no entry, and a refusal that reruns hands its entry over in its final status
-/// (`fresh_rerun_status`), which no build takes into a host agent. The next
+/// carries for its state, built here from those values. The request's park publishes the parked status that
+/// carries the first row's entry (REQUEST-PARK), and a host agent that receives that status seals the entry. A
+/// refusal that reruns hands the second row's entry over in its final status (`fresh_rerun_status`), and the
+/// supervisor that hands such a status to a host agent ships on no tree. No build of this tree runs a host agent
+/// beside an owner process, so neither row fires in a deployment. The next
 /// incarnation behind a parked one carries the label `retire` on its own entry. The acquisitions here run over
 /// stores of their own, so two of them stand in for that incarnation and none continues the parked one's records:
 /// with the recovery part of one that acquired its tenure, which requests nothing, and with that of one whose
