@@ -1757,6 +1757,35 @@ fn a_receipt_with_no_mark_or_a_held_one_drives_no_step() {
 }
 
 #[test]
+fn a_claim_takes_no_layout_from_an_active_volume_that_names_another_shard() {
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    for (named, opens) in [(Shard::new(8), false), (None, true), (Some(shard()), true)] {
+        let store = world(Reach::Instance);
+        rewrite::<VolumeRecord>(&store, Key::Volume(active), |held| VolumeRecord {
+            shard: named,
+            ..held
+        });
+        let prior = receipt_of(0, layout(), Phase::Created(active));
+        put_receipt(&store, prior.clone());
+        let before = all_commits(&store);
+        let evidence = lost(&shard_at(&store, shard()));
+        let claimed = reconciler(&store).claim(&gate, shard(), &evidence);
+        let now = receipt_at(&store, shard()).unwrap();
+        match opens {
+            true => {
+                assert!(matches!(claimed, Ok(Some(_))), "{named:?}: {claimed:?}");
+                assert_eq!(now, receipt_of(1, layout(), Phase::Open), "{named:?}");
+            }
+            false => {
+                assert_eq!(claimed, Err(ReconcileError::ForeignVolume));
+                assert_eq!((now, all_commits(&store)), (prior, before));
+            }
+        }
+    }
+}
+
+#[test]
 fn a_build_whose_mark_writer_is_held_claims_nothing_and_reads_nothing() {
     let store = world(Reach::Instance);
     let evidence = lost(&shard_at(&store, shard()));

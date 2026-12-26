@@ -894,7 +894,7 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Decide",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn claim(", "digest": "07b581d14d5b97d2611a3b611bc21e6f878a745bfd262e11de11f381605dd456"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn claim(", "digest": "1f05416d91988b4a20ace8976c94258ae1986c412ba465635e199ab2ea36f713"},
         {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "ede8ae93027bb8204db4b177a7137cc8b5e123d5664cb797cca909f677c430cb"},
         {"path": "crates/kestrike/src/failover/loss.rs", "quote": "pub fn single_reach(", "digest": "a6a022de4ed2c2ff9e27100834c230741726d505b5571aed69241cb3968c1d17"},
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn next_generation(", "digest": "1150d9393f93790e0c227abe1cc1cfb42c5a0710c2294e9e923d5016aa08e5c8"},

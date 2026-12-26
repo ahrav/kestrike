@@ -1685,6 +1685,7 @@
             "failover::supersede_tests::a_claim_on_a_read_ahead_of_the_label_s_commit_leaves_the_mark_that_reads_committed",
             "failover::supersede_tests::a_claim_on_an_old_shard_read_leaves_the_receipt_of_a_later_generation",
             "failover::supersede_tests::a_claim_replaces_an_earlier_receipt_only_once_that_receipt_is_settled",
+            "failover::supersede_tests::a_claim_takes_no_layout_from_an_active_volume_that_names_another_shard",
             "failover::supersede_tests::a_created_volume_whose_record_reads_otherwise_than_the_receipt_ends_in_conflict",
             "failover::supersede_tests::a_creation_that_a_later_generation_outran_returns_no_attach_witness",
             "failover::supersede_tests::a_decider_behind_the_returning_owner_s_bump_rereads_and_retains_on_the_new_binding",

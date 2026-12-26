@@ -3420,8 +3420,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 }
             }
             prior => {
-                let displaced = Key::Volume(tenure.active);
-                let layout = self.client.read::<VolumeRecord>(displaced)?.value().layout;
+                let displaced = self
+                    .client
+                    .read::<VolumeRecord>(Key::Volume(tenure.active))?;
+                nameable(displaced.value(), shard)?;
+                let layout = displaced.value().layout;
                 layout.check_created().map_err(ReconcileError::Layout)?;
                 if let Some(prior) = prior {
                     match self.prior(tenure, prior.value())? {

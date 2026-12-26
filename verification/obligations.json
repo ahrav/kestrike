@@ -23365,6 +23365,7 @@
         "failover::supersede_tests::a_claim_on_an_old_shard_read_leaves_the_receipt_of_a_later_generation",
         "failover::supersede_tests::a_claim_replaces_an_earlier_receipt_only_once_that_receipt_is_settled",
         "failover::supersede_tests::a_receipt_with_no_mark_or_a_held_one_drives_no_step",
+        "failover::supersede_tests::a_claim_takes_no_layout_from_an_active_volume_that_names_another_shard",
         "failover::supersede_tests::a_build_whose_mark_writer_is_held_claims_nothing_and_reads_nothing",
         "failover::supersede_tests::a_shard_that_loses_a_disk_to_another_shard_or_to_an_unnamed_record_takes_another_disk",
         "failover::supersede_tests::a_created_volume_whose_record_reads_otherwise_than_the_receipt_ends_in_conflict",
