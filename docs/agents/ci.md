@@ -4385,7 +4385,13 @@ gives no list to compare, which a repair of the head's file does not lift;
 a ledger that comes to hold the other kind of entries over an
 entry under a credit; a row or a lane-backed property that enters above
 `open` or `unchecked`; and a status that rises beside another edit of an
-entry of a ledger the run reads. A property with no link is the formal
+entry of a ledger the run reads. A held property's compared items hold its
+`text`, `form`, `intent.kind` and `statement`, a member that a side lacks
+reading as `null`, at the commit its `check` names and against the merge
+base alike, so a change of one of them is refused by the property's id and
+the member's name unless the head resets the property to `unchecked` or
+brings a check at a commit that holds the change. A property with no link
+is the formal
 validator's where its `intent.ref` does not name the catalog and its `check`
 has no lane's form; one that does either is refused. A verification ledger
 is read with the `project.yaml` beside

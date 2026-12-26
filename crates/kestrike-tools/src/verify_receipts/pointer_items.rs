@@ -3,7 +3,9 @@
 //! catalog's record reader, and the Quint lane's expected-outcome file. A side's registries are
 //! read once for every entry that names them. An item is compared as bytes: a JSON value as its
 //! text with sorted keys, and `None` where a side lacks it; a file as its content, read on both
-//! sides when the comparison reaches it and dropped behind it. A lane whose link the rule reads
+//! sides when the comparison reaches it and dropped behind it. The four members that state a
+//! held property are the one exception: a member of them that a side lacks reads as `null`, by
+//! [`stated`]. A lane whose link the rule reads
 //! has its items here: [`record_items`] holds the Quint lane's.
 
 use std::cell::OnceCell;
@@ -344,6 +346,13 @@ pub(super) fn member_item(entry: &Object, name: &str) -> (String, Item) {
     (format!("its {name}"), shown(entry.get(name)))
 }
 
+/// `stated` is a member that states a held property, as an item: its value, and `null` where
+/// the property holds no such member. A ledger that writes the `null` out and one that leaves
+/// the member out therefore hold one item, and any other value differs from both.
+fn stated(held: Option<&Value>) -> Item {
+    shown(Some(held.unwrap_or(&Value::Null)))
+}
+
 /// `rest_items` is each member of `row` but its `status` as an item under the name `its
 /// <name>`, in the order of the names: a row whole without its status, where neither the order
 /// of its keys nor white space counts. A member is compared under its exact name: the item's
@@ -425,10 +434,14 @@ pub(super) fn row_items(side: &Registered, row: &Object) -> Result<Items, Fault>
 }
 
 /// `property_items` is what the rule compares of a held property of `ledger`: its `intent.ref`,
-/// `name` and `target`, the target's `artifact`, `bounds` and `paths`, the record it names with
+/// `name` and `target`, the four members that state what its check is about, `text`, `form`,
+/// `intent.kind` and `statement`, each by [`stated`], the target's `artifact`, `bounds` and
+/// `paths`, the record it names with
 /// the expected outcome and the block of each of that record's cases, and the file at each of
 /// the target's paths where those are an array of texts. The cases are counted for the property
-/// alone, whatever a row of the same side holds.
+/// alone, whatever a row of the same side holds. The comparison at the commit a `check` names
+/// and the comparison with the merge base both take a property's items from here, so a member
+/// is compared at both or at neither.
 pub(super) fn property_items(
     side: &Registered,
     ledger: &Value,
@@ -438,6 +451,18 @@ pub(super) fn property_items(
     let mut items = vec![("its intent.ref".to_owned(), shown(named.as_ref()))];
     for name in ["name", "target"] {
         items.push((format!("its {name}"), shown(property.get(name))));
+    }
+    let kind = match property.get("intent") {
+        Some(Value::Object(intent)) => intent.get("kind"),
+        _ => None,
+    };
+    for (name, held) in [
+        ("text", property.get("text")),
+        ("form", property.get("form")),
+        ("intent.kind", kind),
+        ("statement", property.get("statement")),
+    ] {
+        items.push((format!("its {name}"), stated(held)));
     }
     let target = text(property, "target").and_then(|id| entry(ledger, "targets", id));
     for name in ["artifact", "bounds", "paths"] {
