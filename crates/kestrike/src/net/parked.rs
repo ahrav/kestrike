@@ -176,6 +176,13 @@
 //!   unwound, once the volume is lost or under a denial of the serving
 //!   authority other than a withheld read, and `Missing` while the serving
 //!   authority withholds reads.
+//! - A turn that unwinds inside a wake's acquisition drops the GET's
+//!   follower with the unwind, behind its take out of the table: the owner
+//!   holds the GET parked no longer, and no read is bound to it. The
+//!   owner's next observation of the unwind empties the answer the reply
+//!   ring still queues for it, a later frame of it draws none, and the GET
+//!   ends `TimedOut` at its deadline unless an ending of its reader's comes
+//!   first.
 //! - A pending fill, a busy gate or a short work budget at the fill's
 //!   observation or at the acquisition leaves the GET parked for a later
 //!   visit. Every other refusal there, and a refusal of the joined read,

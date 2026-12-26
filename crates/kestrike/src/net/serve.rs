@@ -1352,7 +1352,16 @@ impl ServeCore {
         }
     }
 
-    /// Restarts request `id`'s progress clock at `now_us`, as its parked wait ends in a read, and empties the PARKED answer its peer's ring still queues for it, if any.
+    /// Empties the PARKED answer that request `id`'s peer's ring still queues for it, if any, so the ring passes the entry without a send. The owner calls it where it holds the request parked no longer and the request goes on: at the wake that starts its read, and behind a wake's acquisition that unwound.
+    #[inline]
+    pub(super) fn clear_answer<C, F>(&mut self, requests: &Requests<C, F>, id: RequestId) {
+        if let Some(serve) = requests.serve(id) {
+            let key = serve.fingerprint.key;
+            self.clear_parked(serve.peer, serve.epoch, serve.request, &key);
+        }
+    }
+
+    /// Restarts request `id`'s progress clock at `now_us`, as its parked wait ends in a read.
     #[inline]
     pub fn restart_progress<C: Chunk, F>(
         &mut self,
@@ -1362,9 +1371,6 @@ impl ServeCore {
     ) {
         if let Some(serve) = requests.serve_mut(id) {
             serve.progress_us = now_us;
-            let (peer, epoch) = (serve.peer, serve.epoch);
-            let (request, key) = (serve.request, serve.fingerprint.key);
-            self.clear_parked(peer, epoch, request, &key);
         }
     }
 
