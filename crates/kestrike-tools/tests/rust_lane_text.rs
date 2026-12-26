@@ -1765,23 +1765,47 @@ const LANE_CASE_PROBES: [&str; 4] = [
 /// Each probe of the lane case of the lab guard has a deadline in seconds that holds five times the run the
 /// lane's comment records for it, or more. The comment records one run of a whole second or more for each
 /// probe, in one sentence, so a probe whose recorded run grows meets this case ahead of its deadline.
+/// The three commands of the lab step ahead of the lane case each have a deadline in minutes that holds the
+/// multiple the comment states of the run it records for the command, twice for `lab-clippy` and `lab-doc` and
+/// 1.85 times for `lab-test`, and at most three times that run: a minute moved from one of the three to
+/// another fails here.
 #[test]
-fn each_probe_of_the_lane_case_has_five_times_its_recorded_run_or_more() {
+fn each_probe_of_the_lane_case_has_five_times_its_recorded_run_and_each_lab_command_its_stated_multiple()
+ {
     let script = read(LANE_SCRIPT);
     let lane = function(&script, "workspace");
     let comment = lane.replace("\n  # ", " ");
-    let pattern = r"`lab-line` took (\d+) s, `lab-refused-flags` (\d+) s, `lab-refused-encoded` (\d+) s and `lab-refused-empty` (\d+) s";
-    assert_eq!(
-        compiled(pattern).find_iter(&comment).count(),
-        1,
-        "the lane's comment holds one record of the four probes' runs"
+    let once = |pattern: &str| {
+        assert_eq!(
+            compiled(pattern).find_iter(&comment).count(),
+            1,
+            "the lane's comment holds one record of {pattern}"
+        );
+        matched(pattern, &comment)
+    };
+    let record = once(
+        r"`lab-line` took (\d+) s, `lab-refused-flags` (\d+) s, `lab-refused-encoded` (\d+) s and `lab-refused-empty` (\d+) s",
     );
-    let record = matched(pattern, &comment);
     for (index, name) in LANE_CASE_PROBES.into_iter().enumerate() {
         let took = int(&record[index + 1]);
         let limit = int(&matched(&format!(r"\n  step {name} deadline (\d+)s "), lane)[1]);
         assert!(
             took >= 1 && limit >= times(took, 5),
+            "{name} has {limit} s for a run of {took} s"
+        );
+    }
+    let record = once(
+        r"`lab-clippy` took (\d+) s, `lab-test` (\d+) s and, behind those two, `lab-doc` (\d+) s",
+    );
+    for (index, (name, hundredths)) in [("lab-clippy", 200), ("lab-test", 185), ("lab-doc", 200)]
+        .into_iter()
+        .enumerate()
+    {
+        let took = int(&record[index + 1]);
+        let minutes = int(&matched(&format!(r"\n  step {name} deadline (\d+)m "), lane)[1]);
+        let limit = times(minutes, 60);
+        assert!(
+            times(took, hundredths) <= times(limit, 100) && limit <= times(took, 3),
             "{name} has {limit} s for a run of {took} s"
         );
     }

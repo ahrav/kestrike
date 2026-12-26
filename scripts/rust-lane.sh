@@ -1326,9 +1326,9 @@ workspace() {
   # it `lab-line` took 1 s, `lab-refused-flags` 3 s, `lab-refused-encoded` 3 s and `lab-refused-empty` 3 s, each
   # with the tool `lane-probe` and the launcher's check of the built tools inside its figure. The deadline of
   # `lab-owner` holds twice its build and at most three times it. Each of the four probes has 15 seconds, five
-  # times its recorded run or more, and a case of the tools crate holds each to that multiple, so a probe that
-  # slows fails the case ahead of its deadline. A whole minute for each probe would take from the lane's sum the
-  # three minutes that `lab-doc` and `lab-owner` need from an empty directory.
+  # times its recorded run or more, and a case of the tools crate holds each deadline to that multiple of the run
+  # recorded here, as it holds the three commands above to theirs. A whole minute for each probe would take from
+  # the lane's sum the three minutes that `lab-doc` and `lab-owner` need from an empty directory.
   # These figures are an aarch64 host's as the step's are, and the `took` lines of
   # the first `workspace` job on each runner class are the figures these five deadlines are judged by as well.
   # The step's directory is the run's own. The lane makes it with `mktemp` under the checkout's `target`, where
