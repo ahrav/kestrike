@@ -10706,6 +10706,58 @@ fn a_compared_path_whose_directory_cannot_be_listed_keeps_the_binary_root_s_stop
     );
 }
 
+/// A path the kernel package includes is held against the reached files by the lookup of the
+/// whole path, and a listing of one of its directories answers for nothing else. Below a
+/// directory of mode 0311 the path `child/absent.rs` names no entry: the lookup says so, and
+/// the leaf is excluded as it is with every directory listed. A reader that asks the first
+/// directory it cannot list whether its next component stands keeps the stop for a file that
+/// is not there. In a directory of mode 0444 the name `target.rs` is listed and cannot be
+/// looked up; it is a link to a reached file. The lookup's answer is unknown, and the root's
+/// stop stands: a reader that takes the listed name for the file's spelling excludes the
+/// leaf. Under a user who lists a directory of mode 0311 the case returns behind its control.
+#[test]
+fn a_package_path_is_held_by_its_whole_lookup_and_by_no_prefix_s_listing() {
+    use std::os::unix::fs::PermissionsExt;
+    let scope = |root: &Path, beside: &str| {
+        let kernel = format!(
+            "#[path = \"../../{LEAF}\"]\nmod held;\n#[path = \"../../{beside}\"]\nmod beside;\n"
+        );
+        written(root, &[("package/src/k.rs", kernel.as_str())]);
+        let read = |path: &str| read_decoded(root, path);
+        scope_files(&root.join("package"), root, &read, root, &package_sources)
+            .map(|scope| (scope.excluded().to_vec(), scope.stop().map(str::to_owned)))
+            .map_err(|error| error.to_string())
+    };
+    let excluded = Ok((vec![LEAF.to_owned()], None));
+    let keep = [("../../apart/child/keep", "")];
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &keep, &[]);
+    let absent = "crates/apart/child/absent.rs";
+    assert_eq!(scope(&root, absent), excluded, "an absent path, listed");
+    let apart = Listable(root.join("crates/apart"));
+    fs::set_permissions(&apart.0, fs::Permissions::from_mode(0o311)).expect("the mode is set");
+    if fs::read_dir(&apart.0).is_ok() {
+        eprintln!("skipped: this user lists a directory of mode 0311");
+        return;
+    }
+    let below = scope(&root, absent);
+    drop(apart);
+    let link = [(
+        "../../apart/target.rs",
+        "../kestrike/program/adapter_tests.rs",
+    )];
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &keep, &link);
+    let apart = Listable(root.join("crates/apart"));
+    fs::set_permissions(&apart.0, fs::Permissions::from_mode(0o444)).expect("the mode is set");
+    let unknown = scope(&root, "crates/apart/target.rs");
+    drop(apart);
+    let stop = line_of_stop(SHIM_PLACE, super::BINARY);
+    assert_eq!(
+        (below, unknown),
+        (excluded, Ok((vec![], Some(stop)))),
+        "an absent path below an unlisted directory, and a listed link that cannot be looked up"
+    );
+}
+
 /// A path attribute of a reached file whose target leaves the checkout ends the classification
 /// with the refusal that a crate source's attribute gets, named by the reached file and its line.
 /// In the control the target stands at the checkout's top and the leaf is excluded. The escape is
