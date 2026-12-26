@@ -551,6 +551,10 @@ fn a_bring_up_held_on_a_refused_warm_load_fires_load_refused_once_through_the_la
     for standby in [true, false] {
         let world = World::warm(true);
         named(&world, standby);
+        rewrite(&world.store, |record| ShardRecord {
+            attempts: 1,
+            ..record
+        });
         let mut sequence = Sequence::over(&world, SECOND_US);
         sequence.moves = true;
         for at in 0..4 {
