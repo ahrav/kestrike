@@ -1036,6 +1036,7 @@ impl<'a> UploadCore<'a> {
         };
         let retry_us = self.config.retry_us;
         let settled = !upload.undecided();
+        let mut refused = false;
         match (header.kind, upload.phase) {
             _ if settled && !matches!(header.kind, Kind::PutResult | Kind::PutError) => {
                 return false;
@@ -1115,7 +1116,10 @@ impl<'a> UploadCore<'a> {
             (Kind::PutError, phase) => match Status::from_wire(header.status) {
                 Some(Status::UnknownOutcome) => upload.decide(UploadOutcome::Unknown),
                 Some(_) if phase != Phase::Begin && header.allocation == 0 => return false,
-                Some(status) => upload.decide(UploadOutcome::Failed(status)),
+                Some(status) => {
+                    upload.decide(UploadOutcome::Failed(status));
+                    refused = status == Status::RequestPressure;
+                }
                 None => return false,
             },
             _ => return false,
@@ -1134,6 +1138,9 @@ impl<'a> UploadCore<'a> {
             self.parked |= Self::release(&mut self.slots, &mut self.free, upload);
         }
         self.mark_data(id.slot(), upload);
+        if refused {
+            requests.mark_refused(session.peer, header.request);
+        }
         true
     }
 

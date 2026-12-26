@@ -8,14 +8,14 @@ use super::super::device::sim::{Captured, Fault, Media, SimControl, media};
 use super::super::device::{BlockWrite, CommandToken, DeviceStatus, Disk, Operation};
 use super::super::owner::Storage;
 use super::super::readiness::State;
-use super::super::recovery::MetadataOutcome;
+use super::super::recovery::{Labeled, MetadataOutcome, Slot};
 use super::super::test_platform::{IN_SAMPLE, TestPlatform};
 use super::super::volume_fixture::{MEDIA, OneBlock, fixture_format};
 use super::Volume;
 use super::attach::Owner;
 use super::authority::AuthorityRefusal;
 use super::authority_tests::Clock;
-use super::bootstrap_tests::{arena, attach, over, read_starts, run};
+use super::bootstrap_tests::{arena, attach, attach_with, over, read_starts, run};
 use super::gate_fixture::{arena as gate_arena, attach_reserving};
 use super::metadata::{BOOTSTRAP_COMMAND_BOUND_NS as BOUND, Phase};
 use super::sealed_sim_tests::{CANDIDATES, torn_wide_beside_valid};
@@ -1606,6 +1606,47 @@ fn a_loss_the_pick_behind_the_overdue_reading_reads_ends_the_bootstrap_lost() {
         ),
         (MetadataOutcome::Bootstrapping, true, true),
         "the loss ends the bootstrap lost with the outcome it had: {seen:?}"
+    );
+}
+
+#[test]
+fn a_loss_behind_the_overdue_reading_of_an_atomic_scan_leaves_slot_b_unreadable() {
+    let (storage, arena) = (plain(2), arena());
+    let (disk, control) = over(&media(MEDIA));
+    at(&storage, Some(T0));
+    let authority = ServingAuthority::fixture().labeled(Labeled::Unlabeled);
+    let mut volume = attach_with(&storage, &arena, disk, authority);
+    let _held = hold_first(&mut volume, &control, |volume, _, submitted| {
+        submitted.reads && matches!(volume.metadata.phase, Phase::Scan { .. })
+    });
+    assert_eq!(
+        volume.metadata.area.block_write(),
+        BlockWrite::Atomic,
+        "premise: the held read stands in the scan of an area admitted atomic"
+    );
+    first_check(&mut volume, &control);
+    at(&storage, Some(T0 + BOUND + 1));
+    let fired = Rc::new(Cell::new(false));
+    let (gone, hook) = (control.clone(), Rc::clone(&fired));
+    IN_SAMPLE.with(|slot| {
+        slot.set(Some(Box::new(move || {
+            gone.set_gone();
+            hook.set(true);
+        })))
+    });
+    tick(&mut volume, &control);
+    assert_eq!(
+        (end(ended(&storage, &volume)), volume.lost, fired.get()),
+        (
+            (
+                MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                State::Withheld,
+                true
+            ),
+            true,
+            true
+        ),
+        "the loss stops the scan with its read position unverified; a hold taken first would write back `Bootstrapping`"
     );
 }
 

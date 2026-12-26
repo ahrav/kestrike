@@ -183,7 +183,7 @@ fn an_unknown_bump_retains_the_persisted_records_refusal_before_run_returns() {
             "commit {commit}"
         );
         let request = refused
-            .retirement(holder().volume)
+            .retirement(shard(), holder().volume)
             .unwrap_or_else(|| panic!("commit {commit}: the refusal requests a retirement"));
         assert_eq!(
             [
@@ -245,7 +245,7 @@ fn a_failed_retention_after_an_unknown_bump_is_reported_over_the_bump_refusal() 
             "commit {commit}"
         );
         let request = refused
-            .retirement(holder().volume)
+            .retirement(shard(), holder().volume)
             .unwrap_or_else(|| panic!("commit {commit}: the refusal requests a retirement"));
         assert_eq!(
             [

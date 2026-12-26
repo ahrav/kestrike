@@ -302,6 +302,7 @@ enum Event {
         label: Label,
         units: (u32, u32),
         cut: CutId,
+        version: u64,
     },
     /// The existence of cut `cut`: the history recorded its capture, whatever entries the cut holds.
     Cut { cut: CutId },
@@ -580,6 +581,7 @@ impl Event {
                 label,
                 units,
                 cut,
+                ..
             } => {
                 script.captured(EVIDENCE, (KeyId(*n), *label), *cut, *units);
             }
@@ -1005,11 +1007,12 @@ impl World {
             label: first(o.n),
             tenure: None,
         });
-        let captured = objects.iter().map(|o| Event::Captured {
+        let captured = (objects.iter().zip(&a.entries)).map(|(o, entry)| Event::Captured {
             n: o.n,
             label: first(o.n),
             units: o.units.expect("a captured object"),
             cut: CUT,
+            version: entry.version,
         });
         let events = (published.chain([Event::Cut { cut: CUT }]))
             .chain(captured)
@@ -1136,6 +1139,7 @@ impl World {
                     label,
                     units,
                     cut,
+                    version: entry.version,
                 });
             }
             let publisher = tenure_of(named.session);
@@ -1702,6 +1706,7 @@ impl World {
             label: first(n),
             units: (unit, unit),
             cut: CUT,
+            version: 0,
         });
         true
     }
@@ -1725,13 +1730,16 @@ impl World {
             armed.is_empty(),
             "a history is judged with a lie armed and unchecked, by unit and read ordinal: {armed:?}"
         );
+        let mut used = self.used_drops().into_iter();
         let mut script = Script::new();
         for event in &self.events {
+            let row = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
+            let used = row && used.next() == Some(true);
             if event
                 .object()
                 .is_none_or(|n| group.is_none_or(|group| group.contains(&n)))
             {
-                if !self.unused(event) {
+                if used {
                     script.without_information_next();
                 }
                 event.record(&mut script);
@@ -1740,52 +1748,23 @@ impl World {
         script.finish()
     }
 
-    /// Whether the tenure that dropped its cut, or whose load refused it, made no use of the cut in any key group: a
-    /// group's history lacks the uses of the other groups' objects, so the row of a used cut joins every group's
-    /// history without information. Any other event reads `true`.
-    ///
     /// A qualifying event counts as use across key groups when its tenure matches the row's tenure. An untagged
     /// publication or invalidation counts as use in the most recently activated tenure, or in `Tenure::INITIAL`
     /// before the first activation.
     /// A durable eviction counts as use in the active tenure.
-    fn unused(&self, event: &Event) -> bool {
-        let (Event::Dropped { tenure, cut, .. } | Event::LoadRefused { tenure, cut, .. }) = event
-        else {
-            return true;
-        };
-        let mut active = Tenure::INITIAL;
-        for used in &self.events {
-            let by = match used {
-                Event::Activate { tenure, .. } => {
-                    active = *tenure;
-                    continue;
-                }
-                Event::Restore {
-                    tenure: by,
-                    cut: from,
-                    ..
-                } if from == cut => *by,
-                Event::Read {
-                    tenure: by, answer, ..
-                } => match answer {
-                    Answer::Hit(..)
-                    | Answer::Unreadable(_)
-                    | Answer::Cut(..)
-                    | Answer::Failed(..)
-                    | Answer::Missing => *by,
-                    Answer::Refused | Answer::Unanswered(_) | Answer::Receipt => continue,
-                },
-                Event::Publish { tenure: by, .. } | Event::Invalidate { tenure: by, .. } => {
-                    by.unwrap_or(active)
-                }
-                Event::Evict { durable: true, .. } => active,
-                _ => continue,
-            };
-            if by == *tenure {
-                return false;
-            }
+    /// `used_drops` reads the whole history because a qualifying event in any key group counts as use when its tenure
+    /// matches the drop's tenure.
+    fn used_drops(&self) -> Vec<bool> {
+        let row =
+            |event: &Event| matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
+        if !self.events.iter().any(row) {
+            return Vec::new();
         }
-        true
+        let mut script = Script::new();
+        for event in &self.events {
+            event.record(&mut script);
+        }
+        crate::oracle::used_drops(&script.finish())
     }
 
     fn damage_outside_reads(&self) {
@@ -1835,7 +1814,7 @@ impl World {
     /// and a read of it that found a label, which the history records as a hit whether the read was served bytes
     /// or none. A read of it that missed or was refused passes. No group's history holds that read's row, and two
     /// readers outside the groups still read it: the client judgment over the whole history, and
-    /// [`World::unused`], which takes a miss as a use by its tenure in every group.
+    /// [`World::used_drops`], which takes a miss as a use by its tenure in every group.
     fn only_missed_or_refused_reads_name_unlisted_objects(&self) {
         let listed = |n: u8| self.objects.iter().any(|object| object.n == n);
         let mut unlisted: Vec<String> = Vec::new();
@@ -2265,14 +2244,14 @@ fn a_get_that_ended_with_no_byte_behind_an_admitted_frame_keeps_that_its_owner_f
             }
             get.end(&mut world.events, Some(tenure), cancelled);
         }
-        let dropped = Event::Dropped {
+        world.events.push(Event::Dropped {
             tenure,
             cut: CUT,
             cause: LoadCause::Saved,
-        };
+        });
         assert_eq!(
-            world.unused(&dropped),
-            !admitted,
+            world.used_drops(),
+            [admitted],
             "admitted {admitted}: the tenure used its cut where an owner of it found an object"
         );
         match admitted {
@@ -2339,6 +2318,7 @@ fn a_whole_history_that_names_an_unlisted_object_is_refused() {
         label,
         units,
         cut: CUT,
+        version: 0,
     });
     drop_behind_a_refused_read(&mut world, Tenure { g: 3, a: 10 }, 1);
     assert_eq!(world.key_groups(), [[1]]);
@@ -2535,6 +2515,7 @@ fn the_whole_history_judgment_judges_the_keys_of_a_group_in_one_history() {
                 label: first(n),
                 units,
                 cut: CUT,
+                version: 0,
             });
         }
     }
@@ -3580,7 +3561,8 @@ thread_local! {
 
 impl Grounds {
     fn over(storage: Storage<TestPlatform>) -> Self {
-        Self::reading(storage, IO_UNIT as u32)
+        let read_len = crate::storage::volume_fixture::MAINTENANCE_LEN.get();
+        Self::reading(storage, read_len.max(IO_UNIT as u32))
     }
 
     fn reading(storage: Storage<TestPlatform>, read_len: u32) -> Self {
@@ -4188,6 +4170,7 @@ fn a_warm_load_activates_the_cut_of_its_warm_source_whatever_the_record_names_la
                     label,
                     units,
                     cut,
+                    version: 0,
                 });
             }
         }
@@ -6311,6 +6294,7 @@ fn an_activation_of_the_seeded_cut_is_judged_against_it_in_a_group_it_holds_no_k
             label,
             units,
             cut,
+            version: 0,
         });
         if !recorded {
             let before = world.events.len();
@@ -6745,6 +6729,7 @@ fn suffixed_of(count: u8, evictions: u8, suffix: Suffix, chain: Chain) -> (World
         label: SECOND,
         units: (block_unit(lap), new_unit),
         cut: CUT,
+        version: 0,
     });
     for (at, (lsn, bytes)) in appended.blocks.iter().enumerate() {
         let durable = suffix != Suffix::Unwritten;

@@ -14,6 +14,11 @@
 //!   baseline: the host's first accepted report, or the start of tracking until one arrives. A host the directory
 //!   adds and a host whose first report arrives late each get the whole silent window; a stale first read
 //!   postpones a loss by up to one silent window. The loop stamps each advance with its own time at intake.
+//! - REPORT-GAP: [`ReportMemory::gap_us`] measures elapsed loop time between a host's two most recent advances
+//!   when the host's report source answered every intervening read. [`ReportMemory::over_us`] measures how far
+//!   the loop tick ahead of the later advance ran past one tick period. Where the report source serves each
+//!   sealed report on the first read after sealing, the gap bounds the seal's age at intake.
+//!   `zone_loop::plan` dates a nomination by both values.
 //! - The memory keeps each host's boots in the slots the `report::Reader` keeps them in, each with the highest
 //!   sequence the memory recorded from it, and takes each report with the [`BootAdmission`] that
 //!   `Reader::accept_boot` returned for it. After the host's first accepted report, an advance is a higher sequence
@@ -396,6 +401,8 @@ pub(crate) fn waits(entry: &VolumeEntry) -> bool {
 #[derive(Debug, Clone, Default)]
 pub struct ReportMemory {
     hosts: BTreeMap<Host, Seen>,
+    // [`ReportMemory::ran_over`] records the preceding tick's overrun here.
+    over_us: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -413,7 +420,11 @@ struct Seen {
     taken_us: Option<u64>,
     advanced_us: Option<u64>,
     unanswered_us: Option<u64>,
+    // [`ReportMemory::restart`] sets this lower bound on the start of the answered window.
+    restarted_us: Option<u64>,
     gap_us: Option<u64>,
+    // Each host advance captures the preceding tick's overrun.
+    over_us: u64,
     // The loop time of the last answered read of the host's report source.
     read_us: Option<u64>,
     // The value of `read_us` ahead of the last stamped advance.
@@ -446,7 +457,9 @@ impl ReportMemory {
                 taken_us: None,
                 advanced_us: None,
                 unanswered_us: None,
+                restarted_us: None,
                 gap_us: None,
+                over_us: 0,
                 read_us: None,
                 preceded_us: None,
             };
@@ -459,6 +472,7 @@ impl ReportMemory {
     /// with [`ReportMemory::track`] before the reader admits the report: the reader records the report's sequence in
     /// any case, and the memory records nothing of a report of an untracked host.
     pub fn accepted(&mut self, report: HostReport, admission: BootAdmission, now_us: u64) {
+        let over_us = self.over_us;
         let Some(seen) = self.hosts.get_mut(&report.writer.host) else {
             return;
         };
@@ -472,6 +486,7 @@ impl ReportMemory {
         seen.taken_us = Some(now_us);
         if promoted {
             seen.latest = Some(Arc::new(report));
+            seen.over_us = over_us;
         }
         seen.read_us = Some(now_us);
     }
@@ -531,6 +546,36 @@ impl ReportMemory {
         }
     }
 
+    /// `unmeasured` clears `gap_us` for `host`'s held report and preserves the host's answered window.
+    pub fn unmeasured(&mut self, host: Host) {
+        if let Some(seen) = self.hosts.get_mut(&host) {
+            seen.gap_us = None;
+        }
+    }
+
+    /// For a tracked `host`, `restart` sets `now_us` as a lower bound on the start of the answered window. The held
+    /// report keeps its [`ReportMemory::gap_us`], and the host's next advance measures its gap.
+    pub fn restart(&mut self, host: Host, now_us: u64) {
+        if let Some(seen) = self.hosts.get_mut(&host) {
+            seen.restarted_us = Some(now_us);
+        }
+    }
+
+    /// `ran_over` records `over_us`, the time by which the loop's preceding tick ran past one tick period. Each
+    /// advance stamped before the next `ran_over` call keeps `over_us` beside its gap ([`ReportMemory::over_us`]).
+    pub fn ran_over(&mut self, over_us: u64) {
+        self.over_us = over_us;
+    }
+
+    /// `over_us` returns the tick overrun captured by `host`'s last advance, or zero for an untracked host.
+    pub(crate) fn over_us(&self, host: Host) -> u64 {
+        self.hosts.get(&host).map_or(0, |seen| seen.over_us)
+    }
+
+    pub(crate) fn read_at(&self, host: Host, now_us: u64) -> bool {
+        (self.hosts.get(&host)).is_none_or(|seen| seen.read_us == Some(now_us))
+    }
+
     pub(crate) fn preceded_us(&self, host: Host) -> Option<u64> {
         self.hosts.get(&host)?.preceded_us
     }
@@ -554,7 +599,8 @@ impl ReportMemory {
             return 0;
         };
         let since = seen.advanced_us.unwrap_or(seen.baseline_us);
-        now_us.saturating_sub(since.max(seen.unanswered_us.unwrap_or(0)))
+        let marked = seen.unanswered_us.max(seen.restarted_us).unwrap_or(0);
+        now_us.saturating_sub(since.max(marked))
     }
 
     /// Records `report` in the slot of its boot and returns whether it took the host's baseline or stamped an

@@ -5,6 +5,7 @@ use super::cell::phases::Plan;
 use super::cell::shape::{self, Arena};
 use super::cell::timed::Row;
 use super::cell::tools::sha256_of;
+use super::file::{COMPOSED, FILE_LIMIT, ROW_BYTES, rows_within};
 use super::plan::watermarked;
 use super::tape::Taped;
 use crate::storage::layout::ObjectGeometry;
@@ -45,9 +46,16 @@ impl Member {
         self.attach_budget.checked_sub(history(population)?)
     }
 
-    pub(super) fn admits(&self, op: Op) -> bool {
+    fn whole(&self) -> bool {
+        let (invalidate, replace) = (self.invalidate_share, self.replace_share);
+        let scaled = |share: Share, other: Share| u128::from(share.0) * u128::from(other.1);
+        scaled(invalidate, replace) + scaled(replace, invalidate)
+            == u128::from(invalidate.1) * u128::from(replace.1)
+    }
+
+    pub(super) fn admits(&self, op: Op, loaded: bool) -> bool {
         match op {
-            Op::Get => true,
+            Op::Get => !(loaded && self.whole()),
             Op::Invalidate => self.invalidate_share.0 > 0,
             Op::Fill => self.replace_share.0 > 0,
         }
@@ -256,6 +264,15 @@ impl Composed {
     }
 
     pub(super) fn sized(&self, plan: &Plan, tape: &Taped) -> Result<Plan, String> {
+        self.sized_within(plan, tape, FILE_LIMIT)
+    }
+
+    pub(super) fn sized_within(
+        &self,
+        plan: &Plan,
+        tape: &Taped,
+        limit: usize,
+    ) -> Result<Plan, String> {
         let [population, rows, _] = self.workload.tape_rows();
         let classes = plan.shape.classes.len();
         let counts = [tape.load(), tape.open()].map(|rows| rows.len() as u64);
@@ -282,11 +299,26 @@ impl Composed {
             load.is_some_and(|load| load.request.class == row.request.class)
         };
         let mut keys = population;
+        let steady = plan.rate.saturating_mul(plan.steady_s);
+        let restart = plan.rate.saturating_mul(plan.restart_span_s);
+        let mut written = 0u64;
         for (at, row) in tape.open().iter().enumerate() {
-            if !self.member.admits(row.request.op) {
-                return Err(format!(
-                    "the tape: open row {at} holds an invalidate or a replace, and the member's share of that word is 0"
-                ));
+            if !self
+                .member
+                .admits(row.request.op, row.request.key < population)
+            {
+                return Err(match row.request.op {
+                    Op::Get => format!(
+                        "the tape: open row {at} gets a loaded key, and the member's two shares sum to 1, at which the tape's writer words each such row as an invalidate or a replace"
+                    ),
+                    _ => format!(
+                        "the tape: open row {at} holds an invalidate or a replace, and the member's share of that word is 0"
+                    ),
+                });
+            }
+            if row.request.op != Op::Get {
+                let at = at as u64;
+                written += u64::from(at < steady) + u64::from(at < restart);
             }
             let writers = at as u64 + 2;
             if row.request.op == Op::Fill && row.request.version != writers {
@@ -308,6 +340,11 @@ impl Composed {
         if let Some(at) = tape.saturation().iter().position(|row| !filled(row)) {
             return Err(format!(
                 "the tape: saturation row {at} reads no filled key in its class"
+            ));
+        }
+        if written > rows_within(limit) {
+            return Err(format!(
+                "the tape: steady and the restart's span hold {written} invalidate and replace rows, which at {ROW_BYTES} bytes a row pass the {limit} bytes of {COMPOSED}"
             ));
         }
         let mut sized = plan.clone();

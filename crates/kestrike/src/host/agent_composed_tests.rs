@@ -1622,3 +1622,6 @@ fn the_control_whose_statuses_count_payload_commands_alone_reads_stalled_windows
         "the control reads a stalled window at a watched close: {captured:?}"
     );
 }
+
+#[path = "agent_rollout_grade_tests.rs"]
+mod rollout_grade_tests;
