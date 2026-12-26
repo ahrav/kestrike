@@ -220,7 +220,7 @@ use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
 use crate::net::{Caps, EndpointConfig, FollowConfig, OwnerConfig, PutConfig, ServeConfig};
 
-use crate::storage::checkpoint::{READ_LEN, SuffixBounds, SuffixLimits, WINDOWS};
+use crate::storage::checkpoint::{READ_DEPTH, READ_LEN, SuffixBounds, SuffixLimits, WINDOWS};
 use crate::storage::device::MAX_COMMAND;
 
 use crate::storage::{
@@ -450,8 +450,9 @@ fn capture(slots: usize) -> CaptureConfig {
     }
 }
 
-/// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the warm
-/// load's windows and for its guard, which holds a bit for each slot and each payload unit in words of 64.
+/// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the charges
+/// of [`READ_DEPTH`] windows of the warm load, one for each maintenance buffer of the plan's arena, and for its
+/// guard, which holds a bit for each slot and each payload unit in words of 64.
 ///
 /// # Errors
 ///
@@ -470,13 +471,13 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
         )
     })?;
     let jobs = (WINDOWS + 2) as u32;
-    let input_bytes = (8 * 4096).max(window).max(guard);
+    let reads = READ_DEPTH * window;
     Ok(RecoveryLimits {
         cpus,
         helpers: 2,
         jobs,
-        input_bytes,
-        output_bytes: (8 * 4096 * 24).max(window.saturating_mul(24)),
+        input_bytes: reads.max(guard),
+        output_bytes: reads * 24,
         adopt: jobs,
         io: HostShare {
             bytes: 64 << 20,
@@ -987,8 +988,8 @@ fn node_zero() -> NodeMask {
 }
 
 /// The arena's pools: the volume's read and receive-write buffers, each of the attach shape's length, its
-/// maintenance buffer, `commands` buffers for the reservation commands, each long enough for a report of
-/// `report` bytes, and the two packet kinds.
+/// maintenance buffers, one for each read the warm load keeps outstanding, `commands` buffers for the
+/// reservation commands, each long enough for a report of `report` bytes, and the two packet kinds.
 fn pools(commands: u32, report: u32) -> Vec<PoolSpec> {
     let pool = |kind, count, buffer_len| PoolSpec {
         kind,
@@ -999,7 +1000,7 @@ fn pools(commands: u32, report: u32) -> Vec<PoolSpec> {
     vec![
         pool(PoolKind::ReadResponse, 64, SHAPE.buffer_bytes),
         pool(PoolKind::ReceiveWrite, 8, SHAPE.buffer_bytes),
-        pool(PoolKind::Maintenance, 1, BUFFER_BYTES),
+        pool(PoolKind::Maintenance, READ_DEPTH as u32, BUFFER_BYTES),
         pool(PoolKind::PacketReceive, RECEIVE.0, BUFFER_BYTES),
         pool(PoolKind::Reservation, commands, report),
         pool(PoolKind::PacketHeader, 512, 4096),
