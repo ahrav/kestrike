@@ -12268,3 +12268,88 @@ fn a_first_record_that_a_transfer_s_hold_keeps_back_stands_in_no_list_and_reads_
         );
     }
 }
+
+/// Shard 1 under an owner whose attach has ended and binds its instance, with standby 13 enrolled and named.
+fn ended_owner() -> VolumeRecord {
+    let mut active = VolumeRecord {
+        volume: volume(1),
+        ..lineage(&[(host(13), c_pair())])
+    };
+    bind(&mut active, 13);
+    let seq = active.live(host(OWNER)).unwrap();
+    let entry = active.events.iter_mut().find(|event| event.seq == seq);
+    let entry = entry.unwrap();
+    (entry.kind, entry.instance) = (EventKind::Ended, Some(instance(OWNER)));
+    active
+}
+
+fn refused_under(scene: &Scene, stated: u64, step: Step, withheld: &[(u32, u64)]) -> (bool, usize) {
+    let mut observation = scene.observation();
+    let view = observation.zone.as_mut().ok().unwrap();
+    let standby = view
+        .hosts
+        .iter_mut()
+        .find(|view| view.entry.host == host(13));
+    standby.unwrap().last_stated = Some(instance(stated));
+    let (bounds, silent) = (bounds_with(|_| {}), BTreeSet::new());
+    let none = &Moves::NONE;
+    let plan = plan_silent_of(scene, &observation, &bounds, &silent, &[], none, withheld);
+    let named = plan.refused.iter().filter(|line| **line == step).count();
+    (plan.steps.contains(&step), named)
+}
+
+#[test]
+fn a_held_detach_that_an_ended_owner_s_takeover_waits_for_keeps_its_line_under_a_transfer_s_hold() {
+    let mut active = ended_owner();
+    let seq = active.push(EventKind::Attach, host(14), ERA).unwrap();
+    let entry = active.events.iter_mut().find(|event| event.seq == seq);
+    let entry = entry.unwrap();
+    (entry.kind, entry.instance) = (EventKind::Ended, Some(instance(14)));
+    assert!(crate::failover::reconcile::fence_waits(
+        &active,
+        host(OWNER),
+        host(14)
+    ));
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(13), active)]);
+    scene.volumes = vec![listed(volume(1), &[13, 14])];
+    scene.verdicts.insert(OWNER, HostEvidence::Lost);
+    let detach = Step::Detach {
+        shard: shard(1),
+        host: host(14),
+    };
+    let held = (false, 1);
+    assert_eq!(
+        refused_under(&scene, 14, detach, &[]),
+        held,
+        "the standby's last statement of the instance holds the detach"
+    );
+    assert_eq!(
+        refused_under(&scene, 14, detach, &[(1, 20)]),
+        held,
+        "the takeover waits for this detach, so its line stands under the hold"
+    );
+    assert_eq!(refused_under(&scene, 14, detach, &[(1, 14)]), held);
+}
+
+#[test]
+fn the_takeover_fence_s_held_detach_of_an_ended_owner_keeps_its_line_under_a_transfer_s_hold() {
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(13), ended_owner())]);
+    scene.volumes = vec![listed(volume(1), &[OWNER, 13])];
+    scene.verdicts.insert(OWNER, HostEvidence::Lost);
+    let detach = Step::Detach {
+        shard: shard(1),
+        host: host(OWNER),
+    };
+    let held = (false, 1);
+    assert_eq!(
+        refused_under(&scene, OWNER, detach, &[]),
+        held,
+        "the standby's last statement of the owner's instance holds the fence's detach"
+    );
+    assert_eq!(
+        refused_under(&scene, OWNER, detach, &[(1, 20)]),
+        held,
+        "the hold keeps no step of the fence back, so the fence's line stands"
+    );
+    assert_eq!(refused_under(&scene, OWNER, detach, &[(1, 13)]), held);
+}

@@ -2981,7 +2981,8 @@ impl<'a> Zone<'a> {
             }
         }
         let target = self.withheld.get(&shard).copied();
-        let kept_back = |host: Host| target.is_some_and(|to| to != host);
+        let waited = |host: Host| reconcile::fence_waits(volume, record.owner, host);
+        let kept_back = |host: Host| target.is_some_and(|to| to != host) && !waited(host);
         let due = |step: &Step| !matches!(*step, Step::Detach { host, .. } if kept_back(host));
         self.refused.extend(held.into_iter().filter(due));
         self.mismatched.extend(doubted);
