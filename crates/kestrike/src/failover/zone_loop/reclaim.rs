@@ -543,6 +543,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             // this call showed.
             let earlier = seen(&tick.fresh, volume).chain(surveyed);
             if earlier.into_iter().any(|id| !newest.contains(id)) {
+                budget.return_write();
                 return (Verdict::Wait(Reason::Moved), None);
             }
             let stated = stated(&tick.view.hosts);
