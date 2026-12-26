@@ -272,11 +272,14 @@ const OPTIONS: [Opt; 5] = [
 /// or more receipts whose files left no defect are held to one run, and each has at most one
 /// more reason, which names its role: a case of its own whose recorded exit event holds no text
 /// `host` or no `monotonic_ns` that is an integer of 64 unsigned bits, which the lane's observer
-/// writes into every event; a log
+/// writes into every event; a case of its own whose recorded exit event reads its host's clock
+/// ahead of the start event the case records, where that event holds the two members too and
+/// names the same host; a log
 /// beside it that does not hold the exit event of a recorded case of one of those receipts, equal
 /// in every member, by that event's role and case; or a log beside it that holds, for the
 /// episode, profile, role and case of such a recorded event, another exit event that does not
-/// equal it, or two start events that do not equal each other, as another attempt of the case
+/// equal it, or a start event that does not equal the one the case records, or two start events
+/// that do not equal each other where it records none, as another attempt of the case
 /// leaves them. Those reasons come in the order of the roles' names, whatever the order of the
 /// receipt paths. No directory and no log's identity is compared, so the receipts of one run
 /// credit under one artifacts directory and under two, each with the run's log beside it. A rerun
@@ -287,9 +290,8 @@ const OPTIONS: [Opt; 5] = [
 /// that does not hold another role's exit event, as a copy cut ahead of it or kept to its own
 /// role's lines, is refused, though its run was whole. The rule holds the exit events the
 /// receipts record to each log and does not show that a role's transcripts came from the run of
-/// those events, so a receipt of another run that is given this run's exit event as its `end` is
-/// not told apart, but for a release, whose observations the reads hold to the case's own
-/// transcripts. A profile that the receipts' own values
+/// those events, so a receipt of another run that is given this run's start and exit events as
+/// its own is not told apart. A profile that the receipts' own values
 /// leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:
