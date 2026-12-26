@@ -569,6 +569,23 @@ fn the_digest_line_is_written_for_a_run_whose_record_states_no_cut_and_for_no_ot
     let mut text = unsealed.to_owned();
     assert_eq!(closed_for(&mut text, None, &probed, &samples), Ok(()));
     assert_eq!(text, unsealed, "a run that was refused ahead of its phases");
+
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("\nfn measured(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    let decided = "\n        (Some(lock), Some(mut text), Ok(copy)) => {\n            let uncut = ran.as_ref().ok();\n            closed_for(&mut text, uncut, &provenance.generator, copy.sha256())\n                .and_then(|()| published(&binding::held_state(lock), &text))\n        }\n";
+    assert!(
+        command.contains(decided),
+        "the command hands closed_for its own run, generator and samples digest, and publishes the text it returns"
+    );
+    for (word, count) in [
+        ("closed_for(", 1),
+        ("closing(", 0),
+        ("published(", 1),
+        ("uncut", 2),
+    ] {
+        assert_eq!(command.matches(word).count(), count, "{word}");
+    }
 }
 
 #[test]
