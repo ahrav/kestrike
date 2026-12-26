@@ -1091,7 +1091,46 @@ impl Latched {
     }
 }
 
+enum Completion {
+    Complete,
+    Waiting,
+    Spent,
+}
+
 impl Admitted {
+    fn completion(&mut self, observation: &Observation<'_>, bounds: &Bounds) -> Completion {
+        let Some(to) = target(&self.action) else {
+            return Completion::Spent;
+        };
+        let grade = (self.latched).read(&self.action, observation, bounds, true);
+        let against = matches!(grade, Grade::Unhealthy(_))
+            || matches!(self.latched, Latched::Taken | Latched::Refused)
+            || self.resumed_us.is_some();
+        if against {
+            return Completion::Spent;
+        }
+        let (shard, generation, attempts) = self.action.shard;
+        let record = observation.shard(shard).and_then(|fact| fact.record);
+        let moved = |record: &ShardRecord| record.owner == to && record.generation == generation;
+        let bumped = |record: &ShardRecord| {
+            (attempts.checked_add(2)).is_some_and(|floor| record.attempts >= floor)
+        };
+        if self.latched == Latched::Both && record.is_some_and(|read| moved(read) && bumped(read)) {
+            return Completion::Complete;
+        }
+        let admitted = (self.action.host, generation, attempts);
+        let standing =
+            |record: &ShardRecord| (record.owner, record.generation, record.attempts) == admitted;
+        let age = observation.now_us.saturating_sub(self.action.admitted_us);
+        let waits = observation.report(to).is_none()
+            && record.is_none_or(|read| moved(read) || standing(read))
+            && age <= bounds.progress_us;
+        match waits {
+            true => Completion::Waiting,
+            false => Completion::Spent,
+        }
+    }
+
     fn against(&mut self, observation: &Observation<'_>, bounds: &Bounds) {
         if target(&self.action).is_some() {
             let (grade, _) = graded(&self.action, observation, bounds, false);
@@ -2590,10 +2629,12 @@ impl Gate {
             }
             let ended = self.began.ended.contains(&admitted.action.id.bytes());
             if ended && target(&admitted.action).is_some() {
-                let mut latched = admitted.latched;
-                let grade = latched.read(&admitted.action, observation, &self.bounds, true);
-                if matches!(grade, Grade::Healthy { .. }) && latched == Latched::Both && backed {
-                    verified.push(admitted.action);
+                match admitted.completion(observation, &self.bounds) {
+                    Completion::Complete => verified.push(admitted.action),
+                    Completion::Waiting => {
+                        self.omitted.insert(admitted.action.id.bytes());
+                    }
+                    Completion::Spent => {}
                 }
             }
             let read = admitted.read(observation, &self.bounds, backed);

@@ -3,7 +3,8 @@
 //! and any canary.
 
 use super::complete::{
-    DONE, HELD, MOVED, TAKEOVER, apart, gone, membership, owed, read, removal, run, take_over,
+    DONE, HELD, MOVED, TAKEOVER, apart, gone, kept_shards, membership, owed, read, removal, run,
+    take_over,
 };
 use super::handed::checkpoint_shard_1;
 use super::rules::{gate_with, handoff, logged, logged_transfer};
@@ -1131,16 +1132,10 @@ fn admitted_pairs_of(admitted: &[Action]) -> Vec<(u64, u32)> {
         .collect()
 }
 
-#[test]
-fn a_successor_reads_a_handoff_that_a_reopen_ended_complete_inside_the_row_s_window() {
-    for window_us in [5_000, 1_021, 10] {
-        ended_handoff_reads_complete(window_us);
-    }
-}
+const ALARMED: (State, Option<Reason>) = (State::Halted, Some(Reason::StoreRegression));
 
-fn ended_handoff_reads_complete(window_us: u64) {
+fn ended_handoff(window_us: u64, latched: bool) -> (Gate, World, Action) {
     let bounds = || Bounds::new(1, 1, window_us, 10_000, 5_000, 100, 0, u64::MAX).unwrap();
-    let alarmed = (State::Halted, Some(Reason::StoreRegression));
     let mut world = World::new();
     let mut earlier = Gate::new(bounds());
     earlier.rebuild([], [], None, 0).unwrap();
@@ -1149,39 +1144,173 @@ fn ended_handoff_reads_complete(window_us: u64) {
     world.later(20);
     world.inputs.store_alarm = true;
     let halted = tick(&mut earlier, &mut world, Vec::new());
-    assert_eq!(read(&halted), alarmed);
+    assert_eq!(read(&halted), ALARMED);
     world.inputs.store_alarm = false;
     world.omitted.push(shard(1));
     tick(&mut earlier, &mut world, Vec::new());
     world.omitted.clear();
-    let marked = |gate: &Gate| -> Vec<u32> {
-        let kept = gate.kept().filter(|kept| kept.marked);
-        kept.map(|kept| kept.shard.get()).collect()
-    };
-    assert_eq!(marked(&earlier), [1]);
+    if latched {
+        world.complete(&action);
+        world.records.get_mut(&shard(1)).unwrap().standby = None;
+        world.later(1);
+        tick(&mut earlier, &mut world, Vec::new());
+        assert_eq!(earlier.unreleased().count(), 1, "no standby is enrolled");
+    }
+    assert_eq!(kept_shards(&earlier), [1]);
     let mut reopened = Gate::succeeding(bounds(), &earlier);
     let ended = reopened.rebuild([], [], None, world.now_us);
     assert_eq!((ended, reopened.unreleased().count()), (Ok(()), 0));
     let mut gate = Gate::new(bounds());
     let rebuilt = gate.rebuild([], [], reopened.handover(), world.now_us);
     assert_eq!((rebuilt, gate.unreleased().count()), (Ok(()), 0));
+    (gate, world, action)
+}
+
+#[test]
+fn a_successor_reads_a_handoff_that_a_reopen_ended_complete_inside_the_row_s_window() {
+    for window_us in [5_000, 1_021, 10] {
+        for cleared in [false, true] {
+            let (mut gate, mut world, action) = ended_handoff(window_us, false);
+            world.complete(&action);
+            if cleared {
+                world.records.get_mut(&shard(1)).unwrap().standby = None;
+            }
+            world.later(1);
+            assert_eq!(world.now_us, 1_021);
+            let first = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!(
+                (read(&first), kept_shards(&gate)),
+                (ALARMED, Vec::new()),
+                "a window of {window_us}, cleared {cleared}: one microsecond behind the rebuild, at a clock \
+                 of 1,021, the tick records the handoff's target as the owner"
+            );
+            world.later(1);
+            let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+            assert_eq!(
+                (resumed.decisions, gate.halt()),
+                (vec![Decision::Accepted], None),
+                "a window of {window_us}, cleared {cleared}: the completed handoff reads as no takeover"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_ended_handoff_waits_for_a_fresh_report_of_its_target_and_completes_on_the_tick_that_reads_one()
+ {
+    let (mut gate, mut world, action) = ended_handoff(10, false);
     world.complete(&action);
+    world.records.get_mut(&shard(1)).unwrap().standby = None;
+    world.hosts.get_mut(&host(3)).unwrap().fresh = false;
     world.later(1);
-    assert_eq!(world.now_us, 1_021);
-    let first = tick(&mut gate, &mut world, Vec::new());
+    let stale = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(
-        (read(&first), marked(&gate)),
-        (alarmed, Vec::new()),
-        "a window of {window_us}: one microsecond behind the rebuild, at a clock of 1,021, the tick \
-         records the handoff's target as the owner"
+        (read(&stale), kept_shards(&gate)),
+        (ALARMED, vec![1]),
+        "the first fitting tick holds no fresh report of host 3"
     );
+    assert_eq!(
+        gate.deliverable(action.id, &world.observation()),
+        Err(Reason::Unknown),
+        "the row stays ended"
+    );
+    world.hosts.get_mut(&host(3)).unwrap().fresh = true;
+    world.later(1);
+    let fresh = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!((read(&fresh), kept_shards(&gate)), (ALARMED, Vec::new()));
     world.later(1);
     let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
     assert_eq!(
         (resumed.decisions, gate.halt()),
-        (vec![Decision::Accepted], None),
-        "a window of {window_us}: the completed handoff reads as no takeover"
+        (vec![Decision::Accepted], None)
     );
+}
+
+#[test]
+fn an_ended_handoff_short_of_one_completion_fact_keeps_its_mark_and_halts_takeover_behind_the_resume()
+ {
+    let rows: [(&str, bool, fn(&mut World)); 6] = [
+        ("host 1 reports no exit", false, |world| {
+            world.departed.clear()
+        }),
+        ("host 3 recovered by a restart", false, |world| {
+            world.entry(1).recovery.kind = Some(RecoveryKind::Restart)
+        }),
+        ("host 3 reports load damage", false, |world| {
+            world.entry(1).retention = damaged()
+        }),
+        ("host 4 took the shard over", true, |world| {
+            take_over(world, 1, 4)
+        }),
+        (
+            "the record reads one attempt below host 3's bump",
+            true,
+            |world| world.records.get_mut(&shard(1)).unwrap().attempts -= 1,
+        ),
+        ("host 1 reports a resume in place", true, |world| {
+            world.departed.last_mut().unwrap().1.exit = exit(operation(7), resumed())
+        }),
+    ];
+    for (name, latched, short) in rows {
+        let (mut gate, mut world, action) = ended_handoff(10, latched);
+        if !latched {
+            world.complete(&action);
+        }
+        short(&mut world);
+        world.later(1);
+        let first = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (read(&first), kept_shards(&gate)),
+            (ALARMED, vec![1]),
+            "{name}"
+        );
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(
+            (resumed.decisions, gate.halt()),
+            (vec![Decision::Accepted], Some(Reason::Takeover)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_ended_handoff_waits_no_longer_once_a_tick_reads_against_it_or_past_its_progress_bound() {
+    let refused = ExitStatus::Restarting(Restart::TransferRefused);
+    let waiting = Some(Reason::StoreRegression);
+    let rows: [(&str, Option<Reason>, &dyn Fn(&mut World)); 5] = [
+        ("no report reads against the handoff", waiting, &|_| {}),
+        ("host 1 reports the transfer refused", None, &|world| {
+            world.entry(1).exit = exit(operation(7), refused)
+        }),
+        ("host 1 reports a resume in place", None, &|world| {
+            world.entry(1).exit = exit(operation(7), resumed())
+        }),
+        ("host 4 owns the shard", None, &|world| {
+            take_over(world, 1, 4)
+        }),
+        ("the row stands past its progress bound", None, &|world| {
+            world.later(10_000)
+        }),
+    ];
+    for (name, halt, read_against) in rows {
+        let (mut gate, mut world, _) = ended_handoff(10, false);
+        world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+        read_against(&mut world);
+        for command in [None, Some(Command::Resume), Some(Command::Resume)] {
+            world.later(1);
+            tick(&mut gate, &mut world, command.into_iter().collect());
+        }
+        assert_eq!(gate.halt(), None, "{name}");
+        world.inputs.store_alarm = true;
+        world.later(1);
+        tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            gate.halt(),
+            halt,
+            "{name}: a gate that waits on the handoff reads the store alarm, and an idle gate reads none"
+        );
+    }
 }
 
 #[test]
