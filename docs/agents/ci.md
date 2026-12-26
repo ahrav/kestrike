@@ -5713,8 +5713,10 @@ suite row), the files those cases read from the tree, and the directories of
 the helper through which its cases start a test executable again, as the row's
 test executables compile them. A helper that a host stop case takes from
 another case module selects no row for the host stop cases: they take
-helpers from `crates/kestrike-tools/tests/pre_push_checks/push.rs` and
-`crates/kestrike-tools/tests/chaos_receipt_replay/`, the checked scratch
+helpers from `crates/kestrike-tools/tests/pre_push_checks/push.rs`,
+`crates/kestrike-tools/tests/chaos_receipt_replay/` and
+`crates/kestrike-tools/tests/measure/`, the refused system call from
+`crates/kestrike-tools/tests/bounded_start/support.rs`, the checked scratch
 helper from `crates/kestrike-tools/tests/paths/` and their scratch root from
 `crates/kestrike-tools/tests/scratch_support.rs`. Run the host stop row's
 command by hand for changes to these helpers. The

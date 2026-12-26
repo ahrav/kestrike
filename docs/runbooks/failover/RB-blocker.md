@@ -1034,7 +1034,15 @@ entry retires it, and the supervisor acknowledges an entry behind the seal of a 
 tenure and host. A later recorded drop replaces the record with its own refusal, cause and tenure, also where no
 entry reported the earlier one. The row `load-refused` fires on a sealed report that carries such an entry, so a
 rollout's grade reads the refusal on the tenure it grades; an owner's status that a later status replaced in the
-agent's kept row before a seal reaches no report and acknowledges nothing. A sequence that completes with no
+agent's kept row before a seal reaches no report and acknowledges nothing. The record stands in the recovery status
+of the process that cleared the checkpoint, and an incarnation holds it only where its caller hands it that
+status (`Composition::recovery` in `host/incarnation.rs`). An incarnation that starts as a process of its own is
+handed none on this tree: its entry reads `entries.metadata` `open` with no `entries.retention` and neither of
+the two fields, and the row `load-refused` does not fire for it. A rollout's grade halts such a tenure
+`load-damage` from that entry where the shard record named a checkpoint at the action's admission
+(`Action::saved`; [RB-wave](RB-wave.md) step 5), and
+[RB-activation](RB-activation.md#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake)
+step 9 holds the carrier of the status as its sixth condition. A sequence that completes with no
 acknowledged entry keeps the record, and an attach that loads a checkpoint warm reports neither field. At this head
 the cases of the crate's test build alone call `RecoveryStatus::acknowledge`. A refusal the fallback does not cover
 hands over the held final status as before, and its entry reads `unloadable` with its `entries.load_refusal` and
@@ -1053,7 +1061,9 @@ step 9 holds that change to this order and to the other conditions of a composit
 
 A build that introduces an incompatibility of cause `Limit`, one that is no numeric limit among them, reopens
 cold each device whose saved state it cannot take and whose refusal meets every condition above, so such a build
-is rolled out in steps, each sized by the origin's load and the refill. A device whose shard record is spent holds
+is rolled out in steps, each sized by the origin's load and the refill. A wave of such a build halts
+`load-damage` at its first restart that reopens cold over a shard record that named a checkpoint at the
+restart's admission ([RB-wave](RB-wave.md) step 5). A device whose shard record is spent holds
 in its place. The step size is a working value, unmeasured until an `ebs` target for refill time
 and origin load is sealed and measured.
 

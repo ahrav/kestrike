@@ -3420,7 +3420,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
     cell.silent.extend([high, low, other].map(Host::get));
     let observation = cell.survey().observation().clone();
     let stuck: BTreeSet<(VolumeId, u32)> = entries.into_iter().collect();
-    let (starts, none, withheld) = (BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
+    let (starts, none, withheld) = (BTreeMap::new(), BTreeSet::new(), BTreeMap::new());
     let context = Context {
         bounds: &cell.bounds,
         now_us: cell.now_us,
