@@ -135,7 +135,7 @@ RECORD=${RECORD#*:}
 # path. The guard runs before the default summary path and `mkdir -p`. `%q` keeps the refusal on one line.
 guarded=
 case ${1:-} in
-  toolchains | herdtools) guarded=$1 ;;
+  toolchains | herdtools | kani-compare | tag-compare-x86-64 | tag-compare-aarch64) guarded=$1 ;;
   quint) ;;
   summary)
     case ${2:-} in
@@ -2708,7 +2708,7 @@ genmc() {
 # so the next run retries installation after an interrupted fetch or extraction.
 verus_install() {
   local prefix=$1 url=$2 digest=$3 staging=$1.partial
-  rm -rf --one-file-system -- "$prefix" "$staging"
+  rm -rf --one-file-system --preserve-root=all -- "$prefix" "$staging"
   mkdir -p "$staging"
   step fetch deadline 10m curl -fsSL -o "$staging/verus.zip" "$url"
   [ "$(sha256sum "$staging/verus.zip" | cut -d' ' -f1)" = "$digest" ] \
@@ -2779,7 +2779,7 @@ tlc_install() {
     || fail "the lane could not read the declared URLs of the TLC tools"
   [[ $jar == https://api.github.com/* ]] \
     || fail "the declared TLA+ tools jar stands at $jar, and the lane sends GH_TOKEN to https://api.github.com/ alone"
-  rm -rf --one-file-system -- "$prefix" "$staging" \
+  rm -rf --one-file-system --preserve-root=all -- "$prefix" "$staging" \
     || fail "the lane could not remove the tool cache entry $prefix ahead of its install"
   mkdir -p "$staging/jdk" || fail "the lane could not make $staging/jdk"
   step fetch deadline 10m curl -fsSL -o "$staging/jdk.tar.gz" "$java"
@@ -2885,7 +2885,7 @@ quint_install() {
   local prefix=$1 apalache=$2 staging=$1.partial name sha url archives
   archives=$(bash scripts/tool.sh lane-read quint-archives verification/quint/expected.json) \
     || fail "the lane could not read the declared Quint tool archives"
-  rm -rf --one-file-system -- "$prefix" "$staging" \
+  rm -rf --one-file-system --preserve-root=all -- "$prefix" "$staging" \
     || fail "the lane could not remove the tool cache entry $prefix ahead of its install"
   mkdir -p "$staging/jdk" "$staging/node" "$staging/home/$apalache" "$staging/npm" || fail "the lane could not make $staging"
   while read -r name sha url; do
@@ -2943,7 +2943,8 @@ quint_tools() {
 # Judges the Quint evidence under EVIDENCE, a single run's or a join's, and records the verdict's code.
 quint_judge() {
   local verdict=0
-  printf 'pending\n' > "$EVIDENCE/exit.txt"
+  (trap - ERR; set -C; printf 'pending\n' > "$EVIDENCE/exit.txt") \
+    || fail "the lane could not create exit.txt in the evidence ahead of the Quint judge"
   bash scripts/tool.sh judge-quint judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
   if [ "$verdict" -ne 0 ]; then
     printf '%s\n' "$verdict" >| "$EVIDENCE/exit.txt"
@@ -2971,7 +2972,7 @@ quint() {
   local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt
     cargo-config.json config.txt)
   # Before invoking the judge, the join removes the first seven `joined` entries from EVIDENCE.
-  local -a joined=(failure.txt cargo-config.json config.txt credit.json exit.txt report.json receipt.json
+  local -a joined=(receipt.json report.json credit.json failure.txt cargo-config.json config.txt exit.txt
     quint-shards.json pins.txt)
   export GIT_NO_REPLACE_OBJECTS=1
   [ "$shard" != join ] || kind=join
@@ -3673,4 +3674,5 @@ esac
 
 lock_check
 commit_check
-[ -z "$LANE_JUDGED" ] || printf '0\n' >| "$EVIDENCE/exit.txt"
+[ "$LANE_WORD" = quint ] || set -C
+[ -z "$LANE_JUDGED" ] || printf '0\n' > "$EVIDENCE/exit.txt"

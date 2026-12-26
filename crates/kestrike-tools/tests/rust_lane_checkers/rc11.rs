@@ -848,53 +848,66 @@ fn an_rc11_run_stopped_ahead_of_its_first_set_s_judgment_leaves_no_report_and_a_
 }
 
 const LOCK_GIT: &str = r#"#!/usr/bin/env bash
-if [[ "$*" == *'HEAD^{commit}' ]] && [ ! -e "$STUB_REACHED" ]; then
-  : > "$STUB_REACHED"
+if [[ "$*" == *'HEAD^{commit}' ]] && echo judging >> "$STUB_REACHED" \
+  && [ "$(wc -l < "$STUB_REACHED")" -eq "$STUB_AT" ]; then
   printf '# resolved\n' >> "$LOCK_FILE"
 fi
 PATH=${PATH#*:} exec git "$@"
 "#;
 
 #[test]
-fn an_rc11_run_whose_lock_changes_in_a_judgment_ends_ahead_of_its_first_set_s_judgment() {
-    let lane = Lane::new();
-    let (top, env) = credited_top(&lane);
-    let lock = top.join("Cargo.lock");
-    executable(&lane.bin().join("git"), LOCK_GIT);
-    let mut command = lane.lane(&top, &checkout(SCRIPT), &["rc11"]);
-    command
-        .envs(env.iter().map(|(name, value)| (name, value)))
-        .env("STUB_REACHED", lane.path("judgment-reached"))
-        .env("LOCK_FILE", &lock);
-    let step = lane.run_within(command, Duration::from_secs(120));
-    assert_eq!(step.code, Some(1), "{step:?}");
-    assert_eq!(read_file(&lock), "# tracked\n# resolved\n", "{step:?}");
-    assert_eq!(
-        member(
-            &parsed(&lane.path("evidence/aarch64/report.json")),
-            "credited"
-        ),
-        &Value::Bool(true),
-        "the lock changed ahead of the judgment of the set aarch64: {step:?}"
-    );
-    assert_eq!(
-        lane.read("evidence/failure.txt"),
-        format!("{LOCK_REASON}\n")
-    );
-    for record in ["evidence/report.json", "evidence/receipt.json"] {
-        assert!(
-            !exists(&lane.path(record)),
-            "{record} stands behind the changed lock: {step:?}"
+fn an_rc11_run_whose_lock_changes_in_a_judgment_ends_at_its_next_check_with_no_0() {
+    for (at, judged) in [("1", false), ("2", true)] {
+        let lane = Lane::new();
+        let (top, env) = credited_top(&lane);
+        let lock = top.join("Cargo.lock");
+        executable(&lane.bin().join("git"), LOCK_GIT);
+        let mut command = lane.lane(&top, &checkout(SCRIPT), &["rc11"]);
+        command
+            .envs(env.iter().map(|(name, value)| (name, value)))
+            .env("STUB_REACHED", lane.path("judgment-reached"))
+            .env("STUB_AT", at)
+            .env("LOCK_FILE", &lock);
+        let step = lane.run_within(command, Duration::from_secs(120));
+        assert_eq!(step.code, Some(1), "{step:?}");
+        assert_eq!(read_file(&lock), "# tracked\n# resolved\n", "{step:?}");
+        assert_eq!(
+            member(
+                &parsed(&lane.path("evidence/aarch64/report.json")),
+                "credited"
+            ),
+            &Value::Bool(true),
+            "the lock changed ahead of the judgment of the set aarch64: {step:?}"
         );
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            format!("{LOCK_REASON}\n")
+        );
+        for record in ["evidence/report.json", "evidence/receipt.json"] {
+            assert_eq!(
+                exists(&lane.path(record)),
+                judged,
+                "{at}: {record}: {step:?}"
+            );
+        }
+        assert!(!exists(&lane.path("evidence/exit.txt")), "{at}: {step:?}");
     }
 }
 
 #[test]
-fn an_rc11_or_a_verus_run_ends_at_a_linked_or_stepped_evidence_path_with_its_records_kept() {
-    for name in ["rc11", "verus"] {
+fn a_checker_lane_ends_at_a_linked_or_stepped_evidence_path_with_its_records_kept() {
+    for words in [
+        &["rc11"][..],
+        &["verus"],
+        &["kani-compare", "a_harness"],
+        &["tag-compare-x86-64"],
+        &["tag-compare-aarch64"],
+    ] {
+        let name = words[0];
         let lane = Lane::new();
         let (root, archive) = (lane.path("root"), lane.path("archive"));
         made(&root);
+        crate::rust_lane::tool::evidenced(&root);
         written(&root.join("Cargo.lock"), "# tracked\n");
         made(&archive);
         for record in JUDGED {
@@ -903,7 +916,7 @@ fn an_rc11_or_a_verus_run_ends_at_a_linked_or_stepped_evidence_path_with_its_rec
         let link = lane.path("linked");
         symlink(&archive, &link).expect("the link is made");
         for path in [link, lane.path("evidence/../archive")] {
-            let mut command = lane.lane(&root, &checkout(SCRIPT), &[name]);
+            let mut command = lane.lane(&root, &checkout(SCRIPT), words);
             command.env("EVIDENCE", &path);
             let step = lane.run_within(command, Duration::from_secs(120));
             for record in JUDGED {

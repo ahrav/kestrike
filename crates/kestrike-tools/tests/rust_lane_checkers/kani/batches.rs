@@ -1490,6 +1490,36 @@ fn a_stop_ahead_of_the_kani_lane_s_function_writes_143_through_no_entry_left_at_
     }
 }
 
+#[test]
+fn a_credited_kani_run_writes_its_0_through_no_link_that_stands_at_exit_txt() {
+    for (planted, code) in [(None, 0), (Some(Left::Symbolic), 1), (Some(Left::Hard), 1)] {
+        let fixture = BatchLane::new();
+        let (kept, exit) = (
+            fixture.lane.path("outside.txt"),
+            fixture.evidence.join("exit.txt"),
+        );
+        let aside = fixture.evidence.join("planted");
+        made(&fixture.evidence);
+        if let Some(left) = planted {
+            left.plant(&kept, &aside, "kept\n");
+        }
+        let real = which("bash");
+        let behind = format!(
+            "#!{0}\nif [ \"$1 ${{2-}} ${{3-}}\" = \"scripts/tool.sh judge-kani judge\" ]; then\n  {0} \"$@\"; code=$?\n  \
+             [ ! -e {1} ] || mv {1} {2}\n  exit \"$code\"\nfi\nexec {0} \"$@\"\n",
+            real.display(),
+            super::super::quoted(&aside),
+            super::super::quoted(&exit),
+        );
+        executable(&fixture.lane.bin().join("bash"), &behind);
+        let step = fixture.run("pr", &[]);
+        assert_eq!(step.code, Some(code), "{planted:?}: {step:?}");
+        let ended = if planted.is_some() { "kept\n" } else { "0\n" };
+        assert_eq!(read_file(&exit), ended, "{planted:?}: {step:?}");
+        assert_eq!(exists(&fixture.evidence.join("failure.txt")), code != 0);
+    }
+}
+
 const CREDITED: &str = "### Kani pr profile: credited";
 
 #[test]

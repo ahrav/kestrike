@@ -86,7 +86,7 @@ case "$1 $2 $3" in
   "scripts/tool.sh judge-quint judge")
     echo judge >> "$STUB_CALLS"
     [ -z "${STUB_JUDGED:-}" ] || printf '%s\n' "${@:4}" > "$STUB_JUDGED"
-    [ -z "${STUB_REPORT:-}" ] || printf '%s\n' "$STUB_REPORT" > "$5/report.json"
+    [ -z "${STUB_REPORT:-}" ] || { printf '%s\n' "$STUB_REPORT" > "$5/report.json"; echo judged > "$5/receipt.json"; }
     [ -z "${STUB_AT_JUDGE:-}" ] || eval "$STUB_AT_JUDGE"
     exit "${STUB_JUDGE:-0}" ;;
 esac
@@ -799,6 +799,7 @@ fn a_quint_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_com
     let removal = "the lane could not remove the tool cache entry ";
     let staged = "the lane could not stage the Quint package in ";
     for (program, on, fetched, reason) in [
+        ("mount", "/mounted", 0, removal),
         ("mount", "", 0, removal),
         ("rm", "-rf*", 0, removal),
         ("mkdir", "*.partial/jdk*", 0, "the lane could not make "),
@@ -821,7 +822,7 @@ fn a_quint_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_com
         executable(&kept.lane.bin().join("tar"), UNPACKED);
         let mut startup = None;
         if program == "mount" {
-            startup = mounting(&kept.lane);
+            startup = mounting(&kept.lane, on);
             if startup.is_none() {
                 continue;
             }
@@ -2040,9 +2041,40 @@ fn a_join_whose_judge_writes_a_report_ends_with_its_reason_or_keeps_the_new_repo
         let step = lane.run(ended);
         assert_eq!(step.code, code, "{at}: {}", shown(&step));
         assert_eq!(lane.read("evidence/exit.txt"), "pending\n", "{at}");
+        assert_eq!(lane.read("evidence/receipt.json"), "judged\n", "{at}");
         let written = evidence.join("failure.txt");
         let written = (!absent(&written)).then(|| read(&written));
         assert_eq!(written.as_deref(), failure, "{at}");
+    }
+}
+
+#[test]
+fn a_join_stopped_in_its_removal_leaves_no_receipt_without_its_end() {
+    let removed = [&JUDGED[..], &WITHDRAWN[..], &["failure.txt"]].concat();
+    for last in &removed {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let evidence = lane.path("evidence");
+        directory(&evidence.join("shards/one"), 0o700);
+        for name in &removed {
+            written(&evidence.join(name), "an earlier join's\n");
+        }
+        let real = shell_word(&which("rm"));
+        let stops = format!(
+            "#!/bin/bash\nfor name in \"$@\"; do\n  [[ $name != -* ]] || continue\n  {real} -f -- \"$name\"\n  \
+             [ \"${{name##*/}}\" != {last} ] || {{ kill -KILL \"$PPID\"; exit 1; }}\ndone\n"
+        );
+        executable(&lane.bin().join("rm"), &stops);
+        let step = lane.run(quint(&lane, &root, &["quint", "join"]));
+        assert_eq!(step.code, None, "{last}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{last}");
+        assert!(absent(&evidence.join(last)), "{last}");
+        for credit in ["receipt.json", "report.json", "credit.json"] {
+            assert!(
+                absent(&evidence.join(credit)) || !absent(&evidence.join("exit.txt")),
+                "{credit} of the earlier join stands with no end behind the removal of {last}"
+            );
+        }
     }
 }
 

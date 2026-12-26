@@ -208,22 +208,24 @@ fn a_cached_verus_install_off_its_declared_tree_is_fetched_afresh() {
 }
 
 #[test]
-fn a_verus_install_over_a_mount_below_its_cache_entry_leaves_the_mount_and_fetches_nothing() {
-    let verus = Verus::new();
-    verus.cached();
-    let Some(startup) = mounting(&verus.lane) else {
-        return;
-    };
-    let step = verus.run(&[("BASH_ENV", &startup), ("STUB_EXIT", "0")]);
-    assert_eq!(step.code, Some(1), "{}", step.stderr);
-    assert_eq!(verus.fetches(), Vec::<String>::new());
-    let kept = fs::read_to_string(verus.root.join("kept"));
-    assert_eq!(kept.ok().as_deref(), Some("mounted\n"), "{}", step.stderr);
-    assert!(
-        verus.failure().contains("rm -rf --one-file-system"),
-        "{}",
-        verus.failure()
-    );
+fn a_verus_install_over_a_mount_at_or_below_its_cache_entry_leaves_the_mount_and_fetches_nothing() {
+    for below in ["/mounted", ""] {
+        let verus = Verus::new();
+        verus.cached();
+        let Some(startup) = mounting(&verus.lane, below) else {
+            return;
+        };
+        let step = verus.run(&[("BASH_ENV", &startup), ("STUB_EXIT", "0")]);
+        assert_eq!(step.code, Some(1), "{}", step.stderr);
+        assert_eq!(verus.fetches(), Vec::<String>::new());
+        let kept = fs::read_to_string(verus.root.join("kept"));
+        assert_eq!(kept.ok().as_deref(), Some("mounted\n"), "{}", step.stderr);
+        assert!(
+            verus.failure().contains("rm -rf --one-file-system"),
+            "{}",
+            verus.failure()
+        );
+    }
 }
 
 /// The declaration check runs before the identity step, whose refusal reinstalls the cached release.

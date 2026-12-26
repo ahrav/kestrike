@@ -912,8 +912,9 @@ fn a_cached_tlc_install_that_differs_from_its_declaration_is_installed_anew_unde
 const MOUNTING: &str = r#"[ -z "${STUB_KEPT-}" ] || return 0
 export STUB_KEPT=$PWD/kept
 exec unshare --user --map-root-user --mount /bin/bash -c '
-  at=$(echo "$HOME"/.cache/kestrike-*/*)/mounted
-  mkdir "$at" && mount -t tmpfs none "$at" && echo mounted > "$at/kept" || exit 97
+  entry=$(echo "$HOME"/.cache/kestrike-*/*) at=$entry$MOUNTED
+  mkdir -p "$at" && cp -a "$entry" "$HOME/copied" && mount -t tmpfs none "$at" && echo mounted > "$at/kept" || exit 97
+  [ -n "$MOUNTED" ] || cp -a "$HOME/copied/." "$at" || exit 97
   /bin/bash "$@"
   code=$?
   cat "$at/kept" > "$STUB_KEPT"
@@ -922,7 +923,7 @@ exec unshare --user --map-root-user --mount /bin/bash -c '
 
 /// `mounting` returns the path to a `BASH_ENV` script that restarts the lane in new user and mount
 /// namespaces with a tmpfs below the one tool cache entry of `HOME`, or `None` where `unshare` fails.
-pub(crate) fn mounting(lane: &Lane) -> Option<String> {
+pub(crate) fn mounting(lane: &Lane, below: &str) -> Option<String> {
     let mut probe = lane.command("unshare");
     probe.args(["--user", "--map-root-user", "--mount", "true"]);
     let probe = lane.run(probe);
@@ -931,7 +932,7 @@ pub(crate) fn mounting(lane: &Lane) -> Option<String> {
         return None;
     }
     let startup = lane.path("mounting.sh");
-    created(&startup, MOUNTING);
+    created(&startup, &format!("export MOUNTED={below}\n{MOUNTING}"));
     let startup = startup.to_str().expect("a scratch path is UTF-8");
     Some(startup.to_owned())
 }
@@ -944,6 +945,7 @@ fn a_tlc_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_comma
         format!("#!/bin/bash\ncase \"$*\" in {on}) exit 1 ;; esac\nexec {real} \"$@\"\n")
     };
     for (program, on, fetched, reason) in [
+        ("mount", "/mounted", 0, removal),
         ("mount", "", 0, removal),
         ("rm", "-rf*", 0, removal),
         ("mkdir", "*.partial/jdk", 0, "the lane could not make "),
@@ -963,7 +965,7 @@ fn a_tlc_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_comma
         let lane = Lane::new();
         let mut inherited = Vec::new();
         let startup = match program {
-            "mount" => match mounting(&lane) {
+            "mount" => match mounting(&lane, on) {
                 Some(startup) => startup,
                 None => continue,
             },

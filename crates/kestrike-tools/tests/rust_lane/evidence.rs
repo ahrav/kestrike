@@ -5,8 +5,8 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
 
-use crate::pre_push_checks::push::top;
-use crate::restart::executable;
+use crate::pre_push_checks::push::{top, which};
+use crate::restart::{executable, shell_word};
 use crate::rust_lane_deadline::{cut, lane_script};
 
 use super::Lane;
@@ -229,6 +229,14 @@ fn a_tlc_lane_writes_its_0_behind_every_check_of_the_lock_and_the_checkout() {
     let left = "the checkout left the commit the lane started on, ";
     let lock = "Cargo.lock changed during the lane";
     let refused = "the TLC judgment refused: a reason";
+    let linked = "ln -s \"$PWD/kept.txt\" \"$EVIDENCE/exit.txt\"";
+    for program in ["sha256sum", "git"] {
+        let real = shell_word(&which(program));
+        let seen = format!(
+            "#!/bin/bash\n[ ! -e \"$EVIDENCE/judge-ran\" ] || [ ! -e \"$EVIDENCE/exit.txt\" ] || : > \"$EVIDENCE/early\"\nexec {real} \"$@\"\n"
+        );
+        executable(&lane.bin().join(program), &seen);
+    }
     for (name, variable, value, judged, end, reason) in [
         ("clean", "AT_JUDGE", ":", true, Some("0\n"), ""),
         ("refused", "AT_JUDGE", "exit 1", true, Some("1\n"), refused),
@@ -236,10 +244,19 @@ fn a_tlc_lane_writes_its_0_behind_every_check_of_the_lock_and_the_checkout() {
         ("moves-behind", "AT_JUDGE", &moved, true, None, left),
         ("lock-ahead", "AT_CHECK", locked, false, None, lock),
         ("lock-behind", "AT_JUDGE", locked, true, None, lock),
+        (
+            "linked",
+            "AT_JUDGE",
+            linked,
+            true,
+            Some("kept\n"),
+            "rust-lane.sh failed at line ",
+        ),
     ] {
         let root = tooled(&lane, name);
         let evidence = root.join("evidence");
         fs::write(root.join("Cargo.lock"), "# locked\n").expect("the lock");
+        fs::write(root.join("kept.txt"), "kept\n").expect("the target of a link");
         seeded(&root, &TLC);
         let head = git(&lane, &root, &["rev-parse", "HEAD"]);
         let mut command = script(&lane, &root, &["tlc", "pr"]);
@@ -249,6 +266,8 @@ fn a_tlc_lane_writes_its_0_behind_every_check_of_the_lock_and_the_checkout() {
         assert_eq!(step.code, Some(i32::from(failed)), "{name}: {step:?}");
         assert_eq!(evidence.join("judge-ran").exists(), judged, "{name}");
         assert_eq!(read(&evidence.join("exit.txt")).as_deref(), end, "{name}");
+        let early = evidence.join("early").exists();
+        assert_eq!(early, value == linked, "{name}: an end ahead of a check");
         let failure = read(&evidence.join("failure.txt"));
         assert_eq!(failure.is_some(), failed, "{name}: {failure:?}");
         let failure = failure.unwrap_or_default();
@@ -259,15 +278,18 @@ fn a_tlc_lane_writes_its_0_behind_every_check_of_the_lock_and_the_checkout() {
     let script = lane_script();
     let zero = |line: &&str| line.contains(r"printf '0\n'") && line.contains("/exit.txt");
     let zeros: Vec<&str> = script.lines().filter(zero).collect();
-    let end: Vec<&str> = script.lines().rev().take(3).collect();
-    assert_eq!(end, [zeros[0], "commit_check", "lock_check"]);
+    let end: Vec<&str> = script.lines().rev().take(4).collect();
+    let created = "[ \"$LANE_WORD\" = quint ] || set -C";
+    assert_eq!(end, [zeros[0], created, "commit_check", "lock_check"]);
     assert_eq!(zeros.len(), 1, "{zeros:?}");
     for lane in ["rc11", "kani", "genmc", "verus", "tlc", "quint_judge"] {
         let body = cut(&script, &[lane]);
         assert!(body.ends_with("\n  LANE_JUDGED=1\n}\n"), "{lane}: {body}");
-        let unasked =
-            |line: &str| line.starts_with("  printf '%s") && line.ends_with("/exit.txt\"");
-        assert!(!body.lines().any(unasked), "{lane}: {body}");
+        let lines: Vec<&str> = body.lines().collect();
+        for pair in lines.windows(2) {
+            let ends = pair[0].contains("printf") && pair[0].contains("$EVIDENCE/exit.txt\"");
+            assert!(!ends || pair[1].contains("fail \""), "{lane}: {pair:?}");
+        }
     }
 }
 
