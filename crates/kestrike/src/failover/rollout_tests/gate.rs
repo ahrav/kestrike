@@ -782,6 +782,79 @@ fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_o
 }
 
 #[test]
+fn a_start_and_a_rollback_across_the_mappings_step_from_3_to_4_are_refused_in_both_directions() {
+    let family = Family::Mappings;
+    let current = FormatSet::current();
+    assert_eq!(current.versions(family), Versions::one(4));
+    let earlier = with_row(current, family, Versions::one(3));
+    let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
+    let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
+    let [c, e] = [current, earlier];
+    let stop = Decision::Refused(Reason::Halted);
+    for (what, command, sets, third, expected) in [
+        ("onto format 4 over format 3", onto, [e, c], None, no),
+        ("onto format 3 over format 4", onto, [c, e], None, no),
+        ("back to format 3 from format 4", back, [c, e], None, no),
+        ("back to format 4 from format 3", back, [e, c], None, no),
+        (
+            "onto format 4, third host of format 3",
+            onto,
+            [c, c],
+            Some(e),
+            no,
+        ),
+        (
+            "back to format 4, third host of format 3",
+            back,
+            [c, c],
+            Some(e),
+            no,
+        ),
+        (
+            "onto format 3, third host of format 4",
+            onto,
+            [e, e],
+            Some(c),
+            no,
+        ),
+        (
+            "back to format 3, third host of format 4",
+            back,
+            [e, e],
+            Some(c),
+            no,
+        ),
+        ("onto format 4 over format 4", onto, [c, c], None, ok),
+        ("back to format 4 from format 4", back, [c, c], None, ok),
+        ("onto format 3 over format 3", onto, [e, e], None, ok),
+        ("back to format 3 from format 3", back, [e, e], None, ok),
+        (
+            "onto format 4, third host of format 4",
+            onto,
+            [c, c],
+            Some(c),
+            ok,
+        ),
+    ] {
+        let outcome = sent(command, sets, third, false);
+        assert_eq!(outcome.decisions, [expected], "{what}");
+        assert_eq!(
+            outcome.admitted.is_empty(),
+            expected == no,
+            "{what}: {:?}",
+            outcome.admitted
+        );
+        let started = matches!(command(release(2, NEW)), Command::Start { .. });
+        let under_halt = if started { stop } else { expected };
+        let halted = sent(command, sets, third, true);
+        assert_eq!(halted.decisions, [under_halt], "{what}, halted");
+        if under_halt != ok {
+            assert_eq!(halted.admitted, [], "{what}, halted");
+        }
+    }
+}
+
+#[test]
 fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_peer() {
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
