@@ -1,4 +1,4 @@
-//! The command line, `kestrike-reconciler <command> --config <file>` or `kestrike-reconciler build`, and the
+//! The command line, `kestrike-reconciler <command> --config <file>` or `kestrike-reconciler format-set`, and the
 //! process's exit codes.
 
 use std::fmt;
@@ -10,14 +10,15 @@ use kestrike::failover::records::Host;
 use crate::check::{Prior, Words};
 
 /// `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read
-/// the zone's volumes complete, whatever the verdicts it printed, or `build` printed the build it runs.
+/// the zone's volumes complete, whatever the verdicts it printed, or `format-set` printed the set its build
+/// declares.
 pub const EXIT_OK: u8 = 0;
 /// The store table failed to open, the signal handlers failed to install, the boot clock failed to read (`run`,
 /// and `verdict` ahead of its one read), or the status writer's draw from the operating system's entropy failed. A
-/// boot clock that fails to read at the end of the withdrawing tick exits [`EXIT_WITHDRAWN`]. For `build`, the
-/// executable could not be read, so the print states `build=unread`, or the print could not be written.
+/// boot clock that fails to read at the end of the withdrawing tick exits [`EXIT_WITHDRAWN`].
 pub const EXIT_OPEN: u8 = 1;
-/// The command line, the configuration or a file it names failed a check.
+/// The command line, the configuration or a file it names failed a check. For `format-set`, the executable could
+/// not be read, so no set is printed, or the set could not be written.
 pub const EXIT_CONFIG: u8 = 2;
 /// The store client withdrew under its alarm: `Regression`, `Checkpoint`, `Log` or `Namespace`
 /// (`storage::store::Alarm`).
@@ -36,7 +37,7 @@ pub const EXIT_DIGEST: u8 = 7;
 pub const EXIT_UNPLACED: u8 = 9;
 pub const EXIT_UNCONFIRMED: u8 = 10;
 
-pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       kestrike-reconciler build\n";
+pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       kestrike-reconciler format-set\n";
 
 /// `GUIDE` is relative to the repository root.
 pub const GUIDE: &str = "docs/agents/reconciler.md";
@@ -77,10 +78,10 @@ pub enum Command {
         words: Words,
     },
     Help,
-    /// Prints the build this program runs: the SHA-256 of its executable and the format set it declares, as
-    /// `kestrike::failover::rollout::print` states the text. It reads no configuration and no file a configuration
+    /// Prints the format set this program's build declares, under the SHA-256 of its executable, as
+    /// `kestrike::failover::rollout::print::word` writes it. It reads no configuration and no file a configuration
     /// names, opens neither the state directory nor the store table, and sends no request.
-    Build,
+    FormatSet,
 }
 
 fn digest(text: &str) -> Option<String> {
@@ -190,8 +191,8 @@ fn install(args: &[String]) -> Result<Command, String> {
 ///
 /// # Errors
 ///
-/// `parse` names unknown commands and reports that `--help` and `-h` must appear alone and that `build` takes no
-/// argument. For empty input or malformed `init`, `run`, or `verdict` arguments, it reports the expected
+/// `parse` names unknown commands and reports that `--help` and `-h` must appear alone and that `format-set` takes
+/// no argument. For empty input or malformed `init`, `run`, or `verdict` arguments, it reports the expected
 /// `--config <file>`. It forwards errors from `check`.
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let Some(command) = args.first() else {
@@ -209,10 +210,10 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 _ => Err(format!("expected no argument after `{command}`")),
             };
         }
-        "build" => {
+        "format-set" => {
             return match &args[1..] {
-                [] => Ok(Command::Build),
-                _ => Err("`build` takes no argument".to_owned()),
+                [] => Ok(Command::FormatSet),
+                _ => Err("`format-set` takes no argument".to_owned()),
             };
         }
         other => return Err(format!("unknown command {other:?}")),

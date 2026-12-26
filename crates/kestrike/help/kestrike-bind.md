@@ -8,7 +8,7 @@ kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--state-dir /ru
 kestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>]...
 kestrike-bind --help
 kestrike-bind --version
-kestrike-bind build
+kestrike-bind format-set
 
 <devices> is <volume>, <eni>, or <volume> <eni>:
 <volume>  --volume vol-0123456789abcdef0 [--kind <ebs|nvme|hdd>] [--serial <text>]
@@ -87,16 +87,18 @@ optional `-dirty` fails the build. Where standard output refuses the text,
 the tool exits 1, and writes `kestrike-bind: the version text: <error>` on
 standard error where standard error takes it.
 
-`build`, as the first argument alone, prints this program's build on
-standard output, the SHA-256 of its executable and the format set that
-build declares, and exits 0, or 1 where the executable could not be read,
-which it prints as `build=unread`, or the print could not be written. It
+`format-set`, as the first argument alone, prints on standard output the
+format set this build declares, under the SHA-256 of this program's own
+executable and in the form `kestrike-inspect format-set` prints its own,
+and exits 0. Where the executable could not be read it prints no set and
+exits 2, and where the set could not be written it exits 2; one line on
+standard error, `kestrike-bind: format-set: ` and the cause, says which. It
 is read ahead of the parser and of the privilege check, opens no state
-directory and changes nothing. A word behind `build`, `--help` and `-h`
-among them, is refused with the usage line and exit 2, and no print,
+directory and changes nothing. A word behind `format-set`, `--help` and `-h`
+among them, is refused with the usage line and exit 2, and no set,
 except `--version` and `-V`, which answer the version. The
 word is read as the first argument alone: in every other place the parser
-reads `build` as it reads any text there.
+reads `format-set` as it reads any text there.
 
 `--kind` states what the volume is, `ebs` when absent. `--serial` states
 the controller's serial. The bind finds the controller by the stated
@@ -706,7 +708,9 @@ takes effect first, a missing, conflicting, unknown or
 malformed argument, a non-UTF-8 textual one, a single-valued option
 given twice, or a bind without `--wc-manifest`, exits 2 with the
 usage line before the privilege check, the PID-namespace check or any
-file, kernel or metadata effect. Every other refusal and failure exits 1;
+file, kernel or metadata effect. A `format-set` that printed no set whole
+exits 2 as well, with its own line and no usage line. Every other refusal
+and failure exits 1;
 a failed driver step, or a recorded address that changed, also prints the
 device's actual state. Each refusal keeps its exit status whether or not
 standard error takes its line, and a bind or release that completes exits
@@ -785,7 +789,7 @@ lines:
   `<option> given twice`, `choose one action`,
   `--kind and --serial need --volume`,
   `--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`,
-  `--wc-manifest is required` or `build takes no argument`.
+  `--wc-manifest is required` or `format-set takes no argument`.
 - `the help text: <error>`: standard output refused the help text.
 - `the version text: <error>`: standard output refused the answer to
   `--version` or `-V`; exit 1.

@@ -90,10 +90,10 @@ fn status() -> u8 {
         Ok(Selected::Ran(status)) => status,
         Ok(Selected::Version) => version::answer("kestrike-soak", REVISION, &FORMATS),
         Ok(Selected::Help) => ended(helped(HELP.trim_end_matches('\n'))),
-        Ok(Selected::Build) => kestrike::failover::rollout::print::word(),
+        Ok(Selected::FormatSet) => kestrike::failover::rollout::print::word("kestrike-soak"),
         Ok(Selected::Refused(word)) => {
             complain(format_args!(
-                "kestrike-soak: the command line holds {word:?}, and it takes --help, -h or build alone, or --version or -V; the program reads its inputs from the environment, which kestrike-soak --help lists"
+                "kestrike-soak: the command line holds {word:?}, and it takes --help, -h or format-set alone, or --version or -V; the program reads its inputs from the environment, which kestrike-soak --help lists"
             ));
             2
         }

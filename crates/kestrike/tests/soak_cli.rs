@@ -25,11 +25,11 @@ mod scratch;
 )]
 mod local_fs;
 
-#[path = "support/build_word.rs"]
-mod build_word;
+#[path = "support/format_set_word.rs"]
+mod format_set_word;
 
-#[path = "support/build_refusal.rs"]
-mod build_refusal;
+#[path = "support/format_set_refusal.rs"]
+mod format_set_refusal;
 
 #[path = "support/file_size_limit.rs"]
 mod file_size_limit;
@@ -108,27 +108,30 @@ fn formats() -> [String; 9] {
     ]
 }
 
-/// `kestrike-soak build` prints the soak program's own build and exits 0 with an empty environment: it reads
-/// no variable, names no mappings file and reaches no device. A word behind `build` other than `--version` and
-/// `-V`, which answer the version, is refused with status 2, no print and the program's one line for a word it
-/// does not take, which quotes that word, also where the line cannot be written, on a device that takes no
-/// byte and at the process's file size limit.
+/// `kestrike-soak format-set` prints the set the soak program's build declares, under the SHA-256 of its own
+/// file, and exits 0 with an empty environment: it reads no variable, names no mappings file and reaches no
+/// device, and the inspector's `format-compare` reads the set. A copy that may not read its own file prints
+/// no set and ends 2. A word behind `format-set` other than `--version` and `-V`, which answer the version,
+/// is refused with status 2, no set and the program's one line for a word it does not take, which quotes
+/// that word, also where the line cannot be written, on a device that takes no byte and at the process's
+/// file size limit.
 #[test]
-fn build_prints_the_soak_program_s_build_and_reads_no_variable() {
-    build_word::printed_digest(env!("CARGO_BIN_EXE_kestrike-soak").as_ref());
-    build_refusal::ends_2_where_standard_error_takes_no_byte(
-        env!("CARGO_BIN_EXE_kestrike-soak").as_ref(),
-    );
-    let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+fn format_set_prints_the_soak_program_s_set_and_reads_no_variable() {
+    let soak: &Path = env!("CARGO_BIN_EXE_kestrike-soak").as_ref();
+    let set = format_set_word::printed_set(soak, "kestrike-soak");
+    format_set_word::read_by_format_compare(env!("CARGO_BIN_EXE_kestrike-inspect").as_ref(), &set);
+    format_set_word::an_unread_executable_prints_no_set(soak, "kestrike-soak");
+    format_set_refusal::ends_2_where_standard_error_takes_no_byte(soak);
+    let refused = Command::new(soak)
         .env_clear()
-        .args(["build", "build"])
+        .args(["format-set", "format-set"])
         .output()
         .unwrap();
     assert_eq!(refused.status.code(), Some(2));
     assert_eq!(refused.stdout, b"");
     assert_eq!(
         String::from_utf8_lossy(&refused.stderr),
-        refused_word("\"build\"")
+        refused_word("\"format-set\"")
     );
 }
 
@@ -736,12 +739,12 @@ fn usage_and_setup_errors_still_exit_2_when_standard_error_hits_the_file_size_li
         "the premise: under the cap, a write to a regular file ends a process that keeps the default action: {premise}"
     );
     let absent = dir.join("absent/mappings");
-    let mut behind_build = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
-    behind_build.env_clear().args(["build", "check"]);
+    let mut behind_the_word = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+    behind_the_word.env_clear().args(["format-set", "check"]);
     let rows = usage_rows().into_iter().chain([
         ("acceptance-usage", acceptance_command("1", None)),
         ("acceptance-error", acceptance_command("1", Some(&absent))),
-        ("a-word-behind-build", behind_build),
+        ("a-word-behind-format-set", behind_the_word),
         (
             "soak-mappings",
             soak_command(Path::new("notes"), Path::new("receipt"), "1"),
@@ -780,17 +783,17 @@ fn usage_and_setup_errors_still_exit_2_when_standard_error_hits_the_file_size_li
             "{row}: under a cap one byte below its line the run writes the line without its newline and keeps its status"
         );
     }
-    // The print of `build` on a standard output under the same cap: the word ends 1, the status of a print that
-    // standard output did not take, and not by the limit's signal.
-    let mut build = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
-    build.env_clear().arg("build").current_dir("/");
-    let (status, taken) = capped_on(&mut build, &dir, "build-print", |command, print| {
-        command.stdout(print);
+    // The set of `format-set` on a standard output under the same cap: the word ends 2, the status of a set
+    // that standard output did not take, and not by the limit's signal.
+    let mut word = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+    word.env_clear().arg("format-set").current_dir("/");
+    let (status, taken) = capped_on(&mut word, &dir, "format-set", |command, set| {
+        command.stdout(set);
     });
     assert_eq!(
         (status.code(), status.signal(), taken),
-        (Some(1), None, 0),
-        "the print of build at the file size limit: {status}"
+        (Some(2), None, 0),
+        "the set of format-set on a standard output at the file size limit: {status}"
     );
 }
 
@@ -1299,27 +1302,31 @@ const HELP: &str = include_str!("../help/kestrike-soak.txt");
 
 fn refused_word(quoted: &str) -> String {
     format!(
-        "kestrike-soak: the command line holds {quoted}, and it takes --help, -h or build alone, or --version or -V; the program reads its inputs from the environment, which kestrike-soak --help lists\n"
+        "kestrike-soak: the command line holds {quoted}, and it takes --help, -h or format-set alone, or --version or -V; the program reads its inputs from the environment, which kestrike-soak --help lists\n"
     )
 }
 
-/// The print the soak executable under test owes for `build`: a build line with the SHA-256 of that
-/// executable's bytes, computed here, ahead of the 21 rows of the set this build declares, in the set's order.
-fn build_print() -> String {
+/// The set the soak executable under test owes for `format-set`: the form line and the digest line with the
+/// SHA-256 of that executable's bytes, computed here, ahead of the 21 rows of the set this build declares, in
+/// the set's order.
+fn declared_set() -> String {
     use sha2::{Digest, Sha256};
     let digest: String = Sha256::digest(fs::read(env!("CARGO_BIN_EXE_kestrike-soak")).unwrap())
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    format!("build={digest}\n{}", build_word::declared_rows())
+    format!(
+        "format-set=1\nexecutable-sha256={digest}\n{}",
+        format_set_word::declared_rows()
+    )
 }
 
-/// What a word row of the command line owes: the help text, the build's print, or the refusal that quotes a
+/// What a word row of the command line owes: the help text, the declared set, or the refusal that quotes a
 /// word.
 #[derive(Clone, Copy)]
 enum Answer {
     Help,
-    Build,
+    FormatSet,
     Refused(&'static str),
 }
 
@@ -1331,36 +1338,37 @@ fn mode_command(mode: &str, mappings: &Path, receipt: &Path) -> Command {
 }
 
 /// A word of the command line is answered ahead of both modes, with the variables of either mode set: `--help`
-/// and `-h` print the help text, `build` prints the build's print, and every other word and each second word
-/// is refused by the one line that quotes the first word the program refuses, except `--version` and `-V`,
-/// which answer the version at any place among the words, behind `build` as well. No row changes the standing
-/// receipt, the mappings file or the state directory, which holds no owner lock behind it; with no word the
-/// same variables take that lock. The print of `build` is the text the same executable prints under an empty
-/// environment, so no variable of either mode changes what the word prints. The refused rows around the word
-/// hold a word behind it, the word behind `--help` and `-h`, its spelling in another case, behind two dashes
-/// and one letter short, and the word with a byte that is no UTF-8.
+/// and `-h` print the help text, `format-set` prints the declared set, and every other word and each second
+/// word is refused by the one line that quotes the first word the program refuses, except `--version` and
+/// `-V`, which answer the version at any place among the words, behind `format-set` as well. No row changes
+/// the standing receipt, the mappings file or the state directory, which holds no owner lock behind it; with
+/// no word the same variables take that lock. The set of `format-set` is the text the same executable prints
+/// under an empty environment, so no variable of either mode changes what the word prints. The refused rows
+/// around the word hold a word behind it, the word behind `--help` and `-h`, its spelling in another case,
+/// behind two dashes and one letter short, the word with a byte that is no UTF-8, and the word `build`, which
+/// the program does not take.
 #[test]
 fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_and_the_owner_lock()
 {
-    use Answer::{Build, Help, Refused};
+    use Answer::{FormatSet, Help, Refused};
     use std::os::unix::ffi::OsStrExt;
     const STANDING: &[u8] = b"{\"line\": \"an earlier run's evidence\"}\n";
     const RECORD: &[u8] = b"not a mappings record";
-    let print = build_print();
+    let set = declared_set();
     let bare = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
         .env_clear()
-        .arg("build")
+        .arg("format-set")
         .output()
         .unwrap();
     assert_eq!(
         (bare.status.code(), String::from_utf8_lossy(&bare.stdout)),
-        (Some(0), print.as_str().into()),
+        (Some(0), set.as_str().into()),
         "the premise: under an empty environment the executable prints its own digest and the declared rows"
     );
-    let rows: [(&[&[u8]], Answer); 22] = [
+    let rows: [(&[&[u8]], Answer); 23] = [
         (&[b"--help"], Help),
         (&[b"-h"], Help),
-        (&[b"build"], Build),
+        (&[b"format-set"], FormatSet),
         (&[b"version"], Refused("\"version\"")),
         (&[b"--dry-run"], Refused("\"--dry-run\"")),
         (&[b"check"], Refused("\"check\"")),
@@ -1370,16 +1378,17 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
         (&[b"check", b"--help"], Refused("\"check\"")),
         (&[b"a\nb"], Refused("\"a\\nb\"")),
         (&[b"\xffcheck"], Refused("\"\u{fffd}check\"")),
-        (&[b"build", b"build"], Refused("\"build\"")),
-        (&[b"build", b"check"], Refused("\"check\"")),
-        (&[b"build", b"--help"], Refused("\"--help\"")),
-        (&[b"build", b"\xffcheck"], Refused("\"\u{fffd}check\"")),
-        (&[b"--help", b"build"], Refused("\"build\"")),
-        (&[b"-h", b"build"], Refused("\"build\"")),
-        (&[b"Build"], Refused("\"Build\"")),
-        (&[b"--build"], Refused("\"--build\"")),
-        (&[b"buil"], Refused("\"buil\"")),
-        (&[b"build\xff"], Refused("\"build\u{fffd}\"")),
+        (&[b"format-set", b"format-set"], Refused("\"format-set\"")),
+        (&[b"format-set", b"check"], Refused("\"check\"")),
+        (&[b"format-set", b"--help"], Refused("\"--help\"")),
+        (&[b"format-set", b"\xffcheck"], Refused("\"\u{fffd}check\"")),
+        (&[b"--help", b"format-set"], Refused("\"format-set\"")),
+        (&[b"-h", b"format-set"], Refused("\"format-set\"")),
+        (&[b"Format-Set"], Refused("\"Format-Set\"")),
+        (&[b"--format-set"], Refused("\"--format-set\"")),
+        (&[b"format-se"], Refused("\"format-se\"")),
+        (&[b"format-set\xff"], Refused("\"format-set\u{fffd}\"")),
+        (&[b"build"], Refused("\"build\"")),
     ];
     let mut seen = Vec::new();
     let mut expected = Vec::new();
@@ -1404,7 +1413,7 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
             ));
             let (status, printed, line) = match answer {
                 Help => (0, HELP.to_owned(), String::new()),
-                Build => (0, print.clone(), String::new()),
+                FormatSet => (0, set.clone(), String::new()),
                 Refused(quoted) => (2, String::new(), refused_word(quoted)),
             };
             expected.push((
@@ -1423,7 +1432,7 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
                 &[asked, "--bogus"],
                 &["--help", asked],
                 &[asked, "-h"],
-                &["build", asked],
+                &["format-set", asked],
             ];
             for words in lines {
                 let output = mode_command(mode, &record, &receipt)
@@ -1502,19 +1511,19 @@ fn the_command_line_is_read_ahead_of_a_misspelled_name_and_of_the_selector_besid
             "{row}"
         );
     }
-    // The word `build` is read ahead of the same names: under each row's environment the program prints its
-    // build, the SHA-256 of its own file ahead of the declared rows, with nothing on standard error.
-    let print = build_print();
+    // The word `format-set` is read ahead of the same names: under each row's environment the program prints
+    // its set, the SHA-256 of its own file ahead of the declared rows, with nothing on standard error.
+    let set = declared_set();
     for (row, mut command) in usage_rows() {
-        let build = command.arg("build").output().unwrap();
+        let printed = command.arg("format-set").output().unwrap();
         assert_eq!(
             (
-                build.status.code(),
-                String::from_utf8_lossy(&build.stdout),
-                String::from_utf8_lossy(&build.stderr)
+                printed.status.code(),
+                String::from_utf8_lossy(&printed.stdout),
+                String::from_utf8_lossy(&printed.stderr)
             ),
-            (Some(0), print.as_str().into(), "".into()),
-            "{row}"
+            (Some(0), set.as_str().into(), "".into()),
+            "{row}: format-set is read ahead of the row's names"
         );
     }
 }
@@ -1591,8 +1600,10 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
     );
     let absent = "kestrike-soak: reservation inputs: missing KESTRIKE_N_REG\n";
     let word = refused_word("\"version\"");
-    let behind_build = refused_word("\"check\"");
-    let print = build_print();
+    let behind_the_word = refused_word("\"check\"");
+    let set = declared_set();
+    let unwritten =
+        "kestrike-soak: format-set: writing the answer: No space left on device (os error 28)\n";
     struct Ending<'a> {
         row: &'a str,
         words: &'a [&'a str],
@@ -1629,12 +1640,12 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
             ],
         },
         Ending {
-            row: "a word behind build",
-            words: &["build", "check"],
+            row: "a word behind format-set",
+            words: &["format-set", "check"],
             full_output: false,
             status: 2,
             printed: "",
-            line: &behind_build,
+            line: &behind_the_word,
             stated: &["a word of the command line it does not take"],
         },
         Ending {
@@ -1656,25 +1667,24 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
             stated: &["for --help or -h the write of this text, returned an error"],
         },
         Ending {
-            row: "the build's print",
-            words: &["build"],
+            row: "the declared set",
+            words: &["format-set"],
             full_output: false,
             status: 0,
-            printed: &print,
+            printed: &set,
             line: "",
-            stated: &["For build, the print stands on standard output."],
+            stated: &["For format-set, the set stands on standard output."],
         },
         Ending {
-            row: "the build's print on a standard output that refuses writes",
-            words: &["build"],
+            row: "the declared set on a standard output that refuses writes",
+            words: &["format-set"],
             full_output: true,
-            status: 1,
+            status: 2,
             printed: "",
-            line: "",
+            line: unwritten,
             stated: &[
-                "For build, the executable could not be read",
-                "or the print could not be prepared or written, with no line on standard error",
-                "where it cannot be set, the program ends as it does for --help, with status 2",
+                "For format-set, the executable could not be read, and standard output holds no set, or the set could not be written",
+                "one line on standard error, `kestrike-soak: format-set: ` and the cause, says which",
             ],
         },
     ];

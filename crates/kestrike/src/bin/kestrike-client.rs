@@ -19,7 +19,7 @@
 //!     --peer <IPv4 with no recorded next hop>:<port> --shard <number> <identity words> <size words>
 //! kestrike-client check --state <dir>
 //! kestrike-client --version
-//! kestrike-client build
+//! kestrike-client format-set
 //! ```
 //!
 //! `docs/client-host.md` gives a client host's unit, its size words, its hugepages and its stop timeout.
@@ -28,11 +28,12 @@
 //! the words ahead of a `--`, or the first word is `version`. The words behind a `--` are the command a
 //! `stop` runs.
 //!
-//! `build` addresses no client: it prints this program's own build, the
-//! SHA-256 of its executable and the format set it declares, as
-//! `kestrike::failover::rollout::print` states the text, and exits 0, or 1
-//! where the executable could not be read or the print could not be
-//! written. It takes no lock and reads no state directory, and a word
+//! `format-set` addresses no client: it prints the format set this build
+//! declares under the SHA-256 of this program's own executable, in the
+//! form `kestrike-inspect format-set` prints its own
+//! (`kestrike::failover::rollout::print::word`), and exits 0, or 2 with no
+//! set where the executable could not be read and 2 where the set could not
+//! be written. It takes no lock and reads no state directory, and a word
 //! behind it is refused with exit 2, except `--version` and `-V`, which
 //! answer the version.
 //!
@@ -83,7 +84,7 @@
 //! ID every user unmapped in the process's user namespace shows, counts as
 //! another user for a directory, a record and the mappings file alike,
 //! and a step that names a directory and cannot read that ID is refused;
-//! `build` names none and reads no such ID. A start holds the lock of
+//! `format-set` names none and reads no such ID. A start holds the lock of
 //! `<bind dir>` and the lock of `<dir>`, so a second start that names
 //! either leaves the records of a unit that is up as they are. A start that
 //! finds the lock of `<dir>` in another holder's hands waits for it up to
@@ -447,7 +448,8 @@
 //! among them, with the usage line, before any
 //! effect. The usage line is a best effort: the step waits at most two
 //! seconds on an error stream that does not take the line, and exits 2
-//! whether or not the line went out. A start, a stop and a check exit 1 where the step could not run
+//! whether or not the line went out. A `format-set` exits 2 as well where it printed no set whole, with its
+//! own line and no usage line. A start, a stop and a check exit 1 where the step could not run
 //! or ended otherwise than its rule for 0 asks, with the reason on the
 //! error stream, but for a start that parks, which does not exit; for a start that ran, the `END` line and the `end` record
 //! hold the facts, and their `ok` reads `true` only by the rule.
@@ -591,9 +593,9 @@
 //! unreported. A
 //! `check`, and every step whose words are refused, blocks SIGXFSZ on its
 //! thread ahead of what it writes: a `RESULT` line or a usage line that
-//! meets that limit fails as a write, and the step exits 1 or 2. A `build`
-//! ignores SIGXFSZ ahead of its print: a print that meets that limit fails
-//! as a write, and the step exits 1. A `stop`
+//! meets that limit fails as a write, and the step exits 1 or 2. A `format-set`
+//! ignores SIGXFSZ ahead of its set: a set that meets that limit fails
+//! as a write, and the step exits 2. A `stop`
 //! that runs its words keeps the disposition and the mask it was started
 //! with, which those words inherit.
 //! For a stop asked for ahead of ready: the rest of the bring-up,

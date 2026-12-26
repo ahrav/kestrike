@@ -3,10 +3,8 @@
 //! kestrike-inspect clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped>
 //!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>
 //! kestrike-inspect clock-writer --pid <n> [--segment <path>]
-//! kestrike-inspect build
 //! kestrike-inspect formats listed <file>
 //! kestrike-inspect formats compare <listed file> <printed file>
-//! kestrike-inspect formats compatible <printed file> <printed file>
 //! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
 //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
 //! kestrike-inspect format-set
@@ -16,13 +14,10 @@
 //!
 //! `main` answers `--version` or `-V` anywhere among the arguments through `version::answer` and returns its
 //! status. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
-//! reads, as the `clock_probe` module states them. `build` prints this program's own build, the SHA-256 of its
-//! executable and the format set it declares, as `kestrike::failover::rollout::print` states the text, and exits
-//! 0, or 1 where the executable could not be read or the print could not be written; a word behind it is
-//! refused with status 2. `formats` reads files of such prints, as the `formats` module states its three words.
-//! `bind-record` and `bind-starts` run `bind_words::record` and `bind_words::starts`. `format-set` and
-//! `format-compare` run `format_words::set` and `format_words::compare`. The image scan runs for every other
-//! command line.
+//! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
+//! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
+//! `formats` reads files of the sets `format-set` prints, as the `formats` module states its two words.
+//! The image scan runs for every other command line.
 //!
 //! The scan covers the whole image by default. Each candidate verifies under
 //! the chunk length its own header states, and its line prints that length:
@@ -763,45 +758,46 @@ mod clock_writer {
 }
 
 mod formats {
-    //! `kestrike-inspect formats`: three words over files of prints, the text a program's word `build` writes.
+    //! `kestrike-inspect formats`: two words over files of declared format sets, the text a program's word
+    //! `format-set` writes.
     //!
     //! ```text
     //! kestrike-inspect formats listed <file>
     //! kestrike-inspect formats compare <listed file> <printed file>
-    //! kestrike-inspect formats compatible <printed file> <printed file>
     //! ```
     //!
-    //! A file of prints holds prints, none, one or several, each a build line and the family rows under it, as
-    //! `kestrike::failover::rollout::print` states the lines. `listed` and `compare` read a file through that
-    //! module's `entries`, which refuses three lines alone: one that is neither a build line nor a family row
-    //! under one, a row with a range that runs high to low, and a row that names a family a second time in its
-    //! entry. So an entry that lacks a family of the set, or names one beyond it, is read and compared.
+    //! A file of sets holds sets, none, one or several, each a form line, a digest line and the family rows
+    //! under them, as `kestrike::failover::rollout::print` states the lines. Both words read a file through
+    //! that module's `entries`, which refuses three lines alone: one that is no line of an entry in its place,
+    //! a row with a range that runs high to low, and a row that names a family a second time in its entry. So
+    //! an entry that lacks a family of the set, or names one beyond it, is read and compared.
     //!
-    //! - `listed` prints each entry of the file as a print, in the file's order.
-    //! - `compare` takes each build of the printed file in turn and prints one verdict behind its build line:
-    //!   `absent` where the line states no digest or the listed file holds no entry of that digest; `equal` where
-    //!   every listed entry of that digest holds the build's rows; and otherwise `differs` with the first family
-    //!   in which the build differs from the first listed entry of that digest, in the file's order, that holds
-    //!   other rows, and with the side that holds it, `listed`,
-    //!   `printed`, `both` or `neither`. Two entries hold equal rows only family by family, in the read range and
-    //!   in the write range, over each family of the set in the set's order and then each further family either
-    //!   entry names; a family that one side alone holds is a difference, and so is a family of the set that
-    //!   neither holds, so two entries are equal only where each holds every family of the set. Under a
-    //!   `differs` line stands the row each side holds of that family, behind the side's name. A printed file
-    //!   that holds no build gets the one line `absent: the printed file states no build`.
-    //! - `compatible` reads each file as one build's own print through that module's `read`, which takes a whole
-    //!   set of the families through the set's constructor, and prints the two builds and then what the gate's
-    //!   rule (`kestrike::failover::rollout::compatible`) returns in each direction: `compatible`, or `refused`
-    //!   with the rule's refusal, which names the family. It says nothing of equality.
+    //! - `listed` prints each entry of the file as a set, in the file's order.
+    //! - `compare` takes each entry of the printed file in turn and prints one verdict behind its digest line:
+    //!   `absent` where the listed file holds no entry of that digest; `equal` where every listed entry of that
+    //!   digest holds the entry's rows; and otherwise `differs` with the first family in which the entry
+    //!   differs from the first listed entry of that digest, in the file's order, that holds other rows, and
+    //!   with the side that holds it, `listed`, `printed`, `both` or `neither`. Two entries hold equal rows
+    //!   only family by family, in the read range and in the write range, over each family of the set in the
+    //!   set's order and then each further family either entry names; a family that one side alone holds is a
+    //!   difference, and so is a family of the set that neither holds, so two entries are equal only where each
+    //!   holds every family of the set. Under a `differs` line stands the row each side holds of that family,
+    //!   behind the side's name. A printed file that holds no entry gets the one line
+    //!   `absent: the printed file states no build`.
     //!
-    //! Exit status: 0 where `listed` printed its file, where `compare` printed `equal` for each build of a
-    //! printed file that holds one or more, and where `compatible` printed `compatible` twice; 1 for another
-    //! verdict; 2 for a refused command line, a file that is no regular file, a file that cannot be read as
-    //! text of at most [`LIMIT`] bytes, a file its reader refuses and a report that cannot be written, at the
-    //! process's file size limit too, where no signal ends the run. Each word opens the files it is given for
-    //! reading and writes to its two standard streams alone. A word reads its files whole and refuses them
-    //! ahead of its first write, and then writes each entry or verdict as it decides it, so it holds no report:
-    //! a report that cannot be written can end 2 behind the lines that were.
+    //! `equal` holds the rows of two entries of one digest to each other and says nothing more: it shows
+    //! neither that the listed file is a release's whole list nor where either file came from. Whether two
+    //! builds' sets are compatible is the word `format-compare` of this program, over two files of one set
+    //! each; these two words say nothing of it.
+    //!
+    //! Exit status: 0 where `listed` printed its file and where `compare` printed `equal` for each entry of a
+    //! printed file that holds one or more; 1 for another verdict; 2 for a refused command line, a file that is
+    //! no regular file, a file that cannot be read as text of at most [`LIMIT`] bytes, a file its reader
+    //! refuses and a report that cannot be written, at the process's file size limit too, where no signal ends
+    //! the run. Each word opens the files it is given for reading and writes to its two standard streams
+    //! alone. A word reads its files whole and refuses them ahead of its first write, and then writes each
+    //! entry or verdict as it decides it, so it holds no report: a report that cannot be written can end 2
+    //! behind the lines that were.
 
     use std::ffi::{OsStr, OsString};
     use std::fs::{File, OpenOptions};
@@ -811,16 +807,17 @@ mod formats {
     use std::path::Path;
     use std::process::ExitCode;
 
+    use kestrike::failover::rollout::Family;
     use kestrike::failover::rollout::print::{self, Entry};
-    use kestrike::failover::rollout::{Family, compatible};
     use kestrike::failover::zone_loop::directory::MAX_HOSTS;
 
-    const USAGE: &str = "give formats listed <file>, formats compare <listed file> <printed file> or formats compatible <printed file> <printed file>";
+    const USAGE: &str =
+        "give formats listed <file> or formats compare <listed file> <printed file>";
 
     /// The most bytes of one file a word takes as text; it reads one byte more to tell a longer file. A release
     /// lists at most `MAX_HOSTS + 1` format sets, one for each host a directory lists and one for its target,
-    /// and a print of the set's families holds under 2 KiB, so a file of a release's whole list stands within
-    /// the bound: 8,390,656 bytes.
+    /// and a set of the families holds under 2 KiB, so a file of a release's whole list stands within the
+    /// bound: 8,390,656 bytes.
     const LIMIT: u64 = (MAX_HOSTS as u64 + 1) * 2048;
 
     /// What a word writes behind its files, which it has read and has not refused: it writes its report to the
@@ -856,7 +853,7 @@ mod formats {
         }
     }
 
-    /// The entries of the file of prints at `path`.
+    /// The entries of the file of sets at `path`.
     fn entries(path: &Path) -> Result<Vec<Entry>, String> {
         print::entries(&file(path)?).map_err(|refusal| format!("{path:?}: {refusal:?}"))
     }
@@ -912,7 +909,7 @@ mod formats {
             }
             let mut status = 0;
             for build in &printed {
-                let named = |entry: &&Entry| build.build.is_some() && entry.build == build.build;
+                let named = |entry: &&Entry| entry.digest == build.digest;
                 let same: Vec<&Entry> = listed.iter().filter(named).collect();
                 // The verdict other than `equal`, where the build has one.
                 let other = if same.is_empty() {
@@ -921,40 +918,9 @@ mod formats {
                     same.iter().find_map(|entry| difference(entry, build))
                 };
                 status |= u8::from(other.is_some());
-                let line = print::build_line(build.build.as_ref());
+                let line = build.digest_line();
                 writeln!(out, "{line} {}", other.as_deref().unwrap_or("equal"))?;
             }
-            Ok(status)
-        }))
-    }
-
-    fn compatible_both_ways(first: &Path, second: &Path) -> Verdict {
-        let own = |path: &Path| {
-            print::read(&file(path)?)
-                .map_err(|refusal| format!("{path:?} is no build's whole set: {refusal:?}"))
-        };
-        let ((first_build, first), (second_build, second)) = (own(first)?, own(second)?);
-        let mut report = format!(
-            "first {}\nsecond {}\n",
-            print::build_line(first_build.as_ref()),
-            print::build_line(second_build.as_ref())
-        );
-        let mut status = 0;
-        for (present, target, sets) in [
-            ("first", "second", (&first, &second)),
-            ("second", "first", (&second, &first)),
-        ] {
-            let result = match compatible(sets.0, sets.1) {
-                Ok(()) => "compatible".to_owned(),
-                Err(refusal) => {
-                    status = 1;
-                    format!("refused {refusal:?}")
-                }
-            };
-            report.push_str(&format!("present={present} target={target} {result}\n"));
-        }
-        Ok(Box::new(move |out| {
-            out.write_all(report.as_bytes())?;
             Ok(status)
         }))
     }
@@ -972,7 +938,6 @@ mod formats {
         let verdict = match (word.as_deref().and_then(OsStr::to_str), paths.as_slice()) {
             (Some("listed"), [file]) => listed(file),
             (Some("compare"), [listed, printed]) => compare(listed, printed),
-            (Some("compatible"), [first, second]) => compatible_both_ways(first, second),
             _ => Err(USAGE.to_owned()),
         };
         // The report goes out through a buffered writer over a duplicate of standard output, whose write returns
@@ -1271,7 +1236,7 @@ mod format_words {
 }
 
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
-  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare, build or formats runs that command in place of the scan
+  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare or formats runs that command in place of the scan
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
@@ -1301,7 +1266,6 @@ fn main() -> ExitCode {
         Some(
             "bind-record"
                 | "bind-starts"
-                | "build"
                 | "clock-probe"
                 | "clock-writer"
                 | "format-compare"
@@ -1342,21 +1306,6 @@ fn main() -> ExitCode {
         Some("clock-writer") => {
             args.next();
             clock_writer::run(args)
-        }
-        Some("build") => {
-            args.next();
-            match args.next() {
-                None => ExitCode::from(kestrike::failover::rollout::print::word()),
-                Some(_) => {
-                    // The refusal's line goes out behind the file size limit's signal taken as a write's error and
-                    // through the writer that does not panic, so a standard error that takes no byte changes no
-                    // status.
-                    if kestrike::soak::limits_as_errors().is_ok() {
-                        kestrike::soak::complain("kestrike-inspect: build takes no argument");
-                    }
-                    ExitCode::from(2)
-                }
-            }
         }
         Some("formats") => {
             args.next();

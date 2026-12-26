@@ -4744,15 +4744,17 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
     );
 }
 
-/// The one word `build` is selected behind the `SIGXFSZ` disposition, with no read of the selector and no start
-/// of a mode: the words' iterator finds the signal ignored at its first read, the selector and both modes panic
-/// where they are called, and the result is [`Selected::Build`]. A word behind `build` other than `--version`
-/// and `-V`, which select the version, is refused by that word, again with no selector read. A `selected`
-/// that read the selector ahead of the words, or ran a mode for the word, panics here.
+/// The one word `format-set` is selected behind the `SIGXFSZ` disposition, with no read of the selector and no
+/// start of a mode: the words' iterator finds the signal ignored at its first read, the selector and both
+/// modes panic where they are called, and the result is [`Selected::FormatSet`]. A word behind `format-set`
+/// other than `--version` and `-V`, which select the version, is refused by that word, again with no selector
+/// read, and the word `build` is refused as any word the program does not take. A `selected` that read the
+/// selector ahead of the words, or ran a mode for the word, panics here.
 #[test]
-fn the_word_build_is_selected_behind_the_sigxfsz_disposition_with_no_selector_read_and_no_mode() {
+fn the_word_format_set_is_selected_behind_the_sigxfsz_disposition_with_no_selector_read_and_no_mode()
+ {
     child(
-        "the_word_build_is_selected_behind_the_sigxfsz_disposition_with_no_selector_read_and_no_mode",
+        "the_word_format_set_is_selected_behind_the_sigxfsz_disposition_with_no_selector_read_and_no_mode",
         || {
             let ignored = || {
                 let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
@@ -4778,12 +4780,13 @@ fn the_word_build_is_selected_behind_the_sigxfsz_disposition_with_no_selector_re
                 );
                 result.map_err(|error| error.to_string())
             };
-            assert_eq!(read(&["build"]), Ok(Selected::Build));
+            assert_eq!(read(&["format-set"]), Ok(Selected::FormatSet));
             assert!(ignored(), "the word leaves SIGXFSZ ignored");
             assert_eq!(
-                read(&["build", "check"]),
+                read(&["format-set", "check"]),
                 Ok(Selected::Refused("check".to_owned()))
             );
+            assert_eq!(read(&["build"]), Ok(Selected::Refused("build".to_owned())));
         },
     );
 }

@@ -57,10 +57,10 @@ mod refusal {
         Ok(())
     }
 
-    /// A default build asked to serve, to initialize, for its build or for nothing exits 2 with the refusal
-    /// alone on standard error and nothing on standard output, and the empty state directory it was started
-    /// in, and named, stays empty. The four command lines a lab build answers, `init --config FILE`,
-    /// `reset --config FILE`, `build` and `run --config FILE --incarnation N --ended LABEL`, are
+    /// A default build asked to serve, to initialize, for its format set or for nothing exits 2 with the
+    /// refusal alone on standard error and nothing on standard output, and the empty state directory it was
+    /// started in, and named, stays empty. The four command lines a lab build answers, `init --config FILE`,
+    /// `reset --config FILE`, `format-set` and `run --config FILE --incarnation N --ended LABEL`, are
     /// among the invocations. The case observes the process's exit, its two streams and that directory; it
     /// reads no open the process makes. A process still running at [`DEADLINE`] is killed and fails the case.
     #[test]
@@ -82,7 +82,7 @@ mod refusal {
             &["owner", "init", named],
             &["init", "--config", named],
             &["reset", "--config", named],
-            &["build"],
+            &["format-set"],
             &serving,
             &["run"],
             &["--version"],
@@ -116,11 +116,11 @@ mod refusal {
         fs::remove_dir(&state).unwrap();
     }
 
-    /// The check of the refusal fails for a program that answers: one that prints a build line on standard
-    /// output and exits 0, the first line of what a build that compiled the word `build` outside the lab cfg
-    /// would print, one that prints the refusal and exits 0, one that prints a line on standard output beside
-    /// the refusal and one that prints a second line on standard error. Each stand-in is a shell that prints
-    /// the stated text, so the case shows that the check reads the status and both streams.
+    /// The check of the refusal fails for a program that answers: one that prints a form line on standard
+    /// output and exits 0, the first line of what a build that compiled the word `format-set` outside the lab
+    /// cfg would print, one that prints the refusal and exits 0, one that prints a line on standard output
+    /// beside the refusal and one that prints a second line on standard error. Each stand-in is a shell that
+    /// prints the stated text, so the case shows that the check reads the status and both streams.
     #[test]
     fn the_refusal_s_check_fails_for_a_program_that_answers_with_a_print_or_another_status() {
         let answer = |script: &str| {
@@ -135,8 +135,8 @@ mod refusal {
         assert_eq!(refused(&whole), Ok(()), "premise: the stand-in can refuse");
         for (violation, script, differs) in [
             (
-                "a program that prints a build line on standard output and exits 0",
-                "echo build=unread; exit 0",
+                "a program that prints a form line on standard output and exits 0",
+                "echo format-set=1; exit 0",
                 "the status is Some(0)",
             ),
             (
@@ -146,8 +146,8 @@ mod refusal {
             ),
             (
                 "a program that prints a line on standard output beside the refusal",
-                "printf %s \"$1\" >&2; echo build=unread; exit 2",
-                "standard output holds [98, 117, 105, 108, 100, 61, 117, 110, 114, 101, 97, 100, 10]",
+                "printf %s \"$1\" >&2; echo format-set=1; exit 2",
+                "standard output holds [102, 111, 114, 109, 97, 116, 45, 115, 101, 116, 61, 49, 10]",
             ),
             (
                 "a program that prints a second line on standard error",

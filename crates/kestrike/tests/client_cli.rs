@@ -45,11 +45,11 @@ use file_size_limit::capped;
 )]
 mod version;
 
-#[path = "support/build_word.rs"]
-mod build_word;
+#[path = "support/format_set_word.rs"]
+mod format_set_word;
 
-#[path = "support/build_refusal.rs"]
-mod build_refusal;
+#[path = "support/format_set_refusal.rs"]
+mod format_set_refusal;
 
 #[test]
 fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_every_step() {
@@ -66,7 +66,7 @@ fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_e
         &["serve", "--state", "--version"],
         &["check", "--state", "/nonexistent", "-V"],
         &["bogus", "--version"],
-        &["build", "--version"],
+        &["format-set", "--version"],
         &["stop", "-V", "--", "true"],
     ] {
         let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
@@ -460,7 +460,7 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
         vec!["stop".as_ref(), "--".as_ref(), "true".as_ref()],
         vec!["check".as_ref()],
         vec!["check".as_ref(), "--state".as_ref(), "state".as_ref()],
-        vec!["build".as_ref(), "--state".as_ref(), state],
+        vec!["format-set".as_ref(), "--state".as_ref(), state],
         vec![
             "check".as_ref(),
             "--state".as_ref(),
@@ -632,19 +632,25 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// `kestrike-client build` prints the program's own build and exits 0. The word addresses no client: the run
-/// is given no state directory and no mappings file, so it reads none and takes no lock. A word behind
-/// `build` other than `--version` and `-V`, which answer the version, ends 2 where the refusal's line cannot
-/// be written, on a device that takes no byte and at the process's file size limit. The runs start while no
-/// other case of the target forks a child, as each start of the program here does, so no child of theirs
-/// inherits a sibling case's lock descriptor.
+/// `kestrike-client format-set` prints the set the program's build declares, under the SHA-256 of its own
+/// file, and exits 0, and the inspector's `format-compare` reads the set. The word addresses no client: the
+/// run is given no state directory and no mappings file, so it reads none and takes no lock. A copy that may
+/// not read its own file prints no set and ends 2. A word behind `format-set` other than `--version` and
+/// `-V`, which answer the version, ends 2 where the refusal's line cannot be written, on a device that takes
+/// no byte and at the process's file size limit. The runs start while no other case of the target forks a
+/// child, as each start of the program here does, so no child of theirs inherits a sibling case's lock
+/// descriptor.
 #[test]
-fn build_prints_the_client_s_build_and_addresses_no_client() {
+fn format_set_prints_the_client_s_set_and_addresses_no_client() {
     alone(|| {
-        build_word::printed_digest(env!("CARGO_BIN_EXE_kestrike-client").as_ref());
-        build_refusal::ends_2_where_standard_error_takes_no_byte(
-            env!("CARGO_BIN_EXE_kestrike-client").as_ref(),
+        let client: &Path = env!("CARGO_BIN_EXE_kestrike-client").as_ref();
+        let set = format_set_word::printed_set(client, "kestrike-client");
+        format_set_word::read_by_format_compare(
+            env!("CARGO_BIN_EXE_kestrike-inspect").as_ref(),
+            &set,
         );
+        format_set_word::an_unread_executable_prints_no_set(client, "kestrike-client");
+        format_set_refusal::ends_2_where_standard_error_takes_no_byte(client);
     });
 }
 

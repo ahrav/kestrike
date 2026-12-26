@@ -11,7 +11,7 @@
 //! neither the state directory nor the store table. Cases run `process::verdict` over a volume listing of their
 //! own, in a process of its own; no case runs `fn verdict` here, whose listing calls the provider.
 //!
-//! `build` loads no configuration: it prints this program's own build through
+//! `format-set` loads no configuration: it prints the format set this program's build declares through
 //! `kestrike::failover::rollout::print::word`, reads no file a configuration names, and sends no request.
 
 use std::ffi::OsString;
@@ -20,7 +20,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use kestrike::failover::report::status::SCHEMA;
-use kestrike::failover::rollout::Family;
+use kestrike::failover::rollout::{Family, print};
 use kestrike::version::{self, Access, Format};
 use kestrike_reconciler::aws;
 use kestrike_reconciler::check::{self, Refused, Words};
@@ -94,7 +94,7 @@ fn main() -> ExitCode {
             };
             return ExitCode::from(install(&order));
         }
-        Command::Build => return ExitCode::from(kestrike::failover::rollout::print::word()),
+        Command::FormatSet => return ExitCode::from(print::word("kestrike-reconciler")),
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),

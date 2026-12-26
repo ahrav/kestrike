@@ -1,0 +1,195 @@
+//! What a program's word `format-set` owes, for the case of each program beside the inspector that has the
+//! word. A test target includes this file by path and gives [`printed_set`] the program it built.
+
+use std::fs::{self, File};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// The family rows of the set this build declares, written here from the set's own ranges: one row
+/// for each family in the set's order, the family by its variant's name, the read range ahead of the write
+/// range.
+pub fn declared_rows() -> String {
+    let set = kestrike::failover::rollout::FormatSet::current();
+    let row = |family: &kestrike::failover::rollout::Family| {
+        let versions = set.versions(*family);
+        let ((read_low, read_high), (write_low, write_high)) = (versions.reads, versions.writes);
+        format!("family={family:?} reads={read_low}-{read_high} writes={write_low}-{write_high}\n")
+    };
+    kestrike::failover::rollout::Family::ALL
+        .iter()
+        .map(row)
+        .collect()
+}
+
+/// The SHA-256 of the file at `path` as the host's `sha256sum` gives it for its standard input: 64 lowercase
+/// hexadecimal digits. The program is no code of this workspace, so the digest a program prints is held to
+/// another implementation than the one that made it.
+fn hashed(path: &Path) -> String {
+    let output = Command::new("sha256sum")
+        .stdin(File::open(path).unwrap())
+        .output()
+        .unwrap_or_else(|error| panic!("premise: sha256sum starts: {error}"));
+    assert!(output.status.success(), "premise: {output:?}");
+    let line = String::from_utf8(output.stdout).unwrap();
+    line.split(' ').next().unwrap().to_owned()
+}
+
+/// A new, empty directory of the helper's own, closed to other users, under the directory for temporary files,
+/// by a name `mkdtemp` chooses, so no reading of a clock and no count names it.
+fn working_directory() -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    let template = std::env::temp_dir().join("format-set-word-XXXXXX");
+    let mut template = template.into_os_string().into_vec();
+    template.push(0);
+    // SAFETY: `template` is this function's own buffer and ends with a NUL byte; `mkdtemp` writes the chosen
+    // name over its last six letters and keeps its length.
+    let made = unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) };
+    assert!(
+        !made.is_null(),
+        "premise: a new directory under the directory for temporary files: {}",
+        std::io::Error::last_os_error()
+    );
+    template.pop();
+    std::ffi::OsString::from_vec(template).into()
+}
+
+/// Starts `program` with the one word `format-set`, an empty environment and no standard input, and holds the
+/// run to the word's contract: exit status 0, nothing on standard error, and on standard output the form
+/// line, the digest line with the SHA-256 of `program`'s own file, as [`hashed`] gives it, and the rows of
+/// the set this build declares, with nothing behind them. A program that printed another file's digest, in
+/// the same 64 digits, fails the comparison. The reader of one set takes the text back as that digest and
+/// that set. A second run, on a standard output opened for reading alone, is held to exit status 2 and the
+/// line `<name>: format-set: writing the answer: ` with the kernel's error: a program that printed through
+/// the process's own handle, which reports such a write as done, would end 0 there. Both runs start in
+/// [`working_directory`], which holds no entry behind them: a word that made a file beside its set fails
+/// there. Returns the set's text.
+pub fn printed_set(program: &Path, name: &str) -> String {
+    let dir = working_directory();
+    let run = |unwritable: Option<File>| {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .current_dir(&dir)
+            .arg("format-set")
+            .stdin(Stdio::null());
+        if let Some(unwritable) = unwritable {
+            command.stdout(unwritable);
+        }
+        command.output().unwrap()
+    };
+    let unwritten = run(Some(File::open(program).unwrap()));
+    let output = run(None);
+    let left: Vec<_> = (fs::read_dir(&dir).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(
+        left.is_empty(),
+        "{program:?} left {left:?} in its working directory {dir:?}"
+    );
+    fs::remove_dir(&dir).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&unwritten.stderr),
+        format!("{name}: format-set: writing the answer: Bad file descriptor (os error 9)\n"),
+        "{program:?}"
+    );
+    assert_eq!(unwritten.status.code(), Some(2), "{program:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{program:?}: {stderr}");
+    assert_eq!(stderr, "", "{program:?}");
+    let set = String::from_utf8(output.stdout).unwrap();
+    let digest = hashed(program);
+    let expected = format!(
+        "format-set=1\nexecutable-sha256={digest}\n{}",
+        declared_rows()
+    );
+    assert_eq!(set, expected, "{program:?}");
+    let declared = kestrike::version::Declared::read(&set).unwrap_or_else(|refusal| {
+        panic!("{program:?}: the set's reader refuses the set: {refusal}")
+    });
+    let read: String = (declared.digest.iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(read, digest, "{program:?}");
+    assert_eq!(
+        declared.set,
+        kestrike::failover::rollout::FormatSet::current(),
+        "{program:?}"
+    );
+    set
+}
+
+/// Holds `set`, a text a program's `format-set` printed, to the inspector's comparing word: `inspector`,
+/// started as `format-compare` with a file of the text as the present set and as the target, exits 0 with
+/// the one line `compatible` and nothing on standard error. A set of another form than the inspector's own
+/// ends 2 there.
+pub fn read_by_format_compare(inspector: &Path, set: &str) {
+    let dir = working_directory();
+    let file = dir.join("set");
+    fs::write(&file, set).unwrap();
+    let output = Command::new(inspector)
+        .env_clear()
+        .args([
+            "format-compare".as_ref(),
+            "--present".as_ref(),
+            file.as_os_str(),
+        ])
+        .args(["--target".as_ref(), file.as_os_str()])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    fs::remove_file(&file).unwrap();
+    fs::remove_dir(&dir).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{set}: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "compatible\n");
+    assert_eq!(stderr, "");
+}
+
+/// A program that cannot read its own file prints no set and ends 2 with the line
+/// `<name>: format-set: reading /proc/self/exe failed: no set`: a copy of `program`, named `name`, that its
+/// owner may execute and not read. A child writes the copy: a descriptor that this process held open for
+/// writing could pass to a child of another case, and the kernel starts no file that is open for writing.
+/// Where the case's user opens such a file all the same, as the superuser does, or the scratch directory
+/// starts no program, the helper judges nothing, and it fails where `KESTRIKE_REQUIRE_BODY` is set, as a
+/// case whose body cannot run does.
+pub fn an_unread_executable_prints_no_set(program: &Path, name: &str) {
+    let dir = working_directory();
+    let copy = dir.join(name);
+    let copied = Command::new("/bin/cp").arg(program).arg(&copy).status();
+    assert!(copied.unwrap().success(), "the copy of the program");
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o111)).unwrap();
+    let ran = if File::open(&copy).is_ok() {
+        Err("the case's user opens a file it may only execute")
+    } else {
+        let started = Command::new(&copy)
+            .env_clear()
+            .arg("format-set")
+            .stdin(Stdio::null())
+            .output();
+        match started {
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                Err("the copy's directory starts no program")
+            }
+            ran => Ok(ran.unwrap()),
+        }
+    };
+    fs::remove_dir_all(&dir).unwrap();
+    let output = match ran {
+        Ok(output) => output,
+        Err(reason) => {
+            assert!(
+                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+            );
+            eprintln!("not run: {reason}");
+            return;
+        }
+    };
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "", "{name}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("{name}: format-set: reading /proc/self/exe failed: no set\n")
+    );
+}

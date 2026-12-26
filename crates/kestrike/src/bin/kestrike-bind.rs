@@ -5,16 +5,18 @@
 //!
 //! Argument parsing precedes the privilege check.
 //!
-//! The tool exits 0 where `--help` printed the help text or a bind or a
-//! release completed, 2 for a usage refusal, and 1 for every other refusal
-//! or failure, including a failed help write. A failed diagnostic or
+//! The tool exits 0 where `--help` printed the help text, `format-set`
+//! printed its set or a bind or a release completed, 2 for a usage refusal
+//! and for a `format-set` that printed no set whole, and 1 for every other
+//! refusal or failure, including a failed help write. A failed diagnostic or
 //! verdict write preserves the exit status.
 //!
-//! `build`, as the first argument alone, prints this program's own build, the SHA-256 of its executable and
-//! the format set it declares, as `kestrike::failover::rollout::print` states the text, and exits 0, or 1
-//! where the executable could not be read or the print could not be written. It needs no privilege, reads no
-//! state directory and changes nothing; a word behind it is a usage refusal, with status 2, except `--version`
-//! and `-V`, which answer the version.
+//! `format-set`, as the first argument alone, prints the format set this build declares under the SHA-256 of
+//! this program's own executable, in the form `kestrike-inspect format-set` prints its own
+//! (`kestrike::failover::rollout::print::word`), and exits 0, or 2 with no set where the executable could not be
+//! read and 2 where the set could not be written. It needs no privilege, reads no state directory and changes
+//! nothing; a word behind it is a usage refusal, with status 2, except `--version` and `-V`, which answer the
+//! version.
 //!
 #![doc = include_str!("../../help/kestrike-bind.md")]
 
@@ -1616,13 +1618,13 @@ fn main() -> ExitCode {
         return ExitCode::from(version::answer("kestrike-bind", REVISION, &FORMATS));
     }
     let mut args = words.into_iter().peekable();
-    // The word `build` stands as the first argument; every other command line names a bind or a release.
+    // The word `format-set` stands as the first argument; every other command line names a bind or a release.
     match args.peek().and_then(|word| word.to_str()) {
-        Some("build") => {
+        Some("format-set") => {
             args.next();
             match args.next() {
-                None => ExitCode::from(kestrike::failover::rollout::print::word()),
-                Some(_) => usage("build takes no argument"),
+                None => ExitCode::from(kestrike::failover::rollout::print::word("kestrike-bind")),
+                Some(_) => usage("format-set takes no argument"),
             }
         }
         _ => bound(args),
@@ -4281,8 +4283,8 @@ mod tests {
             "usage(\"--wc-manifest is required\")",
         ),
         (
-            "`build takes no argument`",
-            "usage(\"build takes no argument\")",
+            "`format-set takes no argument`",
+            "usage(\"format-set takes no argument\")",
         ),
         (
             "`the help text: <error>`",

@@ -140,13 +140,13 @@ pub fn limits_as_errors() -> std::io::Result<()> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Selected<T> {
     Ran(T),
-    /// `Version` takes precedence over `Help`, `Build` and `Refused`.
+    /// `Version` takes precedence over `Help`, `FormatSet` and `Refused`.
     Version,
     /// `Help` requires `words` to contain exactly `--help` or `-h` as its sole element.
     Help,
-    /// `Build` requires `words` to contain exactly `build` as its sole element.
-    Build,
-    /// `Refused` stores a lossy string conversion of the second word if the first is `--help`, `-h` or `build`,
+    /// `FormatSet` requires `words` to contain exactly `format-set` as its sole element.
+    FormatSet,
+    /// `Refused` stores a lossy string conversion of the second word if the first is `--help`, `-h` or `format-set`,
     /// and of the first word otherwise.
     Refused(String),
 }
@@ -174,8 +174,8 @@ pub fn selected<T>(
     };
     let word = if first == "--help" || first == "-h" {
         Some(Selected::Help)
-    } else if first == "build" {
-        Some(Selected::Build)
+    } else if first == "format-set" {
+        Some(Selected::FormatSet)
     } else {
         None
     };

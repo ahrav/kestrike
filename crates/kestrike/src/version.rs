@@ -156,7 +156,12 @@ pub const SET_FORM: u32 = 1;
 
 pub const SET_BYTES: u64 = 64 * 1024;
 
-const DIGEST: &str = "executable-sha256=";
+pub(crate) const DIGEST: &str = "executable-sha256=";
+
+/// The first line of a set of form [`SET_FORM`], with no line feed.
+pub(crate) fn form_line() -> String {
+    format!("format-set={SET_FORM}")
+}
 
 pub fn set_text(digest: &[u8; 32]) -> String {
     let mut text = format!("format-set={SET_FORM}\n{DIGEST}");
@@ -219,7 +224,7 @@ fn range(text: &str) -> Option<(u32, u32)> {
     Some((bound(low)?, bound(high)?))
 }
 
-fn row(line: &str) -> Option<(&str, Versions)> {
+pub(crate) fn row(line: &str) -> Option<(&str, Versions)> {
     let (name, ranges) = line.strip_prefix("family=")?.split_once(" reads=")?;
     let (reads, writes) = ranges.split_once(" writes=")?;
     let versions = Versions {
@@ -229,7 +234,7 @@ fn row(line: &str) -> Option<(&str, Versions)> {
     Some((name, versions))
 }
 
-fn digest(text: &str) -> Option<[u8; 32]> {
+pub(crate) fn digest(text: &str) -> Option<[u8; 32]> {
     let mut digest = [0; 32];
     if text.len() != 2 * digest.len() {
         return None;
@@ -254,7 +259,7 @@ impl Declared {
         let lines = text.strip_suffix('\n').ok_or(SetRefusal::Cut)?.split('\n');
         let mut lines = (1usize..).zip(lines);
         let form = lines.next().map_or("", |(_, line)| line);
-        if form != format!("format-set={SET_FORM}") {
+        if form != form_line() {
             return Err(SetRefusal::Form(form.to_owned()));
         }
         let digest = (lines.next())
