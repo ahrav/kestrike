@@ -213,7 +213,8 @@ impl Domain {
 /// reads the incarnation written with it.
 #[derive(Debug)]
 pub(crate) struct PendingMark {
-    /// The victim's slot, or [`MARK_NONE`].
+    /// The victim's slot, or [`MARK_NONE`]. [`MARK_EXPIRED`] identifies a
+    /// pending expiry mark.
     pub slot: AtomicU64,
     pub incarnation: AtomicU32,
 }
