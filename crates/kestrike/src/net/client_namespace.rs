@@ -178,6 +178,8 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         self.wires.leave(left);
     }
 
+    #[cold]
+    #[inline(never)]
     pub(super) fn answer(&mut self, session: Admitted, header: &Header) {
         if self.wires.answer(session, header) {
             self.releases.mark_left(self.table.slots());

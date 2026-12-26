@@ -68,8 +68,6 @@ use super::slot_index::{Marks, Timers};
 
 const PARKED: u8 = 1;
 const ARMED: u8 = 2;
-const REFUSED: u8 = 1;
-const SETTLED: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UploadConfig {
@@ -1057,7 +1055,7 @@ impl<'a> UploadCore<'a> {
         };
         let retry_us = self.config.retry_us;
         let settled = !upload.undecided();
-        let mut after = u8::from(settled) * SETTLED;
+        let mut follows = false;
         match (header.kind, upload.phase) {
             _ if settled && !matches!(header.kind, Kind::PutResult | Kind::PutError) => {
                 return false;
@@ -1129,17 +1127,21 @@ impl<'a> UploadCore<'a> {
                 if upload.fits(header) =>
             {
                 upload.decide(UploadOutcome::Published);
+                follows = settled;
                 #[cfg(test)]
                 {
                     self.results += 1;
                 }
             }
             (Kind::PutError, phase) => match Status::from_wire(header.status) {
-                Some(Status::UnknownOutcome) => upload.decide(UploadOutcome::Unknown),
+                Some(Status::UnknownOutcome) => {
+                    upload.decide(UploadOutcome::Unknown);
+                    follows = settled;
+                }
                 Some(_) if phase != Phase::Begin && header.allocation == 0 => return false,
                 Some(status) => {
                     upload.decide(UploadOutcome::Failed(status));
-                    after |= u8::from(status == Status::RequestPressure) * REFUSED;
+                    follows = settled || status == Status::RequestPressure;
                 }
                 None => return false,
             },
@@ -1160,27 +1162,19 @@ impl<'a> UploadCore<'a> {
                 PARKED * u8::from(Self::release(&mut self.slots, &mut self.free, upload));
         }
         self.mark_data(id.slot(), upload);
-        if after != 0 {
-            self.follow(requests, session, header, after);
+        if follows {
+            Self::follow(requests, session, header);
         }
         true
     }
 
     #[cold]
-    fn follow(
-        &mut self,
-        requests: &mut ClientRequests<'_>,
-        session: Admitted,
-        header: &Header,
-        after: u8,
-    ) {
-        if after & REFUSED != 0 {
+    fn follow(requests: &mut ClientRequests<'_>, session: Admitted, header: &Header) {
+        if header.kind == Kind::PutError && header.status == Status::RequestPressure as u16 {
             requests.mark_refused(session.peer, header.request);
             requests.refused(session.peer);
         }
-        if after & SETTLED != 0 {
-            requests.settle(session, header);
-        }
+        requests.settle(session, header);
     }
 
     /// Decides each upload whose deadline or retries ran out, makes due each one whose retry timer fired, and frees the source slots each upload no longer needs.
