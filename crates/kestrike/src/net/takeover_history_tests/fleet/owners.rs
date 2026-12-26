@@ -35,7 +35,7 @@ use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::host::fencer::{Admitted, Connect};
 use crate::host::incarnation::{Begun, Single};
 use crate::host::link::Run;
-use crate::host::recover_reach_tests::{admission_of, compared, mapped_at};
+use crate::host::recover_reach_tests::{compared, mapped_at};
 use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
 use crate::storage::SpdkAttachError;
@@ -193,7 +193,7 @@ fn device(cell: &Cell, pair: Pair) -> (Reserving, SimControl) {
         return (disk, control);
     }
     control.state_single_reach(pair, cell.reach);
-    (disk.unlimited(), control)
+    (disk.without_reservations(), control)
 }
 
 /// What an incarnation is started with: the fleet's round, the run its supervisor's core gave it, the exit
@@ -307,24 +307,24 @@ where
         true => Err(ConnectError::Attach(SpdkAttachError::Connect)),
         false => Ok((disk, pair)),
     };
-    let of = (cell, of);
     if cell.reach == Reach::Shared {
         let device = (connect, None, control);
-        return incarnate_over(of, started, grounds, client, sources, device);
+        return incarnate_over((cell, of), started, grounds, client, sources, device);
     }
     let mapped = NvmeBinding {
         volume: cell.placement.volume.as_str().to_owned(),
         ..mapped_at(cell.reach)
     };
     let _supplied = crate::storage::device::assume_supplies(mapped.kind);
-    let entry = mapped.clone();
     let single = Single {
         mapped,
-        admit: Box::new(move |_| Ok(admission_of(entry.clone()))),
+        admit: Box::new(|_| {
+            unreachable!("an owner of single reach restarts, and only a fresh sequence admits")
+        }),
     };
     let connect = Admitted(move |_| connect().map(|(disk, pair)| (disk, pair, compared())));
     let device = (connect, Some(single), control);
-    incarnate_over(of, started, grounds, client, sources, device)
+    incarnate_over((cell, of), started, grounds, client, sources, device)
 }
 
 fn incarnate_over<'w, S, L, R, K, C>(

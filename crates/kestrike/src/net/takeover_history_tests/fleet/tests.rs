@@ -4580,7 +4580,7 @@ fn a_fresh_activation_retries_only_over_the_replacement_and_owner_it_installed()
 }
 
 /// Commits `record` as the next version of its shard's stored record.
-fn commit_shard(fleet: &Fleet<'_>, record: &ShardRecord) {
+pub(super) fn commit_shard(fleet: &Fleet<'_>, record: &ShardRecord) {
     let key = Key::Shard(record.shard);
     let stored = (fleet.store.0.borrow().current(&key).cloned()).expect("a stored record");
     let write = Write::Exact {

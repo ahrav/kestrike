@@ -101,6 +101,26 @@ fn control_a_silent_single_host_shard_fails_the_settle_verdict() {
 }
 
 #[test]
+#[should_panic(expected = "took a reservation command")]
+fn control_a_report_over_a_single_host_device_that_logged_a_reservation_command_panics() {
+    let config = Config::reaches(1);
+    driven(
+        &config,
+        (&[0], &[]),
+        |_| {},
+        |driven| {
+            let cell = &driven.fleet.cells[0];
+            let register = crate::storage::ReservationCommand::Register { new: cell.pair.key };
+            let mut table = cell.world.reservation.borrow_mut();
+            table.log.push(register);
+            table.issuers.push(cell.pair);
+            drop(table);
+            driven.judged()
+        },
+    );
+}
+
+#[test]
 fn a_single_host_shard_is_served_only_inside_its_record_window() {
     for at in 0..2 {
         let config = Config::reaches(1);

@@ -5061,6 +5061,7 @@
             "net::takeover_history_tests::fleet::planned_handoff_tests::control_the_release_rule_reads_only_an_acquired_takeover_of_the_shard_by_its_target_between_admission_and_release",
             "net::takeover_history_tests::fleet::planned_handoff_tests::control_the_loop_s_read_of_the_restart_ahead_of_the_fenced_takeover_leaves_the_unread_takeover_witness_missing_and_each_clause_has_its_control",
             "net::takeover_history_tests::fleet::reaches_tests::a_single_host_shard_is_served_only_inside_its_record_window",
+            "net::takeover_history_tests::fleet::reaches_tests::control_a_report_over_a_single_host_device_that_logged_a_reservation_command_panics",
             "net::takeover_history_tests::fleet::reaches_tests::control_a_silent_single_host_shard_fails_the_settle_verdict",
             "net::takeover_history_tests::fleet::reaches_tests::control_a_withheld_renewal_leaves_a_single_host_shard_down_with_a_blocker",
             "net::takeover_history_tests::fleet::reaches_tests::owners_of_each_reach_restart_warm_and_no_single_host_device_takes_a_reservation_command",

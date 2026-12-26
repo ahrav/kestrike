@@ -593,9 +593,7 @@ impl Reserving {
         }
     }
 
-    /// In unlimited mode, `reservation_limits` returns `None` and `admit_medium` forwards the caller's gate to
-    /// `inner.admit_medium`.
-    pub(crate) fn unlimited(self) -> Self {
+    pub(crate) fn without_reservations(self) -> Self {
         Self {
             limits: None,
             ..self
