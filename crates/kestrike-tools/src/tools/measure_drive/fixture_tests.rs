@@ -1,12 +1,14 @@
 //! The fixtures of the driver's cases refuse what would let a case hang or pass for the wrong
 //! reason. Each case here calls a fixture the way a driver or a case calls it: the rig's bound on
 //! a driver's offers, turns and clock reads, its refusal of a token that names two requests, the
-//! turns it holds a decision back for, and its refusal to read its records against the stamps of
-//! a file that stands on another clock.
+//! turns it holds a decision back for, its refusal to read its records against the stamps of a
+//! file that stands on another clock, and what the reader of a samples file refuses: a phase
+//! that opens over an open one, and a `closed` line that the three phases of rows, each with its
+//! end, and the read-back's two lines do not stand ahead of.
 
 use std::io::Write;
 
-use super::support_tests::{CALLS, Change, Rig};
+use super::support_tests::{CALLS, Case, Change, File, Rig};
 use super::{Admission, Bound, Client, Phase, TURN_US};
 
 /// A driver that waits on the clock makes no offer and takes no turn. The rig's bound holds a
@@ -73,4 +75,45 @@ fn control_the_rig_s_gets_are_not_read_in_a_span_of_a_file_whose_bounds_moved_th
     rig.bound_us = 7;
     rig.bound(Phase::Load, Bound::Begin);
     rig.gets_in(&(0..TURN_US));
+}
+
+/// The file of a run that closed, less each line `dropped` takes.
+fn without(dropped: impl Fn(&str) -> bool) -> String {
+    let file = Case::new().closes(&mut Rig::default());
+    let kept = file.lines.iter().filter(|line| !dropped(line));
+    kept.map(|line| format!("{line}\n")).collect()
+}
+
+/// The reader of a samples file takes a `closed` line behind the three phases of rows alone,
+/// each with its end: a file whose saturation holds no closing line is no file of a closed run.
+#[test]
+#[should_panic(expected = "the three phases a closed run ended")]
+fn control_the_reader_refuses_a_closed_line_behind_a_phase_with_no_end_line() {
+    let text = without(|line| line.starts_with("{\"phase\":\"saturation\",\"end_us\":"));
+    File::read(&text);
+}
+
+/// And behind the read-back's two lines alone.
+#[test]
+#[should_panic(expected = "a closed run's read-back")]
+fn control_the_reader_refuses_a_closed_line_with_no_read_back_ahead_of_it() {
+    let text = without(|line| line.starts_with("{\"phase\":\"read_back\","));
+    File::read(&text);
+}
+
+/// A phase opens only where none stands open: the steady phase does not open over a load with
+/// no closing line.
+#[test]
+#[should_panic(expected = "a phase opens over an open one")]
+fn control_the_reader_refuses_a_phase_that_opens_over_an_open_phase_of_rows() {
+    let text = without(|line| line.starts_with("{\"phase\":\"load\",\"end_us\":"));
+    File::read(&text);
+}
+
+/// Nor the saturation over a read-back with no closing line.
+#[test]
+#[should_panic(expected = "a phase opens over an open one")]
+fn control_the_reader_refuses_a_phase_that_opens_over_an_open_read_back() {
+    let text = without(|line| line.starts_with("{\"phase\":\"read_back\",\"end_us\":"));
+    File::read(&text);
 }

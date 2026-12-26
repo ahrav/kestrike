@@ -716,9 +716,12 @@ pub(super) struct Edge {
 }
 
 /// A samples file: its lines, its phases and its opening and closing lines. The first line is
-/// the header, a `closed` or a `failed` line stands last alone, and every other line is a row
-/// or opens or closes a phase or the read-back. An opening or closing line holds its word, its
-/// stamp, `counters`, `handle_counters` and, as its last member or not at all, `poll_turns`.
+/// the header, and every other line but a last line is a row or opens or closes a phase or the
+/// read-back; a phase opens only where none stands open. A `closed` or a `failed` line, where
+/// the file holds one, is its last line: a run that stopped on its client's interface, at its
+/// budget or at a write leaves neither. A `closed` line stands behind the three phases of rows,
+/// each with its end, and the read-back's two lines. An opening or closing line holds its word,
+/// its stamp, `counters`, `handle_counters` and, as its last member or not at all, `poll_turns`.
 pub(super) struct File {
     pub(super) lines: Vec<String>,
     pub(super) spans: Vec<Span>,
@@ -769,6 +772,11 @@ impl File {
                     panic!("{line} states no counters");
                 };
                 let handle = handle.iter();
+                // A phase opens only where none stands open, the read-back among the phases.
+                let read_back = edges.last().filter(|edge| edge.phase == "read_back");
+                let open = read_back.is_some_and(|edge| !edge.closes)
+                    || spans.last().is_some_and(|span| span.end_us.is_none());
+                assert!(closes || !open, "a phase opens over an open one: {line}");
                 edges.push(Edge {
                     phase: string(name),
                     closes,
@@ -798,9 +806,21 @@ impl File {
                     _ => panic!("{line} is no phase line"),
                 }
             } else {
-                let closes = member(&value, "closed").or(member(&value, "failed"));
-                let last = closes.is_some() && at + 1 == lines.len();
+                let closed = member(&value, "closed").is_some();
+                let last = closed || member(&value, "failed").is_some();
+                let last = last && at + 1 == lines.len();
                 assert!(last, "line {at} is no line of a samples file there: {line}");
+                if closed {
+                    let phases = spans.iter();
+                    let phases: Vec<(&str, bool)> = phases
+                        .map(|span| (span.name.as_str(), span.end_us.is_some()))
+                        .collect();
+                    let whole = [("load", true), ("steady", true), ("saturation", true)];
+                    assert_eq!(phases, whole, "the three phases a closed run ended");
+                    let read_back = edges.iter().filter(|edge| edge.phase == "read_back");
+                    let read_back: Vec<bool> = read_back.map(|edge| edge.closes).collect();
+                    assert_eq!(read_back, [false, true], "a closed run's read-back");
+                }
             }
         }
         File {
