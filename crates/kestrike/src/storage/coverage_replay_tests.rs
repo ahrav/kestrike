@@ -1396,8 +1396,8 @@ fn a_page_that_repeats_an_entry_reads_as_no_model_value() {
 }
 
 /// A trace that ends behind a cover's apply or reject and ahead of its reply agrees to its end, and nothing of it runs
-/// again there. One that gives a fence request a second apply in its reply's place is refused at that state, and so is
-/// one that takes a re-read of one kind as the other.
+/// again there. One that gives a fence request a second apply in its reply's place is refused at that state, and so are
+/// one that takes a re-read of one kind as the other and one that ends inside a fence call.
 #[test]
 fn a_decided_request_waits_for_its_reply() {
     for name in ["successorRefusesAckedFill", "saturateAfterReject"] {
@@ -1430,6 +1430,13 @@ fn a_decided_request_waits_for_its_reply() {
         let refused = driven(name, &other, Driver::Faithful).err().unwrap();
         assert_eq!(refused, format!("state {at}: {error}"), "{name}");
     }
+    let unsent = "a fence write that the trace does not take";
+    for (steps, error) in [(1, unsent), (2, unasked)] {
+        let cut = edited("newerFenceWithdraws", |trace| cut(trace, steps));
+        let refused = driven("newerFenceWithdraws", &cut, Driver::Faithful);
+        let error = format!("state {}: {error}", steps + 1);
+        assert_eq!(refused.err().unwrap(), error);
+    }
 }
 
 /// A read put into the store's log fails at the step that reads next, or beside the calls of the state reached. A
@@ -1444,9 +1451,13 @@ fn a_further_read_or_another_withdrawal_fails_at_its_state() {
         let _ = replay.requests.clone().read(&Key::Page(shard(), 1));
         replay
     };
-    for (name, at) in [(NEWER, 0), (NEWER, 3), ("coverLosesToSuccessorFence", 15)] {
-        let read = reached(name, at).through(usize::MAX).err().unwrap();
-        assert_eq!(read, format!("state {}: read of page 0", at + 1), "{name}");
+    for (name, at, error) in [
+        (NEWER, 0, "state 1: read of page 0"),
+        (NEWER, 3, "state 4: read of page 0"),
+        ("coverLosesToSuccessorFence", 15, "state 16: read of page 0"),
+    ] {
+        let read = reached(name, at).through(usize::MAX);
+        assert_eq!(read.err().unwrap(), error, "{name}");
     }
     let mut last = reached(NEWER, 4);
     let beside = "state 4: a request beside the calls";
