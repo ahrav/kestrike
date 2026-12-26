@@ -1234,24 +1234,24 @@ const SPLIT: Manifest = Manifest {
     body_len: PUT_TOTAL - 100,
 };
 
-/// The foreign manifest of the oversize tests: 5 fragments, so an ACK index of 4 and grant of 5 fit it and exceed the prepared count of 3.
+/// The foreign manifest of the oversize tests: 5 fragments, so an ACK grant of 5 fits it and exceeds the prepared count of 3.
 const WIDER: Manifest = Manifest {
     allocation: PUT_SERIAL,
     metadata_len: 0,
     body_len: 5 * 8192,
 };
 
-/// A foreign manifest that keeps the prepared body and adds 100 metadata bytes: 4 fragments, so an ACK index and grant of 4 fit it and exceed the prepared count of 3.
+/// A foreign manifest that keeps the prepared body and adds 100 metadata bytes: 4 fragments, so an ACK grant of 4 fits it and exceeds the prepared count of 3.
 const TAILED: Manifest = Manifest {
     allocation: PUT_SERIAL,
     metadata_len: 100,
     body_len: PUT_TOTAL,
 };
 
-/// Sets an ACK's receipt index to 4 and its grant to its own count for a reply naming a foreign count, and both to 3 for the prepared manifest.
+/// Sets an ACK's receipt index to 3, which an upload that sent its three fragments takes, and its grant to its own count for a reply naming a foreign count and to 3 for the prepared manifest. The shape alone then tells the two replies apart: a foreign reply that passed the shape check would raise the grant past the prepared count.
 fn oversize(reply: &mut Header) {
     let foreign = reply.count != PUT_TOTAL.div_ceil(8192);
-    reply.index = if foreign { 4 } else { 3 };
+    reply.index = 3;
     reply.grant = if foreign { reply.count } else { 3 };
 }
 

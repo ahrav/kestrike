@@ -371,7 +371,7 @@ fn sent(core: &mut UploadCore<'_>, requests: &mut ClientRequests<'_>, now_us: u6
     kinds
 }
 
-fn reply(
+pub(super) fn reply(
     id: RequestId,
     requests: &ClientRequests<'_>,
     kind: Kind,
@@ -557,16 +557,17 @@ fn a_reply_naming_another_key_is_ignored() {
         Err(SupplyRefused::NotReady),
         "a READY for another key opens nothing"
     );
-    let foreign = reply(id, &requests, Kind::PutResult, |reply| reply.key = key(7));
-    assert!(!core.receive(&mut requests, SESSION, &foreign, 50));
-    assert_eq!(core.outcome(&requests, id), None);
     let ready = reply(id, &requests, Kind::PutReady, |_| {});
-    assert!(core.receive(&mut requests, SESSION, &ready, 60));
+    assert!(core.receive(&mut requests, SESSION, &ready, 50));
     assert_eq!(
         core.supply(&mut requests, id, 0, &[0; 8192]),
         Err(SupplyRefused::Slots),
         "the matching READY opens input, which this slotless core then refuses for space"
     );
+    // A ready upload takes the RESULT that names its key, so the key alone turns this one away.
+    let foreign = reply(id, &requests, Kind::PutResult, |reply| reply.key = key(7));
+    assert!(!core.receive(&mut requests, SESSION, &foreign, 60));
+    assert_eq!(core.outcome(&requests, id), None);
 }
 
 /// After AUTHORITY binds a serial, a serial-0 refusal may answer an earlier BEGIN, so the bound attempt keeps waiting for its own terminal. That holds for the refusal's status whatever it is, `UnknownOutcome` apart: a table-pressure refusal and the `ConflictingRequest` the owner answers a frame that conflicts with its record both decide nothing.
@@ -1587,8 +1588,6 @@ struct Modeled {
     count: u32,
     total: usize,
     base: u32,
-    /// How many fragments from fragment 0 a send took with no gap: a send takes each fragment at its supply, so the run of supplied indexes from this count on extends it.
-    sent: u32,
     received: bool,
     decided: bool,
     supplied: Vec<u32>,
@@ -1713,7 +1712,6 @@ fn source_slots_keep_every_live_fragment_under_random_schedules() {
                         count,
                         total,
                         base: 0,
-                        sent: 0,
                         received: false,
                         decided: false,
                         supplied: Vec::new(),
@@ -1783,9 +1781,6 @@ fn source_slots_keep_every_live_fragment_under_random_schedules() {
                         let base = upload.base;
                         upload.supplied.retain(|&at| at >= base);
                         upload.supplied.push(index);
-                        while upload.supplied.contains(&upload.sent) {
-                            upload.sent += 1;
-                        }
                         if live + parked + 1 == SLOTS {
                             last = Some(upload.tag);
                         }
@@ -1800,8 +1795,8 @@ fn source_slots_keep_every_live_fragment_under_random_schedules() {
                         reply.grant = index + 9;
                     });
                     let accepted = core.receive(&mut requests, SESSION, &ack, step);
-                    // A full receipt keeps taking ACKs: each one proves the owner live while the RESULT is awaited. No upload takes a receipt above the fragments it sent with no gap.
-                    assert_eq!(accepted, !upload.decided && index <= upload.sent);
+                    // A full receipt keeps taking ACKs: each one proves the owner live while the RESULT is awaited. No upload takes a receipt above the fragments it sent with no gap, which end at its wanted index, since a send takes each fragment at its supply.
+                    assert_eq!(accepted, !upload.decided && index <= upload.wanted());
                     if accepted {
                         upload.base = upload.base.max(index);
                         upload.received = upload.base >= upload.count;

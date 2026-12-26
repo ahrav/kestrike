@@ -14,21 +14,21 @@
 //!   session still settles an upload its deadline or resends ended
 //!   `Unknown`; every other outcome is final.
 //! - Replies a conforming owner sends. The owner receipts only fragments it
-//!   received and publishes only an upload whose every fragment it consumed,
-//!   so the client takes no receipt and no result that its own sends rule
-//!   out. A fragment counts as sent once a send took its PUT DATA frame; a
-//!   report that the transport left that frame unsent takes the count back,
-//!   unless an earlier send of the fragment stood. Each upload counts the
-//!   fragments that count as sent from fragment 0 upward without a gap, and a
-//!   PUT ACK whose receipt index is above that count is dropped. A PUT RESULT
-//!   that meets a `Prepared` upload of one fragment or more, which has sent
-//!   none, is dropped too; an upload of no fragment publishes from
-//!   `Prepared`. A dropped frame changes nothing of the upload, so a later
-//!   frame the owner could send is taken. The count runs high, never low, for
-//!   a frame a send took that then failed to encode or led a failed transport
-//!   call: no report returns such a frame, and its fragment goes out again at
-//!   the next retry. These checks refuse a reply the upload's own sends rule
-//!   out; they do not prove an owner's claim of publication.
+//!   received, and it can have published from `Prepared` only an upload of no
+//!   fragment, so the client drops two frames that its own sends rule out. A
+//!   fragment counts as sent once a send took its PUT DATA frame; a report
+//!   that the transport left that frame unsent takes the count back, unless
+//!   an earlier send of the fragment stood. Each upload counts the fragments
+//!   that count as sent from fragment 0 upward without a gap, and a PUT ACK
+//!   whose receipt index is above that count is dropped. A PUT RESULT that
+//!   meets a `Prepared` upload of one fragment or more, which has sent none,
+//!   is dropped too; an upload of no fragment publishes from `Prepared`, and
+//!   a PUT RESULT in `Ready` or `Received` publishes whatever the count. A
+//!   dropped frame changes nothing of the upload, so a later frame the owner
+//!   could send is taken. The count runs high, never low, for a frame a send
+//!   took that then failed to encode or led a failed transport call: no
+//!   report returns such a frame, and its fragment goes out again at the
+//!   next retry. The two checks do not prove an owner's claim of publication.
 //! - Time to live. The owner adds `ttl_ms` to its storage clock and keeps the
 //!   expiry in whole seconds, rounded down, so the object may expire up to a
 //!   second before `ttl_ms` alone would put it. `prepare` refuses a zero
@@ -177,8 +177,8 @@ pub struct Upload {
     serial: u64,
     shape: Option<Shape>,
     base: u32,
-    /// How many fragments, from fragment 0 upward and without a gap, count as sent: a send took each one's DATA frame, and no report of a first send left unsent took that back. A PUT ACK is taken only at or below it. It stands here, since the slots below the receipt base free and hold other fragments, and falls only where a first send is reported unsent.
-    sent: u32,
+    /// How many fragments, from fragment 0 upward and without a gap, count as sent: a send took each one's DATA frame, and no report of a first send left unsent took that back. A PUT ACK is taken only at or below it, so the receipt base never passes it: a canonical READY carries receipt index 0. It stands here, since the slots below the receipt base free and hold other fragments, and falls only where a first send is reported unsent.
+    sent_prefix: u32,
     /// The fragment count the owner's last READY or ACK admitted; a held fragment at or past it waits for a higher grant.
     grant: u32,
     cancelled: bool,
@@ -317,7 +317,7 @@ impl Upload {
 /// Whether a held fragment counts as sent, and whether a report that the transport left its DATA frame unsent takes that back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sent {
-    /// No send took the fragment's frame, or the batch of its only send reported the frame unsent.
+    /// No send took the fragment's frame, or a report named every send that did unsent.
     No,
     /// One send took the frame. The report of that send's batch may still name the frame unsent, which takes the count back.
     First,
@@ -586,7 +586,7 @@ impl<'a> UploadCore<'a> {
                 serial: 0,
                 shape: None,
                 base: 0,
-                sent: 0,
+                sent_prefix: 0,
                 grant: 0,
                 cancelled: false,
                 abandoned: false,
@@ -1031,18 +1031,19 @@ impl<'a> UploadCore<'a> {
         };
         // The count passes this fragment where it is the next one, and behind it each sent fragment that follows with no gap.
         let mut next = Some(at);
-        while let Some(held) = next.map(|at| &self.slots[at as usize]) {
-            if held.index() != upload.sent || held.sent == Sent::No {
+        while let Some(here) = next {
+            let held = &self.slots[here as usize];
+            if held.index() != upload.sent_prefix || held.sent == Sent::No {
                 break;
             }
-            upload.sent += 1;
+            upload.sent_prefix += 1;
             next = held.next;
         }
         upload.cursor = first_due(&self.slots, self.slots[at as usize].next);
         true
     }
 
-    /// Returns a staged DATA frame the transport left unsent to due, from source slot `slot`. Where that send was the fragment's first, the fragment no longer counts as sent and the upload's count falls to it; a resend left unsent keeps the count of the send that stood.
+    /// Returns a staged DATA frame the transport left unsent to due, from source slot `slot`. Where that send was the fragment's first, the fragment no longer counts as sent and the upload's count falls to it; a resend left unsent keeps the count of the send that stood. The caller reports within the send batch that staged the frame: a report made later would take back the count of a first send that stood, and the owner's receipt of that fragment would be dropped until the fragment goes out again.
     pub fn unsent(&mut self, requests: &mut ClientRequests<'_>, slot: u16) {
         self.check_pair(requests);
         let at = u32::from(slot);
@@ -1055,7 +1056,7 @@ impl<'a> UploadCore<'a> {
         };
         if self.slots[at as usize].sent == Sent::First {
             self.slots[at as usize].sent = Sent::No;
-            upload.sent = upload.sent.min(index);
+            upload.sent_prefix = upload.sent_prefix.min(index);
         }
         if upload
             .cursor
@@ -1117,7 +1118,7 @@ impl<'a> UploadCore<'a> {
             }
             (Kind::PutAck, Phase::Ready | Phase::Received) if upload.fits(header) => {
                 // A conforming owner receipts only fragments it received, so a receipt above the fragments that count as sent is dropped with nothing written.
-                if header.index > upload.sent {
+                if header.index > upload.sent_prefix {
                     return false;
                 }
                 upload.sends = 0;
