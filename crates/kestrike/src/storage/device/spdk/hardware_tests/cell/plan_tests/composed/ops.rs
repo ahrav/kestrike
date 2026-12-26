@@ -105,7 +105,7 @@ struct Flight {
     word: Word,
     /// `invalidated` records whether the phase has accepted an invalidation of `request.key` since the current attempt began.
     invalidated: bool,
-    /// `held` records the lookup result at an invalidation's preparation: `Some(true)` counts as held on acknowledgment, and `Some(false)` counts as absent. Lookup errors and other request types yield `None`.
+    /// `start` uses the prepared `held` result only when `probed == request`. On invalidation acknowledgment, `Some(true)` counts as held and `Some(false)` as absent. A lookup error yields `None` and contributes to neither count.
     held: Option<bool>,
 }
 

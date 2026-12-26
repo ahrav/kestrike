@@ -351,10 +351,12 @@ fn a_stall_lasts_its_cap_under_the_real_parent_and_ends_at_once_for_another_id()
     let began = Instant::now();
     assert!(!stalled(parent, cap), "the parent of this process stands");
     assert!(began.elapsed() >= cap, "{:?}", began.elapsed());
+    let began = Instant::now();
     assert!(
         stalled(parent ^ 1, CHILD_WAIT),
         "another ID than the parent's"
     );
+    assert!(began.elapsed() < CHILD_WAIT, "{:?}", began.elapsed());
 }
 
 /// Runs `body` as case `id` in a one-case child of the test executable, which this process reaps.

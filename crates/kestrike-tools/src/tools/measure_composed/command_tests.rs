@@ -1124,16 +1124,12 @@ fn a_refill_at_its_cap_a_saturation_short_of_its_span_and_other_opens_or_absent_
         composed,
         ..files()
     };
+    let past = format!("\"absent\":{}", u64::MAX - 2);
     for (line, phase, from, to) in [
         (20, "restart", "\"absent\":1", "\"absent\":2"),
         (20, "restart", "\"held\":0", "\"held\":1"),
         (10, "steady", "\"held\":3", "\"held\":4"),
-        (
-            10,
-            "steady",
-            "\"absent\":0",
-            "\"absent\":18446744073709551613",
-        ),
+        (10, "steady", "\"absent\":0", past.as_str()),
     ] {
         assert_eq!(
             composed(lined(&whole.composed, line, from, to)).refusal(),
@@ -1271,4 +1267,14 @@ fn a_row_of_a_word_with_a_share_of_zero_and_a_size_of_a_class_with_no_weight_are
         "4097 is none of sizes.object_bytes"
     );
     assert!(sized(200_000).judged(None).is_ok(), "the second class");
+    let hit = "[5523500,5524500,5540250,\"get\",4,200000,\"hit\"]";
+    let of_a_get = Files {
+        samples: changed(&whole.samples, hit, &hit.replace("200000", "200001")),
+        ..files()
+    };
+    assert_eq!(
+        of_a_get.refusal(),
+        unclassed("steady"),
+        "a hit's bytes enter hit-throughput"
+    );
 }
