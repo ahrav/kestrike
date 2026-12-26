@@ -87,6 +87,19 @@ cargo build --locked --release -p kestrike --features measure --bin kestrike-mea
 This command leaves the five programs of the second command as that command
 built them.
 
+A build runs on a CPU that has the features of the CPU it was made for: the
+install's code is compiled for the build host's core, and the C library and
+every program above but `kestrike-owner` hold it. On AArch64, one of them that
+is loaded or started on a CPU without one of the features its CPU check
+compares, as a Graviton4 build is on Graviton2, writes one line that names the
+missing features on the error stream and ends its process with status 126,
+ahead of any other act; `crates/spdk-sys/src/lib.rs` states the check, the
+features it compares and the line under "CPU check". It then runs on a host
+whose CPU has those features, or from a build made for that host's CPU. An
+x86-64 build makes no such comparison at its start; the
+portable install that the same file states under "Prerequisite install"
+targets x86-64-v2.
+
 ## A first result without a device
 
 `kestrike_version`, a call of the C library, returns the generation of the
