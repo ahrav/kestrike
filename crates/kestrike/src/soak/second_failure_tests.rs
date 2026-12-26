@@ -346,3 +346,6 @@ fn a_ledger_failure_in_the_close_replaces_a_recorded_fill_failure_of_a_volume_th
         "the close would end the recorded failure NeverServing, whose act is a rerun"
     );
 }
+
+#[path = "never_served_tests.rs"]
+mod never;
