@@ -7,7 +7,9 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use super::checked::{get, list, number, object_at, text, text_at};
-use super::constants::{ALARM_NAME_MAX, BOUNDS, EVIDENCE, LIMIT_SECONDS, MAX_INSTANCES, REGION};
+use super::constants::{
+    ALARM_NAME_MAX, BOUNDS, EVIDENCE, LIMIT_SECONDS, MAX_INSTANCES, REGION, SPENT,
+};
 use super::forms::{instance_id, iso_time, matches, plain};
 use super::inputs::read_json;
 use super::number::Number;
@@ -213,6 +215,16 @@ pub fn read_operator(path: &Path, gd2: &Gd2<'_>, limit: u64) -> Result<Operator,
             evidence.repr(),
             " is no directory name of 1 to 64 ASCII letters, digits, '.', '_' and '-' that starts \
              with a letter or a digit"
+        )
+    })?;
+    let reserved = evidence.to_str().is_some_and(|name| name.ends_with(SPENT));
+    need(!reserved, || {
+        sentence!(
+            "approval evidence ",
+            evidence.repr(),
+            " ends in '",
+            SPENT,
+            "', the ending of an approval's spent mark"
         )
     })?;
     let instances = list(get(o, "instances"))

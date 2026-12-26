@@ -227,9 +227,23 @@ fn the_approvals_evidence_is_one_plain_directory_name() {
     };
     let mut case = Case::new("approval-name");
     let longest = "a".repeat(64);
-    for name in ["evidence", "2026-12-26.run_1", longest.as_str()] {
+    for name in [
+        "evidence",
+        "2026-12-26.run_1",
+        "spent",
+        "day2.spent.b",
+        longest.as_str(),
+    ] {
         assert_eq!(read(&mut case, Some(name)), Ok(name.to_owned()), "{name}");
     }
+    assert_eq!(
+        read(&mut case, Some("day2.spent")),
+        Err(
+            "approval evidence 'day2.spent' ends in '.spent', the ending of an approval's spent \
+             mark"
+                .to_owned()
+        )
+    );
     let longer = "a".repeat(65);
     assert_eq!(
         read(&mut case, Some("")),
