@@ -72,7 +72,8 @@ impl PolyKey {
         };
         let first = u128::from_le_bytes(input.domain());
         let last = [u128::from_le_bytes(stand_in), u128::from(covered as u64)];
-        (self.block).encrypt(self.frames.fourteen(first, input.header, last))
+        let hash = self.frames.fourteen(first, input.header, last);
+        self.block.encrypt(hash)
     }
 }
 
