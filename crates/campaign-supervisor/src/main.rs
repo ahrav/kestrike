@@ -771,10 +771,10 @@ mod launcher {
         }
 
         /// A refused line prints one line that names its subcommand and
-        /// the word to correct, and then the subcommand's own forms. Every
-        /// form of the usage with no cause, which is what each of these
-        /// lines printed where the parser returned no reason, fails each
-        /// row; a reason that names another word fails its row.
+        /// the word to correct, and then the subcommand's own forms. A
+        /// parser that answers each of these lines with every form of the
+        /// usage and no cause fails each row; a reason that names another
+        /// word fails its row.
         #[test]
         fn a_refused_line_names_its_subcommand_and_the_word_to_correct() {
             let replay = "usage: campaign sim replay BUNDLE --archive DIR [--artifacts DIR] \
