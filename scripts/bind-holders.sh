@@ -18,9 +18,9 @@
 # line for each descriptor and each memory mapping that is open on one of those devices, by device number, with
 # the process it belongs to; one line for each mapping of a file of one of those names, for each thread; one
 # line for each file of one of those names that a ring holds registered; one line for each slot of a ring's
-# table of registered files that shows no name to match; and one line for each error of a scan, which starts
-# with the name of the program that failed. It leaves out the two errors that a process which ended during the
-# read produces under its own /proc/PID. No scan opens a directory named `net`.
+# table of registered files that shows no name to match, for each thread; and one line for each error of a scan,
+# which starts with the name of the program that failed. It leaves out the two errors that a process which
+# ended during the read produces under its own /proc/PID. No scan opens a directory named `net`.
 #
 # A holder's line starts with a mark, by the scan that printed it. `device confirmed: ` starts a line of the scan
 # by device number: the descriptor or the mapping is open on one of the device numbers of the second heading.

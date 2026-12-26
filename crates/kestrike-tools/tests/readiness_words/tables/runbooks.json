@@ -1817,7 +1817,7 @@
           "A line of a ring's slot that shows no name to match starts `no name shown: `: the slot's text is `/` and no more, or `/\\040(deleted)` and no more, as the kernel prints a root.",
           "The tool refuses as well beside a slot whose last part, behind its last `/`, is longer than 4,096 bytes, and the script prints no line for that slot.",
           "The file of such a slot can be any, a node of the volume among them, and step 3's tool refuses each bind beside it under `rings-unread`, whichever volume the bind names.",
-          "Behind its mark, each byte outside printable ASCII prints as `?`; each run of spaces is first reduced to one space, then `device confirmed:`, `name match only:` and `no name shown:` print as `device?confirmed:`, `name?match?only:` and `no?name?shown:`. A process can choose a file's name.",
+          "Behind the mark of a line of the scans by text, each byte outside printable ASCII prints as `?`; each run of spaces is first reduced to one space, then `device confirmed:`, `name match only:` and `no name shown:` print as `device?confirmed:`, `name?match?only:` and `no?name?shown:`. A process can choose a file's name.",
           "The script makes no read of its own to confirm a name match, and a line of any of the three marks ends it with exit 1.",
           "Behind those it prints one line for each error of a scan, which carries no mark and starts with the name of the program that failed",
           "It leaves out the two errors that a process which ended during the read produces under its own `/proc/PID`: no such file or directory, and no such process."]},

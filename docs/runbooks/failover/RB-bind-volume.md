@@ -1179,7 +1179,7 @@ done
   memory mapping that is open on one of those devices, by device number, with the process it belongs to; one line
   for each mapping of a file of one of those names, for each thread; one line for each file of one of those
   names that a ring holds registered; and one line for each slot of a ring's table of registered files that shows
-  no name to match. Each of those lines starts with a mark, by the scan that printed it. A line of
+  no name to match, for each thread. Each of those lines starts with a mark, by the scan that printed it. A line of
   the scan by device number starts `device confirmed: `: the descriptor or the mapping is open on one of the device
   numbers of the second heading. A line of the two scans by name, of a thread's mappings and of a ring's registered
   files, starts `name match only: `: in `maps` the line ends in a name of the first heading behind a `/` or a space,
@@ -1190,7 +1190,8 @@ done
   prints a root. The file of such a slot can be
   any, a node of the volume among them, and step 3's tool refuses each bind beside it under `rings-unread`,
   whichever volume the bind names. The tool refuses as well beside a slot whose last part, behind its last `/`,
-  is longer than 4,096 bytes, and the script prints no line for that slot. Behind its mark, each byte outside printable ASCII
+  is longer than 4,096 bytes, and the script prints no line for that slot. Behind the mark of a line of the scans
+  by text, each byte outside printable ASCII
   prints as `?`; each run of spaces is first reduced to one space, then `device confirmed:`, `name match only:`
   and `no name shown:` print as `device?confirmed:`, `name?match?only:` and `no?name?shown:`. A process can choose
   a file's name. The script makes no read
