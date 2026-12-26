@@ -8484,6 +8484,9 @@ fn a_volume_stall_inside_a_rise_leaves_the_dropped_tenure_s_sweep_due() {
     assert_eq!(ends_of_shard_4(&report), ends.map(|end| (H3, end)));
     let unswept = Verdict::Unrun(oracles::UNSWEPT);
     assert_eq!(report.verdicts.retained, unswept, "{}", report.summary());
+    let mut lost = report.clone();
+    lost.volumes.lost = std::mem::take(&mut lost.volumes.stalled);
+    assert_eq!(lost.judged().retained, unswept);
 }
 
 #[test]
@@ -8531,6 +8534,8 @@ fn a_takeover_that_deposes_a_rising_tenure_leaves_no_sweep_due() {
     let mut entries = counted.evidence.activations.iter_mut();
     let deposed = entries.find(|(.., ended)| *ended == BringUp::Deposed);
     deposed.expect("the deposed bring-up").3 = BringUp::Opened;
+    assert_eq!(counted.judged().retained, Verdict::Unrun(oracles::UNSWEPT));
+    counted.volumes.stalled.clear();
     assert_eq!(counted.judged().retained, Verdict::Unrun(oracles::UNSWEPT));
 }
 
