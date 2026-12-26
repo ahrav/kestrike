@@ -18,6 +18,7 @@
 //! - After device loss, a CONFIRM leaves session state unchanged, the owner drops its READY, bootstrap and ownership replies, and a send round sends only ERROR and PUT ERROR frames.
 //! - An observed change of the serving authority's state or token retires every peer's buffered work, and one reply outlasts one such change: on the step from `Recovering` to `Serving` under one token, equal in every field, a waiting CHALLENGE that names its peer's pending handshake's epoch, nonces and caps stays in the peer's reply slot with its echo, and the waiting count equals the occupied slots behind the step. The reply round treats it as any waiting reply. It sends it only at a visit that a control credit pays for, behind its admission under that serving token. A spent control budget, a closed window, and a send of which the transport takes no frame each leave it in its slot for a later poll. A send that the transport ends with an error counts as a failed send and frees the slot unsent, and an admitted visit that finds the device lost drops it unsent. Under a closed window the round visits no slot, so the reply stays there unsent, behind a lost device too, until a retirement frees it or an admitted visit reaches it.
 //! - A turn runs in order: the PUT core's per-turn command and copy budgets; the transport's device returns, closed or not; receive, authenticate and control; GET then PUT deadlines; cancels of ended requests' reads; the wake and detach pass over parked GETs; device-returned chunks; read grants; one storage tick; its verified events; PUT progress, then the flush of the payload runs that wait, then PUT ACKs; replies, then a data round across requests that stages each visited request's frames in a bounded burst, and behind that send the offer of each kept INVALIDATED to its asker's reply ring, or the volume's close once the owner closed; drains; the egress control step when due; a released PUT or a PUT admitted as a run waiter under the cap ending the maintenance rest and a lost volume seen by the PUT core closing admission; then maintenance. Taking the returns first lets this turn's ACKs, reap, drains and grants see every return this turn's reclaim collected.
+//! - A turn's send round stays within `batch` whatever the transport takes, and loses no reply: the ownership reply and the bootstrap replies together offer the transport at most half of `batch`, one datagram a call, and the data round stages at most what they left of `batch`. A control reply whose send the transport takes no frame of stays whole where it waited, in its queue or its slot, and its visit is charged as a sent reply's, so the round goes on to its other replies and to its data round: a peer whose link takes no frame holds back its own frames alone. A serving window that refuses the round at its precheck, or a reply at its own admission, ends the round there, and the turn sends no bootstrap reply behind it and no data.
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
 //! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry. An INVALIDATED the owner keeps for a full reply ring is one that call offered.
 
@@ -4151,7 +4152,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
-    /// `send_replies` counts the `spent` ownership replies against both send limits and returns the remaining total and control-reply budgets, respectively.
+    /// `send_replies` counts the `spent` ownership replies against both send limits and returns the remaining total and control-reply budgets, respectively, or `None` where the serving window refuses the round or one of its replies, behind which the turn sends no data. A reply whose send takes no frame stays in its slot and costs its visit as a sent one does.
     fn send_replies(&mut self, spent: usize) -> Option<(usize, usize)> {
         // A precheck at the latest deadline sample; each reply below and each send of the transfer core is admitted on its own reading.
         let token = self.volume.serving_token().filter(|token| {
@@ -4262,12 +4263,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 [body, &[]],
             );
             sent.record(report);
-            if sent == Sent::Blocked {
-                // The reply waits for the next poll.
-                return None;
+            // A reply of which the transport took no frame stays in its slot for a later poll. Its visit is charged as a sent reply's, so the round goes on and the turn's sends stay within the batch whatever the transport takes.
+            if sent != Sent::Blocked {
+                replies[at] = None;
+                *waiting -= 1;
             }
-            replies[at] = None;
-            *waiting -= 1;
             control -= 1;
             budget -= 1;
         }
@@ -4318,44 +4318,44 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.ownership_waiting -= 1;
         Some(reply)
     }
-    /// Returns the sends this turn's ownership reply spent, 0 or 1, or `None` when the transport blocks and the reply returns to the queue.
-    fn send_ownership(&mut self, now_us: u64) -> Option<usize> {
+    /// Returns the sends this turn's ownership reply spent, 0 or 1. A send of which the transport takes no frame spends 1, and its reply returns to the queue.
+    fn send_ownership(&mut self, now_us: u64) -> usize {
         if self.ownership_waiting == 0 {
-            return Some(0);
+            return 0;
         }
         self.send_next_ownership(now_us)
     }
     /// The search and send behind [`send_ownership`](Self::send_ownership), cold and out of line to keep its `ownership_waiting` check small.
     #[cold]
     #[inline(never)]
-    fn send_next_ownership(&mut self, now_us: u64) -> Option<usize> {
+    fn send_next_ownership(&mut self, now_us: u64) -> usize {
         let peers = self.ownership.len();
         let cursor = u32::from(self.ownership_cursor);
         let Some((at, pending)) = super::serve::next_set_wrapping(&self.ownership_queued, cursor)
             .and_then(|at| Some((at as usize, self.take_ownership(at as usize)?)))
         else {
-            return Some(0);
+            return 0;
         };
         self.ownership_cursor = ((at + 1) % peers) as u16;
         let (mut header, binding) = pending;
         let peer = PeerId(at as u16);
         let Some(token) = self.volume.serving_token() else {
-            return Some(0);
+            return 0;
         };
         if let Some(tenure) = binding
             && (super::owner_view::tenure_of(token) != tenure
                 || self.sessions.tenure(peer) != Some(tenure)
                 || !self.admits_reply(token))
         {
-            return Some(0);
+            return 0;
         }
         let mut body = Self::claim(&self.ownership_view, &mut self.volume, token);
         body.tenure = binding.or(body.tenure);
         if binding.is_some() && !self.admits_reply(token) {
-            return Some(0);
+            return 0;
         }
         if grant_lost(&self.volume, &mut self.admission) {
-            return Some(0);
+            return 0;
         }
         // Dropping a bound reply on grant loss preserves the peer's next send sequence.
         if binding.is_some() {
@@ -4363,9 +4363,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 Ok(sequence) => sequence,
                 Err(SessionReject::Exhausted) => {
                     self.retire_peer(peer, now_us, None);
-                    return Some(0);
+                    return 0;
                 }
-                Err(_) => return Some(0),
+                Err(_) => return 0,
             };
         }
         let mut bytes = [0; super::ownership::OwnershipBody::FIXED_LEN
@@ -4373,7 +4373,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let len = body.encoded_len();
         if body.encode(header.kind, &mut bytes[..len]).is_err() {
             self.report.failed += 1;
-            return Some(0);
+            return 0;
         }
         header.key_epoch = self.ring.epoch();
         header.datagram_len = len as u32;
@@ -4389,20 +4389,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         sent.record(&mut self.report);
         if sent == Sent::Blocked {
             self.queue_ownership(at, pending);
-            None
-        } else {
-            Some(1)
         }
+        1
     }
     fn send_batch(&mut self, now_us: u64) {
         // Ownership and bootstrap replies share the control half of the batch; alternating precedence gives each class first access every other turn.
         self.ownership_leads = !self.ownership_leads;
         let mut control = 0;
         if self.ownership_leads {
-            let Some(sent) = self.send_ownership(now_us) else {
-                return;
-            };
-            control = sent;
+            control = self.send_ownership(now_us);
         }
         let Some((mut budget, left)) = self.send_replies(control) else {
             let admitted = self
@@ -4415,10 +4410,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return;
         };
         if !self.ownership_leads && left > 0 {
-            let Some(sent) = self.send_ownership(now_us) else {
-                return;
-            };
-            budget -= sent;
+            budget -= self.send_ownership(now_us);
         }
         let mut sender = Sender {
             volume: &self.volume,

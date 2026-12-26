@@ -205,8 +205,8 @@ fn ownership(scene: &mut Scene<'_, '_>, kind: Kind, latch: Latch) -> Result<Outc
     let kinds = kinds_toward(scene, 0);
     let taken = scene.owner.ownership[0].is_none();
     match (spent, kinds.len(), scene.owner.report.sent - sent, taken) {
-        (Some(1), 1, 1, true) => Ok(outcome(scene, 1, &readings)),
-        (Some(0), 0, 0, true) => Ok(outcome(scene, 0, &readings)),
+        (1, 1, 1, true) => Ok(outcome(scene, 1, &readings)),
+        (0, 0, 0, true) => Ok(outcome(scene, 0, &readings)),
         found => Err(format!(
             "the claim reply is sent or dropped: (spent, frames, counted, taken) = {found:?}, kinds {kinds:?}"
         )),
