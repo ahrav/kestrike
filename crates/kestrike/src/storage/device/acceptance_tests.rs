@@ -1655,6 +1655,40 @@ fn hdd_on_ebs_holds_for_the_hdd_row_of_the_ebs_controller_alone() {
 }
 
 #[test]
+/// Facts of `DeviceKind::Ebs` and of `DeviceKind::Hdd` can share `ReadShare::Kept` and the EBS model, so
+/// `hdd_on_ebs` tells them apart by `kind`.
+#[test]
+fn hdd_on_ebs_reads_the_kind_beside_the_share_and_the_model() {
+    let (mut stated, _) = DeviceAcceptance::form_over(
+        DeviceKind::Ebs,
+        "0000:00:1f.0".to_owned(),
+        EBS.model.to_owned(),
+        EBS_PCI,
+        facts(EBS),
+        true,
+    );
+    assert_eq!(
+        (stated.kind, stated.read_share),
+        (DeviceKind::Ebs, ReadShare::Lent),
+        "premise: the ebs row forms facts of its kind under a lent share"
+    );
+    stated.read_share = ReadShare::Kept;
+    assert!(
+        !hdd_on_ebs(&stated),
+        "ebs facts with a kept share under the EBS model"
+    );
+    stated.kind = DeviceKind::Hdd;
+    assert!(
+        hdd_on_ebs(&stated),
+        "the same share and model under the kind hdd"
+    );
+    stated.read_share = ReadShare::Lent;
+    assert!(
+        !hdd_on_ebs(&stated),
+        "the kind hdd and the EBS model under a lent share"
+    );
+}
+
 fn the_nvme_row_and_the_st1_row_attach_under_the_sealed_verdict_with_no_selection_so_every_build_declares_the_sealed_root_s_write()
  {
     use crate::failover::rollout::{Family, FormatSet};

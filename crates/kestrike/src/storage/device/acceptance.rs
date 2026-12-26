@@ -790,7 +790,8 @@ impl DeviceAcceptance {
 
 pub(crate) fn hdd_on_ebs(facts: &AttachFacts) -> bool {
     let model = crate::bind::ControllerIdentity::EBS.model;
-    facts.read_share == ReadShare::Kept
+    facts.kind == DeviceKind::Hdd
+        && facts.read_share == ReadShare::Kept
         && (facts.identify.decoded()).is_ok_and(|identify| identify.model == model)
 }
 
