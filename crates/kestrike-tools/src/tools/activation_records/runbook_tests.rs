@@ -606,6 +606,16 @@ fn a_table_ahead_of_the_first_step_holds_its_heads_count_of_cells_in_each_line()
         (lead, &format!("{lead}\n| `Row` | `Content` |\n| --- | --- |\n| Revision | 5 |\n"), 16, "markup in a table's head"),
         ("| Row | Content |\n| --- | --- |\n", "| Row | Content |\n| --- |\n", 4, &cells(1, 2)),
     ]);
+    // The table extension's reference renderer opens no table of more than 65535 columns, so
+    // a head of that count reads and a head of one cell more is refused.
+    let wide = |columns: usize| {
+        let line = |cell: &str| format!("|{}\n", format!(" {cell} |").repeat(columns));
+        let table = [line("a"), line("---"), line("b")].concat();
+        read(&changed(lead, &format!("{lead}\n{table}"))).map(|runbook| runbook.marked)
+    };
+    assert_eq!(wide(65_535), Ok(9));
+    let wider = "line 16: a table's head of more than 65535 cells";
+    assert_eq!(wide(65_536), Err(wider.to_owned()));
 }
 
 /// A link's text may run over a line end of its paragraph, as a page joins a paragraph's

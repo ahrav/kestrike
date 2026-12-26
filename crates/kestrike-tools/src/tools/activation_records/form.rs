@@ -407,6 +407,10 @@ impl<'a> Form<'a> {
                 .iter()
                 .try_for_each(|cell| plain(cell, "a table's head"))?;
             let (cells, lines) = (cells.len(), 1);
+            // The table extension's reference renderer opens no table of more columns.
+            if cells > usize::from(u16::MAX) {
+                return Err("a table's head of more than 65535 cells".to_owned());
+            }
             self.table = Some(Table { cells, lines });
             return Ok(Line::Table(None));
         };
