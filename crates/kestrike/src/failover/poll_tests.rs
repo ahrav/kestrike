@@ -83,7 +83,7 @@ pub(crate) fn serving() -> ShardRecord {
 
 /// The retirement `trigger` requests for `holder`'s volume in `role` under `target`.
 pub(crate) fn retired(holder: &Holder, role: Role, target: Target, trigger: Trigger) -> Verdict {
-    Verdict::Retire(Retirement::new(holder.volume, role, target, trigger).unwrap())
+    Verdict::Retire(Retirement::new(shard(), holder.volume, role, target, trigger).unwrap())
 }
 
 /// The owner's poll over `reads` with the own pair holding alone, or with the refusal `report` names, admitted at
@@ -109,7 +109,7 @@ fn polled_at(
     let held = crate::failover::evidence_tests::report(&entries);
     poll(
         holder,
-        target,
+        (shard(), target),
         own_pair(),
         Some(attach),
         report.map(|()| &held),
@@ -1061,12 +1061,12 @@ fn retirement_requires_a_trigger_that_shows_evidence() {
         Trigger::Report(NotSole::Unreadable),
     ] {
         assert_eq!(
-            Retirement::new(volume, Role::Active, target, trigger.clone()),
+            Retirement::new(shard(), volume, Role::Active, target, trigger.clone()),
             None,
             "{trigger:?}"
         );
     }
-    let request = Retirement::new(volume, Role::Active, target, Trigger::Events).unwrap();
+    let request = Retirement::new(shard(), volume, Role::Active, target, Trigger::Events).unwrap();
     assert_eq!(request.trigger(), &Trigger::Events);
 }
 
@@ -1076,6 +1076,7 @@ fn stale_retirement_refused() {
     let (spare, _) = read.spare.unwrap();
     let request = |volume: VolumeId, role, target| {
         Retirement::new(
+            shard(),
             volume,
             role,
             target,
@@ -1130,6 +1131,7 @@ fn retirement_write_conditions_on_the_admitting_read() {
     let key = Key::Shard(shard());
     let before = reconciler.read::<ShardRecord>(key).unwrap();
     let request = Retirement::new(
+        shard(),
         before.value().active,
         Role::Active,
         Target::of(before.value()),
@@ -1138,6 +1140,7 @@ fn retirement_write_conditions_on_the_admitting_read() {
     .unwrap();
     let (spare, _) = before.value().spare.unwrap();
     let removal = Retirement::new(
+        shard(),
         spare,
         Role::Spare,
         Target::of(before.value()),
@@ -1162,6 +1165,7 @@ fn retirement_write_conditions_on_the_admitting_read() {
     assert_eq!(reconciler.read::<ShardRecord>(key).unwrap(), after);
 
     let drop = Retirement::new(
+        shard(),
         spare,
         Role::Spare,
         Target::of(after.value()),
@@ -1190,6 +1194,7 @@ fn the_client_refuses_an_admitted_active_retirement_and_writes_nothing() {
     let key = Key::Shard(shard());
     let read = reconciler.read::<ShardRecord>(key).unwrap();
     let request = Retirement::new(
+        shard(),
         read.value().active,
         Role::Active,
         Target::of(read.value()),
@@ -1345,7 +1350,7 @@ fn owner_verdict_of(
     };
     poll(
         &owner(),
-        Target::of(&serving()),
+        (serving().shard, Target::of(&serving())),
         own_pair(),
         admitted_on(volume),
         Ok(report),
@@ -1625,7 +1630,7 @@ fn the_owner_poll_judges_its_reads_without_allocating() {
         let allocations = crate::instrument::allocations();
         let verdict = poll(
             &holder,
-            Target::of(&shard),
+            (shard.shard, Target::of(&shard)),
             own_pair(),
             attachment_seq(own_pair().key),
             judged,
@@ -1869,7 +1874,7 @@ fn a_recorded_holder_holds_while_the_shard_record_holds_the_owners_target() {
     assert_eq!(
         poll(
             &owner(),
-            Target::of(&serving()),
+            (shard(), Target::of(&serving())),
             own_pair(),
             attachment_seq(own_pair().key),
             Ok(&report),
@@ -2050,7 +2055,7 @@ fn an_enrolled_standby_outside_the_bound_peers_retires_only_on_its_listing() {
         assert_eq!(
             poll(
                 &holder,
-                Target::of(&shard),
+                (shard.shard, Target::of(&shard)),
                 own_pair(),
                 attachment_seq(own_pair().key),
                 Ok(&report),
@@ -2094,7 +2099,7 @@ fn a_reattached_standby_with_only_its_earlier_pair_needs_its_binding() {
         assert_eq!(
             poll(
                 &holder,
-                Target::of(&shard),
+                (shard.shard, Target::of(&shard)),
                 own_pair(),
                 attachment_seq(own_pair().key),
                 Ok(&report),
@@ -2136,7 +2141,7 @@ fn standby_enrollment_and_loss_request_no_retirement() {
     assert_eq!(
         poll(
             &owner(),
-            Target::of(&shard),
+            (shard.shard, Target::of(&shard)),
             own_pair(),
             attachment_seq(own_pair().key),
             Ok(&report(&alone)),
@@ -2259,7 +2264,7 @@ fn a_report_beyond_n_reg_retires_unless_the_recorded_pairs_account_for_it() {
         assert_eq!(
             poll(
                 &holder,
-                Target::of(&shard),
+                (shard.shard, Target::of(&shard)),
                 own_pair(),
                 attachment_seq(own_pair().key),
                 Err(NotSole::Excess),
@@ -2273,7 +2278,7 @@ fn a_report_beyond_n_reg_retires_unless_the_recorded_pairs_account_for_it() {
         assert_eq!(
             poll(
                 &holder,
-                Target::of(&shard),
+                (shard.shard, Target::of(&shard)),
                 own_pair(),
                 attachment_seq(own_pair().key),
                 Err(NotSole::Excess),
@@ -2485,7 +2490,7 @@ fn a_record_with_removed_entries_passes_the_owners_poll() {
     assert_eq!(
         poll(
             &owner(),
-            Target::of(&unbumped),
+            (unbumped.shard, Target::of(&unbumped)),
             own_pair(),
             attachment_seq(own_pair().key),
             Ok(&report(&alone)),
@@ -2520,7 +2525,7 @@ fn unbound_poll(
     };
     poll(
         &owner(),
-        target,
+        (record().shard, target),
         own_pair(),
         admitted_on(volume),
         Ok(&report(entries)),
@@ -2748,7 +2753,7 @@ fn an_over_bound_report_counts_a_late_register_under_an_ended_key() {
         assert_eq!(
             poll(
                 &owner(),
-                Target::of(&shard),
+                (shard.shard, Target::of(&shard)),
                 own_pair(),
                 attachment_seq(own_pair().key),
                 Ok(&report(&entries)),
@@ -2997,7 +3002,7 @@ fn an_over_bound_report_with_an_ended_key_holder_retires_on_excess() {
         assert_eq!(
             poll(
                 &owner(),
-                Target::of(&shard),
+                (shard.shard, Target::of(&shard)),
                 own_pair(),
                 attachment_seq(own_pair().key),
                 Ok(&report(&entries)),
@@ -3668,7 +3673,7 @@ fn record_alone(record: &VolumeRecord, attach: Option<u32>) -> Verdict {
     };
     poll(
         &owner(),
-        Target::of(&shard),
+        (shard.shard, Target::of(&shard)),
         own_pair(),
         attach,
         Err(NotSole::Unreadable),
@@ -3961,4 +3966,41 @@ fn a_volume_record_that_names_no_shard_is_a_deposition_ahead_of_the_listing_and_
             "the spare check over a foreign attachment, naming {named:?}"
         );
     }
+}
+
+/// The owner's request names the shard its caller serves, and takes no shard from the volume record. The poll
+/// holds no shard read, the volume record names the shard after the serving one, and the listing shows an
+/// instance no check admits. The poll retires on the listing, and its request is the serving shard's: the
+/// serving shard's record admits it, and a record of the other shard, equal to it in `(g, owner, E)` and in the
+/// active volume, refuses it the stale target. A poll that stamps the volume record's shard where it holds no
+/// shard read issues a request that the other shard's record admits.
+#[test]
+fn an_owner_s_request_names_the_serving_shard_where_the_poll_holds_no_shard_read_and_the_volume_names_another()
+ {
+    let holder = owner();
+    let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let named = VolumeRecord {
+        shard: Some(other),
+        ..volume(VolumeState::Active, holder.host)
+    };
+    let foreign = listed(&[holder.instance.as_str(), FOREIGN]);
+    let reads = Reads {
+        shard: None,
+        volume: Some(&named),
+        listed: Some(&foreign),
+        peers: &[],
+    };
+    let target = Target::of(&serving());
+    let trigger = Trigger::Attachment(Mismatch::Foreign(FOREIGN.to_owned()));
+    let verdict = polled(&holder, target, Ok(()), &reads);
+    assert_eq!(verdict, retired(&holder, Role::Active, target, trigger));
+    let Verdict::Retire(request) = verdict else {
+        unreachable!("the assertion above holds the verdict");
+    };
+    let elsewhere = ShardRecord {
+        shard: other,
+        ..serving()
+    };
+    assert_eq!(request.admit(&serving()), Ok(Admitted::Flip));
+    assert_eq!(request.admit(&elsewhere), Err(Stale::Target));
 }

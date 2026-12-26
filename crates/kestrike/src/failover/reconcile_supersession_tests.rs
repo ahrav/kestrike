@@ -107,6 +107,7 @@ impl Worker {
                     .is_ok(),
                 Step::RetireSpare(volume, tenure) => {
                     let request = Retirement::new(
+                        shard(),
                         volume,
                         Role::Spare,
                         tenure,
