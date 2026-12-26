@@ -233,15 +233,16 @@ another device: `/dev/stdout`, `/dev/stderr` and a descriptor's path
 that the link leads to.
 
 The receipt's lines, in their order. The line of the inputs comes first. Its
-`revision` names the build: the revision that --version prints, and
-`unrecorded` for a build whose command gave none.
+`revision` is the source that the build's command stated: the revision that
+--version prints, and `unrecorded` for a build whose command gave none.
 The run line follows in the same write, behind the volume's attach and
 ahead of the first step: it is the first line of section `soak` and names
 the seed, the seconds, the workload's six constants, the device (kind,
 volume, serial, PCI address, reach), the instance and the boot of the
 mappings record, and the session the run took from the soak store. Its
-`occupied_bytes` counts the bytes of the volume that the run occupies, from
-the volume's start, and `volume_bytes` beside it is the volume's size. It holds
+`occupied_bytes` is the span of the run's storage, from the volume's start,
+and no count of bytes written or read, and `volume_bytes` beside it is the
+volume's size. It holds
 the host's wall clock at the run's start, in seconds since the Unix epoch,
 as `own_wall_clock_unix_seconds`, or null where that clock reads a time
 before the epoch. That number is the host's own reading: no other party
@@ -286,9 +287,9 @@ Four members and the witnesses, each with what it says:
                     fresh` where the run formatted it, `opened cold` where
                     its format stood, and on a volume that did not open
                     the code of the outcome it stood at.
-  aborted_fill      in the lifecycle line, true once the run ended a fill
-                    unpublished, as it does with a fill that is open at
-                    the close. A pass can hold true.
+  aborted_fill      in the lifecycle line, true once the close, or a record
+                    window that read closed, ended a fill unpublished. A
+                    pass can hold true.
   witnesses         in the lifecycle line, five marks of what the run
                     reached. `queue_full`: the volume refused a read
                     because every read operation was live. `held_read`: a
@@ -326,10 +327,12 @@ that the run recorded no failure, that every record the soak held at its
 close read back whole, and that the teardown ended. A pass leaves unshown
 what the soak did not hold at its close (a record evicted, expired or
 invalidated earlier), the device's behaviour across a power cut, and any
-earlier run on the volume. A run occupies the first 64 MiB of the volume and
-holds at most 32 records of up to 200,000 bytes there: a pass shows nothing
-of the rest of the volume, and of its speed only that each read and each
-fill ended inside its patience of 30 seconds. The read-back and the drain
+earlier run on the volume. A run's storage spans the first 64 MiB of the
+volume and holds at most 32 records of up to 200,000 bytes there at a time:
+a pass shows nothing of a byte that no record and no metadata of the run
+took, inside that span or behind it, and of its speed only that each fill
+the run published took at most 30 seconds and that each read had ended by
+the first poll behind its 30 seconds. The read-back and the drain
 share one patience
 from the read-back's first submit attempt: a read-back read still live at
 its end fails the run `Stalled`, whether or not another record is still

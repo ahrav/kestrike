@@ -88,6 +88,13 @@ cargo build --locked --release -p kestrike --features measure --bin kestrike-mea
 This command leaves the five programs of the second command as that command
 built them.
 
+A build whose command gives no `KESTRIKE_SOURCE_REVISION`, as each command
+above, records no source revision, so each of the five programs of the second
+command answers `--version` with the word `unrecorded` and a receipt of
+`kestrike-soak` holds that word as its `revision`:
+`crates/kestrike/help/kestrike-bind.md` gives the build command that records
+the revision.
+
 ## A first result without a device
 
 `kestrike_version`, a call of the C library, returns the generation of the

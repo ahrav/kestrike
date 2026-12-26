@@ -389,13 +389,28 @@ fn the_help_text_states_the_span_of_the_shipped_run_and_each_witness_of_the_life
         (SMOKE_BOUND.raw_bytes, 0),
         "premise: the span is whole mebibytes and the body cap whole thousands"
     );
+    const AT_THE_CLOSE: &str =
+        "a_report_basis_close_ends_an_aged_fill_whose_queued_successes_it_collects_with_no_failure";
+    assert_eq!(
+        include_str!("reach_tests.rs")
+            .matches(&format!("fn {AT_THE_CLOSE}() {{"))
+            .count(),
+        1,
+        "premise: `reach_tests.rs` holds the case of a close that ends a fill older than its patience with no failure"
+    );
+    assert!(
+        !whole.contains("each fill ended"),
+        "a pass holds a fill that the close ended unpublished at twice its patience (`{AT_THE_CLOSE}` of \
+         `reach_tests.rs`), so the help bounds the fills a run published and no other"
+    );
+    let seconds = SMOKE.patience.as_secs();
     let span = format!(
-        "A run occupies the first {mebibytes} MiB of the volume and holds at most {} records of up to {},000 bytes \
-         there: a pass shows nothing of the rest of the volume, and of its speed only that each read and each fill \
-         ended inside its patience of {} seconds.",
+        "A run's storage spans the first {mebibytes} MiB of the volume and holds at most {} records of up to {},000 \
+         bytes there at a time: a pass shows nothing of a byte that no record and no metadata of the run took, \
+         inside that span or behind it, and of its speed only that each fill the run published took at most \
+         {seconds} seconds and that each read had ended by the first poll behind its {seconds} seconds.",
         SMOKE.keys,
         body / 1000,
-        SMOKE.patience.as_secs()
     );
     assert_eq!(whole.matches(&span).count(), 1, "{span}");
     let shown = format!("{:?}", Witnesses::default());
