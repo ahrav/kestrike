@@ -1313,6 +1313,10 @@ impl<'a> UploadCore<'a> {
                         upload.gave_up = true;
                         upload.due = true;
                         upload.sends = 0;
+                        // The settlement ends one ladder behind this tick, whatever the transport takes and whenever: the upload's deadline moves up to that cutoff.
+                        let ladder_us = (u64::from(attempts) + 1).saturating_mul(retry_us);
+                        let cutoff_us = now_us.saturating_add(ladder_us);
+                        upload.deadline_us = upload.deadline_us.min(cutoff_us);
                         self.marked.set(slot as u16);
                         self.parked |= Self::release(&mut self.slots, &mut self.free, upload);
                     }
