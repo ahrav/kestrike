@@ -3880,7 +3880,8 @@
             "failover::zone_loop::tests::deploy::a_tenure_that_shows_no_mark_keeps_its_slot_published_until_the_owner_s_restart_moves_the_record",
             "failover::zone_loop::tests::deploy::a_survey_plans_no_designation_beside_an_abandoned_action_whose_end_the_gate_has_not_read",
             "failover::zone_loop::tests::deploy::the_phase_sends_one_cancel_request_a_tenure_until_the_gate_reads_its_end",
-            "failover::zone_loop::tests::deploy::an_owner_s_entry_of_the_shard_at_another_tenure_naming_the_operation_stops_no_resend"
+            "failover::zone_loop::tests::deploy::an_owner_s_entry_of_the_shard_at_another_tenure_naming_the_operation_stops_no_resend",
+            "failover::zone_loop::tests::deploy::a_deploy_phase_whose_clock_reads_a_tick_past_its_survey_sends_no_request_behind_an_abandon"
           ]
         },
         "inspect_cli": {

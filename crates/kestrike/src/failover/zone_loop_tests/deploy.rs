@@ -7083,6 +7083,28 @@ fn abandoned_handoff() -> (Zone, ExitOperation) {
 }
 
 #[test]
+fn a_deploy_phase_whose_clock_reads_a_tick_past_its_survey_sends_no_request_behind_an_abandon() {
+    let (mut zone, id) = abandoned_handoff();
+    assert_eq!(cancels_of(&zone, id).len(), 1);
+    let gate = StandbyGate::qualified();
+    for _ in 0..4 {
+        zone.publish();
+        let survey = zone.survey();
+        one_gate_answer(&zone.fixture.zone, &survey, zone.now_us);
+        let clock = Stalled::new(zone.now_us, Some(zone.now_us + 10 * S));
+        let world = &mut zone.fixture.world;
+        (zone.fixture.zone)
+            .actuate(&gate, &survey, clock, world)
+            .unwrap();
+        zone.now_us += 10 * S;
+    }
+    assert_eq!(cancels_of(&zone, id).len(), 1);
+    assert_eq!(held_slots(&zone), [(OWNER, id)]);
+    zone.step();
+    assert_eq!(cancels_of(&zone, id).len(), 2);
+}
+
+#[test]
 fn the_phase_that_decides_an_abandon_sends_the_owner_a_transfer_toward_itself_and_resends_it_until_an_end()
  {
     let (mut zone, id) = abandoned_handoff();
