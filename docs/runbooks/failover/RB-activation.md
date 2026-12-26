@@ -1399,7 +1399,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
     statuses. Run it as the user the owner's process runs under, with the two paths, the scale, the read
     attempts and the suspend-bracket limit the owner passes to `SegmentV2::open`, the maximum uncertainty of the
     owner's clock contract, and the bound the Timeout names as `--wait-ms`, or `--no-wait-bound` for a change
-    that names no bound. The probe runs in the time namespace of the clock daemon and of the owner's process:
+    that names none. The probe runs in the time namespace of the clock daemon and of the owner's process:
     compare the link it prints as the word `time-ns` of its first line, and no link of a shell, with the link
     `ns/time` that `readlink` gives under the process directory of the clock daemon, and with the link
     `ns/time_for_children` under that of the process that starts the owner, whose child the owner is. A run
@@ -1454,7 +1454,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
       uncertainty and time namespace.
     - Blocked: a run whose printed `time-ns` link is not shown equal to the two compared links, a link or an
       `ns` directory that cannot be read, an input that opens as a pipe, or, on a host where the wait applies, a
-      run for a change that names no bound; the read that shows the device number and inode number of each
+      run for a change that names no bound above zero; the read that shows the device number and inode number of each
       path's object for the probe's process and for an owner process: `TBD - BLOCKS EXECUTION`.
   - 12.3 The owner reader's own fresh trusted reading behind its construction is an observation apart from the
     three reads, which the probe cannot supply before the cache's process starts. That observation is held to
@@ -1690,8 +1690,8 @@ blocked for a host that lacks one of the three conditions of its Pass.
   suspend-bracket limit its owner processes pass to their readers, or the record holds that decision for the
   suspend premise, and on each host chronyd's `maxclockerror` equals the daemon's `--max-drift-rate`, chronyd started behind the last change of the file that holds that line, chronyd's configuration holds no `refclock PHC` line, and each source that chronyd can select has `maxpoll` 6 or less; a pass of the three reads is a necessary condition of a trusted reading and no more.
 - **Timeout:** read 3 waits for a trusted verdict of the probe reader whose reading is no wider than the
-  contract's maximum uncertainty, up to a bound the change names, which the probe takes as `--wait-ms` and counts
-  from its start across every attempt; a change that names no bound leaves read 3 blocked on a host where the wait
+  contract's maximum uncertainty, up to a bound above zero that the change names, which the probe takes as `--wait-ms` and counts
+  from its start across every attempt; a change that names no bound above zero leaves read 3 blocked on a host where the wait
   applies, an x86-64 or AArch64 host on which the probe's reader opened both inputs, and the probe is then given
   `--no-wait-bound` in the place of `--wait-ms`, takes one reading, prints reads 1 and 2 as that reading observed
   them and prints read 3 as `blocked` there, with exit status 1, whatever the reading shows: the members behind
