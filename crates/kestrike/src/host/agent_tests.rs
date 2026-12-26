@@ -7433,8 +7433,8 @@ fn full_report_behind(last: fn(&ShardRecord, Run) -> Status) -> (Vec<u32>, Optio
     (shards_held(&entries), own.copied())
 }
 
-/// A latch costs its volume no place that its fresh row holds. The final status of a hold on a collided load takes
-/// no row, and its volume's fresh row holds a place among the first [`MAX_ENTRIES`] rows that seal: the report
+/// The latch of a hold on a collided load costs its volume no place that its fresh row holds. Its final status
+/// takes no row, and its volume's fresh row holds a place among the first [`MAX_ENTRIES`] rows that seal: the report
 /// behind the latch holds the volume, with the final entry, and leaves out the row it left out before. A seal that
 /// chains the latch behind the rows of its pass seals that last row's entry and none of the latched volume.
 #[test]
@@ -7445,6 +7445,37 @@ fn a_collided_load_s_latch_keeps_its_volume_s_place_in_a_full_report() {
         (1..=MAX_ENTRIES as u32).collect::<Vec<_>>(),
         "the latched volume, and not the row the cap left out"
     );
+    assert!(
+        own.is_some_and(|entry| entry.held_unrefused_load()),
+        "{own:?}"
+    );
+}
+
+/// At the entry cap each latch keeps the place of its own rule. An agent before its first sync holds a fresh row
+/// for each of shards 1 to [`MAX_ENTRIES`] + 1, in that order and in one pass, each with an entry that seals. One
+/// turn then takes two final statuses that latch. Shard 5's is a restart held at a named check, of the incarnation
+/// of its volume's row, so it leaves that row as it stood: its latch stands behind the rows of the pass, where the
+/// cap leaves it out, and the row gives no candidate. Shard 7's is a hold on a collided load, of the next
+/// incarnation, which takes no row: its latch stands at its volume's row. The report holds every shard but 5, with
+/// the hold's final entry for shard 7. A seal that puts the refusal's latch at its row's place holds shard 5 and
+/// leaves the last row out, and a seal that chains every latch behind the rows of its pass holds shard 5's latch
+/// and no entry of shard 7.
+#[test]
+fn a_refusal_s_latch_stands_behind_its_pass_and_a_collided_load_s_at_its_row_in_a_full_report() {
+    let cut = MAX_ENTRIES as u32 + 1;
+    let rows: Vec<Status> = (1..=cut).map(reporting_status).collect();
+    let mut agent = wide_agent();
+    let full = sealed_entries(&mut agent, 0, &rows, None);
+    assert_eq!(shards_held(&full), (1..cut).collect::<Vec<_>>());
+    let refused = first_report(&record(5, OWN, None), rows[4].pid);
+    let collided = collided_load_final(&record(7, OWN, None), run(rows[6].pid + 1));
+    let entries = sealed_entries(&mut agent, REPORT_US, &[refused, collided], None);
+    assert_eq!(
+        shards_held(&entries),
+        (1..5).chain(6..=cut).collect::<Vec<_>>(),
+        "the rows of the pass and the hold's latch, and not the refusal's latch"
+    );
+    let own = entries.iter().find(|entry| entry.volume == collided.volume);
     assert!(
         own.is_some_and(|entry| entry.held_unrefused_load()),
         "{own:?}"
