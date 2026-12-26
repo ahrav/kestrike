@@ -4518,7 +4518,7 @@ fn a_startup_log_whose_reader_has_stopped_is_dropped_at_its_bound_and_the_startu
         let _ = ended.send((initialized, starting.elapsed()));
     });
     let Ok((initialized, took)) = heard.recv_timeout(SLACK) else {
-        // The drop of the read end fails the write the startup still waits in, so its thread ends.
+        // Closing the last read end wakes a writer blocked on the full pipe.
         drop(reader);
         let _ = startup.join();
         panic!("the startup's log waited on its reader past {SLACK:?}, with a bound of {BOUND:?}");
