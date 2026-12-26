@@ -1,7 +1,7 @@
 //! The first tenure the replay drives: a cold volume over fresh media, the store double and the tenure's client of it.
 //!
 //! The atomics census reads each source file but those whose names end in `_tests.rs`, `_bench.rs` or `_model.rs`, and
-//! refuses a caller of [`Storage::evict_step`] outside the maintenance stages. This file's name keeps the call of
+//! refuses a caller of [`Storage::evict_step`] outside the maintenance stages. This file's name keeps the call in
 //! [`Tenure::evict`] out of that reading.
 
 use crate::failover::records::{ShardRecord, VolumeRecord};
@@ -64,12 +64,12 @@ impl<'s, 'a> Tenure<'s, 'a> {
         }
     }
 
-    /// The payload units of the volume, and those the allocator's ledger counts free.
+    /// The payload units of the volume, and the payload bytes the allocator's ledger counts free.
     pub(super) fn payload_units(&self) -> [usize; 2] {
         let report = self.storage.pool_report().expect("a live pool");
         let free = report.ledger.expect("a readable ledger").raw.free;
         let units = report.descriptor.geometry.payload_units();
-        [units as usize, free / IO_UNIT]
+        [units as usize, free]
     }
 
     /// Ticks the volume until `done` answers, at most [`ROUNDS`] times.

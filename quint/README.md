@@ -3607,7 +3607,7 @@ reply. `applyId` releases the one parked write. `ackId` reads the record
 and retries that Publish, and the retry's acknowledged write settles the
 possibly named set, so no driven Publish gets its own first reply. `drop`
 is `Storage::evict_step`, which commits its own candidate, and the driver's
-objects are such that the candidate is the step's key. `tombDone` ticks the
+objects are such that the candidate is the step's key. `tombDone` ticks, at most 256 times, the
 volume until the log's durable prefix passes the removal record's block and
 runs slot service. Behind the acknowledged Publish the driver opens the
 tenure's suffix log, which a removal needs, by one more store write. The
@@ -3621,9 +3621,11 @@ resident slots; the stored record's named slot, tenure, cut and version;
 the order of the version the tenure holds against the stored one; the
 possibly named slots and the count of pending Publishes; the parked and the
 committed Publishes; the free and the quarantined row slots; the free and
-the quarantined payload units as one set, which the allocator's free set
-must be; the bytes of the payload units, of the units a capture staged,
-of a slot no capture wrote and of the region's first two blocks; each
+the quarantined payload units as one set, by the units their fills took; the
+allocator's free set and free bytes against the units no slot holds; the
+bytes of the payload units, of the units a capture staged, of a slot no
+capture wrote and of the region's first two blocks, with the model's record
+of each write they hold and the cut of each written slot; each
 removal record as durable or pending with the journal's next position,
 which is the log's head, plus one while its open block holds a record;
 and that every coverage page is empty. The version is compared as an
@@ -3648,7 +3650,7 @@ driver that does not retry an acknowledged Publish fails `warmTakeover` at
 state 5 on the pending Publishes, one that leaves either of the stage's two
 units unread fails it at state 3, where the Publish is refused `Unverified`,
 a planted defect that takes a Publish of unknown outcome out of the set
-fails `slotsExhausted` at state 2, and each of forty edits to a
+fails `slotsExhausted` at state 2, and each of forty-three edits to a
 recorded state, one or more for each compared variable, fails its trace
 at that state. The `preserve-replay` case makes the traces again with
 `preserve_fixtures`, requires each to equal its committed fixture byte

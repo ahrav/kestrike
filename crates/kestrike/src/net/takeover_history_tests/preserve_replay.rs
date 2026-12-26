@@ -34,14 +34,17 @@
 //! - The parked writes, each by the capture whose Publish it is, its slot and its expected version against the stored
 //!   one, and the captures the store's versions name, which are the committed Publishes.
 //! - The free and the quarantined row slots with the lowest free one, and the free and the quarantined payload units as
-//!   one set: the units no slot holds, which the allocator's free set and its count of free units must be.
+//!   one set, by the units their fills took. The volume's units that no slot holds are the allocator's free set.
 //! - Bytes. A payload unit reads as its fill's record, and each payload unit of the volume that no fill took holds the
 //!   zero bytes of fresh media. The units a capture staged hold their staged bytes, which decode to one entry for each
-//!   of the model's two rows that names a payload. Each of the region's first two blocks reads as the removal of its
-//!   entry. A slot the model never wrote holds zero bytes in its three units, as do those two blocks. The region's other
-//!   blocks and the third unit of a written slot are not read.
-//! - Each removal record as durable or pending, by its block's LSN against the log's durable prefix, with the entry the
-//!   eviction took, and the journal's next position: the log's head, plus one while its open block holds a record. A
+//!   of the model's two rows that names a payload. Each of the region's first two blocks holds zero bytes until the
+//!   model writes it and reads as the removal of its entry from then on. A slot the model never wrote holds zero bytes
+//!   in its three units. The region's other blocks and the third unit of a written slot are not read.
+//! - The model's record of each payload, row and tombstone write that a unit holds or a removal names, and the cut of
+//!   each written slot, by the LSN its pass sealed and its two row writes.
+//! - Each removal record as durable or pending, by its block's LSN against the log's durable prefix and by the count of
+//!   queued blocks, with the entry the eviction returned. The record itself is read once its block has landed. The
+//!   journal's next position is the log's head, plus one while its open block holds a record. A
 //!   pending record's slot waits for its block under slot service, and none waits behind `tombDone`.
 //! - The coverage pages, which are empty and unsaturated: no driven step acknowledges an invalidation.
 //! - A refused capture, by the start's refusal for want of a free slot.
@@ -53,6 +56,7 @@
 //! or an eviction, removes an entry by an invalidation or an expiry, drops a slot from the possible set or moves the
 //! tenure.
 
+// These tests build in the library's target, where the Quint lane runs the generated replay by name.
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
@@ -63,7 +67,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use super::{BODY, METADATA, content, first, suffix_bounds};
-use crate::failover::records::{FIRST_SLOT_UNIT, NamedCheckpoint, Record, ShardRecord};
+use crate::failover::records::{FIRST_SLOT_UNIT, Record, ShardRecord};
 use crate::failover::retire::Target;
 use crate::index::ShardIndex;
 use crate::replay_trace::{self, Trace};
@@ -72,7 +76,7 @@ use crate::storage::checkpoint::{
     Checkpoint, CutIntact, PLANT, Plant, StagedCheckpoint, SuffixBounds, SuffixLimits,
     WriteRefused, publish,
 };
-use crate::storage::lenses::SlotFact;
+use crate::storage::lenses::{HeldExtent, SlotFact};
 use crate::storage::owner_fixture::{Commit, TestPlatform, reserve_at, units_free};
 use crate::storage::record::Crc32c;
 use crate::storage::store::sim::Arm;
@@ -333,7 +337,9 @@ impl Replay {
         let id = before.next_w;
         match step {
             Step::Fill(k) => {
-                let unit = after.meta.get(&id).ok_or("fill of no write")?.unit;
+                let write = after.meta.get(&id);
+                let write = write.filter(|write| (0..PAYLOADS).contains(&write.unit));
+                let unit = write.ok_or("fill of no payload unit")?.unit;
                 self.fill(tenure, k, (id, unit))
             }
             Step::Capture => self.capture(tenure, id, after.refused),
@@ -555,9 +561,9 @@ impl Replay {
         let store = tenure.records.0.borrow();
         let publish = |(key, write): &(Key, Write)| match write {
             Write::Exact { expect, value } if *key == Key::Shard(shard()) => {
-                let named = ShardRecord::decode(value).ok()?.checkpoint?;
-                let id = self.capture_of(&named)?;
-                Some((id, i64::from(named.slot), expect.cmp(&version)))
+                let record = ShardRecord::decode(value).ok()?;
+                let slot = i64::from(record.checkpoint?.slot);
+                Some((self.capture_of(&record)?, slot, expect.cmp(&version)))
             }
             _ => None,
         };
@@ -567,10 +573,14 @@ impl Replay {
         Ok(parked)
     }
 
-    /// The Publish id of the capture whose checkpoint `named` is.
-    fn capture_of(&self, named: &NamedCheckpoint) -> Option<i64> {
+    /// The Publish id of the capture whose checkpoint and cut `record` names.
+    fn capture_of(&self, record: &ShardRecord) -> Option<i64> {
         let mut captures = self.captures.iter();
-        captures.find_map(|(id, captured)| (captured.stage.named() == *named).then_some(*id))
+        let names = |captured: &Captured| {
+            let named = record.checkpoint == Some(captured.stage.named());
+            named && record.cut == captured.proof.cut()
+        };
+        captures.find_map(|(id, captured)| names(captured).then_some(*id))
     }
 
     /// Compares `tenure` with the model state `st` and names the first component that differs.
@@ -609,8 +619,8 @@ impl Replay {
         holds("named slot", slot == st.named)?;
         holds("tenure", i64::from(record.attempts) == st.ten + ATTEMPTS)?;
         holds("cut", cut == i64::try_from(record.cut).ok())?;
-        let agrees = st.ver >= ver && (version > before) == rises;
-        holds("record version", agrees)?;
+        let moved = version.cmp(&before) == rises.cmp(&false);
+        holds("record version", st.ver >= ver && moved)?;
         holds("known version", held == st.known.cmp(&st.ver))
     }
 
@@ -623,7 +633,7 @@ impl Replay {
         let committed = store.versions(&Key::Shard(shard())).iter();
         let committed = committed.filter_map(|item| {
             let record = ShardRecord::decode(&item.value).expect("a shard record");
-            record.checkpoint.map(|named| self.capture_of(&named))
+            record.checkpoint.map(|_| self.capture_of(&record))
         });
         let committed: Option<BTreeSet<i64>> = committed.collect();
         drop(store);
@@ -657,14 +667,21 @@ impl Replay {
         let unowned = (0..PAYLOADS).filter(|unit| !owned.contains(unit));
         let [units, free] = tenure.payload_units();
         let payload = prefix()..prefix() + units as u64;
-        let listed = unlisted == Ok(0) && held.len() == owned.len();
-        holds("held extents", listed && free == units - held.len())?;
+        let fills = |held: &HeldExtent| {
+            let mut fills = self.fills.values().filter(|f| f.id == held.holder);
+            let at = fills.next().map(|f| f.fact.device_unit * IO_UNIT as u64);
+            at.is_some_and(|at| held.bytes == (at..at + IO_UNIT as u64))
+        };
+        let listed = unlisted == Ok(0) && extents.len() == owned.len();
+        holds("held extents", listed && extents.iter().all(fills))?;
+        holds("free bytes", free == (units - held.len()) * IO_UNIT)?;
         let freed = |unit: u64| units_free(tenure.storage, (unit - prefix(), 1));
         let apart = payload
             .clone()
             .all(|unit| freed(unit) != held.contains(&unit));
         holds("allocator's free units", apart)?;
-        holds("free payload units", returned == unowned.collect())?;
+        let apart = st.free.is_disjoint(&st.quar) && returned == unowned.collect();
+        holds("free payload units", apart)?;
         let took = |unit: u64| self.fills.values().any(|f| f.fact.device_unit == unit);
         let blank = { payload }.all(|unit| took(unit) || tenure.blank(unit as u32));
         holds("unwritten payload units", blank)?;
@@ -779,10 +796,14 @@ impl Replay {
     /// block holds a record, and each removal record as durable or pending at its LSN, for the entry its eviction took.
     fn removals_agree(&self, tenure: &Tenure<'_, '_>, st: &State) -> Result<(), String> {
         let read = tenure.storage.with_suffix(|log| {
-            let open = log.queued().1 > 0;
-            (log.head() + u64::from(open), log.durable())
+            let queued = log.queued();
+            (
+                log.head() + u64::from(queued.1 > 0),
+                log.durable(),
+                queued.0,
+            )
         });
-        let (next, durable) = read.map_err(|error| format!("suffix {error:?}"))?;
+        let (next, durable, queued) = read.map_err(|error| format!("suffix {error:?}"))?;
         holds("journal position", i64::try_from(next) == Ok(st.lsn))?;
         let recorded = self.removals.keys().eq(st.tombs.union(&st.pend_tomb));
         holds("removal records", recorded)?;
@@ -798,7 +819,8 @@ impl Replay {
             let agrees = named && held == [*lsn < durable, *lsn >= durable];
             holds(&format!("removal record {t}"), agrees)?;
         }
-        Ok(())
+        // Each driven block holds one removal record.
+        holds("pending blocks", queued == st.pend_tomb.len())
     }
 }
 
@@ -828,7 +850,7 @@ fn action(entry: &str) -> &str {
 /// Replays the first `run.driven` steps of `json`, the trace of `run` or an altered copy of it, under `driver`, and
 /// returns their actions, or the first disagreement with the index of its state. It first holds the recipe to the
 /// lengths of the trace and of `run`, each entry's action to the one Quint recorded for its state, and the entry behind
-/// the driven steps to `run.stop`, which the replay cannot drive. The entries' arguments behind that stop are held by
+/// the driven steps to `run.stop`, which the replay cannot drive. That a recipe is the one of the run's name is held by
 /// the tools crate's binding of the committed traces alone.
 fn replay(run: &Run, json: &str, driver: Driver) -> Result<Vec<String>, String> {
     let Trace { states, meta } = replay_trace::opened::<i64>(json, MODEL, "preserve")?;
@@ -947,7 +969,7 @@ fn a_publish_that_abandons_its_unknown_write_fails_at_the_possible_slots() {
 #[test]
 fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 40] = [
+    let rows: [(&str, &str, Edit); 43] = [
         ("warmTakeover", "state 1: resident slots", |trace| {
             *at(trace, 1, ("live", 0)) = int(0);
         }),
@@ -1029,6 +1051,17 @@ fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
         }),
         ("warmTakeover", "state 3: unit 3", |trace| {
             at(trace, 3, ("meta", 3))["lsn"] = int(1);
+        }),
+        ("tombCompleted", "state 7: free payload units", |trace| {
+            *st(trace, 7, "free") = set(&[0, 2, 5, 6, 7, 8, 10]);
+        }),
+        ("tombLost", "state 6: removal record 6", |trace| {
+            *st(trace, 6, "tombs") = set(&[6]);
+        }),
+        ("warmTakeover", "state 3: unit 3", |trace| {
+            at(trace, 3, ("cuts", 0))["lsn"] = int(1);
+            at(trace, 3, ("meta", 3))["lsn"] = int(1);
+            at(trace, 3, ("meta", 4))["lsn"] = int(1);
         }),
         ("warmTakeover", "state 3: unit 3", |trace| {
             at(trace, 3, ("cuts", 0))["lsn"] = int(1);
