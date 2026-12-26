@@ -507,6 +507,7 @@ pub(crate) use authority::{
 };
 #[cfg(test)]
 pub(crate) use behind_open::STAND_IN_READ;
+pub use binder::SESSION_SPAN;
 #[cfg(test)]
 pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
@@ -521,14 +522,14 @@ pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
 #[cfg(test)]
 pub(crate) use group::{GroupError, vfio_request};
-pub use held_directory::reaches_held;
 pub(crate) use held_directory::{
-    Alias, HeldDirectory, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin, reopened_regular,
+    Alias, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin, reopened_regular,
 };
 #[cfg(test)]
 pub(crate) use held_directory::{
     CALLS, EXCHANGE_ERRNO, INTERRUPTED, PINNED, UNEXAMINED, UNREAD, UNREPORTED,
 };
+pub use held_directory::{HeldDirectory, reaches_held};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
@@ -553,7 +554,9 @@ pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub(crate) use mappings::{
     CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, LINKED, MODE_KEPT, PROCFS_USER,
 };
-pub use mappings::{EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, NvmeBinding};
+pub use mappings::{
+    CROSSING, EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, NvmeBinding,
+};
 pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, canonical_number, check_record_name, staged_record,
     sweep, sweep_at,

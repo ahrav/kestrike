@@ -17,9 +17,9 @@ the candidate's digest and the absolute path of the directory lock file:
 kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
-kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new
-kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new --prior /etc/kestrike-reconciler/directory.json.kept.1646ccdc --prior-sha256 <the digest recorded for the kept copy>
-kestrike-reconciler install --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new --sha256 <the digest check printed> --lock /run/lock/kestrike-directory.lock --directory /etc/kestrike-reconciler/directory.json
+kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory/directory.json.new
+kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory/directory.json.new --prior /etc/kestrike-reconciler/directory/directory.json.kept.1646ccdc --prior-sha256 <the digest recorded for the kept copy>
+kestrike-reconciler install --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory/directory.json.new --sha256 <the digest check printed> --lock /run/lock/kestrike-directory.lock --directory /etc/kestrike-reconciler/directory/directory.json
 ```
 
 `kestrike-reconciler --help`, or `-h`, prints the usage and this guide's
@@ -153,7 +153,8 @@ version word is answered ahead of the parse.
   document, a line and a document of one run belong together where the two
   numbers are equal, wherever the line stands in the journal; a tick whose
   publish or whose closing clock read failed prints the line of a failed
-  check or read and can leave no document. The loop keeps the
+  check, a failed read or a refusal without a status line and can leave no
+  document. The loop keeps the
   directory it last admitted, so every later tick is refused the same way
   until the file is one the loop admits. Raise
   `version` with every edit; a restart starts the chain again from the file
@@ -199,7 +200,7 @@ version word is answered ahead of the parse.
   file and checks no other value. It reads the `format` of each of its three
   files ahead of that file's shape, the configuration's first, then the
   candidate's, then the compared file's: a file of another format reads
-  `configuration file: format N, expected 1` behind the configuration's
+  `configuration file: format N, expected 2` behind the configuration's
   path, and `format N, expected 2` for a directory file, behind
   `failed a check of the directory file: ` for the candidate and at the end
   of the `uncompared` line for the compared file. A file with no `format`
@@ -217,9 +218,9 @@ version word is answered ahead of the parse.
   that `install` takes:
 
   ```text
-  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active, instance i-0123456789abcdef0, zone 1, partition 3, color 0, report key SHA-256 of its 32 bytes deb0e38ced1e41de6f92e70e80c418d2d356afaaa99e26f5939dbc7d3ef4772a, request key SHA-256 of its 32 bytes bb391415c05e39d77ca17381d3be3f7d0cd5e5332e5a579311adaa0aa62106e9; host 11 report key replaced, SHA-256 of its 32 bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout changed, units 64 -> 128; shard 4 added, units 64, slots 3, slot_units 3, entries 64; shard 3 removed; 131 of at most 4096 hosts listed
-  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: SHA-256 of its bytes e3e8009b5fe9cae44b50423c3064074c4c8de019577af73bc20a69bc8858de5c
-  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: it repeats version 7, with the same listing and keys
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active, instance i-0123456789abcdef0, zone 1, partition 3, color 0, report key SHA-256 of its 32 bytes deb0e38ced1e41de6f92e70e80c418d2d356afaaa99e26f5939dbc7d3ef4772a, request key SHA-256 of its 32 bytes bb391415c05e39d77ca17381d3be3f7d0cd5e5332e5a579311adaa0aa62106e9; host 11 report key replaced, SHA-256 of its 32 bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout changed, units 64 -> 128; shard 4 added, units 64, slots 3, slot_units 3, entries 64; shard 3 removed; 131 of at most 4096 hosts listed
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json.new: SHA-256 of its bytes e3e8009b5fe9cae44b50423c3064074c4c8de019577af73bc20a69bc8858de5c
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json: a loop that last admitted directory file /etc/kestrike-reconciler/directory/directory.json admits it: it repeats version 7, with the same listing and keys
   ```
 
   A phrase names the version, `zone_hold`, `host_roles_max`, a host added
@@ -348,7 +349,11 @@ version word is answered ahead of the parse.
   equal or higher version, and it admits a candidate that still follows
   an edit installed in between, whose line then names that edit's change
   as undone. A procedure whose approval rests on the compared file holds
-  the lock from `check` through `install` and hands it over as below.
+  the lock from `check` through `install` and hands it over as below. The
+  lock covers no change of the configuration's `directory`: `check` compares
+  with the file that the configuration names at that read, so the procedure
+  goes on only where the first line of `check` names the approved path as
+  the directory file last admitted.
 
   `install` puts no file of the caller's in place. It writes the former
   file's bytes and the candidate's judged bytes each into a file of its
@@ -371,8 +376,8 @@ version word is answered ahead of the parse.
   first line and then what it did:
 
   ```text
-  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true
-  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: installed as directory file /etc/kestrike-reconciler/directory.json, SHA-256 of its bytes e3e8009b5fe9cae44b50423c3064074c4c8de019577af73bc20a69bc8858de5c; the former file stands as /etc/kestrike-reconciler/directory.json.kept.1646ccdc, SHA-256 of its bytes 1646ccdc3a0e8c5b0f1d2f0c9a6e4b7d8c5a3f2e1d0c9b8a7f6e5d4c3b2a1f0e
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory/directory.json admits it: version 7 -> 8; zone_hold false -> true
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory/directory.json.new: installed as directory file /etc/kestrike-reconciler/directory/directory.json, SHA-256 of its bytes e3e8009b5fe9cae44b50423c3064074c4c8de019577af73bc20a69bc8858de5c; the former file stands as /etc/kestrike-reconciler/directory/directory.json.kept.1646ccdc, SHA-256 of its bytes 1646ccdc3a0e8c5b0f1d2f0c9a6e4b7d8c5a3f2e1d0c9b8a7f6e5d4c3b2a1f0e
   ```
 
   Record the kept copy's path with that digest: a repair gives both to
@@ -420,7 +425,7 @@ the zone values, then the status key file, then that the zone name extends
 the region's name, and stop at the first failed check, which the error
 message names. A line on the directory file or on the status key file
 holds that file's path behind its label, as
-`directory file: /etc/kestrike-reconciler/directory.json: ...`. A
+`directory file: /etc/kestrike-reconciler/directory/directory.json: ...`. A
 `directory` or `status_key` value that is no absolute path names no file:
 its line reads `directory file: the path is not absolute`, or
 `status key file: the path is not absolute`, and holds no path. Every input file must be a regular file that belongs to root
@@ -1201,8 +1206,10 @@ such a run's end. A stop that outlasts `TimeoutStopSec` leaves
 
 ## Configuration file
 
-One JSON object, `"format": 1`. An unknown field is refused by name, and
-so is a `null` in place of any field's value.
+One JSON object, `"format": 2`. An unknown field is refused by name, and
+so is a `null` in place of any field's value. A file of format 1, which
+states `replacement`, is refused by its format, and a file of format 2 that
+still states `replacement` is refused as an unknown field, by that name.
 
 | Field | Meaning |
 | --- | --- |
@@ -1216,7 +1223,6 @@ so is a `null` in place of any field's value.
 | `directory` | The absolute path of the fleet directory file, which holds no control character, such as a line feed. `run` and `check` print this path in their lines. |
 | `report_period_us` | The host report producers' sealing period. |
 | `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. |
-| `replacement` | The replacement volume layout: `units`, `slots`, `slot_units`, `entries`. Its delta region, `units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more, the fewest over which any suffix bounds are admitted. The load refuses a smaller region as `zone configuration refused: Layout(TooFewDeltaBlocks { units, least })`, where `least` is the smallest `units` that passes this check for the same slots. The load reads no owner's suffix bounds: an owner's bounds need a region at or above their step and above their margin, so size `units` for the widest bounds an owner of the zone runs, within the prefix and the payload the volume holds. |
 
 Every other field of `ZoneConfig` in
 `crates/kestrike/src/failover/zone_loop/config.rs` but `controller` may be
@@ -1239,8 +1245,7 @@ the check, wherever it names one.
 zone configuration refused: Tick: `tick_us` must be at most `report_period_us`
 ```
 
-The owners' bounds and the replacement layout print their own refusal
-behind `owner` and `replacement`, as
+The owners' bounds print their own refusal behind `owner`, as
 ``zone configuration refused: Bounds(Zero(Window)): `owner` refused: Zero(Window)``.
 A line that names `population_cap` beside a file with no such field
 names the directory file's shard count, which an absent `population_cap`
@@ -1328,7 +1333,24 @@ permissions), since it holds keys. It lists `version`, `zone`, `zone_hold`,
 lowercase hexadecimal digits): the report key and the planned-request key of
 every listed host, and no other kind of key. A file of format 1, which holds
 report keys alone, is refused by its format. Its
-`zone` must be the configuration's. The directory checks of
+`zone` must be the configuration's. A shard's `layout` (`units`, `slots`,
+`slot_units`, `entries`) is the layout of its standing volumes, and a
+replacement of a lost volume takes it. The load holds each layout to the
+floor of a recorded layout and no further: it does not check that a volume of
+the layout can be created. A layout can be created where its delta region,
+`units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more,
+the fewest over which any suffix bounds are admitted, and its prefix fits a
+volume. The load reads no owner's suffix bounds either: an owner's bounds need
+a region at or above their step and above their margin, so size `units` for
+the widest bounds an owner of the shard runs, within the prefix and the
+payload the volume holds. A shard whose layout passes the floor and cannot be
+created starts and serves. Where its active volume is then lost, the loop
+makes no replacement: its replace step ends each tick with the alarm
+`Step(Layout(TooFewDeltaBlocks { units, least }))`, or the layout's other
+refusal, the tick counts it under `zones.events.errors.layout`, and the shard
+stays on its lost volume. The operator then restates the shard's `layout` in a
+directory file of a higher `version`, once the owner's plan is changed with
+it, and `install` puts it in place. The directory checks of
 `zone_loop::directory` apply. An error about the file quotes none of its
 text: a parse error names the line and column, and for a missing or repeated
 field its name, so an unknown field is refused by its line and column; a
@@ -1824,6 +1846,34 @@ outlasts a crash on a file system that honors the syncs
 ([the edit's commands](../runbooks/failover/README.md#editing-the-directory-file)).
 A zone's first file goes in place the same way, ahead of the first `init`.
 
+Keep the file in a directory of its own, which is no parent directory of
+the configuration file and in which only root and the service's user can
+make or replace an entry:
+`/etc/kestrike-reconciler/directory/directory.json` beside
+`/etc/kestrike-reconciler/config.json`. An edit makes a candidate and a kept
+copy beside the file, renames the candidate over it and removes the copy, and
+each of those acts changes the directory that holds the file. A runbook takes
+a value of the configuration file as the running service's only behind a
+comparison with the service's start
+([RB-control-plane step 2](../runbooks/failover/RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)),
+which reads the change of each directory above the one that holds that file,
+and on a file system other than xfs and ext4 the change of that one as well.
+With the directory file in a directory that the comparison reads, one edit
+leaves it unmet until the service starts again, and a cap raise stops on it
+([RB-census step 3](../runbooks/failover/RB-census.md#step-3-raise-the-cap)).
+With both files in one directory on xfs or ext4 an edit leaves the comparison
+as it was. In a directory of its own the file has one reason more on every
+file system: the service's user, who makes the candidate and the kept copy,
+needs no right to replace the configuration file.
+
+A host has the layout that stops the comparison where the directory of the
+file that `directory` names is one of the directories above the configuration
+file, or on such another file system the one that holds it. Compare them
+by device and inode, `sudo stat -L -c '%d %i' --` on each, since a link or a
+bind mount spells one directory in two ways. Moving the file changes
+`directory`, restarts the service and removes a file that holds keys. No
+runbook holds that move as a step, and this guide gives no commands for it.
+
 ## Status key file
 
 64 lowercase hexadecimal digits, optionally followed by a newline: the
@@ -1890,12 +1940,12 @@ the load's walks first: where the load's walk of an input passed the state
 directory, the line is the one above, also where a walk behind the lock
 fails. In every other case a walk that fails behind the lock prints the
 load's line for that input behind the configuration file's path, as
-`/etc/kestrike-reconciler/config.json: directory file: /etc/kestrike-reconciler/directory.json: No such file or directory (os error 2)`.
+`/etc/kestrike-reconciler/config.json: directory file: /etc/kestrike-reconciler/directory/directory.json: No such file or directory (os error 2)`.
 `init` and `run` also refuse an input whose path passes a symbolic
 link that stands on procfs, as `/proc/self`, `/proc/<pid>/cwd` and
 `/proc/<pid>/fd/<n>` are, since such a link can name an object and no path.
 The line is the load's line for that input, as
-`/etc/kestrike-reconciler/config.json: directory file: /etc/kestrike-reconciler/directory.json: the path passes a symbolic link of procfs, which can name an object and no path`.
+`/etc/kestrike-reconciler/config.json: directory file: /etc/kestrike-reconciler/directory/directory.json: the path passes a symbolic link of procfs, which can name an object and no path`.
 A file that is moved into the state directory behind the comparison is not
 seen, and each tick rereads the directory file at its configured path with
 no such comparison. `verdict` walks no path: it opens each file
@@ -2523,7 +2573,7 @@ delay.
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 7` for schema 7. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 8` for schema 8. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status
@@ -2701,6 +2751,7 @@ columns read this way:
 | `.part.events.begun.fence` | rises by at least 1 | 1 | - | - | - | `fence-overdue` (page) | the count since the run began. One document shows no rise: see **rises by** | none: the document prints the count and no shard | RB-retirement step F1: find what stops the fence |
 | `.part.events.begun.foreign` | rises by at least 1 | 1 | - | - | - | `fence-foreign` (page) | the count since the run began. One document shows no rise: see **rises by** | none: the document prints the count and no shard | RB-retirement step F1: find what stops the fence |
 | `.part.events.begun.unserved` | rises by at least 1 | 1 | - | - | - | `shard-unserved` (page) | the count since the run began. One document shows no rise: see **rises by** | `.shards[] \| select(.unserved_past) \| .shard`; a shard that serves again prints `unserved_past` false and keeps its counted time in `unserved_us` | RB-shard-unserved step 1: name the shards |
+| `.part.events.refused.flag` | rises by at least 1 | 1 | - | - | - | `report-label` (ticket) | the count since the run began. One document shows no rise: see **rises by** | none: the document prints the count and no host. The unit's journal names the host the loop asked, `report of host <h>: refused (Flag)`, until its closing line for that host | decision table of RB-route-deploy: read the count, the silent hosts and the gate, name the host from the journal's line, and follow the runbook's escalation for the return of a host whose build seals a label outside its schema's tables, which is marked TBD - BLOCKS EXECUTION |
 | `.part.events.refused.schema` | rises by at least 1 | 1 | - | - | - | `report-schema` (ticket) | the count since the run began. One document shows no rise: see **rises by** | none: the document prints the count and no host. The unit's journal names the host the loop asked, `report of host <h>: refused (Schema { found: <s> })`, until its closing line for that host | decision table of RB-route-deploy: read the count and the gate, then record an observation during a wave that changes the report schema; outside such a wave, name the host from the journal's line first, and follow the runbook's escalation for the return of a host outside the format set, which is marked TBD - BLOCKS EXECUTION |
 | `.part.events.refused.tag` | rises by at least 1 | 1 | - | - | - | `report-forged` (page) | the count since the run began. One document shows no rise: see **rises by** | none: the document prints the count and no host. The unit's journal names the host the loop asked, `report of host <h>: refused (Tag)`, until its closing line for that host | decision table of RB-route-telemetry: record the count with the tick, then RB-control-plane step F1 (compare the keys), which reads the host from the journal |
 | `.part.flags.instances` | is one of [false] | 6 | - | - | - | `instances-unread` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart, or read what the service printed on the earlier ticks from status line: `complete=<sources>` | the zone's instance listing | decision table of RB-route-control-plane: read complete.instances and verdicts, then RB-control-plane step 1 |
@@ -2803,7 +2854,8 @@ another zone or could not be read stands there as well, behind the tick's
 number and ahead of the tick's status line: the run holds it from the
 reread that opens the tick to the tick's publish. A tick that a failed
 read of the clock ends publishes
-nothing and names its failed sources ahead of the run's exit. Every other
+nothing and names its failed sources, and behind them a refusal by
+succession, ahead of the run's exit. Every other
 line whose fact the run holds ahead of the tick's
 survey, or that names no read of the survey, is written where the run finds
 the fact, ahead of that publish. There are three: the line of the times in
@@ -3514,17 +3566,19 @@ adds one keeps it above what a run takes:
   those. A start takes more than a tick: until the state directory's check
   has compared them, it holds one descriptor for each of its three input
   files and one for each directory of each file's path, the root among them,
-  so three files under `/etc/kestrike-reconciler` take twelve beside the
-  three streams, and the load passes from a limit of 16. Behind the lock
-  the check opens the state directory and walks each input's path once
-  more while the load's twelve are held, so the least limit that starts is
-  21, and `4k + 9` with `k` directories in the inputs' path. A limit of 15
-  or less ends the start at exit 2 in the load, with
-  `Too many open files (os error 24)` on the line of the file it could not
-  open; 16 and 17 end it at exit 4, on the state directory's line; 18 to
-  20 end it at exit 2 with
-  `configuration file: Too many open files (os error 24)`, the check's
-  walk. The unit leaves both exits to an operator. These are counts of the
+  so the files in the layout of [Directory file](#directory-file) take
+  thirteen beside the three streams, and the load passes from a limit of
+  17. Behind the lock the check opens the state directory and walks each
+  input's path once more while the load's thirteen are held, so the least
+  limit that starts is 23, and `4k + 11` with `k` directories in the
+  configuration file's path. A limit of 16 or less ends the start at exit 2
+  in the load, with `Too many open files (os error 24)` on the line of the
+  file it could not open; 17 and 18 end it at exit 4, on the state
+  directory's line; 19 to 22 end it at exit 2 with the same words behind
+  `configuration file` or the directory file, the check's walk. With the
+  three files in one directory the load passes from 16, and the least limit
+  that starts is 21, `4k + 9`. The unit leaves both exits to an operator.
+  These are counts of the
   runs measured and of the code, and no bound of a run. The
   operation that meets a limit names the exit. An open of the state
   directory's files at a start ends the run at exit 4 with

@@ -11259,14 +11259,18 @@ fn a_mappings_file_of_the_other_format_is_refused_and_left_in_place() {
     let path = mappings_path(&state);
     let lock = locked(&state);
     let before = (std::fs::read(&path).unwrap(), listing(&state));
+    let unread = match before.0.starts_with(b"format=3\n") {
+        true => "the mappings file: OtherVersion { record: 3, build: 4 }",
+        false => "the mappings file: Version",
+    };
     let read = held(&lock, pair).unwrap_err();
-    assert_eq!(read, "the mappings file: Version");
+    assert_eq!(read, unread);
     let admitted = admitted_volume(&lock, pair, SERIAL, None);
     assert_eq!(admitted, Err(Refused::new("mappings")));
     let inputs = inputs(&state);
     let host = made_host(scratch.path(), pair.0, pair.1);
     let probe = probed(&inputs.base(), &host, &lock).unwrap_err();
-    assert_eq!(probe, "the mappings file: Version");
+    assert_eq!(probe, unread);
     drop(lock);
     let binder = Binder::new(host, state.clone());
     let released = freed(|| release(SERIAL, None, &binder, || u64::MAX));
