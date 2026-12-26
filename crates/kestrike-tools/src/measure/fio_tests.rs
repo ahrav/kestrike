@@ -1,5 +1,5 @@
 use super::{
-    DEVICES_MAX, Devices, Refusal, byte_rate, fit, flushed, job_file, jobs, judge, rounded,
+    DEVICES_MAX, Devices, Refusal, Unlike, byte_rate, fit, flushed, job_file, jobs, judge, rounded,
     shape_fit, shape_job_file, shape_jobs, shape_judge, split,
 };
 use crate::measure::reader::{FaultKind, Value, parse};
@@ -455,25 +455,118 @@ fn a_job_whose_options_differ_from_the_derivation_is_refused() {
         0,
         "\"rate\" : \"3145729\"",
     );
-    assert_eq!(refused(&changed), Refusal::Options("read".to_owned()));
+    assert_eq!(
+        refused(&changed),
+        Refusal::Options("read".to_owned(), Unlike::default())
+    );
     let added = nth(
         OUTPUT,
         "\"rw\" : \"write\",",
         1,
         "\"rw\" : \"write\",\n        \"fsync\" : \"1\",",
     );
-    assert_eq!(refused(&added), Refusal::Options("write".to_owned()));
+    assert_eq!(
+        refused(&added),
+        Refusal::Options("write".to_owned(), Unlike::default())
+    );
     let device = nth(
         OUTPUT,
         "\"rw\" : \"write\",",
         0,
         "\"rw\" : \"write\",\n        \"filename\" : \"/dev/made\",",
     );
-    assert_eq!(refused(&device), Refusal::Options("prefill".to_owned()));
+    assert_eq!(
+        refused(&device),
+        Refusal::Options("prefill".to_owned(), Unlike::default())
+    );
     let dropped = nth(OUTPUT, ",\n        \"time_based\" : \"1\"", 0, "");
-    assert_eq!(refused(&dropped), Refusal::Options("read".to_owned()));
+    assert_eq!(
+        refused(&dropped),
+        Refusal::Options("read".to_owned(), Unlike::default())
+    );
     let renamed = nth(OUTPUT, "\"iodepth\" : \"2\"", 4, "\"iodepth\" : 2");
-    assert_eq!(refused(&renamed), Refusal::Options("write-rate".to_owned()));
+    assert_eq!(
+        refused(&renamed),
+        Refusal::Options("write-rate".to_owned(), Unlike::default())
+    );
+}
+
+#[test]
+fn a_refusal_of_a_job_s_options_names_the_first_that_differs_with_both_values() {
+    let stamp = "workload_sha256=37bd711137ac7c49a1ef8d76651c215a12478f64e10f886a2c6677e0c63540fc";
+    let other = stamp.replacen("37bd", "47bd", 1);
+    let rate = ("\"rate\" : \"3145728\"", "\"rate\" : \"3145729\"");
+    let cases = [
+        (
+            nth(OUTPUT, rate.0, 0, rate.1),
+            "read",
+            "rate=3145728",
+            "rate=3145729".to_owned(),
+        ),
+        (
+            nth(
+                &nth(OUTPUT, rate.0, 0, rate.1),
+                "\"iodepth\" : \"2\"",
+                0,
+                "\"iodepth\" : \"3\"",
+            ),
+            "read",
+            "rate=3145728",
+            "rate=3145729".to_owned(),
+        ),
+        (
+            nth(
+                OUTPUT,
+                "\"rw\" : \"write\",",
+                0,
+                "\"rw\" : \"write\",\n\"filename\" : \"/dev/made\",",
+            ),
+            "prefill",
+            "bs=1048576",
+            "filename=/dev/made".to_owned(),
+        ),
+        (
+            nth(
+                OUTPUT,
+                "\"bs\" : \"1048576\"",
+                0,
+                "\"bs\" : \"1048576\",\n\"fsync\" : \"1\"",
+            ),
+            "prefill",
+            "no option",
+            "fsync=1".to_owned(),
+        ),
+        (
+            nth(OUTPUT, ",\n        \"time_based\" : \"1\"", 0, ""),
+            "read",
+            "time_based=1",
+            "no option".to_owned(),
+        ),
+        (
+            nth(OUTPUT, "\"iodepth\" : \"2\"", 4, "\"iodepth\" : 2"),
+            "write-rate",
+            "iodepth=2",
+            "iodepth with a value that is no text".to_owned(),
+        ),
+        (
+            nth(
+                OUTPUT,
+                &format!("\"desc\" : \"{stamp}\""),
+                1,
+                &format!("\"desc\" : \"{other}\""),
+            ),
+            "read",
+            &format!("description={stamp}"),
+            format!("desc={other}"),
+        ),
+    ];
+    for (output, job, file, found) in cases {
+        let line = format!(
+            "job {job}: its options are not the job file's: at the first that differs the job \
+             file gives {file} and the output gives {found}"
+        );
+        assert_eq!(refused(&output).to_string(), line);
+    }
 }
 
 #[test]
@@ -917,7 +1010,7 @@ fn a_flushed_workload_refuses_the_unflushed_output_and_one_of_its_options_with_n
     assert_ne!(text, OUTPUT);
     assert_eq!(
         judge(&flushed, text.as_bytes()),
-        Err(Refusal::Options("write".to_owned()))
+        Err(Refusal::Options("write".to_owned(), Unlike::default()))
     );
     let no_sync = output_of(&flushed);
     let dsync = ",\n        \"sync\" : \"dsync\"";
@@ -926,7 +1019,7 @@ fn a_flushed_workload_refuses_the_unflushed_output_and_one_of_its_options_with_n
     let legacy = no_sync.replacen(dsync, fsync, 1);
     assert_eq!(
         judge(&flushed, legacy.as_bytes()),
-        Err(Refusal::Options("write".to_owned())),
+        Err(Refusal::Options("write".to_owned(), Unlike::default())),
         "a rated write job that holds fsync and end_fsync"
     );
     assert_eq!(
@@ -942,7 +1035,10 @@ fn a_flushed_workload_refuses_the_unflushed_output_and_one_of_its_options_with_n
 #[test]
 fn an_option_of_another_name_with_the_same_value_is_refused() {
     let renamed = nth(OUTPUT, "\"iodepth\" : \"2\"", 0, "\"iodeptx\" : \"2\"");
-    assert_eq!(refused(&renamed), Refusal::Options("read".to_owned()));
+    assert_eq!(
+        refused(&renamed),
+        Refusal::Options("read".to_owned(), Unlike::default())
+    );
 }
 
 #[test]
@@ -1379,9 +1475,15 @@ fn a_rare_class_merged_into_its_block_and_a_colliding_split_rate_follow_the_grou
 #[test]
 fn an_output_without_allow_file_create_or_create_on_open_is_refused() {
     let dropped = nth(OUTPUT, "        \"allow_file_create\" : \"0\",\n", 1, "");
-    assert_eq!(refused(&dropped), Refusal::Options("read".to_owned()));
+    assert_eq!(
+        refused(&dropped),
+        Refusal::Options("read".to_owned(), Unlike::default())
+    );
     let laid_out = nth(OUTPUT, "        \"create_on_open\" : \"1\",\n", 3, "");
-    assert_eq!(refused(&laid_out), Refusal::Options("write".to_owned()));
+    assert_eq!(
+        refused(&laid_out),
+        Refusal::Options("write".to_owned(), Unlike::default())
+    );
 }
 
 #[test]
@@ -1689,7 +1791,7 @@ fn an_output_of_another_workload_files_job_file_is_refused() {
         assert_eq!(admitted(&other).len(), admitted(&made()).len());
         assert_eq!(
             judge(&other, OUTPUT.as_bytes()),
-            Err(Refusal::Options("prefill".to_owned())),
+            Err(Refusal::Options("prefill".to_owned(), Unlike::default())),
             "{to}"
         );
         let own = stamped(&other, OUTPUT);
@@ -1714,13 +1816,13 @@ fn each_job_of_an_output_holds_the_workload_files_digest() {
         let absent = nth(OUTPUT, &member, at, "");
         assert_eq!(
             refused(&absent),
-            Refusal::Options(name.to_owned()),
+            Refusal::Options(name.to_owned(), Unlike::default()),
             "{name}"
         );
         let changed = nth(OUTPUT, &member, at, &other);
         assert_eq!(
             refused(&changed),
-            Refusal::Options(name.to_owned()),
+            Refusal::Options(name.to_owned(), Unlike::default()),
             "{name}"
         );
         let desc = desc_at(OUTPUT, name);
@@ -1728,7 +1830,7 @@ fn each_job_of_an_output_holds_the_workload_files_digest() {
         restamped.replace_range(desc.start..desc.start, "0");
         assert_eq!(
             refused(&restamped),
-            Refusal::Options(name.to_owned()),
+            Refusal::Options(name.to_owned(), Unlike::default()),
             "{name}: a desc of another text"
         );
         let opening = ",\n      \"desc\" : \"";
@@ -1736,7 +1838,7 @@ fn each_job_of_an_output_holds_the_workload_files_digest() {
         bare.replace_range(desc.start - opening.len()..desc.end + 1, "");
         assert_eq!(
             refused(&bare),
-            Refusal::Options(name.to_owned()),
+            Refusal::Options(name.to_owned(), Unlike::default()),
             "{name}: no desc"
         );
     }
@@ -1974,7 +2076,7 @@ fn a_recorded_entry_of_two_jobs_is_held_to_its_first_name_its_stamp_and_its_last
         judge(&workload, output.as_bytes()).map(|verdict| verdict.lines().len())
     };
     for (section, entry) in [("read", 1usize), ("write", 3)] {
-        let refused = Err(Refusal::Options(section.to_owned()));
+        let refused = Err(Refusal::Options(section.to_owned(), Unlike::default()));
         let last = format!("{section}-12288");
         let (first, last) = (
             jobs.iter().find(|job| job.name() == section),
@@ -2081,7 +2183,7 @@ fn a_flushed_output_whose_rated_write_lacks_sync_dsync_or_holds_another_value_is
         let output = FLUSHED.replacen(option, replacement, 1);
         assert_eq!(
             judge(&workload, output.as_bytes()),
-            Err(Refusal::Options("write".to_owned())),
+            Err(Refusal::Options("write".to_owned(), Unlike::default())),
             "{replacement:?}"
         );
     }
@@ -2192,7 +2294,7 @@ fn a_random_section_of_more_than_u32_max_least_blocks_names_the_64_bit_generator
     let dropped = nth(&output, member, 0, "");
     assert_eq!(
         judge(&mixed, dropped.as_bytes()),
-        Err(Refusal::Options("read-rate".to_owned()))
+        Err(Refusal::Options("read-rate".to_owned(), Unlike::default()))
     );
     assert!(
         !job_file(&made())
@@ -2434,7 +2536,7 @@ fn a_sequential_write_section_that_draws_its_sizes_names_its_seed() {
     let dropped = nth(&output, member, 0, "");
     assert_eq!(
         judge(&tailed, dropped.as_bytes()),
-        Err(Refusal::Options("write-rate".to_owned()))
+        Err(Refusal::Options("write-rate".to_owned(), Unlike::default()))
     );
 }
 
@@ -4789,19 +4891,19 @@ fn the_recorded_output_is_refused_with_each_one_replacement() {
     let cases = [
         (
             nth(SHAPED, "\"bs\" : \"8192\"", 1, "\"bs\" : \"16384\""),
-            Refusal::Options("read-rate-1".to_owned()),
+            Refusal::Options("read-rate-1".to_owned(), Unlike::default()),
         ),
         (
             nth(SHAPED, "\"bs\" : \"1048576\"", 1, "\"bs\" : \"8192\""),
-            Refusal::Options("prefill-1".to_owned()),
+            Refusal::Options("prefill-1".to_owned(), Unlike::default()),
         ),
         (
             nth(SHAPED, "\"iodepth\" : \"2\"", 1, "\"iodepth\" : \"3\""),
-            Refusal::Options("write-rate-1".to_owned()),
+            Refusal::Options("write-rate-1".to_owned(), Unlike::default()),
         ),
         (
             nth(SHAPED, "\"iodepth\" : \"3\"", 0, "\"iodepth\" : \"5\""),
-            Refusal::Options("read-rate-0".to_owned()),
+            Refusal::Options("read-rate-0".to_owned(), Unlike::default()),
         ),
         (
             nth(
@@ -4810,7 +4912,7 @@ fn the_recorded_output_is_refused_with_each_one_replacement() {
                 1,
                 "\"filename\" : \"stand-in-2\"",
             ),
-            Refusal::Options("read-rate-0".to_owned()),
+            Refusal::Options("read-rate-0".to_owned(), Unlike::default()),
         ),
         (
             nth(
@@ -4819,19 +4921,19 @@ fn the_recorded_output_is_refused_with_each_one_replacement() {
                 2,
                 "\"filename\" : \"stand-in-0\"",
             ),
-            Refusal::Options("write-rate-1".to_owned()),
+            Refusal::Options("write-rate-1".to_owned(), Unlike::default()),
         ),
         (
             nth(SHAPED, &digest, 3, &digest.replace("=3", "=4")),
-            Refusal::Options("read-rate-1".to_owned()),
+            Refusal::Options("read-rate-1".to_owned(), Unlike::default()),
         ),
         (
             nth(SHAPED, "shape_sha256=e", 0, "shape_sha256=f"),
-            Refusal::Options("prefill-0".to_owned()),
+            Refusal::Options("prefill-0".to_owned(), Unlike::default()),
         ),
         (
             nth(SHAPED, "\"stonewall\" : \"1\",\n", 2, ""),
-            Refusal::Options("write-rate-0".to_owned()),
+            Refusal::Options("write-rate-0".to_owned(), Unlike::default()),
         ),
         (cut, Refusal::Jobs(5, 6)),
         (
@@ -4897,7 +4999,10 @@ fn the_recorded_output_is_refused_with_each_one_replacement() {
             latency(SHAPED, "write-rate-1", "write", "N", 1),
             Refusal::Samples("write-rate-1".to_owned()),
         ),
-        (reordered, Refusal::Options("read-rate-1".to_owned())),
+        (
+            reordered,
+            Refusal::Options("read-rate-1".to_owned(), Unlike::default()),
+        ),
         (picked(SHAPED, &[1, 0, 2, 3, 4, 5]), Refusal::Name(0)),
         (
             nth(SHAPED, "\"groupid\" : 1", 1, "\"groupid\" : \"1\""),
@@ -4927,7 +5032,7 @@ fn an_output_of_another_workload_shape_or_devices_file_fails_at_a_job_s_options(
     let judged = |workload: &Workload, shape: &Shape, devices: &Devices| {
         shape_judge(workload, shape, devices, None, SHAPED.as_bytes())
     };
-    let options = |job: &str| Err(Refusal::Options(job.to_owned()));
+    let options = |job: &str| Err(Refusal::Options(job.to_owned(), Unlike::default()));
     let other = workload_with(&[("\"kind\": \"made\"", "\"kind\": \"other\"")]);
     assert_eq!(judged(&other, &shape(), &devices()), options("prefill-0"));
     let wider = shape_of("\"read_ops\": 8", "\"read_ops\": 9");
@@ -5033,7 +5138,11 @@ fn every_job_of_the_recorded_output_is_held_to_each_option_of_the_derivation() {
         let refused = |output: String, what: &str| {
             assert_ne!(output, SHAPED, "{name}: {what}");
             let refusal = shape_refused(&output);
-            assert_eq!(refusal, Refusal::Options(name.to_owned()), "{name}: {what}");
+            assert_eq!(
+                refusal,
+                Refusal::Options(name.to_owned(), Unlike::default()),
+                "{name}: {what}"
+            );
         };
         let escaped = |value: &str| value.replace('\\', "\\\\");
         let lines: Vec<String> = job

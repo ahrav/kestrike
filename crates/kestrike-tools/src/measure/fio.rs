@@ -601,7 +601,9 @@ pub enum Refusal {
     Jobs(usize, usize),
     Name(usize),
     Error(String),
-    Options(String),
+    /// `Options` holds the job's name and the first option on which the job file and the
+    /// output differ.
+    Options(String, Unlike),
     Percentile(String, &'static str),
     Longest(String, &'static str, u128, u128, String, u128),
     /// `Table` records the entry count of a table of fewest terms whose reservation failed.
@@ -702,7 +704,10 @@ impl fmt::Display for Refusal {
             }
             Refusal::Name(at) => write!(f, "jobs[{at}]: the job is not the job file's"),
             Refusal::Error(job) => write!(f, "job {job}: error is not 0"),
-            Refusal::Options(job) => write!(f, "job {job}: its options are not the job file's"),
+            Refusal::Options(job, Unlike(first)) => write!(
+                f,
+                "job {job}: its options are not the job file's: at the first that differs {first}"
+            ),
             Refusal::Percentile(job, key) => write!(f, "job {job}: lat_ns lacks percentile {key}"),
             Refusal::Longest(job, side, max, count, mean, min) => write!(
                 f,
@@ -719,6 +724,20 @@ impl fmt::Display for Refusal {
 }
 
 impl std::error::Error for Refusal {}
+
+/// `Unlike` describes the first option mismatch of a job and states each side as `key=value`,
+/// a key with a non-text value, or `no option`. `Unlike` values always compare equal, so two
+/// `Refusal::Options` are equal when they name the same job.
+#[derive(Clone, Debug, Default)]
+pub struct Unlike(String);
+
+impl PartialEq for Unlike {
+    fn eq(&self, _: &Unlike) -> bool {
+        true
+    }
+}
+
+impl Eq for Unlike {}
 
 type Members = [(String, Value)];
 
@@ -1112,20 +1131,35 @@ fn judged(
             return Err(Refusal::Error(job.name.clone()));
         }
         let (options, _) = child(members, "job options", &path)?;
-        let same = options.len() == last_job.options.len()
-            && options
-                .iter()
-                .zip(&last_job.options)
-                .all(|((key, value), (name, given))| {
-                    key == name && matches!(value, Value::Text(text) if text == given)
-                });
+        let agreed = options
+            .iter()
+            .zip(&last_job.options)
+            .take_while(|((key, value), (name, given))| {
+                key == name && matches!(value, Value::Text(text) if text == given)
+            })
+            .count();
+        let same = agreed == options.len() && agreed == last_job.options.len();
         let stamp = job.options.iter().find(|(key, _)| *key == "description");
         let stamped = |(_, given): &(&str, String)| {
             let desc = members.iter().find(|(key, _)| key == "desc");
             matches!(desc, Some((_, Value::Text(text))) if text == given)
         };
         if !same || !stamp.is_some_and(stamped) {
-            return Err(Refusal::Options(job.name.clone()));
+            let desc = members.iter().find(|(key, _)| key == "desc");
+            let (file, output) = match same {
+                true => (stamp, desc),
+                false => (last_job.options.get(agreed), options.get(agreed)),
+            };
+            let file = file.map_or("no option".to_owned(), |(key, given)| {
+                format!("{key}={given}")
+            });
+            let output = match output {
+                Some((key, Value::Text(text))) => format!("{key}={text}"),
+                Some((key, _)) => format!("{key} with a value that is no text"),
+                None => "no option".to_owned(),
+            };
+            let first = format!("the job file gives {file} and the output gives {output}");
+            return Err(Refusal::Options(job.name.clone(), Unlike(first)));
         }
         if let Mode::Shape(devices) = &mode
             && let (found, group) = (

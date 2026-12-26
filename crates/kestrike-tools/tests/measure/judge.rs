@@ -658,8 +658,15 @@ fn an_fio_output_of_another_workload_files_job_file_is_refused_with_no_line() {
     ]);
     assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
     assert!(run.stdout.is_empty());
-    let reason = "job prefill: its options are not the job file's";
-    assert!(stderr(&run).contains(reason), "{}", stderr(&run));
+    let other_sha256 = Workload::read(other.as_bytes()).expect("the workload reads");
+    let reason = format!(
+        "job prefill: its options are not the job file's: at the first that differs the job file \
+         gives description=workload_sha256={} and the output gives \
+         description=workload_sha256={}\n",
+        other_sha256.sha256(),
+        golden_workload().sha256(),
+    );
+    assert!(stderr(&run).ends_with(&reason), "{}", stderr(&run));
     let own = String::from_utf8(read(&golden("fio.json"))).expect("UTF-8");
     let own = own.replace(
         golden_workload().sha256(),
@@ -2968,9 +2975,20 @@ fn fio_shape_judges_an_output_under_the_receipt_of_its_run_and_refuses_each_othe
 
     let bare = shape_judged(&devices, &output, None, &shape);
     assert_eq!(bare.status.code(), Some(1), "{}", stderr(&bare));
-    let unnamed =
-        format!("measure-judge: {output:?}: job prefill-0: its options are not the job file's\n");
-    assert_eq!(stderr(&bare), unnamed);
+    let unnamed = format!(
+        "measure-judge: {output:?}: job prefill-0: its options are not the job file's: at the \
+         first that differs the job file gives filename={} and the output gives \
+         filename=/proc/self/fd/0/",
+        files[0].replace(':', "\\:"),
+    );
+    let said = stderr(&bare);
+    let held = said
+        .strip_prefix(&unnamed)
+        .and_then(|rest| rest.strip_suffix('\n'));
+    assert!(
+        held.is_some_and(|held| held.parse::<u32>().is_ok()),
+        "{said}"
+    );
 
     let text = String::from_utf8(read(Path::new(&receipt))).expect("UTF-8");
     let changed = {
