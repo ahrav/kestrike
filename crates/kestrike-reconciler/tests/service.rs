@@ -826,7 +826,10 @@ mod check {
         assert_eq!(admitted.status.code(), Some(0), "{}", stderr(&admitted));
         assert_eq!(
             String::from_utf8_lossy(&admitted.stdout),
-            line(&current, "version 1 -> 2; zone_hold false -> true")
+            line(
+                &current,
+                "version 1 -> 2; zone_hold false -> true; 2 of at most 4096 hosts listed"
+            )
         );
         assert!(admitted.stderr.is_empty(), "{}", stderr(&admitted));
 
@@ -834,7 +837,7 @@ mod check {
         assert_eq!(over_kept.status.code(), Some(0), "{}", stderr(&over_kept));
         assert_eq!(
             String::from_utf8_lossy(&over_kept.stdout),
-            line(&kept, "version 1 -> 2")
+            line(&kept, "version 1 -> 2; 2 of at most 4096 hosts listed")
         );
 
         let refused = check(&config, &kept, None);
@@ -1660,7 +1663,7 @@ mod runs {
         };
         let both = [
             " version 1 as this run's first directory, compared with no earlier directory",
-            ": version 1 -> 2",
+            ": version 1 -> 2; 2 of at most 4096 hosts listed",
         ];
         assert_eq!(admissions(), both);
         scratch.directory(|directory| {

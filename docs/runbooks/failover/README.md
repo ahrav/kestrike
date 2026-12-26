@@ -1054,7 +1054,10 @@ The rules below state what each part shows and where the edit stops:
   durable on a file system that honors them. `check` reads `$new` by the
   loop's own checks and prints what it changes from `{directory_file}`. Go on
   to the `mv` only behind exit 0 and a line whose phrases are the `version`
-  raised by one and this step's edit alone. The loop admits more than this
+  raised by one and this step's edit alone, ahead of the count that ends
+  every such line, as `131 of at most 4096 hosts listed`: the hosts that
+  `$new` lists, retired hosts and hosts of other zones among them, beside
+  the most that a directory lists. The loop admits more than this
   rule allows, a removed shard or a host set from `draining` back to `active`
   among it, so the phrases, and no exit status, show what the edit changed.
   A phrase names an added host's instance and placement and prints no key and
@@ -1139,7 +1142,8 @@ The rules below state what each part shows and where the edit stops:
   with the refused file. Go on to the `mv` only behind exit 0 and a line whose
   first phrase reads from the kept version to the new one, as
   `version 4 -> 6`, with no other phrase than the calling step's restore
-  names. This holds while the unit reads active under the `InvocationID` read
+  names and the count of listed hosts that ends the line. This holds while
+  the unit reads active under the `InvocationID` read
   in part 2. Under another value the loop has started again: `$kept` is then
   no content it holds. A run that holds the file on disk prints
   `admitted version N as this run's first directory, compared with no earlier directory`
