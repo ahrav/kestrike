@@ -20,7 +20,7 @@ use crate::net::frame::{Header, Kind, Status};
 use crate::net::link::{LinkEnd, Net, network};
 use crate::net::memory::sources;
 use crate::net::owner_tests::{
-    Mux, OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload,
+    FOUR_SLOTS, Mux, PRINCIPALS, TestOwner, client_config, entries, key, payload,
 };
 use crate::net::ownership::Shard;
 use crate::net::packet::{PacketPool, test_arena};
@@ -113,7 +113,9 @@ fn owners_of(
     body: impl FnOnce(Owners<'_>),
 ) {
     let _sessions = crate::storage::restart_sessions();
-    let homes: Vec<_> = (0..homes).map(|at| home(seed + at as u64)).collect();
+    let homes: Vec<_> = (0..homes)
+        .map(|at| home(seed + at as u64, LIMITS.body_cap as usize))
+        .collect();
     // Declared behind every arena a device of the scene stands over, so each device's pending commands are dropped ahead of its arena.
     let controls = Controls::default();
     let pools: Vec<_> = (0..endpoints)
@@ -437,7 +439,7 @@ pub(super) fn launched<'s, 'm>(
         storage,
         receive,
         vec![address.rejoin()],
-        (OWNER, &PRINCIPALS[..1]),
+        (FOUR_SLOTS, &PRINCIPALS[..1]),
         fixed(nonce),
     )
     .map_err(|(refused, _)| refused)

@@ -11,7 +11,7 @@ use crate::net::driver::{
 };
 use crate::net::fetch::FetchConfig;
 use crate::net::frame::{Kind, Status};
-use crate::net::link::{Faults, LinkEnd};
+use crate::net::link::{Faults, LinkEnd, TxRelease};
 use crate::net::owner_tests::{client_config, key, payload};
 use crate::net::parked_tests::NAME;
 use crate::net::put_tests::dropped_unrun;
@@ -2234,12 +2234,13 @@ fn a_put_ended_unknown_behind_an_accepted_datagram_shows_no_silence() {
     });
 }
 
-/// A get that a reply of the owner decided shows the policy nothing, whatever status the reply bore. Six gets of one stored key are submitted at once, more than the owner serves one peer at a time: the owner completes some and refuses the others under pressure, each by a reply of its own. In every round to the last terminal, and through the floor and two opening times behind it, the record stays up with no silence deadline, the generation stays 1 and no HELLO leaves.
+/// The test submits six GETs for one stored key at once. The first four GETs return the stored bytes. The link withholds each delivered datagram's device reference, keeping the four draining records charged to the peer's four-record share. The owner therefore answers the remaining two GETs with `RequestPressure`. Both reply outcomes preserve the policy state: the record stays up at generation 1, the silence deadline stays unset, and the HELLO count stays unchanged through the final GET and for the floor interval plus two opening intervals afterward.
 #[test]
 fn a_get_the_owner_refuses_under_pressure_shows_the_policy_nothing() {
     let stored = payload(30_000, 7);
     scene_built(0x4E, slot_zero, &[(key(1), 0, &stored)], 0, |mut scene| {
         scene.open(1);
+        scene.net.borrow_mut().set_tx_release(TxRelease::Withheld);
         let deadline_us = scene.now() + 400_000;
         let ids: Vec<_> = (0..super::ENTRIES)
             .map(|_| scene.submit(key(1), Request::Get, &[], 400_000))
@@ -2278,6 +2279,8 @@ fn a_get_the_owner_refuses_under_pressure_shows_the_policy_nothing() {
             refused >= 1 && complete >= 1 && complete + refused == ended.len(),
             "premise: the owner's own reply decided each get, some complete and some under pressure: {ended:?}"
         );
+        scene.net.borrow_mut().release_tx();
+        scene.net.borrow_mut().set_tx_release(TxRelease::AtDelivery);
         let until_us = scene.now() + POLICY.silence_floor_us + 2 * OPEN_US;
         while scene.now() <= until_us {
             scene.round();

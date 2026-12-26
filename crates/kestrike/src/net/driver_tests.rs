@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use crate::sim::round::{Act, Actor, afresh, round};
 use crate::storage::owner_fixture::{
-    Device, Shape, SimControl, TestPlatform, arena, publish, sequence_storage_retiring,
-    sequence_storage_with_body, set_clock,
+    Device, Shape, SimControl, TestPlatform, arena, publish, sequence_storage_for_puts,
+    sequence_storage_retiring, set_clock,
 };
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::Client as StoreClient;
@@ -31,8 +31,8 @@ use super::geometry::FRAGMENT_LEN;
 use super::link::{Delivery, Landed, LinkEnd, Net, TxRelease, network};
 use super::memory::{EndpointConfig, sources};
 use super::owner_tests::{
-    OWNER, PRINCIPALS, TestOwner, WIDE_OWNER, client_config, entries, key, payload, pool,
-    sourced_client,
+    FOUR_SLOTS, OWNER, PRINCIPALS, TestOwner, WIDE_OWNER, client_config, entries, key, payload,
+    pool, sourced_client,
 };
 use super::ownership::{ActivatedEpoch, Tenure};
 use super::packet::{PacketPool, test_arena};
@@ -49,7 +49,7 @@ mod owners;
 mod session_limits;
 mod sessions;
 
-/// The client's shape under the fixtures' session caps: the owner as its one peer, four request slots and a receive reserve of one batch.
+/// The client takes its four request slots from the owner's [`FOUR_SLOTS`] session cap and reserves one receive batch. The owner is its sole peer.
 const SHAPE: EndpointConfig = EndpointConfig {
     peers: 1,
     request_slots: 4,
@@ -212,6 +212,8 @@ struct Scene<'s, 'm> {
     owner_receive: &'m PacketPool<'m>,
     /// Owners launched so far, which gives each its boot nonce.
     launched: u8,
+    /// The configuration every owner of the scene starts under.
+    asked: super::OwnerConfig,
     /// The driver's two byte limits, whose sum sizes each submit's buffer.
     limits: Limits,
     /// The next round's number; the round runs at `turn * ROUND_US`.
@@ -275,7 +277,7 @@ struct Sizes {
     retired: (u64, u64),
 }
 
-/// The sizes of every scene that names none: a batch of eight, no request slots of the scene's own, so the client takes the owner's session slot cap, four under [`OWNER`], [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, [`POLICY`] for the driver's session policy, and an owner under [`OWNER`], the fixtures' one PUT a peer.
+/// The sizes of every scene that names none: a batch of eight, no request slots of the scene's own, so the client takes the owner's session slot cap, four under [`FOUR_SLOTS`], [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, [`POLICY`] for the driver's session policy, and an owner under [`FOUR_SLOTS`], the fixtures' one PUT a peer.
 const SIZES: Sizes = Sizes {
     batch: SHAPE.batch,
     request_slots: None,
@@ -285,12 +287,12 @@ const SIZES: Sizes = Sizes {
     limits: LIMITS,
     policy: POLICY,
     store_body: LIMITS.body_cap as usize,
-    owner: OWNER,
+    owner: FOUR_SLOTS,
     shape: None,
     retired: (2, 1),
 };
 
-/// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner runs under `sizes.owner` as it stands. Its widths size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps, its slot cap as its request slots where `sizes` names none, and a source slot for each PUT its principal runs at once. Under [`OWNER`] each of those is the fixtures' own value.
+/// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner runs under `sizes.owner` as it stands. Its widths size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps, its slot cap as its request slots where `sizes` names none, and a source slot for each PUT its principal runs at once. Under [`FOUR_SLOTS`] the storage keeps six read operation records, one for each request slot past the owner's PUT cap of two, and each other width is the fixtures' own value.
 fn scene_sized(
     seed: u64,
     key_function: KeyFunction,
@@ -450,6 +452,7 @@ fn scene_of(
         address,
         owner_receive: &owner_receive,
         launched: 1,
+        asked,
         limits: sizes.limits,
         turn: 0,
         silent: false,
@@ -595,9 +598,10 @@ pub(crate) fn sealed_holder(number: u32) -> (Vec<u8>, Tenure) {
     ([&encoded[..], &body].concat(), tenure)
 }
 
-/// A storage for one owner of a scene, its keys hashed under a pair from `seed`, and the arena of its volume.
+/// Each scene owner under [`FOUR_SLOTS`] gets its own storage and volume arena. The storage accepts bodies up to `body_cap` bytes and reserves one read record per request slot beyond the owner's PUT cap. The arena reserves [`BUFFERS_PER_READ`](super::BUFFERS_PER_READ) read-response buffers per read record, with a minimum of 16 buffers in total.
 fn home(
     seed: u64,
+    body_cap: usize,
 ) -> (
     Storage<TestPlatform>,
     crate::storage::BufferArena<TestPlatform>,
@@ -606,13 +610,15 @@ fn home(
         units: 512,
         slots: 8,
     };
-    let mut storage = sequence_storage_with_body(LIMITS.body_cap as usize, shape);
+    let puts = FOUR_SLOTS.put.puts;
+    let reads = FOUR_SLOTS.request_slots - puts;
+    let mut storage = sequence_storage_for_puts(body_cap, shape, (reads, puts, puts as usize));
     storage.install_hasher(crate::index::KeyHasher::with_key_pair(
         seed,
         seed.rotate_left(32),
     ));
     let buffers = crate::storage::volume_fixture::arena_with(
-        (super::BUFFERS_PER_READ * OWNER.request_slots).max(16),
+        (super::BUFFERS_PER_READ * reads).max(16),
         (2 * storage.fill_capacity() as u32).max(4),
     );
     (storage, buffers)
@@ -645,22 +651,9 @@ pub(crate) fn linked(
     body: impl FnOnce(Linked<'_, '_>),
 ) {
     let _sessions = crate::storage::restart_sessions();
-    let shape = Shape {
-        units: 512,
-        slots: 8,
-    };
-    let store_body = LIMITS.body_cap.max(store_body);
-    let mut storage = sequence_storage_with_body(store_body as usize, shape);
-    storage.install_hasher(crate::index::KeyHasher::with_key_pair(
-        seed,
-        seed.rotate_left(32),
-    ));
-    let buffers = crate::storage::volume_fixture::arena_with(
-        (super::BUFFERS_PER_READ * OWNER.request_slots).max(16),
-        (2 * storage.fill_capacity() as u32).max(4),
-    );
+    let (storage, buffers) = home(seed, LIMITS.body_cap.max(store_body) as usize);
     // The storages of the owners a case starts behind the first, each with the arena of its volume, and behind those arenas the controls of the devices over them, so each device's pending commands are dropped ahead of its arena.
-    let spares = [home(seed + 1), home(seed + 2)];
+    let spares = [seed + 1, seed + 2].map(|seed| home(seed, LIMITS.body_cap as usize));
     let controls = super::put_tests::Controls::default();
     let owner_receive = pool();
     let mut budget = EngineBudget::new(1 << 24);
@@ -677,7 +670,7 @@ pub(crate) fn linked(
         &storage,
         &owner_receive,
         vec![owner_end],
-        (OWNER, &PRINCIPALS[..1]),
+        (FOUR_SLOTS, &PRINCIPALS[..1]),
         fixed(0xA0),
     )
     .map_err(|(refused, _)| refused)
@@ -942,7 +935,7 @@ impl<'m> Scene<'_, 'm> {
             storage,
             self.owner_receive,
             vec![self.address.rejoin()],
-            (OWNER, &PRINCIPALS[..1]),
+            (self.asked, &PRINCIPALS[..1]),
             nonce,
         )
         .map_err(|(refused, _)| refused)
@@ -2218,7 +2211,7 @@ fn a_refused_submit_changes_nothing_and_a_full_table_refuses_without_allocating(
     });
 }
 
-/// An operation waits in its entry while the engine has no room, and admission that refuses it unsent ends it `OwnerUnavailable`. Six gets of one stored key meet an engine of four request slots and an owner that serves two requests of a peer at once. The first two complete with the exact bytes; the owner refuses the next two, whose terminals keep its pressure status; and the turn that retires each of those admits one that waited, which the owner refuses alike. An operation submitted before any session is active, one whose key the key function routes to a slot the driver does not serve, and one submitted behind a withdrawn route each end `OwnerUnavailable`, never admitted, and the driver sends no datagram for them: the first turn opens the session, whose HELLO leaves in the next.
+/// Of six GETs for one stored key, the fifth and sixth wait in their entries for one of four engine slots. The first four GETs return the stored bytes and free their slots, but withheld device references keep their draining records charged to the peer's four-record share. On each of the first two retirement turns, the engine admits one waiting GET. The owner refuses both because the share is full; each ends with `Pressure` and status `RequestPressure`. Before session activation, for an unserved slot, or after route withdrawal, the driver returns `OwnerUnavailable` before admission or transmission. The first turn opens the session; the next sends HELLO.
 #[test]
 fn an_operation_waits_for_engine_room_and_ends_owner_unavailable_where_admission_refuses_it() {
     let stored = payload(30_000, 7);
@@ -2253,12 +2246,22 @@ fn an_operation_waits_for_engine_room_and_ends_owner_unavailable_where_admission
             );
             scene.open(1);
             assert_eq!(unavailable(&mut scene, key(9), Request::Get), 0, "no slot");
+            scene.net.borrow_mut().set_tx_release(TxRelease::Withheld);
             let ids: Vec<_> = (0..ENTRIES)
                 .map(|_| scene.submit(key(1), Request::Get, &[], 400_000))
                 .collect();
             let ended: Vec<_> = ids.iter().map(|id| scene.end(*id, 2_000)).collect();
+            let share = FOUR_SLOTS.peer_requests;
+            let census = scene.owner.as_ref().expect("an owner stands").census();
+            assert_eq!(
+                (census.active, census.draining),
+                (0, share),
+                "premise: the record of each completed get drains and fills the peer's share"
+            );
+            scene.net.borrow_mut().release_tx();
+            scene.net.borrow_mut().set_tx_release(TxRelease::AtDelivery);
             for (at, terminal) in ended.iter().enumerate() {
-                let (outcome, status) = if at < OWNER.peer_requests as usize {
+                let (outcome, status) = if at < share as usize {
                     assert!(terminal.bytes() == stored.as_slice(), "the exact bytes");
                     (Outcome::Complete, None)
                 } else {
@@ -2277,7 +2280,7 @@ fn an_operation_waits_for_engine_room_and_ends_owner_unavailable_where_admission
             );
             assert_eq!(
                 admitted[4..],
-                [Some(ended[2].decided_us), Some(ended[3].decided_us)],
+                [Some(ended[0].decided_us), Some(ended[1].decided_us)],
                 "the turn that retires a request admits one that waited"
             );
             // The four gets in flight hold the client's 16 receive boxes, so the fifth is refused for receive room in the first turn and counts once, however many turns it waits. The sixth stands behind it and is offered in no turn until the fifth is admitted: it counts once where that turn refuses it, and not at all where that turn admits it as well.
@@ -3662,7 +3665,7 @@ fn a_batch_at_the_inbox_bound_acknowledges_every_invalidate_of_one_receive() {
 /// Nine invalidates of one key, each of its own interval and so nine entries of one coverage page, are held by the owner when its one page write begins, and the owner's reply ring holds 8. Every one of the nine ends `Acknowledged`, by the endpoint, and the owner counts no reply dropped: the ring takes eight INVALIDATED at the write's end, and the owner keeps the ninth and sends it once a send made room. The rounds with the coverage set aside run the owner's poll with no cover call, so the nine stand held ahead of the write. An owner that dropped the ninth answer would leave its invalidate, which the driver sends once, to end `Expired` at its deadline.
 #[test]
 fn nine_invalidates_held_at_one_page_write_are_each_acknowledged_at_a_ring_of_eight() {
-    assert_eq!(OWNER.serve.replies, 8, "the fixture's reply ring");
+    assert_eq!(SIZES.owner.serve.replies, 8, "the fixture's reply ring");
     let sizes = Sizes {
         entries: 9,
         ..SIZES
