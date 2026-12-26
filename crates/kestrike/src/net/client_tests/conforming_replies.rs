@@ -1,10 +1,10 @@
-//! The client takes from its authenticated owner only the PUT ACK and the PUT RESULT that a conforming owner could send at that point of the upload.
+//! The client drops two frames of its authenticated owner that its own sends rule out: a PUT ACK whose receipt index lies above the fragments it sent from fragment 0 upward without a gap, and a PUT RESULT that meets a prepared upload of one fragment or more.
 //!
 //! Every case opens a session with the test owner over a simulated link and brings one upload to `Prepared` under a body length of its own. The owner then sends sealed, canonical replies for the upload's request, key and serial under its prepared manifest. The session table and the shard route admit each one, so a reply the upload core refuses is the poll's one dropped datagram.
 //!
-//! - A PUT ACK whose receipt index lies above the fragments the client's sends could have delivered is dropped, and so is a PUT RESULT for a prepared upload of one fragment or more, which has sent none. Each leaves the upload's whole state as it was, so the caller's next supply and the owner's next conforming frame are taken.
+//! - Each dropped frame leaves the upload's whole state as it was, so the caller's next supply and the owner's next conforming frame are taken.
 //! - A PUT RESULT for a prepared upload of no fragment publishes with no READY.
-//! - A fragment whose DATA frame led a failed transport call counts as sent: the send routine does not return that frame to the upload core, so the owner's receipt of the fragment is taken.
+//! - A fragment whose DATA frame led a failed transport call counts as sent: the send routine counts that frame as sent and lost, so the fragment stays counted and the owner's receipt of it is taken.
 
 use super::*;
 
