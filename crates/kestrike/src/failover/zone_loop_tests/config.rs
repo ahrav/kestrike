@@ -443,6 +443,8 @@ fn an_absence_span_past_u64_refuses_and_one_below_it_validates() {
         config.tick_us = tick_us;
         config.absent_ticks = u32::MAX;
         config.standby_target_us = u64::MAX;
+        config.detach_settle_us = DETACH_SETTLE_FLOOR_US + tick_us + 1;
+        config.debt_max_us = config.detach_settle_us + 1;
         config.validate().err()
     };
     assert_eq!(span(1 << 32), None);
@@ -475,7 +477,7 @@ fn each_relation_validates_at_its_inside_edge() {
             c.stopped_dwell_us = 650_000_000;
         },
         |c| c.attach_stuck_us = c.attach_settle_us + 1,
-        |c| c.detach_settle_us = DETACH_SETTLE_FLOOR_US + 1,
+        |c| c.detach_settle_us = DETACH_SETTLE_FLOOR_US + c.tick_us + 1,
         |c| c.debt_max_us = c.detach_settle_us + 1,
         |c| c.create_backoff_max_us = c.create_backoff_us,
         |c| {
@@ -512,7 +514,7 @@ fn the_default_debt_bound_passes_its_relation_at_each_settle_time_the_fence_boun
     };
     let largest = u64::MAX / FENCE_PERIODS;
     for (settle_us, bound_us) in [
-        (DETACH_SETTLE_FLOOR_US + 1, DEBT_MAX_US),
+        (DETACH_SETTLE_FLOOR_US + TICK_US + 1, DEBT_MAX_US),
         (DEBT_MAX_US / 3 + 1, DEBT_MAX_US + 3),
         (DEBT_MAX_US, 3 * DEBT_MAX_US),
         (largest, u64::MAX),
@@ -852,8 +854,9 @@ fn the_settle_floor_seam_under_the_production_floor_judges_as_validate() {
             .clone()
             .validate()
             .map(|bounds| bounds.config().clone());
-        let seamed = (config.validate_under_settle_floor(DETACH_SETTLE_FLOOR_US))
-            .map(|bounds| bounds.config().clone());
+        let floor_us = DETACH_SETTLE_FLOOR_US + config.tick_us;
+        let seamed =
+            (config.validate_under_settle_floor(floor_us)).map(|bounds| bounds.config().clone());
         assert_eq!(seamed, validated, "change {at}");
     }
     let at_floor = |c: &mut ZoneConfig| c.detach_settle_us = DETACH_SETTLE_FLOOR_US;
@@ -874,6 +877,28 @@ fn the_settle_floor_seam_refuses_a_settle_time_at_or_under_its_floor() {
     assert_eq!(judged(FLOOR_US), Err(ConfigRefusal::DetachSettle));
     assert_eq!(judged(FLOOR_US - 1), Err(ConfigRefusal::DetachSettle));
     assert_eq!(judged(FLOOR_US + 1), Ok(FLOOR_US + 1));
+}
+
+#[test]
+fn validation_refuses_a_settle_time_at_or_under_the_settle_floor_plus_a_tick_period() {
+    const TICK: u64 = 30_000_000;
+    const FLOOR: u64 = DETACH_SETTLE_FLOOR_US + TICK;
+    let judged = |settle_us: u64| {
+        let mut config = config_with(8, TICK);
+        config.tick_us = TICK;
+        config.standby_target_us = u64::MAX;
+        config.debt_max_us = u64::MAX;
+        config.detach_settle_us = settle_us;
+        config
+            .validate()
+            .map(|bounds| bounds.config().detach_settle_us)
+    };
+    assert_eq!(
+        judged(DETACH_SETTLE_FLOOR_US + 1),
+        Err(ConfigRefusal::DetachSettle)
+    );
+    assert_eq!(judged(FLOOR), Err(ConfigRefusal::DetachSettle));
+    assert_eq!(judged(FLOOR + 1), Ok(FLOOR + 1));
 }
 
 #[test]

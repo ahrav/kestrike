@@ -21,6 +21,7 @@ use super::upload::UploadOutcome;
 
 mod answers;
 mod ladder;
+mod reads;
 
 /// The key every test uploads.
 pub(super) const NAME: u8 = 6;
