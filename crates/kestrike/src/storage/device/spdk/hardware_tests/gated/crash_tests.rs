@@ -11462,22 +11462,29 @@ enum Sees {
     AtTheLimit,
     /// At the limit, with the fill held between its reading of the wait's start and the limit that it sets on it.
     InTheArming,
+    /// In a wait whose start gave no reading, so it has passed, with the fill held as for `AtTheLimit`.
+    BehindAnUnreadStart,
 }
 
 /// A fill relays no record that its watcher first sees at the limit of the wait for its relay, also where the fill's
-/// own thread has yet to close the word or to set that limit, and it relays one that the watcher first sees inside
-/// the limit. The limit counts from the start of the wait: the clock steps by the limit's length behind the last
-/// acknowledgment, so a limit that counted from an earlier place has passed when the wait begins. The fill and its
-/// watcher read one clock, which the case alone steps, for a held instant's record and for the answer to a
-/// streaming fill's ask alike. The fill's first reading starts its wait and its second one is the wait's first look
-/// at the limit. In one of the two the clock comes to where `Sees` says, the watcher gets its first turn, and the
-/// reading returns behind that watcher's end. A watcher that waits for the limit to be set does not end there, and
-/// the reading returns after a pause.
+/// own thread has yet to close the word or to set that limit, and none in a wait whose start gave no reading. It
+/// relays one that the watcher first sees inside the limit. The limit counts from the start of the wait: the clock
+/// steps by the limit's length behind the last acknowledgment, so a limit that counted from an earlier place has
+/// passed when the wait begins. The fill and its watcher read one clock, which the case alone steps, for a held
+/// instant's record and for the answer to a streaming fill's ask alike. The fill's first reading starts its wait
+/// and its second one is the wait's first look at the limit. In one of the two the clock comes to where `Sees`
+/// says, the watcher gets its first turn, and the reading returns behind that watcher's end. A watcher that waits
+/// for the limit to be set does not end there, and the reading returns after a pause.
 #[test]
 fn a_fill_relays_a_record_that_its_watcher_first_sees_inside_the_limit_of_its_wait_and_none_first_seen_behind_it()
  {
     for instant in [Instant::PayloadWrite, Instant::Streaming] {
-        for sees in [Sees::Inside, Sees::AtTheLimit, Sees::InTheArming] {
+        for sees in [
+            Sees::Inside,
+            Sees::AtTheLimit,
+            Sees::InTheArming,
+            Sees::BehindAnUnreadStart,
+        ] {
             seen_in_the_wait(instant, sees);
         }
     }
@@ -11540,20 +11547,23 @@ fn seen_in_the_wait(instant: Instant, sees: Sees) {
             let (fill, within) = (std::thread::current().id(), AtomicBool::new(false));
             let (place, bound) = match sees {
                 Sees::InTheArming => (1, Duration::from_millis(300)),
-                Sees::Inside | Sees::AtTheLimit => (2, SPAN),
+                _ => (2, SPAN),
             };
             let now = || {
                 let at = time.load(Ordering::Acquire);
-                let reads = std::thread::current().id() == fill;
-                if reads && readings.fetch_add(1, Ordering::AcqRel) + 1 == place {
+                if std::thread::current().id() != fill {
+                    return Some(at);
+                }
+                let reading = readings.fetch_add(1, Ordering::AcqRel) + 1;
+                if reading == place {
                     assert!(until(&stands, SPAN), "{instant:?}: the record stands");
-                    let inside = u64::from(sees == Sees::Inside);
+                    let inside = u64::from(sees != Sees::AtTheLimit && sees != Sees::InTheArming);
                     time.store(at + limit - inside, Ordering::Release);
                     gate.store(true, Ordering::Release);
                     let ends = until(&|| ended.load(Ordering::Acquire), bound);
                     within.store(ends, Ordering::Release);
                 }
-                Some(at)
+                (sees != Sees::BehindAnUnreadStart || reading > 1).then_some(at)
             };
             let (acked, last) = (AtomicU64::new(0), AtomicBool::new(false));
             let steps = || {
@@ -11592,7 +11602,7 @@ fn seen_in_the_wait(instant: Instant, sees: Sees) {
     );
     let expected = match sees {
         Sees::Inside => (0, lines),
-        Sees::AtTheLimit | Sees::InTheArming => (1, String::new()),
+        _ => (1, String::new()),
     };
     assert_eq!(
         (exit, out),
