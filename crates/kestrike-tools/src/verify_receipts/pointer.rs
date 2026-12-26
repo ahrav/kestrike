@@ -245,20 +245,12 @@ pub(super) fn module_gap(named: &Judge, record: Option<&Object>) -> Option<Strin
 /// the command holds its own plan to ([`reported`]); a judge's [`LIBRARY`] is held to a
 /// package the inventory lists, by [`library_gap`]. The rule accepts exact test selections
 /// only for `workspace` and `loom`, and for `loom` only of the package and the library that
-/// [`library`] returns for the judge's module. A row whose
-/// `mutant.expect` is a text is held to the form by which the command takes a rejection,
-/// by the command's own reading ([`unexpected`]); the rule reads nothing else of a mutant and runs none. It also says why a row that reads `credited` stands over
+/// [`library`] returns for the judge's module. [`row_gap`] uses [`unexpected`] to check a text
+/// `mutant.expect` against the command's rejection format. It reports a `credited` row over
 /// a Quint record with a case the lane withholds from credit, whether or not that case's block
 /// changed against a base, or with a case the Quint runner lists not once or whose expected
 /// outcome is not the entry the lane pins for it. A row that it refuses for none of these is
 /// held to the records its `assumptions` name, by [`assumed_gap`].
-///
-/// What it still passes, on which the command `row` gives no verdict: a row with no statement
-/// path or with a mutant that lacks a member, holds an old or a new text of two lines or
-/// states its expected text as no text, which the command refuses by the row alone; under
-/// `--mutant`, an expected text that is a part of a selected test's id and a mutant whose
-/// target no frozen path covers; and each
-/// row that the command refuses by the judged commit's targets, which the rule does not read.
 fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Option<Gap>, Fault> {
     let tree = head.registered;
     let Some(named) = judge(row) else {
