@@ -4,7 +4,7 @@
 //!
 //! Each case drives one upload core over a client namespace with no network. `ready_core` brings the upload to `Ready` under a grant above its fragment count, the case supplies fragments and stages them through `data`, and it reports a frame unsent where the transport is said to leave it. The count shows in the receipts the core takes: `receive` answers `false` for a PUT ACK whose index lies above it.
 //!
-//! The closure the cases give `data` takes every frame and stages none, and no report follows it unless the case makes one. That is what the client's send closure does for a DATA frame that fails to encode, so every receipt taken here is taken past such a frame: the count runs high there, never low.
+//! The closure the cases give `data` takes every frame and stages none, and no report follows it unless the case makes one. That is what the client's send closure does for a DATA frame that fails to encode, so every receipt taken here is taken past such a frame: the count runs high there, never low. The last case follows such a frame, with no report and no reply of the owner behind it, to the end of the upload's resends and to its deadline.
 
 use crate::storage::EngineBudget;
 use crate::storage::owner_fixture::arena;
@@ -16,12 +16,18 @@ use super::geometry::FRAGMENT_LEN;
 use super::memory::sources;
 use super::owner_tests::payload;
 use super::requests::{RequestId, RequestTable};
-use super::upload::UploadCore;
+use super::upload::{UploadCore, UploadOutcome};
 use super::upload_tests::{SESSION, ready_core, reply};
 
 const FRAGMENT: usize = FRAGMENT_LEN as usize;
-/// When the upload's first retry falls due: `ready_core` took READY at 30 under a retry interval of 1,000.
-const RETRY_AT_US: u64 = 1_030;
+/// The retry interval, the resend budget and the deadline of the upload `ready_core` builds, which took its READY at 30.
+const RETRY_US: u64 = 1_000;
+const ATTEMPTS: u64 = 3;
+const DEADLINE_US: u64 = 1_000_000;
+/// When the upload's first retry falls due.
+const RETRY_AT_US: u64 = 30 + RETRY_US;
+/// When a receipt arrives that no retry stands ahead of.
+const RECEIPT_US: u64 = 100;
 
 /// One upload in `Ready` with nothing supplied, the core and the namespace it runs over, and its object.
 struct Run<'r, 'a> {
@@ -52,12 +58,12 @@ impl Run<'_, '_> {
         taken
     }
 
-    /// Whether the core takes the owner's PUT ACK of the upload whose receipt index is `index`. A receipt it takes raises the base and frees the slots below it.
-    fn takes_receipt(&mut self, index: u32) -> bool {
+    /// Whether the core takes, at `now_us`, the owner's PUT ACK of the upload whose receipt index is `index`. A receipt it takes raises the base and frees the slots below it.
+    fn takes_receipt(&mut self, index: u32, now_us: u64) -> bool {
         let ack = reply(self.id, self.requests, Kind::PutAck, |ack| {
             (ack.index, ack.grant) = (index, ack.count);
         });
-        self.core.receive(self.requests, SESSION, &ack, 100)
+        self.core.receive(self.requests, SESSION, &ack, now_us)
     }
 }
 
@@ -86,7 +92,10 @@ fn a_receipt_is_refused_until_every_fragment_below_its_index_was_sent() {
         assert_eq!(run.send().len(), 1, "fragment 1 is sent");
         UploadCore::seed_sends(run.requests, run.id, 1);
         let before = run.core.snapshot(run.requests, run.id);
-        assert!(!run.takes_receipt(1), "fragment 0 was never sent");
+        assert!(
+            !run.takes_receipt(1, RECEIPT_US),
+            "fragment 0 was never sent"
+        );
         assert_eq!(
             run.core.snapshot(run.requests, run.id),
             before,
@@ -94,8 +103,14 @@ fn a_receipt_is_refused_until_every_fragment_below_its_index_was_sent() {
         );
         run.supply(0);
         assert_eq!(run.send().len(), 1, "fragment 0 is sent");
-        assert!(!run.takes_receipt(3), "fragment 2 was never sent");
-        assert!(run.takes_receipt(2), "fragments 0 and 1 were both sent");
+        assert!(
+            !run.takes_receipt(3, RECEIPT_US),
+            "fragment 2 was never sent"
+        );
+        assert!(
+            run.takes_receipt(2, RECEIPT_US),
+            "fragments 0 and 1 were both sent"
+        );
     });
 }
 
@@ -109,12 +124,15 @@ fn a_first_send_left_unsent_takes_its_count_back_and_a_resend_left_unsent_keeps_
             panic!("the one fragment is staged: {first:?}");
         };
         run.core.unsent(run.requests, slot);
-        assert!(!run.takes_receipt(1), "the only send was left unsent");
+        assert!(
+            !run.takes_receipt(1, RECEIPT_US),
+            "the only send was left unsent"
+        );
         assert_eq!(run.send(), [(0, slot)], "the unsent fragment goes again");
         run.core.tick(run.requests, RETRY_AT_US);
         assert_eq!(run.send(), [(0, slot)], "the retry resends the fragment");
         run.core.unsent(run.requests, slot);
-        assert!(run.takes_receipt(1), "the earlier send stood");
+        assert!(run.takes_receipt(1, RETRY_AT_US), "the earlier send stood");
     });
 }
 
@@ -127,16 +145,44 @@ fn the_count_stands_across_the_release_and_the_reuse_of_a_slot() {
         let &[(0, slot)] = &first[..] else {
             panic!("fragment 0 is staged: {first:?}");
         };
-        assert!(run.takes_receipt(1), "fragment 0 was sent");
+        assert!(run.takes_receipt(1, RECEIPT_US), "fragment 0 was sent");
         run.supply(1);
-        assert!(run.takes_receipt(1), "a repeated receipt at the base");
+        assert!(
+            run.takes_receipt(1, RECEIPT_US),
+            "a repeated receipt at the base"
+        );
         assert_eq!(run.send(), [(1, slot)], "the freed slot holds fragment 1");
         run.core.unsent(run.requests, slot);
         assert!(
-            !run.takes_receipt(2),
+            !run.takes_receipt(2, RECEIPT_US),
             "fragment 1's only send was left unsent"
         );
         assert_eq!(run.send(), [(1, slot)]);
-        assert!(run.takes_receipt(2), "fragment 1 was sent");
+        assert!(run.takes_receipt(2, RECEIPT_US), "fragment 1 was sent");
+    });
+}
+
+/// The core's boundary for a DATA frame the client could not encode: the send closure takes the frame and stages none, and no report follows. With no reply of the owner behind it, the upload asks with its PREPARE through its resends and then ends `Unknown`, the outcome of an upload a send may have reached, which its deadline leaves standing. The frame the send took causes no definite failure.
+#[test]
+fn a_frame_taken_with_no_report_and_no_reply_behind_it_ends_unknown() {
+    run(8, 1, |run| {
+        run.supply(0);
+        assert_eq!(run.send().len(), 1, "the send takes the one frame");
+        let outcomes: Vec<_> = (0..=ATTEMPTS + 1)
+            .map(|retry| {
+                let now = RETRY_AT_US + retry * RETRY_US;
+                run.core.tick(run.requests, now);
+                run.core.poll(run.requests, now, 8, |_, _| true);
+                run.core.outcome(run.requests, run.id)
+            })
+            .collect();
+        let unknown = Some(UploadOutcome::Unknown);
+        assert_eq!(
+            outcomes,
+            [None, None, None, None, unknown],
+            "undecided through its resends, then `Unknown`"
+        );
+        run.core.tick(run.requests, DEADLINE_US);
+        assert_eq!(run.core.outcome(run.requests, run.id), unknown);
     });
 }

@@ -1298,7 +1298,7 @@ fn a_foreign_shape_ack_once_received_changes_nothing() {
     assert!(after.contains("sends: 0"), "the ACK cleared the resends");
 }
 
-/// In every phase that takes a RESULT: `Prepared` for an object of no byte, and `Ready`, `Received` and `Unknown` for the 3-fragment object. Each under the two foreign manifests, which against the 3-fragment object change only the split and only the metadata length: a matching RESULT publishes the upload, from `Unknown` too.
+/// In every phase that takes a RESULT: `Prepared` for an object of no byte, and `Ready`, `Received` and `Unknown` for the 3-fragment object. Each under two foreign manifests: one that changes only the split of the 3-fragment object, and one that keeps the prepared body and adds metadata, so against the object of no byte its body is empty and the metadata length alone tells it apart. A matching RESULT publishes the upload, from `Unknown` too.
 #[test]
 fn a_foreign_shape_result_changes_nothing_in_any_phase() {
     for phase in [
@@ -1307,7 +1307,15 @@ fn a_foreign_shape_result_changes_nothing_in_any_phase() {
         PutPhase::Received,
         PutPhase::Unknown,
     ] {
-        for foreign in [SPLIT, TAILED] {
+        let tailed = Manifest {
+            body_len: if phase == PutPhase::Empty {
+                0
+            } else {
+                PUT_TOTAL
+            },
+            ..TAILED
+        };
+        for foreign in [SPLIT, tailed] {
             let (outcome, _, _) = put_shape_member(phase, Kind::PutResult, foreign, |_| {});
             assert_eq!(outcome, Some(UploadOutcome::Published), "{phase:?}");
         }
