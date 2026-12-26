@@ -828,7 +828,8 @@ opens as a pipe
 or a reader that refuses its construction, with no line on standard output, and for a report it cannot write.
 A path of the segment or of the marker device that opens as a pipe is refused at once, by the kind of the
 opened descriptor and ahead of the first line, with one sentence on standard error that names the input, since
-an owner's open of that path would wait for a writer: the operator records the read of that input as blocked
+an owner's reader takes no pipe: its open admits a regular file at the segment's path and a regular file or a
+character device at the marker's, and leaves the input absent at an entry of another kind: the operator records the read of that input as blocked
 with the refusal's line, read 1 for the segment and read 2 for the marker device, and the run's other reads
 as blocked with it, since the run reports none.
 The text of the module `clock_probe` in `crates/kestrike/src/bin/kestrike-inspect.rs` states these lines and statuses.

@@ -515,8 +515,9 @@ pub use auth::{
     boot_nonce,
 };
 pub use client::{
-    ActiveSession, AdmissionRefusals, Client, ClientConfig, ClientError, ClientMemory, GetRefused,
-    Invalidated, PollReport, PutRefused, SessionObserved, SessionState, route::ShardRoutes,
+    ActiveSession, AdmissionRefusals, Client, ClientConfig, ClientConfigField, ClientError,
+    ClientMemory, GetRefused, Invalidated, PollReport, PutRefused, SessionObserved, SessionState,
+    route::ShardRoutes,
 };
 pub use client_namespace::{
     ClientNamespace, ClientRecord, ClientRequest, ClientRequests, IdentityPressure,

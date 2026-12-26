@@ -274,8 +274,11 @@ entries carry a deadline at its next start. The reader of that build trusts no r
 that holds a present expiry pair is refused with the clock named as its cause
 ([RB-activation check 12.12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock)). The same hold stands on
 a build with the entry while the writer's record cannot be made. The volume's state is kept and nothing is
-deleted. The way back is the build whose table holds the entry or, where the record alone is missing, the record's
-unit (`systemctl restart kestrike-clock-record.service`). Where the daemon's own start is refused,
+deleted. Step 1 stops ahead of the send where the earlier artifact's probe reads no trusted clock on an AArch64
+host. The way back is the build whose table holds the entry or, where the record alone is missing, the cause that
+`crates/kestrike/clock-daemon/README.md` reads under "A record that cannot be made": a restart of the record's
+unit (`systemctl restart kestrike-clock-record.service`) helps only where the record was removed behind a start
+that made it. Where the daemon's own start is refused,
 `systemctl status kestrike-clock.service` shows it and that unit's journal names the check that failed: correct
 chronyd's configuration and restart chronyd, and the unit tries again each second.
 
@@ -368,9 +371,11 @@ free of a `0x8005` root.
   The stop on a rule that no version shows: a build that ends a suffix where the next session's suffix says, or
   that counts a warm load's units over the entries it restores, can leave a shard record that an artifact
   without that rule opens wrongly or refuses at each start (both rules stand under
-  [What the code does](#what-the-code-does)). Where a build of the second list carries either rule and the earlier
+  [What the code does](#what-the-code-does)). The first rule came with the commit `6f909fc15d` and the second with
+  `9e2579bfaa`. Where a build of the second list carries either rule and the earlier
   artifact's source revision does not, the procedure ends here the same way: no declared set names the rule, and
-  no read of this step shows that every shard's checkpoint has ended that state.
+  no read of this step shows that every shard's checkpoint has ended that state. A source revision that is unread,
+  the artifact's or a listed build's, ends the procedure too.
   Where a listed build's declared format set cannot be read, the procedure ends here the same way: a set that
   was not read shows none of that build's writes. The stop on a list that cannot be read holds whatever the
   earlier artifact's set declares, also for an artifact that reads volume format 4, receipt format 2, shard record formats up to 7
@@ -399,7 +404,7 @@ free of a `0x8005` root.
   pending act until `{approver}` accepts a list that holds it. Where
   a shard record or its format cannot be read, the procedure ends here the same way: a record that was not read
   shows no format. `kestrike-record 'shard#<shard>'` prints a stored shard record's format in its `format:` line
-  ([reading a store record](README.md#reading-a-store-record)), and a record it refuses shows no format. Otherwise, check that the format comparison record holds a verified set for every digest a
+  ([reading a store record](README.md#reading-a-store-record)), and a record it refuses shows no format. The stop on the clock: where a host of the zone that runs an owner process runs on AArch64, run on each such host the probe built from the earlier artifact's revision, `kestrike-inspect clock-probe`, with a bound, as [RB-activation check 12.2](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) states its run and takes a read's result from it. The earlier artifact's reader trusts a reading there only behind a daemon executable whose digest its own table of audited executables holds. Where read 3 of a run is not trusted with `writer=admitted`, or a run cannot be made, the earlier artifact would hold, at its next start, each volume of that host whose entries carry a deadline, with the clock named as its cause: the procedure ends here the same way. The way on is an artifact whose table holds the running daemon's digest. Where the probe of the present build reads no trusted clock there either, the daemon or its record is what is missing, and `crates/kestrike/clock-daemon/README.md` reads which. Where no stop above applies, check that the format comparison record holds a verified set for every digest a
   fresh host of the zone reports. If a digest has no verified set, record the digest, stop with the current
   artifact in place, send no `Rollback` and move no host outside the gate. Apply this stop also when a late
   report is checked in this step's Deviation. A missing set is a failed proof, so the GD-13 exception for a
@@ -447,7 +452,8 @@ free of a `0x8005` root.
   reported digest, the earlier artifact reads volume format 4 where a build that declares writes of it has run
   against the store, it reads shard record format 4 where a build that declares writes of it has run against
   the store, its declared row for the shard record reads up to 7 where a build that declares writes of shard record format 5, 6 or 7 has run against the store, it reads receipt format 2 where a build that declares writes of it has run against the store, it reads the format of every shard record the zone stores, its declared shard record write range holds the format of every stored shard record whose shard the accepted park list does not name, it reads recovery block version `0x8005` where a possible writer of it has
-  attached a device of the zone, and it reads the format of every retained shard record.
+  attached a device of the zone, and it reads the format of every retained shard record. Its probe reads a
+  trusted clock with `writer=admitted` on each AArch64 host of the zone that runs an owner process.
 - **Timeout:** none.
 - **Deviation:** a host of the zone has no fresh report, so its digest is not compared here: the gate holds the wave
   `stale` while a zone host's build is unknown (`rebuilding` while a host of the zone has sent no report). Once
@@ -509,7 +515,7 @@ free of a `0x8005` root.
 - **Evidence:** the two lists of the precondition with each build's declared format set, the kind of each build
   of the second list, the driver of a build from outside this repository, or that the kind reads unknown, the listing of the
   stored shard records, each record's format as read, each absence confirmed and each record whose format
-  could not be read, the comparison where the
+  could not be read, each run of the earlier artifact's probe on an AArch64 host with its exit status, or the signal that ended it, and the lines it printed, the comparison where the
   step made it, each shard row that read `Replacing` at `Issued`, and each `nvme` or `hdd` device the deviation
   records. Keep the format comparison record with the release id, target digest and whole format list,
   or record why it did not pass the check. If a fresh digest has no verified set, keep that digest. Keep the

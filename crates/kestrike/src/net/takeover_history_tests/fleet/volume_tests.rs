@@ -957,7 +957,7 @@ fn a_stall_on_a_host_that_owns_other_shards_keeps_each_shard_with_its_owner_on(r
 
 /// Control: under the same stall, one more read of s4's shard record (on H2, a host whose health bit stays true)
 /// through its duties' store while the stall is open fails the untouched-shard rule by its reads rule, so the
-/// exemption of H0's three shards leaves the rule judging every other host's shards; the unplanted sibling passes.
+/// exemption of the stalled shard leaves the rule judging every other shard; the unplanted sibling passes.
 #[test]
 fn control_an_extra_read_beside_a_stall_on_a_host_that_owns_other_shards_fails_the_untouched_rule()
 {
