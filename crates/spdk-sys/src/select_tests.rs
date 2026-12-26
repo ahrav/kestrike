@@ -1692,6 +1692,47 @@ fn a_copy_is_held_to_the_one_row_of_its_archive_in_the_lane_s_rows() {
 }
 
 #[test]
+fn the_lane_s_rows_are_held_to_each_staged_copy_where_the_installed_archive_differs() {
+    let tree = Tree::new("rows-staged-copy");
+    let (lib, staged) = (tree.0.join("lib"), tree.0.join("staged"));
+    let names = ["librte_eal.a", "libisal.a"];
+    let copies = names.map(|name| (staged.join(name), name.to_string()));
+    for (directory, bytes) in [(&lib, "installed "), (&staged, "staged ")] {
+        std::fs::create_dir(directory).unwrap();
+        for name in names {
+            std::fs::write(directory.join(name), std::format!("{bytes}{name}")).unwrap();
+        }
+    }
+    let row = |file: PathBuf, name: &str| std::format!("Archive: {}  {name}\n", sha256(&file));
+    let rows = |first: &Path, second: &Path| {
+        row(first.join(names[0]), names[0]) + &row(second.join(names[1]), names[1])
+    };
+    let held = |rows: &str| {
+        crate::select::each_measured(rows, &lib, &copies, |file: &Path| Ok(sha256(file)))
+    };
+    assert_eq!(held(&rows(&staged, &staged)), Ok(()));
+    for (state, rows, name) in [
+        ("the installed archives' rows", rows(&lib, &lib), names[0]),
+        ("the second archive's row", rows(&staged, &lib), names[1]),
+    ] {
+        let (copy, installed) = (sha256(&staged.join(name)), sha256(&lib.join(name)));
+        let changed = std::format!(
+            "the copy of {} has the SHA-256 {copy}, and the lane measured {installed} for that \
+             archive, so the archive changed behind the lane's measure",
+            lib.join(name).display()
+        );
+        assert_eq!(held(&rows), Err(changed), "{state}");
+    }
+    let unread = |_: &Path| Err(std::io::Error::other("no read"));
+    let reason = std::format!(
+        "reading the copy of {}: no read",
+        lib.join(names[0]).display()
+    );
+    let refused = crate::select::each_measured(&rows(&staged, &staged), &lib, &copies, unread);
+    assert_eq!(refused, Err(reason));
+}
+
+#[test]
 fn a_lineage_needs_each_of_its_two_lines_once_and_refuses_a_line_of_a_measurement() {
     assert_eq!(crate::select::lineage(HEAD), Ok(None));
     let (patches, inputs) = ("2".repeat(64), "3".repeat(64));
