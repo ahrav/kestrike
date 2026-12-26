@@ -348,7 +348,12 @@ names the member at fault as a path from the index's top.
   RB-control-plane and RB-store-degraded in the same change, as the first rule
   of this list states for an entry point, and a change of
   `scripts/bind-holders.sh`, which step 2 of RB-bind-volume runs, revises
-  RB-bind-volume and raises its revision in the same change.
+  RB-bind-volume and raises its revision in the same change. So does a
+  change of the bind unit `crates/kestrike/kestrike-bind.service`, whose
+  install, read-back and ends RB-bind-volume states under The bind at boot;
+  the word table
+  `crates/kestrike-tools/tests/readiness_words/tables/bind-unit.json` holds
+  the unit's lines beside the sentences that quote them.
 - `check` holds the rule above: it refuses an entry whose runbook cites a
   `.rs` or `.py` file outside test code, by its path from the repository's
   root or by the tail of it (as `failover/restart.rs`), where no action of the
