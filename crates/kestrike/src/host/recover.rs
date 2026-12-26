@@ -872,7 +872,7 @@ pub struct Signals<'w, W, N, T> {
     /// accepted at, and ends that attempt as STATUS-FOLLOWS-SEQUENCE states; a view period that runs no takeover
     /// leaves it as it is.
     pub recovery: &'w mut RecoveryStatus,
-    pub unsettled: bool,
+    pub settling: &'w mut Settling,
 }
 
 /// The standby arm and the unnamed arm of the recovery: holds a host the records name standby, or name in no role,
@@ -1005,9 +1005,8 @@ where
         run,
         window_us,
         recovery,
-        unsettled,
+        settling,
     } = signals;
-    let mut settling = Settling::new(unsettled);
     let holder = *inputs.holder();
     let now = RefCell::new(now);
     let now = || (now.borrow_mut())();
@@ -1480,13 +1479,14 @@ pub(super) fn retried(tries: u32, mut publish: impl FnMut() -> bool) -> Result<(
     Err(())
 }
 
-pub(super) struct Settling {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settling {
     unsettled: bool,
     last: Option<ShardRecord>,
 }
 
 impl Settling {
-    pub(super) fn new(unsettled: bool) -> Self {
+    pub const fn new(unsettled: bool) -> Self {
         Self {
             unsettled,
             last: None,

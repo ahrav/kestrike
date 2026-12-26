@@ -318,7 +318,7 @@ where
         link: &wire.link,
         run,
         ended,
-        unsettled: false,
+        unsettled: wire.unsettled(),
         tries: HAND_OVER_TRIES,
         taken_us: 1,
     };
@@ -577,7 +577,10 @@ enum Entry<'p> {
 /// before its first period, and the period skips the assertion for that exit.
 pub(super) fn stand_by<'w, S, L>(
     (cell, of, pair): (&Cell, Member, Pair),
-    ((round, run), store): ((u64, Run), &crate::storage::store::sim::Shared),
+    ((round, run, settling), store): (
+        (u64, Run, &mut host::Settling),
+        &crate::storage::store::sim::Shared,
+    ),
     grounds: &'w Grounds,
     (client, local): (&mut Client<S, L>, &Stored),
     (witness, early, acked): (
@@ -596,7 +599,8 @@ where
         early,
         acked,
     };
-    let (cell, started, records) = ((cell, of, pair), ((round, run), store), (client, local));
+    let started = ((round, run, settling), store);
+    let (cell, records) = ((cell, of, pair), (client, local));
     view_period(cell, started, grounds, records, entry, persist)
 }
 
@@ -606,7 +610,10 @@ where
 /// wait. The period holds no witness, so it starts no takeover and its fencer never connects.
 pub(super) fn unnamed<'w, S, L>(
     (cell, of, pair): (&Cell, Member, Pair),
-    ((round, run), store): ((u64, Run), &crate::storage::store::sim::Shared),
+    ((round, run, settling), store): (
+        (u64, Run, &mut host::Settling),
+        &crate::storage::store::sim::Shared,
+    ),
     grounds: &'w Grounds,
     (client, local): (&mut Client<S, L>, &Stored),
     persist: impl FnMut(crate::failover::identity::Key) -> Result<LocalRecord, AdmissionError>,
@@ -615,14 +622,18 @@ where
     S: Store,
     L: WatermarkLog,
 {
-    let (cell, started, records) = ((cell, of, pair), ((round, run), store), (client, local));
+    let started = ((round, run, settling), store);
+    let (cell, records) = ((cell, of, pair), (client, local));
     view_period(cell, started, grounds, records, Entry::Arm, persist)
 }
 
 /// The view period [`stand_by`] and [`unnamed`] run, through the production entry `entry` names.
 fn view_period<'w, S, L>(
     (cell, of, pair): (&Cell, Member, Pair),
-    ((round, run), store): ((u64, Run), &crate::storage::store::sim::Shared),
+    ((round, run, settling), store): (
+        (u64, Run, &mut host::Settling),
+        &crate::storage::store::sim::Shared,
+    ),
     grounds: &'w Grounds,
     (client, local): (&mut Client<S, L>, &Stored),
     entry: Entry<'_>,
@@ -723,7 +734,7 @@ where
         keeping(cell, || {
             host::incarnation::standby(
                 (&gate, &standby),
-                (&link, run, false),
+                (&link, run, settling),
                 (&inputs, &fleet_instance),
                 (client, local),
                 device,
@@ -744,7 +755,7 @@ where
             run,
             window_us: ROUND_US,
             recovery: &mut recovery,
-            unsettled: false,
+            settling,
         };
         keeping(cell, || {
             host::stand_by(
@@ -1598,7 +1609,7 @@ impl Wait {
         use crate::host::Rerun;
         let read = matches!(
             exit,
-            Exit::Stopped | Exit::Rerun(Rerun::RoleChanged | Rerun::Records)
+            Exit::Stopped | Exit::Rerun(Rerun::RoleChanged | Rerun::RoleUnsettled | Rerun::Records)
         );
         read || match self {
             Self::Idle => matches!(exit, Exit::Fault(_)),
@@ -1761,14 +1772,16 @@ impl Fleet<'_> {
             let early = self.config.planted_at(super::Plant::WaitDevice, at);
             self.planted |= early;
             let exit = WAITS.with(|grounds| {
+                let (round, run, mut settling) = self.period(member, at);
                 let stood = stand_by(
                     (cell, of, pair),
-                    ((self.round, self.run_or_start(member, at)), &self.store),
+                    ((round, run, &mut settling), &self.store),
                     grounds,
                     (&mut client, &local),
                     (None, early, None),
                     refused,
                 );
+                self.keep_settling(member, at, run, settling);
                 let Stood::Ended(exit, _) = stood else {
                     panic!("a view period with no witness acquired a tenure");
                 };
@@ -1794,12 +1807,12 @@ impl Fleet<'_> {
                 // child's end under that label where the host next runs the process, the wait's next
                 // period or its rerun, which takes a start of its own from the core.
                 self.note_waited(member, at, &exit);
-                let rerun = matches!(
-                    exit,
-                    Exit::Rerun(crate::host::Rerun::RoleChanged | crate::host::Rerun::Records)
-                );
+                use crate::host::Rerun;
+                let changed =
+                    matches!(exit, Exit::Rerun(Rerun::RoleChanged | Rerun::RoleUnsettled));
+                let rerun = changed || exit == Exit::Rerun(Rerun::Records);
                 if rerun && after.owner == of.host && !self.refused.contains_key(&(at, member)) {
-                    if exit == Exit::Rerun(crate::host::Rerun::RoleChanged) {
+                    if changed {
                         self.log.role_changes.push((round, shard, of.host.get()));
                     }
                     self.queue_rerun(at, member, &exit, false);
@@ -1905,13 +1918,15 @@ impl Fleet<'_> {
             let mut persisted = None;
             let persist = |key| Ok(persisted.insert(self.local_record(at, member, key)).clone());
             let exit = WAITS.with(|grounds| {
+                let (round, run, mut settling) = self.period(member, at);
                 let stood = unnamed(
                     (&self.cells[at], of, pair),
-                    ((self.round, self.run_or_start(member, at)), &self.store),
+                    ((round, run, &mut settling), &self.store),
                     grounds,
                     (&mut client, &local),
                     persist,
                 );
+                self.keep_settling(member, at, run, settling);
                 let Stood::Ended(exit, _) = stood else {
                     panic!("an unnamed host's view period with no witness acquired a tenure");
                 };

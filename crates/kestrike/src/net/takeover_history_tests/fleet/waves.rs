@@ -1780,7 +1780,12 @@ fn ended_witnesses(report: &super::Report, transfer: &Transfer) -> Vec<(bool, &'
                 ))
             && park.commands.is_empty()
             && (park.left.as_ref()).is_some_and(|(_, exit)| {
-                *exit == Some(crate::host::Exit::Rerun(crate::host::Rerun::RoleChanged))
+                matches!(
+                    exit,
+                    Some(crate::host::Exit::Rerun(
+                        crate::host::Rerun::RoleChanged | crate::host::Rerun::RoleUnsettled
+                    ))
+                )
             })
     });
     let fresh = super::reconcile::Repair::Need(Need::Fresh);

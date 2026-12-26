@@ -176,6 +176,7 @@ struct Standby<'t> {
     /// Each read of the wait's clock advances `now` by `step_us` microseconds.
     step_us: u64,
     unsettled: bool,
+    settling: Option<&'t Cell<super::Settling>>,
     /// Runs at each read of the host's local record.
     on_local: Option<&'t dyn Fn()>,
 }
@@ -217,6 +218,7 @@ fn standby<'t>(
         refused: None,
         step_us: 0,
         unsettled: false,
+        settling: None,
         on_local: None,
     }
 }
@@ -277,6 +279,9 @@ fn stood(
     let slice = Cell::new(0);
     let mut attempts = run.found;
     let inputs = Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap();
+    let mut settling = run
+        .settling
+        .map_or(super::Settling::new(run.unsettled), Cell::get);
     let recovery = stand_by(
         (&HostGate::qualified(), &StandbyGate::qualified()),
         (&inputs, &|peer| {
@@ -294,7 +299,7 @@ fn stood(
         fencer,
         Box::new(ZeroClock),
         Signals {
-            unsettled: run.unsettled,
+            settling: &mut settling,
             stop: &stop,
             period: |bound| {
                 if let Some(on_wait) = run.on_wait {
@@ -337,6 +342,9 @@ fn stood(
             recovery: &mut attempts,
         },
     );
+    if let Some(kept) = run.settling {
+        kept.set(settling);
+    }
     let (exit, tenure, device, class, cause) = match recovery {
         Ok(tenure) => (
             None,
@@ -996,6 +1004,63 @@ fn an_unknown_takeover_write_reruns_with_no_device_command() {
         };
         assert_eq!(next, Ok(expected), "{commit}");
     }
+}
+
+#[test]
+fn a_wait_stepped_a_period_a_call_settles_on_two_records_of_one_target_read_in_two_calls() {
+    let stepped = |unsettled: bool, rewritten: bool, retargets: bool| {
+        let store = store(shard_record(), with_c());
+        let registry = own_holds();
+        let now = Cell::new(0);
+        let settling = Cell::new(super::Settling::new(unsettled));
+        let run = Standby {
+            settling: Some(&settling),
+            ..standby(c_host(), c_record(), &registry, &now)
+        };
+        let call = || {
+            let mut one = |period, stop: &AtomicBool| {
+                stop.store(period > 1, Ordering::Release);
+                None
+            };
+            let stood = stood(&store, &run, &mut one, &no_persist);
+            assert!(writes(&stood.calls).is_empty(), "a wait with no witness");
+            stood.exit
+        };
+        assert_eq!(call(), Some(Exit::Stopped), "the first period");
+        if rewritten {
+            rewrite(&store, |record| ShardRecord {
+                cut: record.cut + 1,
+                ..record
+            });
+        }
+        if retargets {
+            rewrite(&store, |record| ShardRecord {
+                attempts: record.attempts + 1,
+                ..record
+            });
+        }
+        assert_eq!(call(), Some(Exit::Stopped), "the second period");
+        rewrite(&store, |record| taken(&record, c_host()));
+        call()
+    };
+    let changed = Some(Exit::Rerun(Rerun::RoleChanged));
+    let unsettled = Some(Exit::Rerun(Rerun::RoleUnsettled));
+    assert_eq!(
+        stepped(true, true, false),
+        changed,
+        "a write under the target"
+    );
+    assert_eq!(stepped(true, false, false), unsettled, "equal reads");
+    assert_eq!(
+        stepped(true, false, true),
+        unsettled,
+        "another target alone"
+    );
+    assert_eq!(
+        stepped(false, false, false),
+        changed,
+        "a run told it is settled"
+    );
 }
 
 #[test]

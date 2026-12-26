@@ -133,8 +133,8 @@ use super::inputs::{self, Inputs};
 use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
-    Ended, Reached, Recovery, Role, Signals, Sources, Tenure, discarded, fresh_rerun_status,
-    hand_over, held_status, recover, retried, stand_by, survey, unheld_status,
+    Ended, Reached, Recovery, Role, Settling, Signals, Sources, Tenure, discarded,
+    fresh_rerun_status, hand_over, held_status, recover, retried, stand_by, survey, unheld_status,
 };
 use super::serve::{
     Attachment, Custody, Endpoint, Handover, Served, Surveyed, Teardown, Unbrought, bring_up,
@@ -506,7 +506,8 @@ where
     // which are a restart's and a fresh acquisition's: the standby's fencer is the branch's to build.
     if let Role::Standby { .. } = role {
         let records = (&mut *sources.client, &*sources.local);
-        let published = (announce.link, announce.run, announce.unsettled);
+        let mut settling = Settling::new(announce.unsettled);
+        let published = (announce.link, announce.run, &mut settling);
         let selected = (inputs, instance);
         let gates = (gate, enrolling);
         return match standby(
@@ -683,7 +684,7 @@ fn named_elsewhere(holder: &Holder, record: &ShardRecord, volume: &VolumeRecord)
 )]
 pub fn standby<'a, P, D, C, S, L, R, W, T, F>(
     (gate, enrolling): (&HostGate, &StandbyGate),
-    (link, run, unsettled): (&Link, Run, bool),
+    (link, run, settling): (&Link, Run, &mut Settling),
     (inputs, instance): (&Inputs, &dyn Fn(Host) -> Option<InstanceId>),
     (client, local): (&mut Client<S, L>, &R),
     device: Device<'a, P, C>,
@@ -726,7 +727,7 @@ where
         run,
         window_us,
         recovery,
-        unsettled,
+        settling,
     };
     stand_by(
         (gate, enrolling),

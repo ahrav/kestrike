@@ -312,7 +312,7 @@ fn succeed_beside(
                 fencer,
                 serving,
                 Signals {
-                    unsettled: false,
+                    settling: &mut crate::host::Settling::new(false),
                     stop: &stop,
                     period: |_| {
                         periods.set(periods.get() + 1);
