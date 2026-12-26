@@ -26,7 +26,7 @@ use crate::host::Exit;
 use crate::host::fencer::KEEPS_COMMAND;
 use crate::soak::{FAULT, Fault, STORE_DIR};
 use crate::storage::cache::INTERPOSE_AFTER_ISSUE;
-use crate::storage::device::sim::SimDisk;
+use crate::storage::device::sim::{SimControl, SimDisk, Unwind};
 use crate::storage::gate_fixture::{Control, Reserving, foreign, registry, reserving_as};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Key;
@@ -841,6 +841,10 @@ const CONFLICT: DeviceStatus = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
 /// One more served tenure ends where the rig's stop unwinds with the driver in its hands. No stop is counted, and the cut
 /// reads unproven in words where the caller would see the unwind and no word of the driver.
 ///
+/// Another served tenure ends inside the owner's last release. Its device goes behind the pick of the owner's close, which
+/// returns nothing, and unwinds at its next pick. That one is the release's, outside the serving loop's own unwind
+/// boundary, with the driver in the owner's hands. No stop is counted, the rig contains once, and the cut reads unproven.
+///
 /// A last tenure ends in its bring-up. The attach has taken the driver, and the bring-up unwinds at its next step, the
 /// issue of the storage's facade, with the volume that holds the driver in its hands. The rig stops no driver and
 /// contains once, and the cut reads unproven where the caller would see the unwind and the rig no word of the driver.
@@ -896,6 +900,21 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
     let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {});
     let unwound = Cut::unproven("serve: Stopped; stop the rig's stop unwound");
     assert_eq!(ended, Err(unwound));
+    assert_eq!((rig.stops, rig.contained), (0, 1));
+
+    let setup = owner_setup();
+    let mut rig = Sim::shaped(&arena, &shape);
+    let device: Rc<Cell<Option<SimControl>>> = Rc::default();
+    let started = Rc::clone(&device);
+    rig.watch = Some(Box::new(move |control| started.set(control.cloned())));
+    let released = doubled();
+    let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
+    let ended = tenure(&mut rig, &released, (&plan, records), &stop, &mut |_| {
+        let control = device.take().expect("the started driver's control");
+        control.unwind_next(Some(Unwind::Pick));
+        released.control.borrow_mut().gone_at_pick = Some((control, true));
+    });
+    assert_eq!(ended, Err(Cut::unproven("the owner's release unwound")));
     assert_eq!((rig.stops, rig.contained), (0, 1));
 
     let setup = owner_setup();
