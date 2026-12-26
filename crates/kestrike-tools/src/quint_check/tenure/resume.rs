@@ -10,7 +10,6 @@
 use std::sync::LazyLock;
 
 use super::cases::{control, scheduled};
-use super::head::{RESTART_STEP, Replacement};
 use super::*;
 use crate::quint_check::{Case, Expected, Refusal, forms};
 
@@ -22,12 +21,14 @@ pub const RESUME_WITNESSES: [&str; 3] = [
     "witnessResumeRefusedFenced",
 ];
 
+pub const RESUME_UNFENCED: &str =
+    "val unfenced = not(fb.keys().exists(f => procs.get(f).g == q.g))";
 /// Disabling `unfenced` as a guard admits the resume after an earlier attempt has served. That attempt's
 /// outstanding write then lands after the resume's FB.
-pub const RESUME_IGNORES_PAGE_FENCE: Replacement = (
-    "val unfenced = not(fb.keys().exists(f => procs.get(f).g == q.g))",
-    "val unfenced = true",
-);
+pub const RESUME_IGNORES_PAGE_FENCE: Replacement = (RESUME_UNFENCED, "val unfenced = true");
+/// Requiring an empty `fb` refuses the resume behind an FB of an earlier generation.
+pub const RESUME_IGNORES_GENERATION: Replacement =
+    (RESUME_UNFENCED, "val unfenced = fb.keys() == Set()");
 pub const RESUME_SOLE: &str =
     "val sole = listed.get(q.vol) == Set(q.host) and events.get(q.vol) == Set(q.host)";
 /// Disabling `sole` as a guard admits the resume while the listing and the volume record show a foreign
@@ -80,6 +81,13 @@ pub const RESUME_RERUN: [&str; 8] = [
     "decideAny", "reply(3)", "restartRegister(3)",
 ];
 
+#[rustfmt::skip]
+pub static RESUME_SECOND_GENERATION: LazyLock<Vec<String>> = LazyLock::new(|| acts(&[
+    r#"start("h1")"#, "decideAny", "reply(1)", "freshReport(1)", r#"midTenure(1, "reset", false)"#, "land",
+    "landQueued", r#"spare("v3", "h2")"#, "requestFlip", "decideAny", r#"start("h2")"#, "decideAny", "timeout(3)",
+    r#"restartRecords("h2")"#, "restartReady(4)", "restartReport1(4)",
+]));
+
 pub const RESUME_FB: &str = concat!(
     "witnessResumeFb and fb.keys().contains(2) and procs.get(2).resume and not(procs.get(2).registered) ",
     "and holder == \"h1\" and rc.regs == Set(\"h1\") and activations == Set((1, 1, 2)) and rec.e == 2 ",
@@ -109,6 +117,11 @@ pub const RESUME_UNRECORDED_REFUSED: &str = concat!(
     "and listed.get(\"v1\") == Set(\"h1\", UNRECORDED) and events.get(\"v1\") == Set(\"h1\") ",
     "and foreignWritten == Set(\"v1\") and freshChecks == Set((\"v1\", true)) and not(retired.contains(\"v1\"))",
 );
+pub const RESUME_SECOND_GENERATION_ADMITTED: &str = concat!(
+    "procs.get(4).phase == \"reportedUnheld\" and procs.get(4).resume and procs.get(4).g == 2 ",
+    "and procs.get(4).vol == \"v3\" and fb.keys() == Set(1) and procs.get(1).g == 1 and rec.g == 2 ",
+    "and rec.e == 1 and not(holding) and landed.size() == 2",
+);
 pub const RESUME_HOLDER_REFUSED: &str = concat!(
     "witnessResumeRefusedHolder and holder == \"x\" and rc.regs == Set(\"h1\", \"x\") ",
     "and activations == Set((1, 1, 2))",
@@ -119,7 +132,7 @@ pub const RESUME_HOLDER_REFUSED: &str = concat!(
 pub type ResumeRun = (&'static str, Vec<String>, &'static str, &'static str);
 
 #[rustfmt::skip]
-pub static RESUME_RUNS: LazyLock<[ResumeRun; 7]> = LazyLock::new(|| {
+pub static RESUME_RUNS: LazyLock<[ResumeRun; 8]> = LazyLock::new(|| {
     let then = |actions: &[&str]| [&RESUME_REGISTERED[..], &acts(actions)].concat();
     [
         ("resumeReachesFb", then(&["resumeReport(2)", "freshWrite(2)"]), RESUME_FB, ""),
@@ -130,6 +143,8 @@ pub static RESUME_RUNS: LazyLock<[ResumeRun; 7]> = LazyLock::new(|| {
          RESUME_REREAD_REFUSED, " and EndedGrantsNothing"),
         ("resumeRefusesBehindSecondAttach", resume_attached(true), RESUME_ATTACHED_REFUSED, ""),
         ("resumeRefusesBehindUnrecordedAttach", resume_attached(false), RESUME_UNRECORDED_REFUSED, ""),
+        ("resumeAdmitsBehindEarlierGeneration", RESUME_SECOND_GENERATION.clone(),
+         RESUME_SECOND_GENERATION_ADMITTED, ""),
         ("resumeAcquireRefusesBehindHolder", then(&[
             r#"foreignAttach("v1", false)"#, "foreignAcquire", "resumeReport(2)",
         ]), RESUME_HOLDER_REFUSED, ""),
@@ -141,7 +156,7 @@ pub static RESUME_RUNS: LazyLock<[ResumeRun; 7]> = LazyLock::new(|| {
 /// invariant's name.
 pub type ResumeControl = (&'static str, &'static str, &'static str, Replacement, bool);
 
-pub const RESUME_CONTROLS: [ResumeControl; 5] = [
+pub const RESUME_CONTROLS: [ResumeControl; 6] = [
     (
         "skips-reread",
         "resumeRereadRefusesBehindFence",
@@ -162,6 +177,13 @@ pub const RESUME_CONTROLS: [ResumeControl; 5] = [
         "FreshIsEmpty",
         RESUME_IGNORES_LISTING,
         false,
+    ),
+    (
+        "ignores-generation",
+        "resumeAdmitsBehindEarlierGeneration",
+        "admitEnd",
+        RESUME_IGNORES_GENERATION,
+        true,
     ),
     (
         "registers",

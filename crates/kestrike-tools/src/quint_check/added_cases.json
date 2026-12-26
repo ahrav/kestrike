@@ -29,11 +29,13 @@
 {"family": "tenure", "name": "tenure-run-resumeRereadRefusesBehindFence", "after": "tenure-run-resumeRerunRegisterIssuesNothing", "outcome": "ok runSafety", "shard": 0},
 {"family": "tenure", "name": "tenure-run-resumeRefusesBehindSecondAttach", "after": "tenure-run-resumeRereadRefusesBehindFence", "outcome": "ok runSafety", "shard": 1},
 {"family": "tenure", "name": "tenure-run-resumeRefusesBehindUnrecordedAttach", "after": "tenure-run-resumeRefusesBehindSecondAttach", "outcome": "ok runSafety", "shard": 0},
-{"family": "tenure", "name": "tenure-run-resumeAcquireRefusesBehindHolder", "after": "tenure-run-resumeRefusesBehindUnrecordedAttach", "outcome": "ok runSafety", "shard": 0},
+{"family": "tenure", "name": "tenure-run-resumeAdmitsBehindEarlierGeneration", "after": "tenure-run-resumeRefusesBehindUnrecordedAttach", "outcome": "ok runSafety", "shard": 0},
+{"family": "tenure", "name": "tenure-run-resumeAcquireRefusesBehindHolder", "after": "tenure-run-resumeAdmitsBehindEarlierGeneration", "outcome": "ok runSafety", "shard": 0},
 {"family": "tenure", "name": "tenure-run-resumeRereadRefusesBehindFence-skips-reread", "after": "tenure-run-resumeAcquireRefusesBehindHolder", "outcome": "violation EndedGrantsNothing", "shard": 0},
 {"family": "tenure", "name": "tenure-run-resumeRefusesBehindSecondAttach-ignores-attachments", "after": "tenure-run-resumeRereadRefusesBehindFence-skips-reread", "outcome": "violation FreshIsEmpty", "shard": 0},
 {"family": "tenure", "name": "tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing", "after": "tenure-run-resumeRefusesBehindSecondAttach-ignores-attachments", "outcome": "violation FreshIsEmpty", "shard": 0},
-{"family": "tenure", "name": "tenure-run-resumeRerunRegisterIssuesNothing-registers", "after": "tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing", "outcome": "violation registerEnd", "shard": 1},
+{"family": "tenure", "name": "tenure-run-resumeAdmitsBehindEarlierGeneration-ignores-generation", "after": "tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing", "outcome": "violation admitEnd", "shard": 0},
+{"family": "tenure", "name": "tenure-run-resumeRerunRegisterIssuesNothing-registers", "after": "tenure-run-resumeAdmitsBehindEarlierGeneration-ignores-generation", "outcome": "violation registerEnd", "shard": 1},
 {"family": "tenure", "name": "tenure-run-resumeAcquireRefusesBehindHolder-acquires", "after": "tenure-run-resumeRerunRegisterIssuesNothing-registers", "outcome": "violation acquireEnd", "shard": 1}
 ]
 }

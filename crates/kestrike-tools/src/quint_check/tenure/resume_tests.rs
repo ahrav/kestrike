@@ -1,10 +1,9 @@
 //! The resume cases follow the tenure row order in `added_cases.json`. The tests check each case's argv and
-//! `case.qnt` digest.
+//! `case.qnt` SHA-256 digest. `tenure_tests.rs` verifies that `ALL[500..]` equals the resume case sequence.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use super::cases::family_cases;
 use super::*;
 use crate::measure::sha256::hex;
 use crate::quint_check::names_tests::ADDED;
@@ -12,7 +11,7 @@ use crate::quint_check::{Case, DISPATCH};
 
 /// Each row gives a case, the action its command steps under, and the SHA-256 of its `case.qnt`.
 #[rustfmt::skip]
-const CASES: [(&str, &str, &str); 16] = [
+const CASES: [(&str, &str, &str); 18] = [
     ("tenure-reach-witnessResumeFb", "restartStep",
      "2cc2677ef3211cf94b22495d941521d06cbf6418a82e2da9ad1513bf063cbf5a"),
     ("tenure-reach-witnessResumeWrite", "restartStep",
@@ -33,6 +32,8 @@ const CASES: [(&str, &str, &str); 16] = [
      "433f892f3fac9b0f3653ac80eb9c55e11479c9deb5cc7a091b5bc3479811db09"),
     ("tenure-run-resumeRefusesBehindUnrecordedAttach", "recipe",
      "7cf9f17e9de637c9221afb344cf052e1fb756de1ee20d4a09714580d27f5f970"),
+    ("tenure-run-resumeAdmitsBehindEarlierGeneration", "recipe",
+     "7e72ca496e91a3f8faa6fa44b2d1495f0f68b684b05b625a8544e0280820ed45"),
     ("tenure-run-resumeAcquireRefusesBehindHolder", "recipe",
      "2c50326ea5d9679a926079ee3747915685a84e4964ba26123edbc23c2fbded64"),
     ("tenure-run-resumeRereadRefusesBehindFence-skips-reread", "recipe",
@@ -41,6 +42,8 @@ const CASES: [(&str, &str, &str); 16] = [
      "d23b22043cc9c86c043613c2fae4c9b0a65ca4b59441e1b57ed2a15ce529f1e1"),
     ("tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing", "recipe",
      "776ca3034645e23c649fc0afda15012ebbadb6c613964eff5425c3678999d1a7"),
+    ("tenure-run-resumeAdmitsBehindEarlierGeneration-ignores-generation", "recipe",
+     "b038dfcda4ac67fcfd73592392c7f0cb2b23f48a3bdafb964407b5a1c7ecf079"),
     ("tenure-run-resumeRerunRegisterIssuesNothing-registers", "recipe",
      "3d5a381aafd8e8ec043bcb49035703a79b68394fd89cc0352c63f87c73932bc6"),
     ("tenure-run-resumeAcquireRefusesBehindHolder-acquires", "recipe",
@@ -62,7 +65,7 @@ fn model_of(case: &Case) -> String {
 }
 
 #[test]
-fn the_family_lists_the_resume_s_cases_last_as_the_added_rows_place_them() {
+fn the_added_rows_place_the_resume_s_cases_in_their_built_order_behind_the_replay() {
     let built = built();
     let names: Vec<&str> = built.iter().map(|c| c.fields().name.as_str()).collect();
     assert_eq!(names, CASES.map(|row| row.0));
@@ -70,10 +73,7 @@ fn the_family_lists_the_resume_s_cases_last_as_the_added_rows_place_them() {
     let added: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
     assert_eq!(names, added);
     let after: Vec<&str> = rows.iter().map(|row| row.after.as_str()).collect();
-    assert_eq!(after, [&["tenure-replay"][..], &names[..15]].concat());
-    let family = family_cases().unwrap();
-    assert_eq!(family[499].fields().name, "tenure-replay");
-    assert_eq!(family[500..], built);
+    assert_eq!(after, [&["tenure-replay"][..], &names[..17]].concat());
 }
 
 #[test]
@@ -123,6 +123,11 @@ fn each_edit_of_the_resume_replaces_one_val_of_the_model_its_case_reads() {
             "tenure-run-resumeRefusesBehindUnrecordedAttach",
             "tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing",
             RESUME_IGNORES_LISTING,
+        ),
+        (
+            "tenure-run-resumeAdmitsBehindEarlierGeneration",
+            "tenure-run-resumeAdmitsBehindEarlierGeneration-ignores-generation",
+            RESUME_IGNORES_GENERATION,
         ),
         (
             "tenure-run-resumeRerunRegisterIssuesNothing",

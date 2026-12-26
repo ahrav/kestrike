@@ -573,7 +573,7 @@ fn each_cited_control_entry_is_its_control_text() {
     }
 }
 
-const CITED: [(&str, &str, &str); 12] = [
+const CITED: [(&str, &str, &str); 13] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -623,6 +623,11 @@ const CITED: [(&str, &str, &str); 12] = [
         "tenure-resume-unfenced-model",
         "tenure-run-resumeRefusesBehindUnrecordedAttach-ignores-listing",
         "violation FreshIsEmpty",
+    ),
+    (
+        "tenure-resume-unfenced-model",
+        "tenure-run-resumeAdmitsBehindEarlierGeneration-ignores-generation",
+        "violation admitEnd",
     ),
     (
         "tenure-resume-unfenced-model",
