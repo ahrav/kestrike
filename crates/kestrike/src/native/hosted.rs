@@ -433,11 +433,9 @@ const BOOTSTRAP_RETRY_US: u64 = 5_000;
 const BOOTSTRAP_ATTEMPTS: u32 = CONFIRM_REPEATS + 2;
 /// The session policy of the program's client, in microseconds: the
 /// backoff ceiling at four of the client's opening times, its bootstrap
-/// resends and one more each [`BOOTSTRAP_RETRY_US`] apart, and the silence
-/// floor at [`UPLOAD_RETRY_US`], the larger retry interval of its fetch and
-/// its upload.
+/// resends and one more each [`BOOTSTRAP_RETRY_US`] apart.
 const BACKOFF_CEILING_US: u64 = 4 * (BOOTSTRAP_ATTEMPTS as u64 + 1) * BOOTSTRAP_RETRY_US;
-const SILENCE_FLOOR_US: u64 = UPLOAD_RETRY_US;
+pub(crate) const SILENCE_FLOOR_US: u64 = 150_000;
 
 /// The words a start takes.
 pub(crate) const START_WORDS: [&str; 21] = [
