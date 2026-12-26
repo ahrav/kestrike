@@ -574,6 +574,7 @@ mod layout;
 mod ledger;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_deadline_oracle_tests;
+mod miniature;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod place_claim;
 #[cfg(all(test, loom))]
@@ -1131,6 +1132,7 @@ pub use layout::{AllocationLayout, LayoutError};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use ledger::PoolLedger;
 pub use ledger::{EngineBudget, EngineBudgetExceeded, LedgerOverflow, SlotPartition};
+pub use miniature::Miniature;
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 pub use row::FillFailure;
 
