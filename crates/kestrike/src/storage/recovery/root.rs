@@ -502,6 +502,12 @@ pub(crate) enum Labeled {
     Committed(FormatId),
 }
 
+impl Labeled {
+    pub(crate) fn reads_twice(self) -> bool {
+        matches!(self, Self::Unlabeled | Self::Pending(_))
+    }
+}
+
 /// Cold label checks can override a `StaleSession` refusal from [`decide`]; all other refusals take precedence.
 /// Under `Unlabeled`, any valid root yields `OtherDevice`. Under `Pending` or `Committed`, the first valid root in
 /// A-B order yields `OtherDevice` if its format ID differs from the label's. Two invalid roots under `Committed`

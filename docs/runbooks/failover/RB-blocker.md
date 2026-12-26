@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 107 |
+| Revision | 108 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -1731,7 +1731,9 @@ While the remedy is open, the operator does not:
   metadata outcome reads `TBD - BLOCKS EXECUTION`. Hold it with the request standing and the volume retained, and
   escalate to `{escalation_owner}` with the `build.digest` of both builds. A `slot-unreadable`
   entry: read the next incarnation's entry, whose attach probes both slots again, and route it through step 3 by its
-  own labels. Where it reads `slot-unreadable` again, a root slot's read keeps failing: escalate to
+  own labels. Where it reads `slot-unreadable` again, a root slot's read keeps failing or, ahead of a first format
+  on a shard of single reach, keeps returning other bytes than the read before it
+  ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)): escalate to
   `{escalation_owner}` with the entries of both incarnations and say that the slot and the device's error are
   unread, since the report carries neither and the command that shows an incarnation's metadata outcome reads
   `TBD - BLOCKS EXECUTION`. Step M3 does not serve a `slot-unreadable` entry: it shows no other format. A
@@ -2300,6 +2302,16 @@ and the entry reads `entries.metadata` `unformatted`. A commit that the store re
 held behind both persisted RESET roots, with no further device write, replay or fill, and the entry reads
 `entries.metadata` `open`. In both, `entries.phase` reads held and the next incarnation decides again from the
 record and the roots with no operator act.
+
+A first format rests on two readings of each root slot. A cold open under no label or a pending one whose two
+slots both read invalid reads each slot's block a second time, slot A and then slot B, before it ends unformatted
+(`read_again` in `storage/volume/metadata.rs`). Where a second read fails, or returns bytes whose crc32c differs
+from the first read's, the open ends `MetadataOutcome::SlotUnreadable { slot }` at that slot with no write to the
+device and no write of the record's label: the entry reads `entries.metadata` `slot-unreadable` and
+`entries.phase` held, and the next incarnation reads both slots anew with no operator act. Two readings that
+return the same wrong bytes pass this check. A record whose pending label already names another ID than its
+device's roots carry reads `other-device` or `format-mismatch` as the items above state, and this runbook holds
+no step that repairs it. A committed label and a shard of shared reach read each slot once.
 
 ## A record read failed or a host-local refusal
 

@@ -10,7 +10,7 @@ use crate::host::renewal::Renewal;
 use crate::host::serve::Rising;
 use crate::host::serve::tests::{Wire, attachment, endpoint, inline};
 use crate::host::{Exit, HostGate};
-use crate::storage::device::sim::{Media, SimControl, media, sim_attached, substitute};
+use crate::storage::device::sim::{Fault, Media, SimControl, media, sim_attached, substitute};
 use crate::storage::gate_fixture::arena_with;
 use crate::storage::store::{Outcome, Refusal};
 use crate::storage::volume_fixture::{MEDIA, config_for, facts};
@@ -51,6 +51,28 @@ const STEPPED: Stepping = Stepping {
     outage: 0,
     moved: false,
 };
+
+thread_local! {
+    static READS: std::cell::RefCell<Vec<(usize, Fault)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static STOP: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+struct Scripted;
+
+impl Scripted {
+    fn new(reads: &[(usize, Fault)], stop: Option<usize>) -> Self {
+        READS.set(reads.to_vec());
+        STOP.set(stop);
+        Self
+    }
+}
+
+impl Drop for Scripted {
+    fn drop(&mut self) {
+        READS.take();
+        STOP.set(None);
+    }
+}
 
 fn label(state: LabelState, id: FormatId) -> Option<Label> {
     Some(Label { state, id })
@@ -182,9 +204,24 @@ fn rise_moving(
         label.is_some_and(|label| label.state == LabelState::Pending)
     };
     let mut moved_at = None;
-    for _ in 0..4_000 {
+    let (base, mut planted, mut wrote) = (world.timed.writes.get(), 0, None);
+    for turned in 0..4_000 {
+        let reads = crate::storage::owner_fixture::read_tokens(control);
+        for (nth, &token) in reads.iter().enumerate().skip(planted) {
+            let fault =
+                READS.with_borrow(|faults| faults.iter().find(|fault| fault.0 == nth).copied());
+            if let Some((_, fault)) = fault {
+                control.fault(token, fault);
+            }
+        }
+        planted = reads.len();
         let (before, counted, requested) = (committed(), commits(), world.timed.writes.get());
         let rising = turn(owner, control, gate, Some(&mut *renewal), world);
+        wrote = wrote.or((world.timed.writes.get() > base).then_some(turned));
+        let stopped = STOP
+            .get()
+            .zip(wrote)
+            .is_some_and(|(behind, at)| turned >= at + behind);
         if moved && moved_at.is_none() && pending() {
             crate::failover::takeover::tests::rewrite(&world.store, |record| record);
             moved_at = Some((commits(), world.timed.writes.get()));
@@ -202,7 +239,7 @@ fn rise_moving(
         }
         let live_on_commit =
             rising == Rising::Live && sent_at_commit.is_some_and(|sent| renewal.sent_at() <= sent);
-        if rising != Rising::Initializing {
+        if rising != Rising::Initializing || stopped {
             return Run {
                 rising,
                 outcome: owner.volume_metadata_outcome(),
@@ -1008,6 +1045,65 @@ fn cut_with(own: &Media, substituted: Option<Media>) -> Media {
     let device = media(MEDIA);
     substitute(&device, substituted.as_ref().unwrap_or(own), &[]);
     device
+}
+
+#[test]
+fn a_start_that_misreads_both_roots_under_a_pending_label_and_stops_leaves_the_enrollment_to_finish_under_its_first_id()
+ {
+    use crate::storage::Slot;
+    let (both, own) = formatted();
+    let pending = label(LabelState::Pending, own);
+    let committed = label(LabelState::Committed, own);
+    for behind in 0..3 {
+        let device = cut_with(&both, None);
+        let before = device.borrow().clone();
+        let misread = [(0, Fault::CorruptSuccess), (1, Fault::CorruptSuccess)];
+        let stopped = {
+            let _scripted = Scripted::new(&misread, Some(behind));
+            bring_up_after(&device, (pending, 1), &[])
+        };
+        let cut = (
+            stopped.outcome,
+            stopped.label,
+            stopped.write_requests,
+            (stopped.writes, *device.borrow() == before),
+        );
+        let first = bring_up_after(&device, (stopped.label, 2), &[]);
+        let second = bring_up_after(&device, (first.label, 3), &[]);
+        let clean = [first, second].map(|run| (run.rising, run.outcome, run.label, run.format));
+        let live = (Rising::Live, MetadataOutcome::Open, committed, Some(own));
+        assert_eq!(
+            (cut, clean),
+            (
+                (
+                    MetadataOutcome::SlotUnreadable { slot: Slot::A },
+                    pending,
+                    0,
+                    (0, true)
+                ),
+                [live.clone(), live]
+            ),
+            "stopped {behind} turns behind its first store write: the misreading start writes neither the record nor the device, and each clean start reaches Live under the first ID"
+        );
+    }
+}
+
+#[test]
+fn a_second_root_read_that_fails_holds_the_bring_up_with_no_label_write_and_no_device_write() {
+    use crate::storage::{DeviceStatus, Slot};
+    let pending = label(LabelState::Pending, FormatId([0x37; 16]));
+    let failed = Fault::Status(DeviceStatus::Kernel(-5));
+    for (nth, slot) in [(8, Slot::A), (9, Slot::B)] {
+        let device = media(MEDIA);
+        let _scripted = Scripted::new(&[(nth, failed)], None);
+        let run = unchanged(&device, || bring_up_over(&device, pending, &[]));
+        assert_eq!(
+            (run.outcome, run.label, run.write_requests),
+            (MetadataOutcome::SlotUnreadable { slot }, pending, 0),
+            "{slot:?}, the read at index {nth}: {run:?}"
+        );
+        assert!(held_short(&run), "{slot:?}: {run:?}");
+    }
 }
 
 fn each_device_at_the_cut(own: &Media, held: Option<Label>, own_ends: impl Fn(&Run)) {

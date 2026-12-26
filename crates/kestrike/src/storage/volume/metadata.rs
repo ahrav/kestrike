@@ -177,13 +177,15 @@ pub(super) struct Metadata<'a> {
     pub(super) delta_retry: (u64, u64),
 }
 
-/// `Copies` owns the boxed bytes from the last checkpoint-unit read-back, the root-area copy, and its read marks. Boxing `Copies` preserves the size of `Metadata` and the offsets of its other fields. The attach plan budgets `size_of::<Copies>()` (32 bytes) per attach.
+/// Boxing `Copies` lets its fields grow while preserving the size of `Metadata` and the offsets of its other fields.
 pub(super) struct Copies {
     /// The bytes of the last checkpoint-unit read-back, held from attach so a read-back's terminal allocates nothing.
     pub(super) unit_bytes: Box<[u8; super::super::recovery::checkpoint::UNIT_LEN]>,
     pub(super) root_area: Option<Box<[u8]>>,
     /// Bit `n` is set once a read returned piece `n` of [`UNIT_BYTES`] bytes of `root_area`.
     pub(super) root_read: u64,
+    /// `nominal` stores the checksums of the nominal slots' probe reads.
+    pub(super) nominal: [u32; 2],
 }
 
 impl Copies {
@@ -272,9 +274,8 @@ impl<'a> Command<'a> {
 /// What a metadata command reads or writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target {
-    /// The probe read of root slot `slot`. `charged` marks probe reads that `Volume::submit` charges to the recovery I/O
-    /// share: a piece of a wider read or a probe read while `metadata.phase` matches `Phase::Scan` or
-    /// `metadata.cold_reads` holds.
+    /// The probe read of root slot `slot`. `charged` marks a probe read that `Volume::submit` charges to the recovery I/O
+    /// share.
     Probe { slot: Slot, charged: bool },
     /// A RESET root write.
     Root,
@@ -348,6 +349,8 @@ pub(super) enum Phase {
     },
     /// After both nominal probes return invalid results, `Widen` retains slot B's result `b` while the warm bootstrap rereads slot A at its recorded unit.
     Widen { b: Probed },
+    /// When `label.reads_twice()` holds, `Decision::Unformatted` starts a second nominal probe at slot A. `Again` identifies the slot to reread.
+    Again { slot: Slot },
     /// A warm bootstrap's root pair showed no volume of another format; the next metadata step begins the read of the
     /// named slot.
     Rooted,
@@ -411,6 +414,7 @@ impl<'a> Metadata<'a> {
                 unit_bytes: Box::new([0; super::super::recovery::checkpoint::UNIT_LEN]),
                 root_area: (root_area > 0).then(|| vec![0; root_area].into_boxed_slice()),
                 root_read: 0,
+                nominal: [0; 2],
             }),
             unit_unwound: false,
             delta: None,
@@ -453,6 +457,7 @@ impl<'a> Metadata<'a> {
                 | Phase::ProbeB(_)
                 | Phase::Scan { .. }
                 | Phase::Widen { .. }
+                | Phase::Again { .. }
                 | Phase::Rooted
                 | Phase::Warm
                 | Phase::Unformatted
@@ -546,6 +551,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 | Phase::ProbeB(_)
                 | Phase::Scan { .. }
                 | Phase::Widen { .. }
+                | Phase::Again { .. }
                 | Phase::Reset { .. } => metadata.commands[ROOT].is_none() || self.deadline_due(),
                 Phase::Gate { pending, .. } => pending.is_none() && self.gate_admitted(),
                 Phase::Rooted => true,
@@ -857,6 +863,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Phase::ProbeA | Phase::Widen { .. } => (Slot::A, Slot::A.block(), None),
             Phase::ProbeB(_) => (Slot::B, Slot::B.block(), None),
             &Phase::Scan { block, .. } => (Slot::B, block, None),
+            &Phase::Again { slot } => (slot, slot.block(), None),
             &Phase::Reset {
                 slot,
                 format,
@@ -901,7 +908,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 slot,
                 charged: piece.is_some()
                     || metadata.cold_reads
-                    || matches!(metadata.phase, Phase::Scan { .. }),
+                    || matches!(metadata.phase, Phase::Scan { .. } | Phase::Again { .. }),
             }
         };
         let generation = written.map_or(0, |(_, session)| session);
@@ -922,6 +929,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let warm = self.warm_rooting();
         let cold = !warm || self.metadata.cold_reads;
         let held = warm && self.authority.label != Labeled::Shared;
+        let twice = cold && self.authority.label.reads_twice();
         if let Some(command) = (self.metadata.commands.get_mut(cell as usize))
             .and_then(|cell| cell.take_if(|command| unit_failed(command.target).is_some()))
         {
@@ -948,6 +956,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 drop(done);
                 self.confirmed();
             }
+            (Terminal::Read { done, .. }, Target::Probe { slot, .. })
+                if matches!(metadata.phase, Phase::Again { .. }) =>
+            {
+                let block = &done.bytes()[..metadata.area.layout().unit as usize];
+                let first = metadata.copies.nominal[slot.block() as usize];
+                let agrees = first == self.crc.checksum(block);
+                metadata.commands[cell] = None;
+                self.read_again(slot, agrees);
+            }
             (Terminal::Read { done, .. }, Target::Probe { slot, .. }) => {
                 #[cfg(test)]
                 if recorded.block == slot.block()
@@ -957,6 +974,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 let block = &done.bytes()[..metadata.area.layout().unit as usize];
                 metadata.copies.keep(command.recorded.block, block);
+                if twice && recorded.block == slot.block() {
+                    metadata.copies.nominal[slot.block() as usize] = self.crc.checksum(block);
+                }
                 let step = match metadata.wider.take() {
                     Some(wide) => wide.feed(self.crc, &metadata.area, block),
                     None => match probe(self.crc, &metadata.area, block, slot, true) {
@@ -1380,11 +1400,26 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     session,
                 };
             }
+            Decision::Unformatted if self.authority.label.reads_twice() => {
+                self.metadata.phase = Phase::Again { slot: Slot::A };
+            }
             Decision::Unformatted => {
                 self.metadata.phase = Phase::Unformatted;
                 self.metadata.outcome = MetadataOutcome::Unformatted;
             }
             Decision::Refused(outcome) => self.end(outcome),
+        }
+    }
+
+    /// `agrees` means the second read of `slot` matched the first nominal probe's checksum.
+    fn read_again(&mut self, slot: Slot, agrees: bool) {
+        match (agrees, slot) {
+            (false, _) => self.end(MetadataOutcome::SlotUnreadable { slot }),
+            (true, Slot::A) => self.metadata.phase = Phase::Again { slot: Slot::B },
+            (true, Slot::B) => {
+                self.metadata.phase = Phase::Unformatted;
+                self.metadata.outcome = MetadataOutcome::Unformatted;
+            }
         }
     }
 

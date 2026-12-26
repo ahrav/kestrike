@@ -156,12 +156,18 @@ fn run_over(
     run_with(lock, device, (window, None), drive)
 }
 
-fn run_with(
+struct Attached<'s> {
+    storage: &'s crate::storage::Storage<crate::storage::owner_fixture::TestPlatform>,
+    control: crate::storage::owner_fixture::SimControl,
+    taken: u32,
+}
+
+fn attached_over<R>(
     lock: &mut OwnerLock,
     device: &Media,
-    (window, looped): (u64, Option<std::time::Duration>),
-    drive: impl FnOnce(&mut Scene<'_, '_, '_, '_>, &mut OwnerLock),
-) -> Result<Run, String> {
+    window: u64,
+    run: impl FnOnce(Scene<'_, '_, '_, '_>, &mut OwnerLock, Attached<'_>) -> R,
+) -> Result<R, String> {
     let _gated = crate::storage::gated();
     let Opened {
         session,
@@ -203,12 +209,53 @@ fn run_with(
     let reader = storage.register().unwrap();
     let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
     soak.device = Some(control.clone());
-    let mut scene = Scene {
+    let scene = Scene {
         soak,
         records: &mut records,
         now,
     };
-    drive(&mut scene, lock);
+    let attached = Attached {
+        storage: &storage,
+        control,
+        taken,
+    };
+    Ok(run(scene, lock, attached))
+}
+
+/// `cut_over` drops the soak when `drive` returns, leaving commands still held by the device unapplied.
+fn cut_over(
+    lock: &mut OwnerLock,
+    device: &Media,
+    drive: impl FnOnce(&mut Scene<'_, '_, '_, '_>, &mut OwnerLock),
+) -> Result<(), String> {
+    attached_over(lock, device, WIDE, |mut scene, lock, _| {
+        drive(&mut scene, lock)
+    })
+}
+
+fn run_with(
+    lock: &mut OwnerLock,
+    device: &Media,
+    (window, looped): (u64, Option<std::time::Duration>),
+    drive: impl FnOnce(&mut Scene<'_, '_, '_, '_>, &mut OwnerLock),
+) -> Result<Run, String> {
+    attached_over(lock, device, window, |mut scene, lock, attached| {
+        drive(&mut scene, lock);
+        closed(scene, lock, attached, looped)
+    })
+}
+
+fn closed(
+    scene: Scene<'_, '_, '_, '_>,
+    lock: &OwnerLock,
+    attached: Attached<'_>,
+    looped: Option<std::time::Duration>,
+) -> Run {
+    let Attached {
+        storage,
+        control,
+        taken,
+    } = attached;
     let Scene { soak, records, .. } = scene;
     let (readiness, format) = (soak.volume.readiness(), soak.volume.format_id());
     let (ended, witnesses, windows) = match looped {
@@ -255,7 +302,7 @@ fn run_with(
         .filter(|line| line.contains("\"cut\""))
         .map(str::to_owned)
         .collect();
-    Ok(Run {
+    Run {
         failure: ended.failure,
         line: lifecycle(&ended.receipt),
         cuts,
@@ -269,7 +316,7 @@ fn run_with(
         resident,
         missing,
         write_ends: (report.writes_failed, report.writes_done),
-    })
+    }
 }
 
 fn soak_for(steps: usize) -> impl FnOnce(&mut Scene<'_, '_, '_, '_>, &mut OwnerLock) {
@@ -501,7 +548,7 @@ fn a_pending_label_of_another_format_id_ends_label_and_the_store_commits_nothing
 fn a_run_that_ends_unformatted_or_with_its_last_root_in_flight_closes_never_serving() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let mut unformatted = Vec::new();
-    for n in 0..8 {
+    for n in 0..10 {
         let (state, mut lock) = scratch(&format!("reach-ends-unformatted-{n}"));
         let device = media(MEDIA);
         let planted = std::cell::RefCell::new(None);
@@ -1665,36 +1712,37 @@ fn a_store_that_refuses_the_pending_label_ends_records_with_no_device_write() {
     remove(&state);
 }
 
+fn commit_refused(scene: &mut Scene<'_, '_, '_, '_>, lock: &mut OwnerLock) {
+    let control = scene.soak.device.clone().unwrap();
+    let mut held = None;
+    for _ in 0..400 {
+        scene.step();
+        held = write_tokens(&control).get(1).copied();
+        if let Some(token) = held {
+            control.hold(token);
+            break;
+        }
+    }
+    let held = held.expect("slot B's RESET write");
+    refuse_the_next_label_write(lock);
+    control.release(held);
+    for _ in 0..50 {
+        scene.step();
+        if scene.soak.failure().is_some() {
+            break;
+        }
+    }
+    assert!(the_label_write_was_reached(), "premise: a label write");
+    assert_ne!(scene.soak.volume.readiness(), Readiness::Live);
+    shard_mode(lock, 0o600);
+}
+
 #[test]
 fn a_store_that_refuses_the_label_commit_ends_records_short_of_live() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-commit-refused");
     let device = media(MEDIA);
-    let run = run_over(&mut lock, &device, WIDE, |scene, lock| {
-        let control = scene.soak.device.clone().unwrap();
-        let mut held = None;
-        for _ in 0..400 {
-            scene.step();
-            held = write_tokens(&control).get(1).copied();
-            if let Some(token) = held {
-                control.hold(token);
-                break;
-            }
-        }
-        let held = held.expect("slot B's RESET write");
-        refuse_the_next_label_write(lock);
-        control.release(held);
-        for _ in 0..50 {
-            scene.step();
-            if scene.soak.failure().is_some() {
-                break;
-            }
-        }
-        assert!(the_label_write_was_reached(), "premise: a label write");
-        assert_ne!(scene.soak.volume.readiness(), Readiness::Live);
-        shard_mode(lock, 0o600);
-    })
-    .unwrap();
+    let run = run_over(&mut lock, &device, WIDE, commit_refused).unwrap();
     assert_eq!(run.failure, Some(UNSENT), "{run:?}");
     assert!(
         code(&run.line, "SingleReachCheck::Records error=Refused(Unsent)"),
@@ -1707,6 +1755,68 @@ fn a_store_that_refuses_the_label_commit_ends_records_short_of_live() {
     );
     drop(lock);
     remove(&state);
+}
+
+#[test]
+fn a_run_cut_behind_two_misread_roots_under_a_pending_label_leaves_the_enrollment_to_finish_under_its_first_id()
+ {
+    use crate::storage::device::sim::Fault;
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    for behind in 0..3 {
+        let (state, mut lock) = scratch(&format!("reach-misread-{behind}"));
+        let device = media(MEDIA);
+        run_over(&mut lock, &device, WIDE, commit_refused).unwrap();
+        let first = shard_now(&lock).label.expect("premise: a label");
+        let roots = crate::storage::volume_fixture::root_formats(&device, 4096);
+        assert_eq!(
+            (first.state, roots),
+            (LabelState::Pending, [Some(first.id); 2]),
+            "premise: a pending label over both of its roots"
+        );
+        let before = device.borrow().clone();
+        cut_over(&mut lock, &device, |scene, lock| {
+            let control = scene.soak.device.clone().unwrap();
+            let (mut misread, mut left) = (0, None);
+            for _ in 0..400 {
+                let reads = read_tokens(&control);
+                for &token in reads.iter().take(2).skip(misread) {
+                    control.fault(token, Fault::CorruptSuccess);
+                }
+                misread = reads.len().min(2);
+                scene.step();
+                let drawn = shard_now(lock).label != Some(first);
+                let decided = drawn || scene.soak.failure().is_some();
+                left = left.or(decided.then_some(behind));
+                match left {
+                    Some(0) => break,
+                    Some(turns) => left = Some(turns - 1),
+                    None => {}
+                }
+            }
+            assert_eq!(misread, 2, "premise: both nominal reads were misread");
+            assert_eq!(left, Some(0), "premise: the run drew a label or ended");
+        })
+        .unwrap();
+        let cut = (shard_now(&lock).label, *device.borrow() == before);
+        let clean = [(); 2].map(|()| {
+            let run = run_over(&mut lock, &device, WIDE, soak_for(600)).unwrap();
+            (run.failure, run.witnesses.served, run.label, run.format)
+        });
+        let committed = Some(Label {
+            state: LabelState::Committed,
+            id: first.id,
+        });
+        assert_eq!(
+            (cut, clean),
+            (
+                (Some(first), true),
+                [(None, true, committed, Some(first.id)); 2]
+            ),
+            "cut {behind} turns behind its decision: the misreading run leaves the record and the device as they were, and each clean run serves under the first ID"
+        );
+        drop(lock);
+        remove(&state);
+    }
 }
 
 #[test]
