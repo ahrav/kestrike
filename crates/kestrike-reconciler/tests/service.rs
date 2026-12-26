@@ -184,12 +184,13 @@ type Log = Rc<RefCell<Vec<String>>>;
 
 /// A store table holding `items`; a key in `once` is read once and then reads absent. A read of a key that starts
 /// with a prefix in `faults` returns the fault of the first such prefix. A write is logged and returns a transport
-/// fault.
+/// fault. Where `limit` is set, the first answered read sets the process's soft file size limit to [`LIMIT`].
 struct FakeTable {
     log: Log,
     items: BTreeMap<String, Item>,
     once: Vec<String>,
     link: Option<(PathBuf, PathBuf)>,
+    limit: bool,
     faults: Vec<(&'static str, Fault)>,
 }
 
@@ -201,6 +202,9 @@ impl Exchange for FakeTable {
         }
         if let Some((file, name)) = self.link.take() {
             fs::hard_link(file, name).unwrap();
+        }
+        if std::mem::take(&mut self.limit) {
+            file_size_limit(Some(LIMIT));
         }
         let item = self.items.get(key).cloned();
         if self.once.iter().any(|once| once == key) {
@@ -2005,6 +2009,7 @@ mod runs {
             items: BTreeMap::new(),
             once: Vec::new(),
             link: None,
+            limit: scenario == "refused",
             faults: Vec::new(),
         };
         let record = Item {
@@ -2085,7 +2090,7 @@ mod runs {
                 table.faults.push(("shard#", Fault::Transport));
                 None
             }
-            "unopened" | "stopped" | "relisted" | "unlisted" => None,
+            "unopened" | "stopped" | "relisted" | "unlisted" | "refused" => None,
             other => panic!("unknown scenario {other}"),
         };
         let volumes = FakeVolumes {
@@ -2099,7 +2104,11 @@ mod runs {
         let instances = FakeInstances(log.clone(), scenario == "unlisted");
         let mut asked = 0;
         let faulted = scenario.starts_with("faulted");
+        let refused = scenario == "refused";
         let faults = move || {
+            if refused {
+                file_size_limit(None);
+            }
             asked += 1;
             (faulted && asked == FAULTED_TICK).then_some(CallFaults {
                 count: 2,
@@ -3143,6 +3152,10 @@ mod runs {
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("Withdrawn(Log)"));
         assert_eq!(calls.first().map(String::as_str), Some("DescribeTable"));
+        let named = "kestrike-reconciler: the watermark did not record: the watermark file has more than one hard \
+                     link\n";
+        assert_eq!(log.matches(UNRECORDED).count(), 1, "{log}");
+        assert!(log.contains(named), "{log}");
         let recorded = Watermark::default().encode().unwrap();
         for name in ["state/watermark", "second-name"] {
             assert_eq!(
@@ -3151,6 +3164,41 @@ mod runs {
                 "{name}"
             );
         }
+    }
+
+    const UNRECORDED: &str = "the watermark did not record";
+
+    #[test]
+    fn a_watermark_write_that_the_file_system_refuses_is_named_with_its_error_and_exits_3() {
+        use std::io::Read as _;
+        let scratch = Scratch::new("refused-write");
+        let init = command("init", &configure(&scratch));
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        // `RLIMIT_FSIZE` also fails a write to standard error past the limit in a regular file, so the child
+        // writes standard error to a pipe.
+        let mut child = start_with(&scratch, "refused", Stdio::piped());
+        let mut log = String::new();
+        let mut piped = child.0.stderr.take().unwrap();
+        piped.read_to_string(&mut log).unwrap();
+        let code = exit_code(&mut child);
+        assert_eq!(code, Some(3), "{log}");
+        let (exit, _) = calls(&scratch);
+        assert_eq!(exit, json!("Withdrawn(Log)"));
+        let named =
+            "kestrike-reconciler: the watermark did not record: File too large (os error 27)\n";
+        assert_eq!(log.matches(UNRECORDED).count(), 1, "{log}");
+        assert!(log.contains(named), "{log}");
+        assert!(!log.contains("did not publish"), "{log}");
+        let lines = status_lines(&scratch);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].ends_with("client=ClientWithdrawn(Log)"),
+            "{}",
+            lines[0]
+        );
+        let recorded = Watermark::default().encode().unwrap();
+        let watermark = scratch.path().join("state").join("watermark");
+        assert_eq!(fs::read(watermark).unwrap(), recorded);
     }
 
     #[test]

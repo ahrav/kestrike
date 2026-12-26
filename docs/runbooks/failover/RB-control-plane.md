@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 39 |
+| Revision | 40 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1226,7 +1226,24 @@
   - 3: read the alarm in the last line `ClientWithdrawn: the store client's alarm reads ...` of the stopped run
     (`journalctl -u kestrike-reconciler -n 50`); a `status.json` that disagrees is stale. `Regression`,
     `Checkpoint` or `Namespace`: do not start; follow [RB-store-degraded](RB-store-degraded.md#store-restore).
-    `Log`: first read whether a mount covers the entry
+    `Log`: first read the line `the watermark did not record: <error>` among the same lines. A run prints it
+    once, for the watermark write whose failure withdrew its client, and `<error>` is that write's own error,
+    which ends with the operating system's words where a system call failed.
+    `No space left on device (os error 28)`: the file system under `{state_dir}` is full; read
+    `df -h {state_dir}`, and the disk needs no repair. `Read-only file system (os error 30)`: the kernel made
+    that file system read-only; read `findmnt -n -o OPTIONS -T {state_dir}` for `ro` and
+    `journalctl -k -n 100` for the errors of its device. `Input/output error (os error 5)`: the disk failed a
+    write or a sync; read the same lines of the kernel. `Too many open files (os error 24)`: a raise that
+    writes the watermark whole met the unit's descriptor limit
+    ([the reconciler guide](../../agents/reconciler.md#deployment)); read
+    `systemctl show -p LimitNOFILE kestrike-reconciler`, repair no disk, and escalate to `{escalation_owner}`
+    with the line and the limit. `the watermark file has more than one hard link` and
+    `the file watermark stands on another mount than its directory`: the branch below for exit 4 with the same
+    text applies. `entity not found`: the name `watermark` holds another file than the one the service wrote,
+    or none, which is a lost or replaced file. Record the line whole with what each read printed. Another
+    error, or no such line, as a build that prints none leaves it: the cause is not named, and the disk under
+    `{state_dir}` is one cause among those above. The line names the first failed step of one write and rules
+    out no second cause, so the reads that follow stand in every case. Read whether a mount covers the entry
     (`findmnt -n -o SOURCE,TARGET,FSTYPE {state_dir}/watermark`). A printed line: a raise refused a path that
     names another file than the one the service holds, a link count read by that path is the covering file's, and
     the branch below for exit 4 with `the file watermark stands on another mount than its directory` applies,
@@ -1235,7 +1252,8 @@
     `PrivateTmp=yes` in `kestrike-reconciler.service`), and a cover can be gone by the time an operator looks.
     Read the watermark's link count, `sudo stat -c %h {state_dir}/watermark`. A count above 1: a raise
     refused the file for a second name, the disk needs no repair, and the branch below for exit 4 with
-    `the watermark file has more than one hard link` applies. A count of 1: repair the disk under `{state_dir}`;
+    `the watermark file has more than one hard link` applies. A count of 1: repair what the line named, and
+    the disk under `{state_dir}` where it named an error of the disk or no line stands;
     start once only when the original table is unchanged,
     `{state_dir}/watermark` is the file the service last wrote (no restore, snapshot or rename touched it since the
     service started), and you have established, from the host's change record, that no mount covered the entry
