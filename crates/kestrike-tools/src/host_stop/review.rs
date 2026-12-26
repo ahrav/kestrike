@@ -356,6 +356,16 @@ pub fn kept_outside(evidence: &Path, files: &[(&Path, &str)]) -> Result<(), Refu
     for (path, what) in files {
         let reached = resolved(path, what)?;
         let written = spelled(path)?;
+        let relative = !path.as_os_str().as_bytes().starts_with(b"/");
+        let below = relative && leads_through(Path::new(""), [&root, &named])?;
+        need(!below, || {
+            sentence!(
+                *what,
+                " is named by a relative path, and the working directory lies below the evidence \
+                 directory; name it by an absolute path, or run the command from a directory \
+                 outside the evidence directory"
+            )
+        })?;
         let inside =
             reached.starts_with(&root) || written.starts_with(&root) || written.starts_with(&named);
         need(!inside, || {

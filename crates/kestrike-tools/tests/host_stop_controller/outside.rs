@@ -17,6 +17,9 @@ const THROUGH: &str = " is named by a path that leads through an entry of the ev
                        where the judge admits no entry outside its layout; name it by a path \
                        that stays outside, and remove that entry where the judge's layout does \
                        not hold it";
+const WORKING: &str = " is named by a relative path, and the working directory lies below the \
+                       evidence directory; name it by an absolute path, or run the command from \
+                       a directory outside the evidence directory";
 
 pub(crate) fn refused_with_no_call(case: &mut Case, starts: &str, ends: &str) {
     case.write_operator();
@@ -375,21 +378,28 @@ fn a_relative_input_named_from_a_working_directory_below_the_evidence_directory_
     let snapshot = case.scratch.0.join("snapshot");
     snapshot_at(&mut case, &snapshot);
     case.operator_at = Some(PathBuf::from("../../operator.json"));
-    refused_with_no_call(&mut case, "the operator file", THROUGH);
+    refused_with_no_call(&mut case, "the operator file", WORKING);
     assert!(case.scratch.0.join("operator.json").is_file());
 
     let mut case = Case::new("package-below");
     below(&case);
     case.package = PathBuf::from("../../package.json");
     assert!(case.scratch.0.join("package.json").is_file());
-    refused_with_no_call(&mut case, "the package", THROUGH);
+    refused_with_no_call(&mut case, "the package", WORKING);
+
+    let mut case = Case::new("copy-below");
+    below(&case);
+    case.package = PathBuf::from("../package.json");
+    refused_with_no_call(&mut case, "the package", WORKING);
+    case.package = case.evidence.join(COPY);
+    assert_eq!(case.run(), 0, "{}", case.output());
 
     let mut case = Case::new("record-below");
     let (path, review) = case.aborted_run();
     super::restoring::write_json(&path, &review);
     let kept = below(&case);
     let named = Path::new("../../reviewed.json");
-    case.assert_restore_refused(Some(named), &format!("the reviewed record{THROUGH}"));
+    case.assert_restore_refused(Some(named), &format!("the reviewed record{WORKING}"));
     std::env::set_current_dir(&case.evidence).expect("the working directory is the evidence");
     fs::remove_dir(&kept).expect("the entry is removed");
     let named = Path::new("../reviewed.json");
