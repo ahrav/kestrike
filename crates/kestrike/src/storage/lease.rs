@@ -1331,7 +1331,7 @@ impl<P: Platform> Resident<'_, P> {
 pub(crate) unsafe fn retire_anchored<P: Platform>(
     storage: &Storage<P>,
     id: AllocationId,
-    departure: Departure,
+    evicted: Departure,
     counted: Option<u64>,
 ) -> RetireOutcome {
     let pool = storage.pool();
@@ -1371,7 +1371,7 @@ pub(crate) unsafe fn retire_anchored<P: Platform>(
     // the slot record still names this object: a park here means the
     // gate was unavailable, never that the slot moved on, and the stamp
     // above always lands on this object's slot.
-    abandon(pool, id, Owned::Resident, ANCHORED, departure, counted).0
+    abandon(pool, id, Owned::Resident, ANCHORED, evicted, counted).0
 }
 
 #[cfg(test)]

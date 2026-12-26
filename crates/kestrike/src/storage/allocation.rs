@@ -538,22 +538,14 @@ pub(crate) fn abandon(
     id: AllocationId,
     from: Owned,
     marks: u64,
-    departure: Departure,
+    cause: Departure,
     counted: Option<u64>,
 ) -> (RetireOutcome, bool) {
     pool.prefetch_slot(id.slot.0);
     if let Ok(access) = pool.try_lock_quiet() {
         // Either answer of the retirement ends the hold through `release`, so its drop is a panic in the retirement, on a malformed slot word or on tables it cannot trust, and that drop poisons the gate also when a thread that was already unwinding took it.
         let mut access = access.poison_on_unwind();
-        let retired = retire_held(
-            pool,
-            &mut access.tables(),
-            id,
-            from,
-            marks,
-            departure,
-            counted,
-        );
+        let retired = retire_held(pool, &mut access.tables(), id, from, marks, cause, counted);
         access.release();
         if retired {
             return (RetireOutcome::Recorded, true);
@@ -588,7 +580,7 @@ pub(crate) fn retire_held(
     id: AllocationId,
     from: Owned,
     marks: u64,
-    departure: Departure,
+    cause: Departure,
     counted: Option<u64>,
 ) -> bool {
     let slot = id.slot.0;
@@ -596,10 +588,7 @@ pub(crate) fn retire_held(
     if !describes(pool, from_state, id) {
         return false;
     }
-    let (evicted, expired) = (
-        departure != Departure::Unmapped,
-        departure == Departure::Expired,
-    );
+    let (evicted, expired) = (cause != Departure::Unmapped, cause == Departure::Expired);
     if tables.step(slot) != 0 {
         let Ok(mut capture) = pool.capture_membership_guard() else {
             return false;
