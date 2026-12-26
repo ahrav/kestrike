@@ -739,6 +739,9 @@ mod tests {
             assert_eq!(opens_inner(&text), opens, "{tail}");
             let read = COMMENT_READ.get() - before;
             assert!(read <= 2 * text.len(), "{read} of {}", text.len());
+            // The read steps from mark to mark and counts each byte it passes, a mark's
+            // first byte among them: a count below the head's marks is another read's.
+            assert!(read >= 2 * levels, "{read} for {} marks", 2 * levels);
         }
     }
 
