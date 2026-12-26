@@ -4,6 +4,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use super::command;
 use crate::environ::Environ;
 use crate::python::hexdigest;
+use crate::rc11::AARCH64;
 use crate::rc11::test_support::{Top, checkout};
 
 fn ran(top: &std::path::Path, args: &[&str], environ: &Environ) -> (u8, String, String) {
@@ -243,6 +244,79 @@ fn identity_follows_includes_and_records_each_digest() {
             format!("judge-rc11: the model closure names cross.cat, absent from {lib_text}\n")
         )
     );
+}
+
+#[test]
+fn identity_refuses_a_closure_file_whose_include_stands_outside_the_form_it_reads() {
+    let top = Top::new("rc11-include");
+    let libdir = top.evidence.join("lib");
+    fs::create_dir(&libdir).expect("makes");
+    fs::write(libdir.join("stdlib.cat"), "let y = 0\n").expect("writes");
+    fs::write(libdir.join("cross.cat"), "let x = 0\n").expect("writes");
+    let herd = top.evidence.join("herd7");
+    crate::fixtures::tests::script(&herd, "#!/bin/sh\necho '7.58, Rev: exported'\n");
+    let written = top.evidence.join("identity");
+    let (herd_text, lib_text, out_text) = (
+        herd.display().to_string(),
+        libdir.display().to_string(),
+        written.display().to_string(),
+    );
+    let args = [
+        "identity",
+        "--herd7",
+        &herd_text,
+        "--libdir",
+        &lib_text,
+        "--evidence",
+        &out_text,
+    ];
+    let environ: Environ = vec![("PATH".into(), "/usr/bin:/bin".into())];
+    for (model, line) in [
+        ("let a = 0 include \"cross.cat\"\n", 1),
+        ("C RC11\ninclude (* held *) \"cross.cat\"\n", 2),
+        ("C RC11\n\ninclude \"\"\n", 3),
+        ("include \"cross.cat\" include \"stdlib.cat\"\n", 1),
+        ("include \"cross.cat\"\n(* include \"stdlib.cat\" *)\n", 2),
+        ("let a = 0include \"cross.cat\"\n", 1),
+        ("C RC11\nlet b = po^-1include \"cross.cat\"\n", 2),
+    ] {
+        fs::write(libdir.join("rc11.cat"), model).expect("writes");
+        let (code, out, err) = ran(&top.path, &args, &environ);
+        assert_eq!((code, out.as_str()), (2, ""), "{model:?}: {err}");
+        assert_eq!(
+            err,
+            format!(
+                "judge-rc11: the closure file rc11.cat holds the word include at line {line} \
+                 outside an `include \"NAME\"` at a line's start\n"
+            ),
+            "{model:?}"
+        );
+        assert!(!written.exists(), "{model:?}");
+    }
+    fs::write(libdir.join("rc11.cat"), "include \"cross.cat\"\n").expect("writes");
+    fs::write(
+        libdir.join("cross.cat"),
+        "let x = 0\nlet y = 0 include \"stdlib.cat\"\n",
+    )
+    .expect("writes");
+    let (code, out, err) = ran(&top.path, &args, &environ);
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert_eq!(
+        err,
+        "judge-rc11: the closure file cross.cat holds the word include at line 2 outside an \
+         `include \"NAME\"` at a line's start\n"
+    );
+    assert!(!written.exists());
+    fs::write(libdir.join("cross.cat"), "let x = 0\n").expect("writes");
+    let read = "C RC11\n  include \"cross.cat\"\nlet included = 0\ninclude\n  \"include.cat\"\n";
+    fs::write(libdir.join("rc11.cat"), read).expect("writes");
+    fs::write(libdir.join("include.cat"), "let z = 0\n").expect("writes");
+    let (code, _, err) = ran(&top.path, &args, &environ);
+    assert_eq!((code, err.as_str()), (0, ""));
+    let identity = fs::read_to_string(written.join("identity.json")).expect("reads");
+    for name in ["cross.cat", "include.cat", "rc11.cat", "stdlib.cat"] {
+        assert!(identity.contains(&format!("\"{name}\": ")), "{name}");
+    }
 }
 
 #[test]
@@ -517,4 +591,115 @@ fn judge_on_an_identity_json_it_cannot_read_exits_2_with_the_error_and_writes_no
         receipt.contains(&format!("\"identity.json\": \"{}\"", hexdigest(&bytes))),
         "{receipt}"
     );
+}
+
+#[test]
+fn the_set_option_selects_the_declaration_every_command_reads() {
+    let none = Environ::new();
+    assert_eq!(
+        ran(&checkout(), &["--set", "aarch64", "options"], &none),
+        (
+            0,
+            "-model\naarch64.cat\n-speedcheck\nfalse\n".to_owned(),
+            String::new()
+        )
+    );
+    assert_eq!(
+        ran(&checkout(), &["options", "--set=rc11"], &none).1,
+        "-model\nrc11.cat\n-speedcheck\nfalse\n"
+    );
+    for refused in ["x86", "", "RC11", "aarch64.cat"] {
+        let (code, out, err) = ran(&checkout(), &["--set", refused, "options"], &none);
+        assert_eq!((code, out.as_str()), (2, ""), "{err}");
+        assert!(
+            err.ends_with(&format!(
+                "judge-rc11: error: argument --set: invalid choice: '{refused}' (choose from \
+                 'rc11', 'aarch64')\n"
+            )),
+            "{err}"
+        );
+    }
+    let top = Top::of(&AARCH64, "rc11-command-set");
+    top.evidence_for(&|_, text| text);
+    let evidence = top.evidence.display().to_string();
+    let judge = |set: &[&str]| {
+        let revision = "0".repeat(40);
+        let mut args = set.to_vec();
+        args.extend(["judge", "--evidence", &evidence, "--revision", &revision]);
+        ran(&top.path, &args, &none)
+    };
+    let (code, out, err) = judge(&["--set", "aarch64"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(
+        out.starts_with("{\"code\": 0, \"credited\": true, \"reason\": null, \"tests\": {\"K0-clock-writer-fenced\": {"),
+        "{out}"
+    );
+    let receipt = fs::read_to_string(top.evidence.join("receipt.json")).expect("reads");
+    assert!(receipt.contains("\"module\": \"aarch64\""), "{receipt}");
+    fs::remove_file(top.evidence.join("report.json")).expect("removes");
+    fs::remove_file(top.evidence.join("receipt.json")).expect("removes");
+    let (code, out, err) = judge(&[]);
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert!(
+        err.starts_with("judge-rc11: [Errno 2] No such file or directory: ")
+            && err.ends_with("/top/verification/rc11/expected.json'\n"),
+        "{err}"
+    );
+    let derived = ran(
+        &top.path,
+        &[
+            "derive",
+            "--set",
+            "aarch64",
+            "--evidence",
+            &evidence,
+            "--revision",
+            "r",
+        ],
+        &none,
+    );
+    assert_eq!((derived.0, derived.2.as_str()), (0, ""));
+    assert!(
+        derived.1.contains("\"module\": \"aarch64\"")
+            && derived.1.contains("\"report\": {\"code\": 0,"),
+        "{}",
+        derived.1
+    );
+}
+
+#[test]
+fn identity_refuses_options_that_name_another_model_than_the_declared_one_and_writes_no_record() {
+    let top = Top::new("rc11-other-model");
+    let declared = fs::read_to_string(top.path.join(crate::rc11::EXPECTED)).expect("reads");
+    let other = declared.replacen(
+        "\"-model\",\n    \"rc11.cat\"",
+        "\"-model\",\n    \"sc.cat\"",
+        1,
+    );
+    assert_ne!(other, declared);
+    fs::write(top.path.join(crate::rc11::EXPECTED), other).expect("writes");
+    let herd = top.evidence.join("herd7");
+    crate::fixtures::tests::script(&herd, "#!/bin/sh\necho '7.58, Rev: exported'\n");
+    let (herd, out) = (herd.display().to_string(), top.evidence.join("identity"));
+    let evidence = out.display().to_string();
+    let args = [
+        "identity",
+        "--herd7",
+        &herd,
+        "--libdir",
+        "/nonexistent",
+        "--evidence",
+        &evidence,
+    ];
+    assert_eq!(
+        ran(&top.path, &args, &Environ::new()),
+        (
+            2,
+            String::new(),
+            "judge-rc11: the declared options ['-model', 'sc.cat', '-speedcheck', 'false'] are \
+             not -model, the declared model 'rc11.cat', -speedcheck and false\n"
+                .to_owned()
+        )
+    );
+    assert!(!out.exists(), "the refused identity left a record");
 }

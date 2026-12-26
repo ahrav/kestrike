@@ -425,9 +425,9 @@ fn every_recorded_document_names_the_blob_of_the_script() {
                 pinned,
                 [
                     (
-                        "238fcde27c5899b05b180f89d83d75b48062ef71",
+                        "9671f133a47067208f6a1879ca34694a5e5331bc",
                         "quint/tenure.qnt",
-                        "7339332bab7c50bf4b069e2927175453fed0197a"
+                        "156bbca6eff8d7cedf521074eda7944e7e3c55e9"
                     ),
                     (
                         "adf1d3f59a897969daa8a6bac12b4e9b50b29685",

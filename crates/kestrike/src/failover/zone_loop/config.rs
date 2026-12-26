@@ -325,8 +325,7 @@ pub enum ConfigRefusal {
     Dwell(Field),
     /// `attach_stuck_us` is not above `attach_settle_us`.
     AttachStuck,
-    /// `detach_settle_us` is not above [`DETACH_SETTLE_FLOOR_US`], so an owner's poll could hold a listing longer
-    /// than the settle time.
+    /// `detach_settle_us` is at most [`DETACH_SETTLE_FLOOR_US`] plus `tick_us`.
     DetachSettle,
     /// `detach_settle_us × FENCE_PERIODS` does not fit `u64`, so the fence's working bound has no value.
     FenceBound,
@@ -376,7 +375,7 @@ impl fmt::Display for ConfigRefusal {
             Self::AttachStuck => f.write_str("`attach_stuck_us` must be above `attach_settle_us`"),
             Self::DetachSettle => write!(
                 f,
-                "`detach_settle_us` must be above {DETACH_SETTLE_FLOOR_US}"
+                "`detach_settle_us` must be above {DETACH_SETTLE_FLOOR_US} plus `tick_us`"
             ),
             Self::FenceBound => write!(
                 f,
@@ -572,7 +571,8 @@ impl ZoneConfig {
     /// one listing per tick; the target also has to cover attach, enrollment and designation time, which `validate`
     /// leaves to the operator.
     pub fn validate(self) -> Result<ZoneBounds, ConfigRefusal> {
-        self.validated(DETACH_SETTLE_FLOOR_US, TICK_FLOOR_US)
+        let floor_us = DETACH_SETTLE_FLOOR_US.saturating_add(self.tick_us);
+        self.validated(floor_us, TICK_FLOOR_US)
     }
 
     /// [`ZoneConfig::validate`] with `floor_us` in place of [`DETACH_SETTLE_FLOOR_US`], for a harness whose owners'
@@ -747,6 +747,13 @@ impl ZoneBounds {
     /// [`ConfigRefusal::FenceBound`].
     pub fn fence_us(&self) -> u64 {
         self.fence_us
+    }
+
+    pub fn unserved_us(&self) -> u64 {
+        let silences = self.silent_us.saturating_mul(2);
+        STANDBY_WAIT_US
+            .saturating_add(self.fence_us)
+            .saturating_add(silences)
     }
 
     /// For a directory of the configuration's zone, `cap_below_shards` returns the census cap and the shard count

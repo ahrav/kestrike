@@ -22,7 +22,7 @@ use kestrike::version::{self, Access, Format};
 use kestrike_reconciler::aws;
 use kestrike_reconciler::check::{self, Refused};
 use kestrike_reconciler::cli::{self, Command};
-use kestrike_reconciler::config::{self, Service};
+use kestrike_reconciler::config::{self, GuardError, Service};
 use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
@@ -129,12 +129,19 @@ fn init(service: &Service) -> u8 {
         return cli::EXIT_OPEN;
     }
     let locked = LockedState::create(service.state());
-    if let Err(error) = locked
+    match locked
         .as_ref()
         .map_or(Ok(()), |locked| service.outside(locked))
     {
-        cli::report(format_args!("{error}"));
-        return cli::EXIT_CONFIG;
+        Ok(()) => {}
+        Err(GuardError::Input(refused)) => {
+            cli::report(format_args!("{refused}"));
+            return cli::EXIT_CONFIG;
+        }
+        Err(GuardError::State(error)) => {
+            refused_state(service, &error);
+            return cli::EXIT_STATE;
+        }
     }
     match locked
         .and_then(LockedState::swept)
@@ -145,7 +152,7 @@ fn init(service: &Service) -> u8 {
                 std::io::stdout(),
                 "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: {}",
                 service.state().display(),
-                service.times()
+                service.opening()
             );
             cli::EXIT_OK
         }
@@ -168,13 +175,8 @@ fn refused_state(service: &Service, error: &StateError) {
 fn run(service: &Service) -> u8 {
     let (instances, volumes) =
         aws::listings(service).expect("config::load accepted the zone's listings");
-    let exit = run::serve(
-        service,
-        || aws::table(service),
-        instances,
-        volumes,
-        signal::boot_us,
-    );
+    let table = || aws::table(service).map(|(table, faults)| (table, move || faults.take()));
+    let exit = run::serve(service, table, instances, volumes, signal::boot_us);
     match &exit {
         Exit::Stopped => {}
         Exit::State(error) => refused_state(service, error),

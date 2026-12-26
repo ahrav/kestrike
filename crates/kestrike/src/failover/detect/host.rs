@@ -366,6 +366,16 @@ fn peer_of(detector: &Detector, slot: PeerSlot) -> &Peer {
     detector.peer(slot).expect("watched peers stay tracked")
 }
 
+fn braking(suspicion: Suspicion, braked: bool) -> Suspicion {
+    match suspicion.failure {
+        Failure::Declared if braked => Suspicion {
+            failure: Failure::Gray,
+            ..suspicion
+        },
+        _ => suspicion,
+    }
+}
+
 fn partition_of(placement: &[(Host, Partition)], h: Host) -> Option<Partition> {
     placement.iter().find(|(p, _)| *p == h).map(|&(_, p)| p)
 }
@@ -1013,6 +1023,30 @@ impl Watch {
         braked
     }
 
+    fn suspicion(&self, p: &Watched, braked: bool) -> Option<Suspicion> {
+        match self.evidence(p) {
+            Liveness::Dead(suspicion) => Some(braking(suspicion, braked)),
+            _ => None,
+        }
+    }
+
+    /// The DEAD votes of `p`'s cycle that still count at `now`, each with its suspicion as DECLARED-BRAKE reads it.
+    fn counting<'a>(
+        &self,
+        p: &'a Watched,
+        now: u64,
+        braked: bool,
+    ) -> impl Iterator<Item = (Vote, Suspicion)> + use<'a> {
+        let reach = self.reach();
+        let votes = p.votes[..p.count].iter().zip(&p.issued);
+        votes.filter_map(move |(vote, issued)| match vote.reading {
+            Liveness::Dead(s) if issued.saturating_add(reach) >= now => {
+                Some((*vote, braking(s, braked)))
+            }
+            _ => None,
+        })
+    }
+
     /// The arbiter's verdict on `p`'s evidence for `target`.
     fn nomination(
         &self,
@@ -1026,36 +1060,21 @@ impl Watch {
             healthy,
             braked,
         } = at;
-        let Liveness::Dead(mut suspicion) = self.evidence(p) else {
-            return Err(Decline::StaleSuspicion);
-        };
-        let brake = |failure: Failure| match failure {
-            Failure::Declared if braked => Failure::Gray,
-            failure => failure,
-        };
-        suspicion.failure = brake(suspicion.failure);
+        let suspicion = self.suspicion(p, braked).ok_or(Decline::StaleSuspicion)?;
         if now
             .checked_sub(p.observed_at)
             .is_none_or(|age| age >= self.horizon())
         {
             return Err(Decline::StaleSuspicion);
         }
-        let reach = self.reach();
         let mut votes = [NO_VOTE; MAX_PROBERS];
         let mut counted = 0;
-        for j in 0..p.count {
-            if let Liveness::Dead(s) = p.votes[j].reading
-                && p.issued[j].saturating_add(reach) >= now
-            {
-                votes[counted] = Vote {
-                    reading: Liveness::Dead(Suspicion {
-                        failure: brake(s.failure),
-                        ..s
-                    }),
-                    ..p.votes[j]
-                };
-                counted += 1;
-            }
+        for (vote, suspicion) in self.counting(p, now, braked) {
+            votes[counted] = Vote {
+                reading: Liveness::Dead(suspicion),
+                ..vote
+            };
+            counted += 1;
         }
         if counted == 0 {
             return Err(Decline::Quorum);
@@ -1190,29 +1209,69 @@ impl Watch {
         clock: Clock,
         healthy: bool,
     ) -> Option<Revalidated> {
+        let (_, answer) = self.answer(n, now, clock, healthy)?;
+        (answer == Ok(n.nomination)).then(|| Revalidated {
+            shard: n.shard,
+            target: n.nomination.target,
+            until_us: now.saturating_add(self.bounds.detect.h),
+        })
+    }
+
+    /// Whether `n` stands at `now` for a report: [`Watch::revalidate`] accepts it, or it lacks a quorum alone while its
+    /// owner is silent to this observer.
+    ///
+    /// The arbiter refuses for want of a quorum ahead of its gray and clock checks, and a cycle with no counting vote
+    /// never reaches it. The second arm therefore reads those checks here: the observer is healthy, its clock is
+    /// trusted, and neither its own suspicion nor a vote that still counts needs a second observer class. A silent
+    /// suspicion outlives heartbeats that arrive in every other window, so the arm also asks that [`Watch::hears`]
+    /// reads false.
+    pub(crate) fn stands(&self, n: &Nominated, now: u64, clock: Clock, healthy: bool) -> bool {
+        let braked = self.braked();
+        match self.answer(n, now, clock, healthy) {
+            Some((p, Err(Decline::Quorum))) => {
+                let own = self.suspicion(p, braked);
+                let votes = self
+                    .counting(p, now, braked)
+                    .map(|(_, suspicion)| suspicion);
+                healthy
+                    && clock.trusted(&self.bounds.arbiter, now)
+                    && own.is_some()
+                    && (own.into_iter().chain(votes)).all(|s| !s.failure.needs_second_class())
+                    && !self.hears(p.host, now)
+            }
+            Some((_, answer)) => answer == Ok(n.nomination),
+            None => false,
+        }
+    }
+
+    fn answer(
+        &self,
+        n: &Nominated,
+        now: u64,
+        clock: Clock,
+        healthy: bool,
+    ) -> Option<(&Watched, Result<FlipNomination, Decline>)> {
         let target = n.nomination.target;
         let last = self.last_tick.unwrap_or(0);
-        let at = || Judged {
+        if self.suspect_until.is_some_and(|u| now < u || last < u) {
+            return None;
+        }
+        let publishes = |p: &&Watched| {
+            p.host == target.owner
+                && matches!(p.phase, Phase::Held(_))
+                && self.targets.iter().any(|t| {
+                    t.shard == n.shard && t.target == target && t.published == Some(p.cycle)
+                })
+                && peer_of(&self.detector, p.slot).generation() == n.generation
+        };
+        let p = self.peers.iter().find(publishes)?;
+        let at = Judged {
             now,
             clock,
             healthy,
             braked: self.braked(),
         };
-        let holds = self.suspect_until.is_none_or(|u| now >= u && last >= u)
-            && self.peers.iter().any(|p| {
-                p.host == target.owner
-                    && matches!(p.phase, Phase::Held(_))
-                    && self.targets.iter().any(|t| {
-                        t.shard == n.shard && t.target == target && t.published == Some(p.cycle)
-                    })
-                    && peer_of(&self.detector, p.slot).generation() == n.generation
-                    && self.nomination(p, target, at()) == Ok(n.nomination)
-            });
-        holds.then(|| Revalidated {
-            shard: n.shard,
-            target,
-            until_us: now.saturating_add(self.bounds.detect.h),
-        })
+        Some((p, self.nomination(p, target, at)))
     }
 
     /// The latest peer read time in the AZ: the greatest send time of an acknowledged observer heartbeat minus a
@@ -1272,6 +1331,14 @@ impl Watch {
             });
             recent && !peer.failing(b)
         })
+    }
+
+    /// The consecutive observed windows of `host` that closed with no progress and no heartbeat with progress since,
+    /// as the detector counts them.
+    #[cfg(test)]
+    pub(crate) fn stalled(&self, host: Host) -> Option<u32> {
+        let watched = self.peers.iter().find(|p| p.host == host)?;
+        Some(peer_of(&self.detector, watched.slot).stalled)
     }
 
     #[cfg(test)]

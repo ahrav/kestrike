@@ -1,14 +1,14 @@
 //! [`grade`] evaluates one admitted action against the tick's reports and records.
 
-use crate::failover::records::{Host, ShardRecord};
+use crate::failover::records::{Host, ShardRecord, VolumeId};
 use crate::failover::report::{
-    Exit, ExitStatus, Hold, HostReport, RecordedRole, RecoveryKind, RecoveryOutcome, VolumeEntry,
-    Withdrawal,
+    Exit, ExitStatus, Hold, HostReport, Metadata, Phase, RecordedRole, RecoveryKind,
+    RecoveryOutcome, VolumeEntry, Withdrawal,
 };
 use crate::failover::rollout::gate::{Action, ActionKind, Bounds, Observation, Reason, ShardFact};
 use crate::failover::serving::State as Serving;
 use crate::failover::zone_loop::status::ShardState;
-use crate::net::ownership::{ShardGeneration, session_of};
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 
 /// The grade of one admitted action on one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +41,7 @@ pub enum Grade {
 /// the outgoing owner's reported exit and the target's lineage recovery ([`graded`]), which tell the transfer from
 /// a takeover that left the same record.
 pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) -> Grade {
-    graded(action, observation, bounds).0
+    graded(action, observation, bounds, false).0
 }
 
 /// [`grade`], and whether the same tick shows a transfer's target at the tenure of its own bump by a completed
@@ -53,8 +53,10 @@ pub(crate) fn graded(
     action: &Action,
     observation: &Observation<'_>,
     bounds: &Bounds,
+    open: bool,
 ) -> (Grade, bool) {
-    let windowed = observation.now_us >= action.admitted_us.saturating_add(bounds.window_us());
+    let windowed =
+        open || observation.now_us >= action.admitted_us.saturating_add(bounds.window_us());
     let (shard, generation, attempts) = action.shard;
     let serving = match action.kind {
         ActionKind::Restart { .. } => action.host,
@@ -101,7 +103,7 @@ pub(crate) fn graded(
             }
         };
     let renewed = moved && at_record(entry, record);
-    if let Some(reason) = unhealthy(entry, renewed) {
+    if let Some(reason) = unhealthy(entry, renewed, action.saved) {
         return (Grade::Unhealthy(reason), lineage);
     }
     let later = action
@@ -117,6 +119,8 @@ pub(crate) fn graded(
         && entry.refusal.is_none()
         && entry.withdrawal.is_none()
         && entry.served.is_some_and(|served| served > 0)
+        && entry.read_defects == Some(0)
+        && (!action.saved || entry.retention.is_some())
         && standby_of(fact, record, observation).is_ok()
         && windowed;
     let grade = match basic {
@@ -212,6 +216,15 @@ pub(crate) fn admitted_entries<'a>(
         .filter(move |entry| entry.shard == shard && at_tenure(entry, generation, attempts))
 }
 
+pub(crate) fn transfer_entries<'a>(
+    report: &'a HostReport,
+    action: &'a Action,
+    active: Option<VolumeId>,
+) -> impl Iterator<Item = &'a VolumeEntry> {
+    admitted_entries(report, action)
+        .filter(move |entry| active.is_none_or(|active| entry.volume == active))
+}
+
 /// The report's owner entry of the record's shard and active volume at the record's tenure.
 pub(crate) fn owner_entry<'a>(
     report: &'a HostReport,
@@ -289,18 +302,22 @@ fn at_tenure(entry: &VolumeEntry, generation: ShardGeneration, attempts: u32) ->
 /// The reason a serving host's entry grades unhealthy, by precedence: a refused restart or a hold; a withdrawal other
 /// than the planned one; then, on a `renewed` tenure, load damage, which is a retention account with slot damage, a
 /// damaged suffix or omitted entries, or a warm load that ended refused.
+/// A cold open of a `renewed` tenure counts as load damage when `saved` shows that the record named a checkpoint at
+/// admission.
 ///
-/// A refused recovery of kind `fresh` on an entry that names no tenure is no refused restart. It is a fresh first
-/// acquisition's, of the volume the record names now, and states nothing of the restart an action admitted: the
-/// final entry of an incarnation whose fresh acquisition refused and reruns reads so (EARLY-END in `host::recover`).
-/// Every other refused recovery grades as a refused restart: one of kind `fresh` on an entry that names a tenure,
-/// which no early end's entry does, one of kind `restart` or `lineage`, one of kind `takeover` that [`took_over`]
-/// did not end the grade on, and one that names no kind. So no entry that states a refused recovery at the record's
-/// tenure reaches basic evidence.
-fn unhealthy(entry: &VolumeEntry, renewed: bool) -> Option<Reason> {
+/// A refused recovery of kind `fresh` on an entry that names no tenure and reads the phase `Starting` is no refused
+/// restart. It is a fresh first acquisition's, of the volume the record names now, and states nothing of the
+/// restart an action admitted: the final entry of an incarnation whose fresh acquisition refused and reruns reads
+/// so (EARLY-END in `host::recover`). Every other refused recovery grades as a refused restart: one of kind `fresh`
+/// on an entry that names a tenure, which no early end's entry does, or that reads another phase or none, one of
+/// kind `restart` or `lineage`, one of kind `takeover` that [`took_over`] did not end the grade on, and one that
+/// names no kind. So no entry that states a refused recovery at the record's tenure reaches basic evidence.
+fn unhealthy(entry: &VolumeEntry, renewed: bool, saved: bool) -> Option<Reason> {
     let untenured_fresh =
         entry.recovery.kind == Some(RecoveryKind::Fresh) && entry.tenure.is_none();
-    let refused = (entry.recovery.outcome == Some(RecoveryOutcome::Refused) && !untenured_fresh)
+    let starting = entry.phase == Some(Phase::Starting);
+    let refused = (entry.recovery.outcome == Some(RecoveryOutcome::Refused)
+        && !(untenured_fresh && starting))
         || entry.hold == Some(Hold::Held);
     let withdrawn = entry
         .withdrawal
@@ -311,29 +328,75 @@ fn unhealthy(entry: &VolumeEntry, renewed: bool) -> Option<Reason> {
     if withdrawn {
         return Some(Reason::Withdrawal);
     }
+    let cold = saved && entry.metadata == Some(Metadata::Open) && entry.retention.is_none();
     let damaged = renewed
         && ((entry.retention).is_some_and(|kept| {
             kept.first_damage.is_some() || kept.suffix_damage > 0 || kept.omitted > 0
-        }) || entry.load_refusal.is_some());
+        }) || entry.load_refusal.is_some()
+            || entry.read_defects.is_some_and(|defects| defects > 0)
+            || cold);
     match damaged {
         true => Some(Reason::LoadDamage),
         false => None,
     }
 }
 
-pub(crate) fn active(exit: &Exit) -> bool {
+fn active(exit: &Exit) -> bool {
     !matches!(exit.status, ExitStatus::Exited | ExitStatus::Resumed(_))
 }
 
+fn moved(entry: &VolumeEntry, host: Host, record: Option<&ShardRecord>) -> bool {
+    let waits = (entry.exit)
+        .is_some_and(|exit| matches!(exit.status, ExitStatus::Withdrawn | ExitStatus::Waiting));
+    let planned = entry.withdrawal == Some(Withdrawal::Planned);
+    let later = |record: &ShardRecord, (generation, epoch): (ShardGeneration, ActivatedEpoch)| {
+        let above = (record.attempts.checked_mul(2))
+            .and_then(ActivatedEpoch::new)
+            .is_some_and(|reached| (record.generation, reached.get()) > (generation, epoch.get()));
+        record.owner != host && above
+    };
+    let passed = (record.zip(entry.tenure)).is_some_and(|(record, tenure)| later(record, tenure));
+    waits && planned && passed
+}
+
+/// `in_progress` returns `None` for a planned withdrawal in `Withdrawn` or `Waiting` when the record names another
+/// owner at a later tenure.
+/// `host` is the host whose report holds `entry`.
+/// `record` must return shard records from the observation tick.
+pub(crate) fn in_progress<'r>(
+    entry: &VolumeEntry,
+    host: Host,
+    record: impl Fn(Shard) -> Option<&'r ShardRecord>,
+) -> Option<Exit> {
+    let exit = entry.exit.filter(active)?;
+    (!moved(entry, host, record(entry.shard))).then_some(exit)
+}
+
 /// The first entry of `report` that shows an exit in progress or an active roll.
-pub(crate) fn exiting_entry(report: &HostReport) -> Option<&VolumeEntry> {
-    (report.entries.iter())
-        .find(|entry| entry.exit.as_ref().is_some_and(active) || entry.roll_active == Some(true))
+pub(crate) fn exiting_entry<'a, 'r>(
+    report: &'a HostReport,
+    host: Host,
+    record: impl Fn(Shard) -> Option<&'r ShardRecord>,
+) -> Option<&'a VolumeEntry> {
+    (report.entries.iter()).find(|entry| {
+        in_progress(entry, host, &record).is_some() || entry.roll_active == Some(true)
+    })
 }
 
 /// Whether `report` shows an exit in progress or an active roll on any entry.
-pub(crate) fn exiting(report: &HostReport) -> bool {
-    exiting_entry(report).is_some()
+pub(crate) fn exiting<'r>(
+    report: &HostReport,
+    host: Host,
+    record: impl Fn(Shard) -> Option<&'r ShardRecord>,
+) -> bool {
+    exiting_entry(report, host, record).is_some()
+}
+
+/// The lookup supplies [`in_progress`] with shard records from `observation`'s tick.
+pub(crate) fn records<'a, 'o>(
+    observation: &'o Observation<'a>,
+) -> impl Fn(Shard) -> Option<&'a ShardRecord> + 'o {
+    |shard| observation.shard(shard).and_then(|fact| fact.record)
 }
 
 pub(crate) fn target(action: &Action) -> Option<Host> {

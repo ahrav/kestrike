@@ -88,7 +88,7 @@ fn identified_among(
     let service = answers
         .next()
         .ok_or_else(|| failed(io::Error::other("the address resolves to nothing")))?;
-    let token = request(
+    let (token, _) = request(
         service,
         address,
         "PUT",
@@ -98,10 +98,10 @@ fn identified_among(
     .map_err(failed)?;
     let header = format!("X-aws-ec2-metadata-token: {}", token.trim());
     let path = "/latest/meta-data/instance-id";
-    let id = request(service, address, "GET", path, &header).map_err(failed)?;
+    let (id, peer) = request(service, address, "GET", path, &header).map_err(failed)?;
     let id = id.trim();
     if is_instance_id(id) {
-        Ok((id.to_owned(), service))
+        Ok((id.to_owned(), peer))
     } else {
         Err(format!(
             "instance metadata at {address} gave {id:?}, which is no instance id"
@@ -120,7 +120,7 @@ fn request(
     method: &str,
     path: &str,
     header: &str,
-) -> io::Result<String> {
+) -> io::Result<(String, net::SocketAddr)> {
     let deadline = Instant::now() + TOTAL;
     let wait = || {
         deadline
@@ -130,6 +130,7 @@ fn request(
             .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))
     };
     let mut stream = TcpStream::connect_timeout(&target, wait()?)?;
+    let peer = stream.peer_addr()?;
     let text = format!(
         "{method} {path} HTTP/1.1\r\nHost: {address}\r\n{header}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
@@ -155,7 +156,7 @@ fn request(
         }
     }
     body(&reply[..len])
-        .map(str::to_owned)
+        .map(|body| (body.to_owned(), peer))
         .map_err(|error| io::Error::other(format!("{method} {path}: {error}")))
 }
 
@@ -197,11 +198,11 @@ mod tests {
         assert!(!super::is_instance_id("i-0c9d77352d2d68bfd0"));
     }
 
-    fn serving(id: &'static str) -> std::net::SocketAddr {
+    fn serving(id: &'static str, requests: usize) -> std::net::SocketAddr {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let address = listener.local_addr().expect("its address");
         std::thread::spawn(move || {
-            for stream in listener.incoming().take(2) {
+            for stream in listener.incoming().take(requests) {
                 let Ok(mut stream) = stream else { return };
                 let mut request = Vec::new();
                 let mut byte = [0u8; 1];
@@ -211,33 +212,47 @@ mod tests {
                         _ => break,
                     }
                 }
-                let body = if request.starts_with(b"PUT") {
-                    "a-token"
-                } else {
-                    id
+                let request = String::from_utf8_lossy(&request);
+                let token = format!("token-{id}");
+                let ok = |body: &str| {
+                    let length = body.len();
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{body}")
                 };
-                let length = body.len();
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{body}"
-                );
+                let reply = if request.starts_with("PUT") {
+                    ok(&token)
+                } else if request.contains(&format!("X-aws-ec2-metadata-token: {token}\r\n")) {
+                    ok(id)
+                } else {
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".to_owned()
+                };
+                let _ = stream.write_all(reply.as_bytes());
             }
         });
         address
     }
 
+    fn bound(name: &str) -> std::io::Result<super::UnixDatagram> {
+        use std::os::linux::net::SocketAddrExt as _;
+        let address = super::SocketAddr::from_abstract_name(name)?;
+        super::UnixDatagram::bind_addr(&address)
+    }
+
     #[test]
-    fn the_lock_names_the_address_that_gave_the_id_in_either_order_of_the_answers() {
+    fn the_lock_stands_under_the_address_that_gave_the_id_in_either_order_of_the_answers() {
         let ids = ["i-0000000a", "i-0000000b"];
-        let services = ids.map(serving);
+        let services = ids.map(|id| serving(id, 2));
+        let name =
+            |at: usize| format!("sim-host-run.{}.127.0.0.1:{}", ids[at], services[at].port());
         for (first, other) in [(0, 1), (1, 0)] {
             let answers = [services[first], services[other]].into_iter();
-            let read = super::identified_among("metadata.test:80", answers);
-            assert_eq!(read, Ok((ids[first].to_owned(), services[first])));
-            assert_eq!(
-                super::lock_name(ids[first], services[first]),
-                format!("sim-host-run.{}.{}", ids[first], services[first])
-            );
+            let (id, peer) = super::identified_among("metadata.test:80", answers)
+                .expect("the first answer gives its token and its id");
+            assert_eq!(id, ids[first]);
+            let held = super::lock(&id, peer).expect("a free lock");
+            let taken = bound(&name(first)).expect_err("the lock holds the first answer's name");
+            assert_eq!(taken.kind(), std::io::ErrorKind::AddrInUse);
+            drop(bound(&name(other)).expect("the other answer's name is free"));
+            drop(held);
         }
         let none = super::identified_among("metadata.test:80", std::iter::empty());
         assert_eq!(
@@ -245,6 +260,25 @@ mod tests {
             Err(
                 "instance metadata at metadata.test:80: the address resolves to nothing".to_owned()
             )
+        );
+    }
+
+    #[test]
+    fn a_destination_that_the_kernel_connects_to_the_same_service_names_the_same_lock() {
+        let id = "i-0000000c";
+        let service = serving(id, 4);
+        let read = |to: std::net::SocketAddr| {
+            super::identified_among("metadata.test:80", [to].into_iter())
+        };
+        assert_eq!(read(service), Ok((id.to_owned(), service)));
+        let _held = super::lock(id, service).expect("a free lock");
+        let unspecified = std::net::Ipv4Addr::UNSPECIFIED.into();
+        let any = std::net::SocketAddr::new(unspecified, service.port());
+        let (again, peer) = read(any).expect("a connect to 0.0.0.0 reaches the loopback service");
+        assert_eq!((again.as_str(), peer), (id, service));
+        assert_eq!(
+            super::lock(&again, peer).err(),
+            Some(format!("another runner serves instance {id}"))
         );
     }
 

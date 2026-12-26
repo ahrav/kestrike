@@ -23,7 +23,7 @@ use serde::Deserialize;
 
 use crate::directory::{self, DirectoryError, LayoutFile, Object};
 use crate::file::{self, Access, FileError};
-use crate::state::LockedState;
+use crate::state::{LockedState, StateError};
 
 pub const FORMAT: u32 = 1;
 pub const LIMIT: u64 = 64 << 10;
@@ -78,24 +78,18 @@ impl Service {
     /// name the service writes there, as a bind mount of that entry or a hard link to it is. It takes the walks
     /// of `load` out of the service, compares all of them ahead of its own, so an input that `load` found there
     /// is refused as such where a walk of this call fails, and closes them on every return.
-    ///
-    /// # Errors
-    ///
-    /// [`ConfigError::Unguarded`] where the service holds no walk of `load`: an earlier call took them, or
-    /// [`load_unguarded`] made the service. [`ConfigError::InState`] for such an input, and
-    /// [`ConfigError::Lookup`] where this call's walk of an input's path, or a lookup of a written name, fails.
-    pub fn outside(&self, state: &LockedState) -> Result<(), ConfigError> {
+    pub fn outside(&self, state: &LockedState) -> Result<(), GuardError> {
         let [config, ..] = &self.inputs;
         let unread = |input: &Input, error| {
             let refused = (input.unread)(&input.path, error);
             ConfigError::Lookup(config.path.clone(), Box::new(refused))
         };
         let outside = |input: &Input, walk: &file::Walked| {
-            let written = (state.writes(walk.file.place()))
-                .map_err(|error| unread(input, FileError::Io(error)))?;
+            let written = state.writes(walk.file.place()).map_err(GuardError::State)?;
             let passed = walk.passed.iter().any(|held| state.holds(held.place()));
+            let refused = ConfigError::InState(input.field, self.state.clone());
             match written || passed {
-                true => Err(ConfigError::InState(input.field, self.state.clone())),
+                true => Err(GuardError::Input(refused)),
                 false => Ok(()),
             }
         };
@@ -111,6 +105,12 @@ impl Service {
             outside(input, &walk)?;
         }
         Ok(())
+    }
+
+    pub fn opening(&self) -> String {
+        let zone = self.bounds.config().zone.0;
+        let writer = self.writer.get();
+        format!("zone={zone} writer={writer}; {}", self.times())
     }
 
     pub fn times(&self) -> String {
@@ -219,6 +219,27 @@ pub enum ConfigError {
     /// The walk of an input's path failed behind the state directory's lock. It displays as the binary prints
     /// a refusal of the load: the configuration file's path, then the error the load gives for that input.
     Lookup(PathBuf, Box<ConfigError>),
+}
+
+#[derive(Debug)]
+pub enum GuardError {
+    Input(ConfigError),
+    State(StateError),
+}
+
+impl From<ConfigError> for GuardError {
+    fn from(refused: ConfigError) -> Self {
+        Self::Input(refused)
+    }
+}
+
+impl fmt::Display for GuardError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Input(refused) => write!(f, "{refused}"),
+            Self::State(error) => write!(f, "{error}"),
+        }
+    }
 }
 
 fn named(

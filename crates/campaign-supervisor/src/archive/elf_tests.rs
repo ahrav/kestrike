@@ -4,6 +4,7 @@
 //! script.
 
 use std::cell::Cell;
+use std::ffi::CString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use super::{Archive, Error, Invalid, Unfinished, publish};
 use crate::step::Step;
 use crate::store::fixture::{Case, observed, observed_stamped, processes, stamped};
 use crate::store::open_host;
+use crate::sys;
 
 /// Under [`stamped`], every identity reports `STAMP` as its status-change
 /// time, so a rewrite that keeps a file's device, inode, size and
@@ -668,8 +670,10 @@ fn refusals_with_a_stand_in(
         let (first, reached) = stamped(STAMP, || traced(|| archive.verify().map(drop)));
         first.expect("it verifies");
         let steps: Vec<usize> = steps(&reached).collect();
-        let (archived, aside) = (output.join(entry), case.root.join("aside"));
-        let stood = case.root.join("stood");
+        // The test creates the stand-in before `observed_stamped`: adding a name between the two
+        // identity readings can change the archive directory's size.
+        stand_in(&output.join(entry), &output.join("stood"));
+        let names = [entry, "stood"].map(|name| CString::new(name).expect("it holds no NUL"));
         let inode = fs::metadata(output.join("worker"))
             .expect("it exists")
             .ino();
@@ -684,15 +688,9 @@ fn refusals_with_a_stand_in(
         let refused = observed_stamped(
             STAMP,
             move |_| {
-                if step == at {
-                    fs::rename(&archived, &aside).expect("the entry moves aside");
-                    stand_in(&aside, &archived);
-                } else if step == at + 1 {
-                    fs::rename(&archived, &stood).expect("the stand-in moves away");
-                    fs::rename(&aside, &archived).expect("the entry moves back");
-                }
                 if step == at || step == at + 1 {
                     let held = fs::File::open(&directory).expect("the directory opens");
+                    sys::exchange(&held, &names[0], &names[1]).expect("they exchange names");
                     held.set_modified(modified).expect("its mtime is restored");
                     noted.set(noted.get() + 1);
                 }
@@ -700,7 +698,7 @@ fn refusals_with_a_stand_in(
             },
             || archive.verify().map(drop),
         );
-        assert_eq!(moved.get(), 2, "step {at}: both renames ran");
+        assert_eq!(moved.get(), 2, "step {at}: both exchanges ran");
         let listings = fs::read_to_string(&listed).expect("the listings read");
         let other: Vec<&str> = (listings.lines())
             .filter(|line| *line != inode.to_string())
@@ -719,8 +717,8 @@ fn refusals_with_a_stand_in(
     refusals
 }
 
-fn copied(aside: &Path, name: &Path) {
-    fs::copy(aside, name).expect("a copy takes the name");
+fn copied(entry: &Path, stood: &Path) {
+    fs::copy(entry, stood).expect("a copy is made");
 }
 
 fn first_read(reached: &[Step]) -> usize {
@@ -745,8 +743,8 @@ fn a_file_of_the_same_bytes_at_the_record_s_name_is_refused_at_its_read() {
 #[test]
 fn a_file_past_the_record_s_bound_at_the_record_s_name_is_refused_as_changed() {
     let _processes = processes();
-    let refusals = refusals_with_a_stand_in("build", record_s_open, |_, name| {
-        let oversize = fs::File::create(name).expect("a file takes the name");
+    let refusals = refusals_with_a_stand_in("build", record_s_open, |_, stood| {
+        let oversize = fs::File::create(stood).expect("a file is made");
         let past = crate::record::BOUND + 1;
         oversize.set_len(past).expect("it grows past the bound");
     });
@@ -759,10 +757,10 @@ fn a_second_empty_directory_at_the_library_directory_s_name_is_refused_at_each_o
     let refusals = refusals_with_a_stand_in(
         "lib",
         |reached| 0..reached.len() - 1,
-        |aside, name| {
-            let mode = fs::metadata(aside).expect("it exists").permissions();
-            fs::create_dir(name).expect("an empty directory takes the name");
-            fs::set_permissions(name, mode).expect("it is chmodded");
+        |entry, stood| {
+            let mode = fs::metadata(entry).expect("it exists").permissions();
+            fs::create_dir(stood).expect("an empty directory is made");
+            fs::set_permissions(stood, mode).expect("it is chmodded");
         },
     );
     let opens = "each reading's lookup and open of the name, and the check's open";

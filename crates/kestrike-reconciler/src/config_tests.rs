@@ -35,7 +35,7 @@ fn a_configuration_without_limits_takes_the_owner_defaults_and_the_directory_sha
     assert_eq!(config.tick_us, TICK_US);
     assert_eq!(config.debt_max_us, 3 * config.detach_settle_us);
     assert_eq!(config.population_cap, 2);
-    assert_eq!(config.name, "us-east-1a");
+    assert_eq!(config.name, "zz-fixture-1a");
     assert_eq!(service.writer.get(), 900);
     assert_eq!(service.state, scratch.path().join("state"));
 }
