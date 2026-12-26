@@ -1253,7 +1253,7 @@ fn transfer_twice(
     let (client_end, owner_end, net) = network(64, 8384, seed, [faults; 2]);
     match release {
         Some(release) => net.borrow_mut().set_tx_release(release),
-        // SAFETY: the returned sources are the owner's read-response buffers, and this fixture takes no mutable view of one. The volume reads into a reacquired buffer through the simulated disk, which moves a pending command's bytes only inside its own call, on this thread, through a slice that ends there; the link reads its queue only inside a receive, so no write and no mutable view overlaps a read.
+        // SAFETY: the returned sources are the owner's read-response buffers, and this fixture takes no mutable view of one; the simulated disk's write slice ends inside the disk's own call. The link reads a returned source only in the client's receive, and `drive_gated` polls the client only while no read-response buffer is in a storage command's custody, so no command over a source is pending or unpicked at a read.
         None => unsafe { net.borrow_mut().set_tx_release_premature() },
     }
     let published = [
@@ -1271,22 +1271,22 @@ fn transfer_twice(
             .get(key(at as u8 + 1), 64, 1 << 20, turn * 100, 30_000_000)
             .unwrap();
         let mut bytes = Vec::new();
-        turn = drive(
-            &mut [&mut client],
+        turn = drive_gated(
+            &mut client,
             &mut owner,
             &control,
-            &nets,
+            (&nets[0], &buffers),
             turn,
             60_000,
-            |clients| {
-                collect(clients[0], id, &mut bytes);
+            |client| {
+                collect(client, id, &mut bytes);
                 let custody = read_custody(&buffers);
                 assert!(
                     custody <= 2,
                     "seed {seed}: a read held more than two buffers"
                 );
                 shared |= nets[0].borrow().nic_held() > custody as usize;
-                clients[0].outcome(id).is_some()
+                client.outcome(id).is_some()
             },
         );
         collect(&mut client, id, &mut bytes);
@@ -1297,11 +1297,11 @@ fn transfer_twice(
             if owner.census().active + owner.census().draining == 0 {
                 break;
             }
-            turn = drive(
-                &mut [&mut client],
+            turn = drive_gated(
+                &mut client,
                 &mut owner,
                 &control,
-                &nets,
+                (&nets[0], &buffers),
                 turn,
                 1,
                 |_| false,
@@ -1329,6 +1329,42 @@ fn transfer_twice(
         shared,
         mismatched: report.mismatched,
     }
+}
+
+/// [`drive`] for [`transfer_twice`], with its one client and one link. The client polls only while no read-response buffer of `buffers` is in a storage command's custody, so under the premature return the link reads no returned source over which a command is pending or unpicked, as `Disk::submit_read` requires of every other reader. The check runs inside the client's action, since a generated order may run the disk or the owner first; the disk's tick and the owner's poll run every turn, and every schedule of the fixture takes the same round.
+fn drive_gated<'m>(
+    client: &mut Client<'m, LinkEnd<'m>>,
+    owner: &mut TestOwner<'_, '_, '_>,
+    control: &SimControl,
+    (net, buffers): (&Rc<RefCell<Net<'_>>>, &BufferArena<TestPlatform>),
+    start: u64,
+    turns: u64,
+    mut done: impl FnMut(&mut Client<'m, LinkEnd<'m>>) -> bool,
+) -> u64 {
+    for turn in start..start + turns {
+        let now = turn * 100;
+        {
+            let mut advance = || net.borrow_mut().advance(turn);
+            let mut poll = || {
+                let custody = buffers.report(crate::storage::PoolKind::ReadResponse);
+                if custody.storage == 0 && custody.quarantined == 0 {
+                    let _ = client.poll(now);
+                }
+            };
+            let mut tick = || control.tick(64);
+            let mut serve = || owner.poll(now);
+            round(&mut [
+                Act::new(Actor::Link(0), &mut advance),
+                Act::new(Actor::Client(0), &mut poll),
+                Act::new(Actor::Disk(0), &mut tick),
+                Act::new(Actor::Owner(0), &mut serve),
+            ]);
+        }
+        if done(client) {
+            return turn + 1;
+        }
+    }
+    start + turns
 }
 
 /// A logical end with device references out, its read held and its ERROR queued stops every send at once and keeps the request draining, its slot and share held, until all three end: each run ends a different condition last, so every pair of the ERROR's send, the read's drain and the device's return leaves it draining, and the third releases it. The run that ends the ERROR last checks the pending ERROR while the read drained and the device returned.
