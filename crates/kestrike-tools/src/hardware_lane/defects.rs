@@ -88,13 +88,14 @@ fn selects(role: &Object, inputs: &Value, name: &str) -> Result<bool, Text> {
 /// `KESTRIKE_RELEASE_STATE_DIR` and neither names `KESTRIKE_MAPPINGS`, the entry holds its
 /// [`mappings_identity`], its `mappings_after` is null and [`released_record`] finds the two
 /// events of that digest among its `observed`. It is the one rule by which a null `mappings_after`
-/// is no defect: [`recorded_defects`] passes such an entry, and the judge's reads of a run's files
-/// hold each such entry's two events to the observer's log.
+/// of a case that names a mappings file is no defect: [`recorded_defects`] passes such an entry,
+/// and the judge's reads of a run's files hold each such entry's two events to the observer's log.
 ///
 /// # Errors
 ///
-/// `released` returns a fault for a `case` without `inputs` or `id`, for `inputs` that cannot be
-/// tested for a name, and each fault of [`mappings_identity`].
+/// `released` returns a fault for a `case` without `inputs`, for `inputs` that cannot be tested
+/// for a name, and each fault of [`mappings_identity`]. Where the case and the entry pass the tests
+/// ahead of it, `released` returns a fault for a `case` without `id`.
 pub(super) fn released<'e>(
     role: &Object,
     case: &Object,

@@ -205,11 +205,13 @@ fn a_release_s_two_events_written_into_the_receipt_alone_earn_no_credit() {
 /// the credit, by a line that names the log and the first of the two events the log no longer
 /// holds in its place: both observations gone; both retold as events of another kind, of another
 /// role, of another profile, of another episode or of another case; the release ahead of the
-/// selection; either observation with the digest of another record; the release twice; and the
-/// release behind the case's exit event. The log put back as the run left it credits again. A
+/// selection; either observation with the digest of another record; either observation twice; and
+/// the release behind the case's exit event. The log put back as the run left it credits again. A
 /// judge that reads the two events from the receipt credits each changed log, one that reads the
 /// log for the two names alone credits the retold events, one that compares no digest credits the
-/// other record's, and one that reads no order credits the three changes of place and count.
+/// other record's, one that reads no order and no count credits the four changes of place and
+/// count, and one that takes the first selection and counts the release alone credits the selection
+/// twice.
 #[test]
 fn a_release_keeps_its_credit_only_with_its_two_observations_in_their_place_in_the_log() {
     let mut state = release_state("selected=$(digest)\nreleased=$(digest)\n");
@@ -301,6 +303,11 @@ fn a_release_keeps_its_credit_only_with_its_two_observations_in_their_place_in_t
             "the release of another record",
             of_another_record(released),
             RELEASED[1],
+        ),
+        (
+            "the selection twice",
+            whole.replacen(selected, &format!("{selected}\n{selected}"), 1),
+            RELEASED[0],
         ),
         (
             "the release twice",
