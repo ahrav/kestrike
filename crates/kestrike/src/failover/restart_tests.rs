@@ -1347,14 +1347,14 @@ fn a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_d
         Ok(crate::host::Role::Restart),
         "premise: the role read of the owned record at E > 0 selects the restart"
     );
-    let read = shard_record(4).generation.get();
+    let generation = shard_record(4).generation.get();
     assert_eq!(
         mark(),
-        Some((read, 4)),
+        Some((generation, 4)),
         "premise: the role read left its mark in the client's log"
     );
     crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
-        generation: crate::net::ownership::ShardGeneration::new(read + 1).unwrap(),
+        generation: crate::net::ownership::ShardGeneration::new(generation + 1).unwrap(),
         attempts: 0,
         ..record
     });
@@ -1382,7 +1382,7 @@ fn a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_d
     );
     assert_eq!(
         mark(),
-        Some((read + 1, 0)),
+        Some((generation + 1, 0)),
         "the restart's read raised the mark in the client's log to the raised record"
     );
     assert_eq!(shard_now(&store), raised, "no store write");

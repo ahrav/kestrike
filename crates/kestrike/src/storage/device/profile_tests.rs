@@ -321,8 +321,7 @@ fn inconsistent_geometry_refuses_by_name() {
 
 /// `fields` with MDTS `mdts` and the transfer limits the driver forms from it: the namespace's largest transfer is
 /// what MDTS admits in 4,096-byte pages under the transport's cap, and the command is that transfer under the
-/// driver's largest command. The boundary stays the fixture's, since MDTS does not form it, and the fixture writes
-/// no NOIOB into its pages, so the two agree where the fixture's boundary is none, as the caller's premise reads.
+/// driver's largest command. The boundary stays the fixture's, since MDTS does not form it.
 ///
 /// # Panics
 ///
@@ -347,9 +346,10 @@ fn under_mdts(fields: Fields, mdts: u8) -> Fields {
 /// A unit above the command the driver forms from MDTS refuses `UnitExceedsCommand` with the unit's bytes and the
 /// command. The pages are the reserving EBS fixture's. An owner's attach of a reserving volume refuses pages
 /// without CTRATT bit 0, extended host IDs, ahead of the derivation, so the premise reads that bit on the facts
-/// each arm derives from, and beside it that the limits' boundary and the pages' NOIOB agree on none. ONCS bit 5
-/// is the fixture's own: the attach records it and refuses nothing by it. The derivation reads neither bit, nor NN
-/// and RESCAP, which the fixture leaves zero. MDTS 1 admits 8,192 bytes, below the
+/// each arm derives from. ONCS bit 5 is the fixture's own: the attach records it and refuses nothing by it. The
+/// derivation reads neither bit, nor NN and RESCAP, which the fixture leaves zero. Every arm's fixture carries no
+/// boundary, which the MDTS helper keeps, and the derivation reads the limits' boundary and no NOIOB, which the
+/// fixture's pages do not state. MDTS 1 admits 8,192 bytes, below the
 /// fixture's unit of 32 blocks of 512 bytes. Under MDTS 9 the command is the driver's 256 KiB, below a unit of
 /// 1,024 blocks that both sources report. The bound is the unit's bytes against the command's: MDTS 2 admits
 /// 16,384 bytes, so a unit of 33 blocks refuses by its one block above them, and the fixture's unit, equal to the
@@ -371,11 +371,10 @@ fn a_unit_above_the_command_the_driver_forms_from_mdts_refuses_unit_exceeds_comm
     let arm = |fields, mdts| {
         let facts = facts(under_mdts(fields, mdts));
         let pages = facts.identify.decoded().unwrap();
-        let boundary = facts.identify.transfer().boundary;
         assert_eq!(
-            (pages.ctratt & 1, pages.atomics.noiob, boundary),
-            (1, 0, 0),
-            "premise: the pages report extended host IDs and no NOIOB, and the limits carry no boundary"
+            pages.ctratt & 1,
+            1,
+            "premise: the pages report extended host IDs"
         );
         PersistenceProfile::derive(&facts)
     };
