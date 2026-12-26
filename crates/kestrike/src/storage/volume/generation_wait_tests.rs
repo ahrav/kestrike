@@ -6,8 +6,8 @@ use super::super::readiness::State;
 use super::super::recovery::{FormatId, Labeled, MetadataOutcome, Session};
 use super::super::volume_fixture::{BUFFER, device_with};
 use super::bootstrap_tests::{arena, attach_with, read_starts, run};
-use super::fence::gated;
-use super::gate_fixture::{bounds_with, limits, own, ticks};
+use super::fence::{GateRefusal, gated};
+use super::gate_fixture::{bounds_with, foreign, limits, own, ticks};
 use super::volume_tests::{TestVolume, storage as plain};
 use super::{Fenced, ServingAuthority, ServingClock};
 use crate::failover::records::Reach;
@@ -218,8 +218,14 @@ fn an_unreadable_clock_at_the_crossing_leaves_the_pending_fence_until_a_reading_
             (Serving::PreBoundary, true, 0),
             "no crossing and no medium admission without a reading"
         );
+        clock.now.set(Some(6_000_000));
+        assert_eq!(
+            volume.serving_now(),
+            6_000_000,
+            "premise: an earlier sample"
+        );
         clock.now.set(Some(7_000_000));
-        ticks(volume, control, 32);
+        assert_eq!(volume.gate_step(), 0);
         assert_eq!(volume.authority_state(), Serving::Recovering);
         assert_eq!(
             volume.serving_window(),
@@ -227,4 +233,81 @@ fn an_unreadable_clock_at_the_crossing_leaves_the_pending_fence_until_a_reading_
             "the count starts at the reading that crossed"
         );
     });
+}
+
+#[test]
+fn a_minted_crossing_counts_from_a_reading_of_its_own_step_and_ends_where_the_fault_stays() {
+    for stays in [false, true] {
+        let row = (Arm::Minted, Reach::Instance);
+        let tenure = (session_at(2, 0), Labeled::Unlabeled);
+        attached(row, tenure, |volume, control, clock| {
+            assert_eq!(volume.serving_now(), CROSSED, "premise: an earlier sample");
+            clock.now.set(None);
+            assert_eq!(volume.gate_step(), 0);
+            assert_eq!(
+                (
+                    volume.authority_state(),
+                    volume.serving_window(),
+                    control.admissions()
+                ),
+                (Serving::PreBoundary, (None, None, None), 0),
+                "no crossing, no close and no medium admission without a reading"
+            );
+            if stays {
+                ticks(volume, control, 32);
+                assert_eq!(
+                    volume.metadata_outcome(),
+                    MetadataOutcome::Unfenced(GateRefusal::AuthorityLost)
+                );
+                assert_eq!(control.admissions(), 0);
+                return;
+            }
+            clock.now.set(Some(7_000_000));
+            assert_eq!(volume.gate_step(), 0);
+            assert_eq!(
+                (volume.authority_state(), volume.serving_window()),
+                (Serving::Recovering, (None, None, Some(27_000_000))),
+                "the count starts at the reading that crossed"
+            );
+        });
+    }
+}
+
+#[test]
+fn a_refusal_that_crosses_nothing_ends_a_waiting_tenure_s_attach_under_an_unreadable_clock() {
+    type Plant = fn(&mut TestVolume<'_, '_>, &SimControl);
+    let rows: [(&str, Plant, GateRefusal); 3] = [
+        (
+            "a pending value of another pair",
+            |volume, _| {
+                volume.authority.pending_fence = Some(Fenced::assumed_record_for(foreign()))
+            },
+            GateRefusal::NotHolder,
+        ),
+        (
+            "a pending value on the Report basis",
+            |volume, _| volume.authority.pending_fence = Some(Fenced::assumed_for(own())),
+            GateRefusal::Unsupported,
+        ),
+        (
+            "an ended statement",
+            |_, control| control.end_single_reach(),
+            GateRefusal::Unsupported,
+        ),
+    ];
+    for (case, plant, refusal) in rows {
+        let row = (Arm::Pending, Reach::Instance);
+        let tenure = (session_at(2, 0), Labeled::Unlabeled);
+        attached(row, tenure, |volume, control, clock| {
+            plant(volume, control);
+            clock.now.set(None);
+            ticks(volume, control, 32);
+            assert_eq!(
+                volume.metadata_outcome(),
+                MetadataOutcome::Unfenced(refusal),
+                "{case}"
+            );
+            assert_eq!(control.admissions(), 0, "{case}");
+        });
+    }
 }

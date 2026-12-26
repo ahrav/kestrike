@@ -546,7 +546,7 @@ fn predicate(case: &Case) -> String {
 
 /// Returns, sorted, each requirement of the record that the overlap TLC cases of `cases` leave
 /// unmet. `gaps` counts the unmutated passing cases with empty definitions by invariant and
-/// rendered instance: exactly one checks each cell of `CELLS`, and those five are the only target
+/// rendered instance: exactly one checks each cell of `CELLS`, and those seven are the only target
 /// searches; exactly one checks each check of `SUPPORTING` in each configuration.
 fn gaps(record: &Record, cases: &[Case]) -> Vec<String> {
     let family: BTreeMap<&str, &Case> = cases

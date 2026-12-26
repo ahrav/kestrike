@@ -286,14 +286,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             return 0;
         };
         if self.table.reservation_limits().is_none() {
-            let mut closed_until = None;
-            if self.waits_out_predecessor() {
-                let Some(now) = self.authority.reading() else {
-                    return 0;
-                };
-                closed_until = Some(now.saturating_add(GENERATION_WAIT_US));
-            }
+            let waits = self.waits_out_predecessor();
+            let now = waits.then(|| self.authority.reading()).flatten();
+            let closed_until = now.map(|now| now.saturating_add(GENERATION_WAIT_US));
             match self.single_reach_arm() {
+                ReachArm::Pending | ReachArm::Minted(_) if waits && now.is_none() => return 0,
                 ReachArm::Unstated => {}
                 ReachArm::Wait => return 0,
                 ReachArm::Pending => {

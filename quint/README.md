@@ -8490,9 +8490,9 @@ kind of step:
   adopt the swept disk, though its next attempt could.
 
 The model leaves out the layout of a disk, which the code compares ahead of
-an adoption; the units of the zone's loop; and the wait of the new owner
-for the former one's end, which the configuration `W` of
-[the overlap model](#former-owner-overlap-model) holds. The label stands in
+an adoption; the units of the zone's loop; and the wait of a new generation,
+whose order against the former owner's last admission the configuration `W` of
+[the overlap model](#former-owner-overlap-model) checks. The label stands in
 the mark, where the model compares it.
 
 ### Checks
@@ -10756,13 +10756,13 @@ step is one act of F, of N, of the store or of the shared tick counter:
   a lock F still held, as separate states. A detached F in `D` keeps renewing;
   in `L` its machine reads as gone.
 - `nConnect`: N's connect and, in the same step, the store's commit of N's
-  bump; a held lock refuses the connect in `L` and `D`. In `W` the step also
-  stands for the successor write, which the code commits ahead of the bump, and
-  the bump comes ahead of the connect there. F's reads name F until the step, so
-  F renews for longer than the code lets it.
-- `nCross`, `nRead`, `nReady`, `nAck`: N's acknowledged bump, apart from the
-  commit, crossing into `Recovering`, in `W` with its last close recorded `HOLD`
-  ticks past the clock in the same step; two bring-up reads (`host::renewal`),
+  bump; a held lock refuses the connect in `L` and `D`. In `W` the step stands
+  for the successor write, the acknowledged bump and the connect, in the order of
+  the code, which commits the successor write ahead of the bump. F's reads name F
+  until the step, so F renews for longer than the code lets it.
+- `nCross`, `nRead`, `nReady`, `nAck`: N's acknowledged bump, in `L`, `D` and `U`
+  apart from the commit, crossing into `Recovering`, in `W` with its last close
+  recorded `HOLD` ticks past the gate's clock reading in the same step; two bring-up reads (`host::renewal`),
   each sent and answered at its tick; readiness to `Serving` once a naming read
   opened N's window, since the bring-up issues no medium command before it
   (record `single-reach-window-renews-on-the-record-read`); and N's
@@ -10770,7 +10770,9 @@ step is one act of F, of N, of the store or of the shared tick counter:
   `cover_end`).
 
 State: `m` is F's `Machine` (`Gone` for `Withdrawn` and after F's end); `out`
-holds F's reads whose replies have not stepped it; `recE` is the record's `E`;
+holds F's reads whose replies have not stepped it; `recE` is the record's `E`,
+and in `W`, where the successor write starts `E` at 0 again, the tag of the tenure
+that the record names, `FE` for F's and `NE` for N's;
 `lock` is held, released by the detach or freed by the end; `driver` is F's
 driver, attached or detached; `ended` is F's process end and `stalled` a live
 F's stall; `clock` is the shared tick counter, which stands for the send
@@ -10778,7 +10780,7 @@ sample, the admission reading and the duties' turn clock (`host::serve`'s
 `now()`); `lastSend` is the tick of the view's last send, and its guard
 `lastSend < clock` lets F send at most once a tick, the model's form of the
 duties' gate `now >= view_at` for the period of 1; `nPhase` and `nm` are N's
-restart and machine; `sent`,
+start and machine; `sent`,
 `stalls` and `nReads` count F's reads, the seeded one included, its stall and
 N's reads, and `turn` counts the steps; `g` is ghost.
 
@@ -10835,8 +10837,10 @@ premises below; and in `W` the reading of `DELTA` and `HOLD` below. The configur
 
 In `W`, F and N run on two hosts, and the one counter stands for true time.
 `DELTA` stands for the longest true time that F's window can stand and `HOLD`
-for the shortest true time that N's wait can take. The kernel's clock
-discipline admits 226,000 ppm each way with no `ntp_tick_adj=` at boot, so the
+for the shortest true time that N's wait can take. The premise on the rates is
+that each host's clock runs within 226,000 ppm of true time, the most that the
+kernel's clock discipline admits with no `ntp_tick_adj=` at boot and no PPS signal
+steering the clock, with the clock source's own error small beside it. So the
 longest window, 10 s, stands at most 12.92 s of true time, and the wait of 20 s
 takes at least 16.31 s. N's first read that can open its window is sent `HOLD + 1`
 ticks behind its crossing, so the searches show the order for a wait longer than
@@ -10906,8 +10910,8 @@ definition and rest on those two.
 Three mutants weaken the renewal: `anyRecord` renews from a reply naming any
 record, `answerTime` from the tick at which F adopts the reply, which for a
 running F is the store's answer tick, and `lateEnd` ends a renewed
-window one tick late. `answerTime` reaches H1 in each
-configuration and breaks `endBounded` in `L`; `anyRecord` reaches H2 in `D`
+window one tick late. `answerTime` reaches H1 in `L`,
+`D` and `U` and breaks `endBounded` in `L`; `anyRecord` reaches H2 in `D`
 and `U` and breaks `endBounded` in `D`. In `L`
 `answerTime` renews an attached, serving F before its detach, so it reaches
 H1 there. `lateEnd` reaches H1
@@ -10934,7 +10938,7 @@ Each `bound` case searches with `BOUND` 33 for a state past 32 steps under
 most wherever their guards hold, and N's crossing, so every unmutated history of
 a case is a history of `every` with as many steps. A mutant changes the value a
 renewal takes, or for `lapsed` and `unrenewed` F's start, and for `unrenewed` the guard of `answer`, which then
-refuses F's naming replies; each keeps every action's cap, a counter or a one-shot field, so the same
+refuses F's naming replies, or in `W` the last close that N's crossing or an expiry records; each keeps every action's cap, a counter or a one-shot field, so the same
 caps bound its histories; no bound case runs a mutant. Each bound search finds none, so no history is cut, and every completed search is
 exhaustive within the instance. Each bound case also declares its search's depth, 27 states in `L` and `D` and 24
 in `U` and `W`: every step raises `turn`, so the depth is the steps of the longest history, 26 in `L` and `D` and 23 in
@@ -10946,7 +10950,10 @@ detach and the release; a field no later step reads takes one value.
 ### Verdicts
 
 The verdicts at revision `9b0ef14ed2`; the overlap-model-timed-quint change, which added the
-family, names the files read there with their blob ids. The search behind
+family, names the files read there with their blob ids. The two rows of `W` are
+verdicts at the change that added the wait: the model is blob `8964c4c149`, read
+beside `storage/volume/fence.rs` at blob `3cefa3a8f1` and
+`failover/single_reach.rs` at blob `edb7da4bdd`. The search behind
 each "not reached" of `L` and `D` covers F's held lock,
 a detached driver, a released lock and an ended process, a stall with a read
 in flight, a reply a stall held and handed over late, and one that lands after
@@ -11011,7 +11018,8 @@ The wait is a precaution beside the evidence of loss that permits the successor
 write, and no claim of the product's safety rests on `W`. The family claims no liveness
 property, so not that a wait ends,
 and no conformance of the model to the code. The cases pin a model
-at the revision this section read, `9b0ef14ed2`; a passing lane says nothing
+at the revision this section read, `9b0ef14ed2`, and for `W` at the change that
+added the wait; a passing lane says nothing
 of the code behind it; a maintainer reads the mapping again when a source this
 section names changes.
 

@@ -293,6 +293,7 @@ fn a_stop_and_start_reads_blank_device_and_one_write_starts_a_generation_that_en
 #[test]
 fn a_stop_inside_the_wait_leaves_no_label_and_the_next_owner_waits_the_whole_length() {
     use super::super::{World, turn};
+    use crate::failover::serving::State;
     use crate::host::HostGate;
     use crate::host::renewal::Renewal;
     use crate::host::serve::start_up;
@@ -306,7 +307,7 @@ fn a_stop_inside_the_wait_leaves_no_label_and_the_next_owner_waits_the_whole_len
     let now = Rc::new(Cell::new(0));
     for (attempts, mark, inside) in [
         (1, 20_001_000, &[1_000][..]),
-        (2, 35_000_000, &[15_000_000, 34_999_999, 35_000_000]),
+        (2, 35_000_000, &[15_000_000, 34_999_900, 35_000_000]),
     ] {
         now.set(inside[0]);
         let strategy = Strategy::Honest {
@@ -339,6 +340,13 @@ fn a_stop_inside_the_wait_leaves_no_label_and_the_next_owner_waits_the_whole_len
         let mut owner =
             started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
         inline(|| {
+            let interval = Interval::new(CacheVersion(0), CacheVersion(5)).unwrap();
+            let entry = (key_bytes(), interval);
+            let mut work = crate::storage::WorkBudget::new(1 << 20);
+            let held = owner.invalidate_interval(&entry.0, interval, 4, &mut work);
+            assert!(held.is_ok(), "premise: the INVALIDATE is held: {held:?}");
+            let mut pages = world.client();
+            let mut acknowledged = Vec::new();
             for &at in inside {
                 now.set(at);
                 for _ in 0..64 {
@@ -349,6 +357,15 @@ fn a_stop_inside_the_wait_leaves_no_label_and_the_next_owner_waits_the_whole_len
                     owner.serving_window(),
                     (None, None, Some(mark)),
                     "E = {attempts}, at {at}"
+                );
+                assert_eq!(renewal.sent_at(), Some(at), "a naming read was sent");
+                assert_eq!(owner.authority_state(), State::Recovering);
+                let covered = owner.cover_pending(&mut pages, &mut acknowledged, at);
+                assert_eq!(covered, Ok(()));
+                assert_eq!(
+                    (owner.held_invalidations(), acknowledged.len()),
+                    (1, 0),
+                    "E = {attempts}, at {at}: no acknowledgment inside the wait"
                 );
                 let record = shard_now(&lost.store);
                 assert_eq!((record.attempts, record.label), (attempts, None));
@@ -363,6 +380,8 @@ fn a_stop_inside_the_wait_leaves_no_label_and_the_next_owner_waits_the_whole_len
                 .map(|_| turn(&mut owner, &control, &gate, Some(&mut renewal), &world))
                 .find(|rising| *rising != Rising::Initializing);
             assert_eq!(risen, Some(Rising::Live), "the wait ends by the clock");
+            let covered = owner.cover_pending(&mut pages, &mut acknowledged, now.get());
+            assert_eq!((covered, acknowledged), (Ok(()), vec![entry]));
             let label = shard_now(&lost.store).label;
             assert_eq!(
                 label.map(|label| label.state),

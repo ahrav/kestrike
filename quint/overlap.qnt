@@ -200,8 +200,8 @@ module overlap {
     out: s.out.filter(r => r.result == "pending")})}
 
   /// In `L`, `D` and `U`, N's connect (`single_reach::connect`) and, behind it in the same step, the store's commit of
-  /// N's bump; in `W`, the successor write, that commit and then the connect. The bump's acknowledgment reaches N at a
-  /// later step. A lock once free stays free, so a connect earlier than its bump
+  /// N's bump, whose acknowledgment reaches N at a later step; in `W`, the successor write, the acknowledged bump and
+  /// then the connect. A lock once free stays free, so a connect earlier than its bump
   /// changes nothing the step leaves. A held lock refuses the connect and leaves N where it was, so the search takes
   /// a refusal only where it records the lock control: a live, stalled F with a read in flight.
   action nConnect = all {s.nPhase == "idle",
@@ -209,8 +209,9 @@ module overlap {
       moved({...s, g: {...s.g, barred: true}})}
     else moved({...s, recE: NE, nPhase: "committed", g: {...s.g,
       commitAt: if (watched(Set("H2", "witnessPastCommit"))) s.clock else NONE}})}
-  /// N's acknowledged bump: the mint and the crossing into `Recovering` with no window (`Machine::cross_boundary`). In
-  /// `W` the same step records the last close (GENERATION-WAIT in `storage/volume/fence.rs`).
+  /// N behind its acknowledged bump: the mint and the crossing into `Recovering` with no window
+  /// (`Machine::cross_boundary`). In `W` the same step records the last close (GENERATION-WAIT in
+  /// `storage/volume/fence.rs`).
   /// Its crossing, its reads, its readiness and its acknowledgment step nothing F reads, so a case that watches no
   /// acknowledgment leaves them out.
   action nCross = all {s.nPhase == "committed",

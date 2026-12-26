@@ -838,8 +838,8 @@ that `Device.cfg` sets true: an old tenure serves nothing, which disables `OldSe
 an old tenure's serve of its device's saved state with the record at a later
 generation. The statement rests on the evidence of loss that permits the successor
 write; no check here shows that each form of that evidence ends the predecessor.
-The 20 s that the first tenure of a new generation waits is a precaution beside
-the evidence, and the model has no step for it. `Done` is
+The 20 s that a tenure of a new generation waits, where its record held no label
+at its open, is a precaution beside the evidence, and the model has no step for it. `Done` is
 the terminal stutter, an open held at the last generation; `Stop` and
 `Attach` leave every state a successor, so deadlock checking passes with or
 without it.

@@ -104,17 +104,20 @@ use crate::storage::store::{
 };
 use crate::storage::{Fenced, Session, SessionRefusal, SpdkAttachError};
 
-/// WindowCeiling: the longest serving window, in microseconds, that a single-reach sequence starts with.
+/// WindowCeiling: the longest serving window, in microseconds, that a single-reach sequence starts with. Raising it
+/// requires that `GENERATION_WAIT_US` in every build that can run a successor already covers the raised window.
 pub const WINDOW_MAX_US: u64 = 10_000_000;
 
 /// GenerationWait: how far past its gate's clock reading, in microseconds, an unlabeled tenure above generation 1
-/// records its last close.
-pub const GENERATION_WAIT_US: u64 = 2 * WINDOW_MAX_US;
+/// records its last close. The displaced owner can run another build, so the wait covers the highest `WINDOW_MAX_US`
+/// of every build whose owner can still run.
+pub const GENERATION_WAIT_US: u64 = 20_000_000;
 
 /// The wait's length assumes that each serving clock runs within this many parts per million of true time.
 const CLOCK_RATE_PPM: u64 = 226_000;
 
-// Under that assumption the wait on the fastest clock outlasts the longest window on the slowest one.
+// Within `CLOCK_RATE_PPM`, `GENERATION_WAIT_US` on the fastest clock outlasts this build's `WINDOW_MAX_US` on the
+// slowest clock.
 const _: () = assert!(
     GENERATION_WAIT_US * (1_000_000 - CLOCK_RATE_PPM)
         > WINDOW_MAX_US * (1_000_000 + CLOCK_RATE_PPM)
