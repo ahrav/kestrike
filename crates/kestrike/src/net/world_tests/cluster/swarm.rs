@@ -127,6 +127,7 @@ pub(super) const ENVELOPE: Shape = Shape {
     first_version: 0,
     compact: true,
     uploads: None,
+    attach: None,
 };
 
 /// Each swarm control's name, plant and the windows that close before the
@@ -224,6 +225,7 @@ pub(super) fn drawn(index: u64) -> Shape {
         first_version: 0,
         compact: below(2) == 1,
         uploads: Some(ENVELOPE.upload_attempts()),
+        attach: None,
     };
     // The torn-write and partial-read rates draw after every other field,
     // so their draws leave the value of each field drawn before them as it
@@ -408,8 +410,9 @@ mod tests {
         assert!((MEMBERS / 3..2 * MEMBERS / 3).contains(&sustained));
     }
 
-    /// Every field of `shape` but the two drawn rates that follow the
-    /// generator's earlier draws, `write_torn` and `read_partial`.
+    /// Every field of `shape` but `attach`, `None` in every member, and the
+    /// two drawn rates that follow the generator's earlier draws,
+    /// `write_torn` and `read_partial`.
     fn earlier_fields(shape: &Shape) -> String {
         let Shape {
             name,
@@ -440,6 +443,7 @@ mod tests {
             first_version,
             compact,
             uploads,
+            attach: _,
         } = *shape;
         format!(
             "{name} {owners:?} {keys:?} {sizes:?} {hot} {concurrency} {phases} {phase_ops} {faults:?} {write_error} {read_error} {sustained} {delayed_returns} {invalidate} {versioned} {cancel} {plant:?} {plant_after} {minima:?} {gap_us} {window} {first_version} {compact} {uploads:?}"

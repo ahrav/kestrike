@@ -13,10 +13,10 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 
 use super::cuts::cut_all;
-use super::held::{document_in, held_in};
-use super::read::{Form, read_file, read_text};
+use super::held::{document_in, flat_in, held_in};
+use super::read::{Form, bounded, read_file, read_text};
 use super::walking::{Kind, tbd_holds, walk, word_rows_hold};
-use super::{Cut, Region, Row, Step, cut, document, hand, held, table, top, written};
+use super::{Cut, Reading, Region, Row, Step, cut, document, hand, held, table, top, written};
 use crate::scratch_support::{Held, scratch_root};
 
 /// `Tree` holds a newly created mode-0700 directory open under a fresh name in the scratch root.
@@ -74,6 +74,10 @@ impl Tree {
     /// `document` reads `path` below the case's directory as the row check reads a row's document.
     pub(super) fn document(&self, path: &str) -> Result<String, String> {
         document_in(&self.0, path)
+    }
+
+    pub(super) fn flat(&self, path: &str) -> Result<Reading, String> {
+        flat_in(&self.0, path)
     }
 }
 
@@ -139,6 +143,9 @@ pub(super) const NONE: [String; 0] = [];
 /// The `in` key's report for a mark whose every place in the region stands veiled.
 pub(super) const VEILED: &str = "stands in the region only inside a literal's content, a link's destination or a \
                                  fence's info string";
+
+pub(super) const VEILED_WHOLE: &str = "the region stands inside a literal's content, a link's destination or a \
+                                       fence's info string alone";
 
 /// `keyed` writes the key `key` over the one mark `mark`, in the form that follows a row's region.
 pub(super) fn keyed(key: &str, mark: &str) -> String {
@@ -455,6 +462,33 @@ fn a_field_ends_at_text_left_of_its_item_behind_a_nested_block_that_closed() {
         "read the gate > each tick. The order stands here.",
         "text left of the item continues a paragraph that a nested quote left open"
     );
+}
+
+/// A page ends a paragraph at a quote mark that stands alone or ahead of a heading or a thematic
+/// break, and reads a hashtag and a run of seven `#` as a paragraph's text.
+#[test]
+fn a_field_ends_at_text_left_of_its_item_where_the_line_above_leaves_no_paragraph_open() {
+    let page = |line: &str| {
+        format!(
+            "### Step 3: Watch\n- **Action:** read the gate\n{line}\nThe order stands here.\n- \
+             **Evidence:** the tick.\n"
+        )
+    };
+    let action = |page: &str| text(cut_all(page, &[field("3", "Action")]));
+    for line in ["  > # Order", "  >", "  > ***", "  > - # Order"] {
+        assert_eq!(
+            action(&page(line)),
+            format!("read the gate {}", line.trim()),
+            "the line {line:?} leaves no paragraph open"
+        );
+    }
+    for line in ["  #tick each time.", "  ####### Order", "  > #tick"] {
+        assert_eq!(
+            action(&page(line)),
+            format!("read the gate {} The order stands here.", line.trim()),
+            "the line {line:?} is a paragraph's text"
+        );
+    }
 }
 
 #[test]
@@ -1273,13 +1307,16 @@ fn an_entries_row_holds_the_ids_of_the_elements_that_hold_every_mark_in_the_list
     );
     let odd = Tree::new();
     odd.write(
-        "doc.md",
+        "doc.json",
         br#"{"entries": [{"id": "A", "t": "x"}, {"id": "N", "t": 1}],
             "": [{"id": "A", "t": "x"}, {"id": "B", "t": "y"}],
             "claims": [{"id": "S", "t": ["\ud800 a", "x"]}, {"id": "T", "t": ["x"]}]}"#,
     );
-    let entries = |each: &str, region: &str, ids: &str| odd.row(&entries_row(each, region, ids));
-    failed(
+    let entries = |each: &str, region: &str, ids: &str| {
+        odd.row(&entries_row(each, region, ids).replace("doc.md", "doc.json"))
+    };
+    failed_on(
+        "doc.json",
         entries(r#"["entries"]"#, whole, r#"["A"]"#),
         &[
             "each cut member [\"entries\"]: element 1: key in \"x\": the region is no text, list or object",
@@ -1294,24 +1331,28 @@ fn an_entries_row_holds_the_ids_of_the_elements_that_hold_every_mark_in_the_list
     assert!(
         surrogate.len() == 1
             && surrogate[0].starts_with(&format!(
-                "{LINE}each cut member [\"claims\"]: element 0: cut flat: the text "
+                "{}each cut member [\"claims\"]: element 0: cut flat: the text ",
+                LINE.replace("doc.md", "doc.json")
             ))
             && surrogate[0].ends_with("holds a lone surrogate"),
         "{surrogate:?}"
     );
     let named = Tree::new();
     named.write(
-        "doc.md",
+        "doc.json",
         br#"{"entries": [
             {"id": "R", "t": "{\"holds a lone surrogate\": 1, \"holds a lone surrogate\": 2}"},
             {"id": "G", "t": "{\"x\": \"x\"}"}]}"#,
     );
     assert_eq!(
-        named.row(&entries_row(
-            r#"["entries"]"#,
-            r#"[{"member": ["t"]}, {"member": ["x"]}]"#,
-            r#"["G"]"#
-        )),
+        named.row(
+            &entries_row(
+                r#"["entries"]"#,
+                r#"[{"member": ["t"]}, {"member": ["x"]}]"#,
+                r#"["G"]"#
+            )
+            .replace("doc.md", "doc.json")
+        ),
         [] as [String; 0]
     );
     assert_eq!(
@@ -2024,6 +2065,39 @@ fn a_word_row_refuses_a_document_one_byte_over_eight_mib() {
         tree.row(&row_on("long.txt", "[]", &within("x"))),
         &["the file exceeds 8388608 bytes"],
     );
+}
+
+#[test]
+fn the_walk_refuses_a_table_one_byte_over_eight_mib_and_reads_one_at_the_limit() {
+    let (open, close) = HAND_ROW.split_at(HAND_ROW.len() - 1);
+    let padded = |length: usize| {
+        let mut table = open.as_bytes().to_vec();
+        table.resize(length - close.len(), b' ');
+        table.extend_from_slice(close.as_bytes());
+        table
+    };
+    let tree = Tree::new();
+    tree.write("tables/long.json", &padded((8 << 20) + 1));
+    alone(
+        &tree,
+        Kind::Forms,
+        "tables/long.json: the file exceeds 8388608 bytes",
+    );
+    let at_limit = Tree::new();
+    at_limit.write("tables/long.json", &padded(8 << 20));
+    assert_eq!(at_limit.walk(Kind::Forms), NONE);
+}
+
+#[test]
+fn the_bounded_read_takes_one_byte_past_its_limit_from_a_longer_source() {
+    let mut longer = io::Cursor::new(vec![b'x'; 64]);
+    assert_eq!(
+        bounded(&mut longer, 16),
+        Err("the file exceeds 16 bytes".to_owned())
+    );
+    assert_eq!(longer.position(), 17);
+    let mut whole = io::Cursor::new(vec![b'x'; 16]);
+    assert_eq!(bounded(&mut whole, 16), Ok("x".repeat(16)));
 }
 
 /// A row reads a runbook as the readiness check reads one. A reader that opens the joined path with

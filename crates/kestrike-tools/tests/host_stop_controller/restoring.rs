@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use kestrike_tools::gameday::FILE_LIMIT;
-use kestrike_tools::host_stop::{Delivered, Record};
+use kestrike_tools::host_stop::{Delivered, Record, SKEW_SECONDS};
 use kestrike_tools::host_stop_controller::{Command, Context, entry};
 use kestrike_tools::json::{Object, Value};
 use kestrike_tools::python::hexdigest;
 
-use super::plane::{Action, Plane, STATUS, State, string};
+use super::plane::{Action, CHANGES, Plane, STATUS, State, string};
 use super::steps::{Steps, TakenLock};
 use super::stop_run::time;
 use super::{Case, Output, listing, steps};
@@ -33,6 +33,11 @@ impl Case {
                 .expect("a status read answered");
             assert!(self.floor() <= restored, "{restored} {:?}", self.marks());
             assert!(restored <= ready, "{restored} after the ready read {ready}");
+            let ops = &self.ops()[calls..];
+            assert!(
+                !ops.iter().any(|op| CHANGES.contains(&op.as_str())),
+                "a restore sends reads alone: {ops:?}"
+            );
         }
         code
     }
@@ -97,6 +102,7 @@ impl Case {
     pub(crate) fn aborted_run(&mut self) -> (PathBuf, Value) {
         self.plane.borrow_mut().stop_after = None;
         assert_eq!(self.run(), 1, "{}", self.output());
+        self.plane.borrow_mut().t += 2.0 * SKEW_SECONDS as f64;
         self.start_target(0);
         (self.scratch.0.join("reviewed.json"), self.review())
     }

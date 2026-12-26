@@ -289,7 +289,111 @@ fn a_share_of_zero_admits_no_row_of_its_word_and_the_least_share_admits_the_tape
         replace_share: (0, 1),
         ..Composed::parse(WORKLOAD.as_bytes()).unwrap().member
     };
-    assert!(none.admits(Op::Get) && !none.admits(Op::Invalidate) && !none.admits(Op::Fill));
+    assert!(
+        none.admits(Op::Get, true)
+            && !none.admits(Op::Invalidate, true)
+            && !none.admits(Op::Fill, true)
+    );
+}
+
+#[test]
+fn a_get_of_a_loaded_key_is_refused_where_the_two_shares_sum_to_1() {
+    let sized = |invalidate: &str, replace: &str| {
+        let member = MEMBER_TEXT
+            .replace("0.25", invalidate)
+            .replace("0.3,", &format!("{replace},"));
+        assert_ne!(member, MEMBER_TEXT);
+        let composed = Composed::parse(with_member(&member).as_bytes()).unwrap();
+        let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
+        let plan = composed.workload.plan("run", 1 << 30, u64::MAX);
+        composed.sized(&plan, &tape).map(|plan| plan.shape.keys)
+    };
+    let refused = Err(
+        "the tape: open row 3 gets a loaded key, and the member's two shares sum to 1, at which the tape's writer words each such row as an invalidate or a replace"
+            .to_owned(),
+    );
+    assert_eq!(
+        sized("0.5", "0.5"),
+        refused,
+        "row 2 gets the new key 8, and row 3 is the first get of a loaded key"
+    );
+    assert_eq!(sized("0.7", "0.30"), refused);
+    assert_eq!(sized("0.999999999", "0.000000001"), refused);
+    assert_eq!(
+        sized("0.999999998", "0.000000001"),
+        Ok(11),
+        "one part in 10^9 below 1"
+    );
+    let whole = Member {
+        invalidate_share: (1, 4),
+        replace_share: (75, 100),
+        ..Composed::parse(WORKLOAD.as_bytes()).unwrap().member
+    };
+    assert!(!whole.admits(Op::Get, true), "a get of a loaded key");
+    assert!(whole.admits(Op::Get, false), "a get of a new key");
+    assert!(whole.admits(Op::Invalidate, true) && whole.admits(Op::Fill, true));
+}
+
+#[test]
+fn the_tape_s_invalidate_and_replace_rows_are_held_to_the_rows_the_composed_file_s_limit_holds() {
+    use super::file::{FILE_LIMIT, rows_within};
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
+    let plan = composed.workload.plan("run", 1 << 30, u64::MAX);
+    let (seal, lines, row) = (171, 6 * 65536, 133);
+    assert_eq!(FILE_LIMIT, 1_073_741_824, "1 GiB");
+    let held = ((1_073_741_824 - seal - lines) / row) as u64;
+    assert_eq!((rows_within(FILE_LIMIT), held), (8_070_289, 8_070_289));
+    assert_eq!(rows_within(seal + lines + row - 1), 0);
+    let fifteen = seal + lines + 15 * row;
+    let taken = composed.sized_within(&plan, &tape, fifteen);
+    assert_eq!(
+        taken.map(|plan| plan.shape.keys),
+        Ok(11),
+        "the golden run's file holds 7 rows in steady and 8 in the restart"
+    );
+    let refused = composed.sized_within(&plan, &tape, fifteen - 1);
+    let over = "the tape: steady and the restart's span hold 15 invalidate and replace rows, which at 133 bytes a row pass the 395381 bytes of cell-composed";
+    assert_eq!(refused.map(|plan| plan.shape.keys), Err(over.to_owned()));
+    assert_eq!(
+        composed.sized(&plan, &tape).map(|plan| plan.shape.keys),
+        Ok(11)
+    );
+    let behind = TAPE.replacen(
+        "[2000000,\"get\",7,1,1]",
+        "[2000000,\"invalidate\",7,1,1]",
+        1,
+    );
+    assert_ne!(behind, TAPE, "open row 12 is an invalidate");
+    let tape = Taped::read(&behind, Some(composed.workload.tape_rows())).unwrap();
+    let sixteen = fifteen + row;
+    let over = over
+        .replace("hold 15", "hold 16")
+        .replace("395381", "395514");
+    let taken = composed.sized_within(&plan, &tape, sixteen);
+    assert_eq!(
+        taken.map(|plan| plan.shape.keys),
+        Ok(11),
+        "steady's 12 rows end ahead of row 12 and hold 7 such rows, and the restart's span holds all 9"
+    );
+    let refused = composed.sized_within(&plan, &tape, sixteen - 1);
+    assert_eq!(refused.map(|plan| plan.shape.keys), Err(over.clone()));
+
+    let longer_steady = WORKLOAD
+        .replacen("\"steady_s\": 2", "\"steady_s\": 3", 1)
+        .replacen("\"restart_span_s\": 3", "\"restart_span_s\": 2", 1);
+    let composed = Composed::parse(longer_steady.as_bytes()).unwrap();
+    let plan = composed.workload.plan("run", 1 << 30, u64::MAX);
+    assert_eq!((plan.steady_s, plan.restart_span_s), (3, 2));
+    assert_eq!(composed.workload.tape_rows(), [8, 18, 8]);
+    let taken = composed.sized_within(&plan, &tape, sixteen);
+    assert_eq!(
+        taken.map(|plan| plan.shape.keys),
+        Ok(11),
+        "steady replays each of the tape's 9 such rows, and the restart's span of 12 rows ends ahead of row 12 and holds 7 of them"
+    );
+    let refused = composed.sized_within(&plan, &tape, sixteen - 1);
+    assert_eq!(refused.map(|plan| plan.shape.keys), Err(over));
 }
 
 #[test]
@@ -390,7 +494,44 @@ fn the_tape_is_read_in_blocks_under_the_clock_and_a_late_reading_stands_ahead_of
 
     let mut timely = || Some(0);
     let within = Taped::timed(&whole, Some([4, rows, 4]), Some((&mut timely, 100)));
-    assert_eq!(within, Ok(tape));
+    assert_eq!(within.as_ref(), Ok(&tape));
+
+    let mut readings = 0;
+    let mut clock = || {
+        readings += 1;
+        Some(if readings < 5 { 99 } else { 100 })
+    };
+    let late = Taped::timed(&whole, Some([4, rows, 4]), Some((&mut clock, 100))).unwrap_err();
+    assert_eq!(late, "cell-tape: its parse reached the limit");
+    assert_eq!(
+        readings, 5,
+        "four blocks are read, and none behind the late reading"
+    );
+
+    let blocks = whole.len().div_ceil(1 << 16);
+    let mut readings = 0;
+    let mut counting = || {
+        readings += 1;
+        Some(0)
+    };
+    let counted = Taped::timed(&whole, Some([4, rows, 4]), Some((&mut counting, 100)));
+    assert_eq!(counted.as_ref(), Ok(&tape));
+    assert_eq!(
+        readings,
+        blocks + 2,
+        "one reading ahead of each block, one ahead of the read that finds the text's end, and one behind the rows of the open section"
+    );
+    let last = readings;
+    let mut readings = 0;
+    let mut clock = || {
+        readings += 1;
+        Some(if readings < last { 99 } else { 100 })
+    };
+    let late = Taped::timed(&whole, Some([4, rows, 4]), Some((&mut clock, 100))).unwrap_err();
+    assert_eq!(
+        late, "cell-tape: its parse reached the limit",
+        "the reading behind the rows of the open section"
+    );
 }
 
 #[test]

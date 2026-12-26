@@ -961,6 +961,8 @@ mod record;
 pub(crate) mod record;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod recovery;
+#[cfg(all(any(test, fuzzing), target_os = "linux", target_pointer_width = "64"))]
+mod recovery_judge;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod refund_bound_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1198,8 +1200,8 @@ pub use device::{
     EbsStatistics, EndedPreempt, EndedRefusal, HolderRefusal, HostIdFailure, IdentityPart,
     LatencyBin, LatencyHistogram, LimitsError, LineagePreempt, Reading, ReportError,
     ReservationCommand, ReservationLimits, ReservationLimitsError, SelfPreempt, SpdkAttachError,
-    SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle, check_own_record,
-    parse_extended_report, report_exhid,
+    SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle, StatisticsReceipt,
+    check_own_record, parse_extended_report, report_exhid,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{Named, OpenReport, Unreported};
@@ -1270,9 +1272,10 @@ pub(crate) use record::HEADER_VERSION as RECORD_HEADER_VERSION;
 pub(crate) use record::take_zero_run_builds;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use record::{
-    Crc32c, Finding, HeaderMismatch, Image, RecordConfig, RecordConfigError, RecordIdentity,
-    RecordLayout, Report, RunningCrc, ValidRecordConfig, Verdict, Window, WindowError, ZeroRun,
-    ZeroRuns, inspect,
+    Crc32c, Differs, Finding, HeaderMismatch, Identity, Image, Node, Opened, RecordConfig,
+    RecordConfigError, RecordIdentity, RecordLayout, Report, RunningCrc, Sha256Value, Stated,
+    Target, ValidRecordConfig, Verdict, Window, WindowError, Withheld, ZeroRun, ZeroRuns, inspect,
+    withheld,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::BLOCK_VERSION as RECOVERY_BLOCK_VERSION;
@@ -1331,6 +1334,8 @@ pub(crate) use recovery::{LSN_LIMIT, LSN_READ_LIMIT, Labeled};
 pub(crate) use recovery::{
     next_session, restart_sessions, session_at, session_on, upcoming_session,
 };
+#[cfg(all(fuzzing, target_os = "linux", target_pointer_width = "64"))]
+pub use recovery_judge::{RecoveryVerdict, judge_recovery};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use register::{EraReport, RegisterError, Registration, RegistrationIndex, RegistrationReport};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1362,12 +1367,13 @@ pub(crate) use volume::contain;
 pub(crate) use volume::helpers_run_on_one_thread;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use volume::{
-    AttachError, Basis, ControlRefusal, CpuSet, Fenced, GateRefusal, GateStep, GeometryRefusal,
-    Grant, KeyReadError, MAX_CPUS, MAX_READ_AHEAD, OpenReason, PhaseReport, RECOVERY_PHASES,
-    RECOVERY_TRANSITIONS, ReadEvent, ReadOp, ReadRefusal, ReadRefused, ReadStatus, RecoveryLimits,
-    RecoveryPhase, RecoveryReport, TickConfig, TickReport, Transition, ValidatedChunk,
-    VerifiedReadInfo, Volume, VolumeConfig, VolumeGeometry, VolumeReport, VolumeWatermarks,
-    WriteProgress,
+    AttachError, Basis, ChainMember, ChainShort, ControlRefusal, CpuSet, Fenced, GateRefusal,
+    GateStep, GeometryRefusal, Grant, KeyReadError, MAX_CPUS, MAX_READ_AHEAD, NextStart,
+    OpenReason, PhaseReport, PlanMember, PlanShort, RECOVERY_PHASES, RECOVERY_TRANSITIONS,
+    ReadEvent, ReadOp, ReadRefusal, ReadRefused, ReadStatus, RecordShort, RecoveryLimits,
+    RecoveryPhase, RecoveryReport, StartRefusal, TickConfig, TickReport, Transition,
+    ValidatedChunk, VerifiedReadInfo, Volume, VolumeConfig, VolumeGeometry, VolumeReport,
+    VolumeWatermarks, WriteProgress,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY};
@@ -1392,6 +1398,8 @@ pub(crate) use volume::gate_fixture;
 pub(crate) use volume::gated;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::lapse_plant;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::next_start_tests as next_start_fixture;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::reclaim_plant;
 #[cfg(all(

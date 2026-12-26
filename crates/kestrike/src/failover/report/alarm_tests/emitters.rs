@@ -11,6 +11,7 @@
 //! `zone_loop::tests::tick`. `instances-unread` compares the zone part's instance flag with its control pair there,
 //! over a tick whose instance listing alone fails, and judges the parts the loop built with
 //! [`super::fired_on_parts`].
+//! `zone_loop::tests::unfenced` checks the `owner-lost-unfenced` count on each status.
 //! `retirement-parked-fresh` and `fresh-refused` assert their recovery parts in `host::recover_tests`, over the
 //! fresh first acquisition's own sequence, and `owner-stalled` its served counts in `net::owner_entry_tests`;
 //! `host::duties::status_tests` judges that row on the entry a serving tenure's duties published, with the phase
@@ -823,6 +824,7 @@ mod survey {
             closed: None,
             exposure_us: Some(1),
             overdue,
+            unserved: None,
         }
     }
 
@@ -837,6 +839,7 @@ mod survey {
             down: verdict == HostEvidence::Lost,
             held_us: 0,
             gap_us: None,
+            over_us: 0,
         }
     }
 
@@ -999,6 +1002,23 @@ fn the_status_builder_gives_the_status_rows() {
             .unwrap()]
     };
     assert_eq!(twin(held(true), held(false)), controls::replacement_held());
+    let issued = |phase: crate::failover::loss::Phase| {
+        let records = survey::records(|r| {
+            let receipt = survey::receipt(&r.record, false);
+            r.receipt = Some(crate::failover::loss::Receipt { phase, ..receipt });
+        });
+        one(protected, Some(records)).receipts[RECEIPTS
+            .iter()
+            .position(|r| *r == ReceiptCount::Issued)
+            .unwrap()]
+    };
+    assert_eq!(
+        twin(
+            issued(crate::failover::loss::Phase::Issued),
+            issued(crate::failover::loss::Phase::Open)
+        ),
+        controls::replacement_issued()
+    );
     let lost = |health| {
         let records = survey::records(|r| r.judgement.health = Some(health));
         one(protected, Some(records)).volumes
@@ -1379,8 +1399,8 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
     assert_eq!(
         past.budgets.lsn,
         crate::failover::report::Members::Known {
-            used: (1 << 32) - 1,
-            limit: (1 << 32) - 1
+            used: (1 << 48) - 1,
+            limit: (1 << 48) - 1
         },
         "a chain that ends past the limit reads the limit"
     );
@@ -1388,6 +1408,21 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
         fired(std::slice::from_ref(&past)),
         1,
         "a chain that ends past the limit raises the row"
+    );
+    let (row, read) = shard_at(1, (1 << 32) + 8);
+    let crossed = built(true, vec![(row, read)]);
+    assert_eq!(
+        crossed.budgets.lsn,
+        crate::failover::report::Members::Known {
+            used: (1 << 32) + 8,
+            limit: (1 << 48) - 1
+        },
+        "a chain that ends past 2^32 - 1 reads its own next LSN"
+    );
+    assert_eq!(
+        fired(std::slice::from_ref(&crossed)),
+        0,
+        "a chain that ends just past 2^32 - 1 stands below nine tenths of the limit"
     );
 }
 

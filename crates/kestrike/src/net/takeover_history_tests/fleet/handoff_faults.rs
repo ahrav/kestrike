@@ -369,6 +369,20 @@ pub(super) fn down_open(hook: &FaultHook) -> bool {
     })
 }
 
+thread_local! {
+    /// When true, [`target_due`] fires once the gate has admitted the transfer.
+    pub(crate) static LOST_AT_ADMISSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For `target-dies`, [`target_due`] follows [`target_named`] when [`LOST_AT_ADMISSION`] is false and fires at
+/// transfer admission when the flag is true.
+pub(super) fn target_due(fleet: &Fleet<'_>) -> bool {
+    match LOST_AT_ADMISSION.get() {
+        true => fleet.waves.first_transfer().is_some(),
+        false => target_named(fleet),
+    }
+}
+
 /// Whether the handed cell's record names the armed fault's target owner.
 pub(super) fn target_named(fleet: &Fleet<'_>) -> bool {
     let hook = fleet.waves.fault.borrow();

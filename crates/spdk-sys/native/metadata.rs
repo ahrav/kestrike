@@ -1,7 +1,8 @@
 //! The build derives the link plan from the install's static pkg-config
-//! metadata, checks the SPDK release against the installed header, and checks
+//! metadata, checks the SPDK release against the installed header, checks
 //! the environment archive's symbols for evidence that initialization bypasses
-//! SPDK's log.
+//! SPDK's log, and checks the disassembly of the ENA driver's two queue
+//! release functions for a branch on a 64-bit zero test.
 //!
 //! The plan links every SPDK and DPDK archive whole, from libdpdk's libdir,
 //! in the order the metadata reports, and links only system libraries
@@ -450,5 +451,99 @@ pub fn check_env_init_log(archive: &Path, symbols: &str) -> Result<(), String> {
             archive.display()
         )),
         Some((_, false)) => Ok(()),
+    }
+}
+
+/// Checks `listing`, the `objdump --disassemble --no-show-raw-insn` listing
+/// of the install's `librte_net_ena.a` at `archive`. The listing must hold at
+/// least one body of `ena_rx_queue_release` and of `ena_tx_queue_release`,
+/// and each body must contain a sequence that [`branches_on_zero`] matches. A
+/// match is evidence of the `if (!ring) return;` guard of
+/// `native/patches/0002-ena-skip-null-queue-release.patch`.
+///
+/// # Errors
+///
+/// Each error names `archive` and the affected function.
+pub fn check_ena_queue_release(archive: &Path, listing: &str) -> Result<(), String> {
+    for function in ["ena_rx_queue_release", "ena_tx_queue_release"] {
+        let opening = std::format!(" <{function}>:");
+        let mut bodies = 0_usize;
+        let mut lines = listing.lines();
+        while let Some(line) = lines.next() {
+            if !line.ends_with(&opening) {
+                continue;
+            }
+            bodies += 1;
+            let body: Vec<&str> = lines.by_ref().take_while(|line| !line.is_empty()).collect();
+            let behind = body.iter().skip(1).chain(core::iter::once(&""));
+            let mut pairs = body.iter().zip(behind);
+            if !pairs.any(|(instruction, next)| branches_on_zero(instruction, next)) {
+                return Err(std::format!(
+                    "{}'s {function} holds no branch on a 64-bit zero test, the null test of a \
+                     queue slot that 0002-ena-skip-null-queue-release.patch adds, so the close \
+                     of a port that holds a null slot reads through a null pointer; rebuild \
+                     with crates/spdk-sys/native/install.sh",
+                    archive.display()
+                ));
+            }
+        }
+        if bodies == 0 {
+            return Err(std::format!("{} defines no {function}", archive.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `instruction` and `next`, two adjacent lines of an `objdump
+/// --disassemble --no-show-raw-insn` listing, match one of these forms:
+///
+/// - AArch64: `cbz` or `cbnz` of an `x` register, or `cmp` of an `x`
+///   register with `#0x0` when `next` is `b.eq` or `b.ne`.
+/// - x86-64 in AT&T syntax, when `next` is `je` or `jne`: `test` of a 64-bit
+///   register with itself, `cmp` of `$0x0` with a 64-bit register, or `cmpq`
+///   of `$0x0` with a memory operand.
+fn branches_on_zero(instruction: &str, next: &str) -> bool {
+    let (mnemonic, operands) = decoded(instruction);
+    let (branch, _) = decoded(next);
+    let wide = |register: &str| {
+        let name = register.strip_prefix("%r").unwrap_or_default();
+        [
+            "ax", "bx", "cx", "dx", "si", "di", "bp", "sp", "8", "9", "10", "11", "12", "13", "14",
+            "15",
+        ]
+        .contains(&name)
+    };
+    let numbered = |register: &str| {
+        let number = register.strip_prefix('x').unwrap_or_default();
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let (first, second) = match operands.split_once(',') {
+        Some((first, second)) => (first.trim(), second.trim()),
+        None => (operands, ""),
+    };
+    match mnemonic {
+        "cbz" | "cbnz" => numbered(first),
+        "cmp" if matches!(branch, "b.eq" | "b.ne") => numbered(first) && second == "#0x0",
+        "test" if matches!(branch, "je" | "jne") => first == second && wide(first),
+        "cmp" if matches!(branch, "je" | "jne") => first == "$0x0" && wide(second),
+        "cmpq" if matches!(branch, "je" | "jne") => first == "$0x0" && !second.is_empty(),
+        _ => false,
+    }
+}
+
+/// The mnemonic and operands of `line`, an instruction line of an `objdump`
+/// listing.
+fn decoded(line: &str) -> (&str, &str) {
+    let Some((address, instruction)) = line.split_once(':') else {
+        return ("", "");
+    };
+    let address = address.trim();
+    if address.is_empty() || !address.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return ("", "");
+    }
+    let instruction = instruction.trim();
+    match instruction.split_once(char::is_whitespace) {
+        Some((mnemonic, operands)) => (mnemonic, operands.trim()),
+        None => (instruction, ""),
     }
 }
