@@ -391,8 +391,8 @@ impl<'p> Side<'p> {
 }
 
 /// The refusal of [`take`] on a trial behind the run's first whose first Report shows nobody holding.
-const UNFENCED: &str = "the first Report shows nobody holding behind a trial this run recorded: no issuer \
-                        holds the reservation or has fenced, and the side takes nothing";
+const UNFENCED: &str = "the first Report shows nobody holding behind a trial this run recorded, where the \
+                        issuer was to hold: the side takes nothing";
 
 /// The holder's first step of a trial: it reads the table and takes the reservation, by an Acquire where nobody
 /// holds and by the hand-back where `issuer` holds, a Preempt-and-Abort of the issuer's key with no write
@@ -401,9 +401,9 @@ const UNFENCED: &str = "the first Report shows nobody holding behind a trial thi
 /// fence left, and a form that starts under a reservation its pair holds opens its medium by [`held`] alone.
 ///
 /// The Acquire is the run's first trial's alone. Where the side's record already holds a trial of this run, the
-/// table a trial starts from is the one the issuer's fence left, so a first Report that shows nobody holding
-/// there shows that no issuer holds the reservation or has fenced: the step is refused at that Report, with no
-/// reservation command and no write behind it, and the trial reads `failure`.
+/// table a trial starts from is the one the issuer's fence left, which shows the issuer holding. A first
+/// Report that shows nobody holding there is not that table, whatever cleared it: the step is refused at that
+/// Report, with no reservation command and no write behind it, and the trial reads `failure`.
 ///
 /// # Errors
 ///
@@ -450,9 +450,10 @@ pub(super) fn held<D: Disk>(
 }
 
 /// Keeps the trial's writes going, round by round, until `done` holds, and says `READY` behind the first write
-/// that ended with success. It lets the device move only behind a round that took no terminal: a round's poll
-/// is what hands the device the writes the round before set up, so a round that took a terminal is followed at
-/// once, and the first round runs ahead of the first wait.
+/// that ended with success. It lets the device move behind a round that took no terminal, and ahead of a round
+/// that tries a refused submit again ([`Writer::retries`]): a round's poll is what hands the device the writes
+/// the round before set up, so any other round that took a terminal is followed at once, and the first round
+/// runs ahead of the first wait.
 ///
 /// `deadline` is a reading of the side's clock, which the caller forms. The clock is read ahead of each round,
 /// behind the wait where one stands ahead of it, and a round's poll is admitted only where that reading is no
@@ -473,7 +474,7 @@ pub(super) fn write_until<'a, D: Disk>(
     let (pace, trial) = (side.steps.pace, writer.trial());
     let mut took = 1;
     while !done(writer) {
-        if took == 0 {
+        if took == 0 || writer.retries() {
             pace.turn();
         }
         if pace.now() > deadline {

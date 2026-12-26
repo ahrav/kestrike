@@ -443,6 +443,13 @@ impl Writer {
         fault.map_or(Ok(took), Err)
     }
 
+    /// Whether the round before left an open writer with no write in flight behind a submit the table refused,
+    /// so that the next round tries the units again. The writer's loop lets a turn pass ahead of that round,
+    /// also where the round before took a terminal.
+    pub(super) fn retries(&self) -> bool {
+        !self.closed && self.refused > 0
+    }
+
     /// Why a writer the fence has yet to meet sets up no further write, in words: the trial's budget is spent, or
     /// no write is in flight and the table took none. A writer that set up no write, or whose newest write
     /// ended, has nothing that a later round changes and faults at once. One whose newest write the table

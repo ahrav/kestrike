@@ -401,8 +401,10 @@ fn a_writer_whose_submit_the_table_refused_tries_again_a_turn_later_eight_times_
         device.refuse_next(full);
         *rig.pace.script.borrow_mut() = Box::new(move |now| {
             if every {
-                // The queue of scripted refusals is topped up: a refusal that finds it full is not needed.
-                let _ = device.try_refuse_next(full);
+                // The queue of scripted refusals is topped up, each refusal with a code of its own: a refusal
+                // that finds the queue full is not needed.
+                let code = Some((now / MS) as i32);
+                let _ = device.try_refuse_next(SubmitRefusal { code, ..full });
             }
             let ready = device.ready(Stage::Execute);
             if let (false, true, Some(&write)) = (fenced, now > 20 * MS, ready.first()) {
@@ -426,10 +428,12 @@ fn a_writer_whose_submit_the_table_refused_tries_again_a_turn_later_eight_times_
             let fault = trial.fault.as_deref().expect("the last refusal");
             let cause =
                 "no write is in flight and the table took none; the newest write: Some((Some(";
+            let newest = writer.writes[8].refusal.expect("the ninth refusal");
             assert!(
-                fault.starts_with(cause) && fault.contains("QueueFull"),
+                fault.starts_with(cause) && fault.contains(&format!("{newest:?}")),
                 "{fault}"
             );
+            assert_ne!(writer.writes[7].refusal, Some(newest), "told apart");
             assert_eq!((trial.word(), rig.said().as_str()), (Word::Failure, ""));
             continue;
         }
@@ -446,6 +450,46 @@ fn a_writer_whose_submit_the_table_refused_tries_again_a_turn_later_eight_times_
         assert_eq!(trial.word(), Word::Counted);
         assert_eq!(rig.said(), "READY other-keys 0\n");
     }
+}
+
+/// The retries are counted on end, and each stands a turn later, also behind a refused refill. At depth one
+/// the device takes the trial's writes and ends each with success. Twice it then refuses eight submits on end:
+/// the refill in the round that took a terminal, and seven retries. The eighth retry is taken each time, and
+/// a later write meets the fence. The trial holds sixteen refused writes, more than the bound of one run of
+/// refusals, each of the fourteen retries a turn behind the refusal before it, and it reads `counted`.
+#[test]
+fn a_refused_refill_is_tried_again_a_turn_later_and_a_taken_write_starts_the_count_anew() {
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    };
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut table = rig.table(holder, 1);
+    let (device, mut fenced) = (rig.pace.devices[0].clone(), false);
+    *rig.pace.script.borrow_mut() = Box::new(move |now| {
+        if now == 3 * MS || now == 15 * MS {
+            (0..8).for_each(|_| device.refuse_next(full));
+        }
+        let ready = device.ready(Stage::Execute);
+        if let (false, true, Some(&write)) = (fenced, now > 30 * MS, ready.first()) {
+            device.fault(write, Fault::Status(status(PREEMPT_ABORTED)));
+            fenced = true;
+        }
+    });
+    let trial = hold(&mut side, &mut table, &rig.arenas[0], (0, 1), pair(2));
+    let writer = trial.writes.as_ref().unwrap();
+    let refused = writer
+        .writes
+        .iter()
+        .filter(|write| write.class() == Class::Unsubmitted);
+    let refused: Vec<u64> = refused.map(|write| write.dispatched).collect();
+    let gaps = refused.windows(2).filter(|pair| pair[1] - pair[0] == MS);
+    assert_eq!((refused.len(), gaps.count()), (16, 14), "{refused:?}");
+    assert_eq!(
+        (trial.fault.as_deref(), trial.word()),
+        (None, Word::Counted)
+    );
 }
 
 /// A clock whose every reading is one later than the reading before.

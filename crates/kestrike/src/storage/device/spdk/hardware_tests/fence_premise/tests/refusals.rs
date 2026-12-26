@@ -839,7 +839,7 @@ fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
 
 /// The hand-back's control, with no issuer: a trial behind the run's first whose first Report shows nobody
 /// holding is refused at that Report. Both fences are scripted as the device's answers alone: the writes at the
-/// device end with the preempt's abort status, the table is cleared, as where no issuer holds or has fenced,
+/// device end with the preempt's abort status, the table is cleared, so that nobody holds at the next Report,
 /// and the word on the trial stands in the record directory, so the holder is admitted to its second trial.
 /// That trial takes nothing: its one command is its first Report, it sets up no write, its line holds the
 /// refusal and reads `failure`, and the side ends at a status other than 0. A step that answered the empty
@@ -890,8 +890,8 @@ fn a_trial_behind_the_first_that_meets_a_table_nobody_holds_is_refused_at_its_fi
         (&first["word"], &admitted["admitted"]["trial"]),
         (&json!("counted"), &json!(1))
     );
-    let refusal = "the first Report shows nobody holding behind a trial this run recorded: no issuer holds \
-                   the reservation or has fenced, and the side takes nothing";
+    let refusal = "the first Report shows nobody holding behind a trial this run recorded, where the issuer \
+                   was to hold: the side takes nothing";
     assert_eq!(
         (&second["word"], &second["fault"]),
         (&json!("failure"), &json!(refusal))
