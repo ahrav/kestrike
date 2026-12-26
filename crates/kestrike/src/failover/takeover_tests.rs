@@ -4606,7 +4606,7 @@ fn unnamed() -> ShardRecord {
 /// The rows of a record replaced at the takeover's own tenure that no writer of the tree leaves: the first
 /// record, the replacement, and whether `Record::succeeds` alone admits the replacement after the record the
 /// compare-and-swap committed.
-fn replaced_rows() -> [(ShardRecord, Replace, bool); 4] {
+fn replaced_rows() -> [(ShardRecord, Replace, bool); 5] {
     [
         (shard_record(), restart_tests::one_page_fewer, false),
         (
@@ -4616,6 +4616,7 @@ fn replaced_rows() -> [(ShardRecord, Replace, bool); 4] {
         ),
         (unnamed(), restart_tests::suffix_only, true),
         (shard_record(), restart_tests::past_the_limit, true),
+        (shard_record(), restart_tests::own_suffix, true),
     ]
 }
 
@@ -4698,14 +4699,16 @@ fn control_the_same_takeover_over_a_record_the_layout_holds_completes() {
 
 /// The takeover holds the shard record of its last tenure read, the one its completion fences and reads the warm
 /// source from, to the record its own compare-and-swap committed. A record put in place at the takeover's own
-/// tenure behind that write refuses in four rows, each of which the last read's judgment of the layout and the
+/// tenure behind that write refuses in five rows, each of which the last read's judgment of the layout and the
 /// page cap passes: row 0 lowers the page count from two to one and row 1 is the record in single-reach form,
 /// which refuse as a failed record read under the successor rule's `Pages` and `Tenure`; row 2 names one suffix of
 /// the takeover's own session and no checkpoint, and row 3 a later checkpoint with a suffix of that session ending
 /// one past the journal's bound, which the successor rule alone admits and step 1's checks refuse `SuffixOnly` and
-/// `PastLimit`. Each refusal names the own tenure as the recovery hint, so the next step is C's same-host restart,
-/// follows Report #2 with no further command and leaves both coverage pages at the fence they were seeded with;
-/// page 1 is read by its index, since the lowered count names one page.
+/// `PastLimit`; row 4 keeps the named checkpoint and appends one suffix of the takeover's own session inside the
+/// bound, behind the predecessor's, which the successor rule and step 1's checks admit and the last read refuses
+/// as a failed record read under the rule's `Ancestry`. Each refusal names the own tenure as the recovery hint, so
+/// the next step is C's same-host restart, follows Report #2 with no further command and leaves both coverage
+/// pages at the fence they were seeded with; page 1 is read by its index, since the lowered count names one page.
 #[test]
 fn a_takeover_holds_its_last_read_to_the_record_its_compare_and_swap_committed() {
     use crate::failover::records::SuccessorRule;
@@ -4715,6 +4718,7 @@ fn a_takeover_holds_its_last_read_to_the_record_its_compare_and_swap_committed()
         successor(SuccessorRule::Tenure),
         Check::SuffixOnly,
         Check::PastLimit(restart_tests::past_limit(5)),
+        successor(SuccessorRule::Ancestry),
     ];
     let unfenced = restart_tests::both_fences(&restart_tests::store(shard_record(), with_c()));
     for (at, ((first, replace, admitted), check)) in

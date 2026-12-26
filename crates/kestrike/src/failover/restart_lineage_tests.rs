@@ -3,9 +3,9 @@
 
 use super::tests::{
     ARM, Card, Fault, Plant, below_the_empty_page, both_fences, fences, holder, host,
-    named_later_at, named_later_of, one_page_fewer, own, past_limit, past_the_limit, refused_at,
-    restart, sample, shard_now, shard_record, standby_host, standby_pair, store as seeded,
-    suffix_only, volume_id, volume_record, with_plant, with_standby, writes,
+    named_later_at, named_later_of, one_page_fewer, own, own_suffix, past_limit, past_the_limit,
+    refused_at, restart, sample, shard_now, shard_record, standby_host, standby_pair,
+    store as seeded, suffix_only, volume_id, volume_record, with_plant, with_standby, writes,
 };
 use super::*;
 use crate::failover::records::{RecordedPair, VolumeState};
@@ -641,12 +641,13 @@ fn control_the_same_lineage_restart_over_a_record_the_layout_holds_completes() {
 /// The rows of a record replaced at the arm's bumped tenure that no writer of the tree leaves: the first record,
 /// the replacement, and whether `Record::succeeds` alone admits the replacement after the record the bump
 /// committed.
-fn replaced_rows() -> [(ShardRecord, Replace, bool); 4] {
+fn replaced_rows() -> [(ShardRecord, Replace, bool); 5] {
     [
         (named(), one_page_fewer, false),
         (named(), instance_reach, false),
         (shard_record(5), suffix_only, true),
         (named(), past_the_limit, true),
+        (named(), own_suffix, true),
     ]
 }
 
@@ -660,14 +661,16 @@ fn bumped_over(first: ShardRecord) -> ShardRecord {
 
 /// The lineage arm holds the shard record of its last read, the one its completion fences and reads the warm
 /// source from, to the record its own bump committed. A record put in place at the bumped tenure behind that bump
-/// refuses in four rows, each of which the last read's judgment of the layout and the page cap passes: row 0
+/// refuses in five rows, each of which the last read's judgment of the layout and the page cap passes: row 0
 /// lowers the page count from two to one and row 1 is the record in single-reach form, which refuse as the arm's
 /// failed reread under the successor rule's `Pages` and `Tenure`; row 2 names one suffix of the arm's own session
 /// and no checkpoint, and row 3 a later checkpoint with a suffix of that session ending one past the journal's
 /// bound, which the successor rule alone admits and the arm refuses as its confirmation of `SuffixOnly` and of
-/// `PastLimit`, since neither carries a recovery hint alone. Each refusal holds with no flip and the bumped tenure
-/// as the recovery hint, follows Report #2 with no further command and leaves both coverage pages at the fence
-/// they were seeded with; page 1 is read by its index, since the lowered count names one page.
+/// `PastLimit`, since neither carries a recovery hint alone; row 4 keeps the named checkpoint and appends one
+/// suffix of the arm's own session inside the bound, which the successor rule and step 1's checks admit and the
+/// arm refuses as its failed reread under the rule's `Ancestry`. Each refusal holds with no flip and the bumped
+/// tenure as the recovery hint, follows Report #2 with no further command and leaves both coverage pages at the
+/// fence they were seeded with; page 1 is read by its index, since the lowered count names one page.
 #[test]
 fn a_lineage_restart_holds_its_last_read_to_the_record_its_bump_committed() {
     use crate::failover::records::{Record, SuccessorRule};
@@ -678,6 +681,7 @@ fn a_lineage_restart_holds_its_last_read_to_the_record_its_bump_committed() {
         reread(SuccessorRule::Tenure),
         confirmed(Check::SuffixOnly),
         confirmed(Check::PastLimit(past_limit(6))),
+        reread(SuccessorRule::Ancestry),
     ];
     let unfenced = both_fences(&seeded(named(), handed()));
     for (at, ((first, replace, admitted), check)) in

@@ -265,6 +265,26 @@ pub(crate) fn past_the_limit(record: ShardRecord) -> ShardRecord {
     }
 }
 
+/// `record`, which names a checkpoint, with one suffix of its own tenure's session appended: the suffix starts
+/// where `record`'s last suffix ends, or at the cut where `record` names none, and ends two LSNs later, far below
+/// the bound of `ShardRecord::within_limit`. `Record::succeeds` admits it after `record`, as it admits the first
+/// suffix a serving tenure records.
+pub(crate) fn own_suffix(record: ShardRecord) -> ShardRecord {
+    assert!(record.checkpoint.is_some());
+    let mut chain = record.ancestry.as_slice().to_vec();
+    let start = chain.last().map_or(record.cut, |last| last.end);
+    chain.push(crate::failover::records::Suffix {
+        session: own_session(&record),
+        start,
+        certified: start + 2,
+        end: start + 2,
+    });
+    ShardRecord {
+        ancestry: crate::failover::records::Ancestry::new(&chain).unwrap(),
+        ..record
+    }
+}
+
 /// The fence of each of the fixture shard's two coverage pages, each read by its own index from the store's
 /// committed state. [`fences`] takes its page count from the stored shard record, so it reads no page past a count
 /// that a replaced record lowered.
