@@ -2185,7 +2185,11 @@ fn a_fresh_sequence_over_a_function_its_connect_refuses_ends_at_its_admission_wi
                     !matches!(released, Release::Driver(_)),
                     "{case}: no driver was attached"
                 );
-                attached().remove(&bdf);
+                assert_eq!(
+                    attached().remove(&bdf),
+                    held,
+                    "{case}: the refused admission left the registry's entry for the address as it stood"
+                );
             }
             None => {
                 let (bumped, attempts) = stored();
@@ -2996,6 +3000,77 @@ fn the_fresh_admission_refuses_a_mapping_its_connect_refuses_on_the_build_or_the
         Err(SpdkAttachError::Identity(IdentityPart::SerialRule)),
         "the admission refuses the recorded serial ahead of its token"
     );
+}
+
+#[test]
+fn the_fresh_admission_refuses_a_recorded_geometry_that_no_attach_accepts_ahead_of_its_token() {
+    use super::connect::admit_fresh;
+    use crate::bind::authority_tests::{Placement, owner_setup};
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    let bdf = "0000:5e:1f.0";
+    let setup = owner_setup();
+    let remap = |geometry: Option<(u32, u64)>| {
+        let mut mappings = setup.lock.mappings().unwrap();
+        let nvme = mappings.nvme.as_mut().unwrap();
+        (nvme.kind, nvme.pci, nvme.bdf) = (DeviceKind::Hdd, (0x1d0f, 0x8061), bdf.into());
+        if let Some((sector_size, capacity)) = geometry {
+            (nvme.sector_size, nvme.capacity) = (sector_size, capacity);
+        }
+        mappings.write(&setup.state.join("mappings")).unwrap();
+    };
+    remap(None);
+    bind_driver(setup.host(), bdf, crate::bind::VFIO);
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    let admit = || {
+        admit_fresh(
+            setup.host(),
+            &setup.lock,
+            &Placement,
+            CONFIG,
+            Reach::Attached,
+        )
+        .map(drop)
+    };
+    assert_eq!(
+        admit(),
+        Ok(()),
+        "control: the mapping's own geometry is admitted"
+    );
+    let own = setup.lock.mappings().unwrap().nvme.unwrap();
+    let (sector, capacity) = (own.sector_size, own.capacity);
+    let refused = [
+        ("a sector below 512 bytes", (256, capacity)),
+        (
+            "a sector that does not divide the I/O unit",
+            (1536, 1536 * 4096),
+        ),
+        ("a capacity below one I/O unit", (512, 2048)),
+        (
+            "a capacity that is no multiple of the sector",
+            (sector, capacity + 1),
+        ),
+    ];
+    for (case, geometry) in refused {
+        remap(Some(geometry));
+        let entry = setup.lock.mappings().unwrap().nvme.unwrap();
+        assert!(
+            !super::checks::recorded_geometry(&entry),
+            "premise: {case} is a geometry no attach accepts: {geometry:?}"
+        );
+        assert_eq!(
+            super::checks::recorded_identity(&entry).map(drop),
+            Ok(()),
+            "premise: {case}: the entry passes the admission's other checks"
+        );
+        assert_eq!(
+            admit(),
+            Err(SpdkAttachError::Authority(AdmissionError::Unattached)),
+            "{case}: the admission refuses as the persist's check does and issues no token"
+        );
+    }
+    remap(Some((sector, capacity)));
+    assert_eq!(admit(), Ok(()), "the own geometry is admitted again");
 }
 
 fn restart_crosses(

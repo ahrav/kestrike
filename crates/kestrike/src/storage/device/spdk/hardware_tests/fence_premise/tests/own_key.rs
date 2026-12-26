@@ -4,9 +4,10 @@
 //! writes in flight at the fence as the device's answers, and a case that orders a write's end against the
 //! fence's withholds the fence's completion until its script lets it go. Which status a device returns for
 //! its sender's own writes at a preempt of the sender's own key is read on the bound volume alone.
-//! The last two cases hold the admission of the recorded pair, which the own key's case and the restart's case
+//! The last cases hold the admission of the recorded pair, which the own key's case and the restart's case
 //! take at their start, over an owner lock's scratch state directory, a host double and a stand-in for the
-//! attach.
+//! attach, and the order of that check and the environment's start, over a stand-in for the start and over the
+//! text of the two cases.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -16,7 +17,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::super::super::cell::tools::hex;
-use super::super::cases::{own_key, recorded_pair};
+use super::super::cases::{own_key, recorded_pair, start_behind};
 use super::super::issue::Fence;
 use super::super::own_key::{fencing, recorded, trial};
 use super::super::pace::Pace;
@@ -1724,23 +1725,27 @@ fn a_poll_admitted_at_the_collections_bound_keeps_its_terminals_where_it_returns
 }
 
 /// The admission of the recorded pair over `setup`'s owner lock and host double, with a stand-in for the
-/// attach behind it: the stand-in runs only under an admitted pair, as the bring-up of the own key's case
-/// and of the restart's case does, and keeps each pair it is called with. Returns what the admission gave
-/// and the pairs the stand-in was called with.
+/// attach behind it: the stand-in runs only under the pair of what the admission gave, as the bring-up of the
+/// own key's case and of the restart's case does, and keeps each pair it is called with. Returns the pair the
+/// admission gave, or its refusal, and the pairs the stand-in was called with.
 fn admitted(setup: &Setup) -> (Result<Pair, String>, Vec<Pair>) {
     let mut connected = Vec::new();
-    let admitted = recorded_pair(&setup.lock, setup.host()).inspect(|own| connected.push(*own));
+    let admitted = recorded_pair(&setup.lock, setup.host())
+        .map(|recorded| recorded.pair())
+        .inspect(|own| connected.push(*own));
     (admitted, connected)
 }
 
-/// A local record of another instance, and one of another volume, is refused with nothing connected. The
-/// owner lock's state directory holds a mappings file that names the sample instance and volume, and the
-/// host double shows that instance. Its local record is replaced by a record whose binding names another
-/// instance, and in a second directory by one whose binding names another volume. Each reads, and holds a
-/// pair of its own, which a case that took its pair from the record as it reads would attach under. The
-/// admission refuses each with the owner lock's `Binding`, and the stand-in for the attach is not called.
-#[test]
-fn a_local_record_of_another_instance_or_volume_is_refused_with_nothing_connected() {
+/// The helper's words for a record the owner lock's restart admission refuses with `Binding`.
+const UNADMITTED: &str =
+    "the host's mappings do not admit the local record: Binding; nothing is attached";
+
+/// Two setups whose local record the mappings do not admit, each with its name. The owner lock's state
+/// directory holds a mappings file that names the sample instance and volume, and the host double shows that
+/// instance. Its local record is replaced by a record whose binding names another instance, and in the second
+/// setup by one whose binding names another volume. Each reads, and holds a pair of its own, which a case that
+/// took its pair from the record as it reads would attach under.
+fn elsewhere() -> [(&'static str, Setup); 2] {
     type Rewrite = (&'static str, fn(&mut Binding));
     let foreign: [Rewrite; 2] = [
         ("another instance", |binding| {
@@ -1750,7 +1755,7 @@ fn a_local_record_of_another_instance_or_volume_is_refused_with_nothing_connecte
             binding.volume = "vol-0fedcba9876543210".into();
         }),
     ];
-    for (name, rewrite) in foreign {
+    foreign.map(|(name, rewrite)| {
         let mut setup = Setup::new();
         let mut binding = record().binding().clone();
         rewrite(&mut binding);
@@ -1763,11 +1768,19 @@ fn a_local_record_of_another_instance_or_volume_is_refused_with_nothing_connecte
             "{name}: the record reads, with a pair of its own"
         );
         assert_ne!(elsewhere.pair(), record().pair(), "{name}");
-        let refusal =
-            "the host's mappings do not admit the local record: Binding; nothing is attached";
+        (name, setup)
+    })
+}
+
+/// A local record of another instance, and one of another volume, is refused with nothing connected. Each
+/// record of [`elsewhere`] reads and holds a pair of its own. The
+/// admission refuses each with the owner lock's `Binding`, and the stand-in for the attach is not called.
+#[test]
+fn a_local_record_of_another_instance_or_volume_is_refused_with_nothing_connected() {
+    for (name, setup) in elsewhere() {
         assert_eq!(
             admitted(&setup),
-            (Err(refusal.to_owned()), Vec::new()),
+            (Err(UNADMITTED.to_owned()), Vec::new()),
             "{name}: a pair taken from a record the mappings do not admit"
         );
     }
@@ -1776,10 +1789,97 @@ fn a_local_record_of_another_instance_or_volume_is_refused_with_nothing_connecte
 /// A local record that the host's mappings admit gives the pair the case attaches under. The state
 /// directory's local record names the instance the host double shows and the volume of the mappings file's
 /// device entry: the admission gives that record's pair, and the stand-in for the attach is called once,
-/// with that pair.
+/// with that pair. What the admission hands the case holds that pair with what it was admitted on: the sample
+/// record whole, and the device entry of the sample mappings file.
 #[test]
 fn a_local_record_the_mappings_admit_gives_the_pair_the_case_attaches_under() {
     let setup = Setup::new();
     let own = record().pair();
     assert_eq!(admitted(&setup), (Ok(own), vec![own]));
+    let recorded = recorded_pair(&setup.lock, setup.host()).expect("an admitted record");
+    let entry = crate::bind::mappings_tests::sample(None).nvme;
+    assert_eq!(
+        (recorded.record(), Some(recorded.mapped())),
+        (&record(), entry.as_ref())
+    );
+}
+
+/// The start of a case that attaches under the recorded pair, over `setup`'s owner lock and host double: the
+/// check of the local record through `start_behind`, as the own key's case runs it, with a stand-in for the
+/// environment's start that counts its calls; the restart's check goes on to the enrollment of the admitted
+/// record. Returns the pair the check admitted, or its refusal, and the stand-in's count.
+fn begun(setup: &Setup) -> (Result<Pair, String>, usize) {
+    let starts = Cell::new(0);
+    let behind = start_behind(
+        || recorded_pair(&setup.lock, setup.host()),
+        || starts.set(starts.get() + 1),
+    );
+    (behind.map(|(recorded, ())| recorded.pair()), starts.get())
+}
+
+/// A local record that the admission refuses starts no environment. Each record of [`elsewhere`] is refused in
+/// the helper's words, and the stand-in for the environment's start is not called: the case ends with its
+/// owner lock taken and nothing of the mapped function opened. A start that initialized the environment ahead
+/// of its check, as `bound` followed by the check does, calls the stand-in once.
+#[test]
+fn a_local_record_the_admission_refuses_starts_no_environment() {
+    for (name, setup) in elsewhere() {
+        assert_eq!(
+            begun(&setup),
+            (Err(UNADMITTED.to_owned()), 0),
+            "{name}: an environment started over a record the mappings do not admit"
+        );
+    }
+}
+
+/// A local record that the mappings admit starts the environment once, behind the check: the start returns the
+/// sample record's pair, and the stand-in for the environment's start is called once. A check that refused
+/// every record, under which the case above holds as well, gives a refusal here and no start.
+#[test]
+fn a_local_record_the_mappings_admit_starts_the_environment_once() {
+    assert_eq!(begun(&Setup::new()), (Ok(record().pair()), 1));
+}
+
+/// The own key's case and the restart's case start their environment through their check alone. No device
+/// runs either body here, so their text is read: neither file calls `bound`, which starts the environment
+/// ahead of any check; each calls `start_behind` once, the check of the recorded pair once and the
+/// environment's start once; and each file's one call of `start_behind` reads whole, white space apart, as
+/// the call held here for it. The own key's call takes the check of the recorded pair and the environment's
+/// start. The restart's takes a check that hands on the recorded pair's refusal by its `?` and then enrolls
+/// the admitted record, and the environment's start behind that check. A body that kept `bound` ahead of its
+/// check, one that called the start outside `start_behind`, an own key's body whose check wrapped the recorded
+/// pair's result so that it refuses nothing, and a `restart` that enrolled below the call, behind the
+/// environment's start, would each pass the two cases above and are refused here.
+#[test]
+fn the_cases_under_the_recorded_pair_start_their_environment_through_their_check_alone() {
+    let cases = [
+        (
+            "cases/own_key.rs",
+            include_str!("../cases/own_key.rs"),
+            "start_behind(|| recorded_pair(&lock, &host), || started(&mappings))",
+        ),
+        (
+            "cases/restart_form.rs",
+            include_str!("../cases/restart_form.rs"),
+            "start_behind(|| { let recorded = recorded_pair(&lock, &host)?; \
+             enrolled(recorded.record().clone(), limits) }, || started(&mappings))",
+        ),
+    ];
+    // A text with its white space out, and with it the comma that rustfmt puts behind the last argument of a
+    // call it breaks over lines, so a call reads the same on one line and on several.
+    let flat = |text: &str| {
+        text.split_whitespace()
+            .collect::<String>()
+            .replace(",)", ")")
+    };
+    for (file, text, call) in cases {
+        assert_eq!(text.matches("bound(").count(), 0, "{file} calls `bound`");
+        for word in ["start_behind(", "recorded_pair(", "started("] {
+            assert_eq!(text.matches(word).count(), 1, "{file}: {word}");
+        }
+        assert!(
+            flat(text).contains(&flat(call)),
+            "{file}: its one call of `start_behind` is not, white space apart, `{call}`"
+        );
+    }
 }
