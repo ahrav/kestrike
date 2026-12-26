@@ -1492,6 +1492,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         (Some(State::Held), Some(Reason::Inventory)),
         (Some(State::Held), Some(Reason::OperatorHold)),
         (Some(State::Halted), Some(Reason::ProgressUnverified)),
+        (Some(State::Halted), Some(Reason::Halted)),
         (Some(State::Done), None),
     ];
     for (state, reason) in legal {

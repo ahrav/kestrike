@@ -33,16 +33,25 @@ type Edit = (&'static [&'static str], Option<&'static str>);
 /// One change of a runbook: the one place of the first text reads the second.
 type Swap = (&'static str, &'static str);
 
-/// The Action item's two role slots written as two persons, the second on a continuation line
-/// of the item: the names are those of the whole item.
-const PERSONS: [Swap; 2] = [
+const UNBOUND: [Swap; 2] = [
     ("`{escalation_owner}` decides", "`ada` decides"),
     ("; `{approver}` rechecks", ";\n  `grace` rechecks"),
 ];
 
-/// The record handed to no role slot: the Action item of [`PERSONS`] names persons alone, and
-/// `handed_to` holds the role slots.
-const HANDED: Edit = (&["step11", "handed_to"], Some("[]"));
+const COMMANDS: Swap = (
+    "`{approver}` rechecks the",
+    "`{approver}` rechecks, by `Resume` or `Hold`, the",
+);
+
+const PHRASE: Swap = (
+    "`{approver}` rechecks the",
+    "`{approver}` rechecks, by a command that reads `TBD - BLOCKS EXECUTION`, the",
+);
+
+const APART: &str = r#"{"escalation_owner": ["ada"], "approver": ["grace"], "store_table": "t"}"#;
+const OVERLAP: &str = r#"{"escalation_owner": ["ada"], "approver": ["ada", "grace"]}"#;
+
+const UNBLOCKED: Edit = (&["steps", "4", "result"], Some(r#""holds""#));
 
 /// The mark on step 8's Effect item, beside the one on step 9's.
 const SECOND_MARK: Swap = (
@@ -120,6 +129,18 @@ impl Runbooks {
             .args(args);
         finished(spawn_with_input(&mut command, ""))
     }
+
+    fn operator_file(&self) -> String {
+        let file = self.repo.temp.join("operator.json");
+        file.to_str().expect("the scratch path is UTF-8").to_owned()
+    }
+
+    fn bound(&mut self, operator: &str, runbook: &str, record: &str, args: &[&str]) -> Run {
+        let file = self.operator_file();
+        fs::write(&file, operator).expect("the operator file is written");
+        let args = [args, &["--operator", &file]].concat();
+        self.checked(runbook, record, &args)
+    }
 }
 
 /// `refused` is the standard error of a run that ended with status 1 and printed no pass.
@@ -144,6 +165,7 @@ struct Row {
     runbook: &'static [Swap],
     record: &'static str,
     edits: &'static [Edit],
+    operator: Option<&'static str>,
     args: &'static [&'static str],
     code: i32,
     out: &'static str,
@@ -155,6 +177,7 @@ const STRICT: Row = Row {
     runbook: &[],
     record: FULL,
     edits: &[],
+    operator: None,
     args: &[],
     code: 0,
     out: "handed over\n",
@@ -174,45 +197,68 @@ const fn refusal(name: &'static str, edits: &'static [Edit], err: &'static [&'st
 }
 
 const SIGNED: &[&str] = &["step11", "signed_by"];
-const BOTH: &[Edit] = &[HANDED, (SIGNED, Some(r#"["grace", "ada"]"#))];
+const BOTH: &[Edit] = &[UNBLOCKED, (SIGNED, Some(r#"["grace", "ada"]"#))];
 const ALL_CLOSED: &str = "partial: closed 1, 2, 3, 4, 5, 6, 7, 8; in part none; open none\n";
 
 #[rustfmt::skip]
-const TABLE: [Row; 28] = [
+const TABLE: [Row; 37] = [
     STRICT,
     Row { name: "the full record under --partial", args: &["--partial"], out: ALL_CLOSED, ..STRICT },
-    refusal("an agent as the signer", &[(SIGNED, Some(r#"["relay-agent"]"#))], &[
-        "step 9: the signer `relay-agent` is no person the step's Action item names outside braces",
+    refusal("an agent as the signer, with no operator file", &[UNBLOCKED, (SIGNED, Some(r#"["relay-agent"]"#))], &[
+        "step 9: the signer `relay-agent` is no person: no operator file binds the step's role slots, and `--operator FILE` names one",
         "step 9 is signed by [relay-agent], and two different persons sign it or none does",
     ]),
-    refusal("role slots alone, signed by the slots' names", &[(SIGNED, Some(r#"["escalation_owner", "{approver}"]"#))], &[
-        "step 9: the signer `escalation_owner` is no person",
-        "step 9: the signer `{approver}` is no person",
+    refusal("two listed persons as the signers, with no operator file", BOTH, &[
+        "step 9: the signer `grace` is no person: no operator file binds",
+        "step 9: the signer `ada` is no person: no operator file binds",
     ]),
-    Row { runbook: &PERSONS, ..refusal("one signer", &[HANDED, (SIGNED, Some(r#"["grace"]"#))], &[
+    Row { operator: Some(APART), ..refusal("signed by the role slots' names", &[UNBLOCKED, (SIGNED, Some(r#"["escalation_owner", "{approver}"]"#))], &[
+        "step 9: the signer `escalation_owner` is no person the operator file",
+        "step 9: the signer `{approver}` is no person the operator file",
+    ]) },
+    Row { operator: Some(APART), ..refusal("one signer", &[UNBLOCKED, (SIGNED, Some(r#"["grace"]"#))], &[
         "step 9 is signed by [grace], and two different persons sign it or none does",
     ]) },
-    Row { runbook: &PERSONS, ..refusal("one person's name twice", &[HANDED, (SIGNED, Some(r#"["ada", "ada"]"#))], &[
+    Row { operator: Some(OVERLAP), ..refusal("one person listed for both role slots, signing twice", &[UNBLOCKED, (SIGNED, Some(r#"["ada", "ada"]"#))], &[
         "step 9 is signed by [ada, ada], and two different persons sign it or none does",
     ]) },
-    Row { runbook: &PERSONS, ..refusal("signers a letter's case or a blank from a person", &[HANDED, (SIGNED, Some(r#"["Ada", "grace "]"#))], &[
+    Row { operator: Some(r#"{"escalation_owner": ["ada", "lin"], "approver": ["grace"]}"#), ..refusal("two signers from one role slot's list, neither in the other's", &[UNBLOCKED, (SIGNED, Some(r#"["ada", "lin"]"#))], &[
+        "step 9: no signer is a person the operator file",
+    ]) },
+    Row { operator: Some(APART), ..refusal("signers a letter's case or a blank from a person", &[UNBLOCKED, (SIGNED, Some(r#"["Ada", "grace "]"#))], &[
         "step 9: the signer `Ada` is no person",
         "step 9: the signer `grace ` is no person",
     ]) },
-    Row { runbook: &PERSONS, ..refusal("signers a part of a person's name and a person's name in braces", &[HANDED, (SIGNED, Some(r#"["ad", "{grace}"]"#))], &[
+    Row { operator: Some(APART), ..refusal("signers a part of a person's name and a person's name in braces", &[UNBLOCKED, (SIGNED, Some(r#"["ad", "{grace}"]"#))], &[
         "step 9: the signer `ad` is no person",
         "step 9: the signer `{grace}` is no person",
     ]) },
-    Row { name: "two persons the Action item names, signed by both", runbook: &PERSONS, edits: BOTH, out: "two-person\n", ..STRICT },
-    Row { name: "two persons' signatures under --partial", runbook: &PERSONS, edits: BOTH, args: &["--partial"], out: ALL_CLOSED, ..STRICT },
-    Row { runbook: &PERSONS, record: PARTIAL, args: &["--partial"], ..refusal("two persons' signatures while steps ahead are not closed", BOTH, &[
+    Row { name: "two persons the operator file lists, one for each role slot, signed by both", operator: Some(APART), edits: BOTH, out: "two-person\n", ..STRICT },
+    Row { name: "two persons of lists that overlap, signed by both", operator: Some(OVERLAP), edits: BOTH, out: "two-person\n", ..STRICT },
+    Row { name: "two persons' signatures under --partial", operator: Some(APART), edits: BOTH, args: &["--partial"], out: ALL_CLOSED, ..STRICT },
+    Row { operator: Some(APART), record: PARTIAL, args: &["--partial"], ..refusal("two persons' signatures while steps ahead are not closed", &[(SIGNED, Some(r#"["grace", "ada"]"#))], &[
         "step 9 is signed while steps ahead of it are not closed: 2, 3, 4, 5, 6, 7, 8",
     ]) },
-    Row { runbook: &PERSONS, ..refusal("a record handed to the persons, who are no role slots", &[(&["step11", "handed_to"], Some(r#"["ada", "grace"]"#))], &[
-        "step 9 is handed to [ada, grace], and its Action item names the role slots []",
+    Row { operator: Some(APART), ..refusal("two persons' signatures over a step that reads blocked", &[(SIGNED, Some(r#"["grace", "ada"]"#))], &[
+        "step 9 is signed while steps ahead of it read `blocked`: 5",
     ]) },
+    Row { operator: Some(APART), args: &["--partial"], ..refusal("the same signatures over a blocked step under --partial", &[(SIGNED, Some(r#"["grace", "ada"]"#))], &[
+        "step 9 is signed while steps ahead of it read `blocked`: 5",
+    ]) },
+    Row { runbook: &[COMMANDS], operator: Some(APART), ..refusal("two command words of the Action item as the signers", &[UNBLOCKED, (SIGNED, Some(r#"["Resume", "Hold"]"#))], &[
+        "step 9: the signer `Resume` is no person the operator file",
+        "step 9: the signer `Hold` is no person the operator file",
+    ]) },
+    Row { name: "the blocking phrase in the Action item, signed by two listed persons", runbook: &[PHRASE], operator: Some(APART), edits: BOTH, out: "two-person\n", ..STRICT },
+    Row { name: "the blocking phrase in the Action item, unsigned", runbook: &[PHRASE], ..STRICT },
+    refusal("a record handed to the persons, who are no role slots", &[(&["step11", "handed_to"], Some(r#"["ada", "grace"]"#))], &[
+        "step 9 is handed to [ada, grace], and its Action item names the role slots [approver, escalation_owner]",
+    ]),
+    Row { name: "two names in backticks outside braces and no role slot", runbook: &UNBOUND, operator: Some(APART), edits: BOTH, code: 2, out: "", err: &[
+        "is unread: the Action item of step 9: it names no role slot",
+    ], ..STRICT },
     Row { name: "an Action item that names no one", runbook: &[("`{escalation_owner}` decides whether the change ships; `{approver}` rechecks", "one decides whether the change ships; another rechecks")], code: 2, out: "", err: &[
-        "is unread: the Action item of step 9: it names no role slot and no person",
+        "is unread: the Action item of step 9: it names no role slot",
     ], ..STRICT },
     Row { name: "names the page does not show, signed by both", runbook: &[("`{approver}` rechecks", "<span title=\"`relay-agent` `build-agent`\"></span>`{approver}` rechecks")], edits: &[(SIGNED, Some(r#"["relay-agent", "build-agent"]"#))], code: 2, out: "", err: &[
         "is unread: it holds a `<` that opens raw HTML",
@@ -263,7 +309,7 @@ const TABLE: [Row; 28] = [
     Row { args: &["--partial"], ..refusal("a signature member on a step ahead", &[(&["steps", "0", "signed_by"], Some("[]"))], &[
         "step 1 carries a signature member, and no step ahead of the marked step is signed",
     ]) },
-    Row { args: &["--partial"], ..refusal("a signer's name that holds a line feed", &[(SIGNED, Some(r#"["relay\nagent: handed over"]"#))], &[
+    Row { args: &["--partial"], ..refusal("a signer's name that holds a line feed", &[UNBLOCKED, (SIGNED, Some(r#"["relay\nagent: handed over"]"#))], &[
         r"step 9: the signer `relay\nagent: handed over` is no person",
         r"step 9 is signed by [relay\nagent: handed over], and two different persons",
     ]) },
@@ -278,7 +324,10 @@ fn each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_sign
             [] => row.record.to_owned(),
             edits => edited(row.record, edits),
         };
-        let run = scratch.checked(&runbook, &record, row.args);
+        let run = match row.operator {
+            Some(operator) => scratch.bound(operator, &runbook, &record, row.args),
+            None => scratch.checked(&runbook, &record, row.args),
+        };
         let name = row.name;
         assert_eq!(
             (run.code, run.stdout.as_str()),
@@ -305,34 +354,46 @@ fn each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_sign
 #[test]
 fn a_record_an_agent_signed_is_refused_by_the_signers_name() {
     let mut scratch = Runbooks::new("activation-records-agent");
-    let persons = swapped(RUNBOOK, &PERSONS);
-    let signed = passed(scratch.checked(&persons, &edited(FULL, BOTH), &[]));
+    let file = scratch.operator_file();
+    let signed = passed(scratch.bound(APART, RUNBOOK, &edited(FULL, BOTH), &[]));
     assert_eq!(signed, "two-person\n");
-    let planted = edited(FULL, &[HANDED, (SIGNED, Some(r#"["ada", "relay-agent"]"#))]);
-    let line =
-        "step 9: the signer `relay-agent` is no person the step's Action item names outside braces";
+    let planted = edited(
+        FULL,
+        &[UNBLOCKED, (SIGNED, Some(r#"["ada", "relay-agent"]"#))],
+    );
+    let reason = format!(
+        "is no person the operator file {file} lists for a role slot of the step's Action item"
+    );
+    let line = format!("step 9: the signer `relay-agent` {reason}");
     for args in [&[][..], &["--partial"]] {
-        let refusal = refused(scratch.checked(&persons, &planted, args));
+        let refusal = refused(scratch.bound(APART, RUNBOOK, &planted, args));
         assert_eq!(refusal, format!("activation-records: {line}\n"));
     }
     // The agent's name at the other places among the signers: ahead of the person, where the
     // same one line refuses it, and third behind both persons, where a second line counts the
     // signers. Every signer the record holds is read.
-    let ahead = edited(FULL, &[HANDED, (SIGNED, Some(r#"["relay-agent", "ada"]"#))]);
-    let third = [HANDED, (SIGNED, Some(r#"["ada", "grace", "relay-agent"]"#))];
+    let ahead = edited(
+        FULL,
+        &[UNBLOCKED, (SIGNED, Some(r#"["relay-agent", "ada"]"#))],
+    );
+    let third = [
+        UNBLOCKED,
+        (SIGNED, Some(r#"["ada", "grace", "relay-agent"]"#)),
+    ];
     let third = edited(FULL, &third);
     let counted = "step 9 is signed by [ada, grace, relay-agent], and two different persons sign it or none does";
     for args in [&[][..], &["--partial"]] {
-        let refusal = refused(scratch.checked(&persons, &ahead, args));
+        let refusal = refused(scratch.bound(APART, RUNBOOK, &ahead, args));
         assert_eq!(refusal, format!("activation-records: {line}\n"));
-        let refusal = refused(scratch.checked(&persons, &third, args));
+        let refusal = refused(scratch.bound(APART, RUNBOOK, &third, args));
         let lines = format!("activation-records: {line}\nactivation-records: {counted}\n");
         assert_eq!(refusal, lines);
     }
     // The agent's name on a record whose steps ahead are not all closed, as the partial record
     // is: `--partial` refuses it by the agent's name and by the steps that are not closed.
-    let early = [HANDED, (SIGNED, Some(r#"["ada", "relay-agent"]"#))];
-    let refusal = refused(scratch.checked(&persons, &edited(PARTIAL, &early), &["--partial"]));
+    let early = [(SIGNED, Some(r#"["ada", "relay-agent"]"#))];
+    let early = edited(PARTIAL, &early);
+    let refusal = refused(scratch.bound(APART, RUNBOOK, &early, &["--partial"]));
     let open = "step 9 is signed while steps ahead of it are not closed: 2, 3, 4, 5, 6, 7, 8";
     let lines = format!("activation-records: {line}\nactivation-records: {open}\n");
     assert_eq!(refusal, lines);
@@ -341,18 +402,21 @@ fn a_record_an_agent_signed_is_refused_by_the_signers_name() {
     assert_eq!(planted.matches("\"step11\"").count(), 1);
     let moved = planted.replace("\"step11\"", "\"step_11\"");
     for args in [&[][..], &["--partial"]] {
-        let refusal = refused(scratch.checked(&persons, &moved, args));
+        let refusal = refused(scratch.bound(APART, RUNBOOK, &moved, args));
         let line = "the record holds no member `step11` for the marked step 9";
         assert_eq!(refusal, format!("activation-records: {line}\n"));
     }
     // A signer's name of any length fills no stream: a line holds 1024 characters of its
     // sentence and the count of the rest.
-    let long = planted.replace("relay-agent", &"relay-agent".repeat(500));
-    let refusal = refused(scratch.checked(&persons, &long, &[]));
+    let name = "relay-agent".repeat(500);
+    let long = planted.replace("relay-agent", &name);
+    let refusal = refused(scratch.bound(APART, RUNBOOK, &long, &[]));
     let cut = "activation-records: step 9: the signer `relay-agentrelay-agent";
     assert!(refusal.starts_with(cut), "{refusal}");
+    let sentence = format!("step 9: the signer `{name}` {reason}");
+    let more = sentence.chars().count() - 1024;
     assert!(
-        refusal.ends_with(" ... (4554 characters more)\n"),
+        refusal.ends_with(&format!(" ... ({more} characters more)\n")),
         "{refusal}"
     );
     assert_eq!(refusal.lines().count(), 1);
@@ -573,19 +637,61 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
 #[test]
 fn a_replace_ref_changes_no_reading_of_the_stored_runbook() {
     let mut scratch = Runbooks::new("activation-records-replace");
-    let persons = swapped(RUNBOOK, &PERSONS);
+    let persons = swapped(RUNBOOK, &UNBOUND);
     let other = scratch.repo.commit(&[(PATH, persons.as_str())]);
     let replacement = scratch.repo.git(&["rev-parse", &format!("{other}:{PATH}")]);
     let stored = scratch.repo.blob(RUNBOOK.as_bytes());
     scratch.repo.git(&["replace", &stored, &replacement]);
     let shown = scratch.repo.git(&["cat-file", "blob", &stored]);
     assert_eq!(shown, persons.trim(), "Git by itself reads the replacement");
-    // Signed by the replacement's two persons: the stored runbook names role slots alone.
-    let refusal = refused(scratch.checked(RUNBOOK, &edited(FULL, BOTH), &[]));
-    for signer in ["grace", "ada"] {
-        let line = format!("step 9: the signer `{signer}` is no person the step's Action item");
-        assert!(refusal.contains(&line), "{refusal}");
+    scratch.commits.insert(persons.clone(), other);
+    let replaced = scratch.checked(&persons, FULL, &[]);
+    assert_eq!(replaced.code, Some(2), "{}", replaced.stderr);
+    assert!(
+        replaced.stderr.contains("it names no role slot"),
+        "{}",
+        replaced.stderr
+    );
+    let stored = passed(scratch.checked(RUNBOOK, FULL, &[]));
+    assert_eq!(stored, "handed over\n");
+}
+
+#[test]
+fn an_operator_file_that_binds_no_two_persons_is_unread_and_no_line_prints_a_value_of_it() {
+    let mut scratch = Runbooks::new("activation-records-operator");
+    let file = scratch.operator_file();
+    let signed = edited(FULL, BOTH);
+    #[rustfmt::skip]
+    let unread = [
+        (r#"{"escalation_owner": ["zed-9f3k"], "approver": "pager-7q2x"}"#, "the role `approver` is no such list"),
+        (r#"{"escalation_owner": ["zed-9f3k"], "approver": ["pager-7q2x", "pager-7q2x"]}"#, "the role `approver` is no such list"),
+        (r#"{"escalation_owner": ["zed-9f3k"], "approver": []}"#, "the role `approver` is no such list"),
+        (r#"{"approver": ["zed-9f3k", "pager-7q2x"]}"#, "it holds no role `escalation_owner`"),
+        (r#"{"escalation_owner": ["zed-9f3k"], "approver": ["zed-9f3k"]}"#, "the role slots list one person between them, and two different persons sign"),
+        (r#"{"escalation_owner": ["zed-9f3k"], "escalation_owner": ["pager-7q2x"], "approver": ["ada"]}"#, "an object repeats a key"),
+        (r#"["zed-9f3k", "pager-7q2x"]"#, "it is no JSON object"),
+    ];
+    let form = "for each of the role slots [escalation_owner, approver] the file holds a list of \
+                one or more persons' names, each a text of visible ASCII characters, with no \
+                blank and no brace, and each once, a letter's case set aside; a pager or a group \
+                binds no signer";
+    let line = |reason: &str| {
+        format!("activation-records: the operator file {file} is unread: {reason}; {form}\n")
+    };
+    for (operator, reason) in unread {
+        for record in [FULL, signed.as_str()] {
+            let run = scratch.bound(operator, RUNBOOK, record, &[]);
+            let ended = (run.code, run.stdout.as_str(), run.stderr.as_str());
+            assert_eq!(ended, (Some(2), "", line(reason).as_str()), "{operator}");
+        }
     }
+    fs::remove_file(&file).expect("the operator file is removed");
+    let absent = scratch.checked(RUNBOOK, FULL, &["--operator", &file]);
+    let line = line("no file stands at the path");
+    assert_eq!(
+        (absent.code, absent.stdout.as_str(), absent.stderr.as_str()),
+        (Some(2), "", line.as_str())
+    );
 }
 
 /// In a partial clone that lacks the runbook's object the tool fetches nothing: the runbook is
@@ -668,7 +774,8 @@ fn record_of(text: &str, signers: &[&str]) -> String {
 /// and refused under every signer. Its steps ahead are those the lines themselves count: the
 /// full record without its first or its last of them is refused by that step.
 #[test]
-fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_refuses_every_signer() {
+fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers_by_the_operator_file()
+ {
     let text = fs::read_to_string(top().join(PATH)).expect("the checkout holds the runbook");
     // The file's line ends read as line feeds, as the tool reads a commit's text.
     let text = newlines(text);
@@ -700,7 +807,6 @@ fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_refuses_every_sig
         (headings.len(), ahead - 1)
     );
     assert!(ahead > 1 && !runbook.slots.is_empty());
-    assert!(runbook.persons.is_empty(), "{:?}", runbook.persons);
     // The record below is built from the reader's revision, numbers, titles and role slots, so
     // each is first held to the runbook's own lines.
     let revision = text
@@ -751,10 +857,26 @@ fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_refuses_every_sig
     for args in [&[][..], &["--partial"]] {
         let refusal = refused(scratch.checked(&text, &record_of(&text, &signers), args));
         for signer in signers {
-            let line = format!("the signer `{signer}` is no person the step's Action item names");
+            let line = format!("the signer `{signer}` is no person: no operator file binds");
             assert!(refusal.contains(&line), "{refusal}");
         }
     }
+    let [requester, approver] = runbook.slots[..] else {
+        panic!("the marked step names two role slots: {:?}", runbook.slots);
+    };
+    let operator = format!(r#"{{"{requester}": ["mara"], "{approver}": ["tomas", "mara"]}}"#);
+    let pair = record_of(&text, &["tomas", "mara"]);
+    let signed = passed(scratch.bound(&operator, &text, &pair, &[]));
+    assert_eq!(signed, "two-person\n");
+    let file = scratch.operator_file();
+    let one_role = record_of(&text, &["mara", "relay-agent"]);
+    let refusal = refused(scratch.bound(&operator, &text, &one_role, &[]));
+    let line = format!(
+        "activation-records: step {}: the signer `relay-agent` is no person the operator file \
+         {file} lists for a role slot of the step's Action item\n",
+        runbook.marked
+    );
+    assert_eq!(refusal, line);
     // The steps ahead are the runbook's own, counted above from its lines: the full record
     // without its first step, and the one without its last step ahead of the marked step, is
     // refused by that step under the strict check.
