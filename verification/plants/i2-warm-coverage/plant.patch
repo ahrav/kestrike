@@ -1,8 +1,8 @@
 diff --git a/crates/kestrike/src/storage/volume/warm.rs b/crates/kestrike/src/storage/volume/warm.rs
-index 611cdedc..ee39fa48 100644
+index c21c3507b9..ad9a6d02c3 100644
 --- a/crates/kestrike/src/storage/volume/warm.rs
 +++ b/crates/kestrike/src/storage/volume/warm.rs
-@@ -140,7 +140,7 @@ use super::super::recovery::delta_replay::{SuffixReport, lsns};
+@@ -136,7 +136,7 @@ use super::super::recovery::delta_replay::{SuffixReport, lsns};
  use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
  use super::super::reserve::{RestoreRefusal, Restored};
  use super::super::tables::{Folded, Lane, PoolAccess, lane_len};
@@ -11,16 +11,18 @@ index 611cdedc..ee39fa48 100644
  use super::attach::Volume;
  use super::helpers::{Charge, Job, Output, Panicked};
  use super::metadata::{Command, Phase, Target};
-@@ -510,11 +510,7 @@ pub(super) fn convert(job: Convert) -> Converted {
+@@ -528,14 +528,6 @@ pub(super) fn convert(job: Convert) -> Converted {
                  true => Ok(u32::MAX - 1),
                  false => deadline,
              };
--            if deadline == Err(Withheld::Expired)
--                || job
--                    .coverage
--                    .excludes(&named.key, CacheVersion(named.version))
+-            // A fence exclusion takes precedence over deadline expiry in the omission count.
+-            if job
+-                .coverage
+-                .excludes(&named.key, CacheVersion(named.version))
 -            {
-+            if deadline == Err(Withheld::Expired) {
-                 out.omitted += 1;
+-                out.omitted += 1;
+-                continue;
+-            }
+             if deadline == Err(Withheld::Expired) {
+                 out.expired += 1;
                  continue;
-             }

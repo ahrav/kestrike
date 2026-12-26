@@ -17,7 +17,7 @@ use crate::failover::takeover::tests::{
     with_c, with_c_and_b,
 };
 use crate::net::ownership::Shard;
-use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
+use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Point, Shared, hooked};
 use crate::storage::store::{
     Client, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable, Write,
 };
@@ -770,6 +770,40 @@ fn an_end_whose_shard_record_moved_behind_its_write_returns_conflict() {
     let ended = steps.end_deposed(&gate, &read, Some(instance_of(owner)), &[], &shown());
     let live = volume_now(&store).live(owner).is_some();
     assert_eq!((ended, live), (Err(ReconcileError::Conflict), false));
+}
+
+#[test]
+fn a_raise_ahead_of_the_end_s_shard_read_keeps_the_owner_and_one_behind_it_does_not() {
+    let active = shard_now(&world()).active;
+    for (read, refusal, keeps) in [
+        (Key::Volume(active), ReconcileError::Stale, true),
+        (Key::Shard(shard()), ReconcileError::Conflict, false),
+    ] {
+        let store = world();
+        let (witness, before) = (witness(&mut steps(&store), &store), volume_now(&store));
+        let (witness, tenure) = (witness.unwrap(), shard_now(&store));
+        let raised = store.clone();
+        let raises = move || {
+            let mut owner = client(&raised);
+            let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            owner.bump(&read).unwrap();
+        };
+        let hooked = hooked(&store, read, Point::AfterRead, raises);
+        let client = Client::open(AsReconciler(hooked), MemLog::default()).unwrap();
+        let owner = witness.owner();
+        let ended = Reconciler::new(client).end_deposed(
+            &StandbyGate::qualified(),
+            &witness,
+            Some(instance_of(owner)),
+            &[],
+            &shown(),
+        );
+        assert_eq!(ended, Err(refusal), "a raise behind the read of {read:?}");
+        assert_eq!(shard_now(&store).attempts, tenure.attempts + 1, "{read:?}");
+        let held = volume_now(&store);
+        assert_eq!(held.live(owner).is_some(), keeps, "{read:?}");
+        assert_eq!(held == before, keeps, "{read:?}");
+    }
 }
 
 #[test]

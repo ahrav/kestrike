@@ -35,6 +35,11 @@
 {"family": "tenure", "name": "tenure-reclaim-afterDecidedPreempt", "after": "tenure-mutant-reclaim-arm-register-ignores-decided-preempt"},
 {"family": "tenure", "name": "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt", "after": "tenure-reclaim-afterDecidedPreempt"},
 {"family": "tenure", "name": "tenure-reach-witnessEndedPreemptMovesHolder-registerAheadOfDecision", "after": "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt"},
-{"family": "watermark", "name": "watermark-mutant-floor-binds-every-generation-behind-a-restart", "after": "watermark-mutant-drop-clears-at-the-capturing-value"}
+{"family": "watermark", "name": "watermark-mutant-floor-binds-every-generation-behind-a-restart", "after": "watermark-mutant-drop-clears-at-the-capturing-value"},
+{"family": "watchdog", "name": "watchdog-run-latch-at-deadline", "after": "watchdog-run-disarm-then-rearm-reached"},
+{"family": "watchdog", "name": "watchdog-run-latch-at-deadline-reached", "after": "watchdog-run-latch-at-deadline"},
+{"family": "watchdog", "name": "watchdog-run-disarm-at-deadline", "after": "watchdog-run-latch-at-deadline-reached"},
+{"family": "watchdog", "name": "watchdog-run-disarm-at-deadline-reached", "after": "watchdog-run-disarm-at-deadline"},
+{"family": "watchdog", "name": "watchdog-mutant-disarm-reads-past-the-deadline", "after": "watchdog-mutant-WorkerOutlivesDisarm"}
 ]
 }
