@@ -2245,7 +2245,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !slotted && read.value().enrolled(host).is_none() {
             return (Verdict::Wait(Reason::Moved), None);
         }
-        let seq = match requestable(read.value(), shard, host, instance, named) {
+        let displaces = slotted && !named && tenure.standby.is_some();
+        let seq = match requestable(read.value(), shard, host, instance, named || displaces) {
             Ok(seq) => seq,
             Err(refused) => return (refused.verdict(), None),
         };
@@ -2273,7 +2274,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (settle_us, stuck_us) = (config.attach_settle_us, config.attach_stuck_us);
         if let Some(requested) = self.requests.get(&(volume, seq)) {
             let waited = now_us.saturating_sub(requested.last_us);
-            let ends = tenure.standby != Some(host);
+            let ends = tenure.standby != Some(host) && read.value().enrolled(host).is_none();
             let window = ends && now_us.saturating_sub(requested.first_us) >= stuck_us;
             if window || waited < requested.wait_us(settle_us, stuck_us) {
                 return (Verdict::Wait(Reason::Settling), None);

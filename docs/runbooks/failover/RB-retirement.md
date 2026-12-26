@@ -1070,7 +1070,9 @@ nothing: step F1 reads every shard of the zone.
     records included. Read them again after one tick of the zone loop; the count stops rising.
   - An end held back: the host keeps its attachment, the standby's takeover waits, and the loop sends the end on the
     first tick behind the cause. The standby's instance missing: its attachment is gone while its entry reads live, and
-    the loop attaches no enrolled standby again; attaching it is `TBD - BLOCKS EXECUTION`, so escalate to
+    the loop requests it again where that entry binds the directory's instance (LISTED-STANDBY in
+    `failover/zone_loop/actuate.rs`); the end, and behind an ended entry the mark, goes on once the listing shows
+    the instance. Where that request is withheld or does not land, escalate to
     `{escalation_owner}` with the row and the volume record. A standby whose directory row names another host's
     instance: escalate to `{escalation_owner}` with that row and the volume record; the end goes on once the row
     names the standby's own instance and the listing shows it. A full record: go to
