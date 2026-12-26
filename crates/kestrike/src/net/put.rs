@@ -2698,7 +2698,7 @@ fn reserve<'s, 'a, P: Platform, D: Disk>(
         .and_then(|deadline| u32::try_from(deadline / NANOS).ok())
         .filter(|&seconds| seconds < u32::MAX)
         .ok_or(before(Status::InvalidRequest))?;
-    // The end rounds down to a whole second, so a life under one second can end at a second this sample has already reached. The publication judges the same predicate on the same end and refuses it `Expired` at every sample not below this one, so the PREPARE ends here, ahead of any claim on the storage, and the client uploads nothing.
+    // The end rounds down to a whole second, so a life under one second can end at a second this sample has already reached. The publication judges the same predicate on the same end, so no sample at or above this one passes its expiry check and the put could never be published: the PREPARE ends here, ahead of any claim on the storage, and the client uploads nothing.
     if expired(ticks, expires_s) {
         return Err(before(Status::Expired));
     }
