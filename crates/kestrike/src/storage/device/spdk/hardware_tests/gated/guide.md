@@ -1248,7 +1248,8 @@ and two of each point of an invalidation:
 The key answered a miss behind both invalidation points, in three runs of each.
 
 **The fill.** `fill` holds the point to the last start's `cell-armed.<ordinal>`, sends the pattern and
-waits for `cell-trip`. Once the trip record stands confirmed and states the last start, by its ordinal and
+waits for `cell-trip`. A `fill` whose point is another than the last start's, or that names a point or
+none where the start named none or a point, exits 2 with `KESTRIKE_CELL_POINT` named. Once the trip record stands confirmed and states the last start, by its ordinal and
 its start record's digest, and the point, `fill` prints `HELD` with the trip record's line and `INSTANT`
 with the point's word. A trip record of another start or point exits 1.
 

@@ -792,3 +792,56 @@ fn an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_s
         );
     }
 }
+
+#[test]
+fn a_fill_whose_point_is_not_the_last_start_s_names_the_point_s_variable() {
+    let (segment, header) = (State::SegmentWrite, State::HeaderWrite);
+    let payload = Given {
+        instant: Some(Instant::PayloadWrite),
+        ..Given::default()
+    };
+    let suffix = Given {
+        instant: Some(Instant::SuffixWrite),
+        ..Given::default()
+    };
+    let rows = [
+        (
+            Some(given(segment)),
+            Given::default(),
+            Some("KESTRIKE_CELL_POINT"),
+        ),
+        (
+            Some(given(segment)),
+            given(header),
+            Some("KESTRIKE_CELL_POINT"),
+        ),
+        (None, given(segment), Some("KESTRIKE_CELL_POINT")),
+        (
+            Some(payload.clone()),
+            given(segment),
+            Some("KESTRIKE_CELL_POINT"),
+        ),
+        (
+            Some(given(segment)),
+            payload.clone(),
+            Some("KESTRIKE_CELL_POINT"),
+        ),
+        (Some(payload.clone()), suffix, Some("KESTRIKE_CELL_INSTANT")),
+        (Some(given(segment)), given(segment), None),
+        (Some(payload.clone()), payload, None),
+    ];
+    for (started, filled, named) in rows {
+        let cycle = Cycle::new();
+        cycle.started(1, &started.clone().unwrap_or_default());
+        let armed = Armed::read(cycle.dir(), cycle.base(), 1).unwrap();
+        assert_eq!(armed.is_some(), started.is_some(), "{started:?}");
+        let refused = super::super::crash::armed_as(&filled, armed.as_ref()).err();
+        let variable = refused.as_deref().and_then(|why| why.split(':').next());
+        assert_eq!(variable, named, "{started:?} and {filled:?}: {refused:?}");
+        let standing = "KESTRIKE_CELL_INSTANT: the last start was armed with another instant or \
+                        stream, or with none";
+        if named == Some("KESTRIKE_CELL_INSTANT") {
+            assert_eq!(refused.as_deref(), Some(standing));
+        }
+    }
+}

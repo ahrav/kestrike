@@ -583,6 +583,31 @@ pub(crate) fn filling<C: Call>(
     filling_with(exercise, owner, given, connect, (clock, pause), out, system)
 }
 
+fn worded(given: &Given, armed: Option<&Armed>) -> String {
+    let pointed = |instant: Instant| instant.point().is_some();
+    let armed = armed.map(|armed| armed.instant);
+    match given.instant.is_some_and(pointed) || armed.is_some_and(pointed) {
+        true => Reader::name(instants::POINT),
+        false => Reader::name(instants::INSTANT),
+    }
+}
+
+pub(super) fn armed_as(given: &Given, armed: Option<&Armed>) -> Result<(), String> {
+    let same = match armed {
+        None => given.instant.is_none(),
+        Some(armed) => armed.holds(given),
+    };
+    if same {
+        return Ok(());
+    }
+    let name = worded(given, armed);
+    let other = match name == Reader::name(instants::POINT) {
+        true => "another point, with an instant or with none",
+        false => "another instant or stream, or with none",
+    };
+    Err(format!("{name}: the last start was armed with {other}"))
+}
+
 /// `Spawner` starts the fill's watcher on a thread of the fill's scope, or returns the system's refusal.
 type Spawner =
     for<'s> fn(
@@ -624,22 +649,15 @@ pub(super) fn filling_with<C: Call>(
         Ok(armed) => armed,
         Err(why) => return usage(&why),
     };
-    let same = match &armed {
-        None => given.instant.is_none(),
-        Some(armed) => armed.holds(given),
-    };
-    if !same {
-        let name = Reader::name(instants::INSTANT);
-        return usage(&format!(
-            "{name}: the last start was armed with another instant or stream, or with none"
-        ));
+    if let Err(why) = armed_as(given, armed.as_ref()) {
+        return usage(&why);
     }
     let behind_earlier = match instants::earlier(dir, base, last) {
         Ok(earlier) => earlier.is_some(),
         Err(why) => return usage(&why),
     };
     if behind_earlier && given.instant.is_some_and(Instant::held) {
-        let name = Reader::name(instants::INSTANT);
+        let name = worded(given, armed.as_ref());
         return usage(&format!(
             "{name}: start {last} stands behind an earlier start of the cycle and arms no hold"
         ));
