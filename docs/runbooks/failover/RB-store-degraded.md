@@ -394,6 +394,13 @@ The reconciler exits 3 on a withdrawn client, and its unit does not restart on e
 (`RestartPreventExitStatus=2 3 4`). No code reopens the fleet over a restored store: the reopen claim has
 no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 
+This runbook does not cover a reopening: a restored shard record stands at the generation and `E` of its
+backup, so a tenure on the restored table can activate a session number under which an earlier tenure wrote
+journal blocks, and a load then applies such a block where it stands behind the later tenure's own, the
+history that the premise RESTORE of `docs/storage-assumptions.md` rules out; a person asked to reopen first
+keeps the fleet closed, so that no host attaches a volume, and escalates to `{escalation_store}` for a raise
+of each shard's generation above every generation issued before the restore.
+
 ### Step R1: Stop the reconciler before the restore
 
 - **Effect:** REVERSIBLE
