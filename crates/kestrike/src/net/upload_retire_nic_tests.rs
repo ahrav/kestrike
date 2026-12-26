@@ -25,10 +25,11 @@
 use super::adapters::{drive, upload};
 use super::fetch::Outcome;
 use super::link::TxRelease;
-use super::owner_tests::{PRINCIPALS, payload};
-use super::put_tests::{Scene, scene};
+use super::owner_tests::payload;
+use super::put_tests::Scene;
 use super::requests::RequestId;
 use super::upload::UploadOutcome;
+use super::upload_tests::four_slot_scene;
 
 /// Octets of one fragment of the scene's uploads.
 const FRAGMENT_LEN: usize = 8192;
@@ -150,9 +151,7 @@ fn play(scene: &mut Scene<'_, '_>, seen: &mut Seen, return_first: bool) {
 
 fn run(return_first: bool) -> Seen {
     let mut seen = Seen::default();
-    scene(&PRINCIPALS, |mut scene| {
-        play(&mut scene, &mut seen, return_first)
-    });
+    four_slot_scene(|mut scene| play(&mut scene, &mut seen, return_first));
     seen
 }
 

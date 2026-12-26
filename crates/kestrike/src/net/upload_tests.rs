@@ -19,7 +19,7 @@ use super::link::{Faults, LinkEnd, Net, TxRelease};
 use super::memory::{SourcesError, sources};
 use super::owner::OwnerConfig;
 use super::owner_tests::{PRINCIPALS, entries, key, payload};
-use super::put_tests::{Scene, request, scene, scene_with_client};
+use super::put_tests::{Scene, request, scene, scene_built, scene_over, scene_with_client};
 use super::requests::{RequestId, RequestTable};
 use super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use super::serve::ServeConfig;
@@ -41,6 +41,18 @@ fn held(scene: &Scene<'_, '_>) -> usize {
         .iter()
         .filter(|slot| slot.piece().is_some())
         .count()
+}
+
+/// The scene's GET counts toward client 0's four-slot session limit. The volume provides eight read operation records.
+pub(super) fn four_slot_scene(body: impl FnOnce(Scene<'_, '_>)) {
+    let storage = crate::storage::owner_fixture::storage_windowed(4, 8);
+    scene_over(storage, super::owner_tests::FOUR_SLOTS, &PRINCIPALS, body);
+}
+
+/// Client 0's GETs and uploads share this session wire-slot limit.
+fn session_slots() -> u32 {
+    let client = super::owner_tests::client_config(0).caps.slots;
+    client.min(super::owner_tests::OWNER.caps.slots)
 }
 
 #[test]
@@ -216,7 +228,8 @@ fn puts_beyond_the_request_slots_are_refused() {
             scene.clients[0].put(key(6), CacheVersion(0), now, 30_000_000),
             Err(PutRefused::RequestPressure)
         );
-        assert_eq!(admitted.len(), 3);
+        // The scene's own GET holds one wire slot of the session, and the uploads took the others.
+        assert_eq!(admitted.len() as u32, session_slots() - 1);
     });
 }
 
@@ -1111,6 +1124,7 @@ fn a_delayed_result_resolves_a_retained_unknown_and_is_inert_after_retire() {
                 scene.clients[0].put_outcome(next),
                 Some(UploadOutcome::Published)
             );
+            assert!(scene.clients[0].retire(next));
             assert_eq!(scene.fetch(6), object);
         });
     }
@@ -1916,8 +1930,8 @@ fn an_upload_streams_its_fragments_and_publishes_the_exact_bytes() {
     }
 }
 
-/// The owner and client 0 under eight session slots, client 0 sending `batch` datagrams per poll with a one-fragment GET window, so seven GETs and one PUT fit its table.
-fn pressured(batch: u32) -> (OwnerConfig, ClientConfig) {
+/// Client 0 can keep seven GETs and one PUT in flight across its eight session slots. It sends up to `batch` datagrams per poll with a one-fragment GET window.
+fn pressured(batch: u32, body: impl FnOnce(Scene<'_, '_>)) {
     let caps = Caps {
         slots: 8,
         window: 4,
@@ -1928,6 +1942,8 @@ fn pressured(batch: u32) -> (OwnerConfig, ClientConfig) {
             slots: 8,
             ..super::owner_tests::OWNER.serve
         },
+        request_slots: 16,
+        peer_requests: 8,
         ..super::owner_tests::OWNER
     };
     let base = super::owner_tests::client_config(0);
@@ -1940,7 +1956,8 @@ fn pressured(batch: u32) -> (OwnerConfig, ClientConfig) {
         batch,
         ..base
     };
-    (owner, client)
+    let storage = crate::storage::owner_fixture::storage_windowed(4, 16);
+    scene_built(storage, (owner, true), client, 4, &PRINCIPALS, None, body);
 }
 
 /// Supplies upload `id`'s fragments of `object` from `next` while a source slot is free and returns the next unsupplied index.
@@ -1960,9 +1977,8 @@ fn supply_from<'m>(
 
 /// Polls of [`pressured`]'s scene at `batch` from the first supply of a 6-fragment upload to its `Published`, with no GET in flight.
 fn unpressured_publication_polls(batch: u32) -> u64 {
-    let (owner, client) = pressured(batch);
     let mut polls = 0;
-    scene_with_client(owner, client, 4, &PRINCIPALS, |mut scene| {
+    pressured(batch, |mut scene| {
         let object = payload(6 * FRAGMENT, 77);
         let id = upload(&mut scene, 6, &object, 30_000_000);
         let crc = Crc32c::detect();
@@ -2019,8 +2035,7 @@ fn unpressured_publication_polls(batch: u32) -> u64 {
 /// Schedule: [`pressured`]'s owner and client 0, the owner granting 4 fragments and client 0 holding 4 source slots, links without faults and 100 µs per turn. Each turn, before client 0's poll, the test retires every decided GET, opens GETs of an absent key until client 0 refuses one, and supplies every fragment a free source slot admits; the owner answers each GET with an ERROR, which decides it.
 fn publish_beside_gets(batch: u32, b_put_send: u64, lag: u64) {
     let b_put_publish = unpressured_publication_polls(batch) + lag;
-    let (owner, client) = pressured(batch);
-    scene_with_client(owner, client, 4, &PRINCIPALS, |mut scene| {
+    pressured(batch, |mut scene| {
         let object = payload(6 * FRAGMENT, 77);
         let id = upload(&mut scene, 6, &object, 30_000_000);
         let (_, base, grant) = scene.clients[0].put_receipt(id).unwrap();
@@ -2429,6 +2444,7 @@ fn lost_data_and_result(retries_lost: bool) {
             Some(UploadOutcome::Published)
         );
         assert_eq!(scene.nets[0].borrow().report(1).altered, 0);
+        assert!(scene.clients[0].retire(id));
         assert_eq!(scene.fetch(6), object);
     });
 }
@@ -2497,7 +2513,7 @@ fn a_cancel_keeps_a_device_held_source_and_its_bytes_until_the_device_returns_th
 /// only after abandon and that return.
 #[test]
 fn a_replaced_uploads_device_held_source_outlives_the_replacement_and_its_successor() {
-    scene(&PRINCIPALS, |mut scene| {
+    four_slot_scene(|mut scene| {
         let old = payload(2 * 8192, 53);
         scene.nets[0]
             .borrow_mut()
@@ -2765,6 +2781,7 @@ fn a_cancel_after_a_send_ends_through_the_owner() {
             scene.clients[0].put_outcome(id),
             Some(UploadOutcome::Failed(Status::Cancelled))
         );
+        assert!(scene.clients[0].retire(id));
         let now = scene.turn * 100;
         let unsent = scene.clients[0]
             .put(key(7), CacheVersion(0), now, 30_000_000)
@@ -2807,6 +2824,7 @@ fn refused_lost_and_reordered_sends_still_publish_the_exact_bytes() {
         scene.nets[0]
             .borrow_mut()
             .set_faults(0, super::link::Faults::default());
+        assert!(scene.clients[0].retire(id));
         assert_eq!(scene.fetch(6), object);
     });
 }
@@ -2840,7 +2858,7 @@ fn close_returns_the_transport_with_device_references_held() {
 
 #[test]
 fn an_upload_beyond_the_peer_share_fails_typed() {
-    scene(&PRINCIPALS, |mut scene| {
+    four_slot_scene(|mut scene| {
         let first = payload(2 * 8192, 46);
         let a = upload(&mut scene, 6, &first, 30_000_000);
         let now = scene.turn * 100;
@@ -2894,6 +2912,7 @@ fn a_device_return_before_the_receipt_keeps_the_slot() {
             Some(UploadOutcome::Published)
         );
         assert_eq!(held(&scene), 0);
+        assert!(scene.clients[0].retire(id));
         assert_eq!(scene.fetch(6), object);
     });
 }
@@ -2943,6 +2962,7 @@ fn a_receipt_mask_bit_keeps_its_slot_until_the_base_passes() {
             scene.clients[0].put_outcome(id),
             Some(UploadOutcome::Published)
         );
+        assert!(scene.clients[0].retire(id));
         assert_eq!(scene.fetch(6), object);
     });
 }
@@ -3095,6 +3115,7 @@ fn metadata_reaches_the_oracle(metadata_cap: u32) {
         oracle.record(6, &object, scene.clients[0].put_outcome(id));
         assert_eq!(scene.owner.volume_report().writes_submitted - writes, 3);
         oracle.check(&mut scene).unwrap();
+        assert!(scene.clients[0].retire(id));
         let (outcome, capped) = scene.read(0, 6, metadata_cap);
         if metadata_cap >= 9_000 {
             assert_eq!(
@@ -3114,7 +3135,7 @@ fn metadata_reaches_the_oracle(metadata_cap: u32) {
 
 #[test]
 fn mixed_gets_and_lossy_uploads_hold_every_bound() {
-    scene(&PRINCIPALS, |mut scene| {
+    four_slot_scene(|mut scene| {
         let faults = Faults {
             loss: 10,
             duplicate: 10,
@@ -4930,6 +4951,7 @@ mod shared_oracle {
                     Attempt::begin(&mut scene, &mut rec, (6, Label(1)), LEN, &mut tenures);
                 first.run(&mut scene, &mut rec, 600);
                 assert_eq!(first.outcome, Some(UploadOutcome::Published));
+                assert!(scene.clients[0].retire(first.id));
                 let mut second =
                     Attempt::begin(&mut scene, &mut rec, (6, Label(2)), LEN, &mut tenures);
                 assert!(second.supply(&mut scene, &mut rec, 0));
@@ -5209,6 +5231,7 @@ mod shared_oracle {
                     Attempt::begin(&mut scene, &mut rec, (name, label), LEN, &mut tenures);
                 attempt.run(&mut scene, &mut rec, 3_000);
                 assert_eq!(attempt.outcome, Some(UploadOutcome::Published));
+                assert!(scene.clients[0].retire(attempt.id));
             }
             let rows = rec.rows();
             assert!(
@@ -5554,7 +5577,7 @@ mod shared_oracle {
     /// first stays `Unknown` until abandoned, and the history passes.
     #[test]
     fn a_retry_after_a_lost_result_leaves_the_first_attempt_unknown() {
-        scene(&PRINCIPALS, |mut scene| {
+        super::four_slot_scene(|mut scene| {
             let rules = vec![Rule::new(Selector::Kind(Kind::PutResult), Effect::Drop)];
             scene.nets[0].borrow_mut().set_rules(chain(rules, &[1]));
             let mut rec = Recorder::new(1);
@@ -5957,7 +5980,7 @@ fn decide(scene: &mut Scene<'_, '_>, id: RequestId) {
     );
 }
 
-/// When client 0's uploads occupy all its request slots, client 0 rejects GETs locally and preserves the census
+/// When client 0's uploads hold every wire slot of its session, client 0 rejects GETs locally and preserves the census
 /// and wire generation. Retiring one decided upload lets its slot admit the next GET with the generation
 /// advanced by one.
 fn own_uploads_fill_the_slots(plant: OwnUploads) {
@@ -5991,7 +6014,7 @@ fn own_uploads_fill_the_slots(plant: OwnUploads) {
         );
         drive(&mut scene, 6);
         let (census, _) = scene.clients[0].admission_state();
-        let cap = super::owner_tests::client_config(0).caps.slots;
+        let cap = session_slots();
         assert_eq!(census.live(), cap, "the uploads hold every slot");
         assert_eq!(scene.clients[0].live_uploads(), cap as usize);
         let beside = plant == OwnUploads::AdmittedBesideTheRefusal;
@@ -6072,7 +6095,7 @@ fn own_uploads_fill_the_slots(plant: OwnUploads) {
 fn one_free_slot_admits_the_clients_get_beside_its_uploads() {
     scene(&PRINCIPALS, |mut scene| {
         retire_the_scenes_get(&mut scene);
-        let cap = super::owner_tests::client_config(0).caps.slots;
+        let cap = session_slots();
         let now = scene.turn * 100;
         for _ in 1..cap {
             scene.clients[0]

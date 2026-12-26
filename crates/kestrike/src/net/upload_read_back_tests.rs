@@ -11,6 +11,8 @@
 //!   disk. Once the client holds the owner's receipt of every fragment, and the key is still unreadable,
 //!   the client cancels it. The held writes are released `HELD_TURNS` turns later.
 //!
+//! The scenario saves the `KEPT` and `UNSENT` outcomes for the oracle before retirement clears them.
+//!
 //! `upload_tests::Oracle` compares the client-reported outcome for each key with what client 1 reads back and
 //! uses the links' counts of datagrams altered after send. The oracle accepts either outcome of the cancelled
 //! upload: the cancel of `CROSSED` races the owner's publication, and either end agrees with the read-back
@@ -94,6 +96,12 @@ fn scenario(scene: &mut Scene<'_, '_>, cancel_crossed: bool) -> Result<(), Strin
         .put(key(UNSENT), CacheVersion(0), scene.turn * 100, WAIT_US)
         .map_err(|refused| format!("premise: the unsent PUT was refused, {refused:?}"))?;
     scene.clients[0].cancel(unsent);
+    let unsent_outcome = scene.clients[0].put_outcome(unsent);
+    if !scene.clients[0].retire(unsent) {
+        return Err(format!(
+            "premise: the unsent PUT did not retire, {unsent_outcome:?}"
+        ));
+    }
 
     let kept_object = payload(3 * FRAGMENT - 100, 90);
     let kept = upload(scene, KEPT, &kept_object, WAIT_US);
@@ -105,11 +113,23 @@ fn scenario(scene: &mut Scene<'_, '_>, cancel_crossed: bool) -> Result<(), Strin
             break;
         }
     }
-    if scene.clients[0].put_outcome(kept) != Some(UploadOutcome::Published) {
+    let kept_outcome = scene.clients[0].put_outcome(kept);
+    if kept_outcome != Some(UploadOutcome::Published) {
         return Err(format!(
-            "premise: the upload left alone did not publish, {:?}",
-            scene.clients[0].put_outcome(kept)
+            "premise: the upload left alone did not publish, {kept_outcome:?}"
         ));
+    }
+    // `kept` can report `Published` before `retire(kept)` succeeds.
+    let mut retired = false;
+    for _ in 0..SETTLE_TURNS {
+        retired = scene.clients[0].retire(kept);
+        if retired {
+            break;
+        }
+        drive(scene, 1);
+    }
+    if !retired {
+        return Err("premise: the published upload did not retire".into());
     }
 
     let crossed_object = payload(2 * FRAGMENT, 92);
@@ -177,8 +197,8 @@ fn scenario(scene: &mut Scene<'_, '_>, cancel_crossed: bool) -> Result<(), Strin
         ));
     }
     let mut oracle = Oracle::default();
-    oracle.record(KEPT, &kept_object, scene.clients[0].put_outcome(kept));
-    oracle.record(UNSENT, &unsent_object, scene.clients[0].put_outcome(unsent));
+    oracle.record(KEPT, &kept_object, kept_outcome);
+    oracle.record(UNSENT, &unsent_object, unsent_outcome);
     oracle.record(CROSSED, &crossed_object, crossed_outcome);
     oracle
         .check(scene)
