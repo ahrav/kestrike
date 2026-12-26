@@ -57,7 +57,7 @@ fn get(scene: &mut Scene<'_, '_>, name: u8) -> Get {
     }
     let outcome = scene.clients[1].outcome(id);
     if outcome.is_some() {
-        let _ = scene.clients[1].retire(id);
+        assert!(scene.clients[1].retire(id), "a decided GET retires");
     }
     Get {
         outcome,

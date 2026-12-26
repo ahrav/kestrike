@@ -388,6 +388,12 @@ fn the_peers_share_recovers_once_its_reads_finish() {
             scene.get(1),
             Some(Outcome::Pressure(Status::RequestPressure))
         );
+        let refused = scene.owner.serve_report().refused_pressure;
+        assert_eq!(
+            (refused.peer, refused.busy),
+            (1, 0),
+            "the owner refuses for the peer's share, on a wire slot no request binds"
+        );
         assert_eq!(scene.owner.peer_census(PeerId(0)), full);
         scene.control.release(one);
         scene.control.release(two);

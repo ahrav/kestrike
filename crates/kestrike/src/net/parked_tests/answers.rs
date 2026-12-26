@@ -14,8 +14,8 @@
 //! both ends' counters; an answer the link carries twice; the owner's
 //! allocations while it answers; a reader that takes no PARKED frame; an
 //! owner that drains under a follower; and a reader whose parked GETs fill
-//! two of the peer's four request slots while two draining records occupy the
-//! other two.
+//! two places of the peer's share of four requests while two draining
+//! records hold the other two.
 
 use crate::net::datagram::PeerId;
 use crate::net::fetch::{Decider, FetchConfig, Outcome};
@@ -1343,7 +1343,8 @@ fn a_read_left_draining(scene: &mut Scene<'_, '_>) {
 }
 
 #[test]
-fn a_reader_whose_parked_gets_fill_its_share_has_its_next_get_refused_inside_its_deadline() {
+fn a_reader_whose_parked_and_draining_gets_fill_its_share_has_its_next_get_refused_inside_its_deadline()
+ {
     a_full_share();
 }
 

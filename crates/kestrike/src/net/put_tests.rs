@@ -178,7 +178,7 @@ pub(super) fn scene_with(config: OwnerConfig, put: &[u32], body: impl FnOnce(Sce
     scene_over(storage(8), config, put, body);
 }
 
-/// [`scene_with`] for an owner of eight request slots, such as [`FOUR_SLOTS`](super::owner_tests::FOUR_SLOTS): the scene stands over [`storage`]'s volume with eight read operation records, which that owner's start asks for.
+/// [`scene_with`] for an owner of eight request slots, such as [`FOUR_SLOTS`](super::owner_tests::FOUR_SLOTS): the scene stands over [`storage`]'s volume with eight read operation records.
 pub(super) fn scene_four_slots(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
     let storage = crate::storage::owner_fixture::storage_windowed(4, 8);
     scene_over(storage, config, put, body);
@@ -983,7 +983,7 @@ pub(super) fn error(header: &Header) -> Option<Status> {
 impl<'s, 'm> Scene<'s, 'm> {
     pub(super) fn refresh(&mut self, peer: usize) {
         let crc = Crc32c::detect();
-        // An earlier template whose session ended leaves the client's table, so each refresh holds one wire slot of the session.
+        // A decided earlier template leaves the client's table and frees its wire slot; an undecided one stays live beside the new template.
         if let Some(ended) = self.template_ids[peer].take() {
             let _ = self.clients[peer].retire(ended);
         }
@@ -3207,6 +3207,12 @@ fn a_refused_get_resent_after_the_share_frees_replays_its_refusal() {
         assert_eq!(
             answers(&mut scene),
             [(Kind::Error, Some(Status::RequestPressure))]
+        );
+        let refused = scene.owner.serve_report().refused_pressure;
+        assert_eq!(
+            (refused.peer, refused.busy),
+            (1, 0),
+            "the owner refuses for the peer's share, on a wire slot no request binds"
         );
         let stop = scene.frame(1, Kind::PutCancel, at, 5, cancel(serial));
         scene.inject(1, &stop);

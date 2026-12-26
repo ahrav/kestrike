@@ -4079,10 +4079,7 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
     let cases = [
         (
             OwnerConfig {
-                caps: Caps {
-                    slots: 0,
-                    ..OWNER.caps
-                },
+                caps: Caps { slots: 0, ..CAPS },
                 ..OWNER
             },
             &receive,

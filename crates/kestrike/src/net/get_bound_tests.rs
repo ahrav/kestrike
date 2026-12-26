@@ -456,15 +456,7 @@ fn a_table_whose_every_slot_a_read_backs_refuses_at_the_bound_as_it_does_without
             scene.polls(2);
         }
         assert_eq!((scene.live(), scene.owner.live_gets()), (4, 4));
-        let cancel = Header {
-            kind: Kind::Cancel,
-            status: Status::Cancelled as u16,
-            metadata_len: 0,
-            body_len: 0,
-            grant: 0,
-            remaining_ms: 0,
-            ..scene.get(0, request(1, 1), 1)
-        };
+        let cancel = super::window_tests::cancel_frame(&mut scene, 0, request(1, 1));
         scene.inject(0, &cancel);
         scene.polls(2);
         assert_eq!(

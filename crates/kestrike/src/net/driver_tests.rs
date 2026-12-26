@@ -49,7 +49,7 @@ mod owners;
 mod session_limits;
 mod sessions;
 
-/// The client takes its four request slots from the owner's [`FOUR_SLOTS`] session cap and reserves one receive batch. The owner is its sole peer.
+/// The client's shape under the fixtures' session caps: the owner as its one peer, four request slots and a receive reserve of one batch.
 const SHAPE: EndpointConfig = EndpointConfig {
     peers: 1,
     request_slots: 4,
@@ -212,8 +212,6 @@ struct Scene<'s, 'm> {
     owner_receive: &'m PacketPool<'m>,
     /// Owners launched so far, which gives each its boot nonce.
     launched: u8,
-    /// The configuration every owner of the scene starts under.
-    asked: super::OwnerConfig,
     /// The driver's two byte limits, whose sum sizes each submit's buffer.
     limits: Limits,
     /// The next round's number; the round runs at `turn * ROUND_US`.
@@ -452,7 +450,6 @@ fn scene_of(
         address,
         owner_receive: &owner_receive,
         launched: 1,
-        asked,
         limits: sizes.limits,
         turn: 0,
         silent: false,
@@ -935,7 +932,7 @@ impl<'m> Scene<'_, 'm> {
             storage,
             self.owner_receive,
             vec![self.address.rejoin()],
-            (self.asked, &PRINCIPALS[..1]),
+            (FOUR_SLOTS, &PRINCIPALS[..1]),
             nonce,
         )
         .map_err(|(refused, _)| refused)
@@ -2252,11 +2249,17 @@ fn an_operation_waits_for_engine_room_and_ends_owner_unavailable_where_admission
                 .collect();
             let ended: Vec<_> = ids.iter().map(|id| scene.end(*id, 2_000)).collect();
             let share = FOUR_SLOTS.peer_requests;
-            let census = scene.owner.as_ref().expect("an owner stands").census();
+            let owner = scene.owner.as_ref().expect("an owner stands");
+            let (census, refused) = (owner.census(), owner.serve_report().refused_pressure);
             assert_eq!(
                 (census.active, census.draining),
                 (0, share),
                 "premise: the record of each completed get drains and fills the peer's share"
+            );
+            assert_eq!(
+                (refused.peer, refused.busy),
+                (2, 0),
+                "the owner refuses both for the peer's share, on wire slots no request binds"
             );
             scene.net.borrow_mut().release_tx();
             scene.net.borrow_mut().set_tx_release(TxRelease::AtDelivery);

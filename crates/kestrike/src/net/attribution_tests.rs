@@ -48,15 +48,7 @@ fn saturate(scene: &mut Scene<'_, '_>) {
         2,
         "peer 0 fills its share and the table"
     );
-    let cancel = Header {
-        kind: Kind::Cancel,
-        status: Status::Cancelled as u16,
-        metadata_len: 0,
-        body_len: 0,
-        grant: 0,
-        remaining_ms: 0,
-        ..scene.get(0, request(1, 3), 1)
-    };
+    let cancel = super::window_tests::cancel_frame(scene, 0, request(1, 3));
     scene.inject(0, &cancel);
     scene.polls(2);
     let census = scene.owner.census();

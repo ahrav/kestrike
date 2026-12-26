@@ -48,7 +48,7 @@ pub(super) fn four_slot_scene(body: impl FnOnce(Scene<'_, '_>)) {
     super::put_tests::scene_four_slots(super::owner_tests::FOUR_SLOTS, &PRINCIPALS, body);
 }
 
-/// Client 0's GETs and uploads share this session wire-slot limit.
+/// The wire slots of a session with the standard owner [`OWNER`](super::owner_tests::OWNER), which client 0's GETs and uploads share: the lesser of the client's cap and the owner's.
 fn session_slots() -> u32 {
     let client = super::owner_tests::client_config(0).caps.slots;
     client.min(super::owner_tests::OWNER.caps.slots)

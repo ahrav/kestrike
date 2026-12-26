@@ -32,8 +32,7 @@ pub(super) fn scene(put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
     scene_with(FOUR_SLOTS, put, body);
 }
 
-/// The volume holds eight read operation records; `config` sets the
-/// request-slot count.
+/// [`scene`] under `config`, an owner of eight request slots.
 pub(super) fn scene_with(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
     super::put_tests::scene_four_slots(config, put, body);
 }
