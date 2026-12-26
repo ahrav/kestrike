@@ -68,7 +68,6 @@ const CHILD: &str = "KESTRIKE_RECONCILER_CHILD";
 /// The child's scenario: `steady`, `regression`, `directory`, `unpublished`, `withdrawn-unpublished`, `clock`,
 /// `withdrawn-clock`, `absent`, `malformed`, `unopened`, `stopped` or `relisted`.
 const SCENARIO: &str = "KESTRIKE_RECONCILER_SCENARIO";
-/// The child adds this count of microseconds to each wall-clock reading it hands the run.
 const AHEAD: &str = "KESTRIKE_RECONCILER_WALL_AHEAD_US";
 /// The child adds [`AHEAD`] to its first `AHEAD_READS` wall-clock readings.
 const AHEAD_READS: &str = "KESTRIKE_RECONCILER_WALL_AHEAD_READS";
