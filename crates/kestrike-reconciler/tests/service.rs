@@ -2236,7 +2236,7 @@ mod runs {
         };
         let ahead_us: u64 = std::env::var(AHEAD).map_or(0, |ahead| ahead.parse().unwrap());
         let ahead_reads =
-            std::env::var(AHEAD_READS).map_or(u32::MAX, |reads| reads.parse().unwrap());
+            std::env::var(AHEAD_READS).map_or(usize::MAX, |reads| reads.parse().unwrap());
         let wall = || {
             stamps.set(stamps.get() + 1);
             let stamp = run::wall_us()

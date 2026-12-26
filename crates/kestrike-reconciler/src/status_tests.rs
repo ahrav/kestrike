@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 
 use kestrike::bind::HeldDirectory;
 use kestrike::failover::loss::Phase;
-use kestrike::failover::records::{Host, Layout, LayoutRefusal, VolumeId};
+use kestrike::failover::records::{Host, LayoutRefusal, VolumeId};
 use kestrike::failover::report::ReportError;
 use kestrike::failover::report::status::{
     CLASSES, Class, MAX_LEN, MAX_ROWS, StatusKey, StatusWriter, StoreAlarm, ZonePart,
