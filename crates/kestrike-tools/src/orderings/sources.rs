@@ -2383,10 +2383,12 @@ fn spelled(root: &Path, path: &str) -> bool {
 /// which holds each read to the checkout.
 ///
 /// The walk reads one file at a time and ends at the first load that keeps the stop, with every
-/// file behind it unread. In each file it reads, [`aimed`] places every judged path attribute
-/// before any other test of that file: an attribute at the file's top from the file's own
+/// file behind it unread. In each file it reads and whose tokens the reader takes, [`aimed`]
+/// places every judged path attribute before any other test of that file, a lone `\r` in its
+/// text among those tests: an attribute at the file's top from the file's own
 /// directory, and one inside inline modules from the directory the file's bare declarations
-/// load from, extended by the modules' names.
+/// load from, extended by the modules' names. The lone `\r` stays in the text the tokens are
+/// read from, so a line comment runs across it as the compiler's does.
 ///
 /// Each file read holds no construct of [`Held::stop`], no `include!` and no other use of that
 /// macro's name ([`Held::aliased`]), no macro call but one of the standard library's that
@@ -2419,17 +2421,21 @@ fn walked(
         if !spelled(tree, &file) {
             return Ok(None);
         }
+        let mut returned = false;
         let held = if file == module {
             Arc::clone(shim)
         } else {
             let text = match read(&file) {
-                Ok(text) if lone_return(&text).is_none() => newlines(text),
+                Ok(text) => text,
                 Err(error) if Outside::of(&error).is_some() => return Err(error),
-                _ => return Ok(None),
+                Err(_) => return Ok(None),
             };
+            returned = lone_return(&text).is_some();
+            let text = text.replace("\r\n", "\n");
             Arc::clone(&judged(&[(Sha256::digest(text.as_bytes()).into(), text)], 1)[0])
         };
-        let mut kept = held.stop.is_some()
+        let mut kept = returned
+            || held.stop.is_some()
             || !held.includes.is_empty()
             || held.aliased
             || held.unbound
@@ -2647,7 +2653,8 @@ fn forwards(text: &str, tokens: &Tokens) -> bool {
             .is_some_and(|(arguments, _)| direct_entries(tokens, Some(*arguments)).is_empty())
 }
 
-/// [`Held`] of `text`, a crate source with each `\r\n` as `\n` and no lone `\r`.
+/// [`Held`] of `text`, a crate source with each `\r\n` as `\n`. [`surveyed`] passes a text with
+/// no lone `\r`, and [`walked`] one that can hold it where the file does.
 fn held(text: &str) -> Held {
     let read = kept_tokens(text).and_then(|tokens| Ok((declarations(text, None)?, tokens)));
     let (read, tokens) = match read {

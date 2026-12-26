@@ -634,10 +634,12 @@ includes, a reached one or one that no listing spells, every exemption
 is undone together, and the stop the report names is the first
 construct with none lifted: with two exempt roots it can name the root
 whose files the package does not include. One failure gives no
-stop: in each reached file the check
+stop: in each reached file whose tokens the check
 reads, a path attribute whose target leaves the checkout ends the check
 with exit 2, as a crate source's attribute does, whatever else that
-file holds. The check reads the reached files one at a time and ends at
+file holds, a carriage return with no line feed behind it among it. A
+reached file that the token reader refuses has no attribute placed and
+keeps the root's construct. The check reads the reached files one at a time and ends at
 the first load that keeps the root's construct: it reads no file behind
 that load, so a target that leaves the checkout there is not found and
 the root's construct stands. An ordering in a reached
