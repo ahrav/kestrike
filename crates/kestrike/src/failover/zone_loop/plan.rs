@@ -503,6 +503,7 @@ pub struct Plan {
     /// in `Plan::steps`.
     pub awaited: Vec<Step>,
     pub(crate) kept: BTreeSet<Shard>,
+    pub(crate) withholds: BTreeMap<Shard, bool>,
     pub shards: Vec<ShardPlan>,
     pub holds: Holds,
     pub inflight: usize,
@@ -3713,6 +3714,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         relisted: Vec::new(),
         deferred: Vec::new(),
         kept: BTreeSet::new(),
+        withholds: BTreeMap::new(),
         awaited: Vec::new(),
         shards,
         holds,
@@ -3768,6 +3770,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     // The places in `shards` of the asking slots whose host's attach the tick ends.
     let mut ending = Vec::new();
     let mut capacity: Vec<(usize, usize)> = Vec::new();
+    let mut withholds = BTreeMap::new();
     for shard in &ordered {
         match &shard.records {
             Err(source) => {
@@ -3816,10 +3819,14 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                     .filter(|&host| !waits(host))
                     .collect();
                 let (mut plan, work, silent) = zone.assess(records, &running);
+                let bound = plan.blocker == Some(Blocker::MoveBound);
+                if bound || !context.slots.bound(shard.shard) || fresh_need(&plan) {
+                    withholds.insert(shard.shard, bound);
+                }
                 let owed = !matches!(
                     plan.state,
                     ShardState::StandbyUnknown | ShardState::OwnerUnknown
-                ) && plan.blocker != Some(Blocker::MoveBound);
+                ) && !bound;
                 let claim = claim.filter(|_| owed);
                 let work = match work {
                     Work::InFlight(_, Step::Attach { host, .. }) if barred(host) => Work::Idle,
@@ -3924,7 +3931,10 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             Work::InFlight(_, Step::Designate { .. }) | Work::Start(_) if withheld => {}
             // UNITS: a slot that asked and found no unit free takes no attach record and no attach request.
             Work::InFlight(_, Step::RecordAttach { .. } | Step::Attach { .. })
-                if shards[at].unit == Unit::Waiting => {}
+                if shards[at].unit == Unit::Waiting =>
+            {
+                withholds.insert(shards[at].shard, true);
+            }
             Work::InFlight(need, step) => flight.push((need, step)),
             Work::Start(start) => queue.push((at, start)),
             Work::Parked(step, Parked::Listed) => parked.push(step),
@@ -4056,6 +4066,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         relisted: std::mem::take(&mut zone.relisted),
         deferred: std::mem::take(&mut zone.deferred),
         kept: context.kept.clone(),
+        withholds,
         awaited: std::mem::take(&mut zone.awaited),
         shards,
         holds,
@@ -4396,6 +4407,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     .own(record.shard, Target::of(record), now_us);
             }
         }
+        for (&shard, &withheld) in &plan.withholds {
+            memory.slots.withhold(shard, withheld);
+        }
         let mut shards = Vec::with_capacity(plan.shards.len());
         for shard in &plan.shards {
             let protected = shard.protected || shard.state == ShardState::Initial;
@@ -4403,9 +4417,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 ShardState::Unobserved(_) => memory.exposure.of(shard.shard, now_us),
                 _ => memory.exposure.observe(shard.shard, protected, now_us),
             };
-            if shard.blocker == Some(Blocker::MoveBound) {
-                memory.slots.withheld(shard.shard);
-            }
             shards.push(ShardStatus {
                 shard: shard.shard,
                 state: shard.state,

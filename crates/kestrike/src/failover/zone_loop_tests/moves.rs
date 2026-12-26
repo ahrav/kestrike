@@ -1,5 +1,5 @@
-use crate::failover::reconcile::{Reconciler, StandbyGate};
-use crate::failover::records::{Host, ShardRecord, VolumeId};
+use crate::failover::reconcile::{Binding, Reconciler, StandbyGate};
+use crate::failover::records::{ERA, Host, ShardRecord, VolumeId};
 use crate::failover::report::{Phase, VolumeEntry};
 use crate::failover::standbys::{Need, Population};
 use crate::failover::zone_loop::plan::{Step, Survey};
@@ -460,6 +460,69 @@ fn a_slot_at_the_bound_holds_no_unit_and_times_out_no_host_and_enrolls_once_the_
         assert_eq!(slot_host(&cell, 1), Some(free));
     }
     enrolls_at_the_serving_report(&mut cell, free, last_us);
+}
+
+#[test]
+fn a_slot_at_the_bound_times_out_no_host_over_an_unread_shard_census_or_directory() {
+    for unread in [Some(Key::Shard(shard(1))), Some(Key::Standbys(ZONE)), None] {
+        let (mut cell, free, last_us) = slot_at_the_bound();
+        let (survey, _) = cell.tick();
+        assert_eq!(row(&survey).0, BOUND, "{unread:?}");
+        cell.faults.borrow_mut().unread = unread;
+        let until = cell.now_us + cell.bounds.config().attach_stuck_us + 20 * S;
+        let mut surveys = 0;
+        while cell.now_us <= until {
+            let survey = match unread {
+                Some(_) => cell.tick().0,
+                None => {
+                    let world = &mut cell.fixture.world;
+                    let survey = (cell.zone).survey(Err(Unreachable), world, cell.now_us);
+                    cell.now_us += 10 * S;
+                    survey
+                }
+            };
+            let state = row(&survey).0.0;
+            assert!(matches!(state, ShardState::Unobserved(_)), "{unread:?}");
+            surveys += 1;
+        }
+        assert_eq!(surveys, 93, "{unread:?}");
+        cell.faults.borrow_mut().unread = None;
+        let (survey, _) = cell.tick();
+        assert_eq!(row(&survey).0, BOUND, "{unread:?}");
+        assert_eq!(slot_host(&cell, 1), Some(free), "{unread:?}");
+        enrolls_at_the_serving_report(&mut cell, free, last_us);
+    }
+}
+
+#[test]
+fn a_slot_host_s_recorded_attach_at_the_bound_is_not_ended_as_stuck() {
+    let (mut cell, free, _) = slot_at_the_bound();
+    cell.unenrolled.push(free.get());
+    let active = cell.shard(1).active;
+    let binding = Binding {
+        instance: instance(free.get()),
+        unbound: &[],
+        listing: None,
+        stated: &[],
+    };
+    let mut other = Reconciler::new(reconciler_client(cell.store()));
+    let bounds = *cell.bounds.bounds();
+    let gate = StandbyGate::qualified();
+    let recorded = other.record_standby(&gate, shard(1), active, free, ERA, &bounds, &binding);
+    recorded.unwrap();
+    cell.fixture.world.attach(active, instance(free.get()));
+    let attach = cell.volume(1).live(free);
+    assert!(attach.is_some());
+    let until = cell.now_us + cell.bounds.config().attach_stuck_us + 20 * S;
+    while cell.now_us <= until {
+        let (survey, _) = cell.tick();
+        assert_eq!(row(&survey).0, BOUND);
+        let ends = |step: &Step| matches!(*step, Step::End { host, .. } if host == free);
+        assert!(!survey.plan().steps.iter().any(ends), "at {}", cell.now_us);
+        assert_eq!(slot_host(&cell, 1), Some(free));
+    }
+    assert_eq!(cell.volume(1).live(free), attach);
+    assert!(cell.volume(1).enrolled(free).is_none());
 }
 
 #[test]

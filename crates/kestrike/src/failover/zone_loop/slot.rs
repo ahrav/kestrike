@@ -7,9 +7,16 @@
 //!   count.
 //!   `settle` clears the marks of a shard whose count is zero.
 //!   `settle` retains a `Slots::passed` entry while either its timed failure or its mark persists.
-//!   A shard whose count reaches [`MOVES_MAX`] is unserved until a served tenure.
+//!   A shard whose count reaches [`MOVES_MAX`] is unserved until a served tenure, a new active volume or an admitted
+//!   directory that omits the shard.
 //!   `Slots::retain_walks` drops the move count of a shard that an admitted directory omits.
-//!   When `shard.blocker` is `Some(Blocker::MoveBound)`, `Slots::withheld` sets `waited` if the shard has a clock.
+//! - SLOT-HOLD: `Clock::withheld` is true while the plan withholds every step of the slot. `Plan::withholds` maps a
+//!   shard to `true` when its row reads `Blocker::MoveBound` or the plan discards its slot's attach step for a
+//!   waiting unit. It maps each other shard whose records the plan read to `false` when the shard's count is below
+//!   [`MOVES_MAX`] or its row serves a fresh need. `ZoneLoop::survey` writes each mapped value into the shard's
+//!   clock. A shard outside `Plan::withholds` retains its `Clock::withheld` value. While the flag is true, the
+//!   clock excludes each survey gap, and `ZoneLoop::stuck` excludes the same gap from the request, sighting and
+//!   listing clocks of the slot host's live attach.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -54,6 +61,7 @@ struct Clock {
     since_us: u64,
     unready: bool,
     waited: bool,
+    withheld: bool,
 }
 
 type Failure = (u64, Reached, VolumeId, Option<InstanceId>);
@@ -95,10 +103,15 @@ impl Slots {
         }
     }
 
-    pub(super) fn withheld(&mut self, shard: Shard) {
+    pub(super) fn withhold(&mut self, shard: Shard, withheld: bool) {
         if let Some(clock) = self.clocks.get_mut(&shard) {
-            clock.waited = true;
+            clock.withheld = withheld;
         }
+    }
+
+    pub(super) fn withheld_attaches(&self) -> impl Iterator<Item = (VolumeId, u32)> + '_ {
+        let withheld = self.clocks.values().filter(|clock| clock.withheld);
+        withheld.filter_map(|clock| Some((clock.volume, clock.attempt.1?)))
     }
 
     pub(super) fn unready(&self, shard: Shard, host: Host) -> bool {
@@ -231,7 +244,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let mut stood = BTreeSet::new();
         for (&shard, clock) in clocks.iter_mut() {
-            if std::mem::take(&mut clock.waited) || paused {
+            if std::mem::take(&mut clock.waited) || clock.withheld || paused {
                 stand(clock);
                 stood.insert(shard);
             }
@@ -361,6 +374,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 since_us: now_us,
                 unready: false,
                 waited: false,
+                withheld: false,
             });
             let requested = (volume
                 .live(host)
