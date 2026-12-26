@@ -3,9 +3,9 @@
 //!
 //! Invariants:
 //!
-//! - LAID-ONCE: The writer writes only where the local source of the locked state directory reports the record
-//!   absent. An `authority` entry that stands at that report, readable or not, stays byte for byte and the
-//!   command ends 1. The rule holds among writers that hold the owner lock: the report and the writer's rename
+//! - LAID-ONCE: [`laid`] writes only where the local source of the locked state directory reports the record
+//!   absent. If the source reports an existing `authority` entry, [`laid`] preserves its bytes regardless of
+//!   readability, and the command exits with status 1. The rule holds among writers that hold the owner lock: the report and the writer's rename
 //!   are two calls, and the rename replaces an entry that a writer outside the lock places between them. Run
 //!   once a cycle behind the wipe, as the gated guide orders, a later start of the cycle meets the record its
 //!   first start met.
