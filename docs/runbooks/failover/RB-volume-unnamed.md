@@ -75,7 +75,9 @@ the shard record reads: step 3 retires it, and step 4 releases the receipts its 
 among them.
 
 `Reconciler::retire` reads the volume record and the record of the one shard it is given, and for a volume
-record short of active that shard's receipt, as the paragraph above states. It refuses `Named`
+record short of active that shard's receipt, as the paragraph above states. For a shard of single reach it reads
+the receipt whatever the volume's state, and refuses `Conflict` while the receipt for the next generation reads
+`Issued`, records the volume or can still adopt it. It refuses `Named`
 while that shard names the volume, and then refuses `ForeignVolume`, before any write, unless the volume record
 names that shard (RETIRE-UNDER-NAMED-SHARD in `failover/reconcile.rs`). A volume record names a shard only where
 a replacement's create or a flip wrote it: a create names its receipt's shard, a flip names its shard on the
@@ -84,14 +86,12 @@ names none. So the record of a stranded
 displaced volume names the shard that displaced it, `retire` under any other shard writes nothing, and a shard
 typed by hand cannot retire a volume that a flip of another shard made active. A record that names no shard is
 refused under every shard: no retire act exists for it. That is the record of a shard's first volume that no
-flip displaced, which its shard names active, of a replacement whose create finished under a build that
-names no shard, which no flip activates, and of a volume of a shard of single reach
-(`Reach::Instance` or `Reach::Attached`) that `Reconciler::supersede` created through `provision`, while it is
-the successor and after a later supersession left it behind, since no flip names a volume of single reach
-([RB-retirement](RB-retirement.md#a-single-reach-shard)). A rerun of that step can complete over a record that
-names its own shard and keeps the name; only a writer outside this build's production paths leaves such a
-record, and the name is no permission to retire: steps 2 and 3 keep their shard and receipt checks, their
-approvals and their command gate. No flip activates a replacement whose record names no shard:
+flip displaced, which its shard names active, and of a replacement whose create finished under a build that
+names no shard, which no flip activates. A shard of single reach (`Reach::Instance` or `Reach::Attached`)
+displaces its volume with no flip, so a first volume whose record names no shard keeps no name behind it
+([RB-retirement](RB-retirement.md#a-single-reach-shard)). A successor of single reach names its shard from its
+create, and `retire` takes it once a later generation displaced it. The name is no permission to retire: steps 2
+and 3 keep their shard and receipt checks, their approvals and their command gate. No flip activates a replacement whose record names no shard:
 `Reconciler::add_spare` names no volume spare whose record names another shard or none, and the flip refuses
 `ForeignVolume`, before any write, a spare that its shard record names and whose record names another shard or
 none (NAME-UNDER-NAMED-SHARD). The check reads the volume's own record and

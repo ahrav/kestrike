@@ -637,6 +637,12 @@ pub(crate) mod single_reach {
         Tick::ended(*record).evidence().unwrap()
     }
 
+    pub(crate) fn failed(record: &ShardRecord, others: usize) -> Evidence {
+        let tick = Tick::ended(*record).failed();
+        let tick = tick.with(|tick| tick.records.judgement.others = others);
+        tick.evidence().unwrap()
+    }
+
     fn first(attempts: u32) -> Tick {
         let record = ShardRecord {
             attempts,

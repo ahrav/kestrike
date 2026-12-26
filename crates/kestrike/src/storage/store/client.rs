@@ -1255,7 +1255,6 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// # Errors
     ///
     /// Before request dispatch, `supersede` can return either [`StoreError::Withdrawn`] or [`StoreError::Flip`].
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn supersede(
         &mut self,
         read: &Read<ShardRecord>,

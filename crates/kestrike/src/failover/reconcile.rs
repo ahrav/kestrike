@@ -25,8 +25,7 @@
 //!   `Instance` or `Attached` reach. A successor keeps its record's reach, so a record read earlier in the tick
 //!   gives the stored reach.
 //!   [`Reconciler::release`] returns it behind its census read and its shard read, before any write.
-//!   [`Reconciler::abandon`], [`Reconciler::create_replacement`] and [`Reconciler::create_attempt`] return it
-//!   behind their receipt read and their shard read; a create's hold write for `others > 0` precedes that read.
+//!   RETIRED-IS-FINAL, RETIRE-AFTER-ISSUED-CREATE and SUPERSESSION-FENCE below apply to `Shared` reach.
 //! - END-RECORDED-FIRST: the end write precedes every other effect on the attach it ends. [`Reconciler::end_attach`]
 //!   ends only an attach of a host the shard record names neither owner nor standby at `E > 0`, keeps its pair
 //!   recorded.
@@ -326,8 +325,8 @@ use crate::failover::evidence::Pair;
 use crate::failover::flip::{flipped, volume_state};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::loss::{
-    CreateError, Decision, FenceMark, Health, Phase, Provider, Receipt, Request, SettleError,
-    decide,
+    CreateError, Decision, Evidence, FenceMark, Health, JudgedTenure, Phase, Provider, Receipt,
+    Request, SettleError, decide, judged_written, single_reach,
 };
 use crate::failover::poll::Holder;
 use crate::failover::record::LocalRecord;
@@ -1417,9 +1416,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         (host, era): (Host, u32),
         instance: InstanceId,
     ) -> Result<AttachRecorded, ReconcileError> {
-        let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-        single(record.value())?;
-        let receipt = self.client.read::<Receipt>(Key::Replacement(shard))?;
+        let (record, receipt) = self.marked(shard)?;
         if receipt.value().phase != Phase::Created(volume) {
             return Err(ReconcileError::Stale);
         }
@@ -2980,6 +2977,19 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if admitted.is_some_and(|admitted| admitted != (current.request, current.attempt)) {
             return Err(ReconcileError::Stale);
         }
+        let marked = match current.judged {
+            Some(_) => {
+                let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+                if record.value().reach != Reach::Shared {
+                    marks(current, record.value())?;
+                    if current.held || (others > 0 && !current.released) {
+                        return Err(ReconcileError::Held);
+                    }
+                }
+                Some(record)
+            }
+            None => None,
+        };
         if current.held {
             if !current.released && matches!(current.phase, Phase::Created(_)) {
                 self.bar_hold(gate, current.request, wrote)?;
@@ -2998,8 +3008,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             }
             return Err(ReconcileError::Held);
         }
-        let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-        shared(record.value())?;
+        let record = match marked {
+            Some(record) => record,
+            None => self.client.read::<ShardRecord>(Key::Shard(shard))?,
+        };
+        drives(current, record.value())?;
         let reach = record.value().reach;
         let due = next_generation(record.value(), current.request);
         if admitted.is_some() && !due {
@@ -3143,7 +3156,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Stale);
         }
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-        shared(record.value())?;
+        drives(current, record.value())?;
         if !next_generation(record.value(), current.request) {
             return Err(ReconcileError::Stale);
         }
@@ -3371,6 +3384,105 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             error,
             unwritten: !writing,
         })
+    }
+
+    pub fn claim(
+        &mut self,
+        _gate: &StandbyGate,
+        shard: Shard,
+        evidence: &Evidence,
+    ) -> Result<Option<Read<Receipt>>, ReconcileError> {
+        if !judged_written() {
+            return Err(ReconcileError::Store(StoreError::Successor(
+                SuccessorRule::State,
+            )));
+        }
+        let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        let tenure = record.value();
+        let (request, hold) = match single_reach(tenure, evidence) {
+            Decision::Provision(request) => (request, false),
+            Decision::Hold(Some(request)) => (request, true),
+            Decision::Hold(None) => return Err(ReconcileError::Exhausted),
+            Decision::Retain => return Ok(None),
+        };
+        single(tenure)?;
+        let judged = JudgedTenure::of(tenure);
+        let read = self.receipt(shard)?;
+        let next = match &read {
+            Some(read) if read.value().request == request => {
+                let current = read.value();
+                let latch = hold && !current.released && !current.held;
+                match current.judged {
+                    Some(mark) if mark == judged && !latch => return Ok(Some(read.clone())),
+                    Some(mark) if mark != judged && !past(&judged, &mark) => {
+                        return Err(ReconcileError::Stale);
+                    }
+                    Some(_) | None => Receipt {
+                        judged: Some(judged),
+                        held: current.held || latch,
+                        ..current.clone()
+                    },
+                }
+            }
+            prior => {
+                let displaced = Key::Volume(tenure.active);
+                let layout = self.client.read::<VolumeRecord>(displaced)?.value().layout;
+                layout.check_created().map_err(ReconcileError::Layout)?;
+                if let Some(prior) = prior {
+                    match self.prior(tenure, prior.value())? {
+                        Prior::Unresolved => return Err(ReconcileError::Conflict),
+                        Prior::Named => {
+                            self.client.replace(&record, *tenure)?;
+                        }
+                        Prior::Settled => {}
+                    }
+                }
+                Receipt {
+                    request,
+                    layout,
+                    attempt: 1,
+                    phase: Phase::Open,
+                    held: hold,
+                    released: false,
+                    fence: None,
+                    judged: Some(judged),
+                }
+            }
+        };
+        Ok(Some(match read {
+            Some(read) => self.client.replace(&read, next)?,
+            None => self.client.create(Key::Replacement(shard), next)?,
+        }))
+    }
+
+    pub fn supersede(
+        &mut self,
+        _gate: &StandbyGate,
+        shard: Shard,
+    ) -> Result<Flipped, ReconcileError> {
+        let (record, receipt) = self.marked(shard)?;
+        let current = receipt.value();
+        if current.held {
+            return Err(ReconcileError::Held);
+        }
+        let volume = current.phase.volume().ok_or(ReconcileError::Stale)?;
+        let read = self.created_volume(record.value().reach, current, volume)?;
+        let held = read.value();
+        let attach = (held.events.first())
+            .filter(|event| event.instance.is_some() && unused(held, event.host))
+            .ok_or(ReconcileError::Conflict)?;
+        self.client.replace(&read, held.clone())?;
+        Ok(self.client.supersede(&record, volume, attach.host)?)
+    }
+
+    fn marked(
+        &mut self,
+        shard: Shard,
+    ) -> Result<(Read<ShardRecord>, Read<Receipt>), ReconcileError> {
+        let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        let receipt = self.client.read::<Receipt>(Key::Replacement(shard))?;
+        marks(receipt.value(), record.value())?;
+        Ok((record, receipt))
     }
 
     fn flip_read(&mut self, read: Read<ShardRecord>) -> Result<Flip, ReconcileError> {
@@ -3618,7 +3730,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let volume = observed.phase.volume().ok_or(ReconcileError::Stale)?;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-        single(record.value())?;
+        marks(observed, record.value())?;
         self.retire_single(&read, &record, Some(observed))
     }
 
@@ -4051,6 +4163,26 @@ fn single(record: &ShardRecord) -> Result<(), ReconcileError> {
     (record.reach != Reach::Shared && record.storable())
         .then_some(())
         .ok_or(ReconcileError::Conflict)
+}
+
+fn drives(receipt: &Receipt, tenure: &ShardRecord) -> Result<(), ReconcileError> {
+    match tenure.reach {
+        Reach::Instance | Reach::Attached if receipt.judged.is_some() => single(tenure),
+        _ => shared(tenure),
+    }
+}
+
+fn marks(receipt: &Receipt, tenure: &ShardRecord) -> Result<(), ReconcileError> {
+    single(tenure)?;
+    let judged = receipt.judged == Some(JudgedTenure::of(tenure));
+    (judged && next_generation(tenure, receipt.request))
+        .then_some(())
+        .ok_or(ReconcileError::Stale)
+}
+
+fn past(judged: &JudgedTenure, mark: &JudgedTenure) -> bool {
+    judged.attempts > mark.attempts
+        || (judged.attempts == mark.attempts && judged.committed && !mark.committed)
 }
 
 /// `standby_successor` builds a candidate successor to `held` for a standby attach of `host` at `era`.

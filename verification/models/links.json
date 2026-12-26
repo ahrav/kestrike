@@ -893,11 +893,13 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Decide",
       "anchors": [
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn claim(", "digest": "f7a1c1a0aafa8a6a1d09f08be1c0ee2d06570334e9475930c7aa55de2e4c0711"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "ede8ae93027bb8204db4b177a7137cc8b5e123d5664cb797cca909f677c430cb"},
         {"path": "crates/kestrike/src/failover/loss.rs", "quote": "pub fn single_reach(", "digest": "65d09b788d32c7fe9c313c82d973c103b35aac69ebcd61aa7c9bab6977ba98e7"},
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn next_generation(", "digest": "1150d9393f93790e0c227abe1cc1cfb42c5a0710c2294e9e923d5016aa08e5c8"},
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn follows(", "digest": "04d537da50b47d52bd9d6fa0817695e60a82282776c376348b2ab344c489c88a"}
       ],
-      "note": "`single_reach` is the decider's rule over the shard record that it read, and no step of this build calls it outside the tests; a `Provision` is the model's read while a next generation exists (`flip::next_generation`), and the rule holds at the last one. The model lets a decider read at any time; the code decides only on one of two evidence forms, the owner's parked entry and the ended instance, which is outside what the model checks, and only over a record that still reads as the one the evidence was built from: shard, generation, active volume, owner, attempts and whether the label is committed. The rule can hold the next generation where the active volume of `Attached` reach failed beside another impaired volume; the model has no hold."
+      "note": "`Reconciler::claim` reads the shard record, applies `single_reach` to it and stores the owner, the attempt and the label state it judged in the replacement receipt; a `Provision` is the model's read while a next generation exists (`flip::next_generation`), and the rule holds at the last one. The successor write names the version of a later read, the one `Reconciler::supersede` makes: it takes the evidence's place by comparing that read with the stored tenure, so the pair of the claim and that comparison is the model's one `Decide`. The model lets a decider read at any time; the code decides only on one of two evidence forms, the owner's parked entry and the ended instance, which is outside what the model checks, and only over a record that still reads as the one the evidence was built from: shard, generation, active volume, owner, attempts and whether the label is committed. The rule can hold the next generation where the active volume of `Attached` reach failed beside another impaired volume; `Reconciler::claim` then opens the receipt held, and the model has no hold."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Succeed",
@@ -912,9 +914,10 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Lose",
       "anchors": [
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "ede8ae93027bb8204db4b177a7137cc8b5e123d5664cb797cca909f677c430cb"},
         {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn supersede(", "digest": "085b1813713b0f2658eda695b17bfa0eeb0c2d4bd95dee3e0ef51a33c44eb1e5"}
       ],
-      "note": "A successor write that fails its version condition returns `Refused(Condition)` and commits nothing. A write whose reply is unknown returns the store's unknown, and the write is not sent again: its caller reads the records again, where a committed write shows the next generation."
+      "note": "A successor write that fails its version condition returns `Refused(Condition)` and commits nothing. A write whose reply is unknown returns the store's unknown, and `Reconciler::supersede` ends with it: its caller reads the records again, where a committed write shows the next generation. The step's volume write-back ahead of the shard write has no step in the model, since it changes no field that the model holds."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Done",
@@ -1178,7 +1181,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn spare_host_lost(", "digest": "6f704c9cda2b3f985a298d043a6ad7eca3957418e66055b59e75429d007115f1"},
         {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn abandon(", "digest": "3d71b44baf72bc95c8119056e8b48cd716cea8eb6de682e009144ced70b687a6"},
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn abandon(", "digest": "3a5c9a90b0bb60031c33e7b6288d3374cdf34714b37940d8f03f7977365264c6"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn abandon(", "digest": "3d4748b9262dfdc3652884010616fe440fcbbf4d74698009af58a43e1ca546a5"}
       ],
       "note": "`spare_host_lost` reads the created volume's surveyed record fresh, under no tenure and holding one attach event alone (`debtor`), of a host the survey reads lost, and `ZoneLoop::replace` then takes `ZoneLoop::abandon`, which reads the receipt and retires the spare through `retire_lost`, which writes nothing and waits (`Moved`) where the volume's record reads retired, the loop owes this attempt no retirement and the volume's own health reads short of lost, a run of the model in which the loop takes no step, and which else writes the retirement (`Reconciler::retire_spare`: the receipt's write-back, the spare's removal, its retired state and the settling shard write) and writes the receipt's next attempt through `Reconciler::abandon`, which refuses a held receipt and a receipt or shard record that moved. The actuation then drops every fence whose witness no longer stands (`Fencing::stands`), the next attempt asks the loss evidence again, and each loop counts the next attempt's loss stage from that attempt's spare (`ZoneLoop::keep_stages`). The model takes the retirement, the next attempt and that attempt's create, attach and naming as one step. The code takes the same step for a created volume that the shard record does not name yet; the model starts each attempt at its named spare and leaves that abandon out."
     }
