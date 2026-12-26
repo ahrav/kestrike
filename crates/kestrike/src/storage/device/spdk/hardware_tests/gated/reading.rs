@@ -158,7 +158,7 @@ use super::hold::{
     publications, refuted, summary,
 };
 use super::instant::Instant;
-use super::owner::Inside;
+use super::owner::{Attacher, Inside, Restarting};
 use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
 use crate::failover::records::{FIRST_SLOT_UNIT, ROOT_UNITS};
@@ -3894,6 +3894,15 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
 
     fn gated(&mut self, rig: &mut R) -> Result<R::Disk, Refused> {
         self.inner.gated(rig)
+    }
+
+    fn restart(
+        &mut self,
+        rig: &mut R,
+        local: &FreshRecords<'_>,
+        held: Restarting<'_>,
+    ) -> Result<(R::Disk, Attacher), Refused> {
+        self.inner.restart(rig, local, held)
     }
 
     fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String> {
