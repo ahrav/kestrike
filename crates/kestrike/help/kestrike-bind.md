@@ -1024,8 +1024,8 @@ regular file of `soak-store`, and each regular file of the state
 directory whose name opens with `authority-refused-` or
 `authority-unconfirmed-`, a `.legacy` file among them, and removes
 nothing where such an entry is no regular file. It lists `soak-store` by
-names that are text, and ends over an entry there whose name holds a byte
-outside UTF-8, under a `.legacy` name as under a staging name.
+each name's bytes, so it takes a `.legacy` name that keeps a byte outside
+UTF-8.
 
 The first line of a bind or a release that refused or failed names one of
 these codes:
