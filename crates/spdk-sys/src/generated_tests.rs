@@ -575,7 +575,7 @@ fn every_record_names_an_output_and_every_output_is_named() {
 /// its output record, in that order. The build held to the first what `native/header-digest.sh`
 /// printed for the words of `digest_words` and the install's flags, and to the second what
 /// `native/generator-digest.sh` printed.
-fn selected_digests() -> (&'static str, &'static str) {
+pub(crate) fn selected_digests() -> (&'static str, &'static str) {
     let bindings = include_str!(concat!(env!("SPDK_SYS_GENERATED"), "/bindings.rs"));
     let install = include_str!(env!("SPDK_SYS_INSTALL"));
     let recorded = |text: &'static str, prefix: &str| {

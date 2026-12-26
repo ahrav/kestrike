@@ -92,10 +92,10 @@ module endbind {
       o != e, es[o].inst == es[e].inst, es[o].kind == "attach" or es[o].kind == "ended"
     })
   })
-  /// The record the process's next request names. An end reads the shard record (0), reads the volume record (1),
-  /// writes it (2) and writes the shard record back (3). A gone mark reads the volume record for the detach
-  /// witness (0), reads it again (1) and writes it (2).
-  pure def key(p: Proc): str = if (p.op == "end" and (p.pc == 0 or p.pc == 3)) "shard" else "volume"
+  /// The record the process's next request names. An end reads the volume record (0), reads the shard record (1),
+  /// writes the volume record (2) and writes the shard record back (3). A gone mark reads the volume record for the
+  /// detach witness (0), reads it again (1) and writes it (2).
+  pure def key(p: Proc): str = if (p.op == "end" and (p.pc == 1 or p.pc == 3)) "shard" else "volume"
   /// Whether the process's next request is a write.
   pure def writes(p: Proc): bool = p.pc == 2 or p.pc == 3
   /// The write the process issues at its program counter.
@@ -107,21 +107,29 @@ module endbind {
   pure def committed(s: State, w: Held): State =
     if (w.key == "shard") {...s, shard: s.shard + 1}
     else {...s, entries: s.entries.replaceAt(w.seq, {...s.entries[w.seq], kind: w.kind, inst: w.inst}), ver: s.ver + 1}
-  /// The end after its volume read. It refuses a host whose latest entry is neither an attach nor ended
-  /// (`nolive`), the owner's live attach (`named`), a live attach that binds none where the directory lists no row
-  /// for its host (`norow`) and where an attach or ended entry binds the instance it lists (`taken`). It goes to
-  /// the shard write-back over an ended entry, and to its volume write otherwise: the entry ends as it stands where
-  /// it binds an instance, and ends bound to the directory's instance where it binds none.
+  /// The end after its volume read. `res` holds the refusal this read decides: a host whose latest entry is neither an
+  /// attach nor ended (`nolive`), and a live attach that binds none where the directory lists no row for its host
+  /// (`norow`) or where an attach or ended entry binds the instance it lists (`taken`). `kind` is `ended` for a live
+  /// attach the end can write, with the instance the entry binds or, where it binds none, the directory's instance.
   pure def endReads(s: State, p: Proc): Proc = {
     val es = s.entries
     val last = latest(es, p.h)
-    if (last < 0 or (es[last].kind != "attach" and es[last].kind != "ended")) ended(p, "nolive")
-    else if (es[last].kind == "ended") {...p, pc: 3}
-    else if (p.h == OWNER) ended(p, "named")
-    else if (es[last].inst != 0) {...p, pc: 2, ver: s.ver, seq: last, kind: "ended", inst: es[last].inst}
-    else if (p.lookup == 0) ended(p, "norow")
-    else if (taken(es, p.lookup)) ended(p, "taken")
-    else {...p, pc: 2, ver: s.ver, seq: last, kind: "ended", inst: p.lookup}
+    val seen = {...p, pc: 1, ver: s.ver}
+    if (last < 0 or (es[last].kind != "attach" and es[last].kind != "ended")) {...seen, res: "nolive"}
+    else if (es[last].kind == "ended") seen
+    else if (es[last].inst != 0) {...seen, seq: last, kind: "ended", inst: es[last].inst}
+    else if (p.lookup == 0) {...seen, res: "norow"}
+    else if (taken(es, p.lookup)) {...seen, res: "taken"}
+    else {...seen, seq: last, kind: "ended", inst: p.lookup}
+  }
+  /// The end after its shard read, which gives the host's role and the version the write-back expects. The owner's live
+  /// attach refuses `named` ahead of any refusal the volume read decided. An ended entry goes to the write-back.
+  pure def endJudges(s: State, p: Proc): Proc = {
+    val read = {...p, sver: s.shard}
+    if (p.h == OWNER and (p.kind != "" or p.res == "norow" or p.res == "taken")) ended(read, "named")
+    else if (p.res != "") ended(read, p.res)
+    else if (p.kind == "") {...read, pc: 3}
+    else {...read, pc: 2}
   }
   /// The gone mark after a volume read. The first read gives the detach witness or refuses (`nowitness`). The
   /// second returns over the witnessed entry gone (`found`), refuses where the entry no longer takes a detach or
@@ -135,12 +143,11 @@ module endbind {
     else if (es[ready].inst != p.wit) ended(p, "moved")
     else {...p, pc: 2, ver: s.ver, kind: "gone", inst: es[ready].inst}
   }
-  /// The process after its next read returns the record the store holds. An end's shard read gives the version that
-  /// its write-back expects.
+  /// The process after its next read returns the record the store holds.
   pure def reads(s: State, p: Proc): Proc =
     if (p.op == "gone") goneReads(s, p)
-    else if (p.pc == 0) {...p, pc: 1, sver: s.shard}
-    else endReads(s, p)
+    else if (p.pc == 0) endReads(s, p)
+    else endJudges(s, p)
   /// The process after its acknowledged write. An end's write-back returns `ended` behind its volume write and
   /// `found` over an entry it found ended.
   pure def acknowledged(p: Proc): Proc =
@@ -229,8 +236,19 @@ module endbind {
   val unboundRead = and {
     st.ev.act == "read", st.ev.op == "end", st.ev.key == "volume", st.ev.h != OWNER, unbound(st.was, st.ev.h)
   }
-  /// The operation of the last step ended there and the record stands as it was.
-  val refusedThere = st.procs.get(st.ev.proc).op == "idle" and st.entries == st.was
+  /// The end of the last step holds a refusal, and the record stands as it was.
+  val refusedThere = st.procs.get(st.ev.proc).res != "" and st.entries == st.was
+  /// An end that holds a refusal reaches no write: its shard read ends it. An end writes the volume record for an
+  /// attach it ends with a named instance, and the shard record behind an entry that reads ended or gone.
+  val RefusedWritesNothing = PROCS.forall(p => {
+    val proc = st.procs.get(p)
+    val last = latest(st.entries, proc.h)
+    proc.op == "end" implies and {
+      proc.res != "" implies proc.pc == 1,
+      proc.pc == 2 implies (proc.kind == "ended" and proc.inst != 0),
+      proc.pc == 3 implies (last >= 0 and Set("ended", "gone").contains(st.entries[last].kind))
+    }
+  })
   /// With no row for the host, the end of an entry that binds none refuses and writes nothing.
   val NoRowRefuses = (unboundRead and st.ev.lookup == 0) implies refusedThere
   /// Where an attach or ended entry binds the instance the directory lists, the end of an entry that binds none
@@ -270,7 +288,7 @@ module endbind {
   val safety = and {
     EndBinds, BindsInTheEndingWrite, EndBindsAFreeInstance, NoRowRefuses, TakenRefuses, EndedTakesNone,
     NoLiveAttachTakesNone, BoundTakesNoSecond, GoneNamesItsInstance, OneEntryBindsAnInstance, WitnessHolds,
-    KindMovesForward, EndReturnsBehindItsWriteBack
+    KindMovesForward, EndReturnsBehindItsWriteBack, RefusedWritesNothing
   }
   action step = any {
     nondet p = PROCS.oneOf()

@@ -169,3 +169,26 @@ mod m { fn b() {} }
     assert_eq!(starts(&module, Kind::Fn, "a", false), [inner]);
     assert!(starts(&(0..first), Kind::Fn, "b", false).is_empty());
 }
+
+#[test]
+fn an_item_is_unbuilt_under_a_direct_cfg_alone() {
+    let source = "\
+#[doc = stringify!(#[cfg(any())])]
+mod quoted;
+#[doc = stringify!(#[cfg(false)])] #[test]
+fn quoted() {}
+#[doc = \"a\"] #[cfg( any ( ) )]
+mod direct;
+#[cfg(false)]
+fn direct() {}
+";
+    let items = items(source);
+    let unbuilt = |kind, name| -> Vec<bool> {
+        let found = items.named(kind, name).iter();
+        found.map(|item| item.unbuilt()).collect()
+    };
+    assert_eq!(unbuilt(Kind::Mod, "quoted"), [false]);
+    assert_eq!(unbuilt(Kind::Fn, "quoted"), [false]);
+    assert_eq!(unbuilt(Kind::Mod, "direct"), [true]);
+    assert_eq!(unbuilt(Kind::Fn, "direct"), [true]);
+}

@@ -1,7 +1,7 @@
 //! Controller resolution and the in-use checks over a fixture host tree.
 
 use std::array;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
@@ -36,7 +36,9 @@ use crate::exact_child;
 /// fails this, 40 bytes against 32; a boxed path passes it.
 #[test]
 fn the_check_s_result_is_no_wider_for_the_claimed_node_s_path() {
-    fn width_of<T>(_: fn(&Host, &str, bool, &Cell<u32>) -> T) -> usize {
+    type Asked = RefCell<Vec<&'static str>>;
+    type Pause<'p> = &'p dyn Fn(Duration);
+    fn width_of<T>(_: fn(&Host, &str, bool, &Asked, Pause<'_>) -> T) -> usize {
         size_of::<T>()
     }
     assert_eq!(
@@ -993,7 +995,7 @@ fn a_caller_the_walk_would_refuse_reads_the_capability_label_ahead_of_the_first_
     // caller the same way.
     assert_eq!(
         (capability.host)
-            .check_unused_through("nvme1n1", false, &Cell::new(0))
+            .check_unused_through("nvme1n1", false, &RefCell::default(), &|_| ())
             .map(drop),
         Err(IdentityError::Unverifiable("processes-capability")),
         "a caller without the capability, in the check without closing passes"
@@ -1208,6 +1210,7 @@ fn threads_that_share_one_table_report_each_device_once() {
 /// descriptors, so no lock file of a concurrent test stays locked through
 /// it.
 fn unshare_files() -> bool {
+    crate::exact_child::child_only();
     // SAFETY: `unshare` takes no memory arguments.
     unsafe { libc::unshare(libc::CLONE_FILES) == 0 }
 }
@@ -1229,6 +1232,7 @@ fn a_thread_kcmp_reports_sharing_its_leader_s_table_is_read_through_the_leader()
 }
 
 fn a_thread_sharing_the_leader_s_table_is_read_through_the_leader() {
+    crate::exact_child::child_only();
     // The fixture's process is this test process, so `kcmp` compares its
     // real threads: one shares the leader's table and one holds its own
     // after `unshare(CLONE_FILES)`. procfs shows a shared table identically
@@ -1358,6 +1362,7 @@ fn a_share_read_through_a_thread_is_kept_only_while_that_thread_uses_the_leader_
 }
 
 fn a_share_is_kept_only_while_the_thread_uses_the_leader_s_table() {
+    crate::exact_child::child_only();
     let pid = std::process::id();
     let found = thread::scope(|scope| {
         let (sender, reported) = mpsc::channel();
@@ -6271,9 +6276,9 @@ fn a_namespace_handed_to_a_loop_device_and_back_during_the_check_is_in_use() {
             let _sent = sink.write_all(b"/var/disk.img\n");
         })
     };
-    let asked = Cell::new(0);
+    let asked = RefCell::default();
     let checked = (fixture.host)
-        .check_unused_through("nvme1n1", true, &asked)
+        .check_unused_through("nvme1n1", true, &asked, &|_| ())
         .map(drop);
     // A check that never read a FIFO releases the writer here.
     while !writer.is_finished() {
@@ -6296,8 +6301,8 @@ fn a_namespace_handed_to_a_loop_device_and_back_during_the_check_is_in_use() {
         "premise: after both handoffs the descriptor alone is found"
     );
     assert_eq!(
-        (asked.get(), checked),
-        (1, Err(IdentityError::InUse("nvme1n1".into()))),
+        (asked.take(), checked),
+        (vec!["loops"], Err(IdentityError::InUse("nvme1n1".into()))),
         "(retries, answer): a namespace in use at every instant of the check was admitted"
     );
 }
@@ -10635,4 +10640,35 @@ fn a_held_configfs_directory_counts_only_as_the_root_of_its_listed_mount() {
         Err(IdentityError::Unverifiable("configfs")),
         "a held directory of another mount ID"
     );
+}
+
+#[test]
+fn a_table_case_s_body_outside_a_one_case_child_panics_ahead_of_its_threads() {
+    let bodies: [(&str, fn()); 2] = [
+        (
+            "the shared table",
+            a_thread_sharing_the_leader_s_table_is_read_through_the_leader,
+        ),
+        (
+            "the kept share",
+            a_share_is_kept_only_while_the_thread_uses_the_leader_s_table,
+        ),
+    ];
+    for (named, body) in bodies {
+        let (told, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let refused = std::panic::catch_unwind(body).err();
+            let text = refused.and_then(|refused| {
+                let text = refused
+                    .downcast_ref::<&str>()
+                    .map(|text| (*text).to_owned());
+                text.or_else(|| refused.downcast_ref::<String>().cloned())
+            });
+            let _ = told.send(text);
+        });
+        let text = ended.recv_timeout(std::time::Duration::from_secs(20));
+        let text = text.unwrap_or_else(|_| panic!("{named}: the body stayed past 20 seconds"));
+        let refused = text.is_some_and(|text| text.contains("belongs in a one-case child"));
+        assert!(refused, "{named}");
+    }
 }
