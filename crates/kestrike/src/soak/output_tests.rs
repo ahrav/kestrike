@@ -59,7 +59,7 @@ fn fill(writer: &mut std::fs::File, short: usize) -> usize {
     let fill = capacity.checked_sub(short).expect("the pipe holds more");
     assert_eq!(writer.write(&vec![FILL; fill]).unwrap(), fill);
     assert_eq!(
-        polled(&writer, libc::POLLOUT, Duration::ZERO),
+        polled(writer, libc::POLLOUT, Duration::ZERO),
         0,
         "the premise: the pipe reports no room for a write"
     );
