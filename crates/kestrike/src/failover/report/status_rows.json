@@ -138,6 +138,12 @@
     "first_act": "RB-retirement step F1: find what stops the fence"
   },
   {
+    "id": "shard-unserved",
+    "earlier_ticks": null,
+    "names": "`.shards[] | select(.unserved_past) | .shard`; a shard that serves again prints `unserved_past` false and keeps its counted time in `unserved_us`",
+    "first_act": "RB-shard-unserved step 1: name the shards"
+  },
+  {
     "id": "self-suspect-zone",
     "earlier_ticks": null,
     "names": "none: the document prints the count and no host",
