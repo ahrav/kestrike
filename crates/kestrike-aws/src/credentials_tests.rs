@@ -16,7 +16,7 @@ use crate::client::{Client, Stage};
 use crate::loopback::{
     Answer, Counting, Credentials, DOCUMENT_PATH, LISTING_PATH, Manual, Server, TOKEN_PATH,
     accept_one, call, client, document, header, imds, metadata, origin, refused, reply, serve,
-    silent,
+    silent, slow_metadata,
 };
 use crate::wire::Https;
 use kept_threads::Workers;
@@ -556,24 +556,6 @@ fn slow_rig(deadline: Duration, delays: [Duration; 3]) -> Rig {
     let credentials = Arc::new(Mutex::new(Credentials::Fail));
     let server = slow_metadata(delays);
     Rig::over(credentials, server, Manual::at(origin()), deadline)
-}
-
-fn slow_metadata(delays: [Duration; 3]) -> Server {
-    imds(move |path| {
-        let (delay, answer) = match path {
-            TOKEN_PATH => (delays[0], reply("200 OK", b"token")),
-            LISTING_PATH => (delays[1], reply("200 OK", b"cache-role")),
-            _ => (
-                delays[2],
-                reply(
-                    "200 OK",
-                    document("AKIDSLOW", origin() + 60 * MINUTE).as_bytes(),
-                ),
-            ),
-        };
-        thread::sleep(delay);
-        Answer::Reply(answer)
-    })
 }
 
 /// The token reply takes 100 ms and the listing reply 450 ms, so the

@@ -503,8 +503,14 @@ duration its `status.json` reads as `ended_us - observed_us` with
 `overran` true. A tick that starts outside the listing gap of the
 previous one is named on standard error
 ([A tick that runs over](#a-tick-that-runs-over)); its `overran` follows its own duration. No deadline bounds a whole
-tick, so `TimeoutStopSec` bounds a stop only for a zone whose tick fits
-within it.
+tick, and the run reads a stop request between two ticks and in its wait
+for the next, at no read of a tick: a stop ends the run behind the tick in
+progress where that tick ends inside `TimeoutStopSec`, and past it the
+service manager kills the run in the tick. That kill costs the tick's
+reads and the status they would have published, and nothing the run keeps:
+the run writes the state directory alone, whose files a `SIGKILL` leaves as
+[State directory](#state-directory) states, and the unit then reads
+`failed` with the result `timeout`.
 
 The run writes its lines to standard output and standard error in the
 loop's thread. A reader that stops draining either stream stalls the loop
@@ -2230,7 +2236,8 @@ loads the configuration file as it stands at the run, where the service
 keeps the region, the zone name, the `pages` and the `loss_ticks` it loaded
 at its start. It holds no credentials at its start, so its one read begins
 with a read of the instance role's credentials through IMDSv2, for which it
-waits at most 500 ms. The service signs with the credentials it holds for as
+waits at most 500 ms, and once more as long where that wait ends ahead of
+the read ([Credential read](#credential-read)). The service signs with the credentials it holds for as
 long as the host's wall clock reads them unexpired: once less than 10
 minutes of their lifetime remain (`REFRESH_MARGIN` in
 `crates/kestrike-aws/src/credentials.rs`), a read first attempts one refresh
@@ -2268,13 +2275,23 @@ A call that needs credentials while that read still runs waits for it
 inside its own wait, and starts a read of its own inside the same wait
 where the one it waited for fails. So a metadata service that takes
 200 ms a request ends a client's first call with `TimedOut` and serves
-the calls behind it. Neither a client's end nor the process's exit waits
+the calls behind it. Two callers make that next call themselves, once, where
+a call of theirs ends so: the table's open sends its `DescribeTable` as a
+second call under a deadline of its own, and a zone listing sends the page
+as a second call under the listing's one deadline. Under that metadata
+service a start's open therefore reaches the store, and an open ends inside
+1.5 s, the first call's wait of 500 ms and the second call's deadline of
+1 s, and a `verdict` run's listing and a run's first two listings send
+their pages. A credential read that ends later than 1 s after it began
+ends the second call with `TimedOut` too, and the line that names it
+counts its time from that second call's start. No other end of an open or
+of a page is called again, and a tick's store read is one call. Neither a client's end nor the process's exit waits
 for a running read, and the exit ends it. A read that fails with unexpired ones held leaves them in use where
 the clock still reads them unexpired behind the read, and prints no line.
 A read that fails with none held, or behind which the held ones read
 expired,
 ends its call at stage `Credentials` with the read's kind, and the call
-sends nothing. At a start that call is the table's open, so the run exits 1
+sends nothing. At a start that call is the table's open, or its second call, so the run exits 1
 with
 `store table "<table>": DescribeTable call failed: Fault { action: "DescribeTable", stage: Credentials, kind: <kind>, elapsed: <time> }`
 and the unit starts it again every 75 s. A zone listing's line
