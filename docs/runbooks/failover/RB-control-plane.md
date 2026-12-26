@@ -35,7 +35,7 @@
   store client and 4 on a refused state directory. The unit restarts it after 75 s on every exit but 2, 3, 4 and 126
   (`crates/kestrike-reconciler/kestrike-reconciler.service`, [the reconciler guide](../../agents/reconciler.md#exit-codes)).
 - The executable holds the native layer, whose CPU check runs ahead of the service's own first instruction
-  (`crates/spdk-sys/src/lib.rs`, under "CPU check"). On a host whose CPU lacks a feature that the check
+  ([the reconciler guide](../../agents/reconciler.md#exit-codes) names its source). On a host whose CPU lacks a feature that the check
   compares for the executable's native install, the check prints one line on standard error and the process exits 126:
   `kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`.
   The features stand under the kernel's names for them in the `Features` line of `/proc/cpuinfo`, and the
