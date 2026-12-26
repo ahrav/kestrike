@@ -319,6 +319,14 @@ names the member at fault as a path from the index's top.
 - A commit that adds, removes or re-routes a row edits the `alarms` of the
   entries it touches; `check` refuses an entry whose `alarms` are not exactly
   the rows that name it.
+- A commit that adds or removes a row whose `source` is `status` adds or
+  removes the row's notes in
+  `crates/kestrike/src/failover/report/status_rows.json`, and a commit that
+  changes such a row or its notes writes the row's line of the table in
+  [the reconciler guide](../../agents/reconciler.md#from-a-printed-field-to-the-alarm-row)
+  again, in the same commit: the cases beside the catalog's validator render
+  each line from the catalog and the notes, and refuse a status row without
+  notes and a table that differs from the rendering.
 - Each pin in `verification/readiness/failover.json` is the SHA-256 of the
   bytes of the file it names, and `check` refuses a set pin that differs from
   that file. So a commit that changes any byte of `index.json` (an entry's
@@ -505,7 +513,11 @@ the name `status.json`, or that a link there names, holds the keys of every
 listed host. `init` and `run` refuse such an input by a line of their own
 only where the load passed every earlier check and the state directory
 opened: a start that exits 2 on an earlier check, or 4 on the state
-directory, compared nothing and prints no line on it. The `jq` filters
+directory, finished no comparison and prints no line on it. The comparison
+resolves a link at each name the service writes, so a start that made it
+refuses a link at `status.json` that leads to an input. A link placed
+while the unit stands stopped is compared by no start until the next one.
+The `jq` filters
 below choose what a read prints and bound no access: the sudo rule allows
 the file whole.
 
