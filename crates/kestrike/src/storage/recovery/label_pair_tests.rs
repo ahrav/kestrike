@@ -8,6 +8,7 @@ use super::super::unwritten_tests::probed;
 use super::super::{FormatId, MetadataOutcome, Slot};
 use super::positions::{PREFIX, UNITS, atomic_area, sealed_area};
 use super::{Decision, Labeled, OTHER, OWN, Probed, decide_under, session, warm_gate_under};
+use crate::storage::seeded::SplitMix64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Held {
@@ -226,5 +227,43 @@ fn a_slot_with_one_nonzero_byte_at_any_position_is_damaged_and_never_blank() {
                 "unit {unit}: one byte at {at} beside a zeroed slot"
             );
         }
+    }
+}
+
+const HANDED_OUT: u64 = 0x6e65_775f_6469_736b;
+
+pub(crate) fn handed_out(zeros: usize, len: usize) -> Vec<u8> {
+    let mut words = SplitMix64::new(HANDED_OUT);
+    let mut bytes = vec![0; len];
+    for word in bytes[zeros..].chunks_mut(8) {
+        word.copy_from_slice(&words.next_u64().to_le_bytes()[..word.len()]);
+    }
+    bytes
+}
+
+#[test]
+fn a_disk_whose_first_4_or_16_kib_alone_read_zero_is_blank_only_where_both_slots_lie_inside_them() {
+    let label = Labeled::Committed(OWN);
+    let rows = [
+        (4096, ["unread-b", "unread-a", "unread-a", "unread-a"]),
+        (16_384, ["blank", "blank", "unread-b", "unread-b"]),
+    ];
+    for (zeros, words) in rows {
+        let disk = handed_out(zeros, 32_768);
+        let holds = |area, unit: usize, word| {
+            let read = |at: Slot| {
+                let start = at.block() as usize * unit;
+                probed(&area, &disk[start..start + unit], at)
+            };
+            assert_eq!(
+                decided(&read(Slot::A), &read(Slot::B), label),
+                (cold(word), warm(word)),
+                "seed {HANDED_OUT:#x}: the first {zeros} bytes zero, slots of {unit} bytes"
+            );
+        };
+        for (unit, word) in UNITS.into_iter().zip(words) {
+            holds(atomic_area(unit), unit as usize, word);
+        }
+        holds(sealed_area(), 4096, words[0]);
     }
 }

@@ -152,9 +152,12 @@ fn a_blank_device_under_a_committed_label_ends_blank_device_with_no_write() {
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod grids {
+    use super::super::super::device::BlockWrite;
     use super::super::super::recovery::label_tests::grids::{
-        COLD_COMMITTED, COLD_PENDING, COLD_UNLABELED, Grid, Held, cell, outcome, pairs, slot,
+        COLD_COMMITTED, COLD_PENDING, COLD_UNLABELED, Grid, Held, cell, handed_out, outcome, pairs,
+        slot,
     };
+    use super::super::super::volume_fixture::OneBlock;
     use super::*;
 
     const UNIT: usize = LAYOUT.unit as usize;
@@ -198,6 +201,41 @@ mod grids {
     #[test]
     fn a_cold_attach_under_a_committed_label_ends_every_pair_of_slots_as_its_grid_states() {
         holds(Labeled::Committed(FORMAT), &COLD_COMMITTED);
+    }
+
+    #[test]
+    fn a_cold_attach_over_a_disk_whose_first_4_or_16_kib_alone_read_zero_writes_nothing_until_its_root_area_is_zeroed()
+     {
+        let label = Labeled::Committed(FORMAT);
+        let unread_b = MetadataOutcome::SlotUnreadable { slot: Slot::B };
+        for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+            let sealed = write == BlockWrite::Sealed;
+            let _facts = sealed.then(|| OneBlock::hold(write));
+            for (zeros, ended) in [(4096, unread_b), (16_384, MetadataOutcome::BlankDevice)] {
+                let store = media(MEDIA);
+                let len = store.borrow().len();
+                let disk = handed_out(zeros, len);
+                store.borrow_mut().copy_from_slice(&disk);
+                assert_eq!(
+                    opened(&store, label),
+                    (ended, 0),
+                    "{write:?}: {zeros} bytes"
+                );
+                assert!(*store.borrow() == disk, "{write:?}: the medium unchanged");
+                store.borrow_mut()[..32_768].fill(0);
+                assert_eq!(
+                    opened(&store, label),
+                    (MetadataOutcome::BlankDevice, 0),
+                    "{write:?}: {zeros} bytes, then a zeroed root area"
+                );
+                store.borrow_mut().copy_from_slice(&disk);
+                assert_eq!(
+                    opened(&store, Labeled::Pending(FORMAT)),
+                    (MetadataOutcome::Unformatted, 0),
+                    "{write:?}: {zeros} bytes under a pending label wait for their format"
+                );
+            }
+        }
     }
 
     #[test]

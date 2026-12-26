@@ -755,6 +755,15 @@ host reports while its waiting process is gone keeps its designation,
 and a shard with no other fault reads `Protected` and takes no
 successor for it.
 
+`stopped_dwell_us` sets a second time as well: how long the loop has known a
+single-reach shard's owner at its attempt, under a committed label, before the
+owner's parked entry on another or a blank device counts as evidence that the
+tenure is lost (`ZoneLoop::evidence` in
+`crates/kestrike/src/failover/zone_loop/plan.rs`). That time is the loop's own
+clock since the first survey that read the tenure, a raised attempt and a new
+loop start it again, and it reads no listing. It is the time a person has to
+undo a wrong bind.
+
 A dwell (`stopped_dwell_us`, `impaired_dwell_us`) grows by the time
 between two such listings, at most two tick periods a pair. Under ticks
 longer than two periods a dwell therefore takes longer than its configured

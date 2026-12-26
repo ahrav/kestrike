@@ -177,15 +177,11 @@ with that alarm record.
 
 No row reads either label. A single-reach open compared the shard record's label with the device's roots and
 found a root pair the label does not admit (`other-device`), or two root slots of zeros under a committed label
-(`blank-device`); it wrote nothing and the bring-up holds with no retirement request, cold or warm. A bring-up
-that holds at its root gate hands over a final status only over a root of an unsupported version, whose entry
-reads `entries.metadata` `unsupported`, and none under either of these labels: beside that hold the bring-up
-hands one over for a warm load that ended refused (for a refusal the cold fallback covers, only where the
-fallback establishes that its clear did not commit: the `load-refused` row above) and for a setup fault, and
-the serving loop builds its entries over a volume that opened. So no host report of
-this build carries an owner entry with either label, and `shard-blocked` counts no shard for it. Where a report
-carries such an entry, at `E > 0` the shard can count in `shard-blocked` while the owner's report is fresh and
-its entry at the record's tenure reads `entries.phase` held: where that ticket fires, open
+(`blank-device`); it wrote nothing and requests no retirement, cold or warm. Under an authority neither withdrawn
+nor closed the owner refuses the device and parks, and its park publishes the entry each status period: role `owner`
+at the record's `(g, 2E)`, `entries.phase` parked, `entries.ended` `refused` and the label under `entries.metadata`.
+A bring-up whose authority withdrew or closed holds and hands over no entry with either label. At `E > 0` the shard
+can count in `shard-blocked` while the owner's report is fresh and its parked entry stands: where that ticket fires, open
 RB-blocker at step 1 for the shard, whose step 3 sends the entry to
 [its single-reach section](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one). An entry read by
 hand with no ticket opens that section directly. Neither label alone shows which device stands behind the name:
