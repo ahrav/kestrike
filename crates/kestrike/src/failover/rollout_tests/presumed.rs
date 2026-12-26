@@ -253,13 +253,19 @@ fn a_presumed_halt_reads_ahead_of_the_operator_s_hold_and_a_resume_under_the_hol
         commands.reverse();
         let outcome = gate.tick(&world.observation(), commands);
         let delivery = gate.deliverable(row.id, &world.observation());
-        let last = *outcome.decisions.last().unwrap();
-        (last, outcome.state, outcome.reason, delivery, gate.halt())
+        let decided = outcome.decisions;
+        (
+            decided,
+            outcome.state,
+            outcome.reason,
+            delivery,
+            gate.halt(),
+        )
     };
     let refused = |reason: Reason| Decision::Refused(reason);
     let halt = Reason::Halted;
     let halted = (
-        refused(halt),
+        vec![refused(halt)],
         State::Halted,
         Some(halt),
         Err(halt),
@@ -267,9 +273,10 @@ fn a_presumed_halt_reads_ahead_of_the_operator_s_hold_and_a_resume_under_the_hol
     );
     assert_eq!(read(&mut world, false), halted);
     let hold = Reason::OperatorHold;
-    let held = (refused(hold), State::Held, Some(hold), Err(hold), None);
-    assert_eq!(read(&mut world, true), held);
-    assert_eq!(read(&mut world, false), held);
+    let held = |decided| (decided, State::Held, Some(hold), Err(hold), None);
+    let resumed = vec![Decision::Accepted, refused(hold)];
+    assert_eq!(read(&mut world, true), held(resumed));
+    assert_eq!(read(&mut world, false), held(vec![refused(hold)]));
     world.inputs.operator = false;
     let (.., delivery, _) = read(&mut world, false);
     assert_eq!(delivery, Ok(()));

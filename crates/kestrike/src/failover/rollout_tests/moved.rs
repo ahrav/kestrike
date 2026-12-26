@@ -82,7 +82,7 @@ fn a_planned_exit_whose_shard_another_owner_holds_at_a_later_tenure_charges_its_
 #[test]
 fn a_planned_exit_short_of_one_condition_stays_in_progress_on_its_host() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil); 16] = [
+    let cases: [(&str, Spoil); 17] = [
         ("the record names the reporting host", |world| {
             world.records.get_mut(&shard(3)).unwrap().owner = host(1);
         }),
@@ -102,6 +102,12 @@ fn a_planned_exit_short_of_one_condition_stays_in_progress_on_its_host() {
             "the record's attempt count is one past the largest",
             |world| {
                 world.records.get_mut(&shard(3)).unwrap().attempts = ATTEMPTS_MAX + 1;
+            },
+        ),
+        (
+            "twice the record's attempt count passes a u32 and wraps to an epoch above the entry's",
+            |world| {
+                world.records.get_mut(&shard(3)).unwrap().attempts = (1 << 31) + 3;
             },
         ),
         (
@@ -176,6 +182,42 @@ fn a_moved_exit_in_a_stale_report_charges_its_host_nothing() {
     left(&mut world).exit = exit(operation(9), ExitStatus::Draining);
     let (flying, transfers, ..) = read(&mut world);
     assert!(flying && transfers == 1);
+}
+
+#[test]
+fn a_view_without_the_record_ends_no_planned_exit_on_a_gate_that_released_the_handoff() {
+    type Spoil = fn(&mut World);
+    let views: [(&str, Spoil); 2] = [
+        ("the tick read no record of the shard", |world| {
+            world.unread.push(shard(5));
+        }),
+        ("the view omits the shard", |world| {
+            world.omitted.push(shard(5));
+        }),
+    ];
+    for (name, spoil) in views {
+        let mut world = World::new();
+        let mut gate = gate_with(2, 2);
+        let command = handoff(&world, 5, 7);
+        let first = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(admitted_pairs(&first), [(1, 5)], "{name}");
+        world.later(20);
+        world.complete(&first.admitted[0]);
+        world.records.get_mut(&shard(5)).unwrap().standby = Some(host(2));
+        left(&mut world).exit = exit(operation(7), ExitStatus::Withdrawn);
+        let released = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.unreleased().count(), 0, "{name}: {released:?}");
+        let moved = gate.flight(&world.observation());
+        assert_eq!((moved.hosts, moved.transfers), (vec![], 0), "{name}");
+        world.later(1);
+        spoil(&mut world);
+        let flight = gate.flight(&world.observation());
+        assert_eq!(
+            (flight.hosts, flight.transfers),
+            (vec![host(1)], 0),
+            "{name}: the exit holds its host again, and the gate's own released row counts no transfer"
+        );
+    }
 }
 
 #[test]
@@ -412,6 +454,12 @@ fn a_moved_exit_in_a_stale_report_releases_no_transfer() {
     world.hosts.get_mut(&host(1)).unwrap().fresh = false;
     let stale = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(gate.unreleased().count(), 1, "{stale:?}");
+    let flight = gate.flight(&world.observation());
+    assert_eq!(
+        (flight.hosts, flight.transfers),
+        (vec![host(1)], 1),
+        "the row charges its host and its transfer, and the moved exit charges no second one"
+    );
     world.later(1);
     world.hosts.get_mut(&host(1)).unwrap().fresh = true;
     let command = handoff(&world, 1, 8);

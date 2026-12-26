@@ -427,6 +427,14 @@ fn a_start_renews_a_lapsed_wave_on_a_successor_s_clock_three_days_behind_and_a_r
             held,
             lapsed,
         ),
+        (
+            "the held end as a rollback: a copy, which installs nothing",
+            back,
+            held,
+            accepted,
+            held,
+            lapsed,
+        ),
     ];
     for (row, send, until_us, decision, installed, delivery) in rows {
         let (mut successor, mut world) = (successor.clone(), world.clone());

@@ -2565,13 +2565,24 @@ fn a_start_that_renews_the_held_wave_behind_a_resume_leaves_the_noted_owner_chan
     let mut successor = Gate::new(bounds());
     let taken = successor.rebuild(writer.logged(), [], writer.handover(), world.now_us);
     assert_eq!(taken, Ok(()));
+    let later = renewal(A, release(1, NEW), 1);
+    let mut renewing = writer.clone();
     let gates = [
-        ("the gate that noted the change", &mut writer),
-        ("its successor, on which the wave lapsed", &mut successor),
+        ("the gate that noted the change", &mut writer, &held),
+        (
+            "that gate under a renewal with a later end",
+            &mut renewing,
+            &later,
+        ),
+        (
+            "its successor, on which the wave lapsed",
+            &mut successor,
+            &held,
+        ),
     ];
-    for (name, gate) in gates {
+    for (name, gate, renewal) in gates {
         let mut world = world.clone();
-        let decided = tick(gate, &mut world, vec![Command::Resume, held.clone()]);
+        let decided = tick(gate, &mut world, vec![Command::Resume, renewal.clone()]);
         assert_eq!(
             (read(&decided), decided.decisions, decided.admitted.len()),
             (TAKEOVER, vec![Decision::Accepted; 2], 0),

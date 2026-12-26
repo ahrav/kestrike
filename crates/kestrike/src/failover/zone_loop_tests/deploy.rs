@@ -1492,12 +1492,14 @@ fn an_open_whose_longest_life_is_at_most_one_tick_is_refused_and_leaves_the_phas
     let gate = StandbyGate::qualified();
     let with_life =
         |life_us: u64| Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, life_us).unwrap();
-    let refused = (zone.fixture.zone).open_served(&gate, with_life(10 * S), deadline(), 100);
-    assert_eq!(
-        (refused, zone.fixture.zone.rebuilt()),
-        (Err(OpenRefusal::Life), None),
-        "a longest life of one tick: an authorization taken on one tick has ended by the next"
-    );
+    for life_us in [1, 10 * S - 1, 10 * S] {
+        let refused = (zone.fixture.zone).open_served(&gate, with_life(life_us), deadline(), 100);
+        assert_eq!(
+            (refused, zone.fixture.zone.rebuilt()),
+            (Err(OpenRefusal::Life), None),
+            "a longest life of {life_us} us under a tick of 10 s: an authorization taken on one tick has ended by the next"
+        );
+    }
     let opened = (zone.fixture.zone).open_served(&gate, with_life(10 * S + 1), deadline(), 100);
     assert_eq!((opened, zone.fixture.zone.rebuilt()), (Ok(()), Some(false)));
 }
