@@ -235,8 +235,9 @@ fn a_boot_clock_that_does_not_read_ends_the_tenure_behind_its_driver_s_stop() {
 /// - another pair in the adapter, and a rig of another volume;
 /// - a thread that runs the lane itself, and one that runs a helper's job itself;
 /// - a cap of 32 MiB under a plan of 64 MiB;
-/// - a command table of 7, which 4 reads, 1 metadata command and 2 reservation commands fill, and a table of 7 under
-///   the tick's burst of 8, where a plan of 2 reads leaves a write 2 slots of it;
+/// - a command table of 7, which 4 reads, 1 metadata command and 2 reservation commands fill, a table of 8 that a
+///   third reservation command fills, with the tick's burst of 8 inside it, and a table of 7 under that burst, where a
+///   plan of 2 reads leaves a write 2 slots of it;
 /// - an arena of 12 response buffers, which the cell gives 8 reads, under the plan's 16 reads and 20 buffers, and an
 ///   arena of 20 response buffers of 8,192 bytes under the plan's 20 of 16,384;
 /// - a driver of 3 reservation commands over the arena's 2 reservation buffers;
@@ -296,6 +297,12 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     refused(doubled(), &arena, |rig| rig.cap = Some(32 << 20), "bytes: ");
     let filled = "table depth: 7 for 7 commands ";
     refused(doubled(), &arena, |rig| rig.depth = 7, filled);
+    let three = || Doubled {
+        limits: ReservationLimits::new(8, 3, WINDOW_US / 2, WINDOW_US / 2).unwrap(),
+        ..doubled()
+    };
+    let filled = "table depth: 8 for 8 commands ";
+    refused(three(), &arena, |rig| rig.depth = 8, filled);
     let few = RECORD.replace(r#""read_commands":4"#, r#""read_commands":2"#);
     let few = Shape {
         record: Some(Record::parse(few.as_bytes()).unwrap()),
@@ -326,11 +333,7 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
         "and the rig holds PoolSpec { kind: ReadResponse, count: 20, buffer_len: 8192 }"
     );
     refused(doubled(), &short, |_| {}, lengths);
-    let commands = Doubled {
-        limits: ReservationLimits::new(8, 3, WINDOW_US / 2, WINDOW_US / 2).unwrap(),
-        ..doubled()
-    };
-    refused(commands, &arena, |_| {}, "arena: 3 commands ");
+    refused(three(), &arena, |_| {}, "arena: 3 commands ");
     let held = "the rig holds an earlier driver";
     refused(doubled(), &arena, |rig| rig.contained = 1, held);
     std::fs::write(&marker, "no marker").unwrap();
