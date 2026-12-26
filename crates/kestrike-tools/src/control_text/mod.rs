@@ -13,11 +13,35 @@
 //! target.
 //!
 //! No admission of the receipt verifier rests on such an answer. The verifier reads every
-//! citation by a strict lookup from one root: a holder at its crate's library, a target that
-//! a committed list or the entry of the citing lane places, and the library of a lane that
-//! runs one crate's library; a citation that none of them places is refused. The lenient
+//! citation by a strict lookup from one root: a holder from the one root of its target, a
+//! target that a committed list or the entry of the citing lane places, and the library of a
+//! lane that runs one crate's library. A
+//! holder's root is the library file that its crate's manifest selects for a holder at its
+//! crate's library, and the target's own root for a holder at another target: a binary's
+//! root, the root of an integration target, or a file directly in `src`. A cited name of a
+//! checker's job that no holder and no list places is a case of the checker's declaration,
+//! which lists it: it has no root to be read from, no test function is asked for it, and a
+//! `kani` control alone is read, strictly, from the library of the package that declaration
+//! names. A citation of any other job that none of them places is refused. The lenient
 //! walk answers two reports alone, the tool `classify-atomics` and the verifier's bulk
 //! check of witness sources, and neither decides an admission.
+//!
+//! What a strict lookup refuses, by the two ways of the paragraph above. With the file's
+//! path: a source with a carriage return and no line feed behind it; a module with no path
+//! attribute for which both of its default files stand; a module or a scope on the way
+//! whose attributes the lookup's build cannot weigh; a walk past its bounds of depth, of
+//! states or of bytes; and a sibling file that a root includes where the build compiles the
+//! include and that the reader cannot take as the build does, which is one it cannot read,
+//! one whose delimiters do not close within it, one that ends in a line comment with no
+//! line feed, one whose interpreter line opens a comment or a literal that ends below it,
+//! and one whose include stands under an outer attribute. By refusing the cited name: a
+//! segment that is no identifier; a function below its module's outer depth or inside a
+//! macro's input; a header whose run of attributes the reader does not own whole, one
+//! behind a qualifier and one above a body that opens with an inner attribute; a module
+//! that one build declares twice or that stands behind a path attribute in another form
+//! than the one read; and, for a target that runs its own harness, a table of cases in a
+//! form the reader does not read, or one that no `main` the build compiles passes to a
+//! function of the target's own.
 
 mod cases;
 mod cfg;
