@@ -1421,7 +1421,7 @@
           "other than the single-reach `foreign-format` fault above",
           "It raised no request, the process ended, and the volume, its generation and its records are kept.",
           "Steps M2 and M3 do not serve it, and no step retires or formats the volume",
-          "the host forms no device acceptance record for a kind the build does not attach",
+          "the host's own sequences form no device acceptance record for a single-reach kind that no serving sequence of this build takes",
           "It is no report of the fencer's `Unsupplied` refusal, which no host path publishes.",
           "With `next` `stop` it is the park of [a single-reach sequence that refused](#a-single-reach-sequence-that-refused)"]},
   {"case": "the_committed_runbooks_end_a_single_reach_foreign_format_as_a_fault_and_name_no_host_formed_record",
