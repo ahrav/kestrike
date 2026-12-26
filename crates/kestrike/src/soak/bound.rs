@@ -9,13 +9,14 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, VolumeLabel};
 use super::{Closed, Ended, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
-    private_canonical_outside_proc, shell_word,
+    Host, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, OwnerLock, Trusted,
+    authority_directory, private_canonical_outside_proc, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
 use crate::host::renewal::Renewal;
 use crate::index::{IndexConfig, Ratio, ShardLimits};
+use crate::native::hosted::trust::{ruled_mappings, trust};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
 use crate::net::serving::Serving;
 use crate::storage::device::DeviceClaim;
@@ -1130,10 +1131,17 @@ pub(super) fn receipted<W>(
     lock: &mut OwnerLock,
     receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
 ) -> Result<(W, RecordedHost, StoreOpened), String> {
+    receipted_under(host, lock, trust()?, receipt)
+}
+
+pub(super) fn receipted_under<W>(
+    host: &Host,
+    lock: &mut OwnerLock,
+    trusted: Trusted,
+    receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
+) -> Result<(W, RecordedHost, StoreOpened), String> {
     let locked = Locked::under(lock);
-    let read = locked
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"));
+    let read = ruled(&locked, trusted)?.map_err(|error| format!("mappings: {error:?}"));
     if let Ok(Mappings {
         nvme: Some(nvme), ..
     }) = &read
@@ -1314,10 +1322,13 @@ pub(super) struct Recorded {
 /// # Errors
 ///
 /// `lock.mappings()` fails, or [`current`] refuses the file it read.
+fn ruled(lock: &OwnerLock, trusted: Trusted) -> Result<Result<Mappings, MappingsError>, String> {
+    let named = lock.state_dir().join(MAPPINGS_NAME);
+    ruled_mappings(lock, &named, trusted)
+}
+
 pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String> {
-    let recorded = lock
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"))?;
+    let recorded = ruled(lock, trust()?)?.map_err(|error| format!("mappings: {error:?}"))?;
     current(host, lock.state_dir(), recorded)
 }
 

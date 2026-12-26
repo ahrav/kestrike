@@ -8,7 +8,7 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::bind::{Host, Mappings, PathFault, Trusted};
+use crate::bind::{Host, Mappings, MappingsError, OwnerLock, PathFault, Trusted};
 
 /// The rule of trust one step holds its directories, its records and the
 /// mappings file to: root and the step's user, each only where it differs
@@ -22,7 +22,7 @@ use crate::bind::{Host, Mappings, PathFault, Trusted};
 /// # Errors
 ///
 /// The line of a user or an overflow user ID that cannot be read.
-pub(super) fn trust() -> Result<Trusted, String> {
+pub(crate) fn trust() -> Result<Trusted, String> {
     let own = std::fs::metadata("/proc/thread-self");
     let own = own.map_err(|error| format!("this thread's user: {error}"))?;
     Trusted::read(own.uid()).map_err(|error| format!("the rule of owner: {error}"))
@@ -135,4 +135,30 @@ pub(super) fn client_inventory(mappings: &Mappings) -> Result<(), String> {
         return Ok(());
     }
     Err(met.join("; "))
+}
+
+/// `ruled_mappings` checks the trust rule on the same file it reads from `lock`'s directory.
+///
+/// # Errors
+///
+/// `ruled_mappings` returns an outer `Err` when the file fails the trust rule.
+pub(crate) fn ruled_mappings(
+    lock: &OwnerLock,
+    named: &Path,
+    trusted: Trusted,
+) -> Result<Result<Mappings, MappingsError>, String> {
+    let mut ruled = None;
+    let mappings = lock.mappings_where(|entry| {
+        #[cfg(test)]
+        super::JUDGED.with_borrow_mut(|judged| judged.iter_mut().for_each(|judged| judged(entry)));
+        let admits = owned(entry, trusted);
+        ruled = (!admits).then(|| held_by(entry));
+        admits
+    });
+    match ruled {
+        Some(held_by) => Err(format!(
+            "the mappings file {named:?} is to be a regular file that root or this user owns and no other user can write: {held_by}"
+        )),
+        None => Ok(mappings),
+    }
 }
