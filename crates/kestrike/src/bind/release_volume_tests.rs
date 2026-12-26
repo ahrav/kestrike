@@ -185,6 +185,54 @@ fn a_release_that_names_another_volume_refuses_ahead_of_every_device_lock_write_
     });
 }
 
+/// A release that names its volume hands the other owners' directories it
+/// was given to the release it runs. The record of an earlier boot names
+/// [`VOLUME`], and a second directory holds a record of the same address.
+/// With that directory named, another volume refuses as `OtherVolume`, ahead
+/// of the consult, and the recorded volume as `OtherOwner`; both leave the
+/// record, the kernel's logs and the controller as they stood. An entry that
+/// dropped the directories would clear the record, as the same call with no
+/// directory does.
+#[test]
+fn a_release_that_names_its_volume_consults_the_other_owners_it_was_given() {
+    let fixture = Fixture::new(4096);
+    let record = recorded(&fixture, Boot::Earlier);
+    aged(&record);
+    let other = fixture.root.join("owner-b");
+    fs::create_dir_all(&other).expect("premise: another owner's directory");
+    fs::copy(&record, mappings_path(&other)).expect("premise: its record of the same address");
+    let binder = new_binder(&fixture);
+    let others = [other.clone()];
+    let before = left(&fixture, &binder, &record, BDF);
+    assert_eq!(
+        ended(binder.release_expecting(&others, OTHER).0),
+        Ended::OtherVolume {
+            expected: OTHER.to_owned(),
+            recorded: Some(VOLUME.to_owned()),
+        },
+        "another volume refuses ahead of the consult of the other owner"
+    );
+    assert_eq!(
+        ended(binder.release_expecting(&others, VOLUME).0),
+        Ended::Refused(format!(
+            "OtherOwner {{ bdf: {BDF:?}, state_dir: {other:?} }}"
+        )),
+        "the recorded volume reaches the consult, which finds the other owner's record"
+    );
+    assert_eq!(
+        left(&fixture, &binder, &record, BDF),
+        before,
+        "the record's entry, time and bytes, the kernel's logs and the controller"
+    );
+    assert_eq!(
+        ended(binder.release_expecting(&[], VOLUME).0),
+        Ended::Released(Released::Cleared {
+            boot: BOOT.to_owned(),
+        }),
+        "control: with no other directory named, the same release clears the record"
+    );
+}
+
 /// The planted release names a volume and compares none, as a caller that
 /// drops the name does: under the held device lock it answers for the lock,
 /// and the case's first assertion fails.

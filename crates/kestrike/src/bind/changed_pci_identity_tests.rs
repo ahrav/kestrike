@@ -172,24 +172,24 @@ fn release_refuses_a_recorded_controller_whose_pci_device_id_changed() {
 
 /// The controller leaves its recorded address after the record of the running boot is written: the
 /// address holds no device and reads no PCI identity, so release refuses `NotRecorded`, writes and runs
-/// nothing, and keeps the record. An implementation that clears or restores on an empty address fails
-/// the verdict.
+/// nothing, and keeps the record byte for byte. An implementation that clears or restores on an empty
+/// address fails the verdict, and one that empties the record it keeps fails the comparison of its bytes.
 #[test]
 fn release_refuses_a_recorded_controller_whose_address_holds_no_device() {
-    let (premises, seen) = controller_release(|fixture| {
-        let (at, away) = (fixture.host.pci(BDF), fixture.host.pci("0000:00:1e.0"));
-        std::fs::rename(at, away).expect("premise: the controller leaves its address");
-    });
-
+    let fixture = Fixture::new(4096);
+    let written = recorded_on_vfio(&fixture, ControllerIdentity::EBS)
+        .expect("premise: the controller's record, with the controller on vfio-pci");
+    let driver = observed(&fixture, BDF).0;
+    let (at, away) = (fixture.host.pci(BDF), fixture.host.pci("0000:00:1e.0"));
+    std::fs::rename(at, away).expect("premise: the controller leaves its address");
     assert_eq!(
-        premises,
-        Premises {
-            recorded: Ok(()),
-            driver: Some("vfio-pci".to_owned()),
-            pci: None,
-        },
+        (driver.as_deref(), fixture.host.pci_id(BDF)),
+        (Some("vfio-pci"), None),
         "premise: the controller is recorded on vfio-pci, and its address now reads no PCI identity"
     );
+
+    let binder = new_binder(&fixture);
+    let seen = release_and_look(&fixture, &binder, BDF);
     assert_eq!(
         seen,
         Seen {
@@ -197,6 +197,11 @@ fn release_refuses_a_recorded_controller_whose_address_holds_no_device() {
             ..refused_and_kept()
         },
         "release refuses NotRecorded, writes nothing and keeps the record when a recorded address holds no device"
+    );
+    assert_eq!(
+        std::fs::read(mappings_path(&fixture.state_dir())).ok(),
+        Some(written),
+        "the kept record holds the bytes it held ahead of the refusal"
     );
 }
 
