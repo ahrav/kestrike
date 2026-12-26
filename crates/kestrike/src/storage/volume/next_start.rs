@@ -51,7 +51,6 @@ use super::composed::{Composed, Driven, Pooled};
 use super::config::{AttachError, TickConfig};
 use super::helpers::contain;
 use super::warm::Sourced;
-use crate::bind::DeviceKind;
 use crate::failover::bounds::Bounds;
 use crate::index::{GeometryError, IndexConfig, Ratio, ValidatedIndex};
 
@@ -401,11 +400,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let driven = contain(|| Driven::planned(disk, next.queue_depth, next.reservation))
             .map_err(|_| StartRefusal::Unwound)?;
         if next.shaped {
-            if let Some(kind @ (DeviceKind::Nvme | DeviceKind::Hdd)) =
-                driven.facts.map(|facts| facts.kind)
-            {
-                return Err(StartRefusal::Shape(ShapeRefusal::Kind(kind)));
-            }
+            AttachShape::admit_kind(driven.facts).map_err(StartRefusal::Shape)?;
             let held = composed.shape_held(&pooled);
             AttachShape::admit_granted_held(&held, driven.geometry, next.depth)
                 .map_err(StartRefusal::Shape)?;

@@ -14,6 +14,7 @@ use super::arena::BufferArena;
 use super::config::PoolKind;
 use super::disk::Disk;
 use super::geometry::DeviceGeometry;
+use super::identify::AttachFacts;
 use super::table::{TableError, check_geometry};
 use crate::bind::DeviceKind;
 
@@ -265,8 +266,16 @@ impl AttachShape {
         disk: &D,
         depth: u16,
     ) -> Result<Self, ShapeRefusal> {
-        match disk.attach_facts().map(|facts| facts.kind) {
-            Some(DeviceKind::Ebs) | None => Self::admit_granted(storage, arena, disk, depth),
+        Self::admit_kind(disk.attach_facts())?;
+        Self::admit_granted(storage, arena, disk, depth)
+    }
+
+    /// # Errors
+    ///
+    /// `admit_kind` returns [`ShapeRefusal::Kind`] when `facts` report `DeviceKind::Nvme` or `DeviceKind::Hdd`.
+    pub(crate) fn admit_kind(facts: Option<&AttachFacts>) -> Result<(), ShapeRefusal> {
+        match facts.map(|facts| facts.kind) {
+            Some(DeviceKind::Ebs) | None => Ok(()),
             Some(kind @ (DeviceKind::Nvme | DeviceKind::Hdd)) => Err(ShapeRefusal::Kind(kind)),
         }
     }
