@@ -319,16 +319,16 @@ impl RunnerView for Made {
         0
     }
 
-    fn replay_actions(&self) -> Vec<String> {
-        Vec::new()
+    fn replay_actions(&self) -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
     }
 
     fn samples(&self) -> String {
         "0".to_owned()
     }
 
-    fn witnesses(&self) -> Vec<String> {
-        Vec::new()
+    fn witnesses(&self) -> Result<Vec<String>, Error> {
+        Ok(Vec::new())
     }
 }
 
@@ -752,7 +752,7 @@ impl RunnerView for Leaving<'_> {
         self.made.replay_traces()
     }
 
-    fn replay_actions(&self) -> Vec<String> {
+    fn replay_actions(&self) -> Result<Vec<String>, Error> {
         self.made.replay_actions()
     }
 
@@ -760,7 +760,7 @@ impl RunnerView for Leaving<'_> {
         self.made.samples()
     }
 
-    fn witnesses(&self) -> Vec<String> {
+    fn witnesses(&self) -> Result<Vec<String>, Error> {
         self.made.witnesses()
     }
 }
