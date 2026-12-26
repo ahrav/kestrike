@@ -64,12 +64,16 @@ thread_local! {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    pub(super) fn silent(&mut self, observation: &Observation, now_us: u64) -> BTreeSet<Shard> {
-        let mut silent = BTreeSet::new();
+    pub(super) fn silent(
+        &mut self,
+        observation: &Observation,
+        now_us: u64,
+    ) -> (BTreeSet<Shard>, BTreeSet<Shard>) {
+        let (mut silent, mut stalled) = (BTreeSet::new(), BTreeSet::new());
         let bound_us = self.bounds.standby_silent_us();
         self.reports.expire_waits(bound_us);
         let Ok(view) = &observation.zone else {
-            return silent;
+            return (silent, stalled);
         };
         #[cfg(test)]
         let owner_unread = OWNER_UNREAD.get();
@@ -113,10 +117,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Some(HostEvidence::Unknown) => unjudged(host),
             _ => false,
         };
+        let lost = |host: Host| !owner_unread && verdict(host) == Some(HostEvidence::Lost);
         for held in &view.shards {
             let Ok(records) = &held.records else {
                 let kept = runs.get(&held.shard).is_some_and(|run| {
-                    stands((owner_of(run.owner, false), run.owner))
+                    (lost(run.owner) || stands((owner_of(run.owner, false), run.owner)))
                         && stands((verdict(run.standby), run.standby))
                 });
                 if !kept {
@@ -154,8 +159,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 silent.insert(held.shard);
             }
             let owner = owner_of(holder, owner_serves(records));
+            let orphaned = lost(holder) && live(standby);
             match (owner, verdict(standby)) {
                 (Some(HostEvidence::Live), Some(HostEvidence::Live)) => {}
+                _ if orphaned => {}
                 (owner, named)
                     if run.is_some() && stands((owner, holder)) && stands((named, standby)) =>
                 {
@@ -180,7 +187,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 stood_us: now_us,
             };
             runs.insert(held.shard, stood);
-            if past {
+            if past && orphaned {
+                stalled.insert(held.shard);
+            } else if past {
                 silent.insert(held.shard);
             }
         }
@@ -193,7 +202,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             })
         };
         self.reports.retain_waits(named);
-        silent
+        (silent, stalled)
     }
 
     pub(super) fn forget_runs(&mut self, host: Host) {

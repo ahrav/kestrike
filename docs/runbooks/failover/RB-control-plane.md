@@ -968,7 +968,7 @@
       `configuration file: ...` line that names none of the three has no repair in this step: a `{config}` that
       is absent (`No such file or directory`), is no regular file (`not a regular file`) or is larger than the
       service reads (`larger than 65536 bytes`), and a parse error that names a line and column and no field.
-      A file of another format has none either: `format N, expected 1`, or a parse error that names a missing
+      A file of another format has none either: `format N, expected 2`, or a parse error that names a missing
       `format`. Such a file was written for another build, and a changed `format` leads to errors that each
       name one more field to add or take out. Keep the unit stopped and escalate to `{escalation_owner}` with
       the line. A `configuration file: ...` line whose text is the parser's is held apart: a line that names
@@ -989,15 +989,15 @@
       on `{reconciler_host}` can read it (`systemd-journal`, or `adm` where the host grants it): no record,
       ticket or journal excerpt copies it, and `{escalation_security}` is told that the journal holds it.
       The fixed texts quote no file text and go as they stand: `No such file or directory`,
-      `not a regular file`, `larger than 65536 bytes`, `format N, expected 1`, the lines on the file's owner
+      `not a regular file`, `larger than 65536 bytes`, `format N, expected 2`, the lines on the file's owner
       and write permission, the lines `... stands in the state directory ...` and
       `the path passes a symbolic link of procfs, which can name an object and no path`, a path that `init`
       and `run` refuse for each of the three files and that has no repair in this step. A
       `zone configuration refused: ...` line carries the name of the first check of the zone's values that
       failed (`ConfigRefusal`), which is not always a field of `{config}`, and behind the name the requirement
       of that check, with each field between backquotes and each fixed bound by its value, as
-      ``zone configuration refused: TickFloor: `tick_us` must be at least 1000``; behind `Bounds(...)` or
-      `Layout(...)` it holds the nested refusal, behind `owner` or `replacement`. `Zero(<field>)`, `FreshPeriods`,
+      ``zone configuration refused: TickFloor: `tick_us` must be at least 1000``; behind `Bounds(...)`
+      it holds the nested refusal, behind `owner`. `Zero(<field>)`, `FreshPeriods`,
       `LossTicks`, `TickFloor`, `CreateAttempts`, `HostHold`, `PopulationCap` and `PairCap` each name one
       field; `PairCap` is the owners' `registrant_max` below 3, and `TickFloor` is a `tick_us` below 1000, a
       period written in another unit than microseconds. Its repair writes the approved period in
@@ -1013,7 +1013,7 @@
       the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`; a
       `window` that an earlier executable admitted can read so),
       `Calls`, `Backoff`, `Silence`, `SilentPeriods`, `AttachStuck`, `Dwell(...)`,
-      `Overflow`, every other `Bounds(...)` and `Layout(...)`. The line states the relation, or the nested
+      `Overflow` and every other `Bounds(...)`. The line states the relation, or the nested
       refusal, and neither it nor this host
       says which
       of the values is the wrong one. A line of that kind, and a `Zero(PopulationCap)` beside a `{config}` with

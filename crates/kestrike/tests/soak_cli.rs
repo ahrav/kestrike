@@ -1277,7 +1277,7 @@ fn a_record_of_another_format_names_its_format_this_build_s_and_the_build_that_w
         ("above", "format=5\n", Some(5)),
         ("unstated", "", None),
         ("zero", "format=0\n", None),
-        ("second-line", "boot=b\nformat=3\n", None),
+        ("second-line", "boot=b\nformat=3\n", Some(3)),
     ] {
         let dir = scratch(&format!("other-format-{name}"));
         let mappings = dir.join("mappings");

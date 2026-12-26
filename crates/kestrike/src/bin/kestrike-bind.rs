@@ -4480,19 +4480,24 @@ mod tests {
             lines(error, &request(&["--release", "--state-dir", state]))
         };
         let mut seen = Vec::new();
-        for (name, bytes, stated) in [
-            ("below", "format=3\ninstance=i-0\n", Some(3)),
-            ("above", "format=5\ninstance=i-0\n", Some(5)),
-            ("unstated", "instance=i-0\n", None),
-            ("zero", "format=0\ninstance=i-0\n", None),
-            ("second-line", "boot=b\nformat=3\n", None),
-            ("leading-zero", "format=03\ninstance=i-0\n", None),
-            ("past-u32", "format=4294967296\ninstance=i-0\n", None),
-            ("no-line-feed", "format=3", None),
+        for (name, bytes, named, stated) in [
+            ("below", "format=3\ninstance=i-0\n", Some(3), Some(3)),
+            ("above", "format=5\ninstance=i-0\n", Some(5), Some(5)),
+            ("unstated", "instance=i-0\n", None, None),
+            ("zero", "format=0\ninstance=i-0\n", None, None),
+            ("second-line", "boot=b\nformat=3\n", Some(3), None),
+            ("leading-zero", "format=03\ninstance=i-0\n", None, None),
+            ("past-u32", "format=4294967296\ninstance=i-0\n", None, None),
+            ("no-line-feed", "format=3", Some(3), None),
         ] {
             let state = recorded(name, bytes);
-            let error = stated.map_or_else(version, other);
-            seen.push((name, stated, state.clone(), release(&error, &state)));
+            let error = named.map_or_else(version, other);
+            seen.push((
+                name,
+                (named, stated),
+                state.clone(),
+                release(&error, &state),
+            ));
         }
         let own = recorded("own", "format=4\ninstance=i-0\n");
         let (fifth, third, again) = (
@@ -4535,9 +4540,9 @@ mod tests {
                 builds.join("; ")
             )
         };
-        for (name, stated, state, (cause, remedy)) in seen {
+        for (name, (named, stated), state, (cause, remedy)) in seen {
             let record = format!("{state}/mappings");
-            let holds = match stated {
+            let holds = match named {
                 Some(format) => format!(
                     "holds mappings format {format} in its format= line, and this build reads and writes format 4 alone"
                 ),
@@ -5422,7 +5427,7 @@ mod tests {
             BindError::Mappings(MappingsError::Io(_)) => Ok(36),
             BindError::Mappings(MappingsError::Format(_)) => Ok(37),
             BindError::Mappings(MappingsError::Version) => Ok(38),
-            BindError::Mappings(MappingsError::OtherVersion { .. }) => Ok(48),
+            BindError::Mappings(MappingsError::OtherVersion { .. }) => Ok(49),
             BindError::Mappings(MappingsError::Instance) => Ok(39),
             BindError::Mappings(MappingsError::Boot) => Ok(40),
             BindError::EarlierBoot(_) => Ok(40),
