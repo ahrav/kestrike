@@ -3029,7 +3029,7 @@ impl ExitTracker {
 }
 
 /// Whether the request precedes the withdrawal: received, or draining in place.
-fn pending(status: ExitStatus) -> bool {
+pub(crate) fn pending(status: ExitStatus) -> bool {
     matches!(status, ExitStatus::Received | ExitStatus::Draining)
 }
 
@@ -3038,7 +3038,7 @@ pub(crate) fn withdrew(status: ExitStatus) -> bool {
 }
 
 /// Whether the request ended: it exited, resumed in place or restarts.
-fn ended(exit: &Exit) -> bool {
+pub(crate) fn ended(exit: &Exit) -> bool {
     matches!(
         exit.status,
         ExitStatus::Exited
