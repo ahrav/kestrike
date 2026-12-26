@@ -3458,8 +3458,9 @@ on the count of medium submissions the deposed tenure's driver keeps,
 admitted or refused, across its four steps there,
 so this history does not exercise it. END-self is an external premise of the
 preservation model's END; this history runs no in-tenure barrier and neither
-relies on nor establishes it. Test builds alone build the host's
-composition, so the duties that turn the pass run in no deployed binary.
+relies on nor establishes it. The rule HOST-GATE confines the host's
+composition to test builds and to builds under the lab cfg, so the duties
+that turn the pass run in no shipped build.
 END-self, END-foreign and NEW-EXCLUSION, none of them read as established,
 and that deployment assumption are external assumptions, and
 neither the history nor its control establishes END.
