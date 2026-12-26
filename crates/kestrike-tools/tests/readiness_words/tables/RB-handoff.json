@@ -644,7 +644,7 @@
   {"case": "a_committed_handoff_names_a_new_admission_that_no_owner_receipt_matches",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "fn replayed("}, {"before": "\n    }\n"}],
-   "count": {"let held = self.actions[self.row(*id, |_| true)?].action;": 1, "target(&held).is_some() && held.shard == (*shard, *generation, *attempts);": 1, "true => Decision::Admitted(held),": 1, "(settled != Progress::Unverified).then_some(Decision::Accepted)": 1}},
+   "count": {"let held = self.actions[named.or_else(retried)?].action;": 1, "&& held.shard == (*shard, *generation, *attempts);": 1, "true => Decision::Admitted(held),": 1, "(settled != Progress::Unverified).then_some(Decision::Accepted)": 1}},
   {"case": "a_committed_handoff_names_a_new_admission_that_no_owner_receipt_matches",
    "document": "crates/kestrike/src/failover/rollout/grade.rs",
    "region": [{"after": "pub(crate) fn admitted_entries<"}, {"before": "\n}\n"}],

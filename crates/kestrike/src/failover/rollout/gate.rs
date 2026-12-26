@@ -2386,9 +2386,16 @@ impl Gate {
                 generation,
                 attempts,
             } => {
-                let held = self.actions[self.row(*id, |_| true)?].action;
-                let same =
-                    target(&held).is_some() && held.shard == (*shard, *generation, *attempts);
+                let named = self.find(*id);
+                let retried = || {
+                    let at = self.find(retry_identity(*id, 1))?;
+                    (self.actions[at].action.retry > 0).then_some(at)
+                };
+                let held = self.actions[named.or_else(retried)?].action;
+                let counted = named.is_some() || held.retry == 1;
+                let same = counted
+                    && target(&held).is_some()
+                    && held.shard == (*shard, *generation, *attempts);
                 Some(match same {
                     true => Decision::Admitted(held),
                     false => Decision::Refused(Reason::Unknown),
