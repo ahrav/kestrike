@@ -3513,7 +3513,7 @@
   {"case": "the_committed_device_hold_runbook_says_which_entry_a_hold_at_a_device_check_hands_over",
    "document": "docs/runbooks/failover/RB-hold-device.md",
    "region": [{"row": "Revision"}],
-   "equals": "48"},
+   "equals": "49"},
   {"case": "the_committed_hold_runbook_tells_a_changed_volume_size_from_the_driver_and_ready_checks",
    "document": "crates/kestrike/src/failover/report/alarms.json",
    "region": [{"member": ["rows", {"id": "hold-device"}, "condition", "values"]}],
