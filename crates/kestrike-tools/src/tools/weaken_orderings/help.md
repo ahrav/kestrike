@@ -657,11 +657,14 @@ such a module's attribute is no single plain literal, the attributes
 below it are not placed and the root's construct stands. The check reads the reached files one at a time and ends at
 the first load that keeps the root's construct: it reads no file behind
 that load, so a target that leaves the checkout there is not found and
-the root's construct stands. An ordering in a reached
+the root's construct stands. Where one reached file holds such a load
+and another such a target, the order the check reads them in decides
+which of the two it meets; no order exempts a root whose walk did not
+reach its end. An ordering in a reached
 file is no site: the scoped files are those the kernel package includes.
 A macro that another crate defines and whose expansion declares a
-module is not read, in a reached file as in a file under
-`crates/kestrike/src`. The stop is coarse: one such construct anywhere
+module is not read in a file under `crates/kestrike/src`; in a reached
+file a call of it keeps the root's construct, as stated above. The stop is coarse: one such construct anywhere
 under `crates/kestrike/src` ends every exclusion until it goes. Inside inline `mod` blocks both load from
 the declaring directory extended by the blocks' names. Such a
 declaration can stand in a module file of any directory above the

@@ -2388,7 +2388,10 @@ fn spelled(root: &Path, path: &str) -> bool {
 /// which holds each read to the checkout.
 ///
 /// The walk reads one file at a time and ends at the first load that keeps the stop, with every
-/// file behind it unread. In each file it reads and whose tokens the reader takes, [`aimed`]
+/// file behind it unread. Where one reached file holds such a load and another an attribute
+/// whose target leaves the checkout, the order of the reads decides which of the stop and the
+/// error the walk meets; no order returns the files of a walk that did not reach its end. In
+/// each file it reads and whose tokens the reader takes, [`aimed`]
 /// places every judged path attribute before any other test of that file, a lone `\r` in its
 /// text among those tests: an attribute at the file's top from the file's own
 /// directory, and one inside inline modules from the directory the file's bare declarations
