@@ -52,6 +52,9 @@ impl Locked<'_> {
     /// - `receipt: the soak-store name resolves otherwise at the alias scan than at this run's first open of it`
     ///   when the scanned and held store directories differ in device, inode, or mount, or only one exists.
     /// - `receipt: the soak-store directory: <error>` when the run's first open of [`STORE_DIR`] failed.
+    /// - `receipt: the state directory: the listing holds more than <limit> entries` when the state directory
+    ///   lists more than [`LISTED`] names. If a scanned store directory exceeds [`LISTED`] names, its name
+    ///   replaces `state` in the error.
     /// - `KESTRIKE_SOAK_RECEIPT names no path` when `path` is empty.
     /// - `receipt: the path holds <n> bytes, and a path holds at most <limit> bytes` when `path` is at least
     ///   `PATH_MAX` bytes long; `<limit>` is `PATH_MAX - 1`.
@@ -69,6 +72,7 @@ impl Locked<'_> {
     /// - `receipt: <path>: a receipt that does not exist yet needs a directory whose file system makes a file with
     ///   no name (O_TMPFILE): <error>; create the file first, which the run then opens and empties, or name a
     ///   directory of another file system` when creating the unnamed file fails with `EOPNOTSUPP` or `EISDIR`.
+    /// - `<path> has no room for a first line: <error>` when [`room`] returns an error for a regular file.
     /// - `receipt: publishing <path>: <error>` when the link at the receipt name fails with an error other than
     ///   `EEXIST`.
     pub fn open_receipt(&self, path: &Path, inputs: &InForce) -> Result<Receipt, String> {
@@ -712,7 +716,11 @@ fn spelled(
     shown: &str,
     beside: bool,
 ) -> Result<Option<String>, String> {
-    let names = state.names().map_err(state_lookup)?;
+    let names = state
+        .names_within(LISTED, |name| {
+            name.eq_ignore_ascii_case(STORE_DIR.as_bytes())
+        })
+        .map_err(state_lookup)?;
     for opened in spellings(state, &names, beside) {
         let (spelling, directory) = opened?;
         if directory
@@ -875,7 +883,7 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
     if let Some(pause) = BEHIND_FIXED.take() {
         pause();
     }
-    let names = state.names().map_err(state_lookup)?;
+    let names = state.names_within(LISTED, reserved).map_err(state_lookup)?;
     #[cfg(test)]
     if let Some(pause) = BEHIND_STATE_LISTING.take() {
         pause();
@@ -898,7 +906,8 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
                 shown.join(spelling).display()
             ));
         }
-        let names = (directory.names()).map_err(|error| unlisted(directory, spelling, error))?;
+        let names = (directory.names_within(LISTED, |_| true))
+            .map_err(|error| unlisted(directory, spelling, error))?;
         #[cfg(test)]
         if let Some(pause) = BEHIND_STORE_LISTING.take() {
             pause();
@@ -928,6 +937,10 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
 }
 
 const MOUNTED: &str = "a mount point stands at this entry";
+
+/// The receipt's open refuses a state directory or a scanned store directory whose listing holds more than
+/// `LISTED` names.
+const LISTED: usize = 1 << 14;
 
 /// `scanned_entry` opens the directory entry `name` itself and returns the metadata the alias scan compares: the
 /// entry's own, or its target's when the entry is a symbolic link. `mount` is the mount ID of `directory`.

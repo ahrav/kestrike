@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-failed-write-extent-held-for-the-tenure-second",
+  "kind": "contract-change",
+  "changed": "The invariant of failed-write-extent-held-for-the-tenure in verification/obligations.json restates one clause, the one on the alarm rows over a tenure's status entries. It said that over the entries of each tenure no entry-scoped report row of the alarm catalog fires but handoff-due, store-unknown-rate read as silent where every entry of the tenure reads entries.store.unknown the same. It now names the monitor for which that holds: one whose first report of the writer boot carries the tenure's first entry, which takes each tenure count's first reading as its baseline. The rule of the tenure identity in crates/kestrike/src/failover/report/contract.json names one exception to that baseline for a delta row: a monitor that holds no reading of the series and holds the report of the same writer boot one sequence below the first reading, with no entry of the tenure in it, counts that reading from zero, so on such a monitor read-defect and store-unknown-rate can fire on a tenure's first entry. The stage's case judges no such monitor. Its assertions, its seeds and the record's other clauses, its LIMITS among them, stand as they were. This row is the second of the record's series. No production code and no case changes with the record.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "failed-write-extent-held-for-the-tenure",
+    "reason": "Its invariant states the clause with the monitor it holds for. The fault case host::duties::read_fault_tests::storm::a_payload_unit_that_fails_every_write_is_handed_out_again_and_fails_each_fill_of_its_command judges each row with a window of reports through the reference evaluator, over a tenure's entries sealed in order as the reports of one writer boot from its first sequence, and store-unknown-rate by whether any entry of the tenure reads entries.store.unknown otherwise than the tenure's first entry does. Both take the tenure's first reading as the baseline, which the rule of the tenure identity keeps for a monitor whose first report of the writer boot carries the reading. The case's verdict is unchanged, so no run pairs with this row."
+  }
+}

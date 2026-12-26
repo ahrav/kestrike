@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 57 |
+| Revision | 58 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -162,17 +162,18 @@ what to do. What follows states the soak's inputs and lines as its code holds th
 - Its two paths: `KESTRIKE_MAPPINGS`, the `mappings` file of the state directory of this bind, named by that
   last component with no slash behind it, and `KESTRIKE_SOAK_RECEIPT`, a file outside the soak store under a
   name no record of the state directory takes.
-- Its eight required bounds: `KESTRIKE_N_REG`, a count of registrants from 1 to 32,766, so the Extended Report
-  of `64 + 64 * (N_REG + 1)` bytes fits one 2 MiB page, and 8 or more for a Report that is conclusive for a
-  volume record's pairs; `KESTRIKE_N_RESV`, exactly 2; `KESTRIKE_T_REPORT`, `KESTRIKE_T_PA`,
+- Its eight required bounds: `KESTRIKE_N_REG`, a count of registrants from 1 to 4,094, so the Extended Report
+  of `64 + 64 * (N_REG + 1)` bytes fits the driver's largest command of 262,144 bytes, and 8 or more for a
+  Report that is conclusive for a volume record's pairs; `KESTRIKE_N_RESV`, exactly 2; `KESTRIKE_T_REPORT`, `KESTRIKE_T_PA`,
   `KESTRIKE_N_RETRY` and `KESTRIKE_REPORT_PERIOD_US`, 1 or more each; `KESTRIKE_CLOCK_ERROR_US`, 0 or more;
   `KESTRIKE_SERVING_WINDOW_US`, above the period plus `T_REPORT` plus the clock error. The five times are
   microseconds of the boot clock (`CLOCK_BOOTTIME`), which counts suspended time and never steps back;
   `T_PA` counts from the serving clock's reading ahead of a Register's or an Acquire's submit, and a missing
   or falling reading defers the step. A value outside its bound exits 2 ahead of the owner lock on a line that
   names the input and its bound. A second limit on `KESTRIKE_N_REG` is read later: the attach of an `ebs`
-  volume, behind the soak store's spent attempt, refuses a Report above the driver's largest usable transfer,
-  at most 262,144 bytes, which holds 4,094 registrants. The optional inputs and their defaults: `KESTRIKE_SOAK_SECONDS` 60,
+  volume, ahead of the soak store's attempt, refuses a Report above the driver's largest usable transfer,
+  at most 262,144 bytes, which holds 4,094 registrants. That refusal reads `kestrike-soak: attach: SpdkAttachError::ReservationLimits`, as
+  does the refusal of a queue that grants 2 commands or fewer; it prints that one line and exits 2. The optional inputs and their defaults: `KESTRIKE_SOAK_SECONDS` 60,
   `KESTRIKE_SOAK_SEED` 1, and `KESTRIKE_ALLOW_NO_IOMMU` off unless it reads `1`. The gated owner case's
   values are the starting values (`N_REG` 2, `N_RESV` 2, `T_REPORT` and `T_PA` 1,000,000, `N_RETRY` 1, a
   window of 10,000,000, a period of 100,000, a clock error of 0); no run on a device has measured a pass
@@ -253,15 +254,17 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   it for a write that a power loss cuts, and neither the file system's type nor the acceptance mode's capture
   of the cache volume shows it. Where no such statement stands: `TBD - BLOCKS EXECUTION`, and escalate to
   `{escalation_owner}` ahead of the first soak.
-- The pages: with its two 4 KiB reservation buffers the soak's arena maps four 2 MiB hugepages on NUMA node 0;
+- The pages: at every `KESTRIKE_N_REG` the run admits the soak's arena maps four 2 MiB hugepages on NUMA node 0;
   in IOMMU mode its registration needs a memlock limit of at least the arena's extent, 8 MiB, with room beside
-  it for the memory DPDK itself locks for the device. DPDK's own allocations draw from the same hugepage pool;
-  no run on a device has measured either. An `arena:` line whose `Map` failed for lack of memory, or whose
+  it for the memory DPDK itself locks for the device. That limit is the soft `RLIMIT_MEMLOCK` of the running
+  thread, and a thread that holds `CAP_IPC_LOCK` effective in the initial user namespace has none; the
+  capability in a child user namespace keeps the soft limit. DPDK's own allocations draw from the same
+  hugepage pool; no run on a device has measured either. An `arena:` line whose `Map` failed for lack of memory, or whose
   `Populate` failed with a bad address, names the pages asked for, their size, the nodes and the error, and,
-  unless it ends with `arena rollback retained` and a mapping, the act: reserve that many free pages of that
+  unless it holds the words `arena rollback retained`, the act: reserve that many free pages of that
   size on those nodes beyond the environment's draw (behind the second, or raise the hugetlb limit of the
   process's control group), and run again. Every other `arena:` line states its failure with no act: escalate
-  with it, and with a line that ends with a retained mapping as well. A `registration:` line with `Capacity`
+  with it, and with a line that holds those words as well. A `registration:` line with `Capacity`
   names each cause that held: no free external memseg list (escalate) or, in IOMMU mode, a memlock limit below
   the extent (raise it to the extent and run again); where both held, run again only once a list is free as
   well.
@@ -271,7 +274,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   transfer's line stands. No input changes the
   shape, and each run spends a soak store attempt: stop soaking this volume, keep the line and escalate to
   `{escalation_owner}`.
-- The `attach:` line keeps its code, and a second line names the state file at fault: `host.key` (the key
+- The `attach:` line keeps its code, and behind a refusal of the attach's authority a second line names the
+  state file at fault: `host.key` (the key
   that verifies the assignment), `assignment` (signed by that key for this instance, volume and attachment) or
   `authority` (this attachment's local record), or the metadata read with no answer, a refused session token
   or another instance. The soak needs the instance metadata service on, session tokens (IMDSv2) and a response
@@ -290,8 +294,10 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   cannot open, carries no act: change no mode and restore nothing on it alone, and escalate with it. The store
   stays with the volume for its whole life: copy `soak-store` with `cp -a` behind each run, and restore only
   the last copy. Make and restore a copy with no run, bind or owner at work on the state directory, whole,
-  into an absent `soak-store`. A run refused behind its store's open has spent an attempt, so its copy is the
-  last one too. Where the last copy is damaged, or the restored store refuses again, restore no older copy:
+  into an absent `soak-store`. A run bumps its attempt counter behind its last attach, the comparison of the
+  two attaches' identities where the shape changed, and the steps that ready the controller for reservation
+  commands; a run refused behind its store's open and ahead of the bump can still have written the store, as a
+  first run writes its records, so the copy behind every run is the last one too. Where the last copy is damaged, or the restored store refuses again, restore no older copy:
   bind a replacement volume into a new state directory, or escalate. A line
   `kestrike-soak: soak watermark <path>: format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the log stands as it was written`
   names a watermark log whose header another build wrote. The line rests on the file's first 64 bytes
@@ -337,10 +343,14 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   run, release, bind or zeroing on the host, and escalate with the lines. That print stands at the volume's two
   parks, where its stop stayed unproven or the quiesced volume kept its driver; every other park prints its
   notice alone. A kill, a closed session or a unit's stop timeout ends its
-  custody, so no timeout fences a park. A next run's pass behind a stop is shown on the simulated device alone.
+  custody, so no timeout fences a park. A proven stop can end in a park as well: the unregistration, the detach
+  and the environment's finish run under one deadline of 30 seconds, and a teardown that passes it parks the
+  process, which returns no exit status. A refused attach whose rollback left the controller attached parks
+  the process as well. A next run's pass behind a stop is shown on the simulated device alone.
   An abrupt end takes step 3's rule for a killed owner: no release, no new bind, and an escalation to
   `{escalation_owner}`.
-- The verdict's reach: the device acceptance mode judges S1 and S2 and reads S3's `reservations=` and S4. Its
+- The verdict's reach: the device acceptance mode judges S1 and S2, and neither S3, whose line prints
+  `reservations=`, nor S4, which holds no reading at attach. Its
   own attach has checked bit 0 of CTRATT, and the reservation share for two registrants. An inspection passes
   where its last line, the `device` line, reads `verdict=accepted` and the process exits 0. On `ebs`, that
   verdict can stand beside `reservations=false` or an atomic unit below 4,096 bytes (`unit=` counts logical
@@ -835,7 +845,8 @@ statements, and what does not:
   `{escalation_owner}` orders on a host that serves no binding, and no act of step 3 on the host that refused:
   on an Amazon Linux 2023 host with `amazon-ec2-net-utils` and `systemd-networkd`, from the three classes
   removed on that host alone and read whole and empty, a bind, a release, a DHCP lease renewal and
-  `networkctl reconfigure`, with `ip route show table all` and `ip rule show` of both families read behind each.
+  `networkctl reconfigure`, with `ip route show table all` and `ip rule show` of both families, `ip addr show`
+  and the interface's link line with its altnames read behind each.
   How the classes are kept away at the start, and what shows the network service's work finished behind each
   act, are not chosen: no run starts before `{escalation_owner}` names both. While the interface is on
   `vfio-pci` it has no network device, and a listing that fails there shows nothing. A pass, in which the bind
@@ -1445,7 +1456,7 @@ What the read does not see:
     block holds each of those names to step 2's list, which leaves overlayfs out: the
     Entry conditions' list is the tool's own and admits a manifest on overlayfs, and the block refuses one.
     The same line with
-    `Manifest("file")`: the path names a symbolic link, a FIFO, a directory or a device, or the tool's open,
+    `Manifest("file")`: the path names a symbolic link, a FIFO, a socket, a directory or a device, or the tool's open,
     its read of the file system type, its `fstat` or its read of the file failed; the tool wrote nothing
     there either. Escalate to `{escalation_owner}` with the output. Once the operator file names the regular
     file itself, by a path that meets the conditions above, run step 1's second block, step 2 and this step
@@ -1702,7 +1713,7 @@ What the read does not see:
     `lock={bind_state_dir}/bind.lock; dev=$(stat -c %d "$lock")`, then
     `key=$(printf '%02x:%02x' $(( (dev >> 8 & 0xfff) | (dev >> 32 & ~0xfff) )) $(( (dev & 0xff) | (dev >> 12 & ~0xff) )))`
     and `grep " $key:$(stat -c %i "$lock") " /proc/locks`. The read prints a line
-    `FLOCK ADVISORY WRITE <pid> <major>:<minor>:<inode> 0 EOF` for each lock on that file: the two hexadecimal
+    `FLOCK  ADVISORY  WRITE <pid> <major>:<minor>:<inode> 0 EOF` for each lock on that file: the two hexadecimal
     numbers are the major and minor numbers of the file's device, which the arithmetic takes out of the device
     number `stat` prints, so the lock of a file with the same inode number on another file system does not
     match. `<pid>` is the process that took the lock, and an open file it passed to another process keeps the
@@ -2166,7 +2177,8 @@ What the read does not see:
       owner's client name as well: change nothing at the refused path, which another user could have written, and
       escalate to `{escalation_owner}` with the output.
     - `kestrike-bind: write-combining manifest <file>: Manifest("file")`: no regular file the tool can read stands
-      at the path (no file, a symbolic link, a directory, an entry above it that is no directory, a denied open or
+      at the path (no file, a symbolic link, a directory, a FIFO, a socket, a device, an entry above it that is no
+      directory, a denied open or
       read, bytes outside UTF-8). `Manifest("mode")` or `Manifest("owner")`: its group or other users can write it,
       or another user than root owns it. `Manifest("line")`, `Manifest("key")`, `Manifest("kernel")`,
       `Manifest("config_sha256")`, `Manifest("patch")` or `Manifest("module")`: a line is missing, stands twice, or
@@ -2237,8 +2249,8 @@ What the read does not see:
       Remove no route and no rule. Where `--eni` named another interface than the operator file gives for
       `{bind_host}`, give that one with the `--peer` values the file gives for it. Otherwise escalate to
       `{escalation_owner}` with the output: the tool takes the interface only while no class holds an entry, and
-      no run shows what keeps the entries away (What has been run). Where all three classes read `none`, no class
-      explains the refusal, and the escalation is the same.
+      no run shows what keeps the entries away (What has been run). Where all three read `none`, this run's
+      listings held no entry of them; the escalation is the same.
     - `kestrike-bind: Eni(Unverifiable("<what>"))` with any other word: the cause names the condition the word
       stands for. Where `--eni` named another interface than the operator file gives, give that one with the
       `--peer` values the file gives for it; otherwise escalate to `{escalation_owner}` with the output.
