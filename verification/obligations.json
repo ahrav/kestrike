@@ -19054,7 +19054,7 @@
           "violation": "the record states COMPLETED HELD and the game-day judge's rerun over the evidence reads COMPLETED DISPROVEN"
         }
       ],
-      "reference": "the SHA-256 of the export's injection/collected.json, computed by the test apart from both judges, the game-day judge's own record of each directory, and the module documentation of crates/kestrike-tools/src/readiness/mod.rs, the inputs entry gamedays, which states the seal pin, the rerun and their refusals; the readiness cases of the tools crate run the same rules over the judge's held fixture, and their receipt case of a directory sealed again holds the record's seal as the first refusal where the rerun reproduces the resealed record"
+      "reference": "the SHA-256 of the export's injection/collected.json, computed by the test apart from both judges, the game-day judge's own record of each directory, and the module documentation of crates/kestrike-tools/src/readiness/mod.rs, the inputs entry gamedays, which states the seal pin, the rerun and their refusals; the readiness cases of the tools crate run the same rules over the judge's held fixture, and their receipt case of a directory sealed again holds the record's seal as the refusal of the record the judge wrote over the resealed directory"
     },
     {
       "id": "readiness-machine-opens-fills-only-at-live",
