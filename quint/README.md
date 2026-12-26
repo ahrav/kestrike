@@ -3938,17 +3938,21 @@ machine.
 
 A driver that never tells the log of a completed block fails `tombLost`
 at state 3 on the durable prefix, and one that hands the log another version
-of an entry, or an entry on another unit, on two units, under another key or
-under another id, fails it at state 2 on the front block. One that removes
+of an entry, or an entry on another unit, on two units, with a second extent
+on a model unit, under another key or under another id, fails it at state 2
+on the front block. One that removes
 another version of an entry fails `sameLevelDamage` at state 5, one that hands
 the log a REPLACE as an INSERT, or lands a split record's second block under
 another sequence number, fails `splitTombFirstDamaged` at states 5 and 7, a
 landed block handed back as failed fails `splitCut` at state 3, and a front
 block that a comparison keeps fails `damagedTombReused` at state 2. A log
+closed behind the first `fill` of `tombLost` holds no open record and fails
+at state 1 on the open record. A log
 closed ahead of the refused `fill` of `logFull` fails at state 10 on the
 cause, and a log under an uncertified limit of 4 takes the REMOVE that
 `uncertifiedCap` refuses at step 7. Each edit of the case's table to a
-recorded state, one or more for each compared variable, fails its trace at
+recorded state, one or more for each compared variable and one of them at the
+initial state, fails its trace at
 that state. A trace of another model text, step count or stop, one with a
 malformed value, and one that records another action than its recipe's, is
 refused by name.

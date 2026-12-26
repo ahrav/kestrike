@@ -212,6 +212,8 @@ enum Driver {
     FrontKept,
     /// The log is closed ahead of an append that the model refuses.
     Closed,
+    /// The log is closed behind an append that the model takes, which drops the open block's record.
+    OpenDropped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -638,6 +640,9 @@ impl Replay {
                 }
                 self.appended += 1;
                 self.open = Some(m);
+                if matches!(self.driver, Driver::OpenDropped) {
+                    world.log.close();
+                }
                 Ok(())
             }
             Err(cause)
@@ -964,10 +969,11 @@ fn region(trace: &mut Value, i: usize, at: usize) -> &mut Value {
 
 /// Each driver departs from the table of the module doc in one call or in one value of its mapping and disagrees at the
 /// first state that shows it: a completed block the log is never told of; an entry under another version; an entry on
-/// another unit, on two units, under another key and under another id; a removal of another version of its entry; a
-/// REPLACE that stands as an INSERT; a second block under another sequence number; a landed block handed back; a front
-/// block that a comparison keeps; and a log that refuses for another cause than the model's state gives. A log under an
-/// uncertified limit of four blocks takes the REMOVE that the model refuses under its limit of two.
+/// another unit, on two units, with a second extent on a model unit, under another key and under another id; a removal
+/// of another version of its entry; a REPLACE that stands as an INSERT; a second block under another sequence number; a
+/// landed block handed back; a front block that a comparison keeps; a log that holds no open record behind a taken
+/// append; and a log that refuses for another cause than the model's state gives. A log under an uncertified limit of
+/// four blocks takes the REMOVE that the model refuses under its limit of two.
 #[test]
 fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_their_states() {
     let split = "splitTombFirstDamaged";
@@ -986,6 +992,11 @@ fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_th
         (
             "tombLost",
             Driver::Entry(|entry| entry.extents[0] = ExtentLocator::new(1, 2).unwrap().bits()),
+            "state 2: front block",
+        ),
+        (
+            "tombLost",
+            Driver::Entry(|entry| entry.extents.push(ExtentLocator::new(2, 1).unwrap().bits())),
             "state 2: front block",
         ),
         (
@@ -1012,6 +1023,7 @@ fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_th
             "state 2: the read of the front block changed the log",
         ),
         ("logFull", Driver::Closed, "state 10: append Err(Closed)"),
+        ("tombLost", Driver::OpenDropped, "state 1: open record"),
     ] {
         let run = run(name);
         assert_eq!(replay(run, run.json, driver).unwrap_err(), error);
@@ -1023,14 +1035,18 @@ fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_th
 }
 
 /// Each edit to one compared variable of a recorded state or to one field of a refused removal's pick, made alone,
-/// fails its trace at that state on the component the row names. The last seven stand where the comparison counts a
-/// block apart: behind a split record's append, at both its blocks, behind a `land` and at the block of its second part.
+/// fails its trace at that state on the component the row names, the initial state among them. The last eight stand
+/// where the comparison counts a block apart: behind a split record's append, at both its blocks, behind a `land` and
+/// at the block of its second part.
 #[test]
 fn an_altered_suffix_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 43] = [
+    let rows: [(&str, &str, Edit); 46] = [
         ("tombLost", "state 0: event", |trace| {
             *var(trace, 0, "ev") = "fill".into();
+        }),
+        ("tombLost", "state 0: reserved end", |trace| {
+            *var(trace, 0, "reserved") = int(4);
         }),
         ("tombLost", "state 1: event", |trace| {
             *var(trace, 1, "ev") = "evict".into();
@@ -1137,6 +1153,9 @@ fn an_altered_suffix_trace_fails_at_the_state_it_changes() {
             let units = var(trace, 3, "region")["#map"].as_array_mut().unwrap();
             units.push(serde_json::json!([int(4), empty]));
         }),
+        ("tombLost", "state 3: region unit 3", |trace| {
+            var(trace, 3, "region")["#map"][3][0] = int(4);
+        }),
         ("sameLevelDamage", "state 5: held units", |trace| {
             *var(trace, 5, "held") = serde_json::json!({ "#set": [] });
         }),
@@ -1150,6 +1169,11 @@ fn an_altered_suffix_trace_fails_at_the_state_it_changes() {
             let blocks = var(trace, 2, "pending")["#set"].as_array_mut().unwrap();
             let second = blocks.iter_mut().find(|block| block["lsn"] == int(1));
             second.unwrap()["session"] = int(4);
+        }),
+        ("splitCut", "state 2: pending blocks", |trace| {
+            let blocks = var(trace, 2, "pending")["#set"].as_array_mut().unwrap();
+            let second = blocks.iter_mut().find(|block| block["lsn"] == int(1));
+            second.unwrap()["lsn"] = int(2);
         }),
         ("splitCut", "state 3: pending blocks", |trace| {
             *var(trace, 3, "pending") = serde_json::json!({ "#set": [] });
