@@ -20,11 +20,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kestrike::bind::{
-    BindError, BindRequest, Binder, DeviceKind, DeviceRequest, EarlierBoot, EniClass, EniClasses,
-    EniError, EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault,
-    ManifestStep, MappingsError, ModuleLine, PathFault, Released, StateDirFault, StateDirRefusal,
-    SysfsKernel, VFIO_MODULES, VfioPosture, WcError, WcManifest, identities, is_cache_volume,
-    is_eni_id, is_serial, is_volume_id, mappings_path, prepare_state_dir, serial_of, shell_word,
+    BindError, BindRequest, Binder, DeviceKind, DeviceRequest, EarlierBoot, EarlierRecord,
+    EniClass, EniClasses, EniError, EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging,
+    KernelFault, ManifestStep, MappingsError, ModuleLine, PathFault, Rebound, Released,
+    StateDirFault, StateDirRefusal, SysfsKernel, VFIO_MODULES, VfioPosture, WcError, WcManifest,
+    identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, mappings_path,
+    prepare_state_dir, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::net::MAX_PEERS;
@@ -108,6 +109,7 @@ struct Arguments {
     eni: Option<String>,
     peers: Vec<Ipv4Addr>,
     allow_no_iommu: bool,
+    earlier_boot: bool,
     state_dir: PathBuf,
     others: Vec<PathBuf>,
 }
@@ -121,7 +123,7 @@ impl Arguments {
 
 fn usage(message: &str) -> ExitCode {
     eprintln!(
-        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements"
+        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements"
     );
     ExitCode::from(2)
 }
@@ -194,6 +196,7 @@ struct Given {
     peers: bool,
     manifest: bool,
     allow_no_iommu: bool,
+    earlier_boot: bool,
     kind: bool,
     serial: bool,
 }
@@ -207,6 +210,7 @@ fn choose_one(given: &Given) -> Option<Slip> {
             (given.peers, "--peer"),
             (given.manifest, "--wc-manifest"),
             (given.allow_no_iommu, "--allow-no-iommu"),
+            (given.earlier_boot, "--earlier-boot"),
             (given.kind, "--kind"),
             (given.serial, "--serial"),
         ];
@@ -330,8 +334,7 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
 }
 
 fn state_dir_refused(arguments: &Arguments, error: &io::Error) -> Option<Slip> {
-    let release = matches!(arguments.action, Action::Release);
-    state_dir_slip(&arguments.state_dir, release, error)
+    state_dir_slip(&arguments.state_dir, arguments.reads_record(), error)
 }
 
 fn lines_of(file: impl std::fmt::Display) -> String {
@@ -490,6 +493,10 @@ impl Arguments {
             Action::Bind(path) => Some(path),
             Action::Release => None,
         }
+    }
+
+    fn reads_record(&self) -> bool {
+        matches!(self.action, Action::Release) || self.earlier_boot
     }
 
     fn record(&self) -> String {
@@ -842,7 +849,7 @@ fn bind_slip(
 ) -> Option<Slip> {
     let dir = arguments.state_dir.display();
     let record = arguments.record();
-    let release = matches!(arguments.action, Action::Release);
+    let release = arguments.reads_record();
     let others = arguments.others_named();
     let others_given = !arguments.others.is_empty();
     match error {
@@ -914,6 +921,7 @@ fn bind_slip(
             record_slip(error, arguments)
         }
         BindError::EarlierBoot(kept) => earlier_boot_slip(kept, arguments),
+        BindError::EarlierRecord(unmet) => earlier_record_slip(*unmet, arguments),
         BindError::Wc(WcError::Kernel(fault)) => kernel_slip(fault, arguments),
         BindError::Wc(WcError::Interface(symbol)) => interface_slip(symbol, arguments, manifest),
         BindError::Wc(WcError::Loaded(name)) => loaded_slip(name, arguments, manifest),
@@ -955,10 +963,14 @@ fn left_in_place(record: &str) -> String {
 
 fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> {
     let record = arguments.record();
+    let takes = match arguments.earlier_boot {
+        true => "a bind with --earlier-boot binds over such a record only where",
+        false => "a release clears such a record only where",
+    };
     let earlier = format!(
         "the record {record} holds another boot ID than /proc/sys/kernel/random/boot_id reads, \
          as a bind of an earlier boot of this instance leaves it in a state directory that a \
-         reboot keeps, and a release clears such a record only where"
+         reboot keeps, and {takes}"
     );
     let cause = match kept {
         EarlierBoot::BootId => format!(
@@ -1000,6 +1012,40 @@ fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> 
     Slip::of(cause, left_in_place(&record))
 }
 
+fn earlier_record_slip(unmet: EarlierRecord, arguments: &Arguments) -> Option<Slip> {
+    let record = arguments.record();
+    match unmet {
+        EarlierRecord::ThisBoot => Slip::of(
+            format!(
+                "the record {record} holds the boot ID that /proc/sys/kernel/random/boot_id reads, \
+                 as a bind of this boot wrote it, and --earlier-boot binds only over the record of \
+                 an earlier boot of this instance"
+            ),
+            format!(
+                "leave the record {record} in place and run no bind and no release on this \
+                 refusal; where the read of the record and its devices that RB-bind-volume gives \
+                 shows each device on vfio-pci, the bind of this boot stands and nothing is due; \
+                 otherwise escalate with this output to the owner of the host's bindings"
+            ),
+        ),
+        EarlierRecord::Devices => Slip::of(
+            format!(
+                "the record {record} is of an earlier boot and names other devices than this \
+                 command: another volume or kind, another serial than the one this bind looks up, \
+                 which is the --serial or, with none, the volume ID's vol form, another ENI, or a \
+                 volume or an ENI that only one of the two names"
+            ),
+            format!(
+                "where this command gave another --volume, --kind, --serial or --eni than the \
+                 binding of this directory by mistake, or left that binding's --serial out, give \
+                 that binding's; otherwise escalate \
+                 with this output to the owner of the host's bindings, and leave the record \
+                 {record} in place"
+            ),
+        ),
+    }
+}
+
 fn shown(value: &str) -> String {
     match value == value.trim() {
         true => value.to_owned(),
@@ -1009,7 +1055,7 @@ fn shown(value: &str) -> String {
 
 fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
     let record = arguments.record();
-    let release = matches!(arguments.action, Action::Release);
+    let release = arguments.reads_record();
     let others = arguments.others_named();
     let format = "holds no format= line of the format this build writes";
     let unconfirmed = "keep the record unchanged and every other bind, release and client \
@@ -1490,6 +1536,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
     let (mut volume, mut eni, mut manifest) = (None, None, None::<PathBuf>);
     let (mut kind, mut serial) = (None::<DeviceKind>, None::<String>);
     let (mut peers, mut release, mut allow_no_iommu) = (Vec::<Ipv4Addr>::new(), false, false);
+    let mut earlier_boot = false;
     let mut state_dir = None::<PathBuf>;
     let mut others = Vec::new();
     while let Some(arg) = args.next() {
@@ -1546,10 +1593,12 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
             }),
             "--wc-manifest" => once(manifest.is_some())
                 .and_then(|()| value())
-                .map(|v| manifest = Some(v.into())),
+                .and_then(|v| stated_path(name, v))
+                .map(|v| manifest = Some(v)),
             "--state-dir" => once(state_dir.is_some())
                 .and_then(|()| value())
-                .map(|v| state_dir = Some(v.into())),
+                .and_then(|v| stated_path(name, v))
+                .map(|v| state_dir = Some(v)),
             "--other-state-dir" => value().map(|v| others.push(PathBuf::from(v))),
             "--release" => {
                 release = true;
@@ -1557,6 +1606,10 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
             }
             "--allow-no-iommu" => {
                 allow_no_iommu = true;
+                Ok(())
+            }
+            "--earlier-boot" => {
+                earlier_boot = true;
                 Ok(())
             }
             "--help" | "-h" => return Err(help()),
@@ -1573,6 +1626,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
         peers: !peers.is_empty(),
         manifest: manifest.is_some(),
         allow_no_iommu,
+        earlier_boot,
         kind: kind.is_some(),
         serial: serial.is_some(),
     };
@@ -1603,13 +1657,33 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
         eni,
         peers,
         allow_no_iommu,
+        earlier_boot,
         state_dir,
         others,
     })
 }
 
+fn stated_path(name: &str, value: OsString) -> Result<PathBuf, ExitCode> {
+    match value.is_empty() {
+        true => Err(usage(&format!("{name} needs a path"))),
+        false => Ok(value.into()),
+    }
+}
+
+fn answers_alone(words: &[OsString]) -> bool {
+    let asked = |word: &OsString| {
+        ["--help", "-h", "--version", "-V"]
+            .iter()
+            .any(|answer| word == *answer)
+    };
+    words.first().is_some_and(|first| first == "--earlier-boot") && words.iter().any(asked)
+}
+
 fn main() -> ExitCode {
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if answers_alone(&words) {
+        return usage("--earlier-boot takes no --help and no --version");
+    }
     if version::asked(&words) {
         return ExitCode::from(version::answer("kestrike-bind", REVISION, &FORMATS));
     }
@@ -1702,10 +1776,17 @@ fn main() -> ExitCode {
                 others: &arguments.others,
             };
             outlast_signals();
-            let (bound, kept, read, again) = binder.bind_listed(&request);
-            classes = read;
-            asked = again;
-            (bound.map(|mappings| format!("bound {mappings:?}")), kept)
+            if arguments.earlier_boot {
+                let (bound, kept, read, again) = binder.bind_earlier(&request);
+                classes = read;
+                asked = again;
+                (bound.map(rebound), kept)
+            } else {
+                let (bound, kept, read, again) = binder.bind_listed(&request);
+                classes = read;
+                asked = again;
+                (bound.map(|mappings| format!("bound {mappings:?}")), kept)
+            }
         }
     };
     let report = located(&kept, &arguments.state_dir);
@@ -1740,6 +1821,11 @@ fn verdict(released: Released) -> String {
     }
 }
 
+fn rebound((boot, mappings): Rebound) -> String {
+    let cleared = verdict(Released::Cleared { boot });
+    format!("{cleared}\nbound {mappings:?}")
+}
+
 fn located<'a>(
     kept: &'a [KeptStaging],
     state_dir: &'a Path,
@@ -1751,7 +1837,7 @@ fn located<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kestrike::bind::DeviceState;
+    use kestrike::bind::{DeviceState, Mappings};
 
     const VOLUME: &str = "vol-0123456789abcdef0";
 
@@ -1794,6 +1880,438 @@ mod tests {
 
     const MANIFEST: &str = "/etc/kestrike/wc.manifest";
     const STATE: &str = "/run/kb";
+
+    const UNIT: &str = include_str!("../../kestrike-bind.service");
+    const UNIT_VARIABLES: [&str; 7] = [
+        "KESTRIKE_BIND_STATE_DIR",
+        "KESTRIKE_BIND_WC_MANIFEST",
+        "KESTRIKE_BIND_VOLUME",
+        "KESTRIKE_BIND_KIND",
+        "KESTRIKE_BIND_SERIAL",
+        "KESTRIKE_BIND_ENI",
+        "KESTRIKE_BIND_OPTIONS",
+    ];
+
+    fn unit_settings(unit: &str) -> Result<Vec<(&str, &str, &str)>, String> {
+        let mut section = None;
+        let mut settings = Vec::new();
+        for line in unit.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let header = line.strip_prefix('[').and_then(|l| l.strip_suffix(']'));
+            match (header, section, line.split_once('=')) {
+                (Some(name), ..) => section = Some(name),
+                (None, Some(section), Some((key, value))) => settings.push((section, key, value)),
+                _ => return Err(format!("the line {line:?} is no section and no setting")),
+            }
+        }
+        Ok(settings)
+    }
+
+    fn unit_setting<'u>(unit: &'u str, section: &str, key: &str) -> Result<&'u str, String> {
+        let settings = unit_settings(unit)?;
+        let mut values = (settings.iter())
+            .filter(|(_, named, _)| *named == key)
+            .map(|(within, _, value)| (*within, *value));
+        match (values.next(), values.next()) {
+            (Some((within, value)), None) if within == section => Ok(value),
+            (Some((within, _)), None) => Err(format!("{key} stands under [{within}]")),
+            (None, _) => Err(format!("the unit holds no {key}")),
+            (Some(_), Some(_)) => Err(format!("the unit holds {key} twice")),
+        }
+    }
+
+    fn seconds(unit: &str, section: &str, key: &str) -> Result<u64, String> {
+        let value = unit_setting(unit, section, key)?;
+        let plain = !value.is_empty() && value.bytes().all(|digit| digit.is_ascii_digit());
+        (plain.then(|| value.parse().ok()).flatten())
+            .ok_or(format!("{key}={value} is no count of seconds"))
+    }
+
+    fn unit_words(command: &str, environment: &[(&str, &str)]) -> Result<Vec<String>, String> {
+        let held = |name: &str| {
+            let value = (environment.iter())
+                .find(|(named, _)| *named == name)
+                .map(|(_, value)| *value)
+                .ok_or(format!(
+                    "the command names {name}, which the environment lacks"
+                ))?;
+            match value.contains(['"', '\'', '\\']) {
+                true => Err(format!(
+                    "{name} holds a quote or a backslash, which the service manager takes out"
+                )),
+                false => Ok(value),
+            }
+        };
+        let mut words = Vec::new();
+        for word in command.split_whitespace() {
+            let braced = word.strip_prefix("${").and_then(|w| w.strip_suffix('}'));
+            match (braced, word.strip_prefix('$')) {
+                (Some(name), _) => words.push(held(name)?.to_owned()),
+                (None, Some(name)) => {
+                    words.extend(held(name)?.split_whitespace().map(str::to_owned));
+                }
+                (None, None) if word.contains('$') => {
+                    return Err(format!("{word} holds a variable inside a word"));
+                }
+                (None, None) => words.push(word.to_owned()),
+            }
+        }
+        Ok(words)
+    }
+
+    fn unit_request(unit: &str, environment: &[(&str, &str)]) -> Result<Arguments, String> {
+        let command = unit_setting(unit, "Service", "ExecStart")?;
+        let words = unit_words(command, environment)?;
+        let (program, words) = words.split_first().ok_or("ExecStart holds no word")?;
+        if program != "/usr/local/bin/kestrike-bind" {
+            return Err(format!("ExecStart starts {program}"));
+        }
+        arguments(words.iter().map(OsString::from))
+            .map_err(|_| format!("the parser refuses {words:?}"))
+    }
+
+    const UNIT_ENI: &str = "eni-0123456789abcdef0";
+
+    fn unit_environment<'e>(
+        kind: &'e str,
+        serial: &'e str,
+        eni: &'e str,
+        options: &'e str,
+    ) -> [(&'e str, &'e str); 7] {
+        let values = [
+            "/var/lib/kestrike/owner one",
+            MANIFEST,
+            VOLUME,
+            kind,
+            serial,
+            eni,
+            options,
+        ];
+        std::array::from_fn(|at| (UNIT_VARIABLES[at], values[at]))
+    }
+
+    #[test]
+    fn the_bind_unit_s_command_parses_as_a_bind_over_an_earlier_record_for_each_kind() {
+        let eni = "--eni eni-0123456789abcdef0 --peer 10.0.1.9 --peer 10.0.2.7";
+        let peers = vec![Ipv4Addr::new(10, 0, 1, 9), Ipv4Addr::new(10, 0, 2, 7)];
+        let options = "--other-state-dir /var/lib/kestrike/other --allow-no-iommu";
+        let other = vec![PathBuf::from("/var/lib/kestrike/other")];
+        type Parsed<'p> = (
+            Option<&'p str>,
+            Option<&'p str>,
+            Vec<Ipv4Addr>,
+            Vec<PathBuf>,
+            bool,
+        );
+        type Given<'g> = (&'g str, &'g str, &'g str, &'g str);
+        let cases: [(Given<'_>, DeviceKind, Parsed<'_>); 3] = [
+            (
+                ("ebs", "", "", ""),
+                DeviceKind::Ebs,
+                (None, None, Vec::new(), Vec::new(), false),
+            ),
+            (
+                ("nvme", "--serial AWS1F2E3D4C5B6A7980", eni, options),
+                DeviceKind::Nvme,
+                (
+                    Some("AWS1F2E3D4C5B6A7980"),
+                    Some(UNIT_ENI),
+                    peers.clone(),
+                    other,
+                    true,
+                ),
+            ),
+            (
+                ("hdd", "", eni, ""),
+                DeviceKind::Hdd,
+                (None, Some(UNIT_ENI), peers, Vec::new(), false),
+            ),
+        ];
+        for ((kind, serial, eni, options), parsed, expected) in cases {
+            let environment = unit_environment(kind, serial, eni, options);
+            let request = unit_request(UNIT, &environment).expect(kind);
+            assert!(request.earlier_boot, "{kind}");
+            assert_eq!(request.manifest(), Some(Path::new(MANIFEST)), "{kind}");
+            assert_eq!(
+                (request.state_dir.as_path(), request.volume.as_deref()),
+                (Path::new("/var/lib/kestrike/owner one"), Some(VOLUME)),
+                "{kind}"
+            );
+            assert_eq!(request.kind, Some(parsed), "{kind}");
+            let got: Parsed<'_> = (
+                request.serial.as_deref(),
+                request.eni.as_deref(),
+                request.peers.clone(),
+                request.others.clone(),
+                request.allow_no_iommu,
+            );
+            assert_eq!(got, expected, "{kind}");
+        }
+        for braced in &UNIT_VARIABLES[..4] {
+            let unset =
+                unit_environment("ebs", "", "", "").map(|(name, value)| match name == *braced {
+                    true => (name, ""),
+                    false => (name, value),
+                });
+            assert!(unit_request(UNIT, &unset).is_err(), "{braced}");
+        }
+        let split = UNIT.replace("${KESTRIKE_BIND_STATE_DIR}", "$KESTRIKE_BIND_STATE_DIR");
+        let environment = unit_environment("ebs", "", "", "");
+        assert!(unit_request(&split, &environment).is_err());
+    }
+
+    #[test]
+    fn the_bind_unit_s_values_hold_no_quote_no_backslash_and_no_space_inside_a_word_of_the_last_three()
+     {
+        let rewritten = [
+            ("", "--serial AB\"CD", "", ""),
+            ("", "--serial 'AB CD'", "", ""),
+            ("", "", "", "--other-state-dir /var/lib/kestrike/it's"),
+            ("", "", "", "--other-state-dir /var/lib/kestrike/a\\b"),
+            ("/var/lib/kestrike/it's", "", "", ""),
+        ];
+        for (state, serial, eni, options) in rewritten {
+            let environment =
+                unit_environment("nvme", serial, eni, options).map(|(name, value)| {
+                    match name == UNIT_VARIABLES[0] && !state.is_empty() {
+                        true => (name, state),
+                        false => (name, value),
+                    }
+                });
+            let refused = unit_request(UNIT, &environment).err();
+            assert!(
+                refused
+                    .as_deref()
+                    .is_some_and(|slip| slip.contains("a quote or a backslash")),
+                "{environment:?}: {refused:?}"
+            );
+        }
+        let spaced = unit_environment(
+            "ebs",
+            "",
+            "",
+            "--other-state-dir /var/lib/kestrike/other one",
+        );
+        let refused = unit_request(UNIT, &spaced).err();
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|slip| slip.contains("the parser refuses")),
+            "a path with a space in the options splits into two words: {refused:?}"
+        );
+    }
+
+    #[test]
+    fn the_bind_runbook_s_environment_file_names_the_unit_s_seven_variables_in_the_unit_s_order() {
+        let runbook = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/runbooks/failover/RB-bind-volume.md"
+        );
+        let runbook = std::fs::read_to_string(runbook).expect("premise: the bind runbook");
+        let (_, install) = runbook
+            .split_once("Write `/etc/kestrike/bind.env`")
+            .expect("premise: the install's item on the environment file");
+        let (_, block) = install
+            .split_once("```text\n")
+            .expect("premise: the file's block");
+        let (block, _) = block.split_once("```").expect("premise: the block's end");
+        let names: Vec<&str> = (block.lines().map(str::trim))
+            .filter(|line| !line.is_empty())
+            .map(|line| line.split_once('=').map_or(line, |(name, _)| name))
+            .collect();
+        assert_eq!(names, UNIT_VARIABLES);
+    }
+
+    #[test]
+    fn the_bind_unit_s_command_and_header_name_the_same_seven_variables() {
+        let command = unit_setting(UNIT, "Service", "ExecStart").unwrap();
+        let named = |text: &str| -> Vec<&str> {
+            (UNIT_VARIABLES.into_iter())
+                .filter(|name| text.contains(name))
+                .collect()
+        };
+        let header: String = (UNIT.lines().take_while(|line| *line != "[Unit]"))
+            .filter(|line| line.starts_with('#'))
+            .collect();
+        assert_eq!(
+            (named(command), named(&header)),
+            (UNIT_VARIABLES.to_vec(), UNIT_VARIABLES.to_vec())
+        );
+        assert_eq!(command.matches('$').count(), UNIT_VARIABLES.len());
+    }
+
+    #[test]
+    fn the_bind_unit_runs_one_bind_command_and_no_release() {
+        let settings = unit_settings(UNIT).unwrap();
+        let commands: Vec<(&str, &str)> = (settings.iter())
+            .filter(|(_, key, _)| key.starts_with("Exec"))
+            .map(|(_, key, value)| (*key, *value))
+            .collect();
+        let [("ExecStart", command)] = commands[..] else {
+            panic!("the unit holds other commands than one ExecStart: {commands:?}");
+        };
+        let words: Vec<&str> = command.split_whitespace().collect();
+        assert!(words.contains(&"--earlier-boot"), "{command}");
+        assert!(!words.contains(&"--release"), "{command}");
+        for (section, key, value) in [
+            ("Service", "Type", "oneshot"),
+            ("Service", "RemainAfterExit", "yes"),
+            ("Unit", "RefuseManualStop", "yes"),
+            ("Install", "WantedBy", "multi-user.target"),
+        ] {
+            assert_eq!(unit_setting(UNIT, section, key), Ok(value));
+        }
+    }
+
+    #[test]
+    fn the_bind_unit_starts_behind_its_mounts_its_modules_and_the_network() {
+        let words = |key| -> Vec<&str> {
+            let value = unit_setting(UNIT, "Unit", key).unwrap();
+            value.split_whitespace().collect()
+        };
+        assert_eq!(
+            words("RequiresMountsFor"),
+            ["/var/lib/kestrike", "/etc/kestrike"]
+        );
+        let environment = unit_setting(UNIT, "Service", "EnvironmentFile").unwrap();
+        assert_eq!(
+            Path::new(environment).parent(),
+            Some(Path::new("/etc/kestrike"))
+        );
+        let after = words("After");
+        for unit in ["systemd-modules-load.service", "network-online.target"] {
+            assert!(after.contains(&unit), "After= lacks {unit}: {after:?}");
+        }
+        assert_eq!(words("Wants"), ["network-online.target"]);
+    }
+
+    fn bounded_starts(unit: &str) -> Result<u64, String> {
+        let interval = unit_setting(unit, "Unit", "StartLimitIntervalSec")?;
+        if interval != "infinity" {
+            return Err(format!(
+                "StartLimitIntervalSec={interval} ends, and the count of starts with it"
+            ));
+        }
+        for key in ["TimeoutStartSec", "TimeoutStopSec"] {
+            if seconds(unit, "Service", key)? == 0 {
+                return Err(format!("{key}=0 sets no bound"));
+            }
+        }
+        seconds(unit, "Service", "RestartSec")?;
+        seconds(unit, "Unit", "StartLimitBurst")
+    }
+
+    #[test]
+    fn the_bind_unit_admits_four_starts_in_all_and_bounds_each_run() {
+        assert_eq!(bounded_starts(UNIT), Ok(4));
+        assert_eq!(unit_setting(UNIT, "Service", "Restart"), Ok("on-failure"));
+        assert_eq!(
+            unit_setting(UNIT, "Service", "RestartPreventExitStatus"),
+            Ok("2")
+        );
+        let ending = UNIT.replace(
+            "StartLimitIntervalSec=infinity",
+            "StartLimitIntervalSec=8000",
+        );
+        assert_ne!(ending, UNIT);
+        assert!(bounded_starts(&ending).is_err());
+        let moved = UNIT
+            .replace("StartLimitBurst=4\n", "")
+            .replace("RestartSec=60\n", "RestartSec=60\nStartLimitBurst=4\n");
+        assert_ne!(moved, UNIT);
+        assert!(bounded_starts(&moved).is_err());
+        for bound in ["TimeoutStartSec=1800", "TimeoutStopSec=90"] {
+            let (name, _) = bound.split_once('=').unwrap();
+            for unbounded in ["infinity", "0"] {
+                let changed = UNIT.replace(bound, &format!("{name}={unbounded}"));
+                assert_ne!(changed, UNIT);
+                assert!(bounded_starts(&changed).is_err(), "{name}={unbounded}");
+            }
+            let absent = UNIT.replace(&format!("{bound}\n"), "");
+            assert!(bounded_starts(&absent).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn earlier_boot_is_a_word_of_a_bind_that_a_release_refuses_by_name() {
+        assert!(bind_request(&["--earlier-boot"]).earlier_boot);
+        assert!(!bind_request(&[]).earlier_boot);
+        let given = Given {
+            release: true,
+            earlier_boot: true,
+            ..Given::default()
+        };
+        let slip = choose_one(&given).expect("a release with the word chooses no one action");
+        assert_eq!(
+            (slip.cause.as_str(), slip.remedy.as_str()),
+            (
+                "--release came with --earlier-boot, an option of a bind",
+                "drop --earlier-boot from the release, or drop --release to bind"
+            )
+        );
+        let words = ["--release", "--earlier-boot"].map(OsString::from);
+        assert!(arguments(words.into_iter()).is_err());
+    }
+
+    #[test]
+    fn each_earlier_record_refusal_names_the_record_and_the_condition_it_fails() {
+        let word = bind_request(&["--earlier-boot"]);
+        let kept = "the record /run/kb/mappings in place";
+        let this_boot = BindError::EarlierRecord(EarlierRecord::ThisBoot);
+        assert_slip(
+            &bind_lines(&this_boot, &word, None),
+            "kestrike-bind: EarlierRecord(ThisBoot)",
+            &[
+                "the record /run/kb/mappings holds the boot ID that /proc/sys/kernel/random/boot_id reads",
+                "--earlier-boot binds only over the record of an earlier boot of this instance",
+            ],
+            &[kept, "run no bind and no release on this refusal"],
+        );
+        let devices = BindError::EarlierRecord(EarlierRecord::Devices);
+        assert_slip(
+            &bind_lines(&devices, &word, None),
+            "kestrike-bind: EarlierRecord(Devices)",
+            &[
+                "the record /run/kb/mappings is of an earlier boot and names other devices than this command",
+            ],
+            &[kept, "escalate with this output"],
+        );
+    }
+
+    #[test]
+    fn an_absent_record_carries_its_cause_under_earlier_boot_and_none_under_a_plain_bind() {
+        let absent = || BindError::Mappings(MappingsError::Io(io::ErrorKind::NotFound.into()));
+        let first = "kestrike-bind: Mappings(Io(Kind(NotFound)))";
+        assert_slip(
+            &bind_lines(&absent(), &bind_request(&["--earlier-boot"]), None),
+            first,
+            &["the state directory /run/kb holds no record named mappings"],
+            &["give --state-dir the directory the bind was made with"],
+        );
+        assert_eq!(bind_lines(&absent(), &bind_request(&[]), None), [first]);
+    }
+
+    #[test]
+    fn a_bind_over_an_earlier_record_prints_the_cleared_boot_ahead_of_its_bound_line() {
+        let mappings = Mappings {
+            instance: "i-0123456789abcdef0".into(),
+            boot: "6f2a9a1c-0000-4000-8000-000000000002".into(),
+            wc: approving(""),
+            nvme: None,
+            eni: None,
+        };
+        let earlier = "6f2a9a1c-0000-4000-8000-000000000000";
+        let verdict = rebound((earlier.to_owned(), mappings.clone()));
+        assert_eq!(
+            verdict.split_once('\n'),
+            Some((
+                "cleared the record of the earlier boot 6f2a9a1c-0000-4000-8000-000000000000",
+                format!("bound {mappings:?}").as_str()
+            ))
+        );
+    }
 
     fn request(args: &[&str]) -> Arguments {
         arguments(args.iter().map(OsString::from)).expect("premise: a valid request")
@@ -1874,7 +2392,7 @@ mod tests {
             peers: true,
             ..Given::default()
         };
-        let first = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...";
+        let first = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...";
         let cases: [(&Given, &[&str], &[&str]); 6] = [
             (
                 &release,
@@ -1920,7 +2438,7 @@ mod tests {
 
     #[test]
     fn choose_one_action_refuses_exactly_the_requests_that_choose_no_one_action() {
-        for bits in 0u8..=u8::MAX {
+        for bits in 0u16..1 << 9 {
             let on = |bit: u8| bits & (1 << bit) != 0;
             let given = Given {
                 release: on(0),
@@ -1931,20 +2449,22 @@ mod tests {
                 allow_no_iommu: on(5),
                 kind: on(6),
                 serial: on(7),
+                earlier_boot: on(8),
             };
             let binding = given.volume || given.eni;
-            let bind_option = given.allow_no_iommu || given.manifest || given.peers;
+            let bind_option =
+                given.allow_no_iommu || given.manifest || given.peers || given.earlier_boot;
             let stated = given.kind || given.serial;
             let peers_fit = given.eni != !given.peers;
             let refused = given.release == binding
                 || (given.release && (bind_option || stated))
                 || (binding && !peers_fit);
             let slip = choose_one(&given);
-            assert_eq!(slip.is_some(), refused, "{bits:08b}");
+            assert_eq!(slip.is_some(), refused, "{bits:09b}");
             if let Some(slip) = slip {
                 assert!(
                     !slip.cause.is_empty() && !slip.remedy.is_empty(),
-                    "{bits:08b}"
+                    "{bits:09b}"
                 );
             }
         }
@@ -2160,6 +2680,10 @@ mod tests {
             (
                 bind_request(&[]),
                 "name a --state-dir that root alone owns and can write",
+            ),
+            (
+                bind_request(&["--earlier-boot"]),
+                "give --state-dir the directory that holds this binding's record",
             ),
         ];
         for (arguments, remedy) in rows {
@@ -3359,6 +3883,17 @@ mod tests {
             ],
             &kept,
         );
+        let over = BindError::EarlierBoot(EarlierBoot::BootId);
+        let over = bind_lines(&over, &bind_request(&["--earlier-boot"]), None);
+        assert_slip(
+            &over,
+            "kestrike-bind: Mappings(Boot)",
+            &[
+                "a bind with --earlier-boot binds over such a record only where both IDs have \
+                 the kernel's form",
+            ],
+            &kept,
+        );
         let plain = BindError::Mappings(MappingsError::Boot);
         assert_eq!(
             bind_lines(&plain, &release_request(&[]), None),
@@ -3944,7 +4479,7 @@ mod tests {
         }
     }
 
-    const NAMED: [(&str, &str); 47] = [
+    const NAMED: [(&str, &str); 48] = [
         ("`Lock(", "Lock("),
         ("`OtherOwner {", "OtherOwner { bdf: "),
         ("`RecordChanged {", "RecordChanged { state_dir: "),
@@ -4007,6 +4542,7 @@ mod tests {
             "`<step> failed: <error>; device now <device>` and `<step> did not take effect; device now <device>`",
             "; device now DeviceState { bdf: ",
         ),
+        ("`EarlierRecord(<unmet>)`", "EarlierRecord("),
     ];
 
     const fn named(error: &BindError) -> Result<usize, &'static str> {
@@ -4071,6 +4607,7 @@ mod tests {
             BindError::VfioInUse => Ok(44),
             BindError::VfioGroup(_) => Ok(45),
             BindError::Step { .. } => Ok(46),
+            BindError::EarlierRecord(_) => Ok(47),
         }
     }
 
@@ -4193,7 +4730,10 @@ mod tests {
         .chain(eni.map(BindError::Eni))
         .chain(wc.map(BindError::Wc))
         .chain(mappings.map(BindError::Mappings))
-        .chain([BindError::EarlierBoot(EarlierBoot::BootId)]);
+        .chain([
+            BindError::EarlierBoot(EarlierBoot::BootId),
+            BindError::EarlierRecord(EarlierRecord::Devices),
+        ]);
         let mut covered = std::collections::BTreeSet::new();
         let mut elsewhere = 0;
         for sample in samples {
@@ -4221,7 +4761,7 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 26] = [
+    const OWN: [(&str, &str); 28] = [
         (
             "`<slip>; give --wc-manifest <file> ...`",
             "\"kestrike-bind: {message}; give --wc-manifest <file> with",
@@ -4247,6 +4787,10 @@ mod tests {
             "usage(&format!(\"{name} needs {what}\"))",
         ),
         (
+            "`<option> needs a path`",
+            "usage(&format!(\"{name} needs a path\"))",
+        ),
+        (
             "`<option> given twice`",
             "usage(&format!(\"{name} given twice\"))",
         ),
@@ -4262,6 +4806,10 @@ mod tests {
         (
             "`--wc-manifest is required`",
             "usage(\"--wc-manifest is required\")",
+        ),
+        (
+            "`--earlier-boot takes no --help and no --version`",
+            "usage(\"--earlier-boot takes no --help and no --version\")",
         ),
         (
             "`the help text: <error>`",
@@ -4339,7 +4887,7 @@ mod tests {
                     .matches("usage(&format!(\"{name} needs UTF-8\"))")
                     .count(),
             ),
-            (10, 14, 1),
+            (10, 16, 1),
             "(the binary's sites of a line on standard error, of a usage line with its definition, and of a \
              value outside UTF-8): a new site names its line in the list above and in the help"
         );
