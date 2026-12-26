@@ -705,7 +705,9 @@ fn an_account_holds_each_count_of_the_report_and_the_guard_s_drop_ends_it_and_th
         assert_eq!(SHORT.get(), Some(None), "the plant stands");
         panic!("the tenure unwinds");
     }));
-    assert!(unwound.is_err());
+    // A failed assertion of the closure unwinds too, with its own message: the payload tells the tenure's panic.
+    let payload = unwound.expect_err("the tenure unwinds");
+    assert_eq!(payload.downcast_ref(), Some(&"the tenure unwinds"));
     let put = put.into_inner();
     let codes: Vec<_> = put.iter().map(|(_, record)| &record["refusal"]).collect();
     assert_eq!(codes, [&Value::Null, &json!("code")]);
