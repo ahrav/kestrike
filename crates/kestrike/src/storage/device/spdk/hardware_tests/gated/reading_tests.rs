@@ -4636,7 +4636,9 @@ fn behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check
     assert!(attaches > 0, "a line behind each attach");
     assert_eq!(report.profiles, vec![simulated; attaches]);
     let source = include_str!("commands.rs");
-    let worded_bind = &source[source.find("\nimpl Steps for Worded {").unwrap()..];
+    let worded_bind = &source[source
+        .find("\nimpl<B: Cast> Steps for Worded<B> {")
+        .unwrap()..];
     let bind = &worded_bind[worded_bind.find("\n    fn bind(\n").unwrap()..];
     let bind = &bind[..bind.find("\n    }\n").unwrap()];
     let admission = bind.find("self.0.admission()?").expect("the admission");

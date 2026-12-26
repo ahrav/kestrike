@@ -57,7 +57,15 @@ pub(crate) fn usage(why: &str) -> i32 {
 
 /// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash, which the start
 /// hands its owner's unit.
-pub(crate) struct Cased(pub(crate) Binder, pub(crate) Given);
+pub(crate) struct Cased<B = Binder>(pub(crate) B, pub(crate) Given);
+
+pub(crate) trait Cast: Owner {
+    const OWNER: &'static str;
+}
+
+impl Cast for Binder {
+    const OWNER: &'static str = OWNER_CASE;
+}
 
 pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, String> {
     Ok(Box::new(Cased(binder, Given::default())))
@@ -69,8 +77,8 @@ pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, Str
 /// the names that unit reads are the binder's with the writes record's two, and every other call passes to
 /// the binder unchanged. The owner's own command takes the binder alone and reads its words in
 /// [`owner_under`].
-pub(crate) struct Worded(
-    pub(crate) Cased,
+pub(crate) struct Worded<B = Binder>(
+    pub(crate) Cased<B>,
     pub(crate) hold::Armed,
     pub(crate) Option<Prebind>,
 );
@@ -158,7 +166,10 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
 /// words in which it observed the count of bytes once ([`start_under`]), so the cap read here is the count
 /// the cell's start admits. `cased` is the binder with what the
 /// start was given of the cycle's crash.
-pub(crate) fn worded(var: Var<'_>, cased: Cased) -> Result<Box<dyn Owner>, String> {
+pub(crate) fn worded<B: Cast + 'static>(
+    var: Var<'_>,
+    cased: Cased<B>,
+) -> Result<Box<dyn Owner>, String> {
     let reader = Reader(var);
     let base = Base {
         run: reader.text("RUN")?,
@@ -196,7 +207,7 @@ pub(crate) fn demanded() -> Pair {
     crate::storage::gate_fixture::own()
 }
 
-impl Reads for Cased {
+impl<B: Cast> Reads for Cased<B> {
     fn host(&self) -> &Host {
         Reads::host(&self.0)
     }
@@ -218,7 +229,7 @@ impl Reads for Cased {
     }
 }
 
-impl Cased {
+impl<B: Cast> Cased<B> {
     /// `admission` takes the admission of the binder's state directory to the kernel's node and to the
     /// driver bind ([`Admission::taken`]): every bind step of a gated start takes it first, with or
     /// without a reading, and holds it through the binder's own bind.
@@ -248,7 +259,7 @@ impl Cased {
     }
 }
 
-impl Steps for Cased {
+impl<B: Cast> Steps for Cased<B> {
     fn attached(&self, kind: &str) -> Result<(), String> {
         Steps::attached(&self.0, kind)
     }
@@ -289,7 +300,7 @@ impl Steps for Cased {
     }
 }
 
-impl Owner for Cased {
+impl<B: Cast> Owner for Cased<B> {
     fn admitted(
         &self,
         lock: &OwnerLock,
@@ -301,7 +312,7 @@ impl Owner for Cased {
     }
 
     fn case(&self) -> &'static str {
-        OWNER_CASE
+        B::OWNER
     }
 
     fn passed(&self) -> Vec<(String, String)> {
@@ -314,6 +325,11 @@ impl Owner for Cased {
         let mut names = Owner::read_names(&self.0);
         names.extend(Given::names());
         names
+    }
+
+    #[cfg(test)]
+    fn stated_volume(&self) -> Option<String> {
+        Owner::stated_volume(&self.0)
     }
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {
@@ -336,7 +352,7 @@ impl Owner for Cased {
     }
 }
 
-impl Reads for Worded {
+impl<B: Cast> Reads for Worded<B> {
     fn host(&self) -> &Host {
         Reads::host(&self.0)
     }
@@ -358,7 +374,7 @@ impl Reads for Worded {
     }
 }
 
-impl Steps for Worded {
+impl<B: Cast> Steps for Worded<B> {
     fn attached(&self, kind: &str) -> Result<(), String> {
         Steps::attached(&self.0, kind)
     }
@@ -424,7 +440,7 @@ impl Steps for Worded {
     }
 }
 
-impl Owner for Worded {
+impl<B: Cast> Owner for Worded<B> {
     fn admitted(
         &self,
         lock: &OwnerLock,
@@ -460,6 +476,11 @@ impl Owner for Worded {
             .collect();
         names.extend(own);
         names
+    }
+
+    #[cfg(test)]
+    fn stated_volume(&self) -> Option<String> {
+        Owner::stated_volume(&self.0)
     }
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {

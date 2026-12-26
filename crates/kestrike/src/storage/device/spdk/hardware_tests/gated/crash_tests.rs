@@ -54,6 +54,7 @@ struct Cycle {
 impl Cycle {
     fn new() -> Self {
         let setup = owner_setup();
+        super::owner_tests::bind_alone(&setup);
         let exercise = Exercise {
             base: based(&setup.state),
             workload: Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE),

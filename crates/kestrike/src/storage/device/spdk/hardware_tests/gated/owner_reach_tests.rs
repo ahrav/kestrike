@@ -3,7 +3,9 @@ use super::super::cell::measure::Stopped;
 use super::super::cell::owner::{CellRig, Opened, Refused};
 use super::super::cell::sim::Sim;
 use super::owner::Inside;
-use super::owner_tests::{Run, record, rig, shape, shard_record, tenured_by};
+use super::owner_tests::{
+    Made, Run, alone as reached, entry, record, rig, shape, shard_record, tenured_by,
+};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::bind::{DeviceKind, FreshRecords, NvmeBinding};
 use crate::failover::evidence::Pair;
@@ -13,7 +15,7 @@ use crate::storage::device::sim::SimDisk;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{Operation, ReservationLimits};
 
-struct Alone {
+pub(super) struct Alone {
     mapped: Option<NvmeBinding>,
     stated: Option<Reach>,
 }
@@ -58,16 +60,9 @@ impl<'a> Inside<'a, Sim<'a>> for Alone {
     }
 }
 
-fn entry(kind: DeviceKind) -> NvmeBinding {
-    let sample = crate::bind::mappings_tests::sample(None).nvme.unwrap();
-    let pci = match kind {
-        DeviceKind::Nvme => (0x1d0f, 0xcd01),
-        DeviceKind::Ebs | DeviceKind::Hdd => sample.pci,
-    };
-    NvmeBinding {
-        kind,
-        pci,
-        ..sample
+impl Made for Alone {
+    fn made() -> Self {
+        alone(&reached().expect("a case that names the device's kind"))
     }
 }
 

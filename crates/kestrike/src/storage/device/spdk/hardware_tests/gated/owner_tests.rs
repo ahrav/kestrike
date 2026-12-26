@@ -39,6 +39,56 @@ use crate::storage::{
     Refusal, ReservationLimits, ServingAuthority,
 };
 
+thread_local! {
+    static ALONE: Cell<Option<crate::bind::DeviceKind>> = const { Cell::new(None) };
+}
+
+pub(super) struct Reached {
+    earlier: Option<crate::bind::DeviceKind>,
+    _supplied: crate::storage::device::Assumed,
+}
+
+impl Drop for Reached {
+    fn drop(&mut self) {
+        ALONE.set(self.earlier);
+    }
+}
+
+pub(super) fn reached_by_one_host(kind: crate::bind::DeviceKind) -> Reached {
+    Reached {
+        earlier: ALONE.replace(Some(kind)),
+        _supplied: crate::storage::device::assume_supplies(kind),
+    }
+}
+
+pub(super) fn entry(kind: crate::bind::DeviceKind) -> crate::bind::NvmeBinding {
+    use crate::bind::DeviceKind;
+    let sample = crate::bind::mappings_tests::sample(None).nvme.unwrap();
+    let pci = match kind {
+        DeviceKind::Nvme => (0x1d0f, 0xcd01),
+        DeviceKind::Ebs | DeviceKind::Hdd => sample.pci,
+    };
+    crate::bind::NvmeBinding {
+        kind,
+        pci,
+        ..sample
+    }
+}
+
+pub(super) fn alone() -> Option<crate::bind::NvmeBinding> {
+    ALONE.get().map(entry)
+}
+
+pub(super) fn bind_alone(setup: &Setup) {
+    if let Some(mapped) = alone() {
+        let mappings = crate::bind::Mappings {
+            nvme: Some(mapped),
+            ..crate::bind::mappings_tests::sample(None)
+        };
+        mappings.write(&setup.state.join("mappings")).unwrap();
+    }
+}
+
 const WATCHDOG: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,6 +122,16 @@ impl Doubled {
             gate_refused: None,
             at_connect: None,
         }
+    }
+}
+
+pub(super) trait Made: for<'a> Inside<'a, Sim<'a>> + Sized {
+    fn made() -> Self;
+}
+
+impl Made for Doubled {
+    fn made() -> Self {
+        Self::new()
     }
 }
 

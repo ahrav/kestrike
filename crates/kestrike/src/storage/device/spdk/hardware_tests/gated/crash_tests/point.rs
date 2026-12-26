@@ -4,7 +4,7 @@ use super::super::commands::recorded;
 use super::super::hold::{self, Arming, Recording, TRIP, Trip, WRITES};
 use super::super::instant::Instant as State;
 use super::super::owner::{BOUNDS, Inside, TIME_CEILING_NS};
-use super::super::owner_tests::widened;
+use super::super::owner_tests::{Made, widened};
 use super::super::sizing;
 use super::*;
 use crate::failover::records::FIRST_SLOT_UNIT;
@@ -87,19 +87,24 @@ fn ceiling(point: State) -> u64 {
     }
 }
 
-struct Killed {
+struct Killed<W> {
     tenured: Tenured,
     fill: (i32, String),
     live: bool,
     parks: u32,
-    doubled: Doubled,
+    doubled: W,
 }
 
-fn killed(cycle: &Cycle, rig: &mut Sim<'_>, point: State) -> Killed {
+fn killed<W: Made>(cycle: &Cycle, rig: &mut Sim<'_>, point: State) -> Killed<W> {
     killed_by(cycle, rig, point, hold::Armed::Pointed(point))
 }
 
-fn killed_by(cycle: &Cycle, rig: &mut Sim<'_>, point: State, armed: hold::Armed) -> Killed {
+fn killed_by<W: Made>(
+    cycle: &Cycle,
+    rig: &mut Sim<'_>,
+    point: State,
+    armed: hold::Armed,
+) -> Killed<W> {
     let given = given(point);
     cycle.started(1, &given);
     let flags = flags();
@@ -130,7 +135,7 @@ fn killed_by(cycle: &Cycle, rig: &mut Sim<'_>, point: State, armed: hold::Armed)
         (ticked.borrow().iter()).for_each(|device| device.tick(u32::MAX));
     });
     assert!(writes.regioned(), "the line of the hold's regions");
-    let mut recording = Recording::new(Doubled::new(), writes);
+    let mut recording = Recording::new(W::made(), writes);
     let exercise = &cycle.exercise;
     let tenure = (1, ceiling(point), &devices);
     let (tenured, (fill, live)) = served(cycle, (rig, &mut recording), tenure, &flags, |kill| {
@@ -185,10 +190,10 @@ fn filled_until(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32,
     ((exit, String::from_utf8(out.text).unwrap()), live)
 }
 
-fn recovered<T: Send>(
+fn recovered<W: Made, T: Send>(
     cycle: &Cycle,
     rig: &mut Sim<'_>,
-    (doubled, point): (&mut Doubled, State),
+    (doubled, point): (&mut W, State),
     commands: impl FnOnce() -> T + Send,
 ) -> (Tenured, T) {
     cycle.started(2, &given(point));
@@ -272,12 +277,16 @@ fn lies(point: State, (delta, payload): (u64, u64), (start, len): (u64, u32)) ->
 
 #[test]
 fn a_kill_at_each_of_the_ten_points_recovers_warm_with_an_exact_hit() {
+    a_kill_at_each_of_the_ten_points_recovers_warm_with_an_exact_hit_over::<Doubled>();
+}
+
+fn a_kill_at_each_of_the_ten_points_recovers_warm_with_an_exact_hit_over<W: Made>() {
     for point in State::POINTS {
         let name = point.name();
         let cycle = Cycle::new();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
-        let first = killed(&cycle, &mut rig, point);
+        let first = killed::<W>(&cycle, &mut rig, point);
         assert_eq!((first.fill.0, first.parks), (0, 1), "{name}");
         assert_eq!(first.tenured.open, Opened::Cold, "{name}");
         let trip = Trip::standing(cycle.dir()).unwrap().expect("a trip record");
@@ -390,11 +399,17 @@ fn unpublished(writes: &str, (delta, payload): (u64, u64)) -> String {
 #[test]
 fn a_point_s_check_withholds_its_result_for_each_record_that_does_not_show_the_hold_and_the_warm_hit()
  {
+    a_point_s_check_withholds_its_result_for_each_record_that_does_not_show_the_hold_and_the_warm_hit_over::<Doubled>();
+}
+
+fn a_point_s_check_withholds_its_result_for_each_record_that_does_not_show_the_hold_and_the_warm_hit_over<
+    W: Made,
+>() {
     let point = State::SegmentWrite;
     let cycle = Cycle::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
-    let first = killed(&cycle, &mut rig, point);
+    let first = killed::<W>(&cycle, &mut rig, point);
     assert_eq!((first.fill.0, first.parks), (0, 1));
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
@@ -480,11 +495,17 @@ fn failed_with(exercise: &Exercise, plant: impl FnMut(Request, Replied) -> Repli
 #[test]
 fn a_point_s_check_fails_a_hit_of_other_bytes_or_metadata_and_a_hit_that_an_acknowledged_invalidation_covers()
  {
+    a_point_s_check_fails_a_hit_of_other_bytes_or_metadata_and_a_hit_that_an_acknowledged_invalidation_covers_over::<Doubled>();
+}
+
+fn a_point_s_check_fails_a_hit_of_other_bytes_or_metadata_and_a_hit_that_an_acknowledged_invalidation_covers_over<
+    W: Made,
+>() {
     let point = State::InvalidationWrite;
     let cycle = Cycle::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
-    let first = killed(&cycle, &mut rig, point);
+    let first = killed::<W>(&cycle, &mut rig, point);
     assert_eq!((first.fill.0, first.parks), (0, 1));
     let at = cycle.acts.steps().position(|act| act.op == Op::Invalidate);
     let gone = cycle.acts.steps().nth(at.unwrap()).unwrap();
@@ -598,11 +619,15 @@ fn cycle_ledger(exercise: &Exercise) -> Ledger {
 
 #[test]
 fn a_point_s_check_is_no_result_where_every_key_is_missing() {
+    a_point_s_check_is_no_result_where_every_key_is_missing_over::<Doubled>();
+}
+
+fn a_point_s_check_is_no_result_where_every_key_is_missing_over<W: Made>() {
     let point = State::SegmentLanded;
     let cycle = Cycle::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
-    let first = killed(&cycle, &mut rig, point);
+    let first = killed::<W>(&cycle, &mut rig, point);
     assert_eq!((first.fill.0, first.parks), (0, 1));
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
@@ -633,11 +658,17 @@ fn a_point_s_check_is_no_result_where_every_key_is_missing() {
 
 #[test]
 fn an_invalidation_s_point_is_no_result_where_the_ledger_lacks_an_act_ahead_of_the_invalidation() {
+    an_invalidation_s_point_is_no_result_where_the_ledger_lacks_an_act_ahead_of_the_invalidation_over::<Doubled>();
+}
+
+fn an_invalidation_s_point_is_no_result_where_the_ledger_lacks_an_act_ahead_of_the_invalidation_over<
+    W: Made,
+>() {
     let point = State::InvalidationWrite;
     let cycle = Cycle::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
-    let first = killed(&cycle, &mut rig, point);
+    let first = killed::<W>(&cycle, &mut rig, point);
     assert_eq!((first.fill.0, first.parks), (0, 1));
     let path = cycle.dir().join(LEDGER);
     let rows = std::fs::read_to_string(&path).unwrap();
@@ -665,11 +696,15 @@ fn an_invalidation_s_point_is_no_result_where_the_ledger_lacks_an_act_ahead_of_t
 
 #[test]
 fn a_hold_at_the_tenure_s_first_write_with_no_publication_ahead_is_no_result() {
+    a_hold_at_the_tenure_s_first_write_with_no_publication_ahead_is_no_result_over::<Doubled>();
+}
+
+fn a_hold_at_the_tenure_s_first_write_with_no_publication_ahead_is_no_result_over<W: Made>() {
     let point = State::SegmentWrite;
     let cycle = Cycle::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
-    let first = killed_by(&cycle, &mut rig, point, hold::Armed::First(point));
+    let first = killed_by::<W>(&cycle, &mut rig, point, hold::Armed::First(point));
     assert_eq!((first.fill.0, first.parks), (0, 1));
     assert_eq!(cycle.ledger().lines.len(), 0, "the first fill is held");
     let fresh = shape().arena(TestPlatform::heap(4096));
@@ -719,4 +754,19 @@ fn the_fill_s_relay_takes_the_trip_record_of_its_own_start_and_point_alone() {
         held(1, point).is_err(),
         "another start record at the ordinal"
     );
+}
+
+#[test]
+fn the_points_planted_forms_read_the_same_over_each_kind_of_disk_that_one_host_reaches() {
+    use super::super::owner_reach_tests::Alone;
+    use crate::bind::DeviceKind;
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let _reached = super::super::owner_tests::reached_by_one_host(kind);
+        a_kill_at_each_of_the_ten_points_recovers_warm_with_an_exact_hit_over::<Alone>();
+        a_point_s_check_withholds_its_result_for_each_record_that_does_not_show_the_hold_and_the_warm_hit_over::<Alone>();
+        a_point_s_check_fails_a_hit_of_other_bytes_or_metadata_and_a_hit_that_an_acknowledged_invalidation_covers_over::<Alone>();
+        a_point_s_check_is_no_result_where_every_key_is_missing_over::<Alone>();
+        an_invalidation_s_point_is_no_result_where_the_ledger_lacks_an_act_ahead_of_the_invalidation_over::<Alone>();
+        a_hold_at_the_tenure_s_first_write_with_no_publication_ahead_is_no_result_over::<Alone>();
+    }
 }

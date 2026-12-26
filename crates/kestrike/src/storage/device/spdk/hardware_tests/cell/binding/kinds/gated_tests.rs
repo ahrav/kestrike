@@ -13,7 +13,7 @@ use std::process::{Child, Stdio};
 use serde_json::Value;
 
 use super::super::super::super::gated::authority::based;
-use super::super::super::super::gated::commands::crash_alone;
+use super::super::super::super::gated::commands::{Cased, crash_alone, worded};
 use super::super::super::super::gated::crash::Signals;
 use super::super::super::super::gated::instants::{Given, line};
 use super::super::super::commands::Owner;
@@ -26,8 +26,7 @@ use super::super::super::state;
 use super::super::super::units::{Live, Stopped, Units, system_tool, unit_name};
 use super::super::{Binder, Host, spawn_quiet, spawned};
 use super::gated::{
-    ByRecord, Crashing, Lined, Noted, OWNER_CASE, PROCESS, Process, recording, started_at,
-    wait_status,
+    ByRecord, Lined, Noted, OWNER_CASE, PROCESS, Process, recording, started_at, wait_status,
 };
 use super::{Local, SERIAL, VOLUME};
 
@@ -313,30 +312,37 @@ fn local(state: &Path) -> Local {
 }
 
 #[test]
-fn the_start_s_owner_hands_its_unit_the_crash_s_words_behind_the_kind_s_and_names_this_owner_case()
-{
+fn the_start_s_owner_hands_its_unit_the_crash_s_word_behind_the_kind_s_and_names_this_owner_case() {
     let scratch = Scratch::new();
-    let instant = [("INSTANT", "payload-write-outstanding")];
-    let crash = Given::read(&var(&instant)).expect("a crash's instant");
     let plain = Owner::passed(&local(scratch.path()));
     let names = Owner::read_names(&local(scratch.path()));
-    let owner = Crashing(Box::new(local(scratch.path())), crash);
-    let passed = owner.passed();
-    assert_eq!(passed[..plain.len()], plain[..], "the kind's words first");
-    let word = (
-        "KESTRIKE_CELL_INSTANT".to_owned(),
-        "payload-write-outstanding".to_owned(),
-    );
-    assert_eq!(passed[plain.len()..], [word]);
-    let read = owner.read_names();
-    assert_eq!(read[..names.len()], names[..]);
-    assert!(read[names.len()..].contains(&"KESTRIKE_CELL_INSTANT".to_owned()));
-    assert_eq!(
-        owner.case(),
-        "storage::device::spdk::hardware_tests::cell::binding::kinds::gated::owner"
-    );
-    assert_eq!(owner.case(), OWNER_CASE);
-    assert_eq!(owner.state_dir(), scratch.path());
+    let rows = [
+        ("INSTANT", "payload-write-outstanding"),
+        ("POINT", "segment-write"),
+    ];
+    for (short, word) in rows {
+        let words = [(short, word), ("RUN", "run-1"), ("CYCLE", "7")];
+        let crash = Given::read(&var(&words)).expect("a crash's word");
+        let cased = Cased(local(scratch.path()), crash);
+        let owner = worded(&var(&words), cased).expect("the start's owner");
+        let passed = owner.passed();
+        assert_eq!(passed[..plain.len()], plain[..], "the kind's words first");
+        let handed = (Reader::name(short), word.to_owned());
+        assert_eq!(passed[plain.len()..], [handed], "{short}");
+        let read = owner.read_names();
+        assert_eq!(read[..names.len()], names[..]);
+        for name in ["KESTRIKE_CELL_INSTANT", "KESTRIKE_CELL_POINT"] {
+            assert!(read[names.len()..].contains(&name.to_owned()), "{name}");
+        }
+        assert_eq!(
+            owner.case(),
+            "storage::device::spdk::hardware_tests::cell::binding::kinds::gated::owner"
+        );
+        assert_eq!(owner.case(), OWNER_CASE);
+        assert_eq!(owner.state_dir(), scratch.path());
+        let stated = Some("vol-0a1b2c3d4e5f60718".to_owned());
+        assert_eq!(owner.stated_volume(), stated, "the kind's stated volume");
+    }
 }
 
 #[test]

@@ -8,25 +8,24 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::super::super::super::gated::authority::{based, prepare_command as lay};
-use super::super::super::super::gated::commands::{crash_alone, owner_of, start_with, usage};
+use super::super::super::super::gated::commands::{
+    Cased, Cast, crash_alone, owner_of, start_with, usage, worded,
+};
 use super::super::super::super::gated::crash::{
     Signals, check_command, fill_command, kill_by, released_into, reuse_command,
 };
-use super::super::super::super::gated::instants::{Given, line, recorded};
+use super::super::super::super::gated::instants::{line, recorded};
 use super::super::super::commands::{self, Owner, Var, own_euid};
 use super::super::super::device::no_iommu_allowed;
 use super::super::super::exercise::record_name;
 use super::super::super::inputs::{Base, Reader};
-use super::super::super::measure::{
-    Ahead, Left, Reads, Steps, Unlocated, Untenured, clock_us, tagged,
-};
-use super::super::super::owner::{Cpus, FORM, Refused};
+use super::super::super::measure::{Steps, clock_us, tagged};
+use super::super::super::owner::FORM;
 use super::super::super::state;
 use super::super::super::tools::{Printed, children_awaited, limits_as_errors};
 use super::super::super::units::{Live, Stopped, Systemd, Units, prefix};
-use super::super::{Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
-use super::{Stated, VOLUME, labelled, owned, stopping};
-use crate::native::Environment;
+use super::super::{Binder, Host};
+use super::{Local, Stated, VOLUME, labelled, owned, stopping};
 
 pub(super) const OWNER_CASE: &str =
     "storage::device::spdk::hardware_tests::cell::binding::kinds::gated::owner";
@@ -40,117 +39,8 @@ with that text's variables, the gated guide's and the three of the kind's own en
 KESTRIKE_CELL_SERIAL and KESTRIKE_CELL_KIND. The gated guide states the cases under \"The cases on a disk
 that one host reaches\".";
 
-pub(super) struct Crashing(pub(super) Box<dyn Owner>, pub(super) Given);
-
-impl Reads for Crashing {
-    fn host(&self) -> &Host {
-        self.0.host()
-    }
-
-    fn held(
-        &self,
-        lock: &OwnerLock,
-        pair: (&str, &str),
-    ) -> Result<Option<(Recorded, bool)>, String> {
-        self.0.held(lock, pair)
-    }
-
-    fn resolved(&self, serial: &str) -> Result<Resolved, String> {
-        self.0.resolved(serial)
-    }
-
-    fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
-        self.0.located(serial)
-    }
-}
-
-impl Steps for Crashing {
-    fn attached(&self, kind: &str) -> Result<(), String> {
-        self.0.attached(kind)
-    }
-
-    fn state_dir(&self) -> &Path {
-        self.0.state_dir()
-    }
-
-    fn bind(
-        &self,
-        serial: &str,
-        manifest: &Manifest,
-        allow_no_iommu: bool,
-    ) -> Result<Option<Recorded>, Unbound> {
-        self.0.bind(serial, manifest, allow_no_iommu)
-    }
-
-    fn bound(
-        &self,
-        state: &Path,
-        binding: &Recorded,
-        boot: &str,
-        cpus: Option<Cpus>,
-    ) -> Result<(OwnerLock, Environment), Untenured> {
-        self.0.bound(state, binding, boot, cpus)
-    }
-
-    fn release(
-        &self,
-        serial: &str,
-        whole: Option<&Recorded>,
-        left: Left<'_>,
-    ) -> Result<Recorded, String> {
-        self.0.release(serial, whole, left)
-    }
-}
-
-impl Owner for Crashing {
-    fn admitted(
-        &self,
-        lock: &OwnerLock,
-        pair: (&str, &str),
-        serial: &str,
-        whole: Option<&Recorded>,
-    ) -> Result<Recorded, Refused> {
-        self.0.admitted(lock, pair, serial, whole)
-    }
-
-    fn case(&self) -> &'static str {
-        OWNER_CASE
-    }
-
-    fn passed(&self) -> Vec<(String, String)> {
-        let mut passed = self.0.passed();
-        passed.extend(self.1.passed());
-        passed
-    }
-
-    fn read_names(&self) -> Vec<String> {
-        let mut names = self.0.read_names();
-        names.extend(Given::names());
-        names
-    }
-
-    fn recorded_serial(&self) -> Result<Option<String>, String> {
-        self.0.recorded_serial()
-    }
-
-    fn stated_volume(&self) -> Option<String> {
-        self.0.stated_volume()
-    }
-
-    fn release_within(
-        &self,
-        lock: OwnerLock,
-        serial: &str,
-        whole: Option<&Recorded>,
-        left: Left<'_>,
-        ahead: Ahead<'_>,
-    ) -> Result<Recorded, String> {
-        self.0.release_within(lock, serial, whole, left, ahead)
-    }
-
-    fn waits_behind_its_bind(&self) -> bool {
-        self.0.waits_behind_its_bind()
-    }
+impl Cast for Local {
+    const OWNER: &'static str = OWNER_CASE;
 }
 
 pub(super) const PROCESS: &str = "process";
@@ -416,7 +306,8 @@ fn owner_command(var: Var<'_>) -> i32 {
 fn start_command(var: Var<'_>) -> i32 {
     start_with(var, &|var, binder, word, crash| {
         crash_alone(var)?;
-        Ok(Box::new(Crashing(owned(var, binder, word)?, crash)))
+        let word = word.ok_or("the workload's kind word")?;
+        worded(var, Cased(Local::worded(var, binder, word)?, crash))
     })
 }
 

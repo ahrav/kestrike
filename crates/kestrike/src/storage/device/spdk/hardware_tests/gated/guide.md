@@ -1271,6 +1271,70 @@ A pass shows that a process was killed while the device kept its power, and that
 warm and answered a recovered key with its bytes. It shows no torn command, no lost device cache and no
 power cut.
 
+## The cases on a disk that one host reaches
+
+The gated owner and the crash exercise's commands also run on a local NVMe disk (kind `nvme`), on an `st1`
+volume (kind `hdd`) and on a directly attached rotating disk (kind `hdd` with a stated serial). Their seven
+cases stand in `storage::device::spdk::hardware_tests::cell::binding::kinds::gated`: `prepare`, `start`,
+`owner`, `fill`, `kill`, `reuse` and `check`. A cell starts each as it starts the gated cases above, with
+the same variables and the three of the kind's own entries:
+
+| Kind | What the cell sets |
+| --- | --- |
+| a local NVMe disk | `KESTRIKE_CELL_KIND=nvme`, `KESTRIKE_CELL_SERIAL` with the disk's serial and `KESTRIKE_CELL_VOLUME` with the cache's name |
+| an `st1` volume | `KESTRIKE_CELL_KIND=hdd` and `KESTRIKE_CELL_VOLUME` with the volume's ID, and no `KESTRIKE_CELL_SERIAL` |
+| a directly attached rotating disk | `KESTRIKE_CELL_KIND=hdd`, `KESTRIKE_CELL_SERIAL` and `KESTRIKE_CELL_VOLUME` with the cache's name |
+
+`stop` is the kinds' own case of `storage::device::spdk::hardware_tests::cell::binding::kinds`.
+One cycle is `wipe`, `prepare`, `start`, `fill`, `kill`, the host's restart where `kill` printed `CUSTODY`,
+`start`, `reuse`, `check` and `stop`. The crash's word is one of the three instants of
+`KESTRIKE_CELL_INSTANT` or a point of `KESTRIKE_CELL_POINT`, set as "The crash exercise's cases" and "The
+point of a crash exercise's kill" state. A word of a state of the write path exits 2 at `start` and at
+`owner`: those states are read on the network disk alone.
+
+**The owner.** The shard record states the reach that the bound device's identity gives: the owner seeds
+it so in an empty store and refuses a carried record of another reach ahead of its sequence. The tenure
+runs the cache's single-reach sequences: it sends no reservation command, holds the hold record and the
+enrollment, and opens its serving window by an acknowledged read of the shard record, which each view
+read renews. Each case holds the kind's label on its thread, so the device's own answers decide the
+supply rows S1 and S2. The owner opens the disk with the cell's shape: 4 read commands, no read-ahead,
+16,384-byte buffers, a table depth of 8 and one metadata command. Its connector starts the rig's own
+driver, so the cache's own single-reach connect and admission, which take the host key and a signed
+assignment, run on no device in this exercise.
+
+**The process record.** `owner` writes `cell-process.<ordinal>` at its entry, ahead of its tenure: one
+line with the form, the run, the cycle, the ordinal, the boot ID, its process ID and its start time, the
+22nd field of `/proc/self/stat`. A record that stands at that name ends the owner with 2.
+
+**kill.** `kill` ends the one process that the record of the cycle's live unit names. It opens a
+descriptor of that process ID, holds the process to the record's boot ID and start time, sends SIGKILL
+through the descriptor and waits on the descriptor for the process's end. It sends no signal to a unit,
+to a group or by a bare process ID. It then prints, in order:
+
+- `PROCESS` with the unit, the process ID, the start time, `"signal":"SIGKILL"` and `wait_status`: the
+  status the kernel reports of the ended process while its parent has not collected it, 9 for SIGKILL, or
+  `null` once the service manager collected it;
+- `KILL` and `RELEASE`, as the crash exercise's `kill` prints them;
+- `CUSTODY` as its last line where the device stays bound under this boot's stop mark, with
+  `"next_bind":"the host's next boot"`.
+
+It exits 2, with no signal sent, for a record that is missing, of another form, run,
+cycle, ordinal or boot, with other members or other text than its one line, for a process ID that names
+no process, and for a process of another start time than the record's. It exits 1 where the process
+outlives the limit behind the signal.
+
+`KESTRIKE_CELL_LIMIT_S` on `kill` bounds each of its two waits: the unit's end and the release. On a host
+with no IOMMU the device's kernel node does not return behind a kill, and the release waits one whole
+limit for it. `kill` admits a limit from 1; the floor of 160 is `start`'s and the owner's. A cell that
+sets `KESTRIKE_CELL_LIMIT_S=30` on its `kill` step alone waits 30 s there in place of 160.
+
+**Behind the restart.** The next `start` binds the disk as the kinds' own `start` does and launches the
+owner with no further act: the stop mark is of the earlier boot, and the hold record, the enrollment and
+the local record of the killed tenure are what the restart sequence reads.
+
+A pass shows that a process was killed while the device kept its power. It shows no torn command, no lost
+device cache and no power cut.
+
 ## The step replace
 
 The exercise `replacement` on a volume that several hosts can reach runs one cycle over two volumes of one
