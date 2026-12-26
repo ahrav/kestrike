@@ -2022,13 +2022,13 @@ fn controller_and_retention_allowances_are_charged_in_both_capacity_dimensions()
     values.insert(text("artifact_bytes"), 31_457_680);
     assert!(matches!(
         Configuration::new(values.clone()),
-        Err(super::ConfigurationError::Capacity)
+        Err(super::ConfigurationError::Capacity(_))
     ));
     values.insert(text("artifact_bytes"), 31_457_681);
     values.insert(text("artifact_inodes"), 74);
     assert!(matches!(
         Configuration::new(values.clone()),
-        Err(super::ConfigurationError::Capacity)
+        Err(super::ConfigurationError::Capacity(_))
     ));
     values.insert(text("artifact_inodes"), 75);
     assert!(Configuration::new(values.clone()).is_ok());
@@ -2058,8 +2058,88 @@ fn overflowing_retention_capacity_is_rejected_before_multiplication() {
     }
     assert!(matches!(
         Configuration::new(values),
-        Err(super::ConfigurationError::Capacity)
+        Err(super::ConfigurationError::Capacity(_))
     ));
+}
+
+/// A refused configuration names what to correct: each key at fault under
+/// its own cause, and the first budget that does not cover the slots with
+/// both sides of its comparison. The fixture holds one slot and one reserve
+/// slot, `tree_memory` 128, and an attempt charge of 15,728,840 bytes and
+/// 37 inodes, which
+/// `controller_and_retention_allowances_are_charged_in_both_capacity_dimensions`
+/// pins. One text for every cause, or a text that names another key than
+/// the one at fault, fails a row.
+#[test]
+fn a_refused_configuration_names_the_keys_and_the_budget_at_fault() {
+    let fields = "configuration requires every positive dispatch setting and paired corpus limits";
+    let budgets = "configuration budgets must cover every slot";
+    let rows = [
+        (
+            vec![("cpu", None)],
+            format!("{fields}: no value is given for cpu"),
+        ),
+        (
+            vec![("other", Some(1))],
+            format!("{fields}: no setting is named other"),
+        ),
+        (
+            vec![("backlog", Some(0))],
+            format!("{fields}: 0 is given for backlog"),
+        ),
+        (
+            vec![("corpus_bytes", Some(100))],
+            format!("{fields}: corpus_bytes is given without corpus_count"),
+        ),
+        (
+            vec![
+                ("retained_builds", None),
+                ("retaned", Some(1)),
+                ("wall", Some(0)),
+                ("corpus_count", Some(1)),
+            ],
+            format!(
+                "{fields}: no setting is named retaned; 0 is given for wall; no value is given \
+                 for retained_builds; corpus_count is given without corpus_bytes"
+            ),
+        ),
+        (
+            vec![("cores", Some(1))],
+            format!("{budgets}: slots + reserve_slots is 2 and cores is 1"),
+        ),
+        (
+            vec![("memory", Some(255))],
+            format!(
+                "{budgets}: slots + reserve_slots is 2, tree_memory 128 for each takes 256 \
+                 bytes, and memory is 255"
+            ),
+        ),
+        (
+            vec![("artifact_bytes", Some(200))],
+            format!(
+                "{budgets}: artifact_bytes is 200 and must exceed 31457680: slots + \
+                 reserve_slots is 2, each takes 15728840 bytes, and corpus_bytes is 0"
+            ),
+        ),
+        (
+            vec![("artifact_inodes", Some(20))],
+            format!(
+                "{budgets}: artifact_inodes is 20 and must exceed 74: slots + reserve_slots \
+                 is 2 and each takes 37 inodes"
+            ),
+        ),
+    ];
+    for (changes, refusal) in rows {
+        let mut values = configurations()[0].config().clone();
+        for (key, value) in changes {
+            match value {
+                Some(value) => values.insert(text(key), value),
+                None => values.remove(&text(key)),
+            };
+        }
+        let refused = Configuration::new(values).unwrap_err();
+        assert_eq!(refused.to_string(), refusal);
+    }
 }
 
 #[test]

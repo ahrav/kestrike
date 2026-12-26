@@ -2095,7 +2095,11 @@ SIM=/data/dst/sim           # run artifacts of sim commands
 
 3. **Configure capacity.** Every key is required and positive. A
    configuration installs when its budgets cover its slots, as the table
-   states for `cores`, `memory` and the `artifact_*` keys. Custody enforces
+   states for `cores`, `memory` and the `artifact_*` keys. A refused
+   configuration exits 2 with one line that names each key at fault, as in
+   `no setting is named retaned; no value is given for retained_builds`, or
+   the first budget that does not cover the slots with both sides of its
+   comparison, as in `slots + reserve_slots is 2 and cores is 1`. Custody enforces
    one CPU, `tree_memory` bytes and `processes` pids on each attempt, so an
    attempt that exceeds its share ends in its own limit class.
 

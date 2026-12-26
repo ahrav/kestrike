@@ -102,8 +102,13 @@ struct Stored {
 
 #[derive(Debug)]
 pub enum ConfigurationError {
-    Fields,
-    Capacity,
+    /// A key is no setting, a required setting is absent or zero, or one
+    /// corpus limit stands without the other. The text names each key at
+    /// fault, one clause a cause.
+    Fields(String),
+    /// A budget does not cover `slots + reserve_slots` attempts. The text
+    /// names the first such budget with both sides of its comparison.
+    Capacity(String),
     Header,
     CpuLimit,
     OutputLimit,
@@ -113,10 +118,14 @@ pub enum ConfigurationError {
 impl std::fmt::Display for ConfigurationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Fields => f.write_str(
-                "configuration requires every positive dispatch setting and paired corpus limits",
+            Self::Fields(faults) => write!(
+                f,
+                "configuration requires every positive dispatch setting and paired corpus \
+                 limits: {faults}"
             ),
-            Self::Capacity => f.write_str("configuration budgets must cover every slot"),
+            Self::Capacity(budget) => {
+                write!(f, "configuration budgets must cover every slot: {budget}")
+            }
             Self::Header => {
                 f.write_str("configuration header must select format 1 and census enforcement")
             }
@@ -151,15 +160,8 @@ impl Configuration {
                     .unwrap_or(0),
             )
         };
-        if KEYS.iter().any(|key| get(key) == 0)
-            || config.iter().any(|(key, value)| {
-                *value == 0
-                    || !KEYS.contains(&key.as_str())
-                        && !["corpus_count", "corpus_bytes"].contains(&key.as_str())
-            })
-            || (get("corpus_count") == 0) != (get("corpus_bytes") == 0)
-        {
-            return Err(ConfigurationError::Fields);
+        if let Some(faults) = field_faults(&config) {
+            return Err(ConfigurationError::Fields(faults));
         }
         if get("cpu") >= u128::from(crate::sys::CPU_HARD_MAX) {
             return Err(ConfigurationError::CpuLimit);
@@ -174,15 +176,43 @@ impl Configuration {
         let bytes = charge.bytes;
         let inodes = charge.inodes;
         let shares = get("slots") + get("reserve_slots");
-        if shares > get("cores")
-            || shares * get("tree_memory") > get("memory")
-            || shares
-                .checked_mul(bytes)
-                .and_then(|total| total.checked_add(get("corpus_bytes")))
-                .is_none_or(|total| total >= get("artifact_bytes"))
-            || shares * inodes >= get("artifact_inodes")
-        {
-            return Err(ConfigurationError::Capacity);
+        if shares > get("cores") {
+            return Err(ConfigurationError::Capacity(format!(
+                "slots + reserve_slots is {shares} and cores is {}",
+                get("cores")
+            )));
+        }
+        if shares * get("tree_memory") > get("memory") {
+            return Err(ConfigurationError::Capacity(format!(
+                "slots + reserve_slots is {shares}, tree_memory {} for each takes {} bytes, and \
+                 memory is {}",
+                get("tree_memory"),
+                shares * get("tree_memory"),
+                get("memory")
+            )));
+        }
+        let corpus = get("corpus_bytes");
+        let covered = shares
+            .checked_mul(bytes)
+            .and_then(|total| total.checked_add(corpus));
+        if covered.is_none_or(|total| total >= get("artifact_bytes")) {
+            let floor = covered.map_or_else(
+                || "a sum past every count".to_owned(),
+                |total| total.to_string(),
+            );
+            return Err(ConfigurationError::Capacity(format!(
+                "artifact_bytes is {} and must exceed {floor}: slots + reserve_slots is \
+                 {shares}, each takes {bytes} bytes, and corpus_bytes is {corpus}",
+                get("artifact_bytes")
+            )));
+        }
+        if shares * inodes >= get("artifact_inodes") {
+            return Err(ConfigurationError::Capacity(format!(
+                "artifact_inodes is {} and must exceed {}: slots + reserve_slots is {shares} \
+                 and each takes {inodes} inodes",
+                get("artifact_inodes"),
+                shares * inodes
+            )));
         }
         Ok(Self {
             config,
@@ -242,6 +272,43 @@ pub(crate) fn retention_charge(output: u64, inodes: u64) -> Charge {
         bytes: u128::from(output) + CONTROLLER_RECORD_BYTES + RETENTION_RECORD_BYTES,
         inodes: u128::from(inodes) + CONTROLLER_INODES + RETENTION_INODES,
     }
+}
+
+/// The keys of `config` that keep it from being a configuration, one
+/// clause for each cause that holds, in this order: a key that is no
+/// setting, a setting of zero, a required setting that is absent, and a
+/// corpus limit set without the other. `None` where none holds.
+fn field_faults(config: &BTreeMap<Text, u64>) -> Option<String> {
+    const CORPUS: [&str; 2] = ["corpus_count", "corpus_bytes"];
+    let listed = |keys: Vec<&str>| (!keys.is_empty()).then(|| keys.join(", "));
+    let set = |key: &str| config.keys().any(|name| name.as_str() == key);
+    let unknown = config
+        .keys()
+        .map(Text::as_str)
+        .filter(|key| !KEYS.contains(key) && !CORPUS.contains(key))
+        .collect();
+    let zero = config
+        .iter()
+        .filter(|(_, value)| **value == 0)
+        .map(|(key, _)| key.as_str())
+        .collect();
+    let absent = KEYS.iter().copied().filter(|key| !set(key)).collect();
+    let mut faults = Vec::new();
+    if let Some(keys) = listed(unknown) {
+        faults.push(format!("no setting is named {keys}"));
+    }
+    if let Some(keys) = listed(zero) {
+        faults.push(format!("0 is given for {keys}"));
+    }
+    if let Some(keys) = listed(absent) {
+        faults.push(format!("no value is given for {keys}"));
+    }
+    match CORPUS.map(set) {
+        [true, false] => faults.push("corpus_count is given without corpus_bytes".to_owned()),
+        [false, true] => faults.push("corpus_bytes is given without corpus_count".to_owned()),
+        _ => {}
+    }
+    (!faults.is_empty()).then(|| faults.join("; "))
 }
 
 #[cfg(test)]
