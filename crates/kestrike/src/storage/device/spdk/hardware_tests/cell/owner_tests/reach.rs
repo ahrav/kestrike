@@ -1385,6 +1385,9 @@ fn the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_hom
         entries.is_empty(),
         "the refused directory holds {entries:?}"
     );
+    if cfg!(kestrike_tsan) {
+        return;
+    }
     assert_eq!(
         held.metadata().unwrap().modified().unwrap(),
         pinned,

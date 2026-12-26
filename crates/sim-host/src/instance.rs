@@ -1,13 +1,14 @@
 //! The EC2 instance id, read from the instance metadata service with an
 //! IMDSv2 token.
 //!
-//! Each of the two requests sets a deadline [`TOTAL`] ahead before it
-//! resolves the address. Its connect and every write and read wait at most
+//! One lookup resolves the address text ahead of the two requests, outside
+//! their deadlines. Each request sets a deadline [`TOTAL`] ahead before it
+//! connects. Its connect and every write and read wait at most
 //! [`WAIT`], clipped to the time left before that deadline, and the reply
 //! is read up to [`BOUND`] bytes.
 
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{self, TcpStream, ToSocketAddrs};
 use std::os::linux::net::SocketAddrExt as _;
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::time::{Duration, Instant};
@@ -25,15 +26,35 @@ pub fn address() -> String {
 }
 
 pub fn instance_id() -> Result<String, String> {
-    instance_id_at(&address())
+    identified().map(|(id, _)| id)
 }
 
-/// Where [`METADATA`] is set, the name carries that address, so two
-/// metadata services that give one id name two locks.
-fn lock_name(instance: &str) -> String {
-    match std::env::var(METADATA) {
-        Ok(address) => format!("sim-host-run.{instance}.{address}"),
-        Err(_) => format!("sim-host-run.{instance}"),
+/// The instance id with the socket address that gave it.
+pub fn identified() -> Result<(String, net::SocketAddr), String> {
+    identified_at(&address())
+}
+
+fn identified_at(text: &str) -> Result<(String, net::SocketAddr), String> {
+    let answers = text
+        .to_socket_addrs()
+        .map_err(|error| format!("instance metadata at {text}: {error}"))?;
+    identified_among(text, answers)
+}
+
+/// The instance id and the canonical service address together determine
+/// the lock. The address of [`DEFAULT`] shares the lock of an unset
+/// [`METADATA`], and an IPv4-mapped address shares the lock of its IPv4
+/// form.
+fn lock_name(instance: &str, service: net::SocketAddr) -> String {
+    let service = match service {
+        net::SocketAddr::V6(mapped) => mapped.ip().to_ipv4_mapped().map_or(service, |plain| {
+            net::SocketAddr::new(plain.into(), mapped.port())
+        }),
+        plain => plain,
+    };
+    match DEFAULT.parse() == Ok(service) {
+        true => format!("sim-host-run.{instance}"),
+        false => format!("sim-host-run.{instance}.{service}"),
     }
 }
 
@@ -46,8 +67,8 @@ fn lock_name(instance: &str) -> String {
 /// `another runner serves instance <instance>` when the name is taken, and
 /// `the instance lock {name:?}: {error}` for address-construction errors
 /// and all other bind errors.
-pub fn lock(instance: &str) -> Result<UnixDatagram, String> {
-    let name = lock_name(instance);
+pub fn lock(instance: &str, service: net::SocketAddr) -> Result<UnixDatagram, String> {
+    let name = lock_name(instance, service);
     let failed = |error: io::Error| format!("the instance lock {name:?}: {error}");
     let address = SocketAddr::from_abstract_name(&name).map_err(failed)?;
     UnixDatagram::bind_addr(&address).map_err(|error| {
@@ -59,20 +80,28 @@ pub fn lock(instance: &str) -> Result<UnixDatagram, String> {
     })
 }
 
-fn instance_id_at(address: &str) -> Result<String, String> {
-    let token = request(
+fn identified_among(
+    address: &str,
+    mut answers: impl Iterator<Item = net::SocketAddr>,
+) -> Result<(String, net::SocketAddr), String> {
+    let failed = |error: io::Error| format!("instance metadata at {address}: {error}");
+    let service = answers
+        .next()
+        .ok_or_else(|| failed(io::Error::other("the address resolves to nothing")))?;
+    let (token, _) = request(
+        service,
         address,
         "PUT",
         "/latest/api/token",
         "X-aws-ec2-metadata-token-ttl-seconds: 60",
     )
-    .map_err(|error| format!("instance metadata at {address}: {error}"))?;
+    .map_err(failed)?;
     let header = format!("X-aws-ec2-metadata-token: {}", token.trim());
-    let id = request(address, "GET", "/latest/meta-data/instance-id", &header)
-        .map_err(|error| format!("instance metadata at {address}: {error}"))?;
+    let path = "/latest/meta-data/instance-id";
+    let (id, peer) = request(service, address, "GET", path, &header).map_err(failed)?;
     let id = id.trim();
     if is_instance_id(id) {
-        Ok(id.to_owned())
+        Ok((id.to_owned(), peer))
     } else {
         Err(format!(
             "instance metadata at {address} gave {id:?}, which is no instance id"
@@ -85,7 +114,13 @@ pub fn is_instance_id(id: &str) -> bool {
         .is_some_and(|hex| (8..=17).contains(&hex.len()) && crate::file::is_hex(hex, hex.len()))
 }
 
-fn request(address: &str, method: &str, path: &str, header: &str) -> io::Result<String> {
+fn request(
+    target: net::SocketAddr,
+    address: &str,
+    method: &str,
+    path: &str,
+    header: &str,
+) -> io::Result<(String, net::SocketAddr)> {
     let deadline = Instant::now() + TOTAL;
     let wait = || {
         deadline
@@ -94,11 +129,8 @@ fn request(address: &str, method: &str, path: &str, header: &str) -> io::Result<
             .map(|left| left.min(WAIT))
             .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))
     };
-    let target = address
-        .to_socket_addrs()?
-        .next()
-        .ok_or_else(|| io::Error::other("the address resolves to nothing"))?;
     let mut stream = TcpStream::connect_timeout(&target, wait()?)?;
+    let peer = stream.peer_addr()?;
     let text = format!(
         "{method} {path} HTTP/1.1\r\nHost: {address}\r\n{header}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
@@ -124,7 +156,7 @@ fn request(address: &str, method: &str, path: &str, header: &str) -> io::Result<
         }
     }
     body(&reply[..len])
-        .map(str::to_owned)
+        .map(|body| (body.to_owned(), peer))
         .map_err(|error| io::Error::other(format!("{method} {path}: {error}")))
 }
 
@@ -164,6 +196,116 @@ mod tests {
         assert!(!super::is_instance_id("0c9d77352d2d68bfd"));
         assert!(!super::is_instance_id("i-"));
         assert!(!super::is_instance_id("i-0c9d77352d2d68bfd0"));
+    }
+
+    fn serving(id: &'static str, requests: usize) -> std::net::SocketAddr {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = listener.local_addr().expect("its address");
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(requests) {
+                let Ok(mut stream) = stream else { return };
+                let mut request = Vec::new();
+                let mut byte = [0u8; 1];
+                while !request.ends_with(b"\r\n\r\n") {
+                    match stream.read(&mut byte) {
+                        Ok(1) => request.push(byte[0]),
+                        _ => break,
+                    }
+                }
+                let request = String::from_utf8_lossy(&request);
+                let token = format!("token-{id}");
+                let ok = |body: &str| {
+                    let length = body.len();
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{body}")
+                };
+                let reply = if request.starts_with("PUT") {
+                    ok(&token)
+                } else if request.contains(&format!("X-aws-ec2-metadata-token: {token}\r\n")) {
+                    ok(id)
+                } else {
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".to_owned()
+                };
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        address
+    }
+
+    fn bound(name: &str) -> std::io::Result<super::UnixDatagram> {
+        use std::os::linux::net::SocketAddrExt as _;
+        let address = super::SocketAddr::from_abstract_name(name)?;
+        super::UnixDatagram::bind_addr(&address)
+    }
+
+    #[test]
+    fn the_lock_stands_under_the_address_that_gave_the_id_in_either_order_of_the_answers() {
+        let ids = ["i-0000000a", "i-0000000b"];
+        let services = ids.map(|id| serving(id, 2));
+        let name =
+            |at: usize| format!("sim-host-run.{}.127.0.0.1:{}", ids[at], services[at].port());
+        for (first, other) in [(0, 1), (1, 0)] {
+            let answers = [services[first], services[other]].into_iter();
+            let (id, peer) = super::identified_among("metadata.test:80", answers)
+                .expect("the first answer gives its token and its id");
+            assert_eq!(id, ids[first]);
+            let held = super::lock(&id, peer).expect("a free lock");
+            let taken = bound(&name(first)).expect_err("the lock holds the first answer's name");
+            assert_eq!(taken.kind(), std::io::ErrorKind::AddrInUse);
+            drop(bound(&name(other)).expect("the other answer's name is free"));
+            drop(held);
+        }
+        let none = super::identified_among("metadata.test:80", std::iter::empty());
+        assert_eq!(
+            none,
+            Err(
+                "instance metadata at metadata.test:80: the address resolves to nothing".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_destination_that_the_kernel_connects_to_the_same_service_names_the_same_lock() {
+        let id = "i-0000000c";
+        let service = serving(id, 4);
+        let read = |to: std::net::SocketAddr| {
+            super::identified_among("metadata.test:80", [to].into_iter())
+        };
+        assert_eq!(read(service), Ok((id.to_owned(), service)));
+        let _held = super::lock(id, service).expect("a free lock");
+        let unspecified = std::net::Ipv4Addr::UNSPECIFIED.into();
+        let any = std::net::SocketAddr::new(unspecified, service.port());
+        let (again, peer) = read(any).expect("a connect to 0.0.0.0 reaches the loopback service");
+        assert_eq!((again.as_str(), peer), (id, service));
+        assert_eq!(
+            super::lock(&again, peer).err(),
+            Some(format!("another runner serves instance {id}"))
+        );
+    }
+
+    #[test]
+    fn the_default_address_and_an_ipv4_mapped_address_name_the_locks_of_their_plain_forms() {
+        let name = |service: &str| super::lock_name("i-0123abcd", service.parse().unwrap());
+        assert_eq!(name(super::DEFAULT), "sim-host-run.i-0123abcd");
+        assert_eq!(
+            name("[::ffff:169.254.169.254]:80"),
+            "sim-host-run.i-0123abcd"
+        );
+        let loopback = "sim-host-run.i-0123abcd.127.0.0.1:8080";
+        assert_eq!(name("127.0.0.1:8080"), loopback);
+        assert_eq!(name("[::ffff:127.0.0.1]:8080"), loopback);
+        assert_eq!(name("[::1]:8080"), "sim-host-run.i-0123abcd.[::1]:8080");
+        assert_eq!(
+            name("[fe80::1%2]:8080"),
+            "sim-host-run.i-0123abcd.[fe80::1%2]:8080"
+        );
+        assert_eq!(
+            name("[fe80::1%3]:8080"),
+            "sim-host-run.i-0123abcd.[fe80::1%3]:8080"
+        );
+        assert_eq!(
+            name("127.0.0.1:8081"),
+            "sim-host-run.i-0123abcd.127.0.0.1:8081"
+        );
     }
 
     #[test]
@@ -214,7 +356,7 @@ mod tests {
                     );
                 }
             });
-            let result = super::instance_id_at(&address);
+            let result = super::identified_at(&address);
             assert!(result.is_err(), "a truncated {truncated} reply: {result:?}");
         }
     }
@@ -236,7 +378,7 @@ mod tests {
         });
         let (sent, received) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sent.send(super::instance_id_at(&address));
+            let _ = sent.send(super::identified_at(&address));
         });
         let result = received
             .recv_timeout(std::time::Duration::from_secs(9))

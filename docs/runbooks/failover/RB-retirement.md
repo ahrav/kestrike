@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 54 |
+| Revision | 55 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -26,9 +26,13 @@ session counters, a retained refusal, a root pair whose whole root another encod
 record, a reservation of another type, or a count the recorded pairs cannot account for (`failover/restart.rs`;
 `Cause::requests_flip` in `failover/serving.rs`). The process parks with the volume retained, and no automatic
 step serves the request: the volume, its generation and its records stay as they are (`host/exit.rs`, D11,
-HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard record still holds its
-`(g, owner, E)`, or `E + 1` for a request a recovering tenure raised after its bump (STALE-REQUEST-REFUSED in
-`failover/retire.rs`). A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is
+HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only for the shard it was issued for, and only
+while that shard's record still holds its `(g, owner, E)`, or `E + 1` for a request a recovering tenure raised
+after its bump (STALE-REQUEST-REFUSED in `failover/retire.rs`). A request carries its issuing shard: the
+admission of another shard refuses it `Stale`, and the flip and the spare retirement of another shard refuse it
+before any store request, `Conflict` where the request is of the other role than the step serves and `Stale`
+where it is of the step's own role, also where the two shard records hold one `(g, owner, E)` and name one
+volume. A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is
 retained by the volume-loss decision, given no standby need and refused by the flip with `SingleReach`: exit B
 does not apply to it, and `flip_for` returns `SingleReach` with no write. A single-reach owner host's state
 directory can also hold an `authority-unconfirmed-<hex>` file, the hold under which a restart loads no named
@@ -844,8 +848,10 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   `failover/reconcile.rs`), so that write or the flip's loses its version condition and a round the flip repeats
   compares the receipt again. Closing the window over a receipt at `Open` takes a shard write that is conditioned
   on the receipt as well, which `Client::flip` is not.
-- **Expected invariant:** the flip refuses `Stale` when the record moved, `Conflict` when the request is for no
-  active volume or the spare changed between the flip's own rounds, `ForeignVolume`, before any write of its
+- **Expected invariant:** the flip refuses `Conflict`, before any store request, when the request is for no
+  active volume, then `Stale`, before any store request, for a request of the active role that was issued for
+  another shard than the one the step is given, `Stale` when the record moved, `Conflict` when the spare changed
+  between the flip's own rounds, `ForeignVolume`, before any write of its
   round, when the record of the spare names another shard than the request's or none, or the record of the
   volume it displaces names another shard
   (NAME-UNDER-NAMED-SHARD in `failover/reconcile.rs`), and `Retry` after its rounds; a later round's
