@@ -337,21 +337,16 @@ files the judge parses, and a JSON root other than an object are a tool
 failure. `pins` prints the entries in name order, one line each. The
 cases of `crates/kestrike-tools/src/judge_quint/registry_tests.rs` hold the
 checks of the runner's names, of the `tests` list, of the `cases` map and of
-the `blocked` map, over parsed values, to rows recorded from the judge, and
-require the committed entry of each control an obligation record of the Quint
-job cites to equal the text that `control_text` of the receipt verifier gave
-for that control when the rows were recorded. A control of a family that
-`crates/kestrike-tools/tests/quint_starts/born_in_rust.json` lists is left
-out of that comparison: no row was recorded for such a family, and its own
-`tests/quint_<family>_cli.rs` of the tools crate holds its registry entries
-to the tool's listing. The rows that the member
-`written` of `crates/kestrike-tools/src/judge_quint/registry_recorded.json`
-lists were written by hand: for each of them the cases require the row's
-`control_text` to equal the committed entry and what `outcome` of
-`crates/kestrike-tools/src/judge_quint/registry.rs` gives for the row's case,
-and the row's `shard` to be the shard in which `shard_cases` of that file
-selects the case. `verify-receipts admit` requires the control's violation
-text to equal its `control_text` at the time it runs.
+the `blocked` map to a small registry and its edits, with each refusal
+written by hand. They require the violation of each control that an
+obligation record of the Quint job cites to be the outcome that the runner
+and the committed entry give for its case. A control of an added case, or of
+a family that `crates/kestrike-tools/tests/quint_starts/born_in_rust.json`
+lists, is cited once by its own record. The table `CITED` of that file holds
+one row for each such control, its record, its case and its violation, so a
+change that adds such a control to a record or takes one out changes the
+table. `verify-receipts admit` requires the
+control's violation text to equal its `control_text` at the time it runs.
 
 A count is exact and belongs to the tool pins: a tool bump or a model edit
 updates the counts in the same change. The judge compares the count the
@@ -481,7 +476,8 @@ second the name states: the lane's 360-minute runner deadline and 5 minutes of
 clock slack. A shard started only after the other has ended can start past
 that minute while the first ran inside its own deadline, and the join then
 refuses it. The tools come first because two shards that both find the tool
-cache empty would both install into one staging directory.
+cache empty, or an entry that differs from its declaration, would both
+install into one staging directory.
 
 A shard whose environment names no run, or a run of each kind, ends with the
 judge's line before it fetches a tool. Each shard prints the directory its

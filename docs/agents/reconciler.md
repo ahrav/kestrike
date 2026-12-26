@@ -543,8 +543,14 @@ duration its `status.json` reads as `ended_us - observed_us` with
 `overran` true. A tick that starts outside the listing gap of the
 previous one is named on standard error
 ([A tick that runs over](#a-tick-that-runs-over)); its `overran` follows its own duration. No deadline bounds a whole
-tick, so `TimeoutStopSec` bounds a stop only for a zone whose tick fits
-within it.
+tick, and the run reads a stop request between two ticks and in its wait
+for the next, at no read of a tick: a stop ends the run behind the tick in
+progress where that tick ends inside `TimeoutStopSec`, and past it the
+service manager kills the run in the tick. That kill costs the tick's
+reads and the status they would have published, and nothing the run keeps:
+the run writes the state directory alone, whose files a `SIGKILL` leaves as
+[State directory](#state-directory) states, and the unit then reads
+`failed` with the result `timeout`.
 
 The run writes its lines to standard output and standard error in the
 loop's thread. A reader that stops draining either stream stalls the loop
@@ -2391,7 +2397,8 @@ loads the configuration file as it stands at the run, where the service
 keeps the region, the zone name, the `pages` and the `loss_ticks` it loaded
 at its start. It holds no credentials at its start, so its one read begins
 with a read of the instance role's credentials through IMDSv2, for which it
-waits at most 500 ms. The service signs with the credentials it holds for as
+waits at most 500 ms, and once more as long where that wait ends ahead of
+the read ([Credential read](#credential-read)). The service signs with the credentials it holds for as
 long as the host's wall clock reads them unexpired: once less than 10
 minutes of their lifetime remain (`REFRESH_MARGIN` in
 `crates/kestrike-aws/src/credentials.rs`), a read first attempts one refresh
@@ -2412,20 +2419,41 @@ or when the ones it holds have under 10 minutes left, unless the client's
 last read of them began less than 5 s before on the host's wall clock or
 ran under the same deadline, as the pages of one listing do. Each of the
 service's three clients holds its own credentials, and a call with none
-held always makes its own read, so the 5 s hold for held credentials
+held always reads them, so the 5 s hold for held credentials
 alone. The read is three requests to the
 instance metadata service at 169.254.169.254, port 80: one IMDSv2 session
 of 60 s (`PUT /latest/api/token`), the role listing
 (`/latest/meta-data/iam/security-credentials/`) and the listed role's
-document. With no credentials held the three share the shorter of 500 ms
-and the time the call has left; with unexpired
-ones held they share the shorter of 500 ms and half the time the call has
-left. A read that fails with unexpired ones held leaves them in use where
+document. With no credentials held the call waits for the read for the
+shorter of 500 ms and the time the call has left; with unexpired
+ones held it waits the shorter of 500 ms and half the time the call has
+left. The read has a bound of its own: each of its three requests ends
+inside 500 ms, the read starts none later than 1 s after it began, and so
+it ends inside 1.5 s. A client runs one read at a time. A read that
+outlasts its call's wait runs on to that bound, and the client's next
+call takes the credentials it read where the clock reads them unexpired.
+A call that needs credentials while that read still runs waits for it
+inside its own wait, and starts a read of its own inside the same wait
+where the one it waited for fails. So a metadata service that takes
+200 ms a request ends a client's first call with `TimedOut` and serves
+the calls behind it. Two callers make that next call themselves, once, where
+a call of theirs ends so: the table's open sends its `DescribeTable` as a
+second call under a deadline of its own, and a zone listing sends the page
+as a second call under the listing's one deadline. Under that metadata
+service a start's open therefore reaches the store, and an open ends inside
+1.5 s, the first call's wait of 500 ms and the second call's deadline of
+1 s, and a `verdict` run's listing and a run's first two listings send
+their pages. A credential read that ends later than 1 s after it began
+ends the second call with `TimedOut` too, and the line that names it
+counts its time from that second call's start. While the metadata service
+is that slow, every start exits 1 and every `verdict` run exits 5. No other end of an open or
+of a page is called again, and a tick's store read is one call. Neither a client's end nor the process's exit waits
+for a running read, and the exit ends it. A read that fails with unexpired ones held leaves them in use where
 the clock still reads them unexpired behind the read, and prints no line.
 A read that fails with none held, or behind which the held ones read
 expired,
 ends its call at stage `Credentials` with the read's kind, and the call
-sends nothing. At a start that call is the table's open, so the run exits 1
+sends nothing. At a start that call is the table's open, or its second call, so the run exits 1
 with
 `store table "<table>": DescribeTable call failed: Fault { action: "DescribeTable", stage: Credentials, kind: <kind>, elapsed: <time> }`
 and the unit starts it again every 75 s. A zone listing's line
@@ -2442,7 +2470,7 @@ names are those of the instance's metadata options
 | `PermissionDenied`, `permission denied` | A request got status 403: the metadata service is turned off for the instance, or it refuses the request. | `HttpEndpoint` reads `enabled`. |
 | `InvalidInput`, `invalid input parameter` | A request got status 401: the service did not accept the session token the read opened, which it answers for a token that is invalid or has expired. | A session the service keeps for the read: the next read opens a new one, so a kind that repeats goes to the service's owner with the line. |
 | `ResourceBusy`, `resource busy` | A request got status 503, the service's answer to a request it could not complete and asks for again, or 429. | Nothing of the options: the service limits the requests an instance sends it, and the next read asks again. |
-| `TimedOut`, `timed out` | The three requests did not end inside their wait: one got no answer, or the answers came late. | `HttpPutResponseHopLimit` covers the hops between the instance's interface and the service's process: EC2 sends the session's answer across at most that many, 1 by default, so a process one hop behind the interface, as in a container, gets none. |
+| `TimedOut`, `timed out` | The read did not end inside the call's wait: a request got no answer, or the answers came late. Credentials that arrive behind the wait serve the client's next call. | `HttpPutResponseHopLimit` covers the hops between the instance's interface and the service's process: EC2 sends the session's answer across at most that many, 1 by default, so a process one hop behind the interface, as in a container, gets none. |
 
 Every other failure keeps the kind of its own error: `NotFound`
 (`entity not found`) for status 404, an instance with no role or a listed
@@ -2452,9 +2480,8 @@ more than one or with a name that is no single path segment, or a document
 without `Code` `Success`, its three key fields and an `Expiration` still
 ahead; `ConnectionRefused` or `NetworkUnreachable` where nothing listens
 at the address in the service's network namespace; `FileTooLarge` for an
-answer above 64 KiB; and `WouldBlock` (`operation would block`) where both
-of the client's refresh threads are still inside a request of an earlier
-read. A state of the instance in this list stands until someone changes
+answer above 64 KiB; and `WouldBlock` (`operation would block`) where no
+refresh thread of the client can take the read. A state of the instance in this list stands until someone changes
 the instance, and each restart ends the same way until then.
 
 ## Deployment
@@ -2683,9 +2710,10 @@ adds one keeps it above what a run takes:
   `Log` withdrawal.
 - Tasks. A run starts the loop's thread and, for each of its three
   clients, one credential refresh thread and one name lookup thread: seven
-  threads. A client starts a second refresh thread while its first is
-  inside a refresh and up to four lookup threads while lookups are in
-  flight, so at most nineteen. Under a bound of 1 each start exits 1 with
+  threads. A client runs one refresh at a time, and starts a second refresh
+  thread only where a refresh begins before the thread of the one ahead of
+  it has returned. It starts up to four lookup threads while lookups are in
+  flight, so at most nineteen threads run. Under a bound of 1 each start exits 1 with
   `stage: Credentials, kind: WouldBlock`, and under a bound of 2 with
   `stage: Connect, step: lookup, kind: WouldBlock`; the unit starts it again each time.
   Under a bound of 3 to 6 the run goes on, and a listing whose client has
