@@ -4824,5 +4824,12 @@
              "judged: clock.read_us == now_us,": 1,
              "counted_us: 0,": 1,
              "!warming && reported": 1,
-             "if !reports.read_at(records.record.owner, now_us) {": 1}}
+             "if !reports.read_at(records.record.owner, now_us) {": 1}},
+  {"case": "every_parameter_a_committed_runbook_names_stands_in_the_readmes_table_and_no_other",
+   "hand": "parameters",
+   "words": {"directory": "docs/runbooks/failover",
+             "prefix": "RB-",
+             "suffix": ".md",
+             "table": "docs/runbooks/failover/README.md",
+             "region": [{"after": "| Parameter | What it is | Kept |\n"}, {"before": "\n## "}]}}
 ]}
