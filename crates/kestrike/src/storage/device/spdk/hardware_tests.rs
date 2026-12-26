@@ -1459,14 +1459,44 @@ fn stop_with(reads: u64, writes: u64) {
     let (lock, env) = bound();
     eprintln!("pins: {}", pins());
     let arena = arena_on(TestPlatform::linux(), 16, 5);
-    let (registration, disk) = start(&lock, &env, &arena);
+    stop_on((&lock, &env), &arena, (reads, writes), None);
+    let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
+    env.finish(&watchdog).unwrap();
+    assert!(matches!(
+        arena.release(),
+        Ok(crate::storage::Released::Complete)
+    ));
+}
+
+/// `stop_on` attaches the bound disk and detaches it after `stop_outstanding` proves the stop.
+/// When `hold` is `Some(duration)`, SPDK withholds matching reads and writes from the disk for `duration`.
+#[cfg(test)]
+fn stop_on(
+    (lock, env): (&OwnerLock, &Environment),
+    arena: &BufferArena<TestPlatform>,
+    (reads, writes): (u64, u64),
+    hold: Option<Duration>,
+) -> String {
+    let (registration, disk) = start(lock, env, arena);
     let depth = u16::try_from(CONFIG.queue_depth).unwrap();
-    let mut table = CommandTable::new(disk, &arena, depth, &mut EngineBudget::new(usize::MAX))
+    let mut table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
         .map_err(|(error, _)| error)
         .unwrap();
+    if let Some(hold) = hold {
+        let micros = u64::try_from(hold.as_micros()).expect("a hold of 64 bits of microseconds");
+        for (opcode, count) in [(OPC_READ, reads), (OPC_WRITE, writes)] {
+            let count = u32::try_from(count).expect("a count within the schedule");
+            if count > 0 {
+                let rc = table
+                    .driver()
+                    .inject(opcode, true, micros, count, INTERNAL_ERROR);
+                assert_eq!(rc, 0, "SPDK installs the injection");
+            }
+        }
+    }
     // Declared after the table, so an unwind aborts before the table returns a buffer the controller may still access.
     let guard = AbortOnUnwind;
-    let tokens = dispatch_of(&mut table, &arena, reads, writes);
+    let tokens = dispatch_of(&mut table, arena, reads, writes);
     let mut out = Vec::with_capacity(tokens.len());
     for (i, token) in tokens.iter().enumerate() {
         let evidence = table
@@ -1487,34 +1517,132 @@ fn stop_with(reads: u64, writes: u64) {
     assert!(table.driver_witness().leased, "the driver holds its lease");
     owe(format_args!(
         "census before stop: {:?}",
-        census(&table, &arena)
+        census(&table, arena)
     ));
+    let held = hold.map(|hold| {
+        let watched = held_back(&mut table, &mut out, tokens.len());
+        let watched = watched.as_micros();
+        format!(" held back {hold:?}, none ended in {watched} us of picks")
+    });
     let start_at = Instant::now();
-    let stopped = match stop_outstanding(&mut table, &arena, &mut out, || {
+    let outcome = stop_outstanding(&mut table, arena, &mut out, || {
         start_at.elapsed() < PATIENCE
-    }) {
+    });
+    let took = start_at.elapsed();
+    let (timeouts, _) = table.driver().timeouts();
+    let row = |proof: &dyn std::fmt::Debug, out: &[Terminal<'_>]| {
+        format!(
+            "{reads} reads {writes} writes{}: stop returned after {} us, {proof:?}; ends [{}]; timeouts {timeouts}",
+            held.as_deref().unwrap_or_default(),
+            took.as_micros(),
+            ends_of(&tokens, out, took).join(", ")
+        )
+    };
+    let stopped = match outcome {
         Ok(stopped) => stopped,
         Err(failure) => {
+            if held.is_some() {
+                diagnose(format_args!(
+                    "held stop: {}; attached again no, the controller stays attached",
+                    row(&format_args!("unproven by {failure:?}"), &out)
+                ));
+            }
             diagnose(format_args!("failed stop, memory retained: {failure:?}"));
             panic!("the stop stayed unproven");
         }
     };
     check_stopped(&stopped, &tokens);
     assert!(tokens.iter().all(|token| table.evidence(*token).is_none()));
+    let certificate = stopped.reports.last().expect("a register read");
+    let proof = format_args!(
+        "proven by CC {:#010x} CSTS {:#010x}",
+        certificate.cc, certificate.csts
+    );
+    let row = row(&proof, &out);
     drop(out);
-    diagnose(format_args!("final census: {:?}", census(&table, &arena)));
-    assert_eq!(census(&table, &arena), (0, 0, 0));
+    diagnose(format_args!("final census: {:?}", census(&table, arena)));
+    assert_eq!(census(&table, arena), (0, 0, 0));
     let Ok(disk) = table.release_idle() else {
         panic!("a quiesced table holds no pending or abandoned record");
     };
     teardown(registration, disk);
     drop(guard);
-    let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
-    env.finish(&watchdog).unwrap();
-    assert!(matches!(
-        arena.release(),
-        Ok(crate::storage::Released::Complete)
+    row
+}
+
+/// The held-stop case passes [`stop_on`] a `HOLD` longer than both `CONFIG.timeout_io_us` and `PATIENCE`.
+#[cfg(test)]
+const HOLD: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const _: () = assert!(
+    HOLD.as_micros() > CONFIG.timeout_io_us as u128 && HOLD.as_nanos() > PATIENCE.as_nanos()
+);
+#[cfg(test)]
+const WATCH: Duration = Duration::from_secs(1);
+
+/// `held_back` polls `table` until [`WATCH`] has passed and returns the actual observation time, which can
+/// exceed [`WATCH`]. `held` is the expected number of outstanding commands at each poll.
+///
+/// # Panics
+///
+/// A poll delivers a terminal, or the number of outstanding commands differs from `held`.
+#[cfg(test)]
+fn held_back<'a>(
+    table: &mut SpdkTable<'a, '_, Spdk>,
+    out: &mut Vec<Terminal<'a>>,
+    held: usize,
+) -> Duration {
+    let watch = Instant::now();
+    while watch.elapsed() < WATCH {
+        let delivered = table.poll(out).delivered;
+        let super::DriverWitness {
+            accepted, staged, ..
+        } = table.driver_witness();
+        assert!(
+            delivered == 0 && accepted.checked_sub(staged) == Some(held),
+            "SPDK holds each command back: {held} held, accepted {accepted}, staged {staged}, delivered {delivered}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let watched = watch.elapsed();
+    diagnose(format_args!(
+        "held back: {held} outstanding, none ended in {} us of picks",
+        watched.as_micros()
     ));
+    watched
+}
+
+/// `ends_of` returns one entry per token in input order, including `not ended` for tokens awaiting a
+/// terminal. For `Quiesced`, `took` denotes the observation time; for other terminals, `took` gives an upper
+/// bound on completion time.
+///
+/// # Panics
+///
+/// `out` holds two terminals of one command or a terminal of no command of `tokens`.
+#[cfg(test)]
+fn ends_of(tokens: &[CommandToken], out: &[Terminal<'_>], took: Duration) -> Vec<String> {
+    assert!(
+        out.iter()
+            .all(|terminal| tokens.contains(&terminal.token())),
+        "each terminal ends a dispatched command: {out:?}"
+    );
+    let took = took.as_micros();
+    tokens
+        .iter()
+        .map(|token| {
+            let mut ends = out.iter().filter(|terminal| terminal.token() == *token);
+            let end = ends.next();
+            assert!(
+                ends.next().is_none(),
+                "each command ends once at the most: {out:?}"
+            );
+            match end {
+                None => format!("{token:?} not ended"),
+                Some(end @ Terminal::Quiesced { .. }) => format!("{end:?} at {took} us"),
+                Some(end) => format!("{end:?} by {took} us"),
+            }
+        })
+        .collect()
 }
 
 /// The controller stops with reads alone outstanding.
@@ -1531,11 +1659,69 @@ fn the_spdk_driver_stops_with_a_write_outstanding() {
     stop_with(0, WRITES);
 }
 
+/// SPDK holds each arm's commands back from the disk during driver shutdown.
+///
+/// Each `held stop:` result applies to the driver and disk used in that run.
+#[test]
+#[ignore = "needs a local NVMe disk or a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
+fn a_stop_with_commands_held_back_from_the_disk_names_its_outcome_and_ends_each_once_at_the_most() {
+    let (lock, env) = bound();
+    // `assume_label` gives S4 of a single-reach disk its mechanism, and the attach takes such a disk.
+    let volume = lock.mappings().unwrap().nvme.unwrap();
+    let _label = super::super::assume_label(volume.kind);
+    eprintln!("pins: {}", pins());
+    let arena = arena_on(TestPlatform::linux(), 16, 5);
+    let policy = DmaPolicy {
+        allow_no_iommu: true,
+    };
+    let own = crate::failover::evidence::Pair {
+        exhid: crate::failover::identity::Exhid::new([1; 16]).unwrap(),
+        key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
+    };
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    for (reads, writes) in [(1, 0), (READS, 0), (0, 1), (0, WRITES)] {
+        let row = stop_on((&lock, &env), &arena, (reads, writes), Some(HOLD));
+        let refused = Refused::Stops(PATIENCE);
+        let again = attach_as(
+            &lock,
+            &env,
+            &arena,
+            (CONFIG, policy),
+            (own, limits),
+            refused,
+        );
+        let (served, attached) = match again {
+            Ok((registration, mut disk)) => {
+                let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+                let read = disk
+                    .canary(&registration, buffer, Duration::from_secs(5))
+                    .map(drop);
+                let served = format!("attached again yes, one read {read:?}");
+                (served, Some((registration, disk)))
+            }
+            Err(failure) => (format!("attached again no, {failure}"), None),
+        };
+        eprintln!("held stop: {row}; {served}");
+        let (registration, mut disk) =
+            attached.expect("the next arm needs the disk attached again");
+        stop(&mut disk);
+        teardown(registration, disk);
+    }
+    let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
+    env.finish(&watchdog).unwrap();
+    assert!(matches!(
+        arena.release(),
+        Ok(crate::storage::Released::Complete)
+    ));
+}
+
 /// The NVMe read opcode, and the generic internal-error status code an injection writes.
 #[cfg(test)]
 const OPC_READ: u8 = 0x02;
 #[cfg(test)]
 const INTERNAL_ERROR: (u8, u8) = (0, 0x06);
+#[cfg(test)]
+const OPC_WRITE: u8 = 0x01;
 
 /// What an injected read's run observed: whether an application deadline
 /// detached it first, and its terminal's variant, operation and status.
