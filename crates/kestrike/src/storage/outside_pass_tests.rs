@@ -26,15 +26,15 @@ const ROWS: usize = 41;
 const ROWS_AT: usize = 8;
 const SESSION: u64 = super::volume_fixture::SESSION;
 
-fn number(name: &str, default: u64) -> u64 {
+pub(super) fn number(name: &str, default: u64) -> u64 {
     std::env::var(name).map_or(default, |text| text.parse().expect("a number"))
 }
 
-fn word(name: &str, default: &str) -> String {
+pub(super) fn word(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.to_owned())
 }
 
-fn generous() -> WorkBudget {
+pub(super) fn generous() -> WorkBudget {
     WorkBudget::new(1 << 16)
 }
 
@@ -52,7 +52,7 @@ fn config(units: usize, slots: usize, marks: Option<VolumeWatermarks>) -> Storag
     }
 }
 
-fn validated(units: usize, slots: usize) -> ValidatedConfig {
+pub(super) fn validated(units: usize, slots: usize) -> ValidatedConfig {
     let unwatched = config(units, slots, None)
         .validate()
         .expect("the unwatched config");
@@ -72,7 +72,7 @@ fn validated(units: usize, slots: usize) -> ValidatedConfig {
         .expect("the config at the floor")
 }
 
-fn storage(validated: &ValidatedConfig, slots: usize) -> Storage<TestPlatform> {
+pub(super) fn storage(validated: &ValidatedConfig, slots: usize) -> Storage<TestPlatform> {
     let limits = [slots];
     let fills = [4usize];
     let index = IndexConfig {
@@ -90,7 +90,7 @@ fn storage(validated: &ValidatedConfig, slots: usize) -> Storage<TestPlatform> {
     storage
 }
 
-fn bodies(validated: &ValidatedConfig, metadata: usize) -> Vec<usize> {
+pub(super) fn bodies(validated: &ValidatedConfig, metadata: usize) -> Vec<usize> {
     let units_of = |body: usize| {
         validated
             .layout(Some(metadata), Some(body))
@@ -121,7 +121,7 @@ fn splitmix(state: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-fn draw(seed: u64, c: u64, i: u64) -> u64 {
+pub(super) fn draw(seed: u64, c: u64, i: u64) -> u64 {
     let counter = (c << 40).wrapping_add(i);
     splitmix(splitmix(counter) ^ splitmix(seed))
 }
@@ -130,7 +130,7 @@ fn high(a: u64, b: u64) -> u64 {
     ((u128::from(a) * u128::from(b)) >> 64) as u64
 }
 
-fn whole_rank(seed: u64, at: u64, keys: u64) -> u64 {
+pub(super) fn whole_rank(seed: u64, at: u64, keys: u64) -> u64 {
     let least = (0..3)
         .map(|turn| draw(seed, 2, at * 3 + turn))
         .min()
@@ -140,7 +140,7 @@ fn whole_rank(seed: u64, at: u64, keys: u64) -> u64 {
     high(high(cube, root), keys)
 }
 
-fn key_of(id: u64) -> Key {
+pub(super) fn key_of(id: u64) -> Key {
     let mut key = [0u8; 32];
     for (part, bytes) in key.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         *bytes = draw(0x006b_6579, part as u64, id).to_le_bytes();
@@ -268,7 +268,7 @@ impl Pool<'_> {
     }
 }
 
-fn walk(storage: &Storage<TestPlatform>, slots: usize) -> (Vec<CaptureEntry>, Vec<u64>) {
+pub(super) fn walk(storage: &Storage<TestPlatform>, slots: usize) -> (Vec<CaptureEntry>, Vec<u64>) {
     let counter = storage
         .start_capture(slots, true, slots)
         .expect("a pass starts");
@@ -447,14 +447,14 @@ fn differ_timed(now: &HashMap<u64, u64>, then: &HashMap<u64, u64>) -> usize {
         .count()
 }
 
-struct Leaves {
-    least: usize,
-    last: u64,
-    leaves: Vec<Vec<u64>>,
+pub(super) struct Leaves {
+    pub(super) least: usize,
+    pub(super) last: u64,
+    pub(super) leaves: Vec<Vec<u64>>,
 }
 
 impl Leaves {
-    fn pass(&mut self, live: &[u64]) -> (usize, usize) {
+    pub(super) fn pass(&mut self, live: &[u64]) -> (usize, usize) {
         let mut dirty = vec![false; self.leaves.len()];
         for (leaf, dirty) in self.leaves.iter_mut().zip(dirty.iter_mut()) {
             let before = leaf.len();
