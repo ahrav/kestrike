@@ -4400,7 +4400,8 @@ behind a drain. A reading ahead of the `KILL` that fails leaves the `KILL` unsen
 the wait between the `TERM` and the `KILL` that fails ends that wait. Where the `KILL` then goes out behind
 its own reading, the tool prints
 `deadline: the state of <command> (<ID>) was not read inside the grace behind its TERM: <error>; the group got its KILL`
-and makes the wait behind the `KILL` with its passes. It exits 125 on each of these paths.
+and makes the wait behind the `KILL` with its passes. It exits 125 behind each of these failed
+readings.
 
 Each wait reads the clock ahead of each reading of its state. A wait that ends because its bound
 expired ends behind a reading that began with the bound spent, so a line that names a bound follows
