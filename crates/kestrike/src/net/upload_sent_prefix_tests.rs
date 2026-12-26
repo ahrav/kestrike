@@ -162,13 +162,13 @@ fn the_count_stands_across_the_release_and_the_reuse_of_a_slot() {
     });
 }
 
-/// The core's boundary for a DATA frame the client could not encode: the send closure takes the frame and stages none, and no report follows. With no reply of the owner behind it, the upload asks with its PREPARE through its resends and then ends `Unknown`, the outcome of an upload a send may have reached, which its deadline leaves standing. The frame the send took causes no definite failure.
+/// The core's boundary for a DATA frame the client could not encode: the send closure takes the frame and stages none, and no report follows. With no reply of the owner behind it, the upload asks with its PREPARE at each of its resends, undecided, and its deadline finds it `Unknown`, the outcome of an upload a send may have reached. The frame the send took causes no definite failure.
 #[test]
 fn a_frame_taken_with_no_report_and_no_reply_behind_it_ends_unknown() {
     run(8, 1, |run| {
         run.supply(0);
         assert_eq!(run.send().len(), 1, "the send takes the one frame");
-        let outcomes: Vec<_> = (0..=ATTEMPTS + 1)
+        let outcomes: Vec<_> = (0..=ATTEMPTS)
             .map(|retry| {
                 let now = RETRY_AT_US + retry * RETRY_US;
                 run.core.tick(run.requests, now);
@@ -176,13 +176,16 @@ fn a_frame_taken_with_no_report_and_no_reply_behind_it_ends_unknown() {
                 run.core.outcome(run.requests, run.id)
             })
             .collect();
-        let unknown = Some(UploadOutcome::Unknown);
         assert_eq!(
             outcomes,
-            [None, None, None, None, unknown],
-            "undecided through its resends, then `Unknown`"
+            [None, None, None, None],
+            "undecided through its resends"
         );
         run.core.tick(run.requests, DEADLINE_US);
-        assert_eq!(run.core.outcome(run.requests, run.id), unknown);
+        assert_eq!(
+            run.core.outcome(run.requests, run.id),
+            Some(UploadOutcome::Unknown),
+            "`Unknown` at its deadline"
+        );
     });
 }

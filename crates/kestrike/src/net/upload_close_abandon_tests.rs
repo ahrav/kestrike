@@ -9,7 +9,7 @@
 //!
 //! - `an_unknown_upload_retires_only_after_abandon`: the fragments are supplied and the scene is driven
 //!   until the owner's volume report shows writes submitted and not yet done; the owner then closes.
-//!   Driven on, the owner reports no blocker and the client decides `Unknown`. `retire` must answer false
+//!   Driven on, the owner reports no blocker and the client decides `Unknown` at the upload's deadline. `retire` must answer false
 //!   and leave the upload live, `abandon` must answer true, and after four more turns no source slot holds
 //!   a fragment and `retire` answers true with no upload left.
 //! - `a_published_upload_retires_without_abandon`: the counterpart. The same upload with no close ends
@@ -32,8 +32,10 @@ const NAME: u8 = 6;
 /// The fragments of the upload.
 const FRAGMENTS: u32 = 3;
 
-/// Microseconds the upload has before its deadline: far more than either test runs.
-const WAIT_US: u64 = 30_000_000;
+/// Microseconds the upload has before its deadline: more than either test runs to see its writes in flight or
+/// its publication, and less than the 63 ms after which the client's 20 resends of 3 ms could run out, so the
+/// deadline is what ends an upload the owner no longer answers.
+const WAIT_US: u64 = 50_000;
 
 /// Turns a test waits for the owner's first write to be in flight.
 const WRITE_TURNS: u64 = 20;

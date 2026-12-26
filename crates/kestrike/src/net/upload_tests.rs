@@ -3497,10 +3497,12 @@ fn resent_fragments_add_no_credit() {
 
 /// Uploads a three-fragment object under key 6, supplies every fragment and turns until the owner's volume has a
 /// write submitted and not done. The supplied fragments hold source slots once supplied and, under the fixture's
-/// listed order, still at that turn.
+/// listed order, still at that turn. The upload's deadline is 50 ms away: past the turns a publication takes, and
+/// ahead of the 63 ms after which the client's 20 resends of 3 ms could run out, so the deadline is what ends
+/// the upload of an owner that no longer answers.
 fn upload_with_a_write_in_flight(scene: &mut Scene<'_, '_>) -> RequestId {
     let object = payload(3 * FRAGMENT, 83);
-    let id = upload(scene, 6, &object, 30_000_000);
+    let id = upload(scene, 6, &object, 50_000);
     for index in 0..3u32 {
         scene.clients[0]
             .supply(id, index, fragment(&object, index))
@@ -5293,7 +5295,9 @@ mod shared_oracle {
     /// it; the dropped RESULTs and the full-receipt ACK are captured as the
     /// premise, the live history passes, and two controls fail through the
     /// oracle: the lost RESULT recorded as a failure, and publication
-    /// claimed from the full receipt with the publication removed.
+    /// claimed from the full receipt with the publication removed. The
+    /// upload's deadline is 20 ms away, ahead of the run-out of its resends,
+    /// so the deadline is what ends it `Unknown`.
     #[test]
     fn a_result_lost_after_publication_stays_unknown_and_its_controls_fail() {
         scene(&PRINCIPALS, |mut scene| {
@@ -5301,8 +5305,14 @@ mod shared_oracle {
             scene.nets[0].borrow_mut().set_rules(chain(rules, &[1]));
             let mut rec = Recorder::new(1);
             let mut tenures = tenures(&scene);
-            let mut attempt =
-                Attempt::begin(&mut scene, &mut rec, (6, Label(1)), LEN, &mut tenures);
+            let mut attempt = Attempt::begin_waiting(
+                &mut scene,
+                &mut rec,
+                (6, Label(1)),
+                LEN,
+                &mut tenures,
+                20_000,
+            );
             attempt.run(&mut scene, &mut rec, 20_000);
             assert!(scene.visible(6), "the owner published");
             assert_eq!(attempt.outcome, Some(UploadOutcome::Unknown));
