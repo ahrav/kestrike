@@ -220,7 +220,10 @@
 //! alone names no cause. A header and an end line of zero counts, with a `RESULT` that counts nothing and a
 //! status other than 0, is a holder's or an issuer's bring-up that failed behind a proven stop or with nothing
 //! attached, where the record's file and the output took those lines: the case's panic names the step that
-//! failed. A header alone under a process that has not ended is a side in its bring-up or in its first trial,
+//! failed. Where the guard's abort ended that process, the bring-up's stop failed behind its proven disable:
+//! the controller is disabled and may still be attached with the arena registered, which is no detach and no
+//! park. The own key's case ends a failed bring-up in the same two ways.
+//! A header alone under a process that has not ended is a side in its bring-up or in its first trial,
 //! whose line is written at the trial's end, or a park with custody held: the hold's line on standard error
 //! tells the park where standard error took it. A record with no end line under a process that has ended is a
 //! side that ended with no proven stop, by the guard's abort, a signal or an unwind, or a side whose record's

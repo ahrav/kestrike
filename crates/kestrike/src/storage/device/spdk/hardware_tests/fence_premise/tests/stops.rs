@@ -53,18 +53,14 @@ impl std::io::Write for Moving {
     }
 }
 
-/// [`stopped_saying`] with the side's lines on the rig's own output, at which the clock stands still.
-fn stopped(stop: Stop) -> Stopped {
-    stopped_saying(stop, false)
-}
-
 /// The holder's one trial at depth two through `holding`, `settle` and the side's end, as the case on the bound
 /// volume runs them. Past the twentieth millisecond the first of its two writes ends with the preempt's abort
 /// status and the second with success, in one poll, so the round that meets the fence sets one write up behind
 /// the first refused completion, on the region's second unit. The device keeps that write past the collection's
 /// thirty seconds, and the stop, whose patience is fifty milliseconds, meets it as `stop` says. Where `moving`,
-/// the side's output is a [`Moving`] one.
-fn stopped_saying(stop: Stop, moving: bool) -> Stopped {
+/// the side's output is a [`Moving`] one; else its lines go to the rig's own output, at which the clock stands
+/// still.
+fn stopped(stop: Stop, moving: bool) -> Stopped {
     let (rig, [holder, _]) = Rig::new();
     let lines: Box<dyn std::io::Write> = match moving {
         true => Box::new(Moving(rig.lines.clone(), Rc::clone(&rig.pace.now))),
@@ -137,7 +133,7 @@ fn stopped_saying(stop: Stop, moving: bool) -> Stopped {
 fn a_write_the_device_serves_only_inside_the_stop_reads_landing_and_a_stop_without_one_gives_none()
 {
     for stop in [Stop::Serves, Stop::Resets, Stop::Keeps] {
-        let ended = stopped(stop);
+        let ended = stopped(stop, false);
         let (serves, proven) = (stop == Stop::Serves, stop != Stop::Keeps);
         // The quiesce's own time: one turn where the device serves the write, none where the reset proves the
         // stop at the first call, and no time of a quiesce that stayed unproven.
@@ -212,16 +208,18 @@ fn a_write_the_device_serves_only_inside_the_stop_reads_landing_and_a_stop_witho
 /// first part returns for the stop of the driver to take from its patience.
 #[test]
 fn the_stops_first_part_returns_the_time_of_its_quiesce_and_none_of_its_trials_line() {
-    let ended = stopped_saying(Stop::Serves, true);
+    let moving = true;
+    let ended = stopped(Stop::Serves, moving);
     let [_, _, line, end] = ended.lines.as_slice() else {
         panic!("a header, the trial ahead of the stop, the trial and an end");
     };
     let rows = line["writes"]["rows"].as_array().expect("the rows");
     let served = rows.last().and_then(|row| row[6].as_u64());
+    let served = served.expect("the served write's end, a number");
     let closed = end["end"]["clocks"]["monotonic_ns"].as_u64();
     assert_eq!(
-        served.map(|served| served + 2 * MS),
         closed,
+        Some(served + 2 * MS),
         "the premise: the trial's two lines moved the clock behind the quiesce"
     );
     assert_eq!(ended.quiesced, Some(MS));

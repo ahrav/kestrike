@@ -203,9 +203,10 @@ exec env -u RUST_TEST_THREADS -u KESTRIKE_MAPPINGS "$@""#;
 /// The start of a case blocks the file size signal on the case's thread, behind its binding step. A child of
 /// its own, which the child helper starts alone on one test thread, takes the signal's block off its thread and
 /// runs the cases' one start with a stand-in for the binding step. The stand-in runs with the signal still
-/// unblocked, so the block stands behind the binding, and behind the start the thread blocks the signal: a
-/// line past the file size limit is from there on a refused write and no signal. A start that left the block
-/// out would return with the signal at its default action, under which such a line ends the process.
+/// unblocked, so the block stands behind the binding, and behind the start the thread blocks the signal: while
+/// it stays blocked, a line past the file size limit is a refused write, and the signal is not delivered. The
+/// case reads the thread's mask and writes no such line. A start that left the block out would return with the
+/// signal unblocked, and at its default action such a line ends the process.
 #[test]
 fn the_start_of_a_case_blocks_the_file_size_signal_behind_its_binding_step() {
     let name = "the_start_of_a_case_blocks_the_file_size_signal_behind_its_binding_step";
