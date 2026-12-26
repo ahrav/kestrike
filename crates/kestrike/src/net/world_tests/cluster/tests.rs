@@ -272,6 +272,40 @@ fn a_pressure_run_reuses_storage_and_heals() {
     assert!(closed.terminal.counts(), "{:?}", closed.terminal);
 }
 
+/// The extent profile at three pinned roots, two owners and three: every
+/// partition stands on the `ebs` attach shape, whose admission its scene's
+/// attach requires, and every upload is one whole extent's payload. Each
+/// run passes every check and audit, heals after both phases and reaches
+/// the profile's minima within the declared `upload_attempts`, so whole
+/// extents were published and read back exactly, across owners. Admission
+/// holds the profile's manifest to at least the shape's device depth and,
+/// as source bytes, the source slots of a scene on the shape, one buffer of
+/// the shape; it holds every other cluster profile's to the fixture's
+/// depth. The bundle of root 3 counts.
+#[test]
+fn an_extent_run_publishes_and_reads_whole_extents_on_the_ebs_shape_and_heals() {
+    let extent = shape("cluster-extent").unwrap();
+    assert_eq!(extent.sizes, [crate::storage::EXTENT_PAYLOAD as u32]);
+    let least = |profile, key| {
+        let held = super::super::bundle::held_by(profile).unwrap();
+        held.iter().find(|held| held.0 == key).map(|held| held.1)
+    };
+    assert_eq!(least(extent.name, "source_bytes"), Some(262_144));
+    for profile in &PROFILES {
+        let depth = if profile.name == extent.name { 16 } else { 8 };
+        let held = least(profile.name, "disk_depth");
+        assert_eq!(held, Some(depth), "{}", profile.name);
+    }
+    for (root, owners) in [(2, 2), (3, 3), (4, 2)] {
+        let run = healed_run(extent, root);
+        assert_eq!(run.topology.map(|drawn| drawn.owners), Some(owners));
+        assert!(run.puts <= extent.upload_attempts(), "root {root}");
+    }
+    let manifest = raised(manifest("cluster-extent", 3));
+    let closed = traced(admit(&manifest).unwrap(), Vec::new());
+    assert!(closed.terminal.counts(), "{:?}", closed.terminal);
+}
+
 /// The swarm profile at three pinned roots, through the admission of its
 /// manifest: one owner on quiet links, two owners on faulted links and
 /// four owners. Each run has the owner and key counts of the member its
@@ -2068,8 +2102,8 @@ fn the_source_bytes_hold_covers_the_source_slot_pool() {
             .find(|(key, _)| *key == "source_bytes")
             .copied()
             .unwrap();
-        let pool = u64::from(crate::net::put_tests::SOURCES)
-            * u64::from(crate::net::geometry::FRAGMENT_LEN);
+        let slots = crate::net::put_tests::sources_on(shape.attach);
+        let pool = u64::from(slots) * u64::from(crate::net::geometry::FRAGMENT_LEN);
         assert!(
             source_bytes >= pool,
             "{}: {source_bytes} < {pool}",
@@ -3152,7 +3186,7 @@ fn every_profiles_minima_stay_pinned_to_its_generator() {
 }
 /// Each cluster profile's published, hits, cross, faults, healthy and
 /// reused minima under `GENERATOR` 4.
-const PINNED_MINIMA: [(&str, [u64; 6]); 20] = [
+const PINNED_MINIMA: [(&str, [u64; 6]); 21] = [
     ("cluster-broad", [4, 1, 0, 1, 3, 0]),
     ("cluster-pressure", [10, 4, 1, 1, 2, 1]),
     ("cluster-wrong-owner", [0; 6]),
@@ -3173,6 +3207,7 @@ const PINNED_MINIMA: [(&str, [u64; 6]); 20] = [
     ("cluster-order-1", [0; 6]),
     ("cluster-order-2", [0; 6]),
     ("cluster-order-3", [0; 6]),
+    ("cluster-extent", [6, 8, 4, 1, 2, 2]),
 ];
 
 /// The broad profile with sound links, no invalidations, no cancels and

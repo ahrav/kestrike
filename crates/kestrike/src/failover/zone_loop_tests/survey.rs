@@ -288,6 +288,7 @@ impl Scene {
                 down: self.verdicts[&entry.host.get()] == HostEvidence::Lost,
                 held_us: 0,
                 gap_us: None,
+                over_us: 0,
             })
             .collect();
         let shards = (self.shards.iter())
@@ -314,6 +315,7 @@ impl Scene {
                 unnamed: Some(0),
             }),
             dropped: 0,
+            refused: Vec::new(),
         }
     }
 
@@ -1548,6 +1550,45 @@ fn a_failed_lineage_device_step_beside_a_predecessor_device_hold_plans_no_standb
         !reserves(&plan).is_empty(),
         "a plain recorded-holder hold keeps its exemption"
     );
+}
+
+#[test]
+fn a_predecessor_s_sealed_store_refusal_gates_no_standby_reservation() {
+    use crate::failover::restart::{Check, Failed};
+    use crate::storage::page_coverage::FenceRefused;
+    let sealed = |check: Check| {
+        let run = crate::host::link::tests::run(7);
+        let read = ShardRecord {
+            attempts: 2,
+            ..record()
+        };
+        let last = crate::host::agent::tests::refused_final(&read, run, check);
+        last.entry.expect("the refusal's entry")
+    };
+    let beside = |entry: VolumeEntry| {
+        let mut scene = guard_scene(true, false);
+        let former = &mut scene.reports.get_mut(&12).unwrap().entries;
+        let kept = former.pop().expect("the predecessor's entry");
+        former.push(VolumeEntry {
+            volume: kept.volume,
+            shard: kept.shard,
+            ..entry
+        });
+        scene.plan()
+    };
+    let absent = guard_scene(true, false).plan();
+    assert_eq!(reserves(&absent), [(1, 12)]);
+    let store = [
+        Check::Bump(StoreError::Unavailable),
+        Check::Coverage(FenceRefused::Unresolved { page: 0 }),
+    ];
+    for check in store {
+        let plan = beside(sealed(check.clone()));
+        assert_eq!(reserves(&plan), reserves(&absent), "{check:?}");
+        assert_eq!(state_of(&plan, 1), state_of(&absent, 1), "{check:?}");
+    }
+    let device = beside(sealed(Check::FirstReport(Failed(None))));
+    assert!(guarded(&device), "a device step's entry keeps the guard");
 }
 
 #[test]

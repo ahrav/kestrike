@@ -440,7 +440,7 @@ pub(super) fn launched<'s, 'm>(
         receive,
         vec![address.rejoin()],
         (FOUR_SLOTS, &PRINCIPALS[..1]),
-        fixed(nonce),
+        crate::entropy::fixed_draws([nonce; 16]),
     )
     .map_err(|(refused, _)| refused)
     .expect("the owner starts");

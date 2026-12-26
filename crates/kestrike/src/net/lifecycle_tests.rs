@@ -549,13 +549,16 @@ fn put_frames_naming_get_identities_move_only_counters() {
         let sealed = |header: &Header, body: &[u8]| {
             let mut encoded = [0u8; HEADER_LEN];
             encode(crc, header, [body, &[]], &mut encoded).unwrap();
-            let input = mac_input_for(
-                &encoded,
-                [body, &[]],
-                OWNER.endpoint,
-                Direction::ClientToOwner,
-            )
-            .unwrap();
+            let mut digest = [0; 16];
+            let input = ring
+                .mac_input(
+                    PeerId(0),
+                    &encoded,
+                    [body, &[]],
+                    (OWNER.endpoint, Direction::ClientToOwner),
+                    &mut digest,
+                )
+                .unwrap();
             let tag = ring.tag(PeerId(0), &input).unwrap();
             seal(&mut encoded, tag);
             let mut datagram = encoded.to_vec();

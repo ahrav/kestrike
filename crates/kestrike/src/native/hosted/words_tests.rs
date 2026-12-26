@@ -14,6 +14,7 @@ use super::super::runtime_tests::{Custody, Gate, link_config, link_up_over};
 use super::*;
 use crate::bind::fixture::Live;
 use crate::host::config::tests::Scratch;
+use crate::native::hosted_tests::reaches;
 
 /// The seed of every case, the cycle of its puts, and the limit of its steps, far above a case's own run time.
 const SEED: u32 = 7;
@@ -329,6 +330,22 @@ fn rule() -> Trusted {
     super::super::trust().expect("the rule of owner")
 }
 
+fn asked(state: &Path, trusted: Trusted, line: &str, wait: Duration) -> Result<String, String> {
+    super::asked(&held(state), state, trusted, line, wait)
+}
+
+/// What a case of this module that dials, through [`asked`] or [`dialed`], holds from its first line to its end. A dial leaves its connect thread's handle in [`CONNECTS`] for a later dial to join, so the last dials of a process leave threads that are ended and unjoined at the process's exit; the guard's drop waits for the connect threads in the list to end and joins them. Without it the ThreadSanitizer step of `scripts/rust-lane.sh`, which runs the cases under `native::hosted::` and fails on any report, reports such a thread as leaked.
+///
+/// The guard is declared first, so it drops last, behind the case's listener: a connect its dials left waiting has ended or is ending by then. The wait ends at the cases' deadline all the same, a thread still inside its connect then stays in the list unjoined, and the drop does not panic, so a case that failed reports its own failure.
+struct Dials;
+
+impl Drop for Dials {
+    fn drop(&mut self) {
+        let _ = reaches(|| CONNECTS.unfinished() == 0);
+        CONNECTS.join_finished(forget_payload);
+    }
+}
+
 /// Sets a service's stop flag as it goes. A scope's body holds one, so a body that fails stops its service ahead of the scope's join and the case reports its failure.
 struct Stops<'a>(&'a AtomicBool);
 
@@ -597,6 +614,7 @@ fn negative_control_a_load_the_stop_met_ahead_of_its_first_turn_fails_the_reply(
 )]
 #[test]
 fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() {
+    let _dials = Dials;
     // A child another case forks while the listener is open here would keep its socket listening until it executes, and the word behind the listener's drop would connect.
     let _live = Live::enter();
     let scratch = Scratch::new("words");
@@ -678,6 +696,7 @@ fn a_word_s_line_reaches_the_service_over_the_socket_and_its_reply_comes_back() 
 )]
 #[test]
 fn the_service_ends_between_two_connections_once_its_stop_reads_true() {
+    let _dials = Dials;
     let scratch = Scratch::new("words");
     let state = scratch.path("");
     let gate = Arc::default();
@@ -834,6 +853,7 @@ fn a_loaded_stop_s_reply_asks_an_admission_of_the_put_and_of_each_get() {
 )]
 #[test]
 fn a_reply_that_passes_the_frame_is_answered_by_a_short_failed_line() {
+    let _dials = Dials;
     let scratch = Scratch::new("words");
     let state = scratch.path("");
     let gate = Arc::default();
@@ -959,6 +979,7 @@ fn a_put_behind_a_history_that_fills_the_frame_is_refused_ahead_of_its_submit() 
 )]
 #[test]
 fn a_step_whose_asker_left_is_not_run() {
+    let _dials = Dials;
     // A child another case forks while the asker's end is open here would keep that end open until it executes, and the service would read an asker that waits.
     let _live = Live::enter();
     let scratch = Scratch::new("words");
@@ -1059,6 +1080,7 @@ fn an_accept_that_was_cut_or_lost_its_connection_is_tried_again_and_the_next_wor
 )]
 #[test]
 fn a_state_directory_whose_path_passes_a_socket_address_serves_a_word() {
+    let _dials = Dials;
     let scratch = Scratch::new("words");
     let state = scratch.path(&"d".repeat(120));
     let mut private = std::fs::DirBuilder::new();
@@ -1175,6 +1197,7 @@ fn a_worker_the_system_refuses_a_thread_fails_the_step_and_the_service_answers_o
 )]
 #[test]
 fn a_frame_sent_a_byte_at_a_time_ends_at_its_bound_and_the_service_takes_the_next_word() {
+    let _dials = Dials;
     let scratch = Scratch::new("words");
     let state = scratch.path("");
     let gate = Arc::default();
@@ -1224,6 +1247,7 @@ fn a_frame_sent_a_byte_at_a_time_ends_at_its_bound_and_the_service_takes_the_nex
 /// The case rejects a wait and a bound that each call begins anew, under which the word ends with the peer, three seconds on, and the write with its reader, five seconds on.
 #[test]
 fn a_reply_and_a_line_that_move_in_parts_end_at_their_one_bound() {
+    let _dials = Dials;
     let scratch = Scratch::new("words");
     let state = scratch.path("");
     let listener = listening(&held(&state)).expect("the socket binds");
@@ -1304,6 +1328,7 @@ fn a_reply_and_a_line_that_move_in_parts_end_at_their_one_bound() {
 /// The case rejects a connect by the entry's name, which follows a link at that name to whatever listens behind it.
 #[test]
 fn a_word_reaches_the_socket_it_read_and_neither_a_link_nor_an_entry_of_another_kind() {
+    let _dials = Dials;
     let scratch = Scratch::new("words");
     let (state, other) = (scratch.path("state"), scratch.path("other"));
     for directory in [&state, &other] {
@@ -1376,6 +1401,7 @@ fn a_serial_get_starts_no_read_behind_its_deadline() {
 /// The case rejects a connect outside the bound, under which a word waits for as long as its service accepts nothing.
 #[test]
 fn a_word_whose_connect_finds_the_queue_full_ends_at_its_bound() {
+    let _dials = Dials;
     let scratch = Scratch::new("words");
     let state = scratch.path("");
     let listener = listening(&held(&state)).expect("the socket binds");
@@ -1407,6 +1433,56 @@ fn a_word_whose_connect_finds_the_queue_full_ends_at_its_bound() {
         waited >= Duration::from_millis(400) && waited < Duration::from_secs(2),
         "the word waited {waited:?}"
     );
+}
+
+/// The libtest ID of the case that reads the list of the connect threads' handles, under which a child process runs its body, so the list holds that case's threads alone.
+const KEPT_CONNECTS: &str = "native::hosted::words::tests::a_connect_thread_s_handle_is_kept_from_its_start_and_no_dial_joins_a_thread_inside_its_connect";
+
+/// In a process of its own, whose list of connect threads' handles holds this case's threads alone: the handle of a dial's connect thread stands in the list behind the dial, for a thread whose connect has returned and for one that still stands inside its connect, against a listener whose queue is full. No dial joins a thread inside its connect: the dial that started it returns at its bound and a later dial, of another listener, returns as well, each while the queue stays full. Once the full listener is closed, which ends that connect, a join takes both handles the list still holds.
+///
+/// The case rejects a handle dropped where its thread starts, which detaches a thread that may be exiting, and a dial that joins every handle it holds.
+#[test]
+fn a_connect_thread_s_handle_is_kept_from_its_start_and_no_dial_joins_a_thread_inside_its_connect()
+{
+    crate::exact_child::run(KEPT_CONNECTS, 2 * PROMPT, || {
+        let scratch = Scratch::new("words");
+        let (state, other) = (scratch.path("state"), scratch.path("other"));
+        for directory in [&state, &other] {
+            let mut private = std::fs::DirBuilder::new();
+            std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+            private.create(directory).unwrap();
+        }
+        let full = listening(&held(&state)).expect("the socket binds");
+        let _open = listening(&held(&other)).expect("the other socket binds");
+        let dial = |state: &Path, wait: Duration| {
+            let pin = pinned(&held(state), rule()).expect("the socket a start bound");
+            dialed(pin, Instant::now() + wait)
+        };
+        assert_eq!(CONNECTS.keep([]), 0, "the premise: the list is empty");
+        // SAFETY: `full` keeps the socket's descriptor open through the call, which takes integers alone.
+        assert_eq!(unsafe { libc::listen(full.as_raw_fd(), 0) }, 0);
+        // The queue holds no place beyond this dial's connection, which nothing accepts.
+        let _queued = dial(&state, LIMIT).expect("the queue's one place");
+        assert_eq!(CONNECTS.keep([]), 1, "a thread whose connect has returned");
+        assert!(reaches(|| CONNECTS.unfinished() == 0), "that thread ends");
+        let late = dial(&state, Duration::from_millis(50)).map_err(|error| error.kind());
+        let timed_out = Some(std::io::ErrorKind::TimedOut);
+        assert_eq!(late.err(), timed_out, "the queue is full");
+        let _later = dial(&other, LIMIT).expect("a later dial connects");
+        // The first thread had ended, so the second dial joined it; the list holds the second and the third.
+        assert_eq!(CONNECTS.keep([]), 2, "the thread inside its connect");
+        assert!(reaches(|| CONNECTS.unfinished() <= 1), "the later dial's");
+        assert_eq!(CONNECTS.unfinished(), 1, "the queue is still full");
+        drop(full);
+        assert!(reaches(|| CONNECTS.unfinished() == 0), "both threads end");
+        let mut joined = 0;
+        CONNECTS.join_finished(|outcome| {
+            joined += 1;
+            forget_payload(outcome);
+        });
+        assert_eq!(joined, 2, "a join takes each finished thread's handle");
+        assert_eq!(CONNECTS.keep([]), 0, "the list is empty behind the join");
+    });
 }
 
 /// The socket's bind removes nothing through a staging name it did not make: where a link to another directory or a regular file stands at the staging name, the bind fails at its staging directory's creation, and the entry of the link's directory and the file stand.

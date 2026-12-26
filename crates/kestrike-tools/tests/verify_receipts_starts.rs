@@ -106,7 +106,8 @@ fn the_quint_lane_binds_each_path_the_built_judge_lists() {
     let listed: Vec<PathBuf> = out.lines().map(|path| starts.top().join(path)).collect();
     assert!(listed.len() > 1, "{out}");
     let quint = Checker::of("quint").expect("a checker job");
-    let inputs = checker_inputs(&starts, REJUDGE, quint).expect("the verifier reads the list");
+    let inputs = checker_inputs(&starts, REJUDGE, quint, Path::new("evidence"))
+        .expect("the verifier reads the list");
     let declaration = starts.top().join("verification/quint/expected.json");
     let expected: Vec<PathBuf> = std::iter::once(declaration).chain(listed).collect();
     assert_eq!(inputs, expected);

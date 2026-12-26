@@ -768,10 +768,11 @@ struct Left {
     lookahead_empty: bool,
     derivations: usize,
     read_hints: usize,
+    write_hints: usize,
 }
 
 fn lone_poll(get: bool, forged: bool, capacity: usize, lookup_work: usize) -> Left {
-    use crate::storage::prefetch::READ_HINTS;
+    use crate::storage::prefetch::{READ_HINTS, WRITE_HINTS};
     let mut left = None;
     let config = OwnerConfig {
         lookup_work,
@@ -796,6 +797,7 @@ fn lone_poll(get: bool, forged: bool, capacity: usize, lookup_work: usize) -> Le
             let lookups = scene.owner.lookups();
             derivations();
             READ_HINTS.with(|count| count.set(0));
+            WRITE_HINTS.with(|count| count.set(0));
             scene.polls(1);
             left = Some(Left {
                 report: scene.owner.report(),
@@ -804,6 +806,7 @@ fn lone_poll(get: bool, forged: bool, capacity: usize, lookup_work: usize) -> Le
                 lookahead_empty: scene.owner.preparation_is_empty(),
                 derivations: derivations(),
                 read_hints: READ_HINTS.with(std::cell::Cell::get),
+                write_hints: WRITE_HINTS.with(std::cell::Cell::get),
             });
         },
     );
@@ -844,43 +847,204 @@ fn a_lone_get_that_fails_its_tag_leaves_one_hash_pass_three_hints_and_its_drop()
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Step {
+    Hashed(crate::index::Key),
+    Pinned,
+}
+
+thread_local! {
+    static TRACE: std::cell::RefCell<Vec<Step>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn hashed_into_one_bucket(key: &crate::index::Key) -> u64 {
+    TRACE.with(|trace| trace.borrow_mut().push(Step::Hashed(*key)));
+    u64::from(key[0]) << 32
+}
+
+fn trace_pins() {
+    INTERPOSE.with(|hook| {
+        hook.set(Some((
+            Pause::Pin,
+            Box::new(|| {
+                TRACE.with(|trace| trace.borrow_mut().push(Step::Pinned));
+                trace_pins();
+            }),
+        )));
+    });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Chunk {
+    Hit,
+    Forged(u8),
+    Unparsed(u8),
+}
+
+struct Packed {
+    windows: super::owner::Windows,
+    unauthenticated: u64,
+    malformed: u64,
+    lookups: u64,
+    lookahead_empty: bool,
+    trace: Vec<Step>,
+    read_hints: usize,
+    write_hints: usize,
+}
+
+fn packed_poll(capacity: usize, chunks: &[Chunk]) -> Packed {
+    use crate::storage::prefetch::{READ_HINTS, WRITE_HINTS};
+    let mut storage = storage_windowed(capacity, 8);
+    storage.install_hasher(crate::index::KeyHasher::with_seam(hashed_into_one_bucket));
+    let routed = |name| {
+        let route = storage
+            .route(&super::owner_tests::key(name))
+            .expect("a route");
+        (route.shard(), route.bucket(), route.tag())
+    };
+    assert_eq!(
+        [7, 8].map(routed),
+        [routed(1); 2],
+        "premise: the forged frames' keys share the published key's bucket and tag"
+    );
+    let mut seen = None;
+    let principals = &super::owner_tests::PRINCIPALS;
+    scene_over(storage, config(8), principals, |mut scene| {
+        let frames: Vec<Vec<u8>> = chunks
+            .iter()
+            .zip(0u16..)
+            .map(|(chunk, slot)| {
+                let (name, fails_parse, fails_tag) = match *chunk {
+                    Chunk::Hit => (1, false, false),
+                    Chunk::Forged(name) => (name, false, true),
+                    Chunk::Unparsed(name) => (name, true, false),
+                };
+                let get = scene.get(0, request(slot, 1), name);
+                let mut frame = scene.sealed(0, &get, &[], |encoded| {
+                    if fails_parse {
+                        encoded[0] ^= 1;
+                    }
+                });
+                if fails_tag {
+                    *frame.last_mut().expect("a tag") ^= 1;
+                }
+                frame
+            })
+            .collect();
+        inject_packed(&mut scene, 0, &frames);
+        let lookups = scene.owner.lookups();
+        TRACE.with(|trace| trace.borrow_mut().clear());
+        trace_pins();
+        READ_HINTS.with(|count| count.set(0));
+        WRITE_HINTS.with(|count| count.set(0));
+        scene.polls(1);
+        INTERPOSE.with(|hook| hook.take());
+        let dropped = scene.owner.report().packed_dropped_by;
+        seen = Some(Packed {
+            windows: scene.owner.windows(),
+            unauthenticated: dropped[super::DropReason::Unauthenticated as usize],
+            malformed: dropped[super::DropReason::Malformed as usize],
+            lookups: scene.owner.lookups() - lookups,
+            lookahead_empty: scene.owner.preparation_is_empty(),
+            trace: TRACE.with(|trace| trace.take()),
+            read_hints: READ_HINTS.with(std::cell::Cell::get),
+            write_hints: WRITE_HINTS.with(std::cell::Cell::get),
+        });
+    });
+    seen.expect("the scene ran")
+}
+
 #[test]
 fn a_packed_frame_outside_every_window_is_prepared_alone() {
-    for (capacity, count, forged, formed) in [(3, 4, 1, windows(1, 3)), (1, 2, 2, windows(0, 0))] {
-        windowed(8, capacity, |mut scene| {
-            let mut frames: Vec<Vec<u8>> = (0..count as u16)
-                .map(|slot| {
-                    let get = scene.get(0, request(slot, 1), 1);
-                    scene.sealed(0, &get, &[], |_| {})
-                })
-                .collect();
-            for frame in frames.iter_mut().rev().take(forged) {
-                *frame.last_mut().expect("a header") ^= 1;
-            }
-            inject_packed(&mut scene, 0, &frames);
-            let lookups = scene.owner.lookups();
-            derivations();
-            scene.polls(1);
-            let unauthenticated = super::DropReason::Unauthenticated as usize;
-            let at = format!("capacity {capacity}");
-            assert_eq!(scene.owner.windows(), formed, "{at}");
-            assert_eq!(
-                scene.owner.report().packed_dropped_by[unauthenticated],
+    use Chunk::{Forged, Hit, Unparsed};
+    use Step::{Hashed, Pinned};
+    let hit = Hashed(super::owner_tests::key(1));
+    let own = |name| Hashed(super::owner_tests::key(name));
+    let rows = [
+        (
+            "the fourth frame behind a window of three",
+            3,
+            vec![Hit, Hit, Hit, Forged(7)],
+            windows(1, 3),
+            vec![hit, hit, hit, Pinned, Pinned, Pinned, own(7)],
+        ),
+        (
+            "two frames under a capacity that forms no window",
+            1,
+            vec![Forged(7), Forged(8)],
+            windows(0, 0),
+            vec![own(7), own(8)],
+        ),
+        (
+            "a frame the window's scan parsed and kept before its neighbour failed the parse",
+            2,
+            vec![Forged(7), Unparsed(8)],
+            windows(0, 0),
+            vec![own(7)],
+        ),
+    ];
+    for (row, capacity, chunks, formed, trace) in rows {
+        let at = format!("{row}, capacity {capacity}");
+        let hits = chunks.iter().filter(|chunk| **chunk == Hit).count();
+        let forged = chunks
+            .iter()
+            .filter(|chunk| matches!(chunk, Forged(_)))
+            .count();
+        let seen = packed_poll(capacity, &chunks);
+        assert_eq!(
+            (
+                seen.windows,
+                seen.unauthenticated,
+                seen.malformed,
+                seen.lookups,
+                seen.lookahead_empty,
+                &seen.trace,
+            ),
+            (
+                formed,
                 forged as u64,
-                "{at}"
-            );
-            assert_eq!(
-                scene.owner.lookups() - lookups,
-                (count - forged) as u64,
-                "{at}"
-            );
-            assert_eq!(
-                derivations(),
-                count,
-                "a forged frame reaches no lookup, so its own preparation hashed its key: {at}"
-            );
-            assert!(scene.owner.preparation_is_empty(), "{at}");
-        });
+                (chunks.len() - hits - forged) as u64,
+                hits as u64,
+                true,
+                &trace,
+            ),
+            "each forged frame's own key is hashed once, behind the window's lookups: {at}"
+        );
+        let matched: Vec<Chunk> = chunks
+            .iter()
+            .map(|chunk| match *chunk {
+                Forged(name) => Unparsed(name),
+                kept => kept,
+            })
+            .collect();
+        let control = packed_poll(capacity, &matched);
+        let mut verified = trace.clone();
+        verified.retain(|step| [hit, Pinned].contains(step));
+        assert_eq!(
+            (
+                control.windows,
+                control.unauthenticated,
+                control.malformed,
+                control.lookups,
+                &control.trace,
+                control.lookahead_empty,
+            ),
+            (
+                formed,
+                0,
+                (chunks.len() - hits) as u64,
+                hits as u64,
+                &verified,
+                true,
+            ),
+            "premise: the control's chunks fail the parse where the forged frames stand, {at}"
+        );
+        assert_eq!(
+            (seen.read_hints, seen.write_hints),
+            (control.read_hints + 3 * forged, control.write_hints),
+            "a forged frame takes three read hints and no write hint over a chunk that fails \
+             the parse: {at}"
+        );
     }
 }
 
