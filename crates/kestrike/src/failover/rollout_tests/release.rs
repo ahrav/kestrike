@@ -856,6 +856,72 @@ fn a_rollback_between_the_end_its_pair_held_and_the_floor_is_refused_and_one_at_
 }
 
 #[test]
+fn a_successor_whose_clock_stands_below_the_marks_it_took_installs_no_rollback_of_any_release() {
+    let halted = Some(Reason::StoreRegression);
+    let ahead_us = 72 * HOUR_US;
+    let mut world = World::new();
+    world.inputs.operator = true;
+    let mut gate = bounded(LIFE_US);
+    let early = world.now_us + STEP_US + HOUR_US;
+    let old = back(release(1, NEW), granted(A, NEW, early));
+    let shown = run(&mut gate, &mut world, vec![old.clone()], 1, World::complete);
+    assert_eq!(shown.decisions, [Decision::Accepted]);
+    world.later(ahead_us);
+    let base = world.now_us + HOUR_US;
+    for id in 2..=10 {
+        let command = back(release(id, NEW), granted(A, NEW, base + id));
+        let shown = run(&mut gate, &mut world, vec![command], 1, World::complete);
+        assert_eq!(shown.decisions, [Decision::Accepted], "release {id}");
+    }
+    world.inputs.store_alarm = true;
+    let alarmed = run(&mut gate, &mut world, vec![], 1, World::complete);
+    assert_eq!(alarmed.last(), (State::Halted, halted));
+    world.inputs.store_alarm = false;
+
+    world.now_us -= ahead_us;
+    let successor = successor_of(&gate, world.now_us);
+    let longest = world.now_us + STEP_US + LIFE_US;
+    assert!(early < longest && longest < base);
+    let held = Some((10, base + 10));
+    let refused = Decision::Refused(Reason::Authorization);
+    let rows = [
+        (
+            "a pair the list holds, at the longest life",
+            back(release(3, NEW), granted(A, NEW, longest)),
+        ),
+        (
+            "a pair the gate never installed, at the longest life",
+            back(release(11, NEW), granted(A, NEW, longest)),
+        ),
+        (
+            "the earlier loop's first rollback, whose end reads current on this clock",
+            old,
+        ),
+    ];
+    for (name, command) in rows {
+        let (mut successor, mut world) = (successor.clone(), world.clone());
+        let shown = run(
+            &mut successor,
+            &mut world,
+            vec![command],
+            1,
+            World::complete,
+        );
+        let read = (shown.decisions, successor.halt(), installed_of(&successor));
+        assert_eq!(read, (vec![refused], halted, held), "{name}");
+    }
+    let (mut successor, mut world) = (successor, world);
+    let batch = vec![
+        Command::Resume,
+        under(release(11, NEW), granted(A, NEW, longest)),
+    ];
+    let shown = run(&mut successor, &mut world, batch, 1, World::complete);
+    let read = (shown.decisions, successor.halt(), installed_of(&successor));
+    let installed = (vec![Decision::Accepted; 2], None, Some((11, longest)));
+    assert_eq!(read, installed, "a resume and a start in one batch");
+}
+
+#[test]
 fn the_install_of_a_ninth_pair_leaves_the_lowest_mark_as_a_floor_for_every_pair_the_list_lacks() {
     let (mut gate, mut world) = (bounded(LIFE_US), World::new());
     world.inputs.operator = true;

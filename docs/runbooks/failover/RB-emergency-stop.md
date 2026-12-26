@@ -155,7 +155,7 @@ abandoned action is accounted for.
   call for a tick whose `observed_us` reads at or above `until_us`, kept by the loop's caller:
   `TBD - BLOCKS EXECUTION` (`ZoneLoop::actuate` has no production caller on this tree). The abandons below wait
   for no such proof: `observed_us` at or above the `until_us` of the authorization the gate holds, in a document
-  of that authorization's run of the loop, proves the end. On a gate that took its wave at a rebuild and has installed no `Start` or `Rollback` of it since, the held `until_us` stands on the earlier gate's clock: the wave is lapsed from that rebuild (`Gate::parted`), and the controller's record of the rebuild's success with no such install behind it proves the end. The gate
+  of that authorization's run of the loop, proves the end. On a gate that took its wave at a rebuild and on which no command has installed an authorization since, the held `until_us` stands on the earlier gate's clock: the wave is lapsed from that rebuild (`Gate::parted`), and the controller's record of the rebuild's success with no install behind it, of any release or color, proves the end. The gate
   reads `Held` with reason `Authorization` only when nothing earlier masks it: a latched `Halted`, another `Held`
   reason or `Done` can show instead; do not send `Resume` to reveal the reason. An unreleased handoff that resumed
   in place masks it too while it waits for its one retry: `Gate::advance` runs `Gate::retry` ahead of its
