@@ -49,8 +49,6 @@ pub trait Exchange {
         keys.iter().map(|key| self.get(key)).collect()
     }
 
-    /// The write's conditional call: the `ver` it committed, taken from the store's reply, `ReturnValues = ALL_OLD`
-    /// with the old item's `ver + 1`, or 1 when the reply carries no old item.
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault>;
 
     /// `write_all` applies [`Exchange::write`] to each element and returns the results in input order. An

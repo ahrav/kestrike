@@ -9,12 +9,11 @@
 //!   type tag of the type above, `pk` is the requested key, `ver` is a
 //!   positive canonical decimal, `val` decodes to at most `ITEM_LIMIT`
 //!   bytes and `wid` decodes to 16 bytes.
-//! - An HTTP 200 is a success when its body is one JSON object without
-//!   `__type` and without another action's result member, and either holds
-//!   the action's member (`Item` for `GetItem`, `Attributes` for `PutItem`)
-//!   as a stored item for the requested key or is the empty object. A
-//!   write's committed version is the old item's `ver + 1` from
-//!   `ReturnValues = ALL_OLD`, or 1 when the reply is empty. An HTTP 4xx
+//! - An HTTP 200 success requires a single JSON object. A `__type` member
+//!   or another action's result member invalidates the response. For
+//!   `GetItem`, an empty object signals a miss; otherwise, `Item` must
+//!   contain a stored item for the requested key. For `PutItem`, HTTP 200
+//!   with an empty JSON object signals success. An HTTP 4xx
 //!   whose whole body parses as JSON with a `__type` of at most `CODE_MAX`
 //!   visible ASCII characters is `Fault::Error` with that code. A call that
 //!   `Client::send` ended at `Stage::Credentials` or `Stage::Connect`, before
@@ -305,8 +304,8 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     /// value budget, or that finds every write-ID count used returns
     /// `Fault::Error("ValidationException")` without sending.
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault> {
-        let body = self.put(key, write)?;
-        committed(&self.faults, self.client.send(&put_call(&body)), key)
+        let (version, body) = self.put(key, write)?;
+        committed(&self.faults, self.client.send(&put_call(&body)), version)
     }
 
     fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
@@ -333,29 +332,27 @@ impl<W: Wire, C: Clock> Table<W, C> {
     }
 
     fn write_group(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
-        let bodies: Vec<_> = writes
+        let puts: Vec<_> = writes
             .iter()
             .map(|(key, write)| self.put(key, write))
             .collect();
-        let calls: Vec<Call<'_>> = bodies
+        let calls: Vec<Call<'_>> = puts
             .iter()
-            .filter_map(|body| body.as_deref().ok())
-            .map(put_call)
+            .filter_map(|put| put.as_ref().ok())
+            .map(|(_, body)| put_call(body))
             .collect();
         let mut sent = self.client.send_all(&calls).into_iter();
-        writes
-            .iter()
-            .zip(&bodies)
-            .map(|((key, _), body)| {
-                body.as_ref().map_err(Clone::clone)?;
+        puts.iter()
+            .map(|put| {
+                let (version, _) = put.as_ref().map_err(Clone::clone)?;
                 sent.next().map_or(Err(Fault::Transport), |reply| {
-                    committed(&self.faults, reply, key)
+                    committed(&self.faults, reply, *version)
                 })
             })
             .collect()
     }
 
-    fn put(&mut self, key: &str, write: &Write) -> Result<Vec<u8>, Fault> {
+    fn put(&mut self, key: &str, write: &Write) -> Result<(Version, Vec<u8>), Fault> {
         let (value, version, condition, values) = match write {
             Write::Create(value) => (
                 value,
@@ -385,12 +382,11 @@ impl<W: Wire, C: Clock> Table<W, C> {
                 "wid": { "B": STANDARD.encode(wid) },
             },
             "ConditionExpression": condition,
-            "ReturnValues": "ALL_OLD",
         });
         if let Some(values) = values {
             request["ExpressionAttributeValues"] = values;
         }
-        Ok(request.to_string().into_bytes())
+        Ok((version, request.to_string().into_bytes()))
     }
 }
 
@@ -415,7 +411,11 @@ fn get_call(body: &[u8]) -> Call<'_> {
 fn got(faults: &Faults, reply: Result<Reply, CallFault>, key: &str) -> Result<Option<Item>, Fault> {
     let reply = reply.map_err(|fault| faults.counted(Failure::Call(fault)))?;
     let reply = parsed(&reply, "Item")?;
-    member(&reply, "Item", key)
+    match reply.get("Item") {
+        Some(item) => stored(item, key).map(Some).ok_or(Fault::Transport),
+        None if reply.is_empty() => Ok(None),
+        None => Err(Fault::Transport),
+    }
 }
 
 fn put_call(body: &[u8]) -> Call<'_> {
@@ -429,13 +429,13 @@ fn put_call(body: &[u8]) -> Call<'_> {
 fn committed(
     faults: &Faults,
     reply: Result<Reply, CallFault>,
-    key: &str,
+    version: Version,
 ) -> Result<Version, Fault> {
     let reply = reply.map_err(|fault| faults.counted(Failure::Call(fault)))?;
-    let reply = parsed(&reply, "Attributes")?;
-    match member(&reply, "Attributes", key)? {
-        Some(old) => old.version.next().ok_or(Fault::Transport),
-        None => Ok(Version::FIRST),
+    if answer(&reply)?.is_empty() {
+        Ok(version)
+    } else {
+        Err(Fault::Transport)
     }
 }
 
@@ -490,17 +490,6 @@ fn answer(reply: &Reply) -> Result<Map<String, Value>, Failure> {
         (400..=499, Some(Value::String(code))) if well_formed(&code) => Err(Failure::Code(code)),
         (500..=599, Some(Value::String(code))) if well_formed(&code) => Err(Failure::Server(code)),
         _ => Err(Failure::Unparsed),
-    }
-}
-
-/// The success rule shared by `get` and `write`: the reply's member `name`
-/// as a stored item for `key`, or `None` when the reply is the empty
-/// object. Any other reply is `Fault::Transport`.
-fn member(reply: &Map<String, Value>, name: &str, key: &str) -> Result<Option<Item>, Fault> {
-    match reply.get(name) {
-        Some(item) => stored(item, key).map(Some).ok_or(Fault::Transport),
-        None if reply.is_empty() => Ok(None),
-        None => Err(Fault::Transport),
     }
 }
 

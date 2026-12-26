@@ -17,16 +17,16 @@
 //!   the journal keeps the file open for the later lines. A short write
 //!   followed by an error leaves a partial last line, which the checker
 //!   refuses to parse.
-//! - A line is `ok` when `Table` accepts the reply: an HTTP 200 JSON object
-//!   without `__type` and without another action's result member, which is
-//!   empty or holds the action's member as a stored item for the line's key
-//!   (`Item` for a read, `Attributes`, the old item, for a write). A stored
+//! - A line is `ok` when `Table` accepts the reply. An HTTP 200 success
+//!   requires a single JSON object. A `__type` member or another action's
+//!   result member invalidates the response. For a read, an empty object
+//!   signals a miss; otherwise, `Item` must contain a stored item for the
+//!   line's key. A stored
 //!   item gives each of `pk`, `ver`, `val` and `wid` one type tag, a
 //!   positive canonical `ver`, a base64 `val` of at most `ITEM_LIMIT` bytes
-//!   and a 16-byte `wid`, and a write's old `ver` is below `u64::MAX`. An
+//!   and a 16-byte `wid`. An
 //!   `ok` read records the item's `ver` and `wid`, neither for an absent
-//!   item. An `ok` write records as `reported` the version `Table` takes
-//!   from the reply: the old `ver + 1`, or 1 for an empty reply.
+//!   item. For a write, HTTP 200 with an empty JSON object signals success.
 //! - A line reaches its file when its send returns, or when the journal
 //!   drops, as `unknown` with the code `PENDING` and `complete` stamped at
 //!   the drop. A process killed between the two loses the pending line. A
@@ -340,35 +340,26 @@ enum Accepted {
     Absent,
     /// A read's item: its `ver` and hex `wid`.
     Item(u64, String),
-    /// A write's committed version as `Table` takes it from the reply.
-    Committed(u64),
+    Committed,
 }
 
 /// How `Table` reads the HTTP 200 object `body` for `line`: `None` when it
 /// refuses the reply.
 fn accepted(line: &Line, body: &Line) -> Option<Accepted> {
-    let read = line["op"] == "read";
-    let member = if read { "Item" } else { "Attributes" };
-    if ["Table", "Item", "Attributes"]
+    if line["op"] != "read" {
+        return body.is_empty().then_some(Accepted::Committed);
+    }
+    if ["Table", "Attributes"]
         .iter()
-        .any(|other| *other != member && body.contains_key(*other))
+        .any(|other| body.contains_key(*other))
     {
         return None;
     }
-    let Some(item) = body.get(member) else {
-        let absent = if read {
-            Accepted::Absent
-        } else {
-            Accepted::Committed(1)
-        };
-        return body.is_empty().then_some(absent);
+    let Some(item) = body.get("Item") else {
+        return body.is_empty().then_some(Accepted::Absent);
     };
     let (ver, wid) = stored(item, &line["key"])?;
-    if read {
-        Some(Accepted::Item(ver, wid))
-    } else {
-        ver.checked_add(1).map(Accepted::Committed)
-    }
+    Some(Accepted::Item(ver, wid))
 }
 
 fn complete(line: &mut Line, result: &Result<Reply, Lost>, done: u64) {
@@ -390,13 +381,10 @@ fn complete(line: &mut Line, result: &Result<Reply, Lost>, done: u64) {
             Some(accepted) => {
                 line.insert("outcome".into(), json!("ok"));
                 match accepted {
-                    Accepted::Absent => {}
+                    Accepted::Absent | Accepted::Committed => {}
                     Accepted::Item(ver, wid) => {
                         line.insert("ver".into(), json!(ver));
                         line.insert("wid".into(), json!(wid));
-                    }
-                    Accepted::Committed(ver) => {
-                        line.insert("reported".into(), json!(ver));
                     }
                 }
             }
@@ -1910,27 +1898,23 @@ fn the_recorder_reads_its_fields_from_the_request_and_reply_bytes() {
             }),
             json!(["unknown", "lost Exchange TimedOut"]),
         ),
-        (&write, reply(200, "{}"), json!(["ok", "", 1])),
+        (&write, reply(200, "{}"), json!(["ok", ""])),
         (
             &write,
             reply(200, &found("Attributes", json!({ "ver": { "N": "7" } }))),
-            json!(["ok", "", 8]),
+            refused.clone(),
         ),
         (
             &write,
             reply(200, &found("Attributes", json!({ "ver": { "N": "9" } }))),
-            json!(["ok", "", 10]),
-        ),
-        (
-            &write,
-            reply(200, &found("Attributes", json!({ "ver": { "N": "8" } }))),
-            json!(["ok", "", 9]),
+            refused.clone(),
         ),
         (
             &write,
             reply(200, &found("Attributes", json!({ "ver": { "N": "6" } }))),
-            json!(["ok", "", 7]),
+            refused.clone(),
         ),
+        (&write, reply(200, r#"{"Other":1}"#), refused.clone()),
         (
             &write,
             reply(
@@ -2022,9 +2006,7 @@ fn the_recorder_reads_its_fields_from_the_request_and_reply_bytes() {
         if line.contains_key("ver") {
             found.extend([line["ver"].clone(), line["wid"].clone()]);
         }
-        if let Some(reported) = line.get("reported") {
-            found.push(reported.clone());
-        }
+        assert_eq!(line.get("reported"), None, "{result:?}");
         assert_eq!(Value::Array(found), expected, "{result:?}");
         assert_eq!(line["complete"], 42);
         if base["op"] == "cas" {
@@ -2199,35 +2181,12 @@ fn the_journal_outcome_is_ok_exactly_when_the_table_accepts_the_reply() {
                 "{status} {body}: {got:?}"
             );
             accepted.insert(("write", got.is_ok()));
-            if let Ok(version) = got {
-                assert_eq!(line["reported"], json!(version.get()), "{body}");
+            if got.is_ok() {
+                assert_eq!((status, body.as_str()), (200, "{}"));
             }
         }
     }
     assert_eq!(accepted.len(), 4, "accepted and refused reads and writes");
-    // The reported version follows the reply's old item wherever its
-    // version lies against the expected one.
-    let expect = 7;
-    let write = Write::Exact {
-        expect: Version::new(expect).unwrap(),
-        value: Vec::new(),
-    };
-    for old in [1, expect - 1, expect, expect + 1, expect + 2] {
-        fake.plant(Plant::Reply {
-            apply: false,
-            status: 200,
-            body: json!({ "Attributes": with("ver", json!({ "N": old.to_string() })) }).to_string(),
-        });
-        let before = bench.journal.len();
-        let got = table.write(&key, &write).map(Version::get);
-        assert_eq!(got, Ok(old + 1));
-        let line = bench.journal.line(before).unwrap();
-        assert_eq!(
-            (&line["outcome"], &line["reported"], &line["expect"]),
-            (&json!("ok"), &json!(old + 1), &json!(expect)),
-            "an old item at version {old}"
-        );
-    }
     drop((table, bench));
     std::fs::remove_dir_all(&dir).unwrap();
 }
