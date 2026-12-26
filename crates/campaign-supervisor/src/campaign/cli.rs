@@ -165,33 +165,32 @@ impl Args {
                 rest = next;
                 continue;
             }
-            let (value, next) = next
-                .split_first()
-                .ok_or_else(|| Error::Rejected("each option requires a value".into()))?;
-            let pair = [key, value];
-            rest = next;
-            if pair[1].is_empty() {
-                return Err(Error::Rejected(
-                    "each option requires a nonempty value".into(),
-                ));
-            }
-            let key = pair[0]
+            let key = key
                 .to_str()
                 .ok_or_else(|| Error::Rejected("option must be ASCII".into()))?;
-            if key == "--set" && keys.contains(&key) {
+            if !keys.contains(&key) {
+                return Err(Error::Rejected(format!("unknown option {key}")));
+            }
+            let (value, next) = next
+                .split_first()
+                .ok_or_else(|| Error::Rejected(format!("{key} requires a value")))?;
+            rest = next;
+            if value.is_empty() {
+                return Err(Error::Rejected(format!("{key} requires a nonempty value")));
+            }
+            if key == "--set" {
                 parsed.settings.push(
-                    pair[1]
+                    value
                         .to_str()
                         .ok_or_else(|| Error::Rejected("setting must be ASCII".into()))?
                         .to_owned(),
                 );
-            } else if !keys.contains(&key)
-                || parsed
-                    .values
-                    .insert(key.to_owned(), pair[1].to_owned())
-                    .is_some()
+            } else if parsed
+                .values
+                .insert(key.to_owned(), value.to_owned())
+                .is_some()
             {
-                return Err(Error::Rejected(format!("unknown or repeated option {key}")));
+                return Err(Error::Rejected(format!("repeated option {key}")));
             }
         }
         Ok(parsed)
@@ -206,11 +205,18 @@ impl Args {
             .to_str()
             .ok_or_else(|| Error::Rejected(format!("{key} must be ASCII")))
     }
-    fn number(&self, key: &str, default: u64) -> Result<u64, Error> {
+    /// The count `key` is given, or `None` where the line holds no `key`.
+    fn count(&self, key: &str) -> Result<Option<u64>, Error> {
         self.values
             .get(key)
-            .map(|v| decimal(v.to_str().unwrap_or(""), true))
-            .unwrap_or(Ok(default))
+            .map(|given| {
+                decimal(given.to_str().unwrap_or(""), true)
+                    .map_err(|takes| outside(key, given.to_string_lossy(), takes))
+            })
+            .transpose()
+    }
+    fn number(&self, key: &str, default: u64) -> Result<u64, Error> {
+        Ok(self.count(key)?.unwrap_or(default))
     }
     fn settings(&self, canonical: bool) -> Result<BTreeMap<crate::record::Text, u64>, Error> {
         self.settings
@@ -218,27 +224,36 @@ impl Args {
             .map(|setting| {
                 let (key, value) = setting
                     .split_once('=')
-                    .ok_or_else(|| Error::Rejected("setting requires KEY=COUNT".into()))?;
+                    .ok_or_else(|| outside("--set", setting, "KEY=COUNT"))?;
                 if key == "root" {
                     return Err(Error::Rejected(format!(
                         "--set {setting} is refused: a run's root is its seed, which admission derives"
                     )));
                 }
-                Ok((text(key)?, decimal(value, canonical)?))
+                let count = decimal(value, canonical)
+                    .map_err(|takes| outside("--set", setting, takes))?;
+                Ok((text(key)?, count))
             })
             .collect()
     }
 }
 
-fn decimal(value: &str, canonical: bool) -> Result<u64, Error> {
+/// The count `value` writes in decimal digits, with no leading zero where
+/// it is `canonical`.
+///
+/// # Errors
+///
+/// What a count takes, for [`outside`] to name beside its option, where
+/// `value` writes none.
+fn decimal(value: &str, canonical: bool) -> Result<u64, &'static str> {
     if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(Error::Rejected("count must be unsigned decimal".into()));
+        return Err("an unsigned decimal count");
     }
     let count = value
         .parse::<u64>()
-        .map_err(|e| Error::Rejected(e.to_string()))?;
+        .map_err(|_| "a count up to 18446744073709551615")?;
     if canonical && value != count.to_string() {
-        return Err(Error::Rejected("count must be canonical decimal".into()));
+        return Err("a count with no leading zero");
     }
     Ok(count)
 }
@@ -550,7 +565,8 @@ fn fuzz_campaign(command: &str, args: &Args) -> Result<serde_json::Value, Error>
             .ok_or_else(|| Error::Rejected("the root holds no fuzz run".into()));
     }
     let archive = rooted(args.required("--archive")?)?;
-    let seconds = decimal(args.string("--for")?, true)?;
+    args.required("--for")?;
+    let seconds = args.number("--for", 0)?;
     let workers = args.number("--workers", 1)?;
     let memory = args.number("--memory", fuzz::MEMORY)?;
     let processes = args.number("--processes", 64)?;
@@ -806,11 +822,7 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
                     .get("--for")
                     .map(|v| window(v.to_str().unwrap_or("")))
                     .transpose()?,
-                max_attempts: args
-                    .values
-                    .get("--max-attempts")
-                    .map(|v| decimal(v.to_str().unwrap_or(""), true))
-                    .transpose()?,
+                max_attempts: args.count("--max-attempts")?,
                 poll: duration("--poll")?.unwrap_or(Duration::from_millis(50)),
                 kill_wait: duration("--kill-wait")?.unwrap_or(Duration::from_secs(5)),
             }

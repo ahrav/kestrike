@@ -23,9 +23,15 @@ outside its option's range is refused with a line that names the option
 and the value, as in
 `--workers 0 is refused: it takes 1 to 1024 workers`; a count of another
 command that lies outside its range, as `admit --attempts 0` or a
-`--watchdog` above 86400, is refused with a text of its own; a value that does
-not parse as a count or a number of seconds is refused with a line that
-names no option.
+`--watchdog` above 86400, is refused with a text of its own. A value that
+writes no count is refused with a line that names the option and the
+value, as in `--memory 1G is refused: it takes an unsigned decimal count`
+or `--set restarts=2O is refused: it takes an unsigned decimal count`; a
+value that writes no number of seconds is refused with a line that names
+the value and no option. An option the command does not take, a word
+where an option belongs included, is refused as `unknown option` with the
+word, an option given twice as `repeated option` with it, and an option
+with no word behind it as in `--state requires a value`.
 
 ## Host requirements
 

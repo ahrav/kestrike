@@ -455,8 +455,73 @@ fn sweep_status_prints_the_summary_lines_under_its_flag_alone() {
     ));
     assert!(matches!(
         execute("sweep", &words(&case.root, &["--summary"])),
-        Err(Error::Rejected(reason)) if reason == "each option requires a value"
+        Err(Error::Rejected(reason)) if reason == "unknown option --summary"
     ));
+}
+
+/// A refused command line names the word to correct: the option that is
+/// unknown, given twice or left without its value, and the option and the
+/// value of a count that writes none. Each line is refused before the
+/// command reads its root or its state. One text for every such word, as
+/// `each option requires a value` or `count must be unsigned decimal`,
+/// fails a row, and so does a text that names another word of the line.
+#[test]
+fn a_refused_option_or_count_names_its_word() {
+    let case = Case::new();
+    let state = case.root.join("state");
+    let state = state.to_str().unwrap();
+    for (line, reason) in [
+        (vec![state], format!("unknown option {state}")),
+        (vec!["--stat", state], "unknown option --stat".to_owned()),
+        (vec!["--state"], "--state requires a value".to_owned()),
+        (
+            vec!["--state", ""],
+            "--state requires a nonempty value".to_owned(),
+        ),
+        (
+            vec!["--state", state, "--state", state],
+            "repeated option --state".to_owned(),
+        ),
+    ] {
+        let words: Vec<OsString> = line.into_iter().map(OsString::from).collect();
+        let ran = execute("status", &words);
+        assert!(
+            matches!(&ran, Err(Error::Rejected(found)) if *found == reason),
+            "{reason}: {:?}",
+            ran.as_ref().err()
+        );
+    }
+    for (key, value, takes) in [
+        ("--memory", "1G", "an unsigned decimal count"),
+        ("--workers", "04", "a count with no leading zero"),
+        (
+            "--processes",
+            "18446744073709551616",
+            "a count up to 18446744073709551615",
+        ),
+        ("--set", "restarts=2O", "an unsigned decimal count"),
+        ("--set", "restarts=", "an unsigned decimal count"),
+        ("--set", "restarts", "KEY=COUNT"),
+    ] {
+        let reason = format!("{key} {value} is refused: it takes {takes}");
+        let swept = swept(&case, &[("--profiles", "upload"), (key, value)]);
+        assert!(
+            matches!(&swept, Err(Error::Rejected(found)) if *found == reason),
+            "{reason}: {swept:?}"
+        );
+    }
+    assert!(!case.root.join("sweep").exists());
+    let words: Vec<OsString> = ["--root", state, "--archive", state, "--for", "1m"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    let fuzzed = execute("fuzz", &words);
+    let reason = "--for 1m is refused: it takes an unsigned decimal count";
+    assert!(
+        matches!(&fuzzed, Err(Error::Rejected(found)) if found == reason),
+        "{:?}",
+        fuzzed.as_ref().err()
+    );
 }
 
 /// The option keys each command's parser takes, written out by hand from
