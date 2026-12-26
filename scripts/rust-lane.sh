@@ -378,6 +378,7 @@ unset COPY_PID
 # The lane exits 125 where that wait returns 125 and 143 after every other stop; exit.txt holds 143 in both.
 # Under `noclobber`, the handler writes 143 to `exit.txt` only if `rm -f` succeeds. If the removal or the write
 # fails, the handler continues the stop and reports the cause on stderr after it has reaped the tool.
+# Where `exit.txt` is a FIFO, the handler runs the same `rm -f` first, because `>` waits on a FIFO that no process reads.
 # Bash leaves a `wait` for a trapped signal by a jump out of its signal
 # handler, and where the kernel had just ended that `wait` with the tool's
 # exit, the jump drops the exit: the kernel has then reaped the tool, the
@@ -397,7 +398,7 @@ on_signal() {
   trap '' TERM INT
   if [ -n "${QUINT_UNCHECKED-}" ]; then
     :
-  elif [[ $- == *C* ]] && ! unwritten=$(set +h; command -p rm -f -- "$EVIDENCE/exit.txt" 2>&1); then
+  elif [[ $- == *C* || -p $EVIDENCE/exit.txt ]] && ! unwritten=$(set +h; command -p rm -f -- "$EVIDENCE/exit.txt" 2>&1); then
     said="rust-lane.sh: the lane could not unlink exit.txt in the evidence and wrote no 143 there: $unwritten"
   elif ! unwritten=$({ printf '143\n' > "$EVIDENCE/exit.txt"; } 2>&1); then
     said="rust-lane.sh: the lane could not create exit.txt in the evidence and wrote no 143 there: $unwritten"

@@ -6,8 +6,9 @@ use kestrike_tools::python::{hexdigest, repr_3_9};
 
 use super::fixture::{BUNDLED, Fixture, made, refusal_codes, replaced, success};
 use super::*;
-use crate::pre_push_checks::push::Run;
-use crate::restart::executable;
+use crate::chaos_receipt_replay::defaulted;
+use crate::pre_push_checks::push::{Run, signal};
+use crate::restart::{executable, shell_word};
 use crate::rust_lane::led_by;
 
 const MEASUREMENT: &str = "verification/qemu/measurement.json";
@@ -961,6 +962,46 @@ fn a_reference_provisioned_in_the_evidence_directory_stands_behind_the_lane() {
     success(&lane);
     refusal_codes(&credit, &[], "a reference in the evidence directory");
     assert_eq!(fx.lane.read("evidence/artifact-reference.json"), reference);
+    assert_eq!(private_copies(&fx), [] as [&str; 0]);
+}
+
+#[test]
+fn a_stop_during_provisioned_apart_replaces_a_fifo_at_exit_txt_with_a_file_that_holds_143() {
+    let fx = Fixture::new();
+    let (env, _, _) = setup(&fx, Case::Pass);
+    let exit = fx.lane.path("evidence/exit.txt");
+    made(exit.parent().expect("the record has a directory"));
+    let mut fifo = fx.lane.command("mkfifo");
+    fifo.arg(&exit);
+    success(&fx.lane.run(fifo));
+    let (judging, sent) = (fx.lane.path("judging"), fx.lane.path("sent"));
+    let launcher = fx.root.join("scripts/tool.sh");
+    let hook = format!(
+        "if [ \"$1 ${{2-}}\" = 'lane-read provisioned-apart' ]; then\n  : > {}\n  for _ in $(seq 600); do [ ! -e {} ] || break; sleep 0.1; done\nfi\nexec ",
+        shell_word(&judging),
+        shell_word(&sent),
+    );
+    replaced(
+        &launcher,
+        file(&launcher).replacen("exec ", &hook, 1).as_bytes(),
+    );
+    let mut command = fx.command(&["qemu"]);
+    command.envs(env.iter().cloned());
+    defaulted(&mut command, &[libc::SIGTERM]);
+    let child = fx.lane.start(command);
+    let begun = std::time::Instant::now();
+    while !judging.try_exists().unwrap() {
+        assert!(!child.ended(), "the lane ended ahead of its tool start");
+        assert!(begun.elapsed() < TWO_MINUTES, "the lane started no tool");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    signal(child.pid(), libc::SIGTERM);
+    fx.write("sent", "");
+    let (status, stdout, stderr) = child.wait(Duration::from_secs(60));
+    assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    let record = std::fs::symlink_metadata(&exit).expect("the exit record stands");
+    assert!(record.file_type().is_file(), "{:?}", record.file_type());
+    assert_eq!(fx.lane.read("evidence/exit.txt"), "143\n");
     assert_eq!(private_copies(&fx), [] as [&str; 0]);
 }
 
