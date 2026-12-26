@@ -680,8 +680,8 @@ fn identity<N: Native>(
 ///
 /// # Panics
 ///
-/// Where the attach refuses, the registration does not map or verify, the table stays unquiesced, or the stop or
-/// the teardown fails. A caller on a device aborts on such an unwind, since the controller may still be attached.
+/// Where the attach refuses, the registration does not map or verify, or the stop or the teardown fails. A caller
+/// on a device aborts on such an unwind, since the controller may still be attached.
 pub(super) fn hold<N: Native>(
     station: Station<'_, '_, '_>,
     metadata: &dyn Metadata,

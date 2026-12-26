@@ -20,8 +20,8 @@
 //! - WAITS-FOR-A-KILL: a kill run prints, behind its check, that the controller is attached and the process waits,
 //!   and then waits. On a device the wait never returns. Over a scripted layer it returns, and the run goes on to
 //!   its stop, so the scripted layer ends every run detached. A kill run whose verdict already failed at the
-//!   wait, by a counted command or a conversion that made a native call, does not wait: it stops, detaches and
-//!   fails, so no `waiting` line asks for a kill of a run that has already failed.
+//!   wait does not wait: it stops, detaches and fails, so no `waiting` line asks for a kill of a run that has
+//!   already failed.
 //! - ONE-REGISTRATION: the registration run is a standing attach under the state directory's records, as the
 //!   production attach makes it, and then one Register of the pair's key. Its seam admits one Get Features, the
 //!   attach's confirmation of the host identifier the library set inside the connect, and one Register; every
@@ -155,8 +155,8 @@ fn verdict(console: &mut Console<'_>, judged: Result<(), String>) -> Result<(), 
 ///
 /// # Panics
 ///
-/// Where the attach refuses, the registration does not map, verify or undo, the check refuses, or the stopped
-/// controller's detach is refused. A caller on a device aborts on such an unwind.
+/// Where the attach refuses, the registration does not undo, or the stopped controller's detach is refused. A
+/// caller on a device aborts on such an unwind.
 pub(super) fn withheld<'a, 'l, N: Native>(
     station: Station<'_, 'a, 'l>,
     found: &Found,
@@ -239,8 +239,8 @@ pub(super) fn withheld<'a, 'l, N: Native>(
             Handed::Driver(disk)
         }
     };
-    // A kill run waits only where its verdict still stands at the wait: one that already handed the seam a counted
-    // command, or whose conversion made a native call, goes on to its stop and fails behind its detach.
+    // A kill run waits only where its verdict still stands at the wait: any other goes on to its stop and fails
+    // behind its detach.
     let clean =
         checked.is_ok() && converted.is_ok() && seam::tally().judged(Counts::default()).is_ok();
     if end == End::Kill && clean {
@@ -316,8 +316,8 @@ pub(super) const REGISTRATION: Counts = Counts {
 ///
 /// # Panics
 ///
-/// Where the attach refuses, the registration does not map or verify, the table stays unquiesced, or the stop or
-/// the teardown fails. A caller on a device aborts on such an unwind.
+/// Where the attach refuses, the registration does not map or verify, or the stop or the teardown fails. A caller
+/// on a device aborts on such an unwind.
 pub(super) fn register<N: Native>(
     station: Station<'_, '_, '_>,
     found: &Found,
