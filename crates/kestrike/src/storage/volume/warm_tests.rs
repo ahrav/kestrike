@@ -2961,7 +2961,7 @@ fn a_checkpoint_row_that_no_writer_makes_is_omitted_as_a_sound_row_is_or_refused
                     refused(storage, volume, control, (outcome, before));
                 }
                 let warm = volume.recovery_record().warm;
-                (outcome, warm.cause, (warm.installed, warm.omitted))
+                (outcome, warm.cause, (warm.installed, warm.omitted, warm.expired))
             },
         )
     };
@@ -2976,13 +2976,17 @@ fn a_checkpoint_row_that_no_writer_makes_is_omitted_as_a_sound_row_is_or_refused
         entry.allocation &= !0xFFFF_FFFF;
         (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
     });
-    let open = |installed, omitted| (MetadataOutcome::Open, None, (installed, omitted));
+    let lapsed = edited(|entry| {
+        entry.allocation &= !0xFFFF_FFFF;
+        entry.deadline_ns = u64::from(entry.lifetime_ms) * 1_000_000 + 1;
+    });
+    let open = |installed, omitted| (MetadataOutcome::Open, None, (installed, omitted, 0));
     assert_eq!(
         ended(&malformed, &[]),
         (
             MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
             Some(Saved),
-            (0, 0)
+            (0, 0, 0)
         ),
         "a kept row of a malformed pair is refused at the conversion"
     );
@@ -3001,7 +3005,7 @@ fn a_checkpoint_row_that_no_writer_makes_is_omitted_as_a_sound_row_is_or_refused
         (
             MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
             Some(Saved),
-            (0, 0)
+            (0, 0, 0)
         ),
         "a kept row of the incarnation 0 with a present pair is refused at the conversion"
     );
@@ -3009,6 +3013,11 @@ fn a_checkpoint_row_that_no_writer_makes_is_omitted_as_a_sound_row_is_or_refused
         ended(&unissued, &[unissued[0].key]),
         open(1, 1),
         "a row of the incarnation 0 whose key the coverage holds is omitted as a sound covered row is"
+    );
+    assert_eq!(
+        ended(&lapsed, &[]),
+        (MetadataOutcome::Open, None, (1, 0, 1)),
+        "a row of the incarnation 0 whose own deadline ended is counted as a sound ended row is"
     );
     assert_eq!(
         ended(&written, &[]),
