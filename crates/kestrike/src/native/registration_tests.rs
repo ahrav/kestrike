@@ -179,16 +179,19 @@ impl Fake {
 
     fn no_iommu() -> Self {
         let fake = Self::iommu();
-        {
-            let mut s = fake.0.borrow_mut();
-            (s.iova, s.guest_iommu, s.no_iommu, s.physical) = (
-                IovaMode::Pa,
-                Some(false),
-                Some(true),
-                Some(64 * PAGE as u64),
-            );
-        }
+        fake.physical();
         fake
+    }
+
+    /// Puts this fake in the physical-address posture: no IOMMU, physical addresses as I/O addresses, and a physical address for every page.
+    pub(super) fn physical(&self) {
+        let mut s = self.0.borrow_mut();
+        (s.iova, s.guest_iommu, s.no_iommu, s.physical) = (
+            IovaMode::Pa,
+            Some(false),
+            Some(true),
+            Some(64 * PAGE as u64),
+        );
     }
 
     pub(super) fn fail(&self, call: Call, code: i32) -> &Self {

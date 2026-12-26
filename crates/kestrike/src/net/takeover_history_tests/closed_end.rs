@@ -32,6 +32,8 @@ use crate::storage::warm_sim::{Manifest, block_unit, layout, manifest};
 /// `END` is the certified end of C's suffix, and `BLOCKS` its reserved end.
 const END: u64 = 1;
 const BLOCKS: u64 = 4;
+/// D's suffix reserves `LATER_BLOCKS` blocks behind C's.
+const LATER_BLOCKS: u64 = 2;
 
 /// The objects of A's checkpoint: C replaces the first and invalidates the second.
 const CUT: u8 = 4;
@@ -270,7 +272,9 @@ impl Arm {
     /// The record's ancestry the judged start reads, as `(certified, end)` of each suffix.
     fn recorded(self) -> &'static [(u64, u64)] {
         match self.behind {
-            Behind::Warm | Behind::Cold | Behind::Empty => &[(END, BLOCKS), (BLOCKS, BLOCKS + 2)],
+            Behind::Warm | Behind::Cold | Behind::Empty => {
+                &[(END, BLOCKS), (BLOCKS, BLOCKS + LATER_BLOCKS)]
+            }
             Behind::SameSession => &[(END, BLOCKS + 2)],
             Behind::Held | Behind::NoSuffix | Behind::Nothing => &[(END, BLOCKS)],
         }
@@ -328,7 +332,11 @@ impl Arm {
                 return None;
             }
             let ends = d.owner.certified().unwrap_or_default();
-            let opened = d.open_certifying(&world.records, &ends);
+            let bounds = SuffixBounds {
+                step: LATER_BLOCKS,
+                ..suffix_bounds()
+            };
+            let opened = d.open_suffix_over(&world.records, bounds, &ends);
             assert!(opened, "premise, {self:?}: D's suffix opens");
             if self.behind == Behind::Empty {
                 return None;
@@ -543,7 +551,6 @@ fn held(shown: &Shown, (blocks, disputed): (u64, u64)) -> Result<(), &'static st
 
 const PATHS: [Path; 2] = [Path::Restart, Path::Takeover];
 
-/// Maintenance buffers of two units put blocks 0 and 1 in one command.
 const TWO_BLOCKS: u32 = 2 * IO_UNIT as u32;
 
 /// Runs `judge` over each arm on each path and fails with every arm that `judge` refuses.
@@ -640,7 +647,7 @@ fn a_later_start_applies_no_block_a_deposed_owner_wrote_at_the_end_its_successor
                 reservation.rtype = if holds { 2 } else { 0 };
             };
             holds(world, false);
-            c.scripts_conflict = false;
+            (c.scripts_conflict, c.detaches) = (false, false);
             let before = world.unit(block_unit(END));
             let held = hold_to(c, REPLACED, 0);
             assert_eq!(held, Ok(true), "premise: C removes an object D serves");

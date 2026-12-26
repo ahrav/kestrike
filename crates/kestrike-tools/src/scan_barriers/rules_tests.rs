@@ -575,6 +575,78 @@ fn the_planted_failures_judge_fail_and_the_planted_shapes_malformed() {
 }
 
 #[test]
+fn a_site_s_least_count_is_an_integer_from_1_to_64_and_fewer_sufficient_words_fail_the_site() {
+    let sites = |least: &str| {
+        let text = format!(r#"[{{"site": "a", "symbol": "s", "order": "acquire"{least}}}]"#);
+        json::parse(&text).expect("the sites parse")
+    };
+    for least in [
+        r#", "least": 0"#,
+        r#", "least": 65"#,
+        r#", "least": -1"#,
+        r#", "least": "3""#,
+        r#", "least": 3.0"#,
+        r#", "least": null"#,
+        r#", "least": true"#,
+        r#", "least": [3]"#,
+    ] {
+        assert!(
+            matches!(declared(&sites(least)), Err(End::Refused(_))),
+            "{least}"
+        );
+    }
+    assert_eq!(declared(&sites("")).expect("declared")[0].least(), 1);
+    assert_eq!(
+        declared(&sites(r#", "least": 64"#)).expect("declared")[0].least(),
+        64
+    );
+    let declared_sites = declared(&sites(r#", "least": 3"#)).expect("declared");
+    let site = &declared_sites[0];
+    assert_eq!(site.least(), 3);
+    let judged = |words: &[&str]| {
+        let quoted: Vec<String> = words.iter().map(|word| format!("\"{word}\"")).collect();
+        let text = format!(
+            r#"{{"address": "0x1000", "size": {}, "calls": [], "words": [{}]}}"#,
+            4 * words.len(),
+            quoted.join(", ")
+        );
+        let entry = judge_site(site, &json::parse(&text).expect("the extent parses"))
+            .expect("the extent is judged");
+        let entry = object(&entry);
+        (
+            json::line(entry.get("verdict").expect("a verdict")),
+            json::line(entry.get("reason").expect("a reason")),
+        )
+    };
+    let (load, store, nop) = ("0xd50339bf", "0xd5033abf", "0xd503201f");
+    for (words, verdict, reason) in [
+        (&[nop, load, load, load][..], "\"pass\"", "null"),
+        (&[load, load, load, load][..], "\"pass\"", "null"),
+        (
+            &[nop, load, load][..],
+            "\"fail\"",
+            "\"2 acquire barriers among 2 DMB words, and 3 are asked\"",
+        ),
+        (
+            &[load, store, load][..],
+            "\"fail\"",
+            "\"2 acquire barriers among 3 DMB words, and 3 are asked\"",
+        ),
+        (
+            &[nop, store][..],
+            "\"fail\"",
+            "\"no acquire barrier among 1 DMB words\"",
+        ),
+    ] {
+        assert_eq!(
+            judged(words),
+            (verdict.to_owned(), reason.to_owned()),
+            "{words:?}"
+        );
+    }
+}
+
+#[test]
 fn judge_site_judges_a_record_with_no_default_for_a_false_one() {
     let declared_sites = default_sites();
     let begin = &declared_sites[0];

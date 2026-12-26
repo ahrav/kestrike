@@ -1,0 +1,135 @@
+{
+  "archive": "archive",
+  "archive_build_after": "da5fba743e08356fd020b416c2093dfd54dc0ab9ecddcb890f7ab8ff7c73d421",
+  "batch_s": 30,
+  "campaign": "upload-live-1225",
+  "campaign_binary": {
+    "path": "campaign",
+    "sha256": "b60e1b03c35aa4dd81d8de834515e08e95683b6ae5ca51ea82ec9964ddfc0746",
+    "sha256_after": "b60e1b03c35aa4dd81d8de834515e08e95683b6ae5ca51ea82ec9964ddfc0746",
+    "source_sha256_after": "b60e1b03c35aa4dd81d8de834515e08e95683b6ae5ca51ea82ec9964ddfc0746",
+    "staged": "roots/upload-live-1225.harness/campaign"
+  },
+  "cgroup_root": "campaign",
+  "commands": {
+    "confirm": [
+      "roots/upload-live-1225.harness/campaign",
+      "confirm",
+      "--root",
+      "roots/upload-live-1225",
+      "--archive",
+      "archive"
+    ],
+    "findings": [
+      "roots/upload-live-1225.harness/campaign",
+      "findings",
+      "--state",
+      "roots/upload-live-1225/confirm/state"
+    ],
+    "listing": [
+      "roots/upload-live-1225.harness/campaign",
+      "sim",
+      "capabilities",
+      "--archive",
+      "archive",
+      "--artifacts",
+      "roots/upload-live-1225.harness/listing"
+    ],
+    "sweep": [
+      "roots/upload-live-1225.harness/campaign",
+      "sweep",
+      "--root",
+      "roots/upload-live-1225",
+      "--archive",
+      "archive",
+      "--campaign",
+      "upload-live-1225",
+      "--profiles",
+      "upload",
+      "--workers",
+      "28",
+      "--batch",
+      "30",
+      "--for",
+      "120"
+    ],
+    "sweep-status": [
+      "roots/upload-live-1225.harness/campaign",
+      "sweep-status",
+      "--root",
+      "roots/upload-live-1225"
+    ]
+  },
+  "complete": true,
+  "confirm_dispatch": "queue_empty",
+  "confirm_exit": 0,
+  "constants": {
+    "checkpoint_bytes": 16777216,
+    "judge_wait_s": 600,
+    "ledger_bytes": 16777216,
+    "line_bytes": 16777216,
+    "output_bytes": 268435456,
+    "poll_s": 0.5,
+    "receipt_bytes": 16777216,
+    "stop_wait_s": 120
+  },
+  "counts": {},
+  "deadline_fired": false,
+  "deadline_s": 3600,
+  "defect": "",
+  "environment": [
+    "CAMPAIGN_CGROUP_ROOT",
+    "HOME",
+    "LANG",
+    "LOGNAME",
+    "PATH",
+    "TMPDIR",
+    "USER",
+    "XDG_RUNTIME_DIR"
+  ],
+  "error": null,
+  "findings_exit": 0,
+  "for_s": 120,
+  "harness": {
+    "chaos-run-scenario": "d97775b9d841318d1bd98fde189e63ebea49c081f9a7bd1807e52e115188e8a7"
+  },
+  "interpreter": "chaos-run-scenario 0.1.0",
+  "listing": {
+    "upload": {
+      "class": "live",
+      "cluster": false,
+      "fails": null
+    }
+  },
+  "listing_exit": 0,
+  "mode": "live",
+  "profiles": [
+    "upload"
+  ],
+  "restored": {
+    "archive_verified": true,
+    "cause": null,
+    "left_a_process": 0
+  },
+  "root": "roots/upload-live-1225",
+  "root_build": "da5fba743e08356fd020b416c2093dfd54dc0ab9ecddcb890f7ab8ff7c73d421",
+  "run_id": "upload-live-1225",
+  "runs": {
+    "upload": {
+      "first": 0,
+      "next": 2455547
+    }
+  },
+  "scenario": "ks-upload-no-fault",
+  "scenario_row": "eade41669d955c72d5fa1446311fe93d0a56e0ce07af267ca8cd06a033581d90",
+  "schema": 1,
+  "seconds": 124.825,
+  "signal": null,
+  "started": "2026-12-25T01:28:09Z",
+  "status_exit": 0,
+  "status_refusal": null,
+  "sweep_elapsed_s": 120.8,
+  "sweep_exit": 0,
+  "system_build": "da5fba743e08356fd020b416c2093dfd54dc0ab9ecddcb890f7ab8ff7c73d421",
+  "workers": 28
+}

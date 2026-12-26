@@ -216,8 +216,7 @@ pub(crate) enum Scenario {
     PlannedHandoff,
     /// The planned handoff of [`Scenario::PlannedHandoff`] with its target's attach ended inside the transfer: the
     /// duty store ends H5's live attach of the shard's volume just before the transfer write commits, and every host
-    /// agent's restart grace is [`HANDOFF_GRACE_ROUNDS`] rounds, so the parked target's silence drops its health bit
-    /// inside the run.
+    /// agent's restart grace is [`HANDOFF_GRACE_ROUNDS`] rounds.
     PlannedHandoffEnded,
     /// The planned handoff of [`Scenario::PlannedHandoff`] under one fault cell of
     /// [`super::handoff_faults::HandoffFault`].
@@ -878,7 +877,7 @@ impl Scenario {
             Self::HandoffFault(super::handoff_faults::HandoffFault::TargetDies) if !planted => {
                 vec![crash(
                     vec![5],
-                    Trigger::When(super::handoff_faults::target_named),
+                    Trigger::When(super::handoff_faults::target_due),
                 )]
             }
             Self::HandoffFault(super::handoff_faults::HandoffFault::UnreadTakeover) if !planted => {
@@ -1007,8 +1006,16 @@ impl Scenario {
                 };
                 vec![returns, bump]
             }
-            Self::Reenroll | Self::SlotMoved => vec![crash(vec![0], Trigger::When(booted))],
-            Self::StandbyLoss => vec![crash(vec![5], Trigger::When(booted))],
+            Self::Reenroll => vec![crash(vec![0], Trigger::When(super::ended::loss_due))],
+            Self::SlotMoved => vec![crash(vec![0], Trigger::When(booted))],
+            Self::StandbyLoss => {
+                let mut script = vec![crash(vec![5], Trigger::When(booted))];
+                if let Some(member) = super::held_attach::second() {
+                    let due = Trigger::When(super::held_attach::second_due);
+                    script.push(crash(vec![member], due));
+                }
+                script
+            }
             Self::StandbySilent => vec![Episode {
                 trigger: Trigger::When(|fleet| booted(fleet) && fleet.recon.silent_live),
                 scope: vec![SILENT_MEMBER],
@@ -2179,7 +2186,7 @@ pub(crate) const CYCLE_BOUNDARIES: &str = "witness every-boundary-sampled missin
 pub(crate) const CYCLE_UNREAD: &str = "witness boundary-tables-read missing";
 pub(crate) const CYCLE_UNTOUCHED: &str = "witness untouched-shard-requests missing";
 pub(crate) const LEFTOVER_ENDS: &str = "witness leftover-entries-ended missing";
-pub(crate) const HELD_ENDS: &str = "witness ends-under-zone-hold missing";
+pub(crate) const SERVED_ENDS: &str = "witness ends-behind-the-return missing";
 pub(crate) const LEFTOVER_DROPS: &str = "witness leftover-pairs-dropped missing";
 pub(crate) const LEFTOVER_DETACHES: &str = "witness leftover-instances-detached missing";
 pub(crate) const FENCED_ENDS: &str = "witness paused-owner-attaches-fenced missing";
@@ -3350,7 +3357,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             witnesses
         }
         Scenario::ZonePaused => {
-            let ends: BTreeSet<(u32, u64)> = zones.down_ends.iter().copied().collect();
+            let ends: BTreeSet<(u32, u64)> = zones.ended.iter().copied().collect();
             let leftover: BTreeSet<(u32, u64)> = zones.leftover.iter().copied().collect();
             // The run's shape fixes the expected shard and host pairs, whichever owner the report's rows name.
             let shape = &report.config.shape;
@@ -3378,6 +3385,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                             Step::End {
                                 shard: of,
                                 host: at,
+                                ..
                             } => !mark && (of.get(), at.get()) == (shard, host),
                             Step::ReleaseAttach {
                                 shard: of,
@@ -3413,20 +3421,21 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                     .map(|&(shard, host, ..)| (shard, host))
                     .collect();
                 planned.sort_unstable();
-                let mut committed = zones.down_ends.clone();
+                let mut committed = zones.ended.clone();
                 committed.sort_unstable();
-                let held = !planned.is_empty()
+                let served = !planned.is_empty()
                     && planned == committed
                     && zones.end_ticks.iter().all(|tick| tick.3);
                 let exact = !ends.is_empty()
                     && ends == leftover
-                    && zones.down_ends.len() == ends.len()
+                    && zones.down_ends.is_empty()
+                    && zones.ended.len() == ends.len()
                     && leftover == lost
                     && zones.leftover.len() == leftover.len();
                 let every = |count: usize| count > 0 && count == zones.leftover.len();
                 witnesses.extend([
                     (exact, LEFTOVER_ENDS),
-                    (held, HELD_ENDS),
+                    (served, SERVED_ENDS),
                     (every(zones.dropped), LEFTOVER_DROPS),
                     (every(zones.detached), LEFTOVER_DETACHES),
                 ]);
@@ -3895,8 +3904,18 @@ pub(super) fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
         (true, HANDED_OFF),
         (parked, TARGET_PARKED),
         (!designated.is_empty(), FRESH_DESIGNATED),
-        (log.nominations > 0 && recovered, DESIGNATED_RECOVERED),
+        (
+            marked(report, shard, handed.to) && recovered,
+            DESIGNATED_RECOVERED,
+        ),
     ]
+}
+
+/// Whether the reconciler's log holds the mark of `host`'s ended attach on `shard`, the write behind which the
+/// shard's named standby takes over with no nomination.
+pub(super) fn marked(report: &super::Report, shard: u32, host: u64) -> bool {
+    use super::reconcile::Reclaim;
+    (report.recon.reclaims).contains(&(shard, Reclaim::Release, host))
 }
 
 /// What ends the cause of a loss. A loss whose cause ended closes once its GETs drained and a tenure whose host
@@ -5555,6 +5574,7 @@ impl<'c> Fleet<'c> {
                 && !self.fresh_first()
                 && fresh.is_empty()
                 && !self.double_win_due()
+                && !self.stall_open()
                 && !self.ended_open()
             {
                 // The GETs in flight settle first. A tenure whose exit waited for its GET is torn down in the turn
@@ -5608,7 +5628,9 @@ impl<'c> Fleet<'c> {
         let healed = since >= last && self.faults.settled();
         let round = self.round;
         let running = (self.reconcilers.iter()).all(|actor| {
-            actor.status == Status::Running && round >= actor.started + super::reconcile::AGE_ROUNDS
+            let stopped = super::held_attach::stops(actor.index);
+            let aged = round >= actor.started + super::reconcile::AGE_ROUNDS;
+            stopped || actor.status == Status::Running && aged
         });
         let crashed =
             !matches!(self.config.scenario, Scenario::Crash(_)) || !self.recon.crashed.is_empty();
@@ -5621,7 +5643,9 @@ impl<'c> Fleet<'c> {
     /// after another, and in the drawn cycles, whose zones hold eight shards each, the settle phase starts only once
     /// this holds, so its bound measures the repair after the returns and not the length of the harness's queue. A
     /// return that a device step held ends at the hold; its shard's next restart is a rerun of a held restart
-    /// ([`Fleet::rerun_held`]), which this gate leaves to the settle phase. In a scenario other than the cycles the
+    /// ([`Fleet::rerun_held`]), which this gate leaves to the settle phase. Under the fleet's rerun arm that rerun
+    /// is queued at the hold with its return marker ([`Fleet::returning`]), and the gate waits for it as for a
+    /// refused return. In a scenario other than the cycles the
     /// returns do not gate the settle phase.
     pub(super) fn returns_done(&self) -> bool {
         use super::owners::Then;
@@ -5758,7 +5782,10 @@ impl<'c> Fleet<'c> {
                 host.up == Up::Down && self.round - host.stopped <= super::reconcile::LOSS_ROUNDS
             })
         };
-        self.leftover(|_, _, _, host, event| event.kind == EventKind::Attach && down(host))
+        let retired = |host: Host| self.recon.retired.contains(&host.get());
+        self.leftover(|_, _, _, host, event| {
+            event.kind == EventKind::Attach && (down(host) || retired(host))
+        })
     }
 
     /// Whether the record of some shard's active volume holds, at `E > 0`, a host outside the shard record's owner
@@ -5793,7 +5820,9 @@ impl<'c> Fleet<'c> {
     /// Queues the next incarnation of `member`'s process for cell `at` when `exit` names a rerun
     /// (`host::Exit::Rerun`); `after_loss` tells whether the incarnation that ended followed a loss. The entry keeps
     /// the round a serving tenure's rerun counts from (`Cell::rerun_from`) in [`Fleet::rerun_starts`]. Every other
-    /// exit queues nothing: a hold holds, a parking exit parks, and `Deposed` and `Fault` end the process. The
+    /// exit queues nothing here: a parking exit parks, and `Deposed` and `Fault` end the process. A hold queues
+    /// nothing here either: its rerun is queued by a script's event ([`Fleet::rerun_held`]) or, under the fleet's
+    /// rerun arm, where the hold is recorded ([`Fleet::held_as_marked`]). The
     /// exit is the incarnation's own, so the supervisor of the process reads its end under that exit's label
     /// ([`Fleet::note_exit`]), whether or not a rerun is queued. A rerun exit ended the process where it was
     /// read, at a role read, a refusal or a wait's period, and the queued incarnation is its next run: the child
@@ -5854,44 +5883,52 @@ impl<'c> Fleet<'c> {
     }
 
     /// The device of cell `at`'s volume completes commands again, and each process that holds the shard
-    /// (`Exit::Held`) is due its next incarnation from this round, ahead of the queue's later work, as a first
-    /// refusal ([`Fleet::recurred`]) with no start round of an earlier entry ([`Fleet::rerun_starts`]); the next
-    /// incarnation of an activation's hold (`Held::activation`), whichever kind it reports, is the activation's
-    /// retry ([`Fleet::fresh_due`]) while the record names the installed replacement active and the member's host
-    /// owner, as every version committed since the hold's boundary did ([`Fleet::fresh_unbroken`]), and a restart
-    /// otherwise. The process and device holds belong to the incarnation that returned
-    /// `Exit::Held` and stand until the next one starts ([`Fleet::restart_by`], and [`Fleet::activate_fresh`] for a
-    /// retry).
+    /// (`Exit::Held`) is due its next incarnation from this round, ahead of the queue's later work
+    /// ([`Fleet::queue_held`]).
     pub(super) fn rerun_held(&mut self, at: usize) {
         self.cells[at].device = super::volumes::Device::Up;
         let ended = self.round.saturating_sub(1);
-        let held: Vec<(usize, bool)> = (self.cells[at].held.iter())
-            .map(|(member, held)| (*member, held.activation))
+        let held: Vec<usize> = (self.cells[at].held.iter())
+            .map(|(member, _)| *member)
             .collect();
+        for member in held {
+            self.queue_held(at, member, ended);
+        }
+    }
+
+    /// Queues the next incarnation of `member`'s process for cell `at`, which holds the shard (`Exit::Held`), due
+    /// from the round after `ended`, as a first refusal ([`Fleet::recurred`]) with no start round of an earlier
+    /// entry ([`Fleet::rerun_starts`]); the next incarnation of an activation's hold (`Held::activation`),
+    /// whichever kind it reports, is the activation's retry ([`Fleet::fresh_due`]) while the record names the
+    /// installed replacement active and the member's host owner, as every version committed since the hold's
+    /// boundary did ([`Fleet::fresh_unbroken`]), and a restart otherwise. The process and device holds belong to
+    /// the incarnation that returned `Exit::Held` and stand until the next one starts ([`Fleet::restart_by`], and
+    /// [`Fleet::activate_fresh`] for a retry).
+    pub(super) fn queue_held(&mut self, at: usize, member: usize, ended: u64) {
+        let held = &self.cells[at].held;
+        let activation = (held.iter()).any(|(of, held)| *of == member && held.activation);
         let record = self.record_now(at);
-        for (member, activation) in held {
-            // A held fresh activation's rerun is the activation's retry over its installed replacement, while the
-            // record names that replacement active and the member's host owner and no version since the hold's
-            // boundary named another owner: a marker behind such a version stands for no retry
-            // (`Fleet::fresh_stands`), so that hold reruns as a restart. An activation's hold stands only over the
-            // replacement its activation installed: a replacement's first activation sets the placement's volume
-            // and clears the cell's holds.
-            let volume = self.cells[at].placement.volume;
-            let fresh = activation
-                && record.active == volume
-                && self.member_of(record.owner) == Some(member)
-                && self.fresh_unbroken(at, member);
-            if fresh {
-                self.mark_fresh(at, (ended, volume, member));
-                continue;
-            }
-            // The rerun is a first refusal with no start round, whatever marks an earlier entry of the process
-            // left behind.
-            self.refuse_first((at, member), (ended, true));
-            // A returned host's held restart completes its return at this rerun.
-            if self.held_returns.remove(&(at, member)) {
-                self.returning.insert((at, member));
-            }
+        // A held fresh activation's rerun is the activation's retry over its installed replacement, while the
+        // record names that replacement active and the member's host owner and no version since the hold's
+        // boundary named another owner: a marker behind such a version stands for no retry
+        // (`Fleet::fresh_stands`), so that hold reruns as a restart. An activation's hold stands only over the
+        // replacement its activation installed: a replacement's first activation sets the placement's volume
+        // and clears the cell's holds.
+        let volume = self.cells[at].placement.volume;
+        let fresh = activation
+            && record.active == volume
+            && self.member_of(record.owner) == Some(member)
+            && self.fresh_unbroken(at, member);
+        if fresh {
+            self.mark_fresh(at, (ended, volume, member));
+            return;
+        }
+        // The rerun is a first refusal with no start round, whatever marks an earlier entry of the process
+        // left behind.
+        self.refuse_first((at, member), (ended, true));
+        // A returned host's held restart completes its return at this rerun.
+        if self.held_returns.remove(&(at, member)) {
+            self.returning.insert((at, member));
         }
     }
 
@@ -6019,10 +6056,10 @@ impl<'c> Fleet<'c> {
         members.any(|&member| self.hosts[member].up == Up::Running)
     }
 
-    /// Whether a process refused for the first time still waits for its next incarnation's turn: an entry of
-    /// [`Fleet::refused`] outside [`Fleet::recurred`] whose host is not paused. The host loop runs that turn before
-    /// it ends; a refusal that recurred holds no run open.
-    fn refused_first(&self) -> bool {
+    /// Whether a first refusal still waits for its next incarnation's turn: an entry of [`Fleet::refused`] outside
+    /// [`Fleet::recurred`] whose host is not paused. The host loop runs that turn before it ends; a refusal that
+    /// recurred holds no run open.
+    pub(super) fn refused_first(&self) -> bool {
         (self.refused.keys())
             .any(|key| !self.recurred.contains(key) && self.hosts[key.1].up != Up::Paused)
     }
@@ -6047,9 +6084,9 @@ impl<'c> Fleet<'c> {
         })
     }
 
-    /// The first cell of [`Fleet::refused`] whose next incarnation is due: its incarnation ended before this round and
-    /// its host is not paused. The next incarnation of a serving tenure's rerun ([`Fleet::rerun_starts`]) waits, as
-    /// that rerun did, until each open loss has sent its drawn GETs, so its load takes no round from them.
+    /// The first cell of [`Fleet::refused`] whose next incarnation is due: the round its entry carries is before this
+    /// round and its host is not paused. The next incarnation of a serving tenure's rerun ([`Fleet::rerun_starts`])
+    /// waits, as that rerun did, until each open loss has sent its drawn GETs, so its load takes no round from them.
     pub(super) fn refused_due(&mut self) -> Option<(usize, usize, bool)> {
         let round = self.round;
         let sent = self.losses.iter().all(|loss| loss.episode.due.is_empty());
@@ -6281,9 +6318,10 @@ impl<'c> Fleet<'c> {
             ) => {
                 let exit = crate::host::Exit::Rerun(crate::host::Rerun::Takeover);
                 self.note_exit(member, at, &exit);
-                self.log
-                    .takeovers
-                    .push(attempt(Some(super::owners::blocker(&exit, refusal))));
+                let blocker = super::owners::blocker(&exit, refusal);
+                self.takeover_blockers
+                    .push((self.log.takeovers.len(), blocker.clone()));
+                self.log.takeovers.push(attempt(Some(blocker)));
                 let mut local = super::owners::OwnerLocal(local);
                 let mut plane = crate::failover::fresh::tests::plane();
                 let mut refusals = crate::failover::fresh::Refusals::default();

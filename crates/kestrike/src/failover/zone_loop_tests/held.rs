@@ -62,7 +62,7 @@ fn fixture() -> Fixture {
     let mut fixture = Fixture::new(6, 1);
     fixture.waiting = true;
     warm(&mut fixture, 12);
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     let record = record(&fixture);
     assert_eq!(
         (record.owner, record.standby),
@@ -124,6 +124,7 @@ fn a_live_owner_s_held_restart_reads_restart_held_at_either_bump_outcome() {
         let fence = crate::failover::zone_loop::plan::Step::End {
             shard: read.shard,
             host: read.owner,
+            fenced: true,
         };
         let fenced = steps.iter().all(|step| *step == fence);
         assert!(

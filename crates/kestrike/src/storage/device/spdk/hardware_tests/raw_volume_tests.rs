@@ -4,17 +4,20 @@
 
 use std::cell::{Cell, RefCell};
 
+use super::super::super::connect;
+use super::super::super::disk::attached;
 use super::super::super::disk_tests::{
-    ABORTED_BY_REQUEST, Call, SCRIPT, Scripted, calls, facts, script_accepted,
+    ABORTED_BY_REQUEST, Call, SCRIPT, Scripted, calls, facts, identify_pages, script_accepted,
 };
 use super::super::super::limits::NamespaceFacts;
+use super::super::super::stop_tests::unproven_registers;
 use super::{
     Arm, CLASSES, Held, PAGE_BOUND_US, PART_ROWS_MAX, PLAN, Pages, Plan, Request, Rig, Settled,
     Shape, Stamp, Tape, admitted, arena, concluded, created, durable, hexadecimal, identity,
     length, loaded, named, part, part_rows, patch_sets, placed, placed_below, queue, read_start,
-    reserved, run, sha256, timed, vacant, write_start,
+    reserved, run, sha256, stopped, timed, vacant, write_start,
 };
-use crate::native::Unregistered;
+use crate::native::{Environment, Unregistered, registration_tests};
 use crate::storage::device::loss_pairing::unlatched;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
@@ -2397,24 +2400,10 @@ fn identified(disk: &ScriptedDisk, cached: bool) -> AttachFacts {
 /// the pages its facts hold.
 fn identify_durable(disk: &mut ScriptedDisk) {
     let facts = identified(disk, false);
-    let raw = facts.identify.raw();
-    // SAFETY: both bindings are plain integer, array, bitfield and union fields of exactly a page's bytes, so
-    // every byte pattern is a valid value, and the reads are unaligned.
-    let (controller, namespace) = unsafe {
-        let controller = raw.controller().as_ptr();
-        let namespace = raw.namespace().as_ptr();
-        (
-            controller
-                .cast::<spdk_sys::spdk_nvme_ctrlr_data>()
-                .read_unaligned(),
-            namespace
-                .cast::<spdk_sys::spdk_nvme_ns_data>()
-                .read_unaligned(),
-        )
-    };
+    let (controller, namespace) = identify_pages(facts.identify.raw());
     SCRIPT.with_borrow_mut(|script| {
-        script.controller = Some(Box::new(controller));
-        script.namespace_data = Some(Box::new(namespace));
+        script.controller = Some(controller);
+        script.namespace_data = Some(namespace);
     });
     disk.set_facts(facts);
 }
@@ -3497,8 +3486,9 @@ fn outer_uses(text: &str) -> Vec<String> {
 }
 
 /// RAW-NO-CACHE: the case's file reaches the crate and the digest's crate through its `use` items alone, which
-/// name the SHA-256 that digests the plan's and the tape's text, the parent's attach and teardown, the
-/// private-directory check, the seeded generator and the driver's own types: no type of the cache's volume,
+/// name the SHA-256 that digests the plan's and the tape's text, the driver's stop path, the parent's attach
+/// and patience, the private-directory check, the arena's registration, the seeded generator and the driver's
+/// own types: no type of the cache's volume,
 /// storage, owner, client or session, and no command table, stands between the case and the driver. Beside them
 /// the file names `libc` in place, for the effective user and the open flag that follows no link, and the binding
 /// crate's two constants of a patch set, which the header states; the case reads
@@ -3507,10 +3497,12 @@ fn outer_uses(text: &str) -> Vec<String> {
 fn the_case_s_file_names_no_type_of_the_cache() {
     let text = include_str!("raw_volume.rs");
     let named = "use sha2::{Digest, Sha256};
-use super::{AbortOnUnwind, CONFIG, TestPlatform, bound, start_with, stop, teardown};
+use super::super::connect;
+use super::{AbortOnUnwind, CONFIG, PATIENCE, TestPlatform, bound, start_with};
 use crate::bind::private_state_dir;
+use crate::native::ArenaRegistration;
 use crate::storage::seeded::SplitMix64;
-use crate::storage::{Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, NodeMask, PoolKind, PoolSpec, RefusalReason, SpdkConfig, StatisticsError, StatisticsFailure, StatisticsHandle, SubmitRefusal, completion_is_durable};
+use crate::storage::{Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, Native, NodeMask, PoolKind, PoolSpec, RefusalReason, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle, SubmitRefusal, completion_is_durable};
 ";
     assert_eq!(outer_uses(text), outer_uses(named));
     // An item of the file's top level opens its line; an indented `use` is read as code.
@@ -3814,7 +3806,8 @@ fn readings(text: &str) -> Vec<serde_json::Value> {
 /// end, and its close reading's request and return. In the file's order reading `n` is three lines under the
 /// driver's sequence number `n` with [`numbered_page`] `n`, reads and writes apart, its two histograms and no
 /// queue length; a part's open reading stands ahead of its opening line and its close reading behind its
-/// closing line; and the six stamps rise.
+/// closing line; and the six stamps rise. The pairs' lines are all the file's page lines, three for each of a
+/// part's two readings, so a reading that stands behind the last part fails the helper.
 fn paired(text: &str) -> Vec<[u64; 6]> {
     let lines: Vec<&str> = text.lines().collect();
     let mut around = Vec::new();
@@ -3860,6 +3853,12 @@ fn paired(text: &str) -> Vec<[u64; 6]> {
         );
         around.push(six);
     }
+    let paged = |line: &&&str| line.starts_with("{\"page");
+    assert_eq!(
+        lines.iter().filter(paged).count(),
+        6 * around.len(),
+        "the file's page lines beside its parts' pairs"
+    );
     around
 }
 
@@ -4572,7 +4571,9 @@ fn a_service_call_that_latches_the_loss_across_the_bound_keeps_both_in_the_refus
 /// the reason is the timeout alone, and the reading hands its line on. Where the lost driver's failure for
 /// the request is followed, at the clock's read across the bound, by two readings the case did not ask, an
 /// injected control, the latest reading is number 3 behind number 0 and answers no request of the case: the
-/// reason is the timeout alone, and the run's reading refuses with that line.
+/// reason is the timeout alone, the run's reading refuses with that line, and the look's baseline is that
+/// number 3, the later of the two, which counts the driver's failure for the request, number 1, among the
+/// numbers up to it.
 #[test]
 fn a_timeout_s_reason_holds_the_lost_driver_s_failure_for_the_request_alone() {
     let line = "{\"page\":\"open\",\"state\":\"unanswered\",\"failed\":\"the reading asked at 5 did not return inside 1000000 microseconds\"}";
@@ -4605,7 +4606,7 @@ fn a_timeout_s_reason_holds_the_lost_driver_s_failure_for_the_request_alone() {
         ))
     );
     let latest = pages.handle.latest().map(|reading| reading.sequence);
-    assert_eq!((pages.silent, latest), (Some(0), Some(3)));
+    assert_eq!((pages.silent, latest), (Some(3), Some(3)));
 }
 
 /// PAGE: a reading or a look that finds the driver's device lost ends the run between two parts. The admin
@@ -4759,8 +4760,10 @@ fn a_run_ends_at_whichever_reading_finds_the_device_lost() {
 }
 
 /// The sentence by which the rig refuses a page asked at a part's open while a command is outstanding. The
-/// refusal stands ahead of the clock's read and of every call of the driver: the driver's call log is as
-/// long behind it as ahead of it.
+/// refusal stands ahead of the clock's read, of every call of the driver and of the page's request: the
+/// driver's call log is as long behind it as ahead of it, and the driver holds no request to serve. A
+/// request makes no call of the driver, so the helper reads the driver's own request flag through the
+/// handle. That read clears the flag, and it is the helper's last act on the handle.
 fn refused_page(rig: &mut Rig<'_, '_, ScriptedDisk>, pages: &mut Pages) -> &'static str {
     let logged = || SCRIPT.with_borrow(|script| script.handles.len());
     let ahead = logged();
@@ -4772,7 +4775,25 @@ fn refused_page(rig: &mut Rig<'_, '_, ScriptedDisk>, pages: &mut Pages) -> &'sta
         ahead,
         "no call of the driver ahead of the refusal"
     );
+    assert!(
+        !pages.handle.0.take_request(),
+        "no request of the driver ahead of the refusal"
+    );
     *ended.downcast::<&str>().unwrap()
+}
+
+/// PAGE: [`refused_page`] tells a rig that sets the driver's request flag ahead of its refusal. Such a rig
+/// makes no call of the driver and reads no clock, so neither the call log nor the clock shows it. The case
+/// sets the flag through the handle ahead of the refused page, as that rig would, and the helper's read of
+/// the flag ends the case.
+#[test]
+#[should_panic(expected = "no request of the driver ahead of the refusal")]
+fn a_request_set_ahead_of_a_refused_page_ends_the_refused_page_s_case() {
+    let (arena, mut disk) = scripted("page-flag", 256 << 10);
+    let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+    assert!(rig.start(row(0, 0, 0), false, &stepped()).unwrap());
+    pages.handle.request();
+    refused_page(&mut rig, &mut pages);
 }
 
 /// PAGE: no page is asked with a row's command outstanding. A read is started and a page asked beside it:
@@ -4846,6 +4867,141 @@ fn a_look_reads_not_ended_at_the_unchanged_number_and_ended_behind_a_later_one()
         asked(),
         2,
         "no page command behind the one that did not return"
+    );
+}
+
+/// PAGE: behind a reading that crossed its bound the look's baseline is the later of two numbers: the one the
+/// case read ahead of its request, and the driver's latest at the read across the bound where that stands
+/// behind the next. The script holds the one page command, and at the stamp across the bound the driver's own
+/// publisher publishes two readings the case did not ask, an injected control, so the latest reading is
+/// number 2 behind number 0: the reading did not return, its reason is the timeout alone, and the baseline is
+/// number 2. The look behind it finds number 2 still the latest, with the case's command held, and reads
+/// `not ended`. A baseline of the number read ahead of the request reads `ended` there, on a publication the
+/// case did not ask. The script lets the command answer, and the next look finds number 3 and reads `ended`.
+#[test]
+fn a_look_behind_a_late_reading_reads_not_ended_on_a_publication_the_case_did_not_ask() {
+    let (arena, mut disk) = scripted("look-stray", 256 << 10);
+    SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+    let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+    let (other, stamps) = (pages.handle.clone(), RefCell::new(vec![5, 6, 1_000_005]));
+    let clock = || {
+        let stamp = stamps.borrow_mut().remove(0);
+        for _ in 0..if stamp > 6 { 2 } else { 0 } {
+            other.0.publish(Err(StatisticsFailure::DeviceGone(None)));
+        }
+        stamp
+    };
+    assert_eq!(
+        rig.page(&mut pages, "close", &clock),
+        "{\"page\":\"close\",\"state\":\"unanswered\",\"failed\":\"the reading asked at 5 did not return inside 1000000 microseconds\"}\n"
+    );
+    let latest = |pages: &Pages| pages.handle.latest().map(|reading| reading.sequence);
+    assert_eq!(
+        latest(&pages),
+        Some(2),
+        "the two readings the case did not ask"
+    );
+    let clock = stepped();
+    let mut looked = |pages: &mut Pages| {
+        let lines = rig.page(pages, "open", &clock);
+        let look: serde_json::Value = serde_json::from_str(lines.lines().next().unwrap()).unwrap();
+        look["page_look"]["command"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        (looked(&mut pages).as_str(), latest(&pages)),
+        ("not ended", Some(2))
+    );
+    SCRIPT.with_borrow_mut(|script| script.log_page_held = false);
+    assert_eq!(
+        (looked(&mut pages).as_str(), latest(&pages)),
+        ("ended", Some(3))
+    );
+    assert_eq!(asked(), 1, "the one page command, which the case asked");
+}
+
+/// PAGE, a limit of the look: its number names no request, and the baseline can count the case's own
+/// answer. The driver answers the case's page command at the service call across the bound and publishes it
+/// as number 1, the next, and at that stamp the driver's own publisher publishes one reading the case did not
+/// ask, an injected control, as number 2: the latest stands behind the next, so the baseline is number 2.
+/// The script's record shows that the page command ended: one callback of the admin queue has run, the one
+/// page command's, ahead of every poll of the list read. Each later look finds number 2 still the latest and
+/// reads `not ended` for that command, as it would until the driver published again.
+#[test]
+fn a_look_reads_not_ended_for_an_answered_command_that_the_baseline_counts() {
+    let (arena, mut disk) = scripted("look-counted", 256 << 10);
+    let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+    let (other, stamps) = (pages.handle.clone(), RefCell::new(vec![5, 6, 1_000_005]));
+    let clock = || {
+        let stamp = stamps.borrow_mut().remove(0);
+        if stamp > 6 {
+            other.0.publish(Err(StatisticsFailure::DeviceGone(None)));
+        }
+        stamp
+    };
+    assert_eq!(
+        rig.page(&mut pages, "close", &clock),
+        "{\"page\":\"close\",\"state\":\"unanswered\",\"failed\":\"the reading asked at 5 did not return inside 1000000 microseconds\"}\n"
+    );
+    let answered = SCRIPT.with_borrow(|script| {
+        let admin = script.origins.iter().filter(|ran| ran.submission.is_none());
+        admin.count()
+    });
+    assert_eq!(
+        (asked(), answered),
+        (1, 1),
+        "the page command ended: its callback ran"
+    );
+    let latest = |pages: &Pages| pages.handle.latest().map(|reading| reading.sequence);
+    assert_eq!((pages.silent, latest(&pages)), (Some(2), Some(2)));
+    let clock = stepped();
+    for _ in 0..2 {
+        let lines = rig.page(&mut pages, "open", &clock);
+        let look: serde_json::Value = serde_json::from_str(lines.lines().next().unwrap()).unwrap();
+        assert_eq!(look["page_look"]["command"], "not ended");
+    }
+    assert_eq!(
+        (asked(), latest(&pages)),
+        (1, Some(2)),
+        "no page command and no reading behind the two"
+    );
+}
+
+/// PAGE, the look's other limit: one reading the case did not ask under the next number is not told from
+/// the case's own. The script holds the one page command, and at the stamp across the bound the driver's own
+/// publisher publishes one reading the case did not ask, an injected control, as number 1, the next: the
+/// baseline stays number 0, as it does for the case's own reading that the call across the bound published.
+/// The look behind it finds number 1 and reads `ended`, while the script's record shows the command
+/// outstanding: the driver took the one page command, and no callback of the admin queue has run.
+#[test]
+fn a_look_reads_ended_for_a_held_command_behind_one_reading_under_the_next_number() {
+    let (arena, mut disk) = scripted("look-next", 256 << 10);
+    SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+    let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+    let (other, stamps) = (pages.handle.clone(), RefCell::new(vec![5, 6, 1_000_005]));
+    let clock = || {
+        let stamp = stamps.borrow_mut().remove(0);
+        if stamp > 6 {
+            other.0.publish(Err(StatisticsFailure::DeviceGone(None)));
+        }
+        stamp
+    };
+    assert_eq!(
+        rig.page(&mut pages, "close", &clock),
+        "{\"page\":\"close\",\"state\":\"unanswered\",\"failed\":\"the reading asked at 5 did not return inside 1000000 microseconds\"}\n"
+    );
+    let latest = |pages: &Pages| pages.handle.latest().map(|reading| reading.sequence);
+    assert_eq!((pages.silent, latest(&pages)), (Some(0), Some(1)));
+    let lines = rig.page(&mut pages, "open", &stepped());
+    let look: serde_json::Value = serde_json::from_str(lines.lines().next().unwrap()).unwrap();
+    assert_eq!(look["page_look"]["command"], "ended");
+    let answered = SCRIPT.with_borrow(|script| {
+        let admin = script.origins.iter().filter(|ran| ran.submission.is_none());
+        admin.count()
+    });
+    assert_eq!(
+        (asked(), answered),
+        (1, 0),
+        "the page command stands outstanding"
     );
 }
 
@@ -4960,6 +5116,34 @@ fn a_reading_that_does_not_return_is_followed_by_a_look_at_each_later_part() {
     assert_eq!(asked(), 1, "none behind the one that did not return");
 }
 
+/// The line of a part's close reading that the case did not ask, byte for byte.
+const UNASKED_CLOSE: &str = r#"{"page":"close","state":"unasked","failed":"no page is asked behind a reading that did not return or came out of sequence"}"#;
+
+/// The samples file of a run of the fixture's plan, at a transfer of 256 KiB, that ended behind its open
+/// part, byte for byte: the header, the one line `opened` of the part's open reading, the part's own lines
+/// with the stamps and the rows that [`parts`] reads of `text`, and the one line `closed` of its close
+/// reading. A case compares its unfiltered file with it, so a line more, of the part the run ended in or of
+/// any other, a line less or a reading's line of other bytes fails the case.
+fn open_part_alone(text: &str, (opened, closed): (&str, &str)) -> String {
+    let read = parts(text);
+    let open = read.first().expect("the file holds its open part");
+    let mut alone = header(256 << 10, 1, PLAN_SHA256, TAPE_SHA256);
+    let begin_us = open.begin_us;
+    alone.push_str(&format!(
+        "\n{opened}\n{{\"part\":\"open\",\"depth\":0,\"begin_us\":{begin_us}}}\n"
+    ));
+    for (intended_us, start_us, end_us, op, class, outcome) in &open.rows {
+        alone.push_str(&format!(
+            "[{intended_us},{start_us},{end_us},\"{op}\",{class},\"{outcome}\"]\n"
+        ));
+    }
+    let end_us = open.end_us;
+    alone.push_str(&format!(
+        "{{\"part\":\"open\",\"end_us\":{end_us}}}\n{closed}\n"
+    ));
+    alone
+}
+
 /// GONE: a device lost between two parts, behind a boundary at which no call of the driver fails, ends the run
 /// with a refusal at the next part's first submit. The open part's open reading is published by the service
 /// call whose clock read stands at the reading's bound, so it is written as one that did not return and the
@@ -4998,11 +5182,14 @@ fn a_device_lost_behind_a_quiet_boundary_ends_the_run_at_the_next_part_s_first_s
                    with the code 6, with no data command outstanding";
     assert_eq!(ended, Err(refusal.to_owned()));
     let text = String::from_utf8(out.text).unwrap();
-    let named: Vec<_> = parts(&text).into_iter().map(|part| part.name).collect();
-    assert_eq!(named, ["open"]);
-    // The file holds no line of `read-1`, its look among them: it ends with the open part's close reading.
-    let tail = text.lines().last().unwrap();
-    assert!(!text.contains("page_look") && tail.starts_with("{\"page\":\"close\","));
+    // The file holds no line of `read-1`, its look among them: unfiltered, it is the header and the open
+    // part between its two readings, byte for byte. The open reading was asked three reads of the clock and
+    // one bound ahead of the part's begin.
+    let asked_us = parts(&text)[0].begin_us - PAGE_BOUND_US - 3000;
+    let opened = format!(
+        "{{\"page\":\"open\",\"state\":\"unanswered\",\"failed\":\"the reading asked at {asked_us} did not return inside 1000000 microseconds\"}}"
+    );
+    assert_eq!(text, open_part_alone(&text, (&opened, UNASKED_CLOSE)));
     let reasons: Vec<_> = readings(&text)
         .iter()
         .map(|page| page["failed"].as_str().unwrap().to_owned())
@@ -5063,11 +5250,10 @@ fn a_device_lost_behind_a_reading_out_of_sequence_ends_the_run_at_the_next_part_
                    with the code 6, with no data command outstanding";
     assert_eq!(ended, Err(refusal.to_owned()));
     let text = String::from_utf8(out.text).unwrap();
-    let named: Vec<_> = parts(&text).into_iter().map(|part| part.name).collect();
-    assert_eq!(named, ["open"]);
-    // The file holds no line of `read-1`, its look among them: it ends with the open part's close reading.
-    let tail = text.lines().last().unwrap();
-    assert!(!text.contains("page_look") && tail.starts_with("{\"page\":\"close\","));
+    // The file holds no line of `read-1`, its look among them: unfiltered, it is the header and the open
+    // part between its two readings, byte for byte.
+    let opened = "{\"page\":\"open\",\"state\":\"out-of-sequence\",\"failed\":\"the reading came out of sequence, as number 2 behind number 0\"}";
+    assert_eq!(text, open_part_alone(&text, (opened, UNASKED_CLOSE)));
     let stated = |page: &serde_json::Value, member: &str| page[member].as_str().unwrap().to_owned();
     let read: Vec<_> = readings(&text)
         .iter()
@@ -5096,10 +5282,119 @@ fn a_device_lost_behind_a_reading_out_of_sequence_ends_the_run_at_the_next_part_
     assert!(idle());
 }
 
+/// GONE beside a page command that stands. The script holds the one page command, so the open part's open
+/// reading does not return and the command stays outstanding through the open part and through the look
+/// ahead of `read-1`. Behind the open part's lines the driver refuses its next submit as for a removed queue,
+/// with the code 6: the first read of `read-1`. A page command holds no queue entry and no buffer of the
+/// arena, so the rig finds every entry free and the run returns the refusal by its part, which speaks of the
+/// data commands alone. The file holds the open part between its two readings and no line of `read-1`, the
+/// refused submit is the last the driver took, and the driver holds no data command. The page command still
+/// stands with the driver: it took one, no reading is published and no callback of the admin queue has run.
+/// A run that made a service call of the lost driver at the refusal would publish the driver's failure for
+/// that command.
+#[test]
+fn a_device_lost_beside_an_outstanding_page_command_ends_the_run_at_the_next_part_s_first_submit() {
+    let (arena, mut disk) = scripted("gone-paged", 256 << 10);
+    SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+    let mut out = Released {
+        text: Vec::new(),
+        flushes: 0,
+        flushed: |flush| {
+            if flush == 2 {
+                SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+            }
+        },
+    };
+    let ended = ran((&mut disk, &arena), &plan(), 300_000, &stepped(), &mut out);
+    let refusal = "the driver's device is lost in the part read-1: the driver refused a command as gone \
+                   with the code 6, with no data command outstanding";
+    assert_eq!(ended, Err(refusal.to_owned()));
+    let text = String::from_utf8(out.text).unwrap();
+    // Read `n` of the clock returns `n` milliseconds, so the bound's second passed at the thousandth read
+    // behind the request, and the part began at the read behind that.
+    let asked_us = parts(&text)[0].begin_us - 1000 * (PAGE_BOUND_US / 1000 + 1);
+    let opened = format!(
+        "{{\"page\":\"open\",\"state\":\"unanswered\",\"failed\":\"the reading asked at {asked_us} did not return inside 1000000 microseconds\"}}"
+    );
+    assert_eq!(text, open_part_alone(&text, (&opened, UNASKED_CLOSE)));
+    let refused = SCRIPT.with_borrow(|script| script.submits.last().map(|submit| submit.rc));
+    assert_eq!(refused, Some(-libc::ENXIO));
+    assert!(idle());
+    let answered = SCRIPT.with_borrow(|script| {
+        let admin = script.origins.iter().filter(|ran| ran.submission.is_none());
+        admin.count()
+    });
+    assert_eq!(
+        (asked(), disk.statistics().latest(), answered),
+        (1, None, 0),
+        "the page command stands outstanding behind the refusal"
+    );
+}
+
+/// The case's end behind a reading that did not return, on a controller that does not disable. The script
+/// holds the one page command, so the rig's reading does not return and the command stands with the driver,
+/// and each read of the controller's registers that the script holds is short of the proof of a disable. The
+/// case's end, [`stopped`], goes through the driver's own stop path, which starts the disable and then parks
+/// its thread for good: the case reads the park through the connect module's held hook, on the end's own
+/// thread, by the hold's words. At the park the disable is started, the queue pair is not freed and the
+/// controller is not detached, its address is still attached, and the page command still stands: the driver
+/// took one, and no callback of the admin queue has run. An end that panics at its patience unwinds there
+/// instead, and drops the driver, the registration and the arena with that command outstanding. The
+/// registration is another arena's: the stop parks ahead of every use of it. The case runs in a child of its
+/// own, which ends, with its parked thread, once the case's own thread returned.
+#[test]
+fn the_case_s_end_parks_where_the_stop_stays_unproven_behind_an_unanswered_page_command() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::raw_volume::tests::the_case_s_end_parks_where_the_stop_stays_unproven_behind_an_unanswered_page_command",
+        std::time::Duration::from_secs(60),
+        || {
+            let (held, parked) = std::sync::mpsc::channel();
+            let ended = std::thread::spawn(move || {
+                let (arena, mut disk) = scripted("unproven-stop", 256 << 10);
+                SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+                let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
+                let unanswered = rig.page(&mut pages, "close", &stepped());
+                assert!(unanswered.starts_with("{\"page\":\"close\",\"state\":\"unanswered\","));
+                drop(rig);
+                SCRIPT.with_borrow_mut(|script| script.registers.extend(unproven_registers()));
+                let (env, other) = (Environment::detached(), registration_tests::new_arena());
+                let registration = registration_tests::registered(&env, &other);
+                connect::HELD.set(Some(Box::new(move |why: &str| {
+                    let answered = SCRIPT.with_borrow(|script| {
+                        let admin = script.origins.iter().filter(|ran| ran.submission.is_none());
+                        admin.count()
+                    });
+                    let _ = held.send((why.to_owned(), calls(), answered));
+                })));
+                stopped(disk, registration, std::time::Duration::ZERO)
+            });
+            let (why, log, answered) = parked
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the case's end parks in the stop path's hold");
+            assert_eq!(why, "the controller's stop stayed unproven");
+            let made = |call: Call| log.iter().filter(|made| **made == call).count();
+            assert_eq!(
+                [Call::LogPage, Call::Disconnect, Call::Free, Call::Detach].map(made),
+                [1, 1, 0, 0],
+                "one page command and the disable's start, and neither a freed queue pair nor a detach"
+            );
+            assert_eq!(answered, 0, "the page command's callback has not run");
+            assert!(
+                attached().contains("scripted:raw-volume-unproven-stop-262144"),
+                "the controller stays attached"
+            );
+            assert!(!ended.is_finished(), "the case's end returned or unwound");
+        },
+    );
+}
+
 /// PAGE: a page of 64 bins of the longest figures in each histogram, with every counter and both stamps at
 /// the last value 64 bits hold, gives no line above 4,096 bytes, the longest line the tool's reader takes. A
 /// line of bins is its name, 64 bins of two bounds of 20 digits and a count of 10, and 63 commas: 3,543 bytes
-/// for the reads and 3,544 for the writes.
+/// for the reads and 3,544 for the writes. The reading takes three reads of the clock, its request's and one
+/// behind each of its two service calls, of which the second publishes the page. Every read returns one
+/// stamp, so no read crosses the bound, and the clock ends the case at a fourth read: a page that is not
+/// published fails the case there.
 #[test]
 fn a_page_of_the_longest_figures_fits_the_reader_s_line() {
     let (arena, mut disk) = scripted("longest", 256 << 10);
@@ -5107,7 +5402,13 @@ fn a_page_of_the_longest_figures_fits_the_reader_s_line() {
     let longest = page_bytes([u64::MAX; 11], &bins, &bins);
     SCRIPT.with_borrow_mut(|script| script.page = Some(Box::new(longest)));
     let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
-    let lines = rig.page(&mut pages, "close", &|| u64::MAX);
+    let reads = Cell::new(0);
+    let clock = || {
+        let read = reads.replace(reads.get() + 1);
+        assert!(read < 3, "the clock is read a fourth time for one reading");
+        u64::MAX
+    };
+    let lines = rig.page(&mut pages, "close", &clock);
     let lengths: Vec<usize> = lines.lines().map(str::len).collect();
     assert_eq!(lengths[1..], [3543, 3544]);
     assert!(lengths.iter().all(|length| *length <= 4096));
