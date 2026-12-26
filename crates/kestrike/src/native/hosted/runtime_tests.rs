@@ -3369,7 +3369,7 @@ fn a_polling_thread_that_holds_a_request_asks_to_wake_within_its_outstanding_per
     }
 }
 
-/// An invalidate whose INVALIDATE no send takes leaves the polling thread its period between turns. The driver's transport fails each receive and each send, so the engine leaves a submitted INVALIDATE unsent in every turn, and the driver names the next turn one interval of its client on, three milliseconds, far behind the thread's own 100 microseconds. A turn then asks the thread to wait: of 64 turns taken one at a time, the time at least one returns for the thread to wait to lies behind the clock the hook reads behind the turn. A driver that names its own time behind each unsent INVALIDATE asks for no wait in any turn, whatever the host's speed, since the hook reads its clock at or behind the turn's time; the thread then turns without sleeping until the INVALIDATE leaves or its deadline ends it. The count is held to one turn, not to most, so that a host that reads the hook's clock a whole period late in many turns fails no correct driver.
+/// An invalidate whose INVALIDATE no send takes leaves the polling thread its period between turns. The driver's transport fails each receive and each send, so the engine leaves a submitted INVALIDATE unsent in every turn, and the driver names the next turn one interval of its client on, three milliseconds, far behind the thread's own 100 microseconds. Each turn then asks the thread to wait a whole period: the case reads the runtime's clock ahead of each of 64 steps, while the thread waits at the gate, so the stepped turn's own time stands at or behind that reading, and the time the turn returns lies at least the period behind it. No delay of the host fails a driver that holds this, since the turn's own time only moves later. A driver that names its own time behind each unsent INVALIDATE returns the turn's time, which lies less than a period behind the reading in each turn the thread starts within 100 microseconds of its step; the thread then turns without sleeping until the INVALIDATE leaves or its deadline ends it.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3381,23 +3381,25 @@ fn behind_sends_that_fail_an_unsent_invalidate_leaves_the_polling_thread_its_per
     let handle = runtime.handle();
     let _shut = gate.stall();
     gate.failing.store(true, Ordering::SeqCst);
-    let before = gate.failed_sends.load(Ordering::SeqCst);
+    let sends = || gate.failed_sends.load(Ordering::SeqCst);
     let submitted = handle.invalidate(KEY, 0, 9, 0, handle.now_us() + FAR_US);
     let unsent = submitted.expect("the table takes the invalidate").ticket;
-    let mut waits = 0;
-    for _ in 0..64 {
+    for turn in 0..64 {
+        let (floor_us, before) = (handle.now_us(), sends());
         gate.step();
-        let (now_us, until_us) = gate.asked();
-        waits += u32::from(until_us > now_us);
+        assert!(
+            sends() > before,
+            "the premise: turn {turn} offered the INVALIDATE to a send that failed"
+        );
+        let (_, until_us) = gate.asked();
+        assert!(
+            until_us >= floor_us + HELD_PERIOD_US,
+            "turn {turn} behind an unsent INVALIDATE asks to wait to {until_us}, less than the thread's period behind {floor_us}"
+        );
     }
-    let offers = gate.failed_sends.load(Ordering::SeqCst) - before;
     assert!(
-        matches!(handle.take(unsent), Taken::Pending) && offers >= 64,
-        "the premise: each turn offered the INVALIDATE to a send that failed, {offers} in all, and the invalidate waited through them"
-    );
-    assert!(
-        waits > 0,
-        "no turn of 64 behind an unsent INVALIDATE asked the polling thread to wait"
+        matches!(handle.take(unsent), Taken::Pending),
+        "the premise: the invalidate waited through every turn"
     );
     gate.open();
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
