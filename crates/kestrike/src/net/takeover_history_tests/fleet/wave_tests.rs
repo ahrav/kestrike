@@ -473,7 +473,7 @@ pub(super) fn a_wave_waits_for_the_enrollment_of_a_shard_without_a_standby_on(ro
 /// A wave halted by a failed restart: s0's volume stalls once s0's boot tenure has ended its planned exit, so
 /// H0's restart of s0, the wave's first admitted action in zone 1, holds at its first Report and H0 reports the
 /// shard held. The deploy phase that reads that report halts zone 1's gate `RestartRefused`; the halt stays latched
-/// to the end of the run, through the takeovers of H0's three shards and the stalled shard's recovery, and zone 1
+/// to the end of the run, through the takeover of the stalled shard and its recovery, and zone 1
 /// admits nothing more. Zone 2's gate restarts H6's s6 and reads both colors done. The run replays its tape to an
 /// equal report.
 ///
