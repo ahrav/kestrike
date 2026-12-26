@@ -66,7 +66,7 @@ use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
 use crate::failover::standbys::{ActiveVolume, Census};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::directory::{
-    Directory, HostEntry, ReconcilerProjection, ShardEntry, SuccessionRefusal,
+    Directory, Follows, HostEntry, ReconcilerProjection, ShardEntry, SuccessionRefusal,
 };
 use crate::failover::zone_loop::evidence::{
     HostEvidence, HostRule, LISTING_GAP_TICKS, ListedVolumeState, ViewRun, VolumeCondition,
@@ -771,10 +771,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Err(Source::Directory);
         }
         if let Some(held) = &self.directory {
-            if next.repeats(held) {
+            if next.follows(held).map_err(Source::Succession)? == Follows::Repeats {
                 return Ok(next);
             }
-            next.succeeds(held).map_err(Source::Succession)?;
             for host in next.rekeyed(held) {
                 self.reports.forget(host);
                 self.forget_runs(host);

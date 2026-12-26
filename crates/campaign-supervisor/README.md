@@ -1322,7 +1322,7 @@ nothing, so it reads a root while a run holds it. `runs` holds one entry
 for each kept run directory, oldest first. From the run's `run.json` an
 entry gives `ended`, `ending`, `failed`, `merge` (the merge's `adopted`,
 `null` for a run with no merge) and `keys`: under each key a worker of
-the run failed with, the run's `failures` and the `rerun` result where
+the run was filed under, the run's `failures` and the `rerun` result where
 the run filed that key's first failure, `null` for a key an earlier run
 filed. A key that the merge filed, or a start filed from a killed run's
 files, stands in no entry's `keys`. A run directory with no `run.json`
@@ -1725,7 +1725,11 @@ A run goes through these steps:
    killed between a worker's failure and its intake leaves them, and
    passes over each directory that `last.refused` of `fuzz.json` names: a
    `wK` or `merge` whose handoff that run refused, or the whole run where
-   the list holds its number. It then
+   the list holds its number. A run stores a `wK` or `merge` there, or
+   its own number, where that name gave another entry than the directory
+   the run made, or none. A
+   handoff that a failed open or status query of the host ended is
+   stored nowhere, so this step files that directory. It then
    takes run number `N`, writes the worker's seeds into `runs/N/seeds/`
    and keeps the last 16 run directories. A start that finds an entry at
    `runs/N` stores `N` in `last.refused` by the write that takes the
@@ -1782,8 +1786,8 @@ A failed worker is filed under one key, the first of these that applies:
 
 | Key | The worker left |
 | --- | --- |
-| the claim's text, cut at 256 bytes of its JSON form; a claim that is the text `other`, or starts with `claim: `, `worker: ` or `libfuzzer: `, is keyed `claim: ` and its text, cut alike | `first-failure.claim`: a violation, a harness defect or a panic that the worker judged and kept |
-| `worker: input without a claim` | `first-failure.input` and no claim |
+| the claim's text, cut at 256 bytes of its JSON form; a panic's claim, `the run panicked at <file>:<line>:<column>: <message>`, is keyed through the first line of its message, with `#` in place of each value; a claim that is the text `other`, or starts with `claim: `, `worker: ` or `libfuzzer: `, is keyed `claim: ` and its text, cut alike | `first-failure.claim`: a violation, a harness defect or a panic that the worker judged and kept; or, with that file missing or empty, the worker's line `fuzz: audited and tore down <target>: <claim>; <count> teardowns; retained <kept>` for the failure |
+| `worker: input without a claim: <SHA-256 of the input>` | `first-failure.input`, no claim in `first-failure.claim` and no such line for the input |
 | `libfuzzer: crash in <place>: <error type>`, held to 256 bytes of its JSON form by a cut of the place, so the error type stays whole | a `crash-` file that libFuzzer wrote, and a report in the process's output that names that file, a place and an error type |
 | `libfuzzer: timeout in <place>: <error type>`, cut alike | a `timeout-` file that libFuzzer wrote, and such a report |
 | `libfuzzer: leak in <place>: <error type>`, cut alike | a `leak-` file that libFuzzer wrote, and such a report |
@@ -1792,6 +1796,43 @@ A failed worker is filed under one key, the first of these that applies:
 | `worker: killed at a bound` | nothing; the run killed it at the output or time bound |
 | `worker: out of memory` | nothing; the kernel killed a process of its cgroup for memory |
 | `worker: ended without an input` | nothing |
+
+The claim of a violation is the scenario, the terminal and the run's
+failure identity, as in
+`faulted: complete violation fired=03 required=03, identity <88 hexadecimal digits>`.
+The identity is the one the worker's summary prints under `identity`: it
+holds the obligation or the audit class, the site and the digest of the
+rule, so two rules that one scenario breaks are two keys. The claim of an infrastructure
+defect names the run's stop ahead of the identity, and has no identity
+where the run recorded no violation. A violation that its feed's end cut
+names the identity behind its obligation, and a run whose chooser
+refused a decision for another cause names it behind that refusal.
+
+A panic's message can hold values of its input, so its key holds the
+first line of the message with `#` in place of each value. A value is a
+run of letters and digits that holds a digit, as `17`, `0x7f3a` or
+`9c1e`, and a run of values with punctuation and spaces alone between
+them is one value, so a printed list is one text at every length. The
+messages `the len is 16 but the index is 17` and
+`the len is 16 but the index is 18` of one panic site are one key,
+`the len is # but the index is #` behind the site, and two messages
+that differ in a word, as `a promised extent refused: Ledger` and
+`a promised extent refused: BudgetExhausted`, are two keys.
+`failures/ID/claim` keeps the whole text of the first. A panic at
+`an unknown location` keeps its whole message in its key.
+
+The worker prints its `fuzz: audited and tore down` line, then its
+counts line, and aborts, so libFuzzer's report follows the two lines
+directly. Where the worker's claim file is missing or empty, the key is
+the claim of that line: for a `crash-` file, the line ahead of the
+report that names the file, and for a kept input, the line ahead of the
+report that names a file with the input's bytes. `failures/ID/claim` then
+holds that claim. The inner processes of a merge share one artifact
+directory, in which the first judged failure alone keeps its claim file,
+so each later one is keyed this way. A kept input with no claim from
+either source is keyed by its own bytes: another such input is another
+key, and its rerun's claim, where the rerun keeps one, stands in
+`failures/ID/rerun/first-failure.claim` beside the result `diverged`.
 
 The place and the error type come from the report that names the filed
 file. A report is a line that opens with `ERROR: `, or with the
@@ -1810,7 +1851,8 @@ reads a merge's output size every 100 ms and kills the merge once it
 passes 64 MiB, so an output can end longer than that, and an input
 whose report or file line lies past the first 64 MiB keeps the kind
 key. Each other failing input of a merge is keyed by the report that
-names it. An input that a merge left under two kinds, as a `timeout-`
+names it, or by the claim of the worker's line directly ahead of that
+report. An input that a merge left under two kinds, as a `timeout-`
 and a `crash-` file of the same bytes, is filed once under each, where
 the directory holds no `first-failure.input`: the filing of a kept
 input takes every file of its bytes. The error type is
@@ -1838,7 +1880,8 @@ the runtimes, or with no error type, keeps the kind key. So does an
 stack, and a `crash-`, `timeout-` or `leak-` file that no report in the
 bytes read names, whichever file of its directory it is. A failure
 whose output file is absent keeps the kind key too. Where the key of a
-`crash-`, `timeout-` or `leak-` file is read from an output that fails
+`crash-`, `timeout-` or `leak-` file, or of a kept input with no claim
+in its claim file, is read from an output that fails
 to open or to read, the filing is held: no key is counted and the
 failure's files stay. A later start files a worker's or the merge's
 directory again, once the output reads. The next start's control
@@ -1847,9 +1890,17 @@ control whose intake ended this way. A root that an
 earlier `campaign` wrote keeps its `libfuzzer: crash` key with its count
 and directory, and a later crash whose report names a place files beside
 it. Such a root holds a leak under `libfuzzer: other artifact`, and a
-later leak files under its own key.
+later leak files under its own key. It keeps each key of an earlier form
+in the same way: a violation's claim with no identity, a panic's claim
+with its message, `worker: input without a claim` with no digest, the
+empty key of an empty claim file, and the place key of a merge's judged
+failures. A later failure files under the key this section gives it,
+beside them.
 
-A worker that the run's stop signal ended is no failure. One memory cause
+A worker that the run's stop signal ended is no failure. One exception:
+once the root stores a failure past its keys, a stopped worker whose
+directory holds a failure's file is filed, since every later start is
+held ahead of the intake of what a run left. One memory cause
 can appear as `libfuzzer: oom` or as `worker: out of memory`. The
 workers' `-rss_limit_mb` lies a quarter below the cgroup limit, so
 libFuzzer reports most such inputs first. The kernel kills the cgroup
@@ -1874,7 +1925,9 @@ name. A repeat of a key raises its count in
 `fuzz.json` and adds no line, unless the stored input no longer has the
 bytes its record names, as [the fuzz root](#the-fuzz-root) states. The stored input and claim are the bytes
 intake read when it keyed the failure, and the stored bundle is one read
-of the worker's bundle. Once a rerun's process has ended, the run syncs
+of the worker's bundle. A worker whose bundle write fails behind the
+file's create, as on a full disk, removes the file, so such a failure
+stores no bundle and its rerun compares the claims alone. Once a rerun's process has ended, the run syncs
 the file system before it stores the record, names the directory and
 appends the line. A corpus file with the failing input's
 bytes would end every worker that loads it, so intake takes it out of
@@ -1925,7 +1978,17 @@ root exits 4 before it takes a run number, as every run of a root whose
 root, also where the overflow failure's directory was moved out of
 `failures/`. To go on, start a new root and
 move the old root's `corpus/` into it. Keep the old root as the record:
-it holds every finding and the missed control's `control/`.
+it holds every finding that has a line and the missed control's
+`control/`. A failure with a new key behind that first one is counted
+under `other`, gets no line, and its files stay in its worker's
+directory under `runs/N/`. A worker that the stop ended while its
+directory held a failure's file is filed in the same run, as a failed
+worker is: under a new key it is counted under `other` and its files
+stay. The
+refusal of each later start names each directory under `runs/` that
+still holds a failure's file, behind the words
+`directories that still hold failure files:`. A held start prunes no run
+directory, so those files stay.
 
 `campaign fuzz` exits by this table:
 
