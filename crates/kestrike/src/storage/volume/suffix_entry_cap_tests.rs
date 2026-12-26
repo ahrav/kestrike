@@ -3543,3 +3543,6 @@ fn a_suffix_insert_of_the_incarnation_0_in_a_sound_entry_s_slot_refuses_the_load
         "the load refuses the record for the insert that no writer makes, which supersedes no checkpoint row"
     );
 }
+
+#[path = "unit_rule_read_tests.rs"]
+mod unit_rule_reads;
