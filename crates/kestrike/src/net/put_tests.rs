@@ -1343,31 +1343,7 @@ impl<'s, 'm> Scene<'s, 'm> {
             .unwrap();
         let mut bytes = Vec::new();
         for _ in 0..4_000 {
-            let turn = self.turn;
-            let now = turn * 100;
-            {
-                let nets = &self.nets;
-                let mut advances: Vec<_> = nets
-                    .iter()
-                    .map(|net| move || net.borrow_mut().advance(turn))
-                    .collect();
-                let client = &mut self.clients[reader];
-                let mut client_poll = || {
-                    let _ = client.poll(now);
-                };
-                let control = &self.control;
-                let mut tick = || control.tick(64);
-                let owner = &mut self.owner;
-                let mut owner_poll = || owner.poll(now);
-                let mut acts = Vec::new();
-                push_each(&mut acts, Actor::Link, &mut advances);
-                acts.push(Act::new(Actor::Client(reader as u16), &mut client_poll));
-                acts.push(Act::new(Actor::Disk(0), &mut tick));
-                acts.push(Act::new(Actor::Owner(0), &mut owner_poll));
-                round(&mut acts);
-            }
-            self.turn += 1;
-            self.audited();
+            self.read_round(reader);
             while let Some(fragment) = self.clients[reader].take(id) {
                 bytes.extend_from_slice(fragment.bytes());
             }
@@ -1380,6 +1356,35 @@ impl<'s, 'm> Scene<'s, 'm> {
             assert!(self.clients[reader].retire(id));
         }
         (outcome, bytes)
+    }
+
+    /// One round with `reader` as its one client: the links advance, the reader polls, the device ticks, the owner polls, and the scene's audit reads the owner.
+    pub(super) fn read_round(&mut self, reader: usize) {
+        let turn = self.turn;
+        let now = turn * 100;
+        {
+            let nets = &self.nets;
+            let mut advances: Vec<_> = nets
+                .iter()
+                .map(|net| move || net.borrow_mut().advance(turn))
+                .collect();
+            let client = &mut self.clients[reader];
+            let mut client_poll = || {
+                let _ = client.poll(now);
+            };
+            let control = &self.control;
+            let mut tick = || control.tick(64);
+            let owner = &mut self.owner;
+            let mut owner_poll = || owner.poll(now);
+            let mut acts = Vec::new();
+            push_each(&mut acts, Actor::Link, &mut advances);
+            acts.push(Act::new(Actor::Client(reader as u16), &mut client_poll));
+            acts.push(Act::new(Actor::Disk(0), &mut tick));
+            acts.push(Act::new(Actor::Owner(0), &mut owner_poll));
+            round(&mut acts);
+        }
+        self.turn += 1;
+        self.audited();
     }
 
     pub(super) fn live(&self) -> u32 {

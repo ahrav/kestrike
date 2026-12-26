@@ -4684,9 +4684,11 @@ fn i7_share_held(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
 }
 
 /// The history holds the reads to keep the peer's share full until the
-/// owner records a peer-pressure refusal.
-pub(super) fn share_refused(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
-    world.scene.owner.serve_report().refused_pressure.peer > 0
+/// owner records a peer-pressure refusal, or until the client decided the
+/// GET past the share: an owner that admits that GET leaves it to its wait,
+/// and the run then ends under the premise that names the refusal.
+pub(super) fn share_refused(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    world.scene.owner.serve_report().refused_pressure.peer > 0 || i7_get_decided(world, now)
 }
 
 /// Client 1's GET past its saturated share; with `delayed`, its refusal

@@ -56,7 +56,6 @@ use crate::sim::choice::{Admission, CANDIDATE_LEN, Candidate, ChoiceError, Choos
 use crate::sim::cut::{Boundary, Child, Class, Cut};
 use crate::sim::ledger::{Activation, Checked, Entry, Evidence, event};
 use crate::sim::recovery::{Record, Recovery};
-use crate::sim::round::{Act, Actor, push_each, round};
 use crate::sim::trace::Event;
 use crate::sim::turn::{Hook, Limits, Report, World, run_hooked};
 use crate::storage::device::sim::{Capture, Fault};
@@ -143,38 +142,6 @@ enum Read {
     Refused,
 }
 
-/// One round of the scene with the reader as its one client: the links advance, the reader polls, the device
-/// ticks, the owner polls, and the scene's audit reads the owner.
-fn round_of(scene: &mut Scene<'_, '_>) {
-    let turn = scene.turn;
-    let now = turn * ROUND_US;
-    {
-        let nets = &scene.nets;
-        let mut advances: Vec<_> = nets
-            .iter()
-            .map(|net| move || net.borrow_mut().advance(turn))
-            .collect();
-        let client = &mut scene.clients[READER];
-        let mut client_poll = || {
-            let _ = client.poll(now);
-        };
-        let control = &scene.control;
-        let mut tick = || control.tick(64);
-        let owner = &mut scene.owner;
-        let mut owner_poll = || owner.poll(now);
-        let mut acts = Vec::new();
-        push_each(&mut acts, Actor::Link, &mut advances);
-        acts.push(Act::new(Actor::Client(READER as u16), &mut client_poll));
-        acts.push(Act::new(Actor::Disk(0), &mut tick));
-        acts.push(Act::new(Actor::Owner(0), &mut owner_poll));
-        round(&mut acts);
-    }
-    scene.turn += 1;
-    if let Some(audit) = &scene.audit {
-        audit(&scene.owner);
-    }
-}
-
 /// Reads key `name` through the reader's client over at most [`LOOKUP_ROUNDS`] rounds; a GET the client refuses
 /// starts no round.
 fn read_key(scene: &mut Scene<'_, '_>, name: u8) -> Read {
@@ -185,7 +152,7 @@ fn read_key(scene: &mut Scene<'_, '_>, name: u8) -> Read {
     };
     let mut bytes = Vec::new();
     for _ in 0..LOOKUP_ROUNDS {
-        round_of(scene);
+        scene.read_round(READER);
         while let Some(fragment) = scene.clients[READER].take(id) {
             bytes.extend_from_slice(fragment.bytes());
         }
@@ -631,11 +598,12 @@ impl<'s, 'm> Recovering<'_, 's, 'm> {
                     (None, bytes)
                 }
                 Read::Refused => {
+                    // The window is read ahead of the rounds, so one attempt follows the wait of a GET that held the wire slot.
                     let since = *self.looked.refused_at.get_or_insert(scene.turn);
-                    for _ in 0..LOOKUP_ROUNDS {
-                        round_of(scene);
-                    }
-                    if (scene.turn - since) * ROUND_US < LOOKUP_WAIT_US {
+                    if (scene.turn - since) * ROUND_US <= LOOKUP_WAIT_US {
+                        for _ in 0..LOOKUP_ROUNDS {
+                            scene.read_round(READER);
+                        }
                         self.rows = Some(rows);
                         return seen;
                     }
