@@ -3,6 +3,7 @@
 //! `run` refuses a FILE longer than `FILE_MAX_BYTES`, which is 1 MiB.
 //!
 //! `run` returns the exit status: 0 once `tape::write` has written and flushed the whole tape.
+//! `--help` returns 0 behind its text on standard output, and 3 where that write returns an error.
 //! The status is 1 for a workload file `run` cannot read or refuses, and for a seed outside `seeds`.
 //! A run that exits 1 or 2 leaves standard output empty.
 //! The status is 3 where writing the tape or duplicating standard output returns an error; standard
