@@ -38,7 +38,11 @@ fn both(line: &str) -> Option<(u64, Option<u64>, &str, &str)> {
         return Some((kib(peaks)?, None, binary, end));
     };
     let (tree, own) = (kib(tree)?, kib(own)?);
-    (own <= tree && !end.starts_with("signal ")).then_some((tree, Some(own), binary, end))
+    let exited = end.strip_prefix("exit ").is_some_and(|code| {
+        code.parse::<u8>()
+            .is_ok_and(|exit| exit.to_string() == code)
+    });
+    (own <= tree && exited).then_some((tree, Some(own), binary, end))
 }
 
 fn resident(kib: u64, bound: &Integer) -> (bool, Text) {
@@ -49,8 +53,8 @@ fn resident(kib: u64, bound: &Integer) -> (bool, Text) {
 }
 
 const ONE_PEAK: &str = " is not a file name, an end and a peak in KiB parted by tabs: ";
-const TWO_PEAKS: &str = " is not a file name, an end and a tree's peak in KiB, alone or, where the end is no \
-                         signal's, ahead of an own peak at most as large, parted by tabs: ";
+const TWO_PEAKS: &str = " is not a file name, an end and a tree's peak in KiB, alone or, where the end is exit N, \
+                         ahead of an own peak at most as large, parted by tabs: ";
 
 fn matching<'a, R>(
     data: &'a [u8],
