@@ -186,12 +186,10 @@ fn portable(key: &[u8; PAIR_KEY_LEN], body: [&[u8]; 2]) -> [u8; DATA_DIGEST_LEN]
 #[cfg(target_arch = "aarch64")]
 mod pmull {
     use std::arch::aarch64::{
-        uint8x16_t, vdupq_n_u8, vdupq_n_u64, veorq_u8, vextq_u8, vgetq_lane_p64, vld1q_u8,
-        vmull_high_p64, vmull_p64, vreinterpretq_p64_u8, vreinterpretq_u8_p128,
-        vreinterpretq_u8_u64, vst1q_u8,
+        uint8x16_t, vdupq_n_u8, vdupq_n_u64, veorq_u8, vld1q_u8, vreinterpretq_u8_u64, vst1q_u8,
     };
 
-    use super::{BLOCK, DATA_DIGEST_LEN, PAIR, PAIR_KEY_LEN, PAIRS, Runs, SPAN, STRIDE};
+    use super::{BLOCK, DATA_DIGEST_LEN, PAIR, PAIR_KEY_LEN, PAIRS, Runs, SPAN, STRIDE, padded};
 
     /// Bytes of two pairs, which one pass of the loop takes.
     const DOUBLE: usize = 2 * PAIR;
@@ -225,9 +223,39 @@ mod pmull {
 
         /// The pair digest of `body`, its two slices read as one stream zero-padded to whole pairs.
         pub(super) fn digest(&self, body: [&[u8]; 2]) -> [u8; DATA_DIGEST_LEN] {
-            // SAFETY: only `new` builds a `Keys`, after runtime detection reported every CPU feature `digest` enables.
-            unsafe { digest(self, body) }
+            // SAFETY: only `new` builds a `Keys`, after runtime detection reported every CPU feature `short` and `digest` enable.
+            unsafe {
+                match body {
+                    [first, []] if first.len() < STRIDE => short(self, first),
+                    _ => digest(self, body),
+                }
+            }
         }
+    }
+
+    /// The digest of `body`, one slice shorter than a stride, under `keys`: each pair through [`Open::pair`], the last one zero-padded when the body ends inside it, then one close. It runs none of the unrolled passes, whose register sets cost a call the saving of every register they clobber.
+    #[target_feature(enable = "neon,aes,sha3")]
+    fn short(keys: &Keys, body: &[u8]) -> [u8; DATA_DIGEST_LEN] {
+        #[cfg(test)]
+        crate::isa_witness::ran(crate::isa_witness::Kernel::PairPmull);
+        debug_assert!(body.len() < STRIDE);
+        let mut open = Open::new(keys);
+        let (pairs, tail) = body.as_chunks::<PAIR>();
+        let (masks, _) = keys.masks.as_chunks::<PAIR>();
+        for (pair, mask) in pairs.iter().zip(masks) {
+            open.pair(pair, mask);
+        }
+        if !tail.is_empty() {
+            // A body shorter than a stride holds fewer whole pairs than a span has pairs of masks.
+            open.pair(&padded(tail, &[]), &masks[pairs.len()]);
+        }
+        if !body.is_empty() {
+            open.close();
+        }
+        let mut bytes = [0; BLOCK];
+        // SAFETY: the store writes the 16 bytes of `bytes`.
+        unsafe { vst1q_u8(bytes.as_mut_ptr(), open.acc) };
+        bytes
     }
 
     /// The digest of `first` then `second` under `keys`: each run of whole pairs in stream order through [`Open::absorb`], then the open span's close.
@@ -455,19 +483,7 @@ mod pmull {
                 if let (Some(data), Some(mask)) =
                     (single.first_chunk::<PAIR>(), mask.first_chunk::<PAIR>())
                 {
-                    let [a, b] = [0, 1].map(|at| {
-                        // SAFETY: each load reads 16 of the 32 bytes of `data` or of `mask`.
-                        unsafe {
-                            veorq_u8(
-                                vld1q_u8(data.as_ptr().add(at * BLOCK)),
-                                vld1q_u8(mask.as_ptr().add(at * BLOCK)),
-                            )
-                        }
-                    });
-                    let [low, high, cross, other] = products(a, b);
-                    self.low = veorq_u8(self.low, low);
-                    self.high = veorq_u8(self.high, high);
-                    self.middle[0] = veorq_u8(self.middle[0], veorq_u8(cross, other));
+                    self.pair(data, mask);
                 }
                 self.at += now.len() / PAIR;
                 if self.at == PAIRS {
@@ -475,6 +491,25 @@ mod pmull {
                 }
                 run = later;
             }
+        }
+
+        /// Adds the one pair `data`, under the masks `mask`, to the open span's sums.
+        #[inline]
+        #[target_feature(enable = "neon,aes")]
+        fn pair(&mut self, data: &[u8; PAIR], mask: &[u8; PAIR]) {
+            let [a, b] = [0, 1].map(|at| {
+                // SAFETY: each load reads 16 of the 32 bytes of `data` or of `mask`.
+                unsafe {
+                    veorq_u8(
+                        vld1q_u8(data.as_ptr().add(at * BLOCK)),
+                        vld1q_u8(mask.as_ptr().add(at * BLOCK)),
+                    )
+                }
+            });
+            let [low, high, cross, other] = products(a, b);
+            self.low = veorq_u8(self.low, low);
+            self.high = veorq_u8(self.high, high);
+            self.middle[0] = veorq_u8(self.middle[0], veorq_u8(cross, other));
         }
 
         /// Adds `count` passes of two pairs, 64 bytes at `data` under the 64 bytes at `masks` each, to the open span's sums, in one assembly loop of [`pass!`].
@@ -621,32 +656,30 @@ mod pmull {
         }
     }
 
-    /// The four half products of `a` and `b`: A0·B0, A1·B1, A0·B1 and A1·B0, the last two against `b` with its halves swapped.
+    /// The four half products of `a` and `b`: A0·B0, A1·B1, A0·B1 and A1·B0, the last two against `b` with its halves swapped by `ext`, as the five vector instructions written here.
     #[inline]
     #[target_feature(enable = "neon,aes")]
     fn products(a: uint8x16_t, b: uint8x16_t) -> [uint8x16_t; 4] {
-        let swapped = vextq_u8::<8>(b, b);
-        [lows(a, b), highs(a, b), lows(a, swapped), highs(a, swapped)]
-    }
-
-    /// The carry-less product of the low 64-bit halves of `a` and `b`.
-    #[inline]
-    #[target_feature(enable = "neon,aes")]
-    fn lows(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t {
-        vreinterpretq_u8_p128(vmull_p64(
-            vgetq_lane_p64::<0>(vreinterpretq_p64_u8(a)),
-            vgetq_lane_p64::<0>(vreinterpretq_p64_u8(b)),
-        ))
-    }
-
-    /// The carry-less product of the high 64-bit halves of `a` and `b`.
-    #[inline]
-    #[target_feature(enable = "neon,aes")]
-    fn highs(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t {
-        vreinterpretq_u8_p128(vmull_high_p64(
-            vreinterpretq_p64_u8(a),
-            vreinterpretq_p64_u8(b),
-        ))
+        let (low, high, cross, other): (uint8x16_t, uint8x16_t, uint8x16_t, uint8x16_t);
+        // SAFETY: the instructions read and write only the named registers.
+        unsafe {
+            std::arch::asm!(
+                "ext {swapped:v}.16b, {b:v}.16b, {b:v}.16b, #8",
+                "pmull {low:v}.1q, {a:v}.1d, {b:v}.1d",
+                "pmull2 {high:v}.1q, {a:v}.2d, {b:v}.2d",
+                "pmull {cross:v}.1q, {a:v}.1d, {swapped:v}.1d",
+                "pmull2 {other:v}.1q, {a:v}.2d, {swapped:v}.2d",
+                a = in(vreg) a,
+                b = in(vreg) b,
+                swapped = out(vreg) _,
+                low = out(vreg) low,
+                high = out(vreg) high,
+                cross = out(vreg) cross,
+                other = out(vreg) other,
+                options(pure, nomem, nostack, preserves_flags),
+            );
+        }
+        [low, high, cross, other]
     }
 
     /// `bytes` loaded as one block.
