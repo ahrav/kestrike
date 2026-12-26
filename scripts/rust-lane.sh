@@ -349,6 +349,8 @@ CHILD=
 LAUNCHER=$PWD/scripts/tool.sh
 # Non-empty while `deadline` starts the tool that runs its command, and `stopped` once a stop arrived meanwhile.
 STARTING=${QUINT_UNCHECKED:+1}
+# A QEMU lane holds a stop until `qemu` has unlinked the earlier records.
+[ "${1:-}" != qemu ] || STARTING=1
 # COPY_PID names only the copier that `judge` starts, so the lane clears any inherited value.
 unset COPY_PID
 
@@ -1821,9 +1823,11 @@ guest_inputs() {
 # guest.json joins the receipt.
 qemu() {
   local code=0 record install executable overlay initrd envelope size bound reference inputs refused earlier apart=0
-  local provisioned input kept=
+  local provisioned input at line started
   earlier=("$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
-    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt,envelope.txt})
+    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt,envelope.txt} \
+    "$EVIDENCE"/{build.txt,guest-initrd.img,guest.txt,pkg-config.txt,measure.txt,native.txt} \
+    "$EVIDENCE"/{native-archives.txt,native-configure.txt,native-lineage.txt})
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   # The lane reads its own copies of the inputs file and of the artifact reference in QEMU_REFERENCE.
   # A failed `mktemp` leaves QEMU_REFERENCE empty, and `guest_inputs` then refuses the inputs file.
@@ -1834,21 +1838,40 @@ qemu() {
   guest_inputs "$inputs"
   [[ $GUEST_QEMU == */* ]] || GUEST_QEMU=$(command -v -- "$GUEST_QEMU") || GUEST_QEMU=
   # `provisioned-apart` judges the five provisioned paths against EVIDENCE before the lane unlinks any file there.
-  # The lane keeps `failure.txt` where that name is a symbolic link or the file of a provisioned path.
   provisioned=("${KESTRIKE_GUEST_INPUTS:-}" "$GUEST_ARTIFACT" "$GUEST_KERNEL" "$GUEST_INITRD" "$GUEST_QEMU")
   refused=$(bash scripts/tool.sh lane-read provisioned-apart "$EVIDENCE" "${provisioned[0]}" "${provisioned[1]}" "${provisioned[2]}" "${provisioned[3]}" "${provisioned[4]}") \
     || apart=$?
-  if [ "$apart" -ne 0 ]; then
-    [ "$apart" -eq 1 ] || refused="lane-read provisioned-apart ended with status $apart and judged no name of the lane's inputs"
+  case $apart in
+    0) refused=$GUEST_REFUSED ;;
+    1) ;;
+    *) refused="lane-read provisioned-apart ended with status $apart and judged no name of the lane's inputs" ;;
+  esac
+  if [ "$apart" -ne 0 ] || [ -n "$GUEST_REFUSED" ]; then
+    # When `guest_inputs` refuses the inputs file, cleanup treats the text after each line's first `=` as a potential input path.
+    # If cleanup cannot open the refused inputs file for reading, it preserves every earlier record.
+    if [ -n "$GUEST_REFUSED" ] && [ -f "${KESTRIKE_GUEST_INPUTS:-}" ]; then
+      while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'}
+        [[ $line != *=* ]] || provisioned+=("${line#*=}")
+      done < "$KESTRIKE_GUEST_INPUTS" || earlier=()
+    fi
+    # On refusal, cleanup preserves symlinks, directories, and records that refer to the same file as any `provisioned` path.
     for input in "${provisioned[@]}"; do
-      [ ! "$input" -ef "$EVIDENCE/failure.txt" ] || kept=$input
+      [ ! "$input" -ef "$GITHUB_STEP_SUMMARY" ] || GITHUB_STEP_SUMMARY=/dev/null
+      for at in "${!earlier[@]}"; do
+        [ ! "$input" -ef "${earlier[at]}" ] || unset "earlier[at]"
+      done
     done
-    [ -n "$kept" ] || [ -L "$EVIDENCE/failure.txt" ] || fail "$refused"
+    for at in "${earlier[@]}"; do
+      [ -L "$at" ] || [ -d "$at" ] || rm -f -- "$at" || :
+    done
+    [ -e "$EVIDENCE/failure.txt" ] || [ -L "$EVIDENCE/failure.txt" ] || fail "$refused"
     echo "::error::$refused"
     exit 1
   fi
   rm -f -- "${earlier[@]}"
-  [ -z "$GUEST_REFUSED" ] || fail "$GUEST_REFUSED"
+  started=$STARTING STARTING=''
+  [ "$started" != stopped ] || on_signal
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
   reference=$QEMU_REFERENCE/artifact-reference.json
   cat -- "$GUEST_ARTIFACT" > "$reference" || fail "copying the artifact reference $GUEST_ARTIFACT failed"

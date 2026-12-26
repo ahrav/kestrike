@@ -1011,16 +1011,19 @@ fn through(fx: &Fixture, input: Input, named: &Path) -> String {
     )
 }
 
+const UNCREDITED: &str = "{\"verdict\": \"refused\", \"credited\": false, \"code\": 1, \"reason\": \"an earlier attempt\"}\n";
+
 /// Each input path resolves through the evidence directory, even when the file is stored elsewhere.
 #[test]
-fn an_input_in_the_evidence_directory_is_refused_ahead_of_every_removal_and_stays_in_place() {
+fn an_input_in_the_evidence_directory_is_refused_and_stays_in_place_beside_no_earlier_record() {
     use Input::{Artifact, Emulator, File, Initrd, Kernel};
-    let earlier = "an earlier attempt\n";
+    let report = "evidence/report.json";
     for (input, stored, named) in [
         (File, "evidence/pins.txt", "evidence/pins.txt"),
         (Artifact, "evidence/artifact.json", "evidence/artifact.json"),
-        (Artifact, "evidence/report.json", "evidence/report.json"),
+        (Artifact, report, report),
         (Kernel, "evidence/build.txt", "evidence/build.txt"),
+        (Kernel, "evidence/summary.md", "evidence/summary.md"),
         (
             Initrd,
             "evidence/guest-initrd.img",
@@ -1033,35 +1036,61 @@ fn an_input_in_the_evidence_directory_is_refused_ahead_of_every_removal_and_stay
         ),
         (Kernel, "store/bzImage", "evidence/run.txt/bzImage"),
         (Emulator, "evidence/failure.txt", "evidence/failure.txt"),
+        (Emulator, "evidence/qemu-system-x86_64", ""),
     ] {
         let fx = Fixture::new();
         let (mut env, _, _) = setup(&fx, Case::Pass);
-        fx.write("evidence/qualified.json", earlier);
-        if stored != named {
+        fx.write("evidence/qualified.json", "an earlier attempt\n");
+        if stored != report {
+            fx.write(report, UNCREDITED);
+        }
+        let linked = stored.starts_with("store/");
+        if linked {
             std::os::unix::fs::symlink("../store", fx.lane.path("evidence/run.txt"))
                 .expect("the linked directory is made");
         }
-        let (path, bytes) = provisioned_at(&fx, &mut env, input, stored, named);
-        let refused = if stored == named { 1 } else { 2 };
-        let (lane, credit) = attempt(&fx, &env, refused);
-        assert_eq!(member(&credit, "credited"), &Value::Bool(false), "{named}");
-        assert_eq!(lane.code, Some(1), "{named}: {lane:?}");
+        let (path, bytes) = if named.is_empty() {
+            let (from, to) = (fx.lane.path(input.names().1), fx.lane.path(stored));
+            let bytes = std::fs::read(&from).expect("the emulator reads");
+            std::fs::rename(&from, &to).expect("the emulator moves");
+            let search = env.iter_mut().find(|(name, _)| *name == "PATH");
+            let search = search.expect("the fixture sets PATH");
+            let mut led = fx.lane.path("evidence").into_os_string();
+            led.push(":");
+            led.push(&search.1);
+            search.1 = led;
+            (to, bytes)
+        } else {
+            provisioned_at(&fx, &mut env, input, stored, named)
+        };
+        let mut command = fx.command(&["qemu"]);
+        command.envs(env.iter().cloned());
+        if named.ends_with("summary.md") {
+            command.env("GITHUB_STEP_SUMMARY", &path);
+        }
+        let lane = fx.lane.run_within(command, Duration::from_secs(180));
+        let kept = std::fs::read(&path).expect("the input reads");
+        let credit = fx.credit("qemu", if linked { 2 } else { 1 }, &env);
+        assert_eq!(member(&credit, "credited"), &Value::Bool(false), "{stored}");
+        assert_eq!(lane.code, Some(1), "{stored}: {lane:?}");
         let sentence = through(&fx, input, &path);
         contains(&lane.stdout, &format!("::error::{sentence}"));
         if !named.ends_with("failure.txt") {
-            assert_eq!(fx.lane.read("evidence/failure.txt"), sentence, "{named}");
+            assert_eq!(fx.lane.read("evidence/failure.txt"), sentence, "{stored}");
         }
-        assert_eq!(
-            std::fs::read(&path).expect("the input reads"),
-            bytes,
-            "{named}"
-        );
-        assert_eq!(fx.lane.read("evidence/qualified.json"), earlier, "{named}");
-        assert!(
-            !fx.lane.path("evidence/list.txt").try_exists().unwrap(),
-            "{named}: the refusal came before any build"
-        );
-        assert_eq!(private_copies(&fx), [] as [&str; 0], "{named}");
+        assert_eq!(kept, bytes, "{stored}");
+        let left: Vec<&str> = ["qualified.json", "report.json", "list.txt"]
+            .into_iter()
+            .filter(|name| {
+                let record = fx.lane.path(&format!("evidence/{name}"));
+                record != path && record.try_exists().unwrap()
+            })
+            .collect();
+        assert_eq!(left, [] as [&str; 0], "{stored}: earlier records stand");
+        if !linked && stored != report {
+            assert_eq!(string(&credit, "completion"), "tool failure", "{stored}");
+        }
+        assert_eq!(private_copies(&fx), [] as [&str; 0], "{stored}");
     }
 }
 
@@ -1072,7 +1101,6 @@ fn a_refused_start_gives_an_earlier_credited_attempt_no_credit() {
     let (lane, credit) = attempt(&fx, &env, 0);
     success(&lane);
     refusal_codes(&credit, &[], "the earlier attempt");
-    let report = fx.lane.read("evidence/report.json");
     let place = "evidence/kernel.img";
     let (kernel, _) = provisioned_at(&fx, &mut env, Input::Kernel, place, place);
     let sentence = through(&fx, Input::Kernel, &kernel);
@@ -1082,7 +1110,10 @@ fn a_refused_start_gives_an_earlier_credited_attempt_no_credit() {
         let (lane, credit) = attempt(&fx, &env, 1);
         assert_eq!(lane.code, Some(1), "{emulator}: {lane:?}");
         contains(&lane.stdout, &format!("::error::{sentence}"));
-        assert_eq!(fx.lane.read("evidence/report.json"), report, "{emulator}");
+        assert!(
+            !fx.lane.path("evidence/report.json").try_exists().unwrap(),
+            "{emulator}: the earlier attempt's report stands"
+        );
         let detail = match &script {
             Some((_, bytes)) => String::from_utf8(bytes.clone()).expect("the script is UTF-8"),
             None => sentence.clone(),
@@ -1097,43 +1128,135 @@ fn a_refused_start_gives_an_earlier_credited_attempt_no_credit() {
 }
 
 #[test]
-fn the_qemu_envelope_binds_the_inputs_the_lane_parsed_where_the_file_is_replaced_behind_its_start()
-{
-    let fx = Fixture::new();
-    let (env, _, inputs) = setup(&fx, Case::Pass);
-    let first = inputs.expect("the fixture wrote the guest inputs");
-    let later = [first.as_slice(), b"KESTRIKE_GUEST_CPUS=3\n"].concat();
-    fx.write("later.env", &later);
-    fx.copy_before(
-        "lane-read provisioned-apart",
-        &fx.lane.path("later.env"),
-        &fx.lane.path(INPUTS),
-    );
-    let (lane, credit) = attempt(&fx, &env, 0);
-    success(&lane);
-    refusal_codes(
-        &credit,
-        &[],
-        "an inputs file replaced behind the lane's copy",
-    );
-    assert_eq!(fx.lane.bytes(&fx.lane.path(INPUTS)), later);
-    let envelope = parsed(&fx.lane.read("evidence/qualified.json"));
-    assert_eq!(
-        string(member(&envelope, "inputs"), "sha256"),
-        hexdigest(&first)
-    );
-    assert_eq!(number(member(&envelope, "guest"), "cpus"), 2);
-    assert_eq!(private_copies(&fx), [] as [&str; 0]);
+fn a_refused_inputs_file_leaves_each_file_it_names_in_place() {
+    for row in ["an unknown name", "a carriage return", "no copy"] {
+        let fx = Fixture::new();
+        let (mut env, _, _) = setup(&fx, Case::Pass);
+        fx.write("evidence/qualified.json", "an earlier attempt\n");
+        let (input, place) = match row {
+            "no copy" => (Input::Artifact, "evidence/pins.txt"),
+            _ => (Input::Kernel, "evidence/run.txt"),
+        };
+        let (path, bytes) = provisioned_at(&fx, &mut env, input, place, place);
+        let inputs = fx.lane.path(INPUTS);
+        let text = file(&inputs);
+        let failure = match row {
+            "an unknown name" => {
+                replaced(
+                    &inputs,
+                    format!("KESTRIKE_GUEST_BOGUS=1\n{text}").as_bytes(),
+                );
+                "the guest inputs file names an unknown input BOGUS\n".to_owned()
+            }
+            "a carriage return" => {
+                replaced(&inputs, text.replace('\n', "\r\n").as_bytes());
+                "the guest inputs file holds a carriage return; write it with Unix line ends\n"
+                    .to_owned()
+            }
+            _ => {
+                env.push(("RUNNER_TEMP", fx.lane.path("absent").into()));
+                format!(
+                    "the lane could not copy the guest inputs file {} into a directory of its own\n",
+                    inputs.display()
+                )
+            }
+        };
+        let (lane, credit) = attempt(&fx, &env, 1);
+        assert_eq!(lane.code, Some(1), "{row}: {lane:?}");
+        assert_eq!(fx.lane.read("evidence/failure.txt"), failure, "{row}");
+        assert_eq!(
+            std::fs::read(&path).expect("the named file reads"),
+            bytes,
+            "{row}"
+        );
+        assert!(
+            !fx.lane
+                .path("evidence/qualified.json")
+                .try_exists()
+                .unwrap(),
+            "{row}: qualified.json of an earlier attempt stands"
+        );
+        assert_eq!(string(&credit, "completion"), "tool failure", "{row}");
+    }
 }
 
 #[test]
-fn a_stop_during_provisioned_apart_replaces_a_fifo_at_exit_txt_with_a_file_that_holds_143() {
+fn a_refused_start_leaves_a_link_that_a_provisioned_path_names_and_whose_target_is_missing() {
     let fx = Fixture::new();
     let (env, _, _) = setup(&fx, Case::Pass);
-    let exit = fx.lane.path("evidence/exit.txt");
-    made(exit.parent().expect("the record has a directory"));
+    made(&fx.lane.path("evidence"));
+    let link = fx.lane.path("evidence/run.txt");
+    std::os::unix::fs::symlink("../absent", &link).expect("the link is made");
+    let inputs = fx.lane.path(INPUTS);
+    let old = format!("={}\n", fx.lane.path("bzImage").display());
+    let text = file(&inputs);
+    contains(&text, &old);
+    let named = format!("={}\n", link.display());
+    replaced(&inputs, text.replacen(&old, &named, 1).as_bytes());
+    let mut command = fx.command(&["qemu"]);
+    command.envs(env.iter().cloned());
+    let lane = fx.lane.run_within(command, Duration::from_secs(180));
+    assert_eq!(lane.code, Some(1), "{lane:?}");
+    assert_eq!(
+        fx.lane.read("evidence/failure.txt"),
+        through(&fx, Input::Kernel, &link)
+    );
+    assert_eq!(
+        std::fs::read_link(&link).ok(),
+        Some(std::path::PathBuf::from("../absent"))
+    );
+}
+
+#[test]
+fn a_link_at_a_file_the_lane_writes_is_replaced_and_the_input_it_names_keeps_its_bytes() {
+    use std::os::unix::fs::MetadataExt;
+    let fx = Fixture::new();
+    let (env, _, _) = setup(&fx, Case::Pass);
+    made(&fx.lane.path("evidence"));
+    let rows = [
+        ("guest-initrd.img", "initrd.img"),
+        ("build.txt", "bzImage"),
+        ("guest.txt", "qemu-system-x86_64"),
+        ("native.txt", "artifact.json"),
+    ];
+    let mut provisioned = Vec::new();
+    for (name, input) in rows {
+        let entry = fx.lane.path(&format!("evidence/{name}"));
+        if name == "native.txt" {
+            std::fs::hard_link(fx.lane.path(input), &entry).expect("the second name is made");
+        } else {
+            std::os::unix::fs::symlink(format!("../{input}"), &entry).expect("the link is made");
+        }
+        provisioned.push(std::fs::read(fx.lane.path(input)).expect("the input reads"));
+    }
+    let (lane, credit) = attempt(&fx, &env, 0);
+    success(&lane);
+    refusal_codes(&credit, &[], "links at files the lane writes");
+    for ((name, input), bytes) in rows.into_iter().zip(provisioned) {
+        assert_eq!(
+            std::fs::read(fx.lane.path(input)).expect("the input reads"),
+            bytes,
+            "{input}"
+        );
+        let entry = std::fs::symlink_metadata(fx.lane.path(&format!("evidence/{name}")))
+            .expect("the lane wrote the file");
+        assert_eq!(
+            (entry.file_type().is_file(), entry.nlink()),
+            (true, 1),
+            "{name}"
+        );
+    }
+}
+
+const CREDITED: &str = "{\"verdict\": \"credited\", \"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"targets\": {}, \"reason\": \"\"}\n";
+
+#[test]
+fn a_stop_ahead_of_the_lane_s_removal_is_held_until_an_earlier_credited_report_is_unlinked() {
+    let fx = Fixture::new();
+    let (env, _, _) = setup(&fx, Case::Pass);
+    fx.write("evidence/report.json", CREDITED);
     let mut fifo = fx.lane.command("mkfifo");
-    fifo.arg(&exit);
+    fifo.arg(fx.lane.path("evidence/exit.txt"));
     success(&fx.lane.run(fifo));
     let (judging, sent) = (fx.lane.path("judging"), fx.lane.path("sent"));
     let launcher = fx.root.join("scripts/tool.sh");
@@ -1160,13 +1283,25 @@ fn a_stop_during_provisioned_apart_replaces_a_fifo_at_exit_txt_with_a_file_that_
     fx.write("sent", "");
     let (status, stdout, stderr) = child.wait(Duration::from_secs(60));
     assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    assert!(
+        !fx.lane.path("evidence/report.json").try_exists().unwrap(),
+        "the earlier attempt's report stands behind the stop"
+    );
+    let exit = fx.lane.path("evidence/exit.txt");
     let record = std::fs::symlink_metadata(&exit).expect("the exit record stands");
     assert!(record.file_type().is_file(), "{:?}", record.file_type());
     assert_eq!(fx.lane.read("evidence/exit.txt"), "143\n");
+    let summary = fx.summarized("qemu");
+    let heading = summary.lines().next().unwrap_or_default();
+    assert_eq!(
+        (heading, summary.contains("selection credited")),
+        ("### Guest binder in a disposable QEMU guest: red", false),
+        "{summary}"
+    );
     assert_eq!(private_copies(&fx), [] as [&str; 0]);
 }
 
-const EARLIER: [&str; 13] = [
+const EARLIER: [&str; 22] = [
     "exit.txt",
     "failure.txt",
     "pins.txt",
@@ -1180,6 +1315,15 @@ const EARLIER: [&str; 13] = [
     "guest.json",
     "native-archive-rows.txt",
     "envelope.txt",
+    "build.txt",
+    "guest-initrd.img",
+    "guest.txt",
+    "pkg-config.txt",
+    "measure.txt",
+    "native.txt",
+    "native-archives.txt",
+    "native-configure.txt",
+    "native-lineage.txt",
 ];
 
 /// Each file in `EARLIER` exists when the lane starts on an inputs file that `guest_inputs`
@@ -1216,23 +1360,16 @@ fn a_launcher_that_fails_for_a_word_of_lane_read_is_reported_by_its_status() {
     let (env, _, _) = setup(&fx, Case::Pass);
     let launcher = fx.root.join("scripts/tool.sh");
     let passing = file(&launcher);
-    for (word, judged, removed) in [
-        (
-            "artifact-rows",
-            "archives_sha256 of the artifact reference",
-            true,
-        ),
-        ("provisioned-apart", "name of the lane's inputs", false),
+    for (word, judged) in [
+        ("artifact-rows", "archives_sha256 of the artifact reference"),
+        ("provisioned-apart", "name of the lane's inputs"),
     ] {
         for code in [126, 127] {
             let refusal = format!(
                 "[ \"$1 ${{2-}}\" != 'lane-read {word}' ] || {{ echo 'tool.sh: refused' >&2; exit {code}; }}\nexec "
             );
             replaced(&launcher, passing.replacen("exec ", &refusal, 1).as_bytes());
-            let earlier = fx.lane.path("evidence/run.txt");
-            if !earlier.try_exists().unwrap() {
-                fx.write("evidence/run.txt", "an earlier attempt\n");
-            }
+            fx.write("evidence/run.txt", "an earlier attempt\n");
             let (lane, _) = attempt(&fx, &env, 1);
             assert_eq!(lane.code, Some(1), "{word} {code}: {lane:?}");
             assert_eq!(
@@ -1240,10 +1377,9 @@ fn a_launcher_that_fails_for_a_word_of_lane_read_is_reported_by_its_status() {
                 format!("lane-read {word} ended with status {code} and judged no {judged}\n"),
                 "{word} {code}"
             );
-            assert_eq!(
-                !earlier.try_exists().unwrap(),
-                removed,
-                "{word} {code}: run.txt of an earlier attempt"
+            assert!(
+                !fx.lane.path("evidence/run.txt").try_exists().unwrap(),
+                "{word} {code}: run.txt of an earlier attempt stands"
             );
             assert!(
                 !fx.lane.path("evidence/list.txt").try_exists().unwrap(),

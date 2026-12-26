@@ -1734,28 +1734,33 @@ when the step's test selection or the nightly pin changes.
   run changes no field of that run's `pins.txt` or envelope. The envelope's
   `inputs.path` names the lane's copy of the inputs file, and `pins.txt`
   names the provisioned file. The evidence directory holds no copy of
-  either, and a refusal names the provisioned path. The lane removes
-  thirteen files of an earlier attempt from the evidence directory at its
-  start, `envelope.txt` among them, and the script's own start removes
-  none of them for this lane. Ahead of that removal the word
+  either, and a refusal names the provisioned path. The lane unlinks
+  twenty-two files of an earlier attempt in the evidence directory at its
+  start: each file it writes there by a fixed name, `envelope.txt`,
+  `build.txt` and `guest-initrd.img` among them, so a write of the lane
+  reaches no file that a link at such a name leads to. The script's own
+  start unlinks none of them for this lane, and a stop that arrives ahead
+  of the lane's unlink is held until it; a start that the lane refuses
+  ends with its refusal. Ahead of that unlink the word
   `provisioned-apart` of the tool `lane-read` judges the five provisioned
   paths: the inputs file, the reference, the guest's kernel, its initrd
   and its emulator, a bare emulator name as `PATH` resolves it. A path
   whose lookup reads a name in the evidence directory ends the lane there:
   a file of that directory or of a directory below it, a symbolic link in
   it on the way to a file outside it, and a path through a bind mount of
-  it, which the word knows by the directory's device and inode. The lane
-  then removes none of the thirteen files. It writes the refusal to
-  `failure.txt` in place of an earlier attempt's; where `failure.txt` is
-  a symbolic link or the file of a provisioned path, the lane leaves that
-  entry and prints the refusal alone. A start of `provisioned-apart` that
-  ends with another status than 0 or 1 judged no path, and the lane ends
-  the same way with a sentence that names the status. The receipt of such
-  a start reads a tool failure from `failure.txt`, also beside the
-  `report.json` of an earlier attempt, which the lane leaves in place. The
-  word judges the names of a lookup: an input that has a second name in
-  the evidence directory by a hard link, and an input under a bind mount
-  of a directory below the evidence directory, pass it. A start of
+  it, which the word knows by the directory's device and inode. A start
+  of `provisioned-apart` that ends with another status than 0 or 1 judged
+  no path and ends the lane with a sentence that names the status, and an
+  inputs file that the lane refuses ends it with the refusal. In each of
+  the three cases the lane unlinks those of the twenty-two files that are
+  no symbolic link, no directory and no file of a provisioned path, and
+  then writes its sentence to `failure.txt`; where an entry still stands
+  at that name the lane prints the sentence alone, and it appends no line
+  to a step summary that is the file of a provisioned path. For a refused
+  inputs file the provisioned paths are the text behind the first `=` of
+  each of its lines; where the lane cannot read that file, it unlinks
+  nothing. An input under a bind mount of a directory below the evidence
+  directory passes the word. A start of
   `artifact-rows` that ends with another status than 0 or 1
   fails the lane with a sentence that names the status, in place of a
   refusal's. Its member
@@ -6894,10 +6899,13 @@ pull request that cites a mutation report, follow
   lanes, each with the evidence file its summary takes its credit from:
   `fuzz.json` for the two fuzz lanes and `report.json` for every other. A
   run of a listed lane unlinks that file and `failure.txt` ahead of its stop
-  handler's trap, a Quint lane behind its checks, so the summary of a run
+  handler's trap, a Quint lane behind its checks and the QEMU lane behind
+  its check of the provisioned inputs, each with a stop held until that
+  unlink, so the summary of a run
   that was stopped prints a red heading in an `EVIDENCE` an earlier run
   filled. A run under the guard that cannot unlink them ends with exit 1 and
-  one sentence, ahead of its lock digest.
+  one sentence, ahead of its lock digest; the QEMU lane, which unlinks them
+  in its own function, ends at the error trap's line.
   `failure.txt`, `unheld.txt` and the Miri lanes' `miri-env.txt` are
   published by `ln -LT` of a descriptor the lane holds, so `EVIDENCE` stands
   on a filesystem that supports hard links. Each is created at a staging name
