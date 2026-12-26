@@ -303,7 +303,7 @@ mod cut_tests;
 mod derived_flags_tests;
 mod descriptor;
 #[cfg(test)]
-mod descriptor_tests;
+pub(crate) mod descriptor_tests;
 #[cfg(test)]
 mod earlier_boot_tests;
 mod eni;

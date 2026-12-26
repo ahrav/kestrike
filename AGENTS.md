@@ -286,7 +286,7 @@ Beside the section, three rules hold:
   and read [the cell start scan](docs/agents/ci.md#the-cell-start-scan)
   before you add a process start and when a case fails.
   The pre-push hook runs those cases on Linux for the cell's directory, the
-  cases' and the spawner alone. Where it skips them, run the command on the
+  cases' and the spawner. Where it skips them, run the command on the
   same tree on Linux before pushing.
 - Before pushing a change to the tool `suite-with-selection`, its cases or a
   file they read through the selection judge

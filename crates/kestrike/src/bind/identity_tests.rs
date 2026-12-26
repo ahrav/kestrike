@@ -1647,6 +1647,12 @@ fn a_walker_that_panics_fails_the_walk() {
     );
 }
 
+/// `refuse_new_threads` makes each later start of a thread by the calling thread fail with `EAGAIN`.
+fn refuse_new_threads() {
+    super::tool_tests::refuse(libc::SYS_clone3, libc::EAGAIN);
+    super::tool_tests::refuse(libc::SYS_clone, libc::EAGAIN);
+}
+
 /// A walker thread that cannot start fails the walk as a failed walker. A
 /// filter answers this thread's calls that start a thread with `EAGAIN`,
 /// as a host at its limit of threads does, so no walker starts and the
@@ -1670,8 +1676,7 @@ fn a_walker_that_cannot_start_fails_the_walk_under_the_walker_label() {
                 Ok(vec![held]),
                 "premise: a walk whose walkers start names the device"
             );
-            super::tool_tests::refuse(libc::SYS_clone3, libc::EAGAIN);
-            super::tool_tests::refuse(libc::SYS_clone, libc::EAGAIN);
+            refuse_new_threads();
             let refused = (fixture.host).opened_through(|node| node == held, false);
             assert_eq!(refused, Err(Unanswered::Walker));
             assert_eq!(
@@ -10707,6 +10712,19 @@ fn a_held_configfs_directory_counts_only_as_the_root_of_its_listed_mount() {
 
 #[test]
 fn a_table_case_s_body_outside_a_one_case_child_panics_ahead_of_its_threads() {
+    const ID: &str = "bind::identity_tests::a_table_case_s_body_outside_a_one_case_child_panics_ahead_of_its_threads";
+    const UNMARKED: &str = "KESTRIKE_IDENTITY_TESTS_UNMARKED";
+    const BOUND: Duration = Duration::from_secs(20);
+    static OUTLASTED: kept_threads::Kept<()> = kept_threads::Kept::new();
+    if std::env::var_os(UNMARKED).is_none() {
+        let env = [(UNMARKED, OsStr::new("1"))];
+        let child = exact_child::ExactChild::spawn_under("env", &["-u", "EXACT_CHILD"], ID, &env);
+        let child = child.expect("the unmarked process starts");
+        let outcome = child.finish(std::time::Instant::now() + CHILD_DEADLINE);
+        assert!(exact_child::credited(ID, &outcome), "{outcome:?}");
+        return;
+    }
+    exact_child::report(&exact_child::entered(ID));
     let bodies: [(&str, fn()); 2] = [
         (
             "the shared table",
@@ -10718,8 +10736,9 @@ fn a_table_case_s_body_outside_a_one_case_child_panics_ahead_of_its_threads() {
         ),
     ];
     for (named, body) in bodies {
-        let (told, ended) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let (told, ended) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            refuse_new_threads();
             let refused = std::panic::catch_unwind(body).err();
             let text = refused.and_then(|refused| {
                 let text = refused
@@ -10729,8 +10748,19 @@ fn a_table_case_s_body_outside_a_one_case_child_panics_ahead_of_its_threads() {
             });
             let _ = told.send(text);
         });
-        let text = ended.recv_timeout(std::time::Duration::from_secs(20));
-        let text = text.unwrap_or_else(|_| panic!("{named}: the body stayed past 20 seconds"));
+        let text = match ended.recv_timeout(BOUND) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                OUTLASTED.keep([worker]);
+                panic!("{named}: the body stayed past {BOUND:?}");
+            }
+            // A message means the worker reached its final send; a disconnect means the worker dropped the
+            // sole sender.
+            told => {
+                let ended = worker.join();
+                ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                told.unwrap_or_else(|_| panic!("{named}: the worker ended with no report"))
+            }
+        };
         let refused = text.is_some_and(|text| text.contains("belongs in a one-case child"));
         assert!(refused, "{named}");
     }
