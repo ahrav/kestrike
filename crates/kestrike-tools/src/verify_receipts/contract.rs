@@ -6,8 +6,9 @@
 //! stands in for no object of a commit, with `GIT_GRAFT_FILE` empty, so that a graft file gives
 //! no commit other parents than it stores, with the targets of Git's second tracing off where
 //! the caller's environment names none, so that a target of the caller's Git configuration
-//! writes no trace, with Git's search for a repository ended at the checkout's top, by
-//! [`confined`], so that a checkout with no repository of its own is compared with no commit of
+//! writes no trace, on Linux, where the admission runs, with Git's search for a repository
+//! ended at the checkout's top, by `confined`, so that a checkout with no repository of its own
+//! is compared with no commit of
 //! a repository above it, and without the variables that set Git's pathspec mode, so
 //! those modes change no
 //! judgment and end no admission. Both hold each record to the catalog's shape rule through
@@ -30,6 +31,7 @@ use super::report::Refusal;
 use super::shared::{Crash, READ_LIMIT, nonblank};
 use crate::environ::{Environ, get, remove, set};
 use crate::json::{Object, Text, Unfit, Value};
+#[cfg(target_os = "linux")]
 use crate::kani::top::{CEILING, LEVEL, ceiling};
 use crate::research_artifacts::{Entry, tree_entries};
 use crate::selector::qualified_lanes;
@@ -251,9 +253,9 @@ pub(super) fn git_read(
 
 /// `confined` is `environ` with Git's search for a repository ended at `top`, so a checkout that
 /// holds no repository of its own is read through none that stands above it, and without the
-/// variables that set Git's pathspec mode, which Git refuses beside the literal mode the rule's
-/// children ask for and for a listing of a tree by its paths. [`base_contract`] and each side of
-/// the pointer rule hand it to their Git children. Where the directory above `top` holds a
+/// variables that set Git's pathspec mode, which Git refuses beside the literal mode the pointer
+/// rule's children ask for and for a listing of a tree by its paths. It is built on Linux alone,
+/// as the module is that ends the search. Where the directory above `top` holds a
 /// colon, which the variable that ends
 /// the search cannot state, Git is asked which repository it finds from `top`, and the search
 /// stays open where that repository is the checkout's own: its top level is `top` itself, and
@@ -265,7 +267,8 @@ pub(super) fn git_read(
 ///
 /// `confined` returns a crash where `top` does not resolve, and where the directory above it
 /// holds a colon and Git finds no repository whose top level is `top` and whose Git directory
-/// the `.git` entry at `top` names.
+/// the `.git` entry at `top` names, or a Git child that is asked cannot run.
+#[cfg(target_os = "linux")]
 pub(super) fn confined(top: &Path, environ: &Environ) -> Result<Environ, Fault> {
     let mut given = git::without_pathspec_modes(environ.clone());
     match ceiling(top, environ) {
@@ -287,9 +290,11 @@ pub(super) fn confined(top: &Path, environ: &Environ) -> Result<Environ, Fault> 
 }
 
 /// The words that ask Git for the absolute path of the Git directory of the repository it reads.
+#[cfg(target_os = "linux")]
 const GIT_DIRECTORY: [&str; 2] = ["rev-parse", "--absolute-git-dir"];
 /// The word that names the `.git` entry of the directory a Git child runs in as its repository,
 /// with no search: a directory, or the file by which a linked work tree names its own.
+#[cfg(target_os = "linux")]
 const OWN: &str = "--git-dir=.git";
 
 /// `own_repository` tells whether the repository Git finds from `top` under an open search, in
@@ -301,6 +306,7 @@ const OWN: &str = "--git-dir=.git";
 /// # Errors
 ///
 /// `own_repository` returns the crash of a Git child that cannot run.
+#[cfg(target_os = "linux")]
 fn own_repository(top: &Path, found: &Environ) -> Result<bool, Fault> {
     let asked = |words: &[&str]| -> Result<Option<std::path::PathBuf>, Fault> {
         let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
@@ -442,28 +448,34 @@ fn base_invariants(catalog: &Value, fuzz: &[Text]) -> Result<HashMap<Text, Value
     Ok(invariants)
 }
 
-/// `base_contract` reads the contract of the merge base of `base` and `HEAD`. Its Git children
-/// run in `environ` as [`confined`] gives it: with Git's search for a repository ended at
+/// `base_contract` reads the contract of the merge base of `base` and `HEAD`. On Linux, where
+/// the admission runs, its Git children run in `environ` as `confined` gives it: with Git's
+/// search for a repository ended at
 /// `top`, so that the base is a commit of the checkout's own repository and a checkout that
 /// holds none is compared with no commit of a repository above it, and without the variables
 /// that set Git's pathspec mode: Git refuses the listing
 /// of a tree by its paths under the glob mode and under the mode that folds case, and each path
-/// the listing names is one the tool wrote, to be read as it is written.
+/// the listing names is one the tool wrote, to be read as it is written. On any other target,
+/// where no command calls it and the module that ends the search is not built, its children
+/// run without those variables and with the search as `environ` leaves it.
 ///
 /// # Errors
 ///
 /// `base_contract` returns a `Crash` [`Fault`] when a Git child cannot run, when `base` names no
 /// commit of the checkout's own repository, a checkout that holds no repository among them,
-/// when `top` cannot end Git's search, by [`confined`], when the commit shares no history with
+/// when the commit shares no history with
 /// `HEAD`, when the tree, the catalog or the
 /// inventory cannot be read, when either file exceeds [`READ_LIMIT`] bytes, contains invalid
 /// UTF-8 or is no strict JSON, when the parse of either finds no room, which the crash says
 /// with the reservation, and when the catalog fails [`records_of`] or holds an item
 /// the shape rule fails: that crash ends in `record`, the item's name and the sentence of the
 /// failed rule. It returns a `UnicodeDecodeError` [`Fault`] when Git prints a commit id
-/// containing invalid UTF-8.
+/// containing invalid UTF-8. On Linux it returns the crash of `confined` as well.
 pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base, Fault> {
+    #[cfg(target_os = "linux")]
     let environ = &confined(top, environ)?;
+    #[cfg(not(target_os = "linux"))]
+    let environ = &git::without_pathspec_modes(environ.clone());
     let shown = || python::repr_3_9(&Value::String(Text::from_os(base)));
     let mut word = base.to_owned();
     word.push("^{commit}");

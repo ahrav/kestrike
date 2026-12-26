@@ -776,6 +776,23 @@ fn the_base_is_read_from_the_checkout_s_own_repository() {
     }
 }
 
+/// The base is read from no repository above the checkout where the directory above the
+/// checkout holds a colon, which the variable that ends Git's search cannot state. A checkout
+/// there with no repository of its own, inside a repository that holds a commit, ends the read
+/// with the crash that names the directory. A read that left the search open there would
+/// resolve the base in the enclosing repository and return its contract.
+#[test]
+fn the_base_is_read_from_no_repository_above_a_checkout_below_a_directory_with_a_colon() {
+    let scratch = Scratch::new("contract-colon");
+    let above = scratch.0.join("a:b");
+    let top = above.join("checkout");
+    write(&top, CATALOG, &catalog(&[("a", "one")]));
+    git(&above, &["init", "--quiet"]);
+    commit(&above, "the enclosing repository's commit");
+    let read = crash(base_contract(&top, OsStr::new("HEAD"), &environ()));
+    assert!(read.contains("holds a colon"), "{read}");
+}
+
 /// The base is read by its stored objects, whatever the caller's replacement references say: a
 /// `refs/replace` entry of the caller's repository stands in for no commit of the base. The
 /// base's catalog and register are read as the repository stores them, and the history that

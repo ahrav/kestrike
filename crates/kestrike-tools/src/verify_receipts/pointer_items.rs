@@ -440,8 +440,8 @@ pub(super) fn row_items(side: &Registered, row: &Object) -> Result<Items, Fault>
 /// the expected outcome and the block of each of that record's cases, and the file at each of
 /// the target's paths where those are an array of texts. The cases are counted for the property
 /// alone, whatever a row of the same side holds. The comparison at the commit a `check` names
-/// and the comparison with the merge base both take a property's items from here, so a member
-/// is compared at both or at neither.
+/// and the comparison with the merge base both take a property's items from here, so each item
+/// held here is compared at both.
 pub(super) fn property_items(
     side: &Registered,
     ledger: &Value,
