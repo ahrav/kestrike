@@ -8,8 +8,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::shared::{
-    PINS_BYTES, PINS_LINES, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank,
-    pin_lines, positive, read_json, same_json,
+    Link, PINS_BYTES, PINS_LINES, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank,
+    open_nowait, pin_lines, positive, read_json, same_json,
 };
 use super::test_support::{
     args, ascii_or_utf8, case, field, fifo_at, items, object, recorded_rows, unwaited,
@@ -174,6 +174,54 @@ fn a_fifo_with_no_writer_and_a_device_are_no_regular_file_and_get_no_wait() {
     assert_eq!(from_fifo, refused(&fifo));
     let null = Path::new("/dev/null");
     assert_eq!(sentence(read_json(null)), refused(null));
+}
+
+#[test]
+fn a_fifo_that_holds_bytes_is_refused_by_each_reader_with_its_bytes_unread() {
+    use std::io::{Read as _, Write as _};
+    let scratch = Scratch::new("read-queued");
+    let fifo = scratch.0.join("queued.json");
+    fifo_at(&fifo);
+    let mut held = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    held.write_all(b"{}\n").unwrap();
+    let shown = fifo.display().to_string();
+    let read = fifo.clone();
+    assert_eq!(
+        unwaited(&fifo, move || sentence(read_json(&read))),
+        format!("unreadable {shown}: it is no regular file")
+    );
+    let read = fifo.clone();
+    let bounded = unwaited(&fifo, move || {
+        bounded_read(open_nowait(&read, Link::Followed).unwrap(), READ_LIMIT)
+    });
+    assert_eq!(
+        bounded,
+        Err(Unread::Refused("it is no regular file".to_owned()))
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let declared = |path: &Path| match crate::scan_barriers::read_declaration(path) {
+            Err(crate::scan_barriers::End::Refused(refusal)) => refusal.sentence().to_string(),
+            _ => panic!("the declaration at {} is read", path.display()),
+        };
+        let read = fifo.clone();
+        assert_eq!(
+            unwaited(&fifo, move || declared(&read)),
+            format!("unreadable declaration {shown}: it is no regular file")
+        );
+        assert_eq!(
+            declared(Path::new("/dev/null")),
+            "unreadable declaration /dev/null: it is no regular file"
+        );
+    }
+    let mut queued = [0u8; 8];
+    assert_eq!(held.read(&mut queued).ok(), Some(3), "a reader took bytes");
+    assert_eq!(&queued[..3], b"{}\n");
 }
 
 #[test]

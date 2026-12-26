@@ -572,8 +572,8 @@ fn each_bound_is_held_over_every_matching_row() {
 
 #[test]
 fn a_row_of_another_form_fails_the_whole_record_and_a_refused_name_comes_first() {
-    let shape = " is not a file name, an end and a tree's peak in KiB, alone or, where the end is no \
-                 signal's, ahead of an own peak at most as large, parted by tabs: ";
+    let shape = " is not a file name, an end and a tree's peak in KiB, alone or, where the end is exit N, \
+                 ahead of an own peak at most as large, parted by tabs: ";
     for row in [
         "kestrike-0a\texit 0\t5\t6",
         "kestrike-0a\texit 0\t5\t",
@@ -583,6 +583,13 @@ fn a_row_of_another_form_fails_the_whole_record_and_a_refused_name_comes_first()
         "kestrike-0a\texit 0",
         "kestrike-0a\tsignal 9\t5\t4",
         "kestrike-0a\tsignal 9\t5\t5",
+        "kestrike-0a\t\t5\t4",
+        "kestrike-0a\tsignal\t5\t4",
+        "kestrike-0a\texited\t5\t4",
+        "kestrike-0a\texit \t5\t4",
+        "kestrike-0a\texit 256\t5\t4",
+        "kestrike-0a\texit +1\t5\t4",
+        "kestrike-0a\texit 01\t5\t4",
     ] {
         let record = format!("other-1\texit 0\t9\t9\n{row}\n");
         let (code, line) = judged(&record, "other-[0-9a-f]+", 1, 1);
@@ -593,7 +600,7 @@ fn a_row_of_another_form_fails_the_whole_record_and_a_refused_name_comes_first()
         );
         assert_eq!(line, refusal);
     }
-    let ended = "other-1\texit 0\t9\t9\nkestrike-0a\tsignal 9\t5\n";
+    let ended = "other-1\texit 0\t9\t9\nkestrike-0a\tsignal 9\t5\nkestrike-0b\texit 255\t5\t4\n";
     assert_eq!(judged(ended, "other-[0-9a-f]+", 1, 1).0, 0);
     let cut = "kestrike-0a\texit 0\t5\t4";
     assert!(
