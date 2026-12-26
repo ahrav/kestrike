@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 16 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and its deploy gate admits no planned restart, handoff or host move; all resume when it is cleared. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -168,7 +168,8 @@ stays `Enrolling` in that phase until the hold clears.
   Then, where the run changes the flag, set `zone_hold` to `true` (or `false`) as
   [editing the directory file](README.md#editing-the-directory-file) states: its commands run the reconciler's
   `check` on the new file ahead of its `install`, and the run goes on to `install` only where `check` exits 0
-  and its first line names the `version` raised by one and `zone_hold` alone.
+  and its first line names `{directory_file}` as the file last admitted, with the `version` raised by one and
+  `zone_hold` alone behind it.
 - **Expected invariant:** the next document reads the new `directory_version` and `holds.operator`. After a run
   that wrote nothing, the document reads the `directory_version` the run found and `holds.operator` as the run
   read the flag.
@@ -178,9 +179,10 @@ stays `Enrolling` in that phase until the hold clears.
   the unit running, since a restart admits the file on disk with no comparison, and
   follow the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback asks for it.
   That rule acts on `directory_read` alone and waits three tick periods where this step's timeout is shorter.
-  Check the restore with `--prior` and the kept copy, as that rule's repair states: its line reads from the kept
-  version to the restore's, with `zone_hold false -> true` beside it where the restore keeps the hold set over a
-  kept copy that reads `false`, and it holds only under the `InvocationID` read at the edit.
+  Check the restore with `--prior` and the kept copy, as that rule's repair states: its line names the kept copy as
+  the file last admitted and reads from the kept version to the restore's, with `zone_hold false -> true` beside it
+  where the restore keeps the hold set over a kept copy that reads `false`, and it holds only under the
+  `InvocationID` read at the edit.
 - **Retry or reconcile:** no retry of the write; repeat this step when step 2's Action calls for it.
 - **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag, where
   the flag read under the lock is still that run's own change; a restore that returns the flag to its value

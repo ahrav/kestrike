@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 40 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1073,7 +1073,7 @@
         field `host_roles_max`), and is none of the five of the key case below. Repair it under
         [the directory-file edit rules](README.md#editing-the-directory-file): hold `{directory_lock}`, change
         only what the error names, raise `version` by one, write the new file, and check and install it as
-        those rules state; the previous content at a higher version undoes it. The rules' status proof needs a running
+        those rules state; the previous content at a higher version undoes it. The rules' target proof needs a running
         tick, which a unit stopped on exit 2 does not give, so the approver's check stands in its place. The
         rules' `check` exits 2 there with `uncompared`, since the configured file fails its check: the rules'
         part 4 then prints `exit 2 candidate lines 1` and keeps the line in `$refusal`, a file of the
@@ -1193,25 +1193,24 @@
     another zone: leave the unit running and escalate as that case says. For a key error the one repair here is
     the restore of the last admitted content named below, its keys included; this step writes no new key value
     (the key case above).
-    The rules' status proof cannot hold here
-    either: a refused or unread document reads no `admitted`, which that proof asks, and the last admitted status
-    can be older than the bad file. In its place `{approver}` checks the change against the document's
-    `directory_read` and the last content the loop admitted, which is the previous file where an edit broke it
-    (the rules' words: restore the previous content at a version above both the admitted version and the
-    refused version, by their repair with `--prior` and the kept copy). The refusal counts only as those rules
-    hold it, read afresh under the lock: with `{directory_lock}` held, read the unit's reply and the `tick` and
-    the `run.invocation` of the document in place as the baseline, and wait for a document that counts, whose
-    `run.directory` reads `{directory_file}` and whose `tick` reads two or more above the baseline. Act on its
-    `directory_read` alone. `admitted`: repair nothing. `refused`: the approved restore. `unread`: no restore
-    and no rewrite on a running unit, whatever its `kind` reads, so change nothing and escalate to
-    `{escalation_owner}`. The journal's line of that `tick` is evidence of the cause, and the cause it names
-    decides nothing. The line's path is the file the unit rereads, the `directory` of the `{config}` it loaded at
-    its start: repair only where that path equals `{directory_file}` and the path the repair names, and where it
-    differs repair nothing, leave the unit running and escalate to `{escalation_owner}` and
-    `{escalation_security}` with the line and both paths. This branch runs
-    no part 5, so its wait starts at the read of the baseline and ends three tick periods behind it: with no
-    such document then, repair nothing, release `{directory_lock}`, leave the unit running and escalate to
-    `{escalation_owner}` with the baseline and the last document. The lock is held through the restore.
+    The rules' target proof cannot hold here: a refused or unread document reads no `admitted`, which that proof
+    asks, and the last admitted status can be older than the bad file. In its place `{approver}` checks the change
+    against the document's `directory_read` and the last content the loop admitted, which is the previous file where
+    an edit broke it (the rules' words: restore the previous content at a version above both the admitted version
+    and the refused version, by their repair with `--prior` and the kept copy). The refusal counts only as those
+    rules hold it, read afresh under the lock: with `{directory_lock}` held, take their reading, whose baseline is
+    the first document that carries the `InvocationID` of the `active` reply as its `run.invocation`, and whose
+    deadline is three tick periods behind the read of that baseline. Read `run.directory` of the baseline and of each
+    later document of the running unit first: it is the path that the unit rereads. Where it reads another path than
+    `{directory_file}`, or `null`, wait for no further document and repair nothing: release `{directory_lock}`,
+    leave the unit running and escalate to `{escalation_owner}` and `{escalation_security}` with the document and
+    both paths. Where it reads `{directory_file}`, act on the `directory_read` of a document whose `tick` reads two
+    or more above the baseline, and on nothing else. `admitted`: repair nothing. `refused`: the approved restore.
+    `unread`: no restore and no rewrite on a running unit, whatever its `kind` reads, so change nothing and escalate
+    to `{escalation_owner}`. The journal's line of that `tick` is evidence of the cause: it decides nothing, and the
+    repair waits for none. With no such document at the deadline, repair nothing, release `{directory_lock}`, leave
+    the unit running and escalate to `{escalation_owner}` with the baseline and the last document. The lock is held
+    through the restore and until it ends as the rules' edit does.
     With no copy of an admitted content the repair has no
     target proof: stop and escalate to `{escalation_owner}`. The loop rereads the file at its next tick; the next
     document reads the new `directory_version`, and `complete.instances`, `complete.volumes` and
@@ -1553,8 +1552,8 @@ evaluator all read so. Four lines of the unit's journal tell an overrun, a slow 
 - `tick started <n> us after the previous one, more than 2 tick periods (<g> us)`, then the words on a previous
   tick that ran over and on the restart: a gap. The tick started past the bound behind the one before, whatever
   held the loop between the two, and the zone's dwells, absence counts and error runs started again at that tick.
-  The line carries no number of its tick, and its place behind the last status line dates it: the unit's
-  `StandardOutput=journal` and `StandardError=inherit` keep the two in one order.
+  The line carries no number of its tick. It is of the tick whose status line stands next behind it, and not of the
+  one ahead of it: the unit's `StandardOutput=journal` and `StandardError=inherit` keep the two in one order.
 
 The four can stand in one span of the journal. Record a gap line or a line on no progress and its escalation
 first, then read the others.

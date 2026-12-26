@@ -343,7 +343,11 @@ version word is answered ahead of the parse.
   equal or higher version, and it admits a candidate that still follows
   an edit installed in between, whose line then names that edit's change
   as undone. A procedure whose approval rests on the compared file holds
-  the lock from `check` through `install` and hands it over as below.
+  the lock from `check` through `install` and hands it over as below. The
+  lock covers no change of the configuration's `directory`: `check` compares
+  with the file that the configuration names at that read, so the procedure
+  goes on only where the first line of `check` names the approved path as
+  the directory file last admitted.
 
   `install` puts no file of the caller's in place. It writes the former
   file's bytes and the candidate's judged bytes each into a file of its
@@ -1325,15 +1329,22 @@ make or replace an entry:
 `/etc/kestrike-reconciler/config.json`. An edit makes a candidate and a kept
 copy beside the file, renames the candidate over it and removes the copy, and
 each of those acts changes the directory that holds the file. A runbook takes
-a value of the configuration file as the running service's only where no
-parent directory of that file changed since the service's start
-([RB-control-plane step 2](../runbooks/failover/RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)).
-With both files in one directory, one edit therefore leaves that comparison
-unmet until the service starts again, and a cap raise stops on it
+a value of the configuration file as the running service's only behind a
+comparison with the service's start
+([RB-control-plane step 2](../runbooks/failover/RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)),
+which reads the change of each directory above the one that holds that file,
+and on a file system other than xfs and ext4 the change of that one as well.
+With the directory file in a directory that the comparison reads, one edit
+leaves it unmet until the service starts again, and a cap raise stops on it
 ([RB-census step 3](../runbooks/failover/RB-census.md#step-3-raise-the-cap)).
+With both files in one directory on xfs or ext4 an edit leaves the comparison
+as it was. In a directory of its own the file has one reason more on every
+file system: the service's user, who makes the candidate and the kept copy,
+needs no right to replace the configuration file.
 
-A host has that layout where the directory of the file that `directory`
-names is one of the directories above the configuration file. Compare them
+A host has the layout that stops the comparison where the directory of the
+file that `directory` names is one of the directories above the configuration
+file, or on such another file system the one that holds it. Compare them
 by device and inode, `sudo stat -L -c '%d %i' --` on each, since a link or a
 bind mount spells one directory in two ways. Moving the file changes
 `directory`, restarts the service and removes a file that holds keys. No
@@ -2658,17 +2669,19 @@ adds one keeps it above what a run takes:
   those. A start takes more than a tick: until the state directory's check
   has compared them, it holds one descriptor for each of its three input
   files and one for each directory of each file's path, the root among them,
-  so three files under `/etc/kestrike-reconciler` take twelve, or thirteen with the directory file in a directory of its own, beside the
-  three streams, and the load passes from a limit of 16. Behind the lock
-  the check opens the state directory and walks each input's path once
-  more while the load's twelve are held, so the least limit that starts is
-  21, and `4k + 9` with `k` directories in the inputs' path. A limit of 15
-  or less ends the start at exit 2 in the load, with
-  `Too many open files (os error 24)` on the line of the file it could not
-  open; 16 and 17 end it at exit 4, on the state directory's line; 18 to
-  20 end it at exit 2 with
-  `configuration file: Too many open files (os error 24)`, the check's
-  walk. The unit leaves both exits to an operator. These are counts of the
+  so the files in the layout of [Directory file](#directory-file) take
+  thirteen beside the three streams, and the load passes from a limit of
+  17. Behind the lock the check opens the state directory and walks each
+  input's path once more while the load's thirteen are held, so the least
+  limit that starts is 23, and `4k + 11` with `k` directories in the
+  configuration file's path. A limit of 16 or less ends the start at exit 2
+  in the load, with `Too many open files (os error 24)` on the line of the
+  file it could not open; 17 and 18 end it at exit 4, on the state
+  directory's line; 19 to 22 end it at exit 2 with the same words behind
+  `configuration file` or the directory file, the check's walk. With the
+  three files in one directory the load passes from 16, and the least limit
+  that starts is 21, `4k + 9`. The unit leaves both exits to an operator.
+  These are counts of the
   runs measured and of the code, and no bound of a run. The
   operation that meets a limit names the exit. An open of the state
   directory's files at a start or at a publish ends the run at exit 4 with
