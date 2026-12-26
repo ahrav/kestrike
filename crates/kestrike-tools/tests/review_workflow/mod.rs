@@ -2268,10 +2268,12 @@ fn the_class_step_writes_rate_limited_true_for_a_rate_limit_alone() {
 #[test]
 fn the_class_step_s_body_runs_as_a_script_file() {
     use children::{Execution, classed};
-    let (run, _) = classed("printf '%s\\n' \"${0##*/}\"\n", Execution::Missing);
+    let body =
+        "printf '%s\\n' \"${0##*/}\"\nfalse | true\nprintf 'piped\\n'\nfalse\nprintf 'late\\n'\n";
+    let (run, _) = classed(body, Execution::Missing);
     assert_eq!(
         (run.code, run.stdout.as_str(), run.stderr.as_str()),
-        (Some(0), "step.sh\n", "")
+        (Some(1), "step.sh\npiped\n", "")
     );
 }
 

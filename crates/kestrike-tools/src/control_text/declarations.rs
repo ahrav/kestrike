@@ -865,7 +865,7 @@ mod tests {
             ("#[a(\nmod b {\n)]\nmod c {}\n", [3, 2, 2]),
             ("#[a(b; c)]\nmod d;\n", [2, 0, 0]),
             ("#[a =\nb; c]\nmod d;\n", [2, 0, 0]),
-            ("]]\n#[a =\nb; c]\nmod d;\n", [2, 0, 0]),
+            ("]\n#[a =\nb; c]\nmod d;\n", [2, 0, 0]),
             ("#[a]\n\n\nmod b;\n", [2, 0, 0]),
             ("#[cfg(test)] mod a { mod b; }\n", [1, 1, 1]),
             ("pub /* c */ (crate) mod a;\n", [1, 0, 0]),
