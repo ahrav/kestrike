@@ -220,7 +220,7 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   judges that shard by its record, its volume and its owner's instance. Read each shard record
   of the zone strongly consistent ([reading a store record](README.md#reading-a-store-record)), decode it with
   `kestrike-record 'shard#<shard>'` and compare its `owner:`, `active:` and `generation:` lines with the baseline. For
-  each row of the seven states whose `blocker` reads another value than `RestartHeld`, read also the owner's
+  each row of the eight states whose `blocker` reads another value than `RestartHeld`, read also the owner's
   report ([reading a host report](README.md#reading-a-host-report)): the row prints one blocker, and the
   enrollment's own, as `NoEligibleHost`, `Placement` or `CensusFull`, the loss evidence's `LossUnconfirmed` or
   `OwnerNotReady`, and `StandbySilent` each stand ahead of the owner's hold. In the last report of the host that
@@ -385,7 +385,7 @@ ends the tenure short of `live`, so its entry never reads `serving`.
     row read `Unobserved`, on a tick that read that row's shard.
   - `Initial`: the record reads `E = 0`, or the store holds no record of the shard and the census no slot for
     it; escalate to `{escalation_owner}` with the row.
-  - One of the eight states with the blocker `RestartHeld`, or a row of the seven states with another blocker
+  - One of the eight states with the blocker `RestartHeld`, or a row of the eight states with another blocker
     whose owner's report holds the held restart's entry the Action reads: a restart of the shard holds on an
     ownership write of unknown outcome, which may still commit. The planner shows the held restart as the
     blocker `RestartHeld` on a `Protected` row, and on a row of the enrolling states that carries no blocker of
