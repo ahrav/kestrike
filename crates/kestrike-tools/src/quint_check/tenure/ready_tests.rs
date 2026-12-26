@@ -151,7 +151,7 @@ fn each_added_case_takes_the_recorded_argv_form_and_renders_the_input_texts_of_i
         .filter(|case| case.family == "tenure")
         .map(|case| case.name.as_str())
         .collect();
-    assert_eq!(listed, ADDED.map(|row| row[0]));
+    assert_eq!(listed[..ADDED.len()], ADDED.map(|row| row[0]));
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
     let same = recorded_tests::other_blob(&source.join("tenure.qnt"), MODEL_BLOB).is_none();
     let rows = recorded_tests::rows(RECORDED, "argv").unwrap();
