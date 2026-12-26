@@ -447,7 +447,10 @@
     `(step: lookup) after <time>: operation would block` is the exception: the unit's task limit or its
     lookup helpers, held by lookups that have not returned, refused the lookup
     ([the reconciler guide](../../agents/reconciler.md#name-service-and-network-path)), so escalate it to
-    `{escalation_owner}` alone, with the line. Change no resolver
+    `{escalation_owner}` alone, with the line. Clean readings beside a line that reads
+    `(step: lookup) after <time>: uncategorized error` can be the configuration's: the run asks for the
+    endpoint that the `region` it loaded builds, the readings ask for `{region}`'s, and a loaded `region`
+    that names no region gives that line at once. Say so to `{escalation_owner}`. Change no resolver
     file and no trust store under this runbook. In every other case escalate to `{escalation_owner}` with the
     line. A status of 500 or above, with or without a code and other than `RequestLimitExceeded`, is a
     server fault of EC2 and goes to `{escalation_provider}` or to `{escalation_owner}` by the CLI listing, as
@@ -850,7 +853,10 @@
     [the reconciler guide](../../agents/reconciler.md#name-service-and-network-path). Read the `step`, its
     `kind` and the two readings as that step's exit 1 branch does, and a `lookup` of another `kind` than
     `WouldBlock` or a cause of the TLS handshake by
-    [its step H1](RB-store-degraded.md#step-h1-read-the-hosts-resolver-clock-and-peer). Where the line reads
+    [its step H1](RB-store-degraded.md#step-h1-read-the-hosts-resolver-clock-and-peer). That branch reads
+    first the host that the line names behind the word `at`: a host other than
+    `dynamodb.{region}.amazonaws.com` shows a `region` of the unit's configuration that is another word
+    than `{region}`, and goes to `{escalation_owner}` with the line. Where the line reads
     `lookup` with `WouldBlock`, escalate to `{escalation_owner}` with the line. Where they name the
     host's name service or its network path, escalate to `{escalation_network}` with the line and
     the readings and tell `{escalation_owner}`; a referral to step H1 keeps the escalation that step

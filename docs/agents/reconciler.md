@@ -1039,7 +1039,7 @@ so is a `null` in place of any field's value.
 | Field | Meaning |
 | --- | --- |
 | `state` | The state directory, an absolute path. |
-| `region` | The AWS region the store and EC2 clients sign for, such as `us-east-1`. |
+| `region` | The AWS region the store and EC2 clients sign for, such as `us-east-1`. The service holds the word to the form of a label, 1 to 32 lowercase letters, digits and hyphens, and builds both endpoint names from it, `dynamodb.<region>.amazonaws.com` and `ec2.<region>.amazonaws.com`. No check reads whether the region exists. A `region` that names no region, or a region whose endpoints stand under another suffix, passes `init` where `name` extends it, and each start of `run` then ends at exit 1. Where the host's name service answers, the line reads `stage: Connect, step: lookup, kind: Uncategorized` and names the host the open asked, as `store table "<table>" at dynamodb.<region>.amazonaws.com` ([Name service and network path](#name-service-and-network-path)). |
 | `table` | The store's DynamoDB table name. Make the table with one `HASH` key, the attribute `pk` of type `S`, with no sort key and no replica, in the one Region that `region` names: the run's `DescribeTable` check refuses a table keyed otherwise, or a global table that lists a replica, with `DescribeTable reply is unusable` and exit 1. A tick makes one read of the census and three for each listed shard, each one strongly consistent `GetItem`, and a tick starts at most once per `tick_us`: 301 reads a tick for 100 shards and 3,001 for 1,000, which at the default `tick_us` of 10 s is 30 and 300 reads a second. Give the table the on-demand billing mode (`PAY_PER_REQUEST`), under which it sets no read capacity, or, in the provisioned mode, a read capacity at or above that rate for the zone's shard count ([Store reads](#store-reads)). |
 | `pages` | The most pages one zone listing reads per describe action, 1 to 65535. It must cover every volume and instance the account holds in the zone. The volume listing asks for at most 100 volumes a page and EC2 may return fewer, so the zone's volume count divided by 100 is a lower bound. Every page of one listing also shares EC2's 10 s deadline for that read: the volume listing spends one deadline on the pages of both `DescribeVolumes` and `DescribeVolumeStatus`, and the instance listing has its own. A listing whose pages do not arrive within its deadline leaves its source out of `complete` on that tick, whatever `pages` is. |
 | `writer` | The nonzero host number the reconciler status names as its writer. The number is this process's own: two reconcilers that run at one time never share one, on one zone or on two, the reconcilers of the other zones on the same table among them ([Status output](#status-output)). |
@@ -2451,7 +2451,7 @@ expired,
 ends its call at stage `Credentials` with the read's kind, and the call
 sends nothing. At a start that call is the table's open, so the run exits 1
 with
-`store table "<table>": DescribeTable call failed: Fault { action: "DescribeTable", stage: Credentials, kind: <kind>, elapsed: <time> }`
+`store table "<table>" at <host>: DescribeTable call failed: Fault { action: "DescribeTable", stage: Credentials, kind: <kind>, elapsed: <time> }`
 and the unit starts it again every 75 s. A zone listing's line
 ([Failed reads](#failed-reads)) and `verdict`'s line
 ([Verdict output](#verdict-output)) print the kind in words, as
@@ -2858,12 +2858,17 @@ What a failure of the name service or of the path reads as:
 
 - At a start the run exits 1 with
   `store table ...: DescribeTable call failed: Fault { ..., stage: Connect, step: <step>, kind: <kind>, ... }`.
+  The line names the table and the host the open asked, as
+  `store table "kestrike-store" at dynamodb.us-east-1.amazonaws.com`.
   `step` names the part of the connection's setup the call ended in,
   with no request byte sent:
   - `lookup`: the lookup of the name. `TimedOut`: it had no answer
     inside the call's second. `Uncategorized`: the name did not resolve,
     by a missing resolver file, an unreachable name server or a negative
-    answer. `WouldBlock`: the lookup did not start, since the unit's task
+    answer. A name service that works gives the negative answer for a
+    name that does not exist, which a `region` that names no region
+    builds ([Configuration file](#configuration-file)): read the region
+    in the host the line names. `WouldBlock`: the lookup did not start, since the unit's task
     limit let no lookup thread start or lookups that had not returned
     held the client's four lookup threads.
   - `connect`: the TCP connect to a resolved address. `TimedOut`,
@@ -2924,7 +2929,11 @@ endpoint="${service:?}.${region:?}.amazonaws.com" && {
 
 The first asks the host's name service through the C library, as the
 run's lookup does: a time of a second or more, or no address, is the name
-service's fault. `getent ahosts` asks for the address families in which
+service's fault. One reading is the configuration's: where the read
+prints no address at once and
+`getent ahosts ec2.us-east-1.amazonaws.com`, the name of an endpoint that
+exists, prints addresses on the same host, the name service answers, and
+the configured `region` builds a name that does not exist. `getent ahosts` asks for the address families in which
 the host holds an address beyond its loopback's, and the run asks for
 both, so on a host with no IPv6 address it can answer at once while the
 run waits for an IPv6 query that the name server drops. `getent ahostsv4`

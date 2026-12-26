@@ -2144,7 +2144,7 @@ mod runs {
             log.borrow_mut().push("DescribeTable".to_owned());
             match scenario.as_str() {
                 "unopened" | "linked" | "linked-malformed" => {
-                    Err("store table: DescribeTable refused".to_owned())
+                    Err("DescribeTable refused".to_owned())
                 }
                 "stopped" => {
                     // SAFETY: The `stopped` scenario requires `serve` to install the stop handler before the opener
@@ -3229,12 +3229,24 @@ mod runs {
 
     #[test]
     fn a_table_that_fails_to_open_exits_1_before_any_read() {
-        let scratch = Scratch::new("unopened");
-        let mut child = spawn(&scratch, "unopened");
-        assert_eq!(exit_code(&mut child), Some(1));
-        let (exit, calls) = calls(&scratch);
-        assert_eq!(exit, json!("Open(\"store table: DescribeTable refused\")"));
-        assert_eq!(calls, ["DescribeTable"]);
+        for region in ["zz-fixture-1", "zz-other-2"] {
+            let scratch = Scratch::new(&format!("unopened-{region}"));
+            let config = scratch.config(|config| {
+                config["region"] = json!(region);
+                config["name"] = json!(format!("{region}a"));
+            });
+            let init = command("init", &config);
+            assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+            let mut child = start(&scratch, "unopened");
+            assert_eq!(exit_code(&mut child), Some(1));
+            let (exit, calls) = calls(&scratch);
+            let named = format!(
+                "Open(\"store table \\\"kestrike-store\\\" at dynamodb.{region}.amazonaws.com: DescribeTable \
+                 refused\")"
+            );
+            assert_eq!(exit, json!(named));
+            assert_eq!(calls, ["DescribeTable"]);
+        }
     }
 
     /// DIRECTORY-SUCCESSION: a reread with another listing at the admitted `version` is refused on every later
