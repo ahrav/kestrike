@@ -624,12 +624,13 @@ chaos-contract's; the sub-items OQ-4.1 to OQ-4.4 are M4-4's (chaos-ledger-holds-
   `excluded` entry of `chaos/ledger.json`, OQ-4.1 to OQ-4.3. OQ-4.4 is a fourth
   exclusion of M4-4, which stands in place of the scenario the unit withdrew:
   - **OQ-4.1** Approval of the exclusion of lying device faults in generated
-    profiles: no generated profile draws one of the six lying kinds, and the
+    profiles: no generated profile draws one of the seven lying kinds, volatile-cache
+    loss on a device that hides its cache or under the early setting among them, and the
     production-cause table of M4-1 gives each the lying reason with honest-lying-tags-simulated, gap G3.
   - **OQ-4.2** Approval of the exclusion of device faults outside the simulated
-    device's fault contract, volatile-cache loss, timeout callbacks and queue-pair
-    failures: the production-cause table of M4-1 gives each its reason, with observed-evidence-model-correspondence,
-    honest-lying-tags-simulated, pinned-table-simulated-device and the `fault-kinds` row of `storage::device::fidelity_tests`.
+    device's fault contract, timeout callbacks and queue-pair failures: the
+    production-cause table of M4-1 gives each its reason, with observed-evidence-model-correspondence,
+    pinned-table-simulated-device and the `fault-kinds` row and the `EXCLUDED` kinds of `storage::device::fidelity_tests`.
   - **OQ-4.3** Approval of the exclusion of the cluster world's unsupported
     lifecycle dimensions, node lifecycle, session lifecycle, membership and
     placement: the cluster world reports them as unavailable dimensions, the
