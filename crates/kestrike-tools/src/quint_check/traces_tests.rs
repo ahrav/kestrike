@@ -899,7 +899,12 @@ fn a_declaration_gives_each_trace_its_steps() {
         steps(r#"{"recipe": [], "steps": 24}"#),
         Ok(Integer::from(24u64))
     );
+    assert_eq!(steps(r#"{"steps": 0}"#), Ok(Integer::from(0u64)));
     let refused = |text: &str| steps(text).unwrap_err().to_string();
+    assert_eq!(
+        refused(r#"{"steps": -1}"#),
+        "t: declared steps must not be negative"
+    );
     assert_eq!(
         refused(r#"{"seed": "0x1"}"#),
         "t: a declaration gives steps or a recipe"
