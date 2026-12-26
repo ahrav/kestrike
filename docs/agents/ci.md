@@ -75,7 +75,9 @@ Pull requests and pushes to `main` run, in dependency order:
    second assignment of one, in the forms that `assigned` of the
    verifier counts, is a fault of that job's credit. The script makes
    the four settings and `MOUNT_CASE` read-only behind their
-   declarations, so a later write of one in any form ends the lane.
+   declarations, so no later write changes the value of one. A refused
+   write in a subshell, or through `declare` or `unset`, leaves the lane
+   running where the script handles its failure.
    The two bounds sum to
    11264 MiB, 1024 MiB under the 12288 MiB at which a build runner's
    service ends a step, so a full test process and the largest process
