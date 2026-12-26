@@ -33,7 +33,7 @@ use crate::failover::fresh::tests::{local_record, registrant};
 use crate::failover::identity::{self, Exhid};
 use crate::failover::poll::{self, Reads, Verdict};
 use crate::failover::poll_tests::report_of;
-use crate::failover::reconcile::{Reconciler, StandbyGate};
+use crate::failover::reconcile::{Readiness, Reconciler, StandbyGate};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     Host, Namespace, ShardRecord, VolumeRecord, attachment_key, attachment_seq,
@@ -454,7 +454,7 @@ impl World {
         let host = who.host();
         let volume = restart_tests::volume_id();
         let ready = Reconciler::new(self.client(None)).standby_ready(shard(), volume, host);
-        assert!(matches!(ready, Ok(true)), "{who:?} {ready:?}");
+        assert!(matches!(ready, Ok(Readiness::Ready)), "{who:?} {ready:?}");
         assert!(volume_now(&self.store).enrolled(host).is_some(), "{who:?}");
         let mut client = self.client(None);
         let read = client.read::<ShardRecord>(Key::Shard(shard())).unwrap();
@@ -537,7 +537,7 @@ impl World {
         let own = who.pair();
         let verdict = poll::poll(
             &holder_of(who.host()),
-            serving,
+            (shard(), serving),
             own,
             attachment_seq(own.key),
             Ok(&report),

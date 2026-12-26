@@ -309,6 +309,17 @@ Pull requests and pushes to `main` run, in dependency order:
    has a record of that job cite a test of one of the four adds the test's
    name to the entry. `bash scripts/tool.sh select-tests check` fails for a
    missing name of each of the four.
+   A test that a record of that job cites and that one required target of
+   another crate lists, as the tools crate's `tools` target lists a case
+   of its own, is that target's test. The selector's declaration leaves it
+   out of the list of the target that names the job and refuses the
+   inventory where a second required target lists the test as well, and
+   `bash scripts/tool.sh verify-receipts admit` looks the test up in the
+   sources of the target that lists it. A change that has a record of
+   that job cite such a test adds the test's name to that target's entry
+   of the inventory and to `LISTED_BY_ANOTHER_CRATE` in
+   `crates/kestrike-tools/src/selector/other_crate_tests.rs`, which a case
+   of the selector's library holds to the tests the declaration left out.
 
    Check and clippy link no test binary, so the lane's eight build steps,
    `cargo test --locked --workspace --no-run` with `--test sim_worker`, with
@@ -1422,15 +1433,24 @@ when the step's test selection or the nightly pin changes.
   this measurement and on the declaration's review. A heavy harness left at
   weight 1 shows as a memory-high event or a kill in its batch when the
   changed profile runs under the runner's limits. A profile of one batch
-  writes `kani.argv`, `kani.txt`, `kani.exit` and `kani.end`; a profile of
-  several writes `kani-N.argv`, `kani-N.txt`, `kani-N.exit` and `kani-N.end`
-  for batch N. The tool `lane-supervise` writes the end file, which states
+  writes `kani.argv`, `kani.txt`, `kani.exit`, `kani.end` and `kani.d`; a
+  profile of several writes `kani-N.argv`, `kani-N.txt`, `kani-N.exit`,
+  `kani-N.end` and `kani-N.d` for batch N. The `.d` file is the dependency
+  record Cargo wrote beside the library of the batch's build, and
+  `kani-list.d` is that record of the listing's build
+  ([The Kani judge](tools.md#the-kani-judge)). Under an exclusive lock on
+  its target directory, which `kani-compare` takes as well, the lane removes
+  the builds of earlier runs from that directory ahead of provisioning, and
+  it removes the
+  record ahead of each batch, so a batch whose build does
+  not finish writes no `.d` file. The tool `lane-supervise`
+  writes the end file, which states
   the batch's end apart from the exit the lane's wait returned. Behind an
   exit of 137 the lane starts `lane-read killed` on that file, which prints
   what the file states: a file that holds `exit 137` or `signal 9` states
   the batch's end, and an empty or cut file states none
   ([The tool lane-supervise](tools.md#the-tool-lane-supervise)). The judge
-  reads the other three files. The
+  reads the other four files. The
   lane writes `kani-run.json` as the batches run, and
   the tool `judge-kani` credits the profile only when every batch credits
   on its own against that record. A change that adds a Kani harness
@@ -1443,11 +1463,15 @@ when the step's test selection or the nightly pin changes.
   starts, and then runs `bash scripts/tool.sh judge-kani compare`. The judge
   checks the run without the argument first, and compares the two runs'
   exports only where both records pass. The
-  harness meets the comparison when every check reported under the argument
+  harness meets the comparison when both exports give it the status
+  `Success`, every check reported under the argument
   appears without it with the same function, category, description, place
   and status, the only checks missing under the argument are unwinding
   assertions that succeeded without it, and the covers, their statuses and
-  the unreachable count are the same. The change then lists the harness in
+  the unreachable count are the same. Checks that are equal in function,
+  category, description, place and status are compared by their count in
+  each export, so a check reported twice under the argument and once
+  without it counts as one check added. The change then lists the harness in
   `compared` of `verification/kani/expected.json`, or in `argument_only`
   with the figures of a run without the argument that ran out of memory or
   time. The judge refuses a declared harness that is in neither list or in
