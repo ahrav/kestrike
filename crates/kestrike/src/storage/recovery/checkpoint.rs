@@ -250,6 +250,8 @@ pub(crate) const KEYED_VERSION: u32 = READ_FORM + 1;
 
 pub(crate) const WRITTEN_VERSION: u32 = WRITTEN_FORM;
 
+pub(crate) const KEPT_VERSION: u32 = KEYED_VERSION;
+
 pub(crate) const WRITTEN_FORM: u32 = Form::Rows as u32;
 
 pub(crate) const LEAST_READ_FORM: u32 = Form::Rows as u32;

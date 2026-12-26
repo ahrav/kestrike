@@ -622,9 +622,11 @@ impl<P: Platform> Storage<P> {
 
     pub(crate) fn capture_key_pair(&self) -> Option<KeyPair> {
         let index = self.index()?;
-        match super::CHECKPOINT_WRITTEN_VERSION == super::CHECKPOINT_KEYED_VERSION {
+        let keyed = super::CHECKPOINT_KEYED_VERSION;
+        match super::CHECKPOINT_WRITTEN_VERSION == keyed {
             true => Some(index.hasher.key_pair()),
-            false => index.stated.get().copied(),
+            false if super::CHECKPOINT_KEPT_VERSION == keyed => index.stated.get().copied(),
+            false => None,
         }
     }
 
