@@ -4,6 +4,7 @@
 
 #define _GNU_SOURCE
 #include <errno.h>
+#include <signal.h>
 #include <stddef.h>
 #include <sys/auxv.h>
 #include <unistd.h>
@@ -125,6 +126,12 @@ void spdk_sys_cpu_gate(unsigned long hwcap, const char *program)
 	if (length > sizeof(line)) {
 		length = sizeof(line);
 	}
+	/*
+	 * With SIGPIPE and SIGXFSZ ignored, write fails with EPIPE on a pipe with no readers or EFBIG
+	 * when the write starts at or beyond the file size limit.
+	 */
+	signal(SIGPIPE, SIG_IGN);
+	signal(SIGXFSZ, SIG_IGN);
 	written = write(STDERR_FILENO, line, length);
 	(void)written;
 	_exit(SPDK_SYS_CPU_REFUSED);

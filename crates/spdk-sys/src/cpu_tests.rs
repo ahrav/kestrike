@@ -1,6 +1,7 @@
-use std::ffi::{CStr, c_char, c_ulong};
+use std::ffi::{CStr, c_char, c_int, c_uint, c_ulong};
+use std::os::fd::FromRawFd;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::string::String;
 use std::vec::Vec;
 use std::{format, fs, vec};
@@ -15,7 +16,15 @@ unsafe extern "C" {
         capacity: usize,
     ) -> usize;
     fn spdk_sys_cpu_gate(hwcap: c_ulong, program: *const c_char);
+    fn signal(signal: c_int, handler: usize) -> usize;
+    fn setrlimit(resource: c_int, limit: *const [u64; 2]) -> c_int;
+    fn memfd_create(name: *const c_char, flags: c_uint) -> c_int;
 }
+
+/// Linux's numbers for `SIGPIPE`, `SIG_DFL` and `RLIMIT_FSIZE`.
+const SIGPIPE: c_int = 13;
+const SIG_DFL: usize = 0;
+const RLIMIT_FSIZE: c_int = 1;
 
 /// `FEATURES` pairs `/proc/cpuinfo` names with their `AT_HWCAP` bits from the kernel's
 /// `asm/hwcap.h`, in bit order.
@@ -148,9 +157,6 @@ fn a_refusal_longer_than_its_buffer_is_cut_and_reports_its_whole_length() {
 const WORD: &str = "SPDK_SYS_CPU_GATE_WORD";
 const CHILD: &str = "cpu_tests::a_gate_child_gives_the_gate_the_stated_word";
 
-/// With [`WORD`] set, the case calls the gate with a zero word (`zero`), with the required bits
-/// (`whole`) or with the required bits cleared of `ilrcpc` (`ilrcpc`). A gate that refuses ends
-/// the test process there.
 #[test]
 fn a_gate_child_gives_the_gate_the_stated_word() {
     let Some(stated) = std::env::var_os(WORD) else {
@@ -166,6 +172,16 @@ fn a_gate_child_gives_the_gate_the_stated_word() {
         Some("zero") => 0,
         Some("whole") => whole(&required),
         Some("ilrcpc") => whole(&required) & !ilrcpc,
+        Some("closed-pipe") => {
+            // SAFETY: `SIG_DFL` is a valid disposition for `SIGPIPE`.
+            unsafe { signal(SIGPIPE, SIG_DFL) };
+            whole(&required) & !ilrcpc
+        }
+        Some("file-limit") => {
+            // SAFETY: the limit is a readable pair of the soft and the hard limit.
+            assert_eq!(unsafe { setrlimit(RLIMIT_FSIZE, &[0, 0]) }, 0);
+            whole(&required) & !ilrcpc
+        }
         other => panic!("{other:?} states no word"),
     };
     // SAFETY: the program name is a NUL-terminated string.
@@ -197,6 +213,36 @@ fn the_gate_returns_for_a_cpu_with_each_required_feature_and_for_a_zero_word() {
     for word in ["whole", "zero"] {
         assert_eq!(gate_child(word), (Some(0), true, String::new()), "{word}");
     }
+}
+
+/// The gate exits with status 126 when its diagnostic write encounters a pipe with no readers or
+/// a zero file size limit.
+#[test]
+fn the_gate_exits_126_where_the_stream_refuses_its_line() {
+    let refused = |word: &str, stderr: Stdio| {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", CHILD, "--test-threads=1", "--nocapture"])
+            .env(WORD, word)
+            .stderr(stderr)
+            .output()
+            .unwrap();
+        child.status.code()
+    };
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    assert_eq!(refused("closed-pipe", writer.into()), Some(126));
+    // SAFETY: the name is a NUL-terminated string.
+    let memory = unsafe { memfd_create(c"cpu-case".as_ptr(), 0) };
+    assert!(memory >= 0, "memfd_create");
+    // SAFETY: `memory` is an open descriptor that this case alone owns.
+    let file = unsafe { fs::File::from_raw_fd(memory) };
+    let stream = file.try_clone().unwrap();
+    assert_eq!(refused("file-limit", stream.into()), Some(126));
+    assert_eq!(
+        file.metadata().unwrap().len(),
+        0,
+        "the limit refused the line"
+    );
 }
 
 fn constructor_sections(file: &Path) -> Vec<String> {
