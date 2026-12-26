@@ -649,6 +649,10 @@ fn each_admitted_value_of_a_word_gives_its_own_field() {
     assert!(!start_of("serve", state, ROUTED).1.dma.allow_no_iommu);
     assert_eq!(start.recovery, Duration::from_millis(1));
     assert_eq!(start.teardown, Duration::from_millis(1));
+    // The configuration a start launches with holds both deadlines as the words gave them.
+    let dataplane = start.hosted(&credential()).dataplane;
+    assert_eq!(dataplane.recovery, Duration::from_millis(1));
+    assert_eq!(dataplane.teardown, Duration::from_millis(1));
 
     let good = words("serve", state, ROUTED);
     let pools_at = good.iter().position(|word| word == "--pool").unwrap();
