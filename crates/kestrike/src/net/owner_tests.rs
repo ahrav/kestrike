@@ -19,7 +19,7 @@ use super::client::{Client, ClientConfig, ClientMemory, SessionState};
 use super::datagram::{DatagramError, Datagrams, Outgoing, PeerId, Received};
 use super::fetch::{Decider, FetchConfig, Outcome, Releases};
 use super::frame::{MAX_WINDOW, Status};
-use super::link::{Faults, LinkEnd, Net, network};
+use super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
 use super::owner::{
     Blockers, Bundle, Keys, MAINTAIN_REST_US, Owner, OwnerConfig, OwnerError, OwnerRekeyError,
     TurnSources, lookup_status, read_status, refusal_status,
@@ -314,6 +314,12 @@ impl<'a> Datagrams<'a> for Mux<'a> {
             .chain(&self.strangers)
             .map(Datagrams::rx_ring)
             .sum()
+    }
+
+    /// The sum of its links' counts, each link a side of its own, which holds a lease the swallow dropped.
+    fn rx_drawn(&self) -> u64 {
+        let links = self.ends.iter().chain(&self.strangers);
+        links.map(Datagrams::rx_drawn).sum()
     }
 
     fn reclaim(&mut self) {
@@ -2130,7 +2136,9 @@ fn drain_with_last(last: usize) {
 
 /// A burst's lookahead covers only GETs that parse: datagrams whose kind
 /// byte says GET but that fail to parse, from a peer or from a source
-/// outside the peer list, hint no index line, and each is dropped.
+/// outside the peer list, hint no index line, and each is dropped. The
+/// multiplexer's count of drawn frames holds its stranger's link with its
+/// peer's.
 #[test]
 fn a_burst_of_unparseable_gets_prepares_no_lookup() {
     use super::frame::{KEY_AT, KIND_AT, Kind};
@@ -2198,6 +2206,10 @@ fn a_burst_of_unparseable_gets_prepares_no_lookup() {
         (5, 0, 0),
         "every datagram is dropped, and an unparseable GET adds no hint"
     );
+    // Read where the two links have handed back different numbers: the peer's three GETs more than the stranger's.
+    let handed = |net: &Rc<RefCell<Net<'_>>>| net.borrow().report(1).delivered;
+    let drawn = handed(&peer_net) + handed(&stranger_net);
+    assert_eq!(owner.transport().rx_drawn(), drawn, "both links' draws");
     assert_eq!(
         turn(&mut owner, 3, &stranger_net),
         (5, 0, 0),
@@ -5568,6 +5580,10 @@ impl<'a> Datagrams<'a> for Panicking<'a> {
         self.0.rx_ring()
     }
 
+    fn rx_drawn(&self) -> u64 {
+        self.0.rx_drawn()
+    }
+
     fn reclaim(&mut self) {
         self.0.reclaim();
     }
@@ -5691,6 +5707,9 @@ fn unwound_turn(plant: bool, close_held: bool) -> Unwound {
         turn_once(&mut client, &mut owner, &net, &control, turn);
         turn += 1;
     }
+    // The owner's transport gives each datagram the link handed its multiplexer for the opening.
+    let drawn = net.borrow().report(1).delivered;
+    rx_drawn_stands(owner.transport_mut(), &receive, drawn);
     let running = client
         .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
         .unwrap();
@@ -9433,7 +9452,8 @@ fn a_later_links_call_error_keeps_the_earlier_links_datagrams() {
 /// An empty receive leaves an armed swallow pending on its multiplexer,
 /// the unarmed multiplexer keeps its lease, and the armed multiplexer's
 /// next receive that fills a slot drops that lease, so its owner's
-/// `received` falls one short of what its link delivered.
+/// `received` falls one short of what its link delivered while its count of
+/// drawn frames holds the dropped lease.
 #[test]
 fn an_armed_swallow_stays_with_its_multiplexer() {
     let (storage, other_storage) = (storage(8), storage(8));
@@ -9474,6 +9494,8 @@ fn an_armed_swallow_stays_with_its_multiplexer() {
         before,
         "the armed multiplexer dropped the lease"
     );
+    let drawn = owner.transport().rx_drawn();
+    assert_eq!(drawn, 1, "the multiplexer drew the lease it dropped");
 }
 
 /// More runs wait at a turn's start than the one write command the turn allows: two opened by local fills between two polls, or one and two that the volume holds when the owner starts over it. Each fill's two-unit segment fills a run of a two-unit join alone.
