@@ -892,6 +892,42 @@ impl Host {
         ))
     }
 
+    /// `meminfo_bytes` returns the value of the `name` field of a procfs `meminfo` text, in bytes. The kernel
+    /// writes a field as `<name>:`, spaces, a decimal count of kibibytes and ` kB`. `meminfo_bytes` returns
+    /// `None` when zero or several lines carry the name, when the line has another form, and when the bytes
+    /// exceed `u64`.
+    pub(crate) fn meminfo_bytes(meminfo: &str, name: &str) -> Option<u64> {
+        let mut values = meminfo
+            .lines()
+            .filter_map(|line| line.strip_prefix(name)?.strip_prefix(':'));
+        let (value, None) = (values.next()?, values.next()) else {
+            return None;
+        };
+        let count = value.strip_suffix(" kB")?.trim_start_matches(' ');
+        if count.is_empty() || !count.bytes().all(|digit| digit.is_ascii_digit()) {
+            return None;
+        }
+        count.parse::<u64>().ok()?.checked_mul(1024)
+    }
+
+    /// `available_memory` returns `MemAvailable` in bytes from a procfs `meminfo` entry of at most
+    /// [`STATUS_BYTES`] bytes. Each call reports an estimate at the time of the read; available memory can
+    /// change before allocation.
+    ///
+    /// # Errors
+    ///
+    /// `available_memory` propagates open and read errors. `available_memory` returns `InvalidData` when the
+    /// text exceeds the bound or causes [`meminfo_bytes`](Self::meminfo_bytes) to return `None` for
+    /// `MemAvailable`.
+    pub fn available_memory(&self) -> io::Result<u64> {
+        let unread = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
+        let text = Self::fitting(Self::regular(&self.proc.join("meminfo"))?, STATUS_BYTES)?
+            .ok_or_else(|| unread(format!("meminfo holds more than {STATUS_BYTES} bytes")))?;
+        Self::meminfo_bytes(&text, "MemAvailable").ok_or_else(|| {
+            unread("meminfo holds no single well-formed MemAvailable line".to_owned())
+        })
+    }
+
     /// The host path of `absolute` under [`root`](Self::root).
     pub(crate) fn under_root(&self, absolute: &Path) -> PathBuf {
         self.root

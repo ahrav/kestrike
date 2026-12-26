@@ -267,6 +267,8 @@ mod authority;
 mod authority_mounts_tests;
 #[cfg(test)]
 pub(crate) mod authority_tests;
+#[cfg(test)]
+mod available_memory_tests;
 mod behind_open;
 #[cfg(test)]
 mod behind_open_tests;

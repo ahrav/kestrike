@@ -330,6 +330,13 @@ pub const SPDK: SpdkConfig = SpdkConfig {
 };
 /// The bytes a start's stages, its volume's attach and its endpoint may charge.
 pub const BUDGET: usize = 1 << 30;
+/// `budgets` returns the heap bytes the plan's budgets admit to one owner: the storage's engine memory limit,
+/// the start's [`BUDGET`], and another [`BUDGET`] for the capture's headroom. A sum above `u64` fails the
+/// build.
+pub const fn budgets() -> u64 {
+    const SUM: u64 = ENGINE_BUDGET as u64 + 2 * BUDGET as u64;
+    SUM
+}
 /// The intervals of one key a coverage page keeps.
 pub const INTERVALS: usize = 4;
 /// The bounds a tenure's mutation suffix runs under.
