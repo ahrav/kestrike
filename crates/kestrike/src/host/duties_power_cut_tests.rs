@@ -116,6 +116,7 @@ enum Planted {
     Impatient,
     Unheld,
     Stopped,
+    Blocked,
 }
 
 thread_local! {
@@ -194,7 +195,8 @@ fn damage(left: &Left) {
             | Planted::Incomplete
             | Planted::Impatient
             | Planted::Unheld
-            | Planted::Stopped,
+            | Planted::Stopped
+            | Planted::Blocked,
         )
         | None => {}
     }
@@ -569,6 +571,12 @@ fn tenure(
             let turned = Cell::new(None::<u64>);
             let windowed = Cell::new(None::<u64>);
             let mut turns = 0;
+            let blocked = PLANTED.get() == Some(Planted::Blocked) && cut.is_none();
+            if blocked {
+                stage.patience = 0;
+            }
+            let readable = Cell::new(None::<u8>);
+            let mut asked = None::<RequestId>;
             let (served, _) = stage.serve_until(
                 |rounds, turn, stop| {
                     span.set((span.get().0.min(turn), turn));
@@ -630,6 +638,16 @@ fn tenure(
                             own: own.get(),
                         });
                         dead.set(true);
+                    }
+                    if blocked && ended.get() && failure.borrow().is_none() {
+                        rounds.frozen.set(true);
+                        asked = asked.or_else(|| rounds.try_get(readable.get()?).ok());
+                        if asked.is_none() {
+                            let held = readable.get();
+                            failure.replace(Some(format!("the GET of object {held:?} was refused")));
+                        } else if rounds.control.pending() == 0 {
+                            return;
+                        }
                     }
                     if dead.get() || ended.get() || failure.borrow().is_some() {
                         stop.store(true, Ordering::Release);
@@ -775,6 +793,7 @@ fn tenure(
                     }
                     queued.set(owner.held_invalidations());
                     let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
+                    readable.set(held.keys().next().copied());
                     ended.set(!mutating && idle);
                     exit
                 },
@@ -792,6 +811,12 @@ fn tenure(
             }
             if served.exit != Exit::Stopped && shape.faults.is_none() {
                 return Err(format!("the tenure ended {:?}", served.exit));
+            }
+            if served.teardown.is_err() {
+                return Err(format!(
+                    "the tenure ended {:?} and its teardown kept the owner",
+                    served.exit
+                ));
             }
             stage.store.0.borrow_mut().unschedule();
             let (durable, certified) = floors.get();
@@ -2779,6 +2804,18 @@ fn control_a_tenure_that_ends_deposed_one_round_ahead_of_its_drawn_cut_fails_the
         let ended = "ENDED: the tenure ended Deposed ahead of its drawn round";
         assert_eq!(swept.marked(ended), 1, "{failure}");
     }
+}
+
+#[test]
+fn control_an_uncut_tenure_whose_teardown_keeps_the_owner_fails_its_sweep() {
+    let kept = planted(Planted::Blocked, || {
+        crate::host::serve::tests::inline(|| sweep(1, 0, 1, PLAIN, Base::Warm))
+    });
+    let failure = kept.expect_err("the teardown of the uncut tenure keeps the owner");
+    assert_eq!(
+        failure,
+        "the tenure ended Stopped and its teardown kept the owner"
+    );
 }
 
 fn block_pairs(rows: &[Row]) -> Result<Vec<(&Row, &Row)>, String> {
