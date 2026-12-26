@@ -568,6 +568,7 @@
             "failover::fresh::tests::resume::a_late_activation_write_of_the_ended_process_refuses_the_resume_with_no_flip_and_the_restart_opens",
             "failover::fresh::tests::resume::a_late_confirm_of_the_ended_process_meets_the_exact_version_of_the_shard_record",
             "failover::fresh::tests::resume::a_late_page_fence_of_the_ended_process_is_fenced_over_or_meets_the_page_s_exact_version",
+            "failover::fresh::tests::resume::a_late_fence_of_page_0_admits_a_standby_at_the_resume_s_acquire_and_the_resume_refuses_its_attach",
             "failover::fresh::tests::resume::control_a_resume_that_skips_the_page_check_is_caught_by_the_fenced_page_oracle",
             "failover::identity_tests::negative_control_a_decode_that_checks_the_incarnation_first_names_the_wrong_field",
             "failover::identity_tests::negative_control_a_lane_check_that_keeps_a_high_bit_lane_admits_a_non_digit_byte",

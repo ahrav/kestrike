@@ -1322,3 +1322,129 @@ fn a_late_page_fence_of_the_ended_process_is_fenced_over_or_meets_the_page_s_exa
         assert!(activated.fencing().coverage().is_some());
     }
 }
+
+#[test]
+fn a_late_fence_of_page_0_admits_a_standby_at_the_resume_s_acquire_and_the_resume_refuses_its_attach()
+ {
+    use crate::failover::attachments::Peer;
+    use crate::failover::reconcile::{Binding, StandbyRefusal, enroll_standby};
+    let earlier = session(generation(), 2);
+    let late = CoveragePage {
+        fence: earlier,
+        ..CoveragePage::default()
+    };
+    let standby = Holder {
+        host: Host::new(SPARE).unwrap(),
+        instance: InstanceId::new("i-0bbbbbbbbbbbbbbb0").unwrap(),
+        ..holder()
+    };
+    for lands in [true, false] {
+        let mut ended = ended(2);
+        park(&ended.store, Key::Page(shard(), 0), late.encode());
+        let raced = ended.store.clone();
+        let stood = Rc::new(Cell::new(None));
+        let seen = Rc::clone(&stood);
+        ended.card.on = Some((
+            "acquire",
+            Box::new(move || {
+                if lands {
+                    let landed = raced.release();
+                    assert!(matches!(landed[..], [Outcome::Committed(_)]), "{landed:?}");
+                }
+                assert_eq!(shard_now(&raced), shard_record(2), "the resume's bump");
+                let gate = StandbyGate::qualified();
+                let bounds = bounds_of(limits());
+                let binding = Binding {
+                    instance: standby.instance,
+                    unbound: &[Peer {
+                        host: holder().host,
+                        instance: holder().instance,
+                    }],
+                    listing: None,
+                    stated: &[],
+                };
+                let recorded = Reconciler::new(client(&raced))
+                    .record_standby(
+                        &gate,
+                        shard(),
+                        volume_id(),
+                        standby.host,
+                        2,
+                        &bounds,
+                        &binding,
+                    )
+                    .map(drop);
+                let persist = |key| {
+                    let binding = crate::failover::record::Binding {
+                        instance: standby.instance.as_str().to_owned(),
+                        volume: volume_id().as_str().to_owned(),
+                        attachment: "vol-0b-attach".to_owned(),
+                    };
+                    Ok(LocalRecord::fresh(binding, key, || Some([0xB7; 16])).unwrap())
+                };
+                let mut host = client(&raced);
+                let enrolled =
+                    enroll_standby(&gate, shard(), &standby, &bounds, &mut host, persist);
+                seen.set(Some((recorded, enrolled)));
+            }),
+        ));
+        let resumed = ended.resume();
+        let (recorded, enrolled) = stood.take().expect("the standby ran at the Acquire");
+        let held = client(&ended.store)
+            .read::<VolumeRecord>(Key::Volume(volume_id()))
+            .unwrap()
+            .into_value();
+        if !lands {
+            assert_eq!(
+                (recorded, enrolled),
+                (Err(ReconcileError::Conflict), Err(StandbyRefusal::Tenure)),
+                "an unfenced page 0 refuses both steps"
+            );
+            assert!(held.live(standby.host).is_none());
+            let Ok(Ok(activated)) = resumed else {
+                panic!("the resume did not activate beside a standby that both steps refused");
+            };
+            assert_eq!(activated.session().target(), bumped_target());
+            continue;
+        }
+        let pair = enrolled.expect("the late fence passes the enrollment's page check");
+        assert_eq!(
+            recorded,
+            Ok(()),
+            "the late fence passes the attach's page check"
+        );
+        assert!(held.live(standby.host).is_some());
+        assert_eq!(held.enrolled(standby.host), Some(pair));
+        let moved = refused(resumed);
+        assert_eq!(
+            (moved.check, moved.flip),
+            (Check::Volume(Trigger::Events), None),
+            "the volume record read behind the fresh Report holds the standby's attach"
+        );
+        assert_eq!(
+            *ended.log.borrow(),
+            ["report", "register", "acquire", "report"],
+            "no activation write"
+        );
+        assert!(!ended.local.refused);
+        assert_eq!(shard_now(&ended.store), shard_record(2));
+        assert_eq!(
+            (fence_of(&ended.store, 0), fence_of(&ended.store, 1)),
+            (earlier, 0),
+            "the resume fenced no page, and page 0 holds the late fence"
+        );
+        ended.log.borrow_mut().clear();
+        let restarted = restart_run(&ended.store, &ended.local, &mut ended.card).unwrap();
+        assert_eq!(
+            *ended.log.borrow(),
+            ["start", "ready", "host", "report", "preempt", "report"]
+        );
+        assert_eq!(restarted.session().target(), Target::of(&shard_record(3)));
+        let own_session = restarted.session().get();
+        assert_eq!(
+            (fence_of(&ended.store, 0), fence_of(&ended.store, 1)),
+            (own_session, own_session),
+            "the restart fences over the late fence"
+        );
+    }
+}
