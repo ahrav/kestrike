@@ -257,6 +257,7 @@ fn summarized(lane: &Lane, words: &[&str]) -> String {
 fn planted(lane: &Lane) -> PathBuf {
     let root = lane.path("root");
     made(&root);
+    crate::rust_lane::tool::evidenced(&root);
     written(&root.join("Cargo.lock"), "# tracked\n");
     made(&lane.path("evidence"));
     for name in JUDGED {
@@ -681,6 +682,7 @@ fn a_run_stopped_in_its_first_lock_digest_is_summarized_red_behind_a_run_its_sum
             let lane = Lane::new();
             let root = lane.path("root");
             made(&root);
+            crate::rust_lane::tool::evidenced(&root);
             written(&root.join("Cargo.lock"), "# tracked\n");
             let evidence = lane.path("evidence");
             made(&evidence);

@@ -68,21 +68,38 @@ pub(crate) fn peak_binary(host: &str) -> PathBuf {
     top().join(format!("target/tools/{host}/debug/kestrike-tools"))
 }
 
-/// `supervising` returns `launcher`, the text of a stand-in for `scripts/tool.sh`, with one line
-/// ahead of its first command: a call of the tool `lane-supervise` starts that tool of the
-/// `kestrike-tools` binary Cargo built for this test executable, with `.` as the top level. The
-/// line stands behind a `#!` line where `launcher` opens with one.
-pub(crate) fn supervising(launcher: &str) -> String {
-    if launcher.contains("lane-supervise") {
-        return launcher.to_owned();
-    }
-    let line = format!(
-        "[ \"${{1-}}\" != lane-supervise ] || exec {} . \"$@\"\n",
+/// When `$1 $2` equals `lane-read evidence`, the launcher delegates the call to Cargo's test
+/// build of `kestrike-tools` with `.` as the top level.
+pub(crate) fn evidence_line() -> String {
+    format!(
+        "[ \"${{1-}} ${{2-}}\" != 'lane-read evidence' ] || exec {} . \"$@\"\n",
         shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools")))
+    )
+}
+
+pub(crate) fn evidenced(root: &Path) {
+    let scripts = root.join("scripts");
+    made(&scripts);
+    executable(
+        &scripts.join("tool.sh"),
+        &format!("#!/bin/bash\n{}exit 97\n", evidence_line()),
     );
+}
+
+/// The `scripts/tool.sh` stand-in delegates selected calls to Cargo's test build of
+/// `kestrike-tools`: `lane-read evidence`, and `lane-supervise` unless `launcher` contains the
+/// substring `lane-supervise`. The added lines follow a leading `#!` line.
+pub(crate) fn supervising(launcher: &str) -> String {
+    let mut lines = evidence_line();
+    if !launcher.contains("lane-supervise") {
+        lines.push_str(&format!(
+            "[ \"${{1-}}\" != lane-supervise ] || exec {} . \"$@\"\n",
+            shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools")))
+        ));
+    }
     match launcher.split_once('\n') {
-        Some((first, rest)) if first.starts_with("#!") => format!("{first}\n{line}{rest}"),
-        _ => format!("{line}{launcher}"),
+        Some((first, rest)) if first.starts_with("#!") => format!("{first}\n{lines}{rest}"),
+        _ => format!("{lines}{launcher}"),
     }
 }
 

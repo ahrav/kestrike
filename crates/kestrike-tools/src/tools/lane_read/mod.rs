@@ -10,6 +10,7 @@ mod artifact;
 pub mod built;
 mod command;
 pub mod declared;
+mod evidence;
 pub mod killed;
 pub mod listed;
 pub mod unheld;

@@ -103,8 +103,6 @@ if [ "${1:-}" = tlc ]; then
     printf 'tlc: the old TLC output is a mount point: %s\n' "$EVIDENCE/tlc" >&2
     exit 2
   fi
-  rm -f -- "${old_tlc[@]}"
-  rm -rf --one-file-system -- "$EVIDENCE/tlc"
 fi
 while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EVIDENCE=${EVIDENCE%/}; done
 SUMMARY_RECORD=(
@@ -137,7 +135,7 @@ RECORD=${RECORD#*:}
 # path. The guard runs before the default summary path and `mkdir -p`. `%q` keeps the refusal on one line.
 guarded=
 case ${1:-} in
-  toolchains) guarded=$1 ;;
+  toolchains | herdtools) guarded=$1 ;;
   quint) ;;
   summary)
     case ${2:-} in
@@ -336,7 +334,31 @@ if [ "${1:-}" = quint ]; then
     : "${QUINT_PHYSICAL:=/}"
   fi
 else
+  # `lane-read evidence lane` checks EVIDENCE before the lane opens, writes, or removes files there.
+  # On refusal, the lane prints its name and the refusal message to standard error, then exits 2.
+  case ${1:-} in
+    toolchains | herdtools | summary) ;;
+    *)
+      CHECKED=$( (bash scripts/tool.sh lane-read evidence lane "$EVIDENCE") && printf 0 || printf '%s' "$?")
+      case $CHECKED in
+        0) ;;
+        *$'\n'1)
+          printf '%s: %s\n' "${1:-}" "${CHECKED%$'\n'1}" >&2
+          exit 2
+          ;;
+        *)
+          [[ $CHECKED =~ ^[1-9][0-9]*$ ]] || CHECKED=125
+          printf 'rust-lane.sh: the tool lane-read did not check EVIDENCE and ended with status %s; the lane leaves EVIDENCE as it stands\n' "$CHECKED" >&2
+          exit "$CHECKED"
+          ;;
+      esac
+      ;;
+  esac
   mkdir -p "$EVIDENCE"
+  if [ "${1:-}" = tlc ]; then
+    rm -f -- "${old_tlc[@]}"
+    rm -rf --one-file-system -- "$EVIDENCE/tlc"
+  fi
 fi
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 [ "${1:-}" != summary ] || trap - ERR
@@ -2715,10 +2737,9 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name resolved tracked listed pin above nested refusal= made head
-  local index born branch started
-  local kind=run lead word found
-  local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=() listing=()
+  local prefix workers code=0 shard=$1 names name resolved refusal made head started
+  local kind=run
+  local -a argv identity=() artifact=() sources=() inputs=() built old=()
   # The lane must read HEAD from the checkout that `judge-quint sources` checks.
   local -a own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY
     -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
@@ -2733,130 +2754,26 @@ quint() {
     quint-shards.json pins.txt)
   export GIT_NO_REPLACE_OBJECTS=1
   [ "$shard" != join ] || kind=join
-  lead="a Quint $kind removes the earlier records under EVIDENCE"
-  # These checks preserve EVIDENCE on refusal. A join's refusal of a linked EVIDENCE writes `failure.txt` through
-  # the link, so it runs after these checks accept the link's target.
-  if [ "$kind" = run ] && [[ $EVIDENCE == *$'\n'* ]]; then
-    refusal="a Quint run writes its records under EVIDENCE, and the name of $EVIDENCE holds a line feed"
-  elif [ "$kind" = run ] && [ -L "$EVIDENCE" ]; then
-    refusal="$lead, and $EVIDENCE is a symbolic link"
-  elif [[ /$EVIDENCE/ == */../* ]]; then
-    refusal="$lead, and $EVIDENCE holds a .. step"
-  elif [ "$EVIDENCE" -ef . ]; then
-    refusal="$lead, and $EVIDENCE is the checkout's top"
-  elif [ -z "$QUINT_PHYSICAL" ]; then
-    refusal="EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint $kind removes"
-  else
-    resolved=$QUINT_PHYSICAL
-    # A run removes entries anywhere under EVIDENCE. A join removes and writes only the `joined` entries.
-    paths=("$resolved")
-    if [ "$kind" = join ]; then
-      paths=()
-      for name in "${joined[@]}"; do paths+=("$resolved/$name"); done
-    fi
-    [[ $resolved/ != */.git/* ]] || refusal="$lead, and $EVIDENCE stands in a directory named .git"
-    above=$resolved
-    while [ -z "$refusal" ]; do
-      # A directory that holds `HEAD` beside `objects` or `commondir` has the shape of a Git directory. Each
-      # name counts even if it is a dangling symlink. At a directory that holds `.git`, Git names the Git
-      # directory and the common directory, which a linked work tree shares.
-      if { [ -e "${above:-/}/HEAD" ] || [ -L "${above:-/}/HEAD" ]; } \
-        && { [ -e "${above:-/}/objects" ] || [ -L "${above:-/}/objects" ] \
-          || [ -e "${above:-/}/commondir" ] || [ -L "${above:-/}/commondir" ]; }; then
-        refusal="$lead, and $EVIDENCE stands in the Git directory ${above:-/}"
-        break
-      elif [ -e "${above:-/}/.git" ] || [ -L "${above:-/}/.git" ]; then
-        for word in --git-dir --git-common-dir; do
-          if ! found=$("${own[@]}" git -C "${above:-/}" rev-parse --path-format=absolute "$word" && printf x) \
-            || [[ $found != /*$'\nx' ]] \
-            || ! found=$(cd -P -- "${found%$'\nx'}" && pwd -P && printf x); then
-            refusal="git rev-parse $word could not name a directory at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
-            break
-          fi
-          found=${found%$'\nx'}
-          if [[ $resolved/ == "${found%/}"/* ]]; then
-            refusal="$lead, and $EVIDENCE stands in the Git directory $found"
-            [ "$word" = --git-dir ] || refusal="$lead, and $EVIDENCE stands in the common directory $found"
-            break
-          fi
-        done
-        if [ -n "$refusal" ]; then
-          break
-        fi
-        # Git reads a missing index file as an empty index and then lists no entry of the checked-out commit.
-        if ! index=$("${own[@]}" git -C "${above:-/}" rev-parse --path-format=absolute --git-path index && printf x) \
-          || [[ $index != /*$'\nx' ]]; then
-          refusal="git rev-parse --git-path could not name the index at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
-          break
-        fi
-        if [ ! -e "${index%$'\nx'}" ]; then
-          if ! branch=$("${own[@]}" git -C "${above:-/}" symbolic-ref HEAD) || [[ $branch != refs/* ]]; then
-            refusal="git symbolic-ref could not name the branch of HEAD at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
-            break
-          fi
-          born=0
-          "${own[@]}" git -C "${above:-/}" show-ref --exists "$branch" 2> /dev/null || born=$?
-          if [ "$born" -eq 0 ]; then
-            refusal="$lead, and the repository at ${above:-/} holds a commit and no index, so Git lists no tracked entry under $EVIDENCE"
-            break
-          elif [ "$born" -ne 2 ]; then
-            refusal="git show-ref could not read $branch at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
-            break
-          fi
-        fi
-        # `--work-tree=.` overrides `core.worktree` and sets `${above:-/}` as Git's work tree. The second listing
-        # reads the index against the work tree the repository is configured with.
-        for pin in --work-tree=. ''; do
-          listing=("${own[@]}" git -c core.fsmonitor=false --literal-pathspecs -C "${above:-/}")
-          [ -z "$pin" ] || listing+=("$pin")
-          listing+=(ls-files --full-name -- "${paths[@]}")
-          if ! listed=$("${listing[@]}" 2>&1); then
-            tracked=
-          elif [ -z "$listed" ]; then
-            continue
-          elif ! tracked=$("${listing[@]}" 2> /dev/null); then
-            tracked=
-          fi
-          if [ -n "$tracked" ]; then
-            refusal="$lead, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
-          else
-            [ -z "$listed" ] || printf '%s\n' "$listed" >&2
-            refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint $kind removes"
-          fi
-          break
-        done
-      fi
-      [ -n "$above" ] || break
-      above=${above%/*}
-    done
-    if [ -n "$refusal" ]; then
-      :
-    elif [ "$kind" = join ]; then
-      [ ! -e "$resolved/.git" ] && [ ! -L "$resolved/.git" ] \
-        || refusal="$lead, and $EVIDENCE holds a Git work tree at $resolved"
-    else
-      if [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
-        QUINT_UNCHECKED=
-        [ -z "$shard" ] || fail "Quint shard $shard writes its own evidence, and $EVIDENCE holds shards; name another evidence directory"
-        fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
-      fi
-      if [ ! -d "$resolved" ]; then
-        :
-      elif ! nested=$(find "$resolved" -name .git -print -quit); then
-        refusal="find could not search $EVIDENCE, whose earlier records a Quint run removes"
-      elif [ -n "$nested" ]; then
-        refusal="$lead, and $EVIDENCE holds a Git work tree at ${nested%/.git}"
-      fi
-    fi
-    if [ -z "$refusal" ] && [ "$kind" = run ]; then
-      for name in "${records[@]}"; do
-        [ ! -d "$resolved/$name" ] || [ -L "$resolved/$name" ] \
-          || refusal="$lead, and $EVIDENCE/$name is a directory"
-      done
-    fi
-  fi
-  [ -z "$refusal" ] || [ "$STARTING" != stopped ] || exit 143
-  [ -z "$refusal" ] || fail "$refusal"
+  # `lane-read evidence` prints the refusal reason. On status 1, the lane preserves EVIDENCE. On status 3,
+  # `fail` writes the refusal reason to `failure.txt`.
+  refusal=$( (bash scripts/tool.sh lane-read evidence "$kind" "$EVIDENCE" "$shard") && printf 0 || printf '%s' "$?")
+  case $refusal in
+    0) ;;
+    *$'\n'1)
+      [ "$STARTING" != stopped ] || exit 143
+      fail "${refusal%$'\n'1}"
+      ;;
+    *$'\n'3)
+      QUINT_UNCHECKED=
+      fail "${refusal%$'\n'3}"
+      ;;
+    *)
+      [[ $refusal =~ ^[1-9][0-9]*$ ]] || refusal=125
+      printf 'rust-lane.sh: the tool lane-read did not check EVIDENCE and ended with status %s; the lane leaves EVIDENCE as it stands\n' "$refusal" >&2
+      exit "$refusal"
+      ;;
+  esac
+  resolved=$QUINT_PHYSICAL
   QUINT_UNCHECKED=
   mkdir -p -- "$EVIDENCE" || fail "the Quint lane could not make EVIDENCE at $EVIDENCE"
   if [ "$kind" = join ]; then

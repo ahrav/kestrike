@@ -6579,11 +6579,22 @@ pull request that cites a mutation report, follow
   other than the ones a relative value starts with, and a tool's own
   `--output` or `--evidence` none. The TLC lane checks its evidence directory
   and the types of its old records before cleaning up or writing evidence.
+  Every lane but `rust-lane.sh toolchains` and `rust-lane.sh herdtools`
+  starts the word `evidence` of the tool `lane-read`
+  ([the lane's reads](tools.md#the-lanes-reads)) ahead of its first write,
+  removal or open under `EVIDENCE`, and ends with exit 2 and one line,
+  `<lane>: <sentence>`, at an `EVIDENCE` whose physical path stands at or
+  under a repository's Git directory or common directory; `rust-lane.sh quint`
+  ends there with exit 1 and its own line. A lane whose start of the word
+  ends with no sentence, as where the launcher cannot build the tools, ends
+  with that status and leaves `EVIDENCE` as it stands. `toolchains` and
+  `herdtools` start no launcher: a job runs each ahead of the install of
+  the pinned toolchain.
   Each lane that `rust-lane.sh summary` prints, less `rust-lane.sh tlc` and
   `rust-lane.sh quint`, which refuse such a path by checks and lines of
   their own,
-  `rust-lane.sh toolchains`, which a job runs ahead
-  of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
+  `rust-lane.sh toolchains` and `rust-lane.sh herdtools`, which a job runs
+  ahead of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
   word or none behind it end with exit 2 and one line on
   standard error, ahead of their cleanup, of the default summary path inside
   `EVIDENCE`, of `mkdir -p` and of every write, at an

@@ -190,7 +190,7 @@ pub(in crate::rust_lane_checkers) fn stopped_in_the_lock_digest(
 pub(super) fn path_without_rm(lane: &Lane) -> OsString {
     let linked = lane.path("no-rm");
     made(&linked);
-    for name in ["bash", "mkdir", "sha256sum", "sleep"] {
+    for name in ["bash", "git", "mkdir", "sha256sum", "sleep"] {
         symlink(which(name), linked.join(name))
             .unwrap_or_else(|error| panic!("the link to {name}: {error}"));
     }

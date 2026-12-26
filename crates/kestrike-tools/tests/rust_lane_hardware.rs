@@ -5,6 +5,7 @@ use std::path::Path;
 
 use crate::pre_push_checks::push::top;
 use crate::rust_lane::fixture::{INIT, git, git_env};
+use crate::rust_lane::tool::supervising;
 use crate::rust_lane::tree::EVIDENCE_LIMIT;
 use crate::rust_lane::{LIMIT, Lane};
 use crate::rust_lane_hosts::{new_dir, new_file};
@@ -42,7 +43,7 @@ fn the_hardware_step_writes_only_under_the_artifacts_directory_the_roles_accept(
         new_dir(&root);
         new_dir(&root.join("scripts"));
         new_file(&root.join(SCRIPT), &fs::read(top().join(SCRIPT)).unwrap());
-        new_file(&root.join(LAUNCHER), ROLE.as_bytes());
+        new_file(&root.join(LAUNCHER), supervising(ROLE).as_bytes());
         git(&lane, &root, &INIT);
         git(&lane, &root, &["add", "--", SCRIPT, LAUNCHER]);
         git(&lane, &root, &["commit", "--quiet", "-m", "lane"]);
