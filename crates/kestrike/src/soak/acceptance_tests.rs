@@ -4339,7 +4339,9 @@ fn a_notice_past_the_file_size_limit_fails_on_the_soak_run_s_owner_thread_and_th
                 crate::exact_child::on_standard_error(file.as_fd(), || {
                     cap_file_size();
                     let sibling = scratch.join("sibling");
-                    let refused = soak_bound(&sibling, SMOKE, SMOKE_BOUND, |_| Ok(Vec::new()));
+                    let refused = soak_bound(&sibling, SMOKE, SMOKE_BOUND, |_| {
+                        Err("the case opens no receipt".to_owned())
+                    });
                     let me = std::fs::read_link("/proc/thread-self").unwrap();
                     let me = me.file_name().expect("the thread-self link names its task");
                     let blocked = blocks(me, libc::SIGXFSZ);
