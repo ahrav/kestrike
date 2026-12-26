@@ -6521,11 +6521,7 @@ impl<'c> Fleet<'c> {
         self.queue_rise(live, at, risen, then)
     }
 
-    /// Lists the live tenure of cell `at` as deposed unopened where its own rise has not opened its client session:
-    /// the deposition that follows this call ends it, it admitted nothing and it reaches no sweep, so the
-    /// retained-set check asks none of it (`BringUp::Deposed`). A rise of another tenure of the cell lists nothing. [`Fleet::take_over`]
-    /// calls it ahead of the deposition its tail makes behind a returned tenure, and [`Fleet::hold_taken`] ahead of
-    /// the one its hold makes where the taker ended short of a tenure.
+    /// [`Fleet::take_over`] and [`Fleet::hold_taken`] call `note_deposed_unopened` before deposing the live tenure.
     fn note_deposed_unopened(&mut self, live: &Live<'_>, at: usize) {
         let Some(deposed) = live[at].as_ref().map(|serving| serving.tenure) else {
             return;
@@ -6539,10 +6535,10 @@ impl<'c> Fleet<'c> {
 
     /// [`Fleet::hold_as_owner`] for a takeover by `member` that ended short of a tenure. Where the record names
     /// `member`'s host owner and another member holds the cell, the hold deposes that member's live tenure
-    /// (`Fleet::depose_other`), as the takeover's tail does behind a returned tenure, and a tenure deposed unopened
-    /// is listed first ([`Fleet::note_deposed_unopened`]). The hold deposes it whichever write made the record name
+    /// (`Fleet::depose_other`), as the takeover's tail does behind a returned tenure, and [`Fleet::note_deposed_unopened`]
+    /// marks the live tenure as `BringUp::Deposed` before deposition if its rise has not opened its client session. The hold deposes it whichever write made the record name
     /// the host: the period's own takeover, or a write the period read ahead of any takeover, where it ends
-    /// `Rerun(RoleChanged)`. Under a record that names another owner the hold does nothing and nothing is listed.
+    /// `Rerun(RoleChanged)`. The hold acts only when the record names `member`'s host as owner.
     fn hold_taken<'w>(&mut self, live: &mut Live<'w>, at: usize, member: usize) {
         let owner = self.record_now(at).owner == self.topology.members[member].host;
         if owner && self.cells[at].holder != member {

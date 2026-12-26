@@ -1586,7 +1586,7 @@ pub(crate) struct Reconciled {
 
 pub(crate) type Activation = (crate::net::ownership::Shard, Tenure, Host, BringUp);
 
-/// `Fleet::brought_up` records the bring-up outcome for each activated tenure.
+/// `Fleet::brought_up` records the tenure's bring-up outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BringUp {
     Rising,
