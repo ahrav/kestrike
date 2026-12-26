@@ -295,6 +295,7 @@ pub(super) struct Run<'r> {
     pub(super) opened: &'r dyn Fn(&Setup),
     pub(super) ticks_ns: &'r dyn Fn() -> Option<u64>,
     pub(super) timed: bool,
+    pub(super) time: crate::host::time_namespace::Source<'r>,
     pub(super) clock_us: &'r dyn Fn() -> Option<u64>,
     pub(super) publish: &'r Publisher<'r>,
     pub(super) shape: Shape,
@@ -332,6 +333,7 @@ impl Run<'_> {
             opened: &|_| {},
             ticks_ns: &boot_ticks,
             timed: true,
+            time: crate::host::time_namespace::Source::INITIAL,
             clock_us: &super::super::cell::measure::clock_us,
             publish: &put,
             shape: shape(),
@@ -414,6 +416,7 @@ where
                 ticks_ns: run.ticks_ns,
                 clock_us: run.clock_us,
                 timed: &|| run.timed,
+                time: &run.time,
                 publish: run.publish,
                 launch: run.launch.clone(),
                 endings: run.endings,
@@ -881,6 +884,150 @@ fn refused_with_no_driver(setup: &Setup, run: Run<'_>, code: &str) -> Tenured {
 }
 
 const AHEAD_OF_THE_STORE: [&str; 4] = ["local", "pair", "sizing-pattern", "store"];
+
+/// The literal initial inode keeps the expected refusal code independent of `PROC_TIME_INIT_INO`.
+fn other_namespace(inode: u64) -> String {
+    format!(
+        "time_namespace::Refused::Other inode={inode} initial=4026531834 rule=ONE-TIME-NAMESPACE"
+    )
+}
+
+/// Each tenure start rereads the tenure's time source. A tree source passes while its `thread-self/ns` lists
+/// `mnt` alone and refuses once a hook creates `thread-self/ns/time`. If `PREPARED` creates the file, the
+/// incarnation's first phase refuses ahead of the vetting step. If `VETTING` creates it, the recovery refuses
+/// before the rig connects. If the rig creates the file during connect, bring-up refuses and the rig stops the
+/// connected driver.
+#[test]
+fn a_time_namespace_that_changes_between_a_tenure_s_starts_refuses_the_next_start() {
+    use crate::host::time_namespace::Source;
+    use std::os::unix::fs::MetadataExt;
+    for row in 0..3_u32 {
+        let scratch = crate::host::config::tests::Scratch::new("gated-time");
+        let root = scratch.path("proc");
+        let ns = root.join("thread-self/ns");
+        std::fs::create_dir_all(&ns).unwrap();
+        std::fs::write(ns.join("mnt"), "").unwrap();
+        let time = ns.join("time");
+        let (prepared, vetted) = (Rc::new(Cell::new(0_u32)), Rc::new(Cell::new(0_u32)));
+        let hook = |ran: &Rc<Cell<u32>>, shifts: bool| -> Box<dyn FnMut()> {
+            let (ran, time) = (Rc::clone(ran), time.clone());
+            Box::new(move || {
+                ran.set(ran.get() + 1);
+                if shifts {
+                    std::fs::write(&time, "").unwrap();
+                }
+            })
+        };
+        super::owner::PREPARED.with(|at| *at.borrow_mut() = Some(hook(&prepared, row == 0)));
+        super::owner::VETTING.with(|at| *at.borrow_mut() = Some(hook(&vetted, row == 1)));
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, drivers) = rig(&arena);
+        if row == 2 {
+            let (counted, time) = (Rc::clone(&drivers), time.clone());
+            rig.watch = Some(Box::new(move |control| {
+                if control.is_some() {
+                    counted.set(counted.get() + 1);
+                    std::fs::write(&time, "").unwrap();
+                }
+            }));
+        }
+        let run = Run {
+            time: Source::tree(&root),
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        super::owner::PREPARED.with(|at| drop(at.borrow_mut().take()));
+        super::owner::VETTING.with(|at| drop(at.borrow_mut().take()));
+        assert_eq!(
+            (prepared.get(), vetted.get()),
+            (1, u32::from(row > 0)),
+            "{row}: premise: the starts ahead of the changed reading passed, and none behind it ran"
+        );
+        let code = other_namespace(std::fs::metadata(&time).unwrap().ino());
+        assert_eq!(
+            (tenured.open, tenured.code.as_str(), &tenured.stopped),
+            (Opened::Refused, code.as_str(), &Stopped::Clean),
+            "{row}: {tenured:?}"
+        );
+        assert_eq!(
+            tenured.reason.as_deref(),
+            Some("Exit::Rerun(TimeNamespace)"),
+            "{row}"
+        );
+        let connected = u32::from(row == 2);
+        assert_eq!(
+            (drivers.get(), rig.stops, rig.contained),
+            (connected, connected, 0),
+            "{row}: the drivers connected and stopped"
+        );
+        let attempts = shard_record(&setup).attempts;
+        assert_eq!(attempts, connected, "{row}: the sequences that ran");
+    }
+}
+
+#[test]
+fn a_tenure_outside_the_initial_time_namespace_ends_ahead_of_its_preflight_its_clocks_and_its_store()
+ {
+    use crate::host::time_namespace::{PROC_TIME_INIT_INO, Source};
+    let other = PROC_TIME_INIT_INO + 1;
+    let unread = io::ErrorKind::PermissionDenied;
+    let refusals = [
+        (Source::reading(other), other_namespace(4_026_531_835)),
+        (
+            Source::unreadable(unread),
+            "time_namespace::Refused::Unverified kind=PermissionDenied path=/proc/thread-self/ns rule=ONE-TIME-NAMESPACE"
+                .to_owned(),
+        ),
+    ];
+    for (time, code) in refusals {
+        let setup = owner_setup();
+        assert!(no_store(&setup), "premise: the setup holds no store");
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, drivers) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let readings = Cell::new(0);
+        let ticks = || {
+            readings.set(readings.get() + 1);
+            boot_ticks()
+        };
+        let clock = || {
+            readings.set(readings.get() + 1);
+            super::super::cell::measure::clock_us()
+        };
+        let run = Run {
+            time,
+            ticks_ns: &ticks,
+            clock_us: &clock,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
+        assert_eq!(
+            (tenured.open, tenured.code.as_str(), &tenured.stopped),
+            (Opened::Refused, code.as_str(), &Stopped::Clean)
+        );
+        assert_eq!(
+            tenured.reason.as_deref(),
+            Some("Exit::Rerun(TimeNamespace)")
+        );
+        assert_eq!(
+            (doubled.issues.get(), readings.get()),
+            (0, 0),
+            "the preflight's call and the clock readings"
+        );
+        assert!(no_store(&setup), "the store's directory");
+        assert!(
+            absent(&setup.state.join("cell-gated.1")),
+            "the start record"
+        );
+        assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+        let open = record(&setup, "cell-open.1");
+        assert_eq!(
+            (&open["open"], &open["reason_code"]),
+            (&"refused".into(), &code.into())
+        );
+    }
+}
 
 #[test]
 fn a_store_with_no_volume_record_of_the_bound_volume_is_refused_absent_with_no_driver() {

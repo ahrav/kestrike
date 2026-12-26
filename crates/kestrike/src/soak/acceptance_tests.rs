@@ -3647,6 +3647,72 @@ fn the_owner_lock_refuses_a_tmpfs_state_directory_ahead_of_its_lock_entry() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
+type Replaced = (std::path::PathBuf, std::path::PathBuf);
+
+thread_local! {
+    static REPLACED: std::cell::RefCell<Option<Replaced>> = const { std::cell::RefCell::new(None) };
+    static WALKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The test's `OPENED` hook sets `WALKED`, marking the next `replaces_behind_the_rule` call as a walk read. At
+/// the first other type read of the state directory, `replaces_behind_the_rule` moves the directory aside and
+/// creates a mode `0o755` directory at the state path.
+fn replaces_behind_the_rule(
+    file: std::os::fd::BorrowedFd<'_>,
+) -> std::io::Result<crate::bind::local_fs::Magic> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let walked = WALKED.replace(false);
+    let own = std::fs::File::from(file.try_clone_to_owned()?).metadata()?;
+    let due = !walked
+        && REPLACED.with_borrow(|replaced| {
+            replaced.as_ref().is_some_and(|(state, _)| {
+                std::fs::metadata(state)
+                    .is_ok_and(|named| (named.dev(), named.ino()) == (own.dev(), own.ino()))
+            })
+        });
+    if due && let Some((state, aside)) = REPLACED.take() {
+        std::fs::rename(&state, &aside)?;
+        std::fs::create_dir(&state)?;
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755))?;
+    }
+    crate::bind::local_fs::type_of(file)
+}
+
+#[test]
+fn a_state_directory_replaced_behind_its_check_gets_no_lock_file_and_the_checked_one_takes_the_lock()
+ {
+    let base = owner_lock_scratch("replaced");
+    let state = state_dir(&base, 0o700);
+    let aside = base.join("aside");
+    REPLACED.set(Some((state.clone(), aside.clone())));
+    crate::bind::OPENED.set(Some(Box::new(|_: &Path| WALKED.set(true))));
+    let reader = crate::bind::fixture::StandInType::set(replaces_behind_the_rule);
+    let locked = super::bound::owner_lock(&state.join("mappings")).map(drop);
+    drop(reader);
+    crate::bind::OPENED.set(None);
+    let ran = REPLACED.take().is_none();
+    let found = (
+        locked,
+        state.join("bind.lock").exists(),
+        aside.join("bind.lock").exists(),
+    );
+    std::fs::remove_dir_all(&base).unwrap();
+    assert!(ran, "premise: the rule read its own descriptor's type");
+    assert_eq!(
+        found,
+        (
+            Err(
+                "owner lock: the state path names another directory than the one its lock holds"
+                    .to_owned()
+            ),
+            false,
+            true
+        ),
+        "(the owner lock, a lock file in the directory that took the checked one's place, a lock file in the \
+         checked directory)"
+    );
+}
+
 #[test]
 fn a_state_directory_whose_lookup_fails_is_refused_with_that_error_and_not_with_the_rule() {
     child(
@@ -3800,6 +3866,18 @@ fn through_a_proc_mount(base: &Path) {
         "{refused:?}"
     );
     assert!(!state.join("bind.lock").exists(), "a lock file");
+    let unread = Host {
+        proc: base.join("no-table"),
+        ..Host::system()
+    };
+    let refused = super::bound::owner_lock_on(&unread, &state.join("mappings")).map(|_| ());
+    let line = format!(
+        "state directory: the mount table: the mount table is unreadable: {}: {}",
+        unread.proc.join("thread-self/mountinfo").display(),
+        std::io::Error::from_raw_os_error(libc::ENOENT)
+    );
+    assert_eq!(refused, Err(line), "an absent mount table");
+    assert!(!state.join("bind.lock").exists(), "a lock file");
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -3915,6 +3993,49 @@ fn the_owner_lock_refuses_a_state_directory_whose_owner_reads_as_the_overflow_us
     for dir in [&state, &base] {
         std::fs::remove_dir(dir).unwrap();
     }
+}
+
+#[test]
+fn the_owner_lock_names_the_overflow_user_id_file_it_could_not_read_and_the_error() {
+    let base = owner_lock_scratch("no-overflow");
+    let state = state_dir(&base, 0o700);
+    let absent = base.join("overflowuid");
+    let locked = {
+        let _stand_in = crate::bind::fixture::StandInOverflow::reading(&absent);
+        super::bound::owner_lock(&state.join("mappings")).map(drop)
+    };
+    let listed = entries(&state);
+    std::fs::remove_dir_all(&base).unwrap();
+    let cause = std::io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(
+        locked,
+        Err(format!(
+            "state directory: {}: {}: {cause}",
+            state.display(),
+            absent.display()
+        )),
+        "the refusal names the file the overflow user ID is read from and the read's error"
+    );
+    assert_eq!(listed, ["mappings"], "the refused start made no lock file");
+}
+
+#[test]
+fn the_owner_lock_names_the_entry_whose_type_read_failed_and_the_error() {
+    let base = owner_lock_scratch("unread-type");
+    let state = state_dir(&base, 0o700);
+    let locked = {
+        let _typed = crate::bind::authority_tests::Typed::new(&state, Err(libc::EIO));
+        super::bound::owner_lock(&state.join("mappings")).map(drop)
+    };
+    let listed = entries(&state);
+    std::fs::remove_dir_all(&base).unwrap();
+    let cause = std::io::Error::from_raw_os_error(libc::EIO);
+    assert_eq!(
+        locked,
+        Err(format!("state directory: {state:?}: {cause}")),
+        "the refusal names the entry and the error of the walk's failed type read"
+    );
+    assert_eq!(listed, ["mappings"], "the refused start made no lock file");
 }
 
 #[test]
@@ -5006,6 +5127,39 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
             );
         },
     );
+}
+
+#[test]
+fn the_clock_word_starts_neither_the_soak_nor_the_device_acceptance() {
+    let mut soak = false;
+    let mut acceptance = false;
+    let clock = selected(
+        std::iter::once(std::ffi::OsString::from("clock-reading")),
+        None,
+        || {
+            soak = true;
+            0
+        },
+        |_| {
+            acceptance = true;
+            0
+        },
+    )
+    .expect("SIGXFSZ");
+    assert!(!soak, "the word started the soak");
+    assert!(!acceptance, "the word started the device acceptance");
+    assert_eq!(clock, Selected::Clock);
+    let refused = selected(
+        [
+            std::ffi::OsString::from("clock-reading"),
+            std::ffi::OsString::from("again"),
+        ],
+        None,
+        || panic!("the soak started"),
+        |_| panic!("the acceptance started"),
+    )
+    .expect("SIGXFSZ");
+    assert_eq!(refused, Selected::Refused("again".to_owned()));
 }
 
 #[test]

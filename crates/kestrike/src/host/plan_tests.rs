@@ -39,6 +39,7 @@ use crate::host::renewal::Renewal;
 use crate::host::serve::loop_tests::ROUND_US;
 use crate::host::serve::tests::{Wire, inline, unread};
 use crate::host::serve::{Attachment, Endpoint, Served, bring_up, serve};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
 use crate::index::KeyHasher;
 use crate::native::{Burst, EnaPort, PacketMempool, SOURCE_PORTS, Station, Wire as Addressing};
@@ -1235,7 +1236,7 @@ fn tenure(
     );
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     let recovered = recover(
-        &gate,
+        (&gate, &Source::INITIAL),
         (role, reached_over(&volume.store)),
         (&inputs(), &[]),
         Sources {
@@ -1378,7 +1379,7 @@ fn served<D: Disk>(
     let unread = unread(&link);
     let owner = inline(|| {
         bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             recovered,
             attachment,
             endpoint,
