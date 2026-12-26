@@ -18,8 +18,9 @@ code span names a path where it holds two or more parts joined by `/`, each of A
 digits, `.`, `_` and `-` and none of them `.` or `..`. A quotation is a place of the path named
 last before it in its section; a line that starts with `#` starts a section. A quotation behind
 the record's own path is a fault: its own line holds its words, so a search of the record finds
-them whatever the record says elsewhere. The own path is told in letters of either case, since
-a file system that folds case opens the record under both spellings. The quotation
+them whatever the record says elsewhere. The own path is told in letters of either case and
+with the trailing dots of each part taken off, since a file system that folds case and drops
+a name's trailing dots opens the record under those spellings. The quotation
 `not stated` is the record's own word for a cell and is counted apart. The record names the
 commit its places were read at once, as a code span of a full commit id, whose letters may be
 of either case, behind the words `read at commit`, with any white space between them, a line

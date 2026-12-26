@@ -242,13 +242,27 @@ fn a_quotation_behind_the_record_s_own_path_is_a_fault() {
     assert_eq!(record.faults, [(1, fault.clone())]);
     assert_eq!(record.places, [place(2, "src/a.rs", "kept")]);
     assert_eq!(record.cells, 1);
-    for spelled in ["DOCS/RECORD.MD", "docs/Record.md"] {
-        let record = read(&format!("`{spelled}`: \"its own words\"\n"));
+    for spelled in [
+        "DOCS/RECORD.MD",
+        "docs/Record.md",
+        "docs/record.md.",
+        "docs./record.md",
+        "Docs../RECORD.md...",
+    ] {
+        let record = read(&format!("`{spelled}`: \"its own words\" \"not stated\"\n"));
         assert_eq!(record.faults, [(1, fault.clone())], "{spelled}");
         assert_eq!(record.places, [], "{spelled}");
+        assert_eq!(record.cells, 1, "{spelled}");
     }
-    let other = read("`docs/record.md.txt`: \"kept\"\n");
-    assert_eq!(other.places, [place(1, "docs/record.md.txt", "kept")]);
+    for other in [
+        "docs/record.md.txt",
+        "docs/.record.md",
+        "docs/record.md./x",
+        "docs/record",
+    ] {
+        let record = read(&format!("`{other}`: \"kept\"\n"));
+        assert_eq!(record.places, [place(1, other, "kept")], "{other}");
+    }
 }
 
 #[test]
