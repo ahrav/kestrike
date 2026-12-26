@@ -17,16 +17,16 @@ use super::{
     encode_header, verify_header,
 };
 
-const CHUNK: u32 = 8192;
+pub(super) const CHUNK: u32 = 8192;
 
-const IDENTITY: RecordIdentity = RecordIdentity {
+pub(super) const IDENTITY: RecordIdentity = RecordIdentity {
     key: [0x5A; 32],
     allocation: 0x0102_0304_0506_0708,
     session: 0x1122_3344_5566_7788,
     version: 0x0C0D_0E0F_1011_1213,
 };
 
-fn config() -> ValidRecordConfig {
+pub(super) fn config() -> ValidRecordConfig {
     config_of(CHUNK)
 }
 
@@ -35,9 +35,9 @@ fn config_of(chunk_len: u32) -> ValidRecordConfig {
 }
 
 /// One encoded record: header, payload and the zero tail to its last unit.
-struct Record {
-    layout: RecordLayout,
-    bytes: Vec<u8>,
+pub(super) struct Record {
+    pub(super) layout: RecordLayout,
+    pub(super) bytes: Vec<u8>,
     header_crc: u32,
 }
 
@@ -53,7 +53,7 @@ fn record(metadata_len: u32, body_len: u32, seed: u64) -> Record {
 
 /// The record under `config` of the extent at `position` of an object of
 /// `metadata_len` and `body_len` bytes, its payload the extent's coverage.
-fn extent_record(
+pub(super) fn extent_record(
     config: &ValidRecordConfig,
     metadata_len: u32,
     body_len: u32,
@@ -801,7 +801,7 @@ fn a_context_crc_over_many_windows_is_the_crc_of_its_fields_and_payload() {
 
 /// The first extent's index at the second extent's payload offset; a
 /// one-extent object holds index 0 at offset 0.
-const WRONG_OFFSET: ExtentPosition = ExtentPosition {
+pub(super) const WRONG_OFFSET: ExtentPosition = ExtentPosition {
     index: 0,
     offset: 253_952,
 };
