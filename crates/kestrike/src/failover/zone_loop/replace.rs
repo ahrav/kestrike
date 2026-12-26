@@ -351,8 +351,8 @@ pub(crate) type Stages = BTreeMap<Shard, Stage>;
 /// attempt's spare as created.
 fn staged(records: &ShardRecords) -> Option<(Request, u32)> {
     let receipt = pending(records).filter(|receipt| !receipt.held)?;
-    let created = matches!(receipt.phase, Phase::Created(_));
-    created.then_some((receipt.request, receipt.attempt))
+    let staged = matches!(receipt.phase, Phase::Created(_)) || receipt.cause != Cause::Loss;
+    staged.then_some((receipt.request, receipt.attempt))
 }
 
 /// The effect one [`Step::Replace`](crate::failover::zone_loop::plan::Step::Replace) made or observed.
@@ -507,7 +507,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         #[cfg(test)]
         let caused = caused || planted(Plant::SealsEveryFlip);
         let exit = (caused.then(|| self.bounds.unfenced_exit().cloned())).flatten();
-        let admitted = admitted || (exit.is_some() && exit_admits(tick.view, records));
+        let admitted = admitted || (caused && exit_admits(&self.bounds, tick.view, records));
         let volume = match receipt.phase {
             Phase::Created(volume) => volume,
             Phase::Open | Phase::Issued => {
@@ -537,7 +537,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let kept = self.loss_kept(shard, records);
         let admitted = admitted || (kept && judged.complete);
         let beside = if lost { others } else { 0 };
-        let page = records.page().filter(|_| exit.is_some());
+        let page = records.page().filter(|_| caused);
         let bar = (exit.as_ref()).filter(|_| page == Some(PageZero::Unfenced));
         let at = (shard, target);
         if page == Some(PageZero::Fenced) {
@@ -721,7 +721,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let (verdict, replaced) = self.name((shard, target), (volume, attacher, era), budget);
             return (verdict, replaced);
         }
-        if let Some(release) = exit.filter(|_| records.page() != Some(PageZero::Sealed)) {
+        if caused && page != Some(PageZero::Sealed) {
+            let Some(release) = exit else {
+                return (self.unconfirmed(gate, tick, (shard, target), records), None);
+            };
             if self.moving().holds(attacher) {
                 let verdict = Verdict::Wait(Reason::Attacher);
                 return (

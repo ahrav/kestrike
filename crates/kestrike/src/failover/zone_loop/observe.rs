@@ -465,7 +465,7 @@ fn exit_read(
     let started = created_generation(record, receipt)
         && receipt.is_some_and(|receipt| receipt.cause != Cause::Loss && !receipt.held);
     let due = unserved(record) && replaced(record, active, receipt) && lost.contains(&record.owner);
-    bounds.unfenced_exit().is_some() && (started || due)
+    started || (bounds.unfenced_exit().is_some() && due)
 }
 
 impl ShardRecords {

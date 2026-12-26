@@ -6,6 +6,7 @@ use crate::failover::reconcile::{
 use crate::failover::records::{CoveragePage, ShardRecord, VolumeId, VolumeState};
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::verdict_at;
+use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::failover::sim::{host, layout};
 use crate::failover::zone_loop::Tick;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
@@ -477,7 +478,7 @@ fn a_fence_of_the_generation_ahead_of_the_seal_ends_the_exit_and_withdraws_the_s
 fn an_exit_whose_owner_returns_unfenced_waits_and_pages_past_the_loss_stage_s_bound() {
     let _open = open();
     let (mut cell, named) = unfenced_zone(released());
-    until(&mut cell, Replaced::Created(Ok(())));
+    cell.run_until(60, |cell| pending(cell, 1).is_some());
     let from_us = cell.now_us;
     until(&mut cell, Replaced::Named);
     returns(&mut cell, named.owner.get());
@@ -785,4 +786,84 @@ fn a_failed_read_of_page_0_keeps_the_shard_s_records_and_another_shard_s_loss_co
         cell.shard(1).generation > named.generation
     });
     assert_eq!(receipt(&cell, 1).unwrap().cause, exit_of(&named, 1));
+}
+
+#[test]
+fn a_loop_restarted_behind_the_spare_s_retirement_ends_the_fenced_out_exit() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    until(&mut cell, Replaced::Named);
+    let spare = cell.shard(1).spare.unwrap().0;
+    returns(&mut cell, named.owner.get());
+    first_acquisition(&cell, 1);
+    let fenced = page_fence(&cell, 1);
+    let target = Target::of(&cell.shard(1));
+    let request = Retirement::new(shard(1), spare, Role::Spare, target, Trigger::VolumeState);
+    let mut other = Reconciler::new(reconciler_client(cell.store()));
+    other.retire_spare(shard(1), &request.unwrap()).unwrap();
+    assert_eq!(record_of(&cell, spare).state, VolumeState::Retired);
+    let standing = receipt(&cell, 1).unwrap();
+    assert_eq!(standing.phase, Phase::Created(spare));
+    cell.restart();
+    assert!(cell.zone.owed.is_empty());
+    until(&mut cell, Replaced::Abandoned);
+    let ended = receipt(&cell, 1).unwrap();
+    let read = (ended.attempt, ended.phase, ended.held, ended.cause);
+    assert_eq!(read, (2, Phase::Open, false, Cause::Loss));
+    let record = cell.shard(1);
+    let kept = (record.generation, record.active, page_fence(&cell, 1));
+    assert_eq!(kept, (named.generation, named.active, fenced));
+    assert_eq!(detaches(&cell, &named), 0);
+}
+
+#[test]
+fn a_sealed_exit_flips_behind_a_withdrawn_release_and_behind_a_lowered_writer_s_limit() {
+    for lowered in [false, true] {
+        let (raised, _granted) = open();
+        let (mut cell, named) = unfenced_zone(released());
+        until(&mut cell, Replaced::Sealed);
+        let sealed = (page_fence(&cell, 1), page_writes(&cell, 1));
+        match lowered {
+            true => drop(raised),
+            false => {
+                cell.bounds = config_of(8).validate().unwrap();
+                cell.restart();
+            }
+        }
+        assert!(cell.bounds.unfenced_exit().is_none(), "lowered {lowered}");
+        cell.run_until(FLIP_TICKS, |cell| {
+            cell.shard(1).generation > named.generation
+        });
+        let next = named.generation.get() + 1;
+        assert_eq!(cell.shard(1).generation.get(), next, "lowered {lowered}");
+        assert_eq!((page_fence(&cell, 1), page_writes(&cell, 1)), sealed);
+        assert_eq!(receipt(&cell, 1).unwrap().cause, exit_of(&named, 1));
+    }
+}
+
+#[test]
+fn an_open_exit_whose_owner_returns_ahead_of_the_create_pages_at_the_loss_stage_s_bound() {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    cell.run_until(60, |cell| pending(cell, 1).is_some());
+    let (from_us, made) = (cell.now_us, creates(&cell));
+    returns(&mut cell, named.owner.get());
+    let bound_us = cell.bounds.fence_us();
+    let mut paged = None;
+    for _ in 0..FLIP_TICKS {
+        let (_, outcomes) = round(&mut cell);
+        assert_eq!(effects(&outcomes), []);
+        let alarm = Verdict::Alarm(Reason::Fence);
+        if outcomes.iter().any(|outcome| outcome.verdict == alarm) {
+            paged.get_or_insert(cell.now_us - from_us);
+        }
+    }
+    let kept = pending(&cell, 1).unwrap();
+    assert_eq!(
+        (kept.phase, kept.held, creates(&cell)),
+        (Phase::Open, false, made)
+    );
+    let paged = paged.expect("an alarm past the stage's bound");
+    let late_us = bound_us + 2 * cell.bounds.config().tick_us;
+    assert!(paged >= bound_us && paged <= late_us, "{paged} {bound_us}");
 }

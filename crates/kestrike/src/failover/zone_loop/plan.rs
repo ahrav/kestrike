@@ -3018,8 +3018,7 @@ impl<'a> Zone<'a> {
                     && !complete_loss(judged, needed)
                     && receipt.attempt <= config.create_attempts_max
                     && unissuable(receipt, self.unissued.get(&shard.shard)).is_none()
-                    && self.bounds.unfenced_exit().is_some()
-                    && exit_admits(self.view, records)
+                    && exit_admits(self.bounds, self.view, records)
             });
             if exit.is_some() {
                 if inflight >= max {
@@ -3518,10 +3517,13 @@ fn exit_state(decision: Decision) -> Option<(ShardState, Option<Blocker>)> {
     }
 }
 
-pub(crate) fn exit_admits(view: &ZoneView, records: &ShardRecords) -> bool {
+pub(crate) fn exit_admits(bounds: &ZoneBounds, view: &ZoneView, records: &ShardRecords) -> bool {
     match records.page() {
         Some(PageZero::Sealed) => true,
-        Some(PageZero::Unfenced) => verdict(view, records.record.owner) == HostEvidence::Lost,
+        Some(PageZero::Unfenced) => {
+            let lost = verdict(view, records.record.owner) == HostEvidence::Lost;
+            bounds.unfenced_exit().is_some() && lost
+        }
         Some(PageZero::Fenced | PageZero::Unjudged) | None => false,
     }
 }
