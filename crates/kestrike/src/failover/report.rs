@@ -8,11 +8,11 @@
 //! byte) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s format, and a
 //! 32-byte tag.
 //!
-//! [`SCHEMA`] 6 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
+//! [`SCHEMA`] 7 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
 //! units, rate windows and counter reset points below. A production build's first sealed report freezes them. After
 //! that, a change to any of them, an appended label included, uses a new schema. The
 //! operator contract, `failover/report/contract.json`, pins the layout, each field's unit and reset identity, the
-//! label tables, the unavailable encodings, the schema-6 field set and sealed fixtures:
+//! label tables, the unavailable encodings, the schema-7 field set and sealed fixtures:
 //!
 //! - `sealed_at_us` is the writer's wall-clock reading in microseconds since the Unix epoch at the seal, or the
 //!   boot's previous stamp when the clock has stepped back below it, so a boot's stamps rise with its sequence. It
@@ -72,9 +72,9 @@
 //!   under a label of its own, so a verifier holds a key that authenticates reports only. [`Reader::accept`] reads only the magic, the schema, the
 //!   entry count and the writer before the tag verifies in constant time.
 //! - REPORT-BOUNDED: a report holds at most [`MAX_ENTRIES`] entries, one per volume, and is exactly
-//!   `306 + 509·n` bytes, at most [`MAX_LEN`]. `MAX_ENTRIES` is 128, the largest instance attachment limit, so one
-//!   report covers every volume a host can hold; `MAX_LEN` is 65,458 bytes, within 65,536 bytes and one sixth of the
-//!   store's item limit, as compile-time assertions check. A [`Writer`]
+//!   `306 + 518·n` bytes, at most [`MAX_LEN`]. `MAX_ENTRIES` is 128, the largest instance attachment limit, so one
+//!   report covers every volume a host can hold; `MAX_LEN` is 66,610 bytes, within one sixth of the
+//!   store's item limit, as a compile-time assertion checks. A [`Writer`]
 //!   seals at most one report per period. A [`Reader`] keeps up to [`BOOTS`] high-waters for each host its key
 //!   lookup names, so its state grows with the hosts it has accepted over its lifetime. The key lookup receives the
 //!   header's host before the tag verifies, and [`Reader::accept`] requires it to be a bounded local lookup that
@@ -156,11 +156,11 @@ pub use headroom::{
     DeviceCounts, DeviceSample, HeadroomInputs, attached, host_recovery_io, producer_missing,
     recovering,
 };
-pub use observed::{Observed, read_defects};
+pub use observed::{Observed, absent_pairs, read_defects};
 pub use recovery::{FellBack, RecoveryRefusal, RecoveryStatus};
 
 /// The body version this module encodes and the only one its reader accepts.
-pub const SCHEMA: u16 = 6;
+pub const SCHEMA: u16 = 7;
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
@@ -173,9 +173,9 @@ const AUTHORITY_LEN: usize =
 /// Twelve label bytes, the second flags byte, the flagged attempt count (5) and age (9), five flagged recovery
 /// times, the retention account, the suffix backlog gauge and flagged lag, the recovery I/O gauge and flagged
 /// saturated windows, the attach gauge, four flagged store outcome counts, the two coverage gauges, the
-/// invalidation gauge and the flagged read-defect and served counts.
+/// invalidation gauge and the flagged read-defect, served and absent-pair counts.
 const RECOVERY_LEN: usize =
-    12 + 1 + 5 + 9 + 5 * 9 + RETENTION + 2 * (GAUGE + 9) + GAUGE + 4 * 9 + 3 * GAUGE + 2 * 9;
+    12 + 1 + 5 + 9 + 5 * 9 + RETENTION + 2 * (GAUGE + 9) + GAUGE + 4 * 9 + 3 * GAUGE + 3 * 9;
 /// A flag byte, the first-damage label, three 8-byte entry and unit counts, four 4-byte unit and suffix counts and
 /// four 8-byte suffix and slot counts.
 const RETENTION: usize = 2 + 3 * 8 + 4 * 4 + 4 * 8;
@@ -201,12 +201,9 @@ const fn report_len(entries: usize) -> usize {
 }
 
 const _: () =
-    assert!(AUTHORITY_LEN == 189 && ENTRY_LEN == 509 && HOST_LEN == 226 && MAX_LEN == 65_458);
-const _: () = assert!(
-    MAX_LEN <= 65_536
-        && MAX_LEN <= crate::storage::store::ITEM_LIMIT / 6
-        && MAX_ENTRIES <= u8::MAX as usize
-);
+    assert!(AUTHORITY_LEN == 189 && ENTRY_LEN == 518 && HOST_LEN == 226 && MAX_LEN == 66_610);
+const _: () =
+    assert!(MAX_LEN <= crate::storage::store::ITEM_LIMIT / 6 && MAX_ENTRIES <= u8::MAX as usize);
 
 /// The key that authenticates one host's reports. It has no `Debug`, so no format string prints it.
 #[derive(Clone, Copy)]
@@ -683,6 +680,8 @@ pub struct VolumeEntry {
     pub volume_state: Option<VolumeState>,
     /// `None` makes `withheld`, `quarantine`, `flip` and `spent` unavailable.
     /// The codec carries an unavailable flag as `false` and refuses an entry that sets one with [`ReportError::Flag`].
+    /// Under the phase `Parked` the state is the one the ended tenure's last turn left: it tells what that tenure
+    /// did, and a reader that asks for present service reads [`VolumeEntry::in_service`] and not this field alone.
     pub serving: Option<serving::State>,
     /// Readiness is withheld; bit 0 of the flags byte.
     pub withheld: bool,
@@ -763,6 +762,8 @@ pub struct VolumeEntry {
     pub read_defects: Option<u64>,
     /// Reads of the tenure that completed.
     pub served: Option<u64>,
+    /// The volume's clock report supplies the tenure's absent-pair count.
+    pub absent_pairs: Option<u64>,
 }
 
 /// The last recovery attempt's status. `kind` is present whenever a field other than `attempts` is, and `check`,
@@ -1508,6 +1509,7 @@ impl VolumeEntry {
             invalidations: Gauge::Unavailable,
             read_defects: None,
             served: None,
+            absent_pairs: None,
         }
     }
 
@@ -1527,6 +1529,18 @@ impl VolumeEntry {
             () if self.held_load() => Some(HeldShape::Load),
             () => None,
         }
+    }
+
+    /// Whether the entry states present service: the serving state `Serving` under no phase, or under a phase other
+    /// than `Held` and `Parked`. The phase is read ahead of the serving state, as `entry_class` of `status::build`
+    /// reads it for the shard's class: a parked status keeps the entry of the tenure that ended, with the serving
+    /// state that tenure's last turn left, and a held process serves nothing whatever state its entry carries. An
+    /// entry that reports no phase reads by its serving state alone. The withheld flag, a refusal and every other
+    /// field stay with the caller. This is the question an admission and a release ask. A reader that asks what the
+    /// entry's tenure did, as the grader's reading of a takeover does, reads the serving state itself.
+    pub fn in_service(&self) -> bool {
+        !matches!(self.phase, Some(Phase::Held | Phase::Parked))
+            && self.serving == Some(serving::State::Serving)
     }
 
     /// Whether this is the diagnostic entry of a restart held after a bump whose reply is unknown (HELD-RESTART): role
@@ -1752,6 +1766,7 @@ fn put_entry(e: &VolumeEntry, out: &mut [u8; ENTRY_LEN]) {
     }
     w.count(e.read_defects);
     w.count(e.served);
+    w.count(e.absent_pairs);
     debug_assert!(w.at == ENTRY_LEN, "the fields cover the entry");
 }
 
@@ -2302,6 +2317,7 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     out.invalidations = f.gauge()?;
     out.read_defects = f.count()?;
     out.served = f.count()?;
+    out.absent_pairs = f.count()?;
     debug_assert!(f.at == ENTRY_LEN, "the fields cover the entry");
     let hold = (out.recovery.outcome, out.recovery.next)
         == (Some(RecoveryOutcome::Refused), Some(RecoveryNext::Hold));
