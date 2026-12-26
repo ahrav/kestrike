@@ -7608,6 +7608,21 @@ fn the_compile_reads_the_build_s_copy_of_an_output_the_sweep_removed_behind_the_
         chosen,
         "the handed files are the ones selected ahead of the sweep"
     );
+    let (passed, _, stderr, again) = script();
+    assert!(
+        passed && again.as_ref() == Some(&handed),
+        "a second build into one OUT_DIR: {again:?} {stderr}"
+    );
+    let names = output_names(&krate);
+    let named = names.first().expect("the second regeneration's output");
+    let second = generated.join(OUTPUTS).join(named);
+    let renewed = files.map(|name| std::fs::read(second.join(name)).ok());
+    assert_ne!(renewed, chosen, "the record names another output");
+    assert_eq!(
+        copied(),
+        renewed,
+        "a second build replaces the copy with the output the record names now"
+    );
 }
 
 #[test]
