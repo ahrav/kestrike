@@ -49,7 +49,8 @@ outside the load, a load that issued another count of fills than the population 
 more held and absent keys together than acknowledged invalidations, more revoked writes than a phase's refused fills and
 replaces or one outside steady and restart, a refill that ends at or behind refill_cap_s from its
 command, a saturation that ends ahead of saturation_s from its begin, other opens than 0, 0, 0, 1 and 2 for
-the five phases, a row of a word whose share is 0, and a row's size of a class whose weight is 0. It refuses a samples file
+the five phases, a row of a word whose share is 0, and a row's size of a class whose weight is 0. It holds
+each row of the samples file to the sizes of the classes with a weight as well, whatever the row's key. It refuses a samples file
 that holds a line longer than 4096 bytes ahead of its line feed, or a last line with no line feed; it reads
 that bound on the first line ahead of parsing the samples. It
 then prints the MEASURE lines of measure-judge samples for the samples file: each measure that the run's
@@ -321,6 +322,11 @@ pub fn judged(
                 .into_iter()
                 .any(|(&size, &weight)| weight > 0 && size == bytes)
         };
+        if !rows.iter().all(|row| classed(row.bytes())) {
+            return Err(format!(
+                "the samples file holds a row of phase {word} of a size of no class with a weight"
+            ));
+        }
         let loaded = |row: &Row| row.key < read.population_objects() && classed(row.bytes);
         if !phase.rows.iter().all(|row| within(row) && loaded(row)) {
             return stated(&format!(

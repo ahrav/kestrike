@@ -1238,10 +1238,32 @@ fn a_row_of_a_word_with_a_share_of_zero_and_a_size_of_a_class_with_no_weight_are
         );
         assert_eq!(replaces.refusal(), disabled("steady"), "{zero}");
     }
+    let unclassed = |phase: &str| {
+        format!("the samples file holds a row of phase {phase} of a size of no class with a weight")
+    };
     let unweighted = of_workload(&whole, "\"weights\": [1, 3]", "\"weights\": [1, 0]");
     assert_eq!(
         unweighted.refusal(),
-        "the composed file holds a row of phase steady intended ahead of the phase's command in the samples, or of its begin where it holds none, or ended behind its end, of a key outside the population or of a size of no class with a weight",
-        "a replace of 200000 bytes, the class of weight 0"
+        unclassed("load"),
+        "the load's fill of key 1 holds 200000 bytes, the class of weight 0"
     );
+    let behind_a_miss = "[5356833,5359000,5361000,\"fill\",8,4096,\"acked\"]";
+    assert!(
+        whole.samples.contains(behind_a_miss) && whole.judged(None).is_ok(),
+        "the control: key 8 stands outside the population of 8, and its fill behind a miss is taken at 4096 bytes"
+    );
+    let sized = |bytes: u64| Files {
+        samples: changed(
+            &whole.samples,
+            behind_a_miss,
+            &behind_a_miss.replace("4096", &bytes.to_string()),
+        ),
+        ..files()
+    };
+    assert_eq!(
+        sized(4097).refusal(),
+        unclassed("steady"),
+        "4097 is none of sizes.object_bytes"
+    );
+    assert!(sized(200_000).judged(None).is_ok(), "the second class");
 }
