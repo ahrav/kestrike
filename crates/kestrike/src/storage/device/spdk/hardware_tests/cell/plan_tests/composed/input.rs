@@ -300,6 +300,7 @@ impl Composed {
         };
         let mut keys = population;
         let steady = plan.rate.saturating_mul(plan.steady_s);
+        let restart = plan.rate.saturating_mul(plan.restart_span_s);
         let mut written = 0u64;
         for (at, row) in tape.open().iter().enumerate() {
             if !self
@@ -316,7 +317,8 @@ impl Composed {
                 });
             }
             if row.request.op != Op::Get {
-                written += 1 + u64::from((at as u64) < steady);
+                let at = at as u64;
+                written += u64::from(at < steady) + u64::from(at < restart);
             }
             let writers = at as u64 + 2;
             if row.request.op == Op::Fill && row.request.version != writers {
@@ -342,7 +344,7 @@ impl Composed {
         }
         if written > rows_within(limit) {
             return Err(format!(
-                "the tape: steady and the restart's replay hold {written} invalidate and replace rows, which at {ROW_BYTES} bytes a row pass the {limit} bytes of {COMPOSED}"
+                "the tape: steady and the restart's span hold {written} invalidate and replace rows, which at {ROW_BYTES} bytes a row pass the {limit} bytes of {COMPOSED}"
             ));
         }
         let mut sized = plan.clone();

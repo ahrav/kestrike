@@ -74,7 +74,7 @@ member's share of its word is above 0, and a get of a loaded key only where the 
 The owner starts a replace as a fill at its version. The tape's text is
 held whole while it is read under the run's clock, and the rows of its open section are held twice for the
 five phases. Behind the tape, ahead of the first tenure, the command counts the tape's invalidate and replace
-rows, each once for the restart's replay and once more where steady replays it, and refuses a tape whose count
+rows, each once where steady replays it and once where the restart's span holds it, and refuses a tape whose count
 passes the rows that cell-composed holds at 133 bytes a row beside 393216 bytes for its run line and its phase
 lines and the 171 bytes of its digest line.
 Behind each turn's settle the run owes one maintenance call of the storage, made between two readings of the
@@ -113,9 +113,11 @@ refused has no line. The BUSY line is the saturation loop's, and its busy_ns sum
 poll found a read event: it counts a maintenance call and a second call behind a refusal where the turn they
 run in is busy, and none of an idle turn. cell-composed holds at most 1073741824 bytes, its
 digest line of 171 bytes among them: a row or a phase line that would leave that line no room cuts the run, and the file of such a run can end in rows with no line for their
-phase. The last line of the published cell-composed of a run that no cut ended states the SHA-256 of the bytes
+phase. The last line of the published cell-composed of a run whose record states no cut states the SHA-256 of the bytes
 ahead of it and of the published cell-samples, as composed_sha256 and samples_sha256, and measure-composed
-judge holds both files to it. The file of a cut run ends with no such line, so the judge refuses it. With no
+judge holds both files to it. The file of a run whose record states a cut ends with no such line, so the judge
+refuses it: a run that the runner cut, one whose phase reported a hit from its draining state, and one whose
+generator probe gave no figures. With no
 targets file, a judge that prints no MEASURE line fails the judgment. The input check refuses an entry at cell-samples.tmp, cell-record.tmp, cell-owner-scope.tmp or
 cell-owner.tmp in the state directory, which the run's writes of those four files would meet, and leaves it as
 it is. An admitted run removes
@@ -459,6 +461,22 @@ pub(super) fn judged(
     }
 }
 
+pub(super) fn completed(ran: &phases::Ran, generator: &serde_json::Value) -> bool {
+    let cut = ran.cut.is_some() || ran.drained_hit().is_some();
+    !cut && ran.samples.whole() && generator.is_object()
+}
+
+/// `closed_for` appends the digest line to `text` only when `ran` contains a run that satisfies [`completed`].
+pub(super) fn closed_for(
+    text: &mut String,
+    ran: Option<&phases::Ran>,
+    generator: &serde_json::Value,
+    samples_sha256: &str,
+) -> Result<(), String> {
+    let cut = !ran.is_some_and(|ran| completed(ran, generator));
+    closing(text, samples_sha256, cut)
+}
+
 fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
     if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
         return usage(&reason);
@@ -613,10 +631,12 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
     let text = ran.as_ref().ok().map(|ran| ran.samples.text());
     let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);
     provenance.samples_sha256 = copy.as_ref().ok().map(|copy| copy.sha256().to_owned());
-    let cut = !ran.as_ref().is_ok_and(|ran| ran.cut.is_none());
     let lines = match (sealing.as_ref(), third.take(), &copy) {
-        (Some(lock), Some(mut text), Ok(copy)) => closing(&mut text, copy.sha256(), cut)
-            .and_then(|()| published(&binding::held_state(lock), &text)),
+        (Some(lock), Some(mut text), Ok(copy)) => {
+            let uncut = ran.as_ref().ok();
+            closed_for(&mut text, uncut, &provenance.generator, copy.sha256())
+                .and_then(|()| published(&binding::held_state(lock), &text))
+        }
         _ => Err(format!("{COMPOSED} was not published")),
     };
     let ran: Result<phases::Ran, String> = ran.map(shed);

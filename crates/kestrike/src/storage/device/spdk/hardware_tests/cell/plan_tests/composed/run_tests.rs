@@ -519,7 +519,7 @@ fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_e
 const GOLDEN_SAMPLES: &str = include_str!("fixtures/samples.jsonl");
 const GOLDEN_COMPOSED: &str = include_str!("fixtures/composed.jsonl");
 
-fn fixture_run() -> Ran {
+pub(super) fn fixture_run() -> Ran {
     use super::input_tests::{TAPE, WORKLOAD};
     let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
     let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
@@ -622,13 +622,13 @@ fn a_run_cuts_at_its_tape_where_a_row_s_word_has_a_share_of_zero_or_no_member_st
     let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
     let plan = (composed.workload).plan("made-run-1", FULL_BYTES, 3_600_000_000);
     let plan = composed.sized(&plan, &tape).unwrap();
-    let cut = |member: Option<Member>| {
+    let cut = |member: Option<Member>, tape: &Taped| {
         let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
         let mut rig = Sim::shaped(&arena, &plan.shape);
         let mut now = FIRST_US;
         let given = Given {
             plan: &plan,
-            tape: &tape,
+            tape,
             member,
         };
         let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
@@ -638,28 +638,48 @@ fn a_run_cuts_at_its_tape_where_a_row_s_word_has_a_share_of_zero_or_no_member_st
         (ran.cell.cut.map(|cut| cut.what), ran.cell.opens.len())
     };
     let member = composed.member;
-    assert_eq!(cut(Some(member)).0, None);
+    assert_eq!(cut(Some(member), &tape).0, None);
     let at_the_tape = (Some("tape".to_owned()), 0);
     let unshared = Member {
         invalidate_share: (0, 1),
         ..member
     };
-    assert_eq!(cut(Some(unshared)), at_the_tape);
+    assert_eq!(cut(Some(unshared), &tape), at_the_tape);
     let unshared = Member {
         replace_share: (0, 10),
         ..member
     };
-    assert_eq!(cut(Some(unshared)), at_the_tape);
-    assert_eq!(cut(None), at_the_tape);
+    assert_eq!(cut(Some(unshared), &tape), at_the_tape);
+    assert_eq!(cut(None, &tape), at_the_tape);
     let whole = Member {
         invalidate_share: (1, 2),
         replace_share: (5, 10),
         ..member
     };
     assert_eq!(
-        cut(Some(whole)),
+        cut(Some(whole), &tape),
         at_the_tape,
         "the tape gets loaded keys, and shares that sum to 1 leave the writer no such row"
+    );
+    let reworded: String = (TAPE.lines())
+        .map(|line| {
+            let key = line
+                .split(',')
+                .nth(2)
+                .and_then(|key| key.parse::<u64>().ok());
+            let loaded = !line.starts_with("[null") && key.is_some_and(|key| key < 8);
+            match loaded {
+                true => line.replacen("\"get\"", "\"invalidate\"", 1) + "\n",
+                false => format!("{line}\n"),
+            }
+        })
+        .collect();
+    assert_eq!(reworded.matches("\"invalidate\"").count(), 3 + 7);
+    let no_loaded_get = Taped::read(&reworded, Some(composed.workload.tape_rows())).unwrap();
+    assert_eq!(
+        cut(Some(whole), &no_loaded_get).0,
+        None,
+        "a tape whose gets are of new keys alone runs at shares that sum to 1"
     );
 }
 

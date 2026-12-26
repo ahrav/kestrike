@@ -488,6 +488,62 @@ fn the_tape_and_the_judge_start_measure_composed_with_their_words_and_refuse_a_n
 }
 
 #[test]
+fn the_digest_line_is_written_for_a_run_whose_record_states_no_cut_and_for_no_other() {
+    use super::cell::ops::Drained;
+    use super::cell::owner::Cut;
+    use super::cell::record::Provenance;
+    use super::measure::{closed_for, completed};
+    use super::run_tests::fixture_run;
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let whole = fixture_run().cell;
+    assert_eq!(whole.cut, None, "premise: no cut ends the fixture's run");
+    let probed = provenance().generator;
+    let mut cut = fixture_run().cell;
+    cut.cut = Some(Cut::new("limit"));
+    let mut drained = fixture_run().cell;
+    let reported = Drained { hit: 1, other: 0 };
+    drained.drained.push(("steady", reported));
+    let unprobed = serde_json::Value::Null;
+    let hit = "steady: 1 of its hits reported from the draining state";
+    let runs = [
+        (&whole, &probed, None),
+        (&whole, &unprobed, Some("generator")),
+        (&cut, &probed, Some("limit")),
+        (&drained, &probed, Some(hit)),
+    ];
+    let samples = "0".repeat(64);
+    let unsealed = "the run's lines\n";
+    for (ran, generator, stated) in runs {
+        let provenance = Provenance {
+            generator: generator.clone(),
+            ..provenance()
+        };
+        let judge = || Ok(Vec::new());
+        let run = (&inputs, "made-composed");
+        let end = cell_ended(run, Ok(ran), Ok("read".to_owned()), judge, provenance);
+        assert_eq!(end.record["cut"].as_str(), stated, "the record's cut");
+        assert_eq!(completed(ran, generator), stated.is_none(), "{stated:?}");
+        let mut text = unsealed.to_owned();
+        assert_eq!(
+            closed_for(&mut text, Some(ran), generator, &samples),
+            Ok(())
+        );
+        match stated {
+            Some(cut) => assert_eq!(text, unsealed, "a run cut {cut} takes no digest line"),
+            None => {
+                let line = text.strip_prefix(unsealed).expect("the lines stand");
+                let closes = format!("\",\"samples_sha256\":\"{samples}\"}}\n");
+                assert!(line.len() == 171 && line.ends_with(&closes), "{line}");
+            }
+        }
+    }
+    let mut text = unsealed.to_owned();
+    assert_eq!(closed_for(&mut text, None, &probed, &samples), Ok(()));
+    assert_eq!(text, unsealed, "a run that was refused ahead of its phases");
+}
+
+#[test]
 fn a_judge_that_prints_no_measure_line_fails_the_judgment_where_no_targets_file_is_given() {
     let scratch = Scratch::new();
     let mut inputs = inputs(scratch.path());

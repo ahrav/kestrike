@@ -46,11 +46,12 @@ refuses a phase that issued other counts of rows than it ended, whose refusals b
 otherwise than its refused rows and its restarted fills, or whose elapsed_us is another span than the samples
 file holds for it, and an invalidate or replace row in load, saturation or refill. It refuses restarted fills
 outside the load, a load that issued another count of fills than the population or ended one unacknowledged,
-more absent keys than acknowledged invalidations, a refill that ends at or behind refill_cap_s from its
+more absent keys than acknowledged invalidations, more revoked writes than a phase's refused fills and
+replaces or one outside steady and restart, a refill that ends at or behind refill_cap_s from its
 command, a saturation that ends ahead of saturation_s from its begin, other opens than 0, 0, 0, 1 and 2 for
 the five phases, a row of a word whose share is 0, and a row's size of a class whose weight is 0. It refuses a samples file
 that holds a line longer than 4096 bytes ahead of its line feed, or a last line with no line feed; it reads
-that bound on the first line ahead of every other reading. It
+that bound on the first line ahead of parsing the samples. It
 then prints the MEASURE lines of measure-judge samples for the samples file: each measure that the run's
 phases give a line for, or with --targets those of them that the file's rows name for the workload's kind. Where the restart phase holds an
 acknowledged replace that ends inside the restart's span, it prints first-recovered-hit over the hits that no

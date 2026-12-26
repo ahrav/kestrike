@@ -351,14 +351,28 @@ fn the_tape_s_invalidate_and_replace_rows_are_held_to_the_rows_the_composed_file
         "the golden run's file holds 7 rows in steady and 8 in the restart"
     );
     let refused = composed.sized_within(&plan, &tape, fifteen - 1);
-    assert_eq!(
-        refused.map(|plan| plan.shape.keys),
-        Err("the tape: steady and the restart's replay hold 15 invalidate and replace rows, which at 133 bytes a row pass the 395381 bytes of cell-composed".to_owned())
-    );
+    let over = "the tape: steady and the restart's span hold 15 invalidate and replace rows, which at 133 bytes a row pass the 395381 bytes of cell-composed";
+    assert_eq!(refused.map(|plan| plan.shape.keys), Err(over.to_owned()));
     assert_eq!(
         composed.sized(&plan, &tape).map(|plan| plan.shape.keys),
         Ok(11)
     );
+
+    let longer_steady = WORKLOAD
+        .replacen("\"steady_s\": 2", "\"steady_s\": 3", 1)
+        .replacen("\"restart_span_s\": 3", "\"restart_span_s\": 2", 1);
+    let composed = Composed::parse(longer_steady.as_bytes()).unwrap();
+    let plan = composed.workload.plan("run", 1 << 30, u64::MAX);
+    assert_eq!((plan.steady_s, plan.restart_span_s), (3, 2));
+    assert_eq!(composed.workload.tape_rows(), [8, 18, 8]);
+    let taken = composed.sized_within(&plan, &tape, fifteen);
+    assert_eq!(
+        taken.map(|plan| plan.shape.keys),
+        Ok(11),
+        "steady replays each of the tape's 8 such rows, and the restart's span of 12 rows holds 7 of them"
+    );
+    let refused = composed.sized_within(&plan, &tape, fifteen - 1);
+    assert_eq!(refused.map(|plan| plan.shape.keys), Err(over.to_owned()));
 }
 
 #[test]
