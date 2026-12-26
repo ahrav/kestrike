@@ -103,7 +103,7 @@ fn judged(rows: &[(&str, &str)]) -> Judged {
     }
     let mut lookups = Fixed::default();
     let catalog = json::parse(CATALOG).unwrap();
-    let (refusals, extra) =
+    let (refusals, extra, _) =
         intake_judgment(&scratch.0, &catalog, &register, &[], &mut lookups).unwrap();
     let refused = refusals
         .iter()
@@ -213,6 +213,22 @@ fn a_row_is_refused_under_its_file_s_name_for_its_id_its_kind_and_its_fields() {
             r#"{"id": "thin", "kind": "escape", "class": "nuisance", "evidence": {}, "exclusion": "absent"}"#,
         ),
         ("told.json", r#"{"id": "told", "kind": "contract-change"}"#),
+        (
+            "blank.json",
+            r#"{"id": "blank", "kind": "contract-change", "changed": " \t", "property_action": {"action": "none", "reason": "a wording"}}"#,
+        ),
+        (
+            "listed.json",
+            r#"{"id": "listed", "kind": "contract-change", "changed": ["held"], "property_action": {"action": "none", "reason": "a wording"}}"#,
+        ),
+        (
+            "stated.json",
+            r#"{"id": "stated", "kind": "contract-change", "changed": "the invariant of held gains a clause", "property_action": {"action": "none", "reason": "a wording"}}"#,
+        ),
+        (
+            "event.json",
+            r#"{"id": "event", "kind": "incident", "property_action": {"action": "none", "reason": "no property changed"}}"#,
+        ),
     ]);
     assert_eq!(
         reasons(&judged, "renamed"),
@@ -233,7 +249,24 @@ fn a_row_is_refused_under_its_file_s_name_for_its_id_its_kind_and_its_fields() {
             "exclusion 'absent' names no file under verification/intake/exclusions/"
         ]
     );
-    assert_eq!(reasons(&judged, "told"), ["lacks property_action"]);
+    assert_eq!(
+        reasons(&judged, "told"),
+        ["lacks property_action", "lacks changed"]
+    );
+    for row in ["blank", "listed"] {
+        assert_eq!(
+            reasons(&judged, row),
+            ["changed is no nonblank text"],
+            "{row}"
+        );
+    }
+    for row in ["stated", "event"] {
+        assert_eq!(
+            reasons(&judged, row),
+            Vec::<String>::new(),
+            "{row}: a contract change that states what changed and an incident pass"
+        );
+    }
     assert!(
         judged.extra.contains(r#""open_escapes": []"#),
         "{}",
@@ -444,13 +477,13 @@ fn a_lookup_is_asked_only_for_a_row_that_reaches_it_and_its_fault_ends_the_judgm
     };
     let catalog = json::parse(CATALOG).unwrap();
     let fault = match intake_judgment(&scratch.0, &catalog, &register, &[], &mut lookups) {
-        Ok((refusals, _)) => panic!("{} refusals", refusals.len()),
+        Ok((refusals, _, _)) => panic!("{} refusals", refusals.len()),
         Err(fault) => fault.to_string(),
     };
     assert_eq!(fault, "Crash: unreadable narrate/rules.rs");
     assert_eq!(lookups.asked, ["rule a write is acknowledged once"]);
     let fault = match intake_judgment(&scratch.0, &Value::Null, &register, &[], &mut lookups) {
-        Ok((refusals, _)) => panic!("{} refusals", refusals.len()),
+        Ok((refusals, _, _)) => panic!("{} refusals", refusals.len()),
         Err(fault) => fault.to_string(),
     };
     assert_eq!(
@@ -479,7 +512,7 @@ fn a_row_whose_parse_finds_no_room_ends_the_judgment_as_a_fault_and_refuses_no_r
     let catalog = json::parse(CATALOG).unwrap();
     let judge = || {
         let judged = intake_judgment(&scratch.0, &catalog, &register, &[], &mut Fixed::default());
-        let said = |(refusals, _): (Vec<_>, _)| -> Vec<String> {
+        let said = |(refusals, _, _): (Vec<_>, _, _)| -> Vec<String> {
             let reason = |refusal: &super::report::Refusal| refusal.reason.to_string();
             refusals.iter().map(reason).collect()
         };
@@ -499,4 +532,86 @@ fn a_row_whose_parse_finds_no_room_ends_the_judgment_as_a_fault_and_refuses_no_r
     let refused = Ok(vec![refusal]);
     assert_eq!(refusals(|| limited(ROOM, judge)), (refused.clone(), 0));
     assert_eq!(judge(), refused);
+}
+
+#[test]
+fn the_contract_comparison_credits_the_rows_this_judgment_admitted_and_no_row_of_a_later_register()
+{
+    use std::ffi::OsStr;
+
+    use super::contract::contract_command;
+    use super::register::Files;
+    use crate::measurement_frame::tracked_tree::{commit, environ, repository};
+    let catalog = |invariant: &str| {
+        format!(
+            r#"{{"records": [{{"id": "moved", "property": "p", "transition": "t", "invariant": "{invariant}", "job": "workspace", "tests": ["t"], "controls": [], "reference": "r"}}]}}"#
+        )
+    };
+    let scratch = repository(
+        "intake-one-read",
+        &[("verification/obligations.json", catalog("two").as_bytes())],
+    );
+    let top = &scratch.0;
+    let base = commit(top, "base");
+    let head = json::parse(&catalog("TWO")).unwrap();
+    let register = top.join("verification/intake");
+    fs::create_dir_all(&register).unwrap();
+    let row = |id: &str| {
+        format!(
+            r#"{{"id": "{id}", "kind": "contract-change", "changed": "moved: reworded", "property_action": {{"action": "none", "reason": "the wording alone changed"}}}}"#
+        )
+    };
+    let judge = || {
+        let (refusals, _, rows) =
+            intake_judgment(top, &head, &register, &[], &mut Fixed::default()).unwrap();
+        let refused: Vec<String> = refusals
+            .iter()
+            .map(|refusal| format!("{}: {}", json::line(&refusal.record), refusal.reason))
+            .collect();
+        (refused, rows)
+    };
+    let compare = |rows: &Files| {
+        let base = Some(OsStr::new(&base));
+        let compared = contract_command(top, &head, base, &environ(), &[], rows).unwrap();
+        let refused: Vec<String> = compared
+            .refusals
+            .iter()
+            .map(|refusal| format!("{}: {}", refusal.code, json::line(&refusal.record)))
+            .collect();
+        (refused, json::line(&Value::Object(compared.extra)))
+    };
+    let changes = |rows: &str| {
+        format!(
+            r#"{{"contract_base": "{base}", "contract_changes": [{{"record": "moved", "rows": [{rows}]}}]}}"#
+        )
+    };
+
+    fs::write(register.join("seen.json"), row("seen")).unwrap();
+    let (refused, rows) = judge();
+    assert_eq!(
+        refused,
+        Vec::<String>::new(),
+        "premise: the row is admitted"
+    );
+    fs::remove_file(register.join("seen.json")).unwrap();
+    fs::write(register.join("unseen.json"), row("unseen")).unwrap();
+    assert_eq!(
+        compare(&rows),
+        (Vec::new(), changes(r#""seen""#)),
+        "the comparison credits the row the judgment read, with another row standing in the register"
+    );
+
+    fs::remove_file(register.join("unseen.json")).unwrap();
+    fs::write(register.join("refused.json"), row("another")).unwrap();
+    let (refused, rows) = judge();
+    assert_eq!(
+        refused,
+        [r#""refused": id 'another' differs from its file name"#],
+        "premise: the judgment refuses the row"
+    );
+    assert_eq!(
+        compare(&rows),
+        (vec![r#"contract-change: "moved""#.to_owned()], changes("")),
+        "a row the judgment refused names no record"
+    );
 }

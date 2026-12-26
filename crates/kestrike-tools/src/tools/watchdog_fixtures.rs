@@ -28,9 +28,8 @@ pub const SEEDS: [(&str, u64); 6] = [
     ("step_a", 0x7a01), ("step_b", 0x7a02), ("step_c", 0x7a03), ("step_d", 0x7a04), ("step_e", 0x7a05), ("step_f", 0x7a06),
 ];
 
-/// The model's check runs the first two recipes as checked runs.
 #[rustfmt::skip]
-pub const RECIPES: [(&str, &[&str]); 4] = [
+pub const RECIPES: [(&str, &[&str]); 5] = [
     ("idle_then_full_deadline", &["wake(3)", "rearm", "wake(1)", "wake(1)", "disarm", "rearm"]),
     ("disarm_then_rearm", &["rearm", "disarm", "wake(3)", "rearm", "pass(3)", "disarm", "wake(0)"]),
     ("partial_then_expiry", &[
@@ -39,6 +38,7 @@ pub const RECIPES: [(&str, &[&str]); 4] = [
     ("three_episodes", &[
         "rearm", "wake(1)", "disarm", "pass(3)", "rearm", "wake(1)", "disarm", "wake(3)", "rearm", "wake(3)",
     ]),
+    ("disarm_at_deadline", &["rearm", "pass(2)", "disarm", "disarm"]),
 ];
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {

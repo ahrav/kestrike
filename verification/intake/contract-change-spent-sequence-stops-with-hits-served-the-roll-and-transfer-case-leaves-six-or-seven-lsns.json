@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-spent-sequence-stops-with-hits-served-the-roll-and-transfer-case-leaves-six-or-seven-lsns",
+  "kind": "contract-change",
+  "changed": "Three places of the record spent-sequence-stops-with-hits-served in verification/obligations.json, its transition, its invariant and its reference, name the LSNs that the record of the roll and transfer case leaves ahead of the end of the sequence. Each read four or five. The case host::duties::spent_tests::the_successor_of_a_tenure_that_used_the_last_lsn_and_rolled_or_transferred_serves_its_objects_and_stops_spent of crates/kestrike/src/host/duties_spent_tests.rs leaves the suffix margin plus one and plus two, and the margin of its bounds, wide() of crates/kestrike/src/host/duties_step_tests.rs, is 5, so each place now reads six or seven. The code, the cases and every other word of the record stand as they were.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property stands as it was: a tenure that mutates to the end of the sequence and ends by a roll or by a requested transfer leaves the record spent, and its successor serves hits and stops spent. The changed words state how many LSNs the cited case leaves ahead of the end, which the rows of that case fix at the margin plus one and plus two."
+  }
+}

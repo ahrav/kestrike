@@ -23,9 +23,10 @@ use sha2::{Digest, Sha256};
 
 use super::super::containment::{FRAME, read_frame};
 use super::{
-    Completion, Handle, HeldDirectory, Outcome, Record, Refusal, Refused, Submitted, TOLD, TURN,
-    Taken, Ticket, Trusted, Words, above, count_of, less, lower, number, owned,
+    Completion, Handle, HeldDirectory, Outcome, Record, Refused, Submitted, TOLD, TURN, Taken,
+    Ticket, Trusted, Words, above, count_of, less, lower, number, owned,
 };
+use crate::net::driver::Refusal;
 
 #[cfg(test)]
 thread_local! {
@@ -972,6 +973,7 @@ fn dialed(pinned: File, until: Instant) -> std::io::Result<UnixStream> {
 ///
 /// Why no reply was read, as a line for the error stream: no service listens, the entry is none a served start binds, the request did not go out, or no whole frame came back in time.
 pub(crate) fn asked(
+    held: &HeldDirectory,
     state: &Path,
     trusted: Trusted,
     line: &str,
@@ -980,8 +982,7 @@ pub(crate) fn asked(
     let socket = state.join(SOCKET);
     let unreached = |error: std::io::Error| format!("{socket:?}: {error}");
     let until = Instant::now() + wait;
-    let held = HeldDirectory::open(state).map_err(|error| format!("{state:?}: {error}"))?;
-    let pinned = pinned(&held, trusted).map_err(unreached)?;
+    let pinned = pinned(held, trusted).map_err(unreached)?;
     let stream = dialed(pinned, until).map_err(unreached)?;
     let line = format!("{line}\n");
     let sent = Within(&stream, until).write_all(line.as_bytes());
