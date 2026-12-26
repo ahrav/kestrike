@@ -73,6 +73,25 @@ fn stderr(run: &Output) -> String {
     String::from_utf8_lossy(&run.stderr).into_owned()
 }
 
+fn manual() -> String {
+    let run = judge(&["--help"]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(stderr(&run), "");
+    String::from_utf8(run.stdout).expect("UTF-8")
+}
+
+const USAGE_LINES: &str = "\
+usage: measure-judge samples --workload FILE --samples FILE [--targets FILE] [--gets]
+       measure-judge fio --workload FILE --output FILE [--receipt FILE] [--targets FILE]
+       measure-judge fio-run --workload FILE --device PATH --fio PATH --job FILE --output FILE
+                             --receipt FILE
+       measure-judge fio-run --workload FILE --shape FILE --devices FILE --fio PATH --job FILE
+                             --output FILE --receipt FILE
+       measure-judge fio-shape --workload FILE --shape FILE --devices FILE --output FILE
+                               [--receipt FILE]
+       measure-judge --help
+";
+
 /// The `GETS` lines of the golden samples file: its saturation holds one refused get and its
 /// restart one get that ended in error.
 const GOLDEN_GETS: &str = r#"GETS {"phase": "load", "gets": 0, "refused": 0, "error": 0}
@@ -430,9 +449,7 @@ fn a_samples_file_with_no_refused_or_error_get_prints_counts_of_0() {
 /// The usage text names the `GETS` line, its three counts and the refusal of a mismatched get.
 #[test]
 fn the_usage_text_states_the_gets_line_and_the_refusal_of_a_mismatched_get() {
-    let run = judge(&[]);
-    assert_eq!(run.status.code(), Some(2));
-    let text = stderr(&run);
+    let text = manual();
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     for stated in [
         "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE] [--gets]",
@@ -731,8 +748,15 @@ fn an_fio_output_of_another_workload_files_job_file_is_refused_with_no_line() {
     ]);
     assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
     assert!(run.stdout.is_empty());
-    let reason = "job prefill: its options are not the job file's";
-    assert!(stderr(&run).contains(reason), "{}", stderr(&run));
+    let other_sha256 = Workload::read(other.as_bytes()).expect("the workload reads");
+    let reason = format!(
+        "job prefill: its options are not the job file's: at the first that differs the job file \
+         gives description=workload_sha256={} and the output gives \
+         description=workload_sha256={}\n",
+        other_sha256.sha256(),
+        golden_workload().sha256(),
+    );
+    assert!(stderr(&run).ends_with(&reason), "{}", stderr(&run));
     let own = String::from_utf8(read(&golden("fio.json"))).expect("UTF-8");
     let own = own.replace(
         golden_workload().sha256(),
@@ -1114,11 +1138,23 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
         let run = judge(args);
         assert_eq!(run.status.code(), Some(2), "{args:?}");
         assert!(run.stdout.is_empty(), "{args:?}");
-        let text = stderr(&run);
-        assert!(
-            text.contains("usage: measure-judge samples"),
-            "{args:?}: {text}"
-        );
+        let said = stderr(&run);
+        let own = |at: usize| {
+            USAGE_LINES
+                .lines()
+                .nth(at)
+                .map(|line| format!("usage: {}\n", &line[7..]))
+        };
+        let lines = match args.first() {
+            Some(&"samples") => own(0),
+            Some(&"fio") => own(1),
+            _ => Some(USAGE_LINES.to_owned()),
+        };
+        let (cause, usage) = said.split_once('\n').unwrap_or_default();
+        assert!(cause.starts_with("measure-judge: "), "{args:?}: {said}");
+        assert_eq!(Some(usage), lines.as_deref(), "{args:?}");
+        let text = manual();
+        assert!(text.starts_with(USAGE_LINES), "{text}");
         for sentence in [
             "intended issue of an operation that starts late",
             "holds no wait for a free slot of the queue depth",
@@ -1271,10 +1307,10 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
     assert!(stderr(&run).contains("measure-tape fio-job --workload FILE"));
     let reserved = "The reservation of each input file's buffer is the one allocation whose \
                     refusal the tool detects, as exit 1.";
-    let text = stderr(&run);
+    let text = super::manual();
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     assert!(flat.contains(reserved), "{text}");
-    let text = stderr(&judge(&[]));
+    let text = manual();
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     for sentence in [
         "Exit 0 once the lines are written whole.",
@@ -1293,9 +1329,7 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
 
 #[test]
 fn the_usage_text_states_each_byte_limit() {
-    let run = judge(&[]);
-    assert_eq!(run.status.code(), Some(2));
-    let text = stderr(&run);
+    let text = manual();
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     for limit in [
         "A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes",
@@ -1308,9 +1342,7 @@ fn the_usage_text_states_each_byte_limit() {
 
 #[test]
 fn the_usage_text_states_one_job_a_size_for_every_rated_section_of_several_sizes() {
-    let run = judge(&[]);
-    assert_eq!(run.status.code(), Some(2));
-    let text = stderr(&run);
+    let text = manual();
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     let cap = "each cap rounded up to at least one request a second; a section runs below its cap \
                where the device is slower.";
@@ -1552,9 +1584,7 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
 
 #[test]
 fn the_usage_text_states_fio_run_the_receipt_and_its_admission() {
-    let run = judge(&[]);
-    assert_eq!(run.status.code(), Some(2));
-    let text = stderr(&run);
+    let text = manual();
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     assert_eq!(
         flat.matches(FIO_RUN_USAGE).count(),
@@ -2423,8 +2453,13 @@ fn each_shape_word_s_usage_fault_exits_2_with_its_flags_and_fio_s_command() {
                 "measure-judge fio-shape --workload FILE --shape FILE --devices FILE --output FILE"
             }
         };
-        assert!(text.contains(usage), "{args:?}: {text}");
+        assert!(
+            text.contains(&format!("\nusage: {usage}")),
+            "{args:?}: {text}"
+        );
         let judged = args[0] == "fio-shape";
+        assert_eq!(text.lines().count(), 2 + usize::from(judged), "{text}");
+        let text = if judged { manual() } else { super::manual() };
         let bounds = if judged { JUDGE_SHAPE } else { TAPE_SHAPE };
         let command = "fio --size=BYTES --output-format=json --output='FILE' 'JOBFILE'";
         let whole = |line: &str| line.strip_prefix("  ") == Some(command);
@@ -2506,12 +2541,10 @@ fn each_shape_usage_names_the_run_that_starts_the_job_and_no_start_by_hand() {
         open(2). A name that is pointed at another file behind fio-run's open so leaves fio's \
         writes on the device fio-run admitted.";
     let texts = [
-        (tool(&["fio-shape-job"]), TAPE_SHAPE, false),
-        (judge(&["fio-shape"]), JUDGE_SHAPE, true),
+        (super::manual(), TAPE_SHAPE, false),
+        (manual(), JUDGE_SHAPE, true),
     ];
-    for (run, bounds, judged) in texts {
-        assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
-        let text = stderr(&run);
+    for (text, bounds, judged) in texts {
         let flattened = text.split_whitespace().collect::<Vec<&str>>().join(" ");
         let flat = shape_section(&flattened, bounds);
         for sentence in [overwrite, SHAPE_ROAD] {
@@ -3043,9 +3076,20 @@ fn fio_shape_judges_an_output_under_the_receipt_of_its_run_and_refuses_each_othe
 
     let bare = shape_judged(&devices, &output, None, &shape);
     assert_eq!(bare.status.code(), Some(1), "{}", stderr(&bare));
-    let unnamed =
-        format!("measure-judge: {output:?}: job prefill-0: its options are not the job file's\n");
-    assert_eq!(stderr(&bare), unnamed);
+    let unnamed = format!(
+        "measure-judge: {output:?}: job prefill-0: its options are not the job file's: at the \
+         first that differs the job file gives filename={} and the output gives \
+         filename=/proc/self/fd/0/",
+        files[0].replace(':', "\\:"),
+    );
+    let said = stderr(&bare);
+    let held = said
+        .strip_prefix(&unnamed)
+        .and_then(|rest| rest.strip_suffix('\n'));
+    assert!(
+        held.is_some_and(|held| held.parse::<u32>().is_ok()),
+        "{said}"
+    );
 
     let text = String::from_utf8(read(Path::new(&receipt))).expect("UTF-8");
     let changed = {
@@ -3606,7 +3650,7 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
         "{}",
         stderr(&run)
     );
-    let text = stderr(&run);
+    let text = manual();
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     for sentence in [
         "refuses where two of --job, --output, --receipt and the name of --receipt with .part \
@@ -4650,8 +4694,7 @@ fn a_directory_that_takes_no_sync_refuses_the_run_ahead_of_every_create() {
         let gone = lookup_error(&dir.join(made));
         assert_eq!(gone, Some(std::io::ErrorKind::NotFound), "{made}");
     }
-    let run = judge(&[]);
-    let text = stderr(&run);
+    let text = manual();
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     for sentence in [
         "syncs the directory of --output and the directory of --receipt and refuses the run where \
@@ -6370,8 +6413,7 @@ fn a_staged_file_moved_onto_the_receipt_s_name_during_the_run_is_named_as_the_st
             _ => assert_eq!(read(&part), FOREIGN, "the foreign staging entry stays"),
         }
     }
-    let usage = judge(&[]);
-    let text = stderr(&usage);
+    let text = manual();
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     let sentence = "Where the publication is refused ahead of its link, by a failed write or sync \
                     of the staged receipt or by a .part name that names another file, is absent or \
@@ -6630,8 +6672,7 @@ fn a_default_acl_of_the_directory_sets_the_artifacts_mode_in_the_umask_s_place()
         "under umask 077 the stand-in's file reads 0666 and each artifact 0644"
     );
     assert!(unset.is_ok(), "{unset:?}");
-    let usage = judge(&[]);
-    let text = stderr(&usage);
+    let text = manual();
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     let sentence = "each by an exclusive create at mode 0644, which the kernel reduces by the \
                     process's umask or, in a directory with a default ACL, sets from 0644 and that \
@@ -6894,8 +6935,7 @@ fn a_collector_that_ignores_sigchld_is_refused_ahead_of_every_create() {
             );
         }
     }
-    let usage = judge(&[]);
-    let text = stderr(&usage);
+    let text = manual();
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     let sentence = "Beside the mount list, fio-run reads the SigIgn line of /proc/self/status, the \
                     mask of the signals the process ignores, which a parent passes on through exec, \

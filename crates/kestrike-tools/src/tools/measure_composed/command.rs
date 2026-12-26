@@ -25,6 +25,8 @@ const RECOVERED: &str = "first-recovered-hit";
 
 pub const USAGE: &str = "usage: measure-composed tape --workload FILE --seed N
        measure-composed judge --workload FILE --samples FILE --composed FILE [--targets FILE]
+On the measurement road this tool stands behind measure-tape and ahead of measure-symbols:
+docs/agents/tools.md, section The measurement road.
 FILE of --workload is a composed workload file: a workload file as measure-tape reads it whose last member is
 composition, an object of exactly retired_units (1 to 4294967295), invalidate_share and replace_share (each a
 decimal from 0 to below 1 in 0 to 9 digits, the two summing to at most 1) and attach_budget_bytes (a power of

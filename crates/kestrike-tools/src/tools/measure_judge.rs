@@ -95,6 +95,11 @@ const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE
                              --output FILE --receipt FILE
        measure-judge fio-shape --workload FILE --shape FILE --devices FILE --output FILE
                                [--receipt FILE]
+       measure-judge --help
+--help prints this text on standard output and exits 0, or 3 where that write returns an error.
+A usage fault prints its cause and the usage lines of its subcommand on standard error.
+On the measurement road this tool stands behind measure-trace and ahead of measure-raw:
+docs/agents/tools.md, section The measurement road.
 The raw- figures are fio's: fio times an operation from its submission on its own clock. Under a
 rate it does not count from the intended issue of an operation that starts late, and its lat_ns
 holds no wait for a free slot of the queue depth. A raw latency line is fio's own percentile value,
@@ -568,8 +573,17 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
                 }
             };
         }
+        Err(_) if input::helps(std::env::consts::OS, std::env::consts::ARCH, args) => {
+            return match writeln!(io::stdout(), "{USAGE}") {
+                Ok(()) => 0,
+                Err(error) => {
+                    let _ = writeln!(err, "{NAME}: the usage text is not written whole: {error}");
+                    3
+                }
+            };
+        }
         Err(reason) => {
-            let _ = writeln!(err, "{NAME}: {reason}\n{USAGE}");
+            let _ = write!(err, "{}", input::fault(NAME, USAGE, args, &reason));
             return 2;
         }
     };

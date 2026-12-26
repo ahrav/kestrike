@@ -58,6 +58,34 @@ pub fn admit<T>(
     }
 }
 
+pub fn helps(os: &str, arch: &str, args: &[OsString]) -> bool {
+    supported(os, arch) && matches!(args, [word] if word == "--help")
+}
+
+/// `fault` returns `"{name}: {reason}"`, a line feed and the usage lines of the subcommand that
+/// `args` begins with. The usage lines of `usage` are its leading lines that begin with
+/// `usage: ` or seven spaces; a line with more spaces continues the line before it. When no
+/// usage line names the first argument as its subcommand, `fault` returns every usage line.
+pub fn fault(name: &str, usage: &str, args: &[OsString], reason: &str) -> String {
+    let leading = |line: &&str| line.starts_with("usage: ") || line.starts_with("       ");
+    let stated: Vec<&str> = usage
+        .lines()
+        .take_while(leading)
+        .map(|line| &line[7..])
+        .collect();
+    let word = args.first().and_then(|word| word.to_str());
+    let mut within = false;
+    let mut own = Vec::new();
+    for line in &stated {
+        if !line.starts_with(' ') {
+            within = word.is_some() && line.split(' ').nth(1) == word;
+        }
+        own.extend(within.then_some(*line));
+    }
+    let lines = if own.is_empty() { stated } else { own };
+    format!("{name}: {reason}\nusage: {}\n", lines.join("\n       "))
+}
+
 fn regular(meta: fs::Metadata, refusal: &'static str) -> io::Result<()> {
     match meta.is_file() {
         true => Ok(()),
