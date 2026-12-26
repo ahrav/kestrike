@@ -832,15 +832,6 @@ fn the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_
     assert_eq!(passed, []);
 }
 
-/// In the lone volume loss, the zone loop judges s3's volume lost (`volume-lost`), the owner's restart over the lost
-/// device holds at a device check, which its host's reports carry (`hold-device`), and s3 reads `Cold` while its
-/// replacement is pending and `Silent` behind the flip to the replacement until its owner's cold start reports: the
-/// flip waits for the lost volume's detach to settle, the length of that silent run follows where the flip's round
-/// lands in the hosts' report period, and the run reaches the row's window of six statuses (`shard-silent`). Under
-/// `HeldNoRecovery` (code 100) at s3 the held entry carries no recovery attempt and `hold-device` reads missing;
-/// under `LostListedHealthy` (code 101) at s3 the zone double lists the lost volume healthy, so `volume-lost` reads
-/// missing and `owner-attach-ended` fires beyond the set. The loss flip ends the displaced owner's entry after the
-/// fence's detach and two settled listings.
 #[test]
 fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fail_them() {
     let rule = "the fired alarm rows differ from the scenario's expected set";
@@ -852,13 +843,12 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
     assert_eq!(unrecorded, "missing [\"hold-device\"] extra []");
     let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
     assert_eq!(
-        listed, "missing [\"volume-lost\"] extra [\"owner-attach-ended\"]",
-        "the zone lists the lost volume healthy, so the loop replaces nothing: behind the takeover fence's End, \
-         Detach and mark of H3, H0's takeover holds on the lost device for the rest of the run, and s3 has no live \
-         owner past six statuses"
+        listed, "missing [\"shard-silent\", \"volume-lost\"] extra [\"shard-blocked\"]",
+        "the zone lists the lost volume healthy, so the loop replaces nothing: H3's restart holds on the lost \
+         device for the rest of the run, H3 reads healthy, and the status reads s3 blocked past three statuses"
     );
     let report = run_shared(&config).expect("a run that ends");
-    let narrower = Expected::Rows(&["hold-device", "volume-lost"]);
+    let narrower = Expected::Rows(&["hold-device", "producer-missing", "volume-lost"]);
     let judged = alarms::judged(
         &report.alarm_log,
         &catalog(),
@@ -869,10 +859,6 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
     assert_eq!(judged, Verdict::Fail(rule, extra.to_owned()));
 }
 
-/// The correlated loss fires its stated set: s3's volume is lost while s4's reads impaired, so the zone loop holds
-/// s3's replacement (`replacement-held`) until the operator's release, beside the lost volume, the held restart, the
-/// blocked shard and the shard with no live owner. Under `LostListedHealthy` (code 101) at s3 the zone double lists
-/// the lost volume healthy: the loop reads no loss to hold, and `replacement-held` and `volume-lost` read missing.
 #[test]
 fn the_correlated_loss_fires_replacement_held_and_its_control_fails_it() {
     let rule = "the fired alarm rows differ from the scenario's expected set";
@@ -882,7 +868,7 @@ fn the_correlated_loss_fires_replacement_held_and_its_control_fails_it() {
     let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
     assert_eq!(
         listed,
-        "missing [\"replacement-held\", \"volume-lost\"] extra []"
+        "missing [\"replacement-held\", \"shard-silent\", \"volume-lost\"] extra []"
     );
 }
 

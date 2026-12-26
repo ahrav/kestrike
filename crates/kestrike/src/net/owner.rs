@@ -5728,7 +5728,7 @@ fn request_of(by_op: &[Option<u16>], bound: &[Option<Bound>], op: ReadOp) -> Opt
 }
 
 /// Events one storage tick may push: a chunk and an outcome per read operation, plus the two spare slots a tick needs before it works.
-fn events(shape: &ReadShape) -> usize {
+pub(crate) fn events(shape: &ReadShape) -> usize {
     2 * shape.read_ops as usize + 2
 }
 
