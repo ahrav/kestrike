@@ -376,6 +376,36 @@ fn an_alarm_behind_the_end_of_another_pages_beside_a_record_that_stays_unread() 
     }
 }
 
+/// During directory refusal, `stale-serving` uses the claim's last observed dwell. For a claim seen once,
+/// `stale_oldest_us` stays `None`.
+#[test]
+fn a_claim_seen_once_counts_zero_through_ticks_whose_directory_is_refused() {
+    for (sightings, count, dwell, firings) in [(1, 0, None, 0), (5, 1, Some(40 * S), 1)] {
+        let mut zone = Zone::of(Alarm::Stale);
+        zone.begin(1);
+        zone.ticks(sightings);
+        zone.stop(1);
+        zone.unlisted = true;
+        zone.ticks(5);
+        zone.unlisted = false;
+        zone.ticks(2);
+        let counts = zone.counts();
+        let refused = sightings..sightings + 5;
+        assert_eq!(
+            (&counts[refused.clone()], zone.fired()),
+            (&[count; 5][..], firings),
+            "{sightings}: {counts:?}"
+        );
+        for part in &zone.parts[refused] {
+            let flags = part.flags;
+            let sources = [flags.reports, flags.instances, flags.volumes, flags.store];
+            assert_eq!(sources, [false; 4], "{sightings}: tick {}", part.tick);
+            assert_eq!(part.stale_oldest_us, dwell, "{sightings}: {counts:?}");
+        }
+        assert_eq!(counts[sightings + 5..], [0; 2], "{sightings}: {counts:?}");
+    }
+}
+
 #[test]
 fn one_standing_alarm_pages_once_through_ticks_that_cannot_read_its_own_record() {
     for alarm in [Alarm::Lost, Alarm::Quorum, Alarm::Held, Alarm::Stale] {

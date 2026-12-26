@@ -1072,9 +1072,8 @@ fn the_warm_up_hold_reaches_the_part_flags() {
 /// STALE-SERVING through the tick: after a takeover raises the shard record's tenure, the predecessor's last serving
 /// report, held unchanged, ages out before it counts, so every tick reads no stale entry; the same entry in reports
 /// that keep advancing counts once it has been observed stale for longer than the fresh window.
-/// A tick whose directory read fails adds zero to the stale count and preserves each stale entry's dwell: every tick
-/// after the failed read reads the stale count and the oldest dwell of the uninterrupted run, whether the read fails
-/// before the dwell passes the fresh window or on the tick it passes it.
+/// A failed directory read preserves the preceding tick's stale count and oldest dwell. Subsequent ticks match the
+/// uninterrupted run on both metrics.
 #[test]
 fn a_predecessor_s_last_serving_report_ages_out_before_it_counts() {
     use super::observe::{entry, owner_of};
@@ -1135,11 +1134,13 @@ fn a_predecessor_s_last_serving_report_ages_out_before_it_counts() {
         advancing,
         "a report that keeps claiming the lower tenure counts once its dwell passes the fresh window"
     );
-    for outage in [2, 4] {
+    for outage in [2, 4, 6] {
+        let mut expected = advancing.clone();
+        expected[outage] = advancing[outage - 1];
         assert_eq!(
             stale(true, Some(outage)),
-            advancing,
-            "a tick without its directory keeps the claim's dwell and its count (tick {outage})"
+            expected,
+            "a tick without its directory reads the count and the dwell of the tick ahead of it (tick {outage})"
         );
     }
 }

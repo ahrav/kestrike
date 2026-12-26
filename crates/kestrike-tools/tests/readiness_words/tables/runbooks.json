@@ -4771,6 +4771,7 @@
    "document": "docs/agents/reconciler.md",
    "region": [{"section": "### Store reads"}],
    "in": ["and through each complete listing that shows the volume in state `error` while it reads impaired or has no health",
+          "One second loss still pages nobody: where that record's new active volume is judged lost on the first tick that reads the shard, that tick counts the new volume in the place of the kept one, every status counts the same number, and the firing that stands is the first volume's.",
           "on a tick that carries the count the shard reads `VolumeImpaired`, or `Unobserved` where the tick could not read it, and no replacement starts on a carried count.",
           "is judged lost by no tick and raises no page: the shard reads `VolumeImpaired` on each tick, and `shard-blocked` is the sign.",
           "`store-unread` is the sign until then, from the sixth such status."],

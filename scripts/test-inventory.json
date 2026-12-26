@@ -3005,6 +3005,7 @@
             "failover::zone_loop::tests::rising_counts::a_monitor_that_starts_while_two_alarms_stand_pages_once_for_both",
             "failover::zone_loop::tests::rising_counts::a_dip_that_outlasts_its_flag_pages_again_for_the_alarms_that_stand",
             "failover::zone_loop::tests::rising_counts::an_alarm_behind_the_end_of_another_pages_beside_a_record_that_stays_unread",
+            "failover::zone_loop::tests::rising_counts::a_claim_seen_once_counts_zero_through_ticks_whose_directory_is_refused",
             "failover::zone_loop::tests::rising_counts::one_standing_alarm_pages_once_through_ticks_that_cannot_read_its_own_record",
             "failover::zone_loop::tests::unserved_page::a_count_equal_to_the_bound_pages_nobody_and_the_tick_behind_it_pages",
             "failover::zone_loop::tests::unserved_page::an_owner_s_report_unread_on_every_other_survey_keeps_the_page_to_the_first_read_past_the_bound",

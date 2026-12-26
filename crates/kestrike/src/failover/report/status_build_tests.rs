@@ -873,9 +873,10 @@ fn a_serving_entry_below_the_record_s_tenure_reads_stale() {
 }
 
 /// A shard the tick could not read reads `silent` and keeps the class and first-observed time it held when last read,
-/// so its row's age resumes when a later tick reads it in that class; its stale entry keeps its first-observed time
-/// and counts on the unread tick when its age exceeds `FRESH_US`.
-/// Feeding both hosts or neither on the unread tick yields the same stale age and count.
+/// so its row's age resumes when a later tick reads it in that class. Its stale entry keeps its first-observed time.
+/// A tick fed the entry's host and its fresh claim extends the entry's dwell to that tick. A tick fed zero hosts
+/// keeps the dwell of the last tick that saw the claim: an entry below the fresh window stays uncounted, and a
+/// counted entry stays counted.
 #[test]
 fn an_unread_shard_keeps_its_class_age_and_stale_entry() {
     let (_, stale_entry) = owner_entry(1, |_| {});
@@ -896,6 +897,7 @@ fn an_unread_shard_keeps_its_class_age_and_stale_entry() {
     let unread = ShardState::Unobserved(Source::Store(StoreError::Unavailable));
     let gap = [(row(1, unread, None), None)];
     for viewed in [&fed[..], &[]] {
+        let fed_hosts = viewed.len();
         let mut memory = Memory::default();
         let first = build_fed(&fed, &read, &mut memory, &wide(), 1_000);
         assert_eq!(
@@ -910,10 +912,15 @@ fn an_unread_shard_keeps_its_class_age_and_stale_entry() {
         );
         let missed = build_fed(viewed, &gap, &mut memory, &wide(), 2_500);
         assert_eq!(missed.rows[0].class, Class::Silent);
+        let dwelled = if fed_hosts > 0 {
+            (1, Some(1_500))
+        } else {
+            (0, None)
+        };
         assert_eq!(
             (missed.stale_serving, missed.stale_oldest_us),
-            (1, Some(1_500)),
-            "an unread shard's stale entry past the fresh window"
+            dwelled,
+            "an unread shard's stale entry past the fresh window, {fed_hosts} hosts fed"
         );
         let back = build_fed(&fed, &read, &mut memory, &wide(), 4_000);
         assert_eq!(
@@ -923,8 +930,14 @@ fn an_unread_shard_keeps_its_class_age_and_stale_entry() {
         assert_eq!(
             (back.stale_serving, back.stale_oldest_us),
             (1, Some(3_000)),
-            "{} hosts fed on the unread tick",
-            viewed.len()
+            "{fed_hosts} hosts fed on the unread tick"
+        );
+        let kept = build_fed(viewed, &gap, &mut memory, &wide(), 5_000);
+        let carried = if fed_hosts > 0 { 4_000 } else { 3_000 };
+        assert_eq!(
+            (kept.stale_serving, kept.stale_oldest_us),
+            (1, Some(carried)),
+            "a counted entry on an unread tick, {fed_hosts} hosts fed"
         );
     }
 }

@@ -1047,7 +1047,11 @@ Two readings wait on a tick that leaves a shard unread:
   state takes it out of the count while the shard is still unread. A
   volume that the shard's record no longer names active stays counted
   through unread ticks while the listing shows it in state `error`, until
-  a tick reads the shard. So `volume-lost`
+  a tick reads the shard. One second loss still pages nobody: where that
+  record's new active volume is judged lost on the first tick that reads
+  the shard, that tick counts the new volume in the place of the kept
+  one, every status counts the same number, and the firing that stands is
+  the first volume's. So `volume-lost`
   keeps one firing for a volume that stays in state `error`, across
   failed listings, across a loop that stood still between two ticks or
   inside one, and across a tick that read neither the volume's shard nor
