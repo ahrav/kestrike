@@ -2091,43 +2091,58 @@ fn a_passed_directory_sync_clears_every_pending_key_and_a_create_that_published_
 fn a_create_whose_directory_sync_failed_leaves_a_file_that_took_its_name_behind_the_look() {
     use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 
-    let state = state("create-replaced");
     let key = Key::Shard(Shard::new(SHARD).unwrap());
-    let (record, aside) = (state.join("shard-1"), state.join("aside"));
-    let replaced = std::rc::Rc::new(std::cell::Cell::new(None));
-    let (name, copy, put) = (record.clone(), aside.clone(), std::rc::Rc::clone(&replaced));
-    SCRIPT.set(Some(Script {
-        outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
-        reached: Vec::new(),
-        observe: Box::new(move |step| {
-            if step == RecordStep::DirectorySync && put.get().is_none() {
-                fs::copy(&name, &copy).unwrap();
-                put.set(Some(fs::metadata(&copy).unwrap().ino()));
-                fs::rename(&copy, &name).unwrap();
-            }
-        }),
-    }));
-    let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
-    let made = store.write(&key, &Write::Create(b"one".to_vec()));
-    let script = SCRIPT.take().expect("the script this case set");
-    let unlinks = (script.reached.iter())
-        .filter(|(step, _)| *step == RecordStep::Unlink)
-        .count();
-    let standing = fs::metadata(&record).map(|meta| meta.ino()).ok();
-    let read = store.read(&key).map(|item| item.map(|item| item.value));
-    drop(store);
-    remove(&state);
+    let mut seen = Vec::new();
+    for copied in [true, false] {
+        let state = state(&format!("create-replaced-{copied}"));
+        let (record, aside) = (state.join("shard-1"), state.join("aside"));
+        let changed = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (name, copy, put) = (record.clone(), aside.clone(), std::rc::Rc::clone(&changed));
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step != RecordStep::DirectorySync || put.borrow().is_some() {
+                    return;
+                }
+                let mut bytes = fs::read(&name).unwrap();
+                match copied {
+                    true => {
+                        fs::copy(&name, &copy).unwrap();
+                        fs::rename(&copy, &name).unwrap();
+                    }
+                    false => {
+                        *bytes.last_mut().unwrap() ^= 1;
+                        fs::write(&name, &bytes).unwrap();
+                    }
+                }
+                *put.borrow_mut() = Some((fs::metadata(&name).unwrap().ino(), bytes));
+            }),
+        }));
+        let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+        let made = store.write(&key, &Write::Create(b"one".to_vec()));
+        let script = SCRIPT.take().expect("the script this case set");
+        let unlinks = (script.reached.iter())
+            .filter(|(step, _)| *step == RecordStep::Unlink)
+            .count();
+        let standing = fs::metadata(&record).ok().map(|meta| meta.ino());
+        let standing = standing.zip(fs::read(&record).ok());
+        let read = store.read(&key).map(|item| item.map(|item| item.value));
+        drop(store);
+        remove(&state);
+        let changed = changed.take();
+        let stands = changed.is_some() && standing == changed;
+        seen.push((copied, made, stands, unlinks, read));
+    }
     assert_eq!(
-        (
-            made,
-            replaced.get().is_some(),
-            standing == replaced.get(),
-            unlinks,
-            read
-        ),
-        (Outcome::Unknown, true, true, 0, Err(Unavailable)),
-        "(the create; whether a copy of the record took its name at the failing sync; whether that copy \
-         stands at the name; the unlink steps reached; a read of the key)"
+        seen,
+        [
+            (true, Outcome::Unknown, true, 0, Err(Unavailable)),
+            (false, Outcome::Unknown, true, 0, Err(Unavailable)),
+        ],
+        "(whether, at the failing sync, a copy of the record took its name, or the published file's last \
+         byte changed in place; the create; whether the file of that change stands at the name with its \
+         bytes; the unlink steps reached; a read of the key)"
     );
 }
 
@@ -5621,17 +5636,35 @@ fn a_joining_shared_open_whose_look_fails_returns_its_refusal_and_leaves_the_reg
                 state.join("second-name"),
             );
             fs::hard_link(&record, &second).unwrap();
+            fn watch(free: std::rc::Rc<std::cell::RefCell<Vec<bool>>>) {
+                crate::bind::PINNED.set(Some(Box::new(move || {
+                    free.borrow_mut().push(SHARED.try_lock().is_ok());
+                    watch(free);
+                })));
+            }
+            let free = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            watch(std::rc::Rc::clone(&free));
             let refused = gated_client(&lock).map(drop);
+            let pins = free.borrow().len();
             fs::remove_file(&second).unwrap();
             let joined = gated_client(&lock).map(drop);
+            drop(crate::bind::PINNED.take());
+            let free = free.take();
             drop(live);
             drop(lock);
             remove(&state);
             let linked = refused.is_err_and(|line| line.contains("has more than one hard link"));
             assert_eq!(
-                (linked, joined),
-                (true, Ok(())),
-                "(the join over a record with a second name is refused for it; the join behind its removal)"
+                (
+                    linked,
+                    joined,
+                    pins > 0,
+                    free.len() > pins,
+                    free.contains(&false)
+                ),
+                (true, Ok(()), true, true, false),
+                "(the join over a record with a second name is refused for it; the join behind its removal; \
+                 each join pinned an entry; a pin found the registry's lock taken)"
             );
         },
     );

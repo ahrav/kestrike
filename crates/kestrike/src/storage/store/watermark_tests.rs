@@ -758,6 +758,149 @@ fn a_log_s_sweep_keeps_a_marked_stage_whose_log_loses_its_name_behind_the_pin_of
 }
 
 #[test]
+fn a_log_s_sweep_writes_nothing_where_the_log_s_name_changes_behind_the_first_pin_of_its_look() {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+
+    let marks = marked(Key::Page(Shard::new(1).unwrap(), 0), 3)
+        .encode()
+        .unwrap();
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-first-pin", 0o700);
+    let [log_path, staging, copy] =
+        ["watermark", "watermark.tmp", "copy"].map(|name| directory.join(name));
+    let held = std::fs::File::open(&directory).unwrap();
+    let mut seen = Vec::new();
+    for change in ["replaced", "unlinked", "none"] {
+        for path in [&log_path, &staging] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+                .and_then(|mut file| std::io::Write::write_all(&mut file, &marks))
+                .unwrap();
+        }
+        let (name, aside) = (log_path.clone(), copy.clone());
+        crate::bind::PINNED.set(Some(Box::new(move || {
+            crate::bind::PINNED.set(Some(Box::new(move || match change {
+                "replaced" => {
+                    std::fs::copy(&name, &aside).unwrap();
+                    std::fs::rename(&aside, &name).unwrap();
+                }
+                "unlinked" => std::fs::remove_file(&name).unwrap(),
+                _ => {}
+            })));
+        })));
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        let log = FileLog::new(log_path.clone()).unwrap();
+        let kept: Vec<String> = log
+            .swept(held.as_fd())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let reached = SCRIPT.take().unwrap().reached;
+        let wrote = reached
+            .iter()
+            .any(|(step, _)| matches!(step, RecordStep::Write | RecordStep::FileSync));
+        let pinned = crate::bind::PINNED.take().is_none();
+        seen.push((change, pinned, kept, wrote, staging.exists()));
+        for path in [&log_path, &staging] {
+            std::fs::remove_file(path).ok();
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    let named = |cause: &str| {
+        format!(
+            "kept the staging entry \"watermark.tmp\": its read failed: it holds marks and the log \
+             \"watermark\" beside it does not load: {cause}"
+        )
+    };
+    assert_eq!(
+        seen,
+        [
+            (
+                "replaced",
+                true,
+                vec![named("entity not found")],
+                false,
+                true
+            ),
+            (
+                "unlinked",
+                true,
+                vec![named("No such file or directory (os error 2)")],
+                false,
+                true
+            ),
+            ("none", true, vec![], true, false),
+        ],
+        "(what happens to the log's name behind the first pin of the sweep's look at the log; that pin was \
+         reached; the reports; a write or a sync of the log ran; the stage stands)"
+    );
+}
+
+#[test]
+fn a_log_s_sweep_of_another_directory_reads_and_writes_back_the_log_of_the_directory_it_sweeps() {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    use super::watermark::SYNCED;
+
+    let marks = marked(Key::Page(Shard::new(1).unwrap(), 0), 3)
+        .encode()
+        .unwrap();
+    let other = marked(Key::Page(Shard::new(2).unwrap(), 0), 5)
+        .encode()
+        .unwrap();
+    let root = crate::scratch::own_dir(&temp_base(), "watermark-two-directories", 0o700);
+    let [built, swept] = ["built", "swept"].map(|name| root.join(name));
+    let put = |path: std::path::PathBuf, bytes: &[u8]| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, bytes))
+            .unwrap();
+    };
+    for directory in [&built, &swept] {
+        std::fs::DirBuilder::new().create(directory).unwrap();
+    }
+    put(built.join("watermark"), &other);
+    put(swept.join("watermark"), &marks);
+    put(swept.join("watermark.tmp"), &marks);
+    let identity = |path: std::path::PathBuf| {
+        let meta = std::fs::metadata(path).unwrap();
+        (meta.dev(), meta.ino())
+    };
+    let live = identity(swept.join("watermark"));
+    let log = FileLog::new(built.join("watermark")).unwrap();
+    let held = std::fs::File::open(&swept).unwrap();
+    SYNCED.take();
+    let kept: Vec<String> = log
+        .swept(held.as_fd())
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let synced = SYNCED.take();
+    let stands = swept.join("watermark.tmp").exists();
+    let unwritten = std::fs::read(built.join("watermark")).unwrap() == other;
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(
+        (kept, synced, stands, unwritten),
+        (vec![], vec![live], false, true),
+        "(the reports; the files the write-back synced, against the swept directory's log; the stage stands; \
+         the log of the directory the log value was built on holds its bytes)"
+    );
+}
+
+#[test]
 fn a_log_s_sweep_keeps_a_marked_stage_beside_a_log_with_a_second_hard_link_and_writes_nothing() {
     use std::os::fd::AsFd;
     use std::os::unix::fs::OpenOptionsExt;

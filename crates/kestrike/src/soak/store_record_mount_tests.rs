@@ -1010,13 +1010,8 @@ fn stage_swept_through_a_second_view_of_the_directory(root: &Path) -> Result<Vec
     let ran = crate::storage::store::DECODED.take().is_none();
     landed.get()?;
     let covered = |dir: &Path| {
-        let (held, log) = (HeldDir::open(dir), fs::metadata(log_of(dir)));
-        let on = |file: &File| Place::of(file).map(|place| place.mount);
-        let log = log.and_then(|_| File::open(log_of(dir)));
-        match (held, log) {
-            (Ok(held), Ok(log)) => Ok(on(&held.0).ok() != on(&log).ok()),
-            _ => Err(NO_PLACE),
-        }
+        let log = File::open(log_of(dir)).and_then(|log| Place::of(&log));
+        Ok::<_, i32>(mount_of(dir)? != log.map_err(|_| NO_PLACE)?.mount)
     };
     Ok(vec![
         format!(
