@@ -112,7 +112,11 @@ Findings.
 ## Scripted checks
 
 `check` fetches one snapshot, prints its signals, and exits by the worst
-one. Use it in cron or CI.
+one. Use it in cron or CI. In the text, a signal that has subjects, the
+findings, jobs or attempts it is about, ends in a `subjects:` line that
+names the first six and counts the rest; a failure group's line holds the
+finding ids its replay and dispose commands take. `--json` holds every
+subject.
 
 ```sh
 campaign-monitor check --state /data/dst/state          # text

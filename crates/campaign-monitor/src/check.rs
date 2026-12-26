@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::cli::{EXIT_CRITICAL, EXIT_HISTORY, EXIT_SNAPSHOT, EXIT_WARNING, Mode, Options};
 use crate::history::{History, Sample};
 use crate::model::totals;
-use crate::signals::{Severity, Signal, detect};
+use crate::signals::{Severity, Signal, detect, list};
 use crate::snapshot::Snapshot;
 
 /// Version of both `check --json` objects, [`json_report`] and
@@ -123,17 +123,31 @@ pub fn printable(text: &str) -> String {
     shown
 }
 
+/// The text of `check`: for each signal a line of its severity, domain and
+/// title, a line of its detail and, where it has subjects, a line that names
+/// the first six and counts the rest, as [`list`] prints them. A detail can
+/// name a command that takes a subject, as a failure group's replay takes a
+/// finding, and the subjects' line is where the text holds one.
+/// `check --json` holds every subject.
 pub fn text_report(signals: &[Signal]) -> String {
+    const INDENT: &str = "                     ";
     signals
         .iter()
         .map(|signal| {
-            format!(
-                "{:<9} {:<10} {}\n                     {}\n",
+            let mut text = format!(
+                "{:<9} {:<10} {}\n{INDENT}{}\n",
                 signal.severity.name(),
                 signal.domain.name(),
                 printable(&signal.title),
                 printable(&signal.detail)
-            )
+            );
+            if !signal.subjects.is_empty() {
+                text.push_str(&format!(
+                    "{INDENT}subjects: {}\n",
+                    printable(&list(&signal.subjects))
+                ));
+            }
+            text
         })
         .collect()
 }
@@ -235,6 +249,39 @@ mod tests {
         assert_eq!(
             text_report(&[flagged]),
             "warning   service    bad\\u{1b}[31m\\u{7}\n                     line\\rmore\\nend\n"
+        );
+    }
+
+    /// The detail of a failure group names its replay as
+    /// `--from-run <finding>`, and the group's findings are the signal's
+    /// subjects: a text of the title and the detail alone names no finding
+    /// to replay.
+    #[test]
+    fn the_text_report_names_the_findings_a_failure_group_s_replay_takes() {
+        let snapshot: Snapshot = crate::state::tests::parsed(json!({
+            "failure_groups": [{"kind": "violation", "identity": "02aa",
+                                "findings": ["a-0001", "b-0001"], "profiles": ["get"],
+                                "runs": [0, 1], "unresolved": 2}],
+        }));
+        let text = text_report(&crate::signals::detect(&snapshot, &[]));
+        assert!(text.contains("--from-run <finding>"), "{text}");
+        assert!(
+            text.ends_with("`.\n                     subjects: a-0001, b-0001\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_text_report_names_six_subjects_counts_the_rest_and_escapes_them() {
+        let many = signal(
+            Severity::Info,
+            &["a\u{1b}", "b", "c", "d", "e", "f", "g", "h"],
+        );
+        assert_eq!(
+            text_report(&[many, signal(Severity::Info, &[])]),
+            "info      service    title\n                     detail\n                     \
+             subjects: a\\u{1b}, b, c, d, e, f, ... (8 total)\n\
+             info      service    title\n                     detail\n"
         );
     }
 
