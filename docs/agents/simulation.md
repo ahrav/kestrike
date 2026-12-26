@@ -1330,10 +1330,11 @@ verification/reach/measure.sh storage /data/dst/reach-1 "$TMPDIR/reach-1"
 ```
 
 The second argument is a new directory that meets the supervisor's state
-requirements and receives the coverage-instrumented archive and three sweep
+requirements and receives the coverage-instrumented archive and four sweep
 roots that freeze the manifests: default counts, `restarts=20` for the
-profiles the worker's listing marks `class=recovery`, and `turns`,
-`records` and `bytes` raised for `cluster-long`. The third is a new
+profiles the worker's listing marks `class=recovery`, `turns`,
+`records` and `bytes` raised for `cluster-long`, and `same_time=800` for
+`cluster-extent`. The third is a new
 scratch directory, which the script creates with mode 0700, for the
 build, the profiles and the export. The named run is roots 1 to 50 of each live and
 recovery profile the worker lists. The script starts the batches of five
