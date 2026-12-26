@@ -1157,11 +1157,9 @@ fn path_of(warm: bool) -> &'static str {
     if warm { "warm" } else { "cold" }
 }
 
-const UNREAD: &str = "PATH: the restart was handed no record read";
-
 fn path_mark(warm: bool, named: Named) -> Option<String> {
     let named = match named {
-        Named::Unread => return Some(UNREAD.to_owned()),
+        Named::Unread => return Some("PATH: the restart was handed no record read".to_owned()),
         Named::Nothing => false,
         Named::Checkpoint => true,
     };
@@ -2857,18 +2855,16 @@ fn chains_of_cut_tenures_restart_on_a_durable_prefix_of_each_ledger() {
     }
 }
 
-const ENDED: &str = "ENDED: the tenure ended Deposed ahead of its drawn round";
-
-fn ended_chain(ahead: u64, shape: Shape) -> (bool, Option<Exit>) {
+fn ended_chain(ahead: u64, shape: Shape, ended: &str) -> (bool, Option<Exit>) {
     let swept = planted(Planted::Ends(ahead), || {
         crate::host::serve::tests::inline(|| chain(1, 8, shape, 40, Base::Warm))
     });
     let failure = failure_of("chain", &swept);
-    assert!(failure.contains(ENDED), "{failure}");
+    assert!(failure.contains(ended), "{failure}");
     let [row] = &swept.rows[..] else {
         panic!("the chain runs on behind its first tenure: {failure}");
     };
-    assert_eq!(row.marks, [ENDED], "{failure}");
+    assert_eq!(row.marks, [ended], "{failure}");
     (row.cut, row.ended.clone())
 }
 
@@ -2879,15 +2875,20 @@ const FAULTED: Shape = Shape {
 
 #[test]
 fn control_a_tenure_that_ends_deposed_one_round_ahead_of_its_drawn_cut_fails_the_chain() {
+    let ended = "ENDED: the tenure ended Deposed ahead of its drawn round";
     for shape in [PLAIN, FAULTED] {
-        assert_eq!(ended_chain(1, shape), (true, Some(Exit::Deposed)));
+        assert_eq!(ended_chain(1, shape, ended), (true, Some(Exit::Deposed)));
     }
 }
 
 #[test]
 fn control_a_faulted_tenure_that_ends_deposed_with_its_teardown_ahead_of_its_drawn_cut_fails_the_chain()
  {
-    assert_eq!(ended_chain(11, FAULTED), (false, Some(Exit::Deposed)));
+    let ended = "ENDED: the tenure ended Deposed ahead of its drawn round";
+    assert_eq!(
+        ended_chain(11, FAULTED, ended),
+        (false, Some(Exit::Deposed))
+    );
 }
 
 #[test]
@@ -3921,20 +3922,22 @@ fn control_a_restart_handed_neither_the_warm_source_nor_the_named_read_fails_the
  {
     let unnamed = single_reach_under(Planted::Unnamed, 1, PLAIN);
     let failure = failure_of("plain", &unnamed);
-    assert!(failure.contains(UNREAD), "{failure}");
-    assert_eq!(unnamed.marked(UNREAD), unnamed.rows.len());
+    let mark = "PATH: the restart was handed no record read";
+    assert!(failure.contains(mark), "{failure}");
+    assert_eq!(unnamed.marked(mark), unnamed.rows.len());
 }
 
 #[test]
 fn control_a_restart_that_holds_no_record_read_fails_the_path_of_the_warm_sweep_at_every_cut() {
     let unnamed = under(Planted::Unnamed, PLAIN);
     let failure = failure_of("warm", &unnamed);
-    assert!(failure.contains(UNREAD), "{failure}");
+    let unread = "PATH: the restart was handed no record read";
+    assert!(failure.contains(unread), "{failure}");
     for row in &unnamed.rows {
         let paths: Vec<&String> = (row.marks.iter())
             .filter(|mark| mark.starts_with("PATH"))
             .collect();
-        assert_eq!(paths, [UNREAD], "{row:?}");
+        assert_eq!(paths, [unread], "{row:?}");
     }
 }
 
@@ -3946,8 +3949,9 @@ fn control_a_restart_handed_no_record_read_fails_the_path_of_the_instance_reach_
     });
     let ahead: Vec<&Row> = unnamed.rows.iter().filter(|row| !row.named).collect();
     assert!(!ahead.is_empty(), "premise");
+    let unread = "PATH: the restart was handed no record read";
     let unmarked = (ahead.iter())
-        .filter(|row| !row.marks.iter().any(|mark| mark == UNREAD))
+        .filter(|row| !row.marks.iter().any(|mark| mark == unread))
         .count();
     assert_eq!(
         unmarked,
