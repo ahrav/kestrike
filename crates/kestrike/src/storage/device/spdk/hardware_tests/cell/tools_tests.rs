@@ -465,12 +465,16 @@ pub(super) fn fresh(said: &Path) -> Command {
         .env_remove("EXACT_CHILD")
         .env_remove("KESTRIKE_EXACT_CHILD")
         .stderr(File::create_new(said).unwrap());
+    without_case_markers(&mut launched);
+    launched
+}
+
+pub(super) fn without_case_markers(launched: &mut Command) {
     for (name, _) in std::env::vars_os() {
         if name.as_encoded_bytes().starts_with(b"KESTRIKE_CELL_CASE_") {
             launched.env_remove(name);
         }
     }
-    launched
 }
 
 fn launcher_under_signals(id: &str, said: &Path, marker: Option<&str>) -> Command {
@@ -743,7 +747,7 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         (FILTERED_MERGE, 1),
         (OUTLIVED, 3),
         (STARTED_MERGE, 2),
-        (UNREAD_WRITER, 1),
+        (UNREAD_WRITER, 4),
     ];
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     let other_kinds = [
@@ -1869,6 +1873,7 @@ pub(super) struct Scripted {
     pauses: Vec<Duration>,
     pub(super) refused: Option<i32>,
     lost: Option<i32>,
+    unreaped: bool,
 }
 
 impl Scripted {
@@ -1879,6 +1884,7 @@ impl Scripted {
             pauses: Vec::new(),
             refused: None,
             lost: None,
+            unreaped: false,
         }
     }
 }
@@ -1906,9 +1912,9 @@ impl Watched for Scripted {
             .map_or(Ok(()), |code| Err(io::Error::from_raw_os_error(code)))
     }
 
-    fn wait(&mut self) -> io::Result<ExitStatus> {
+    fn wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.calls.push("wait");
-        let killed = ExitStatus::from_raw(libc::SIGKILL);
+        let killed = (!self.unreaped).then(|| ExitStatus::from_raw(libc::SIGKILL));
         self.lost
             .map_or(Ok(killed), |code| Err(io::Error::from_raw_os_error(code)))
     }
@@ -2005,6 +2011,31 @@ fn a_refused_kill_is_named_with_one_more_reading_of_the_child_and_no_wait_that_c
     assert_eq!(ended, Err(late));
     assert_eq!(child.calls, ["try_wait", "kill", "wait"]);
 
+    let mut child = Scripted::new([running()]);
+    child.unreaped = true;
+    let ended = watched(named, &mut child, |_| Ok(Output::Quiet), || Duration::ZERO);
+    let late = "cell-out: unfinished at the limit; it still runs behind its kill";
+    assert_eq!(ended, Err(late.to_owned()));
+    assert_eq!(child.calls, ["try_wait", "kill", "wait"]);
+    assert_eq!(children_awaited(), Ok(()));
+    let mut quiet = super::binding::spawn_quiet();
+    let sleeper = super::binding::spawned(
+        &mut quiet,
+        Command::new("sleep")
+            .arg("60")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::null()),
+    );
+    drop(quiet);
+    let mut sleeper = sleeper.unwrap();
+    let running = super::tools::exited_within(&mut sleeper, 3);
+    assert!(matches!(running, Ok(None)), "{running:?}");
+    sleeper.kill().unwrap();
+    let killed = Watched::wait(&mut sleeper).unwrap();
+    let killed = killed.and_then(|status| status.signal());
+    assert_eq!(killed, Some(libc::SIGKILL));
+
     let mut child = Scripted::new([exited()]);
     child.refused = Some(libc::EPERM);
     let ended = watched(named, &mut child, |_| Ok(Output::Over), || AMPLE);
@@ -2088,7 +2119,7 @@ impl Watched for Traced<'_> {
         self.0.kill()
     }
 
-    fn wait(&mut self) -> io::Result<ExitStatus> {
+    fn wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.1.borrow_mut().push("wait");
         self.0.wait()
     }
@@ -2215,7 +2246,7 @@ impl Watched for Spending<'_> {
         self.child.kill()
     }
 
-    fn wait(&mut self) -> io::Result<ExitStatus> {
+    fn wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.child.wait()
     }
 }

@@ -67,6 +67,8 @@ const MAPPINGS: &str = "mappings";
 
 const HANDOFF: &str = "cell-release";
 
+const DISCARD: &str = "cell-discard";
+
 const HEAD_BYTES: u64 = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -598,10 +600,14 @@ pub(crate) fn quarantined(root: &Path, boot: &str, user: u32) -> Result<(), Stri
 
 fn bound(run: &Path) -> Result<Vec<PathBuf>, String> {
     let handoff = run.join(HANDOFF);
+    let mut records = vec![run.join(MAPPINGS), run.join(DISCARD)];
     match fs::symlink_metadata(&handoff) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(vec![run.join(MAPPINGS)]),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(records),
         Err(error) => Err(format!("{} cannot be read: {error}", handoff.display())),
-        Ok(found) if found.is_dir() => Ok(vec![run.join(MAPPINGS), handoff.join(MAPPINGS)]),
+        Ok(found) if found.is_dir() => {
+            records.push(handoff.join(MAPPINGS));
+            Ok(records)
+        }
         Ok(_) => Err(format!(
             "{} is no directory, as the cell's release handoff is",
             handoff.display()
