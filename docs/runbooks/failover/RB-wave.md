@@ -289,7 +289,8 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   handoff is graded on its target's report, so the blocker is the gate's one reading of a held restart of the
   handoff's outgoing owner. On each shard the gate can watch an action on (`Gate::watchable`), the gate's view
   names the owner's hold from the survey's records ahead of every other label of the shard but the correlated
-  hold, which stands first where the survey names it and on the tick it comes due (`plan::owner_hold`,
+  hold, which stands first where the survey names it, on the tick it comes due and behind another shard's name
+  on the active volume's record (`plan::owner_hold`,
   OWNER-HOLD and WATCHED-SHARDS in `failover/zone_loop/deploy.rs`), so the gate halts on the owner's hold also
   where the shard's row in `status.json` prints another blocker first (`plan::Zone::assess`): a
   volume state, `VolumeNamedElsewhere` under `NamedElsewhere`, `LossUnconfirmed` under `StandbyUnknown`, `OwnerNotReady` under `OwnerUnknown`, an enrollment
@@ -642,7 +643,12 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   than `Admitted`, on a shard that reads `ReplacementHeld`, and on a shard that reads `Replacing` on the tick its
   correlated hold comes due: a confirmed loss beside another impaired or lost volume over a receipt that is
   neither held nor released (`plan::hold_due`, which `ZoneLoop::gate_view` reads as the blocker
-  `CorrelatedHold`; `Gate::halt_input` in `failover/rollout/gate.rs`). A retirement request, a host hold or an
+  `CorrelatedHold`; `Gate::halt_input` in `failover/rollout/gate.rs`). The view reads the same blocker for a
+  shard that reads `NamedElsewhere` whose receipt reads held or, for a record of shared reach, whose loss is
+  confirmed beside another impaired or lost volume over a receipt that is neither held nor released or over
+  none, so the gate halts on such a shard too, whatever action it watches: no step latches a hold under the
+  name, and the row keeps `VolumeNamedElsewhere` (HOLD-BEHIND-NAME in `failover/zone_loop/deploy.rs`). A
+  retirement request, a host hold or, with no such hold behind it, an
   active volume whose record names another shard halts
   it only on the shard of a watched action. Before that, the gate refuses the candidate of a host that owns a shard in another state than
   `Protected`, or a shard whose record names no standby, as a record of `Instance` or `Attached` reach does
@@ -1482,7 +1488,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   and an entry that reads `restart`, `lineage` or no kind there is graded on its evidence (`took_over` in
   `failover/rollout/grade.rs`); escalate),
   `replacement-held` ([RB-correlated-hold](RB-correlated-hold.md); the gate latches this reason from the survey on
-  the tick a `Replacing` shard's correlated hold comes due, ahead of the hold's write. Where that write did not
+  the tick a `Replacing` shard's correlated hold comes due, ahead of the hold's write, and on a tick that reads
+  a held receipt or a due hold behind a `NamedElsewhere` row, where no step writes a hold and the row goes by
+  the row `volume-named-elsewhere` of the ownership guide ([RB-route-ownership](RB-route-ownership.md)). Where
+  the write of a `Replacing` shard's hold did not
   commit and the other volume recovered, the row still reads `Replacing` and the receipt `held: false`:
   RB-correlated-hold step 2 then stops with nothing to release, and step 6 applies once no row reads
   `ReplacementHeld` and no other volume of the zone reads impaired or lost),

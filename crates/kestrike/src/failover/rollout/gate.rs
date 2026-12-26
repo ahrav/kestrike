@@ -832,10 +832,11 @@ pub struct HostFact<'a> {
 }
 
 /// One directory shard: its record, when read, the survey's state for it, and a blocker: the survey's blocker, or
-/// ahead of it a hold the survey read, which is the shard's correlated hold on the tick it comes due and, on a
-/// shard of [`Gate::watchable`] whose survey blocker is no correlated hold, a hold of the shard's owner. The caller
-/// may name the owner's hold on every other such shard as well (PASS-SHARE in `zone_loop::deploy`); the gate reads
-/// it on a watched action's shard alone.
+/// ahead of it a hold the survey read. That hold is the shard's correlated hold, on the tick it comes due and where
+/// the survey read another shard's name on the active volume's record ahead of a held receipt or of a due hold, or,
+/// on a shard of [`Gate::watchable`] whose survey blocker is no correlated hold, a hold of the shard's owner. The
+/// caller may name the owner's hold on every other such shard as well (PASS-SHARE in `zone_loop::deploy`); the gate
+/// reads it on a watched action's shard alone.
 /// `enrolled` holds when the active volume record shows a live attach of the record's named standby with an
 /// enrolled pair.
 #[derive(Debug, Clone, Copy)]

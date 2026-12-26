@@ -43,6 +43,18 @@
 //!   [`Reason::ReplacementHeld`] on the tick the hold comes due, as it does on the tick a loss with no receipt reads
 //!   held, and that tick's phase admits and sends nothing. The view reads the survey's evidence of the hold, not
 //!   the latch's write.
+//! - HOLD-BEHIND-NAME: `Zone::assess` reads another shard's name on the active volume's record ahead of the
+//!   shard's receipt and of the volume's loss, so the survey's row of such a shard carries
+//!   `Blocker::VolumeNamedElsewhere` where a shard under no such name reads `ReplacementHeld`, or reads `Replacing`
+//!   on the tick its hold comes due. The plan gives a shard under the name no `Replace` step, so no tick latches a
+//!   hold there. `ZoneLoop::gate_view` gives a shard the survey read `NamedElsewhere` [`Blocker::CorrelatedHold`]
+//!   where its pending receipt reads held and, for a record of shared reach, where its records meet
+//!   `plan::hold_due`: a confirmed loss beside another impaired or lost volume, over a receipt that is neither held
+//!   nor released or over none. The gate then halts [`Reason::ReplacementHeld`] on every shard, under the name as
+//!   without it. A record of single reach takes no replacement and reads no hold. Both readings stand whatever
+//!   else the records hold. They stand beside a retirement request, which `Zone::assess` reads ahead of the
+//!   receipt and the loss on a shard under no such name, and at the last generation a replacement can activate,
+//!   where such a shard reads `ReplacementExhausted`: a halt is the safe answer for a rollout in both.
 //! - OWNER-HOLD: the survey names one blocker a shard, and `Zone::assess` answers these ahead of the owner's hold,
 //!   in this order: another shard's name on the active volume's record, a retirement request, a volume state, the
 //!   `SelfSuspect` or `QuorumUnreachable` of
@@ -110,7 +122,7 @@ use std::num::NonZeroU32;
 
 use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::Host;
+use crate::failover::records::{Host, Reach};
 use crate::failover::report::HostReport;
 use crate::failover::rollout::grade::target;
 use crate::failover::rollout::{
@@ -494,9 +506,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// The gate's view of the tick in one pass of the zone view: the hosts the directory has not retired, each shard
     /// with the survey's state and a blocker, and the zone inputs. A shard the survey read `Replacing` whose records
-    /// meet `plan::hold_due` carries the correlated hold this tick's plan latches (HOLD-DUE). With `every`, any other
-    /// shard whose records show the owner's hold carries that hold (OWNER-HOLD) unless the survey names the correlated
-    /// hold, and the rest carry the survey's blocker; without it every other shard carries the survey's blocker.
+    /// meet `plan::hold_due` carries the correlated hold this tick's plan latches (HOLD-DUE), and a shard the survey
+    /// read `NamedElsewhere` carries the correlated hold its records show, a held receipt or a hold that is due
+    /// (HOLD-BEHIND-NAME). With `every`, any other shard whose records show the owner's hold carries that hold
+    /// (OWNER-HOLD) unless the survey names the correlated hold, and the rest carry the survey's blocker; without it
+    /// every other shard carries the survey's blocker.
     fn view_of<'a>(
         &self,
         survey: &'a Survey,
@@ -548,6 +562,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 });
                 let latching = matches!(row.state, ShardState::Replacing { .. })
                     && records.is_some_and(|records| self.hold_due(records));
+                let behind = matches!(row.state, ShardState::NamedElsewhere { .. })
+                    && records.is_some_and(|records| {
+                        let due = records.record.reach == Reach::Shared && self.hold_due(records);
+                        due || pending(records).is_some_and(|receipt| receipt.held)
+                    });
                 let hold = match every {
                     true => records.and_then(owner_hold),
                     false => None,
@@ -556,7 +575,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     shard: seen.shard,
                     record: records.map(|records| &records.record),
                     state: row.state,
-                    blocker: match (latching, hold) {
+                    blocker: match (latching || behind, hold) {
                         (true, _) => Some(Blocker::CorrelatedHold),
                         (false, Some(hold)) if row.blocker != Some(Blocker::CorrelatedHold) => {
                             Some(hold)

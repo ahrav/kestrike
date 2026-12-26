@@ -1599,7 +1599,8 @@ impl<'a> Zone<'a> {
         };
         // ONE-STATE: the name reads ahead of every other state the two records decide. Every sequence refuses a
         // volume whose record names another shard, the flip that serves a retirement request and the flip of a
-        // replacement among them, so each later state would name a step that cannot pass.
+        // replacement among them, so each later state would name a step that cannot pass. A correlated hold behind
+        // the name still halts the rollout gate (HOLD-BEHIND-NAME in `zone_loop::deploy`).
         if let Some(named) = records.active.shard
             && foreign(&records.active, shard)
         {

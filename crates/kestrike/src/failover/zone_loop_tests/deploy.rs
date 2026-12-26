@@ -5298,6 +5298,145 @@ fn a_due_hold_on_a_watched_shard_whose_owner_reports_a_device_hold_halts_as_a_he
     assert_eq!(unreleased_of(&cell), 1);
 }
 
+/// HOLD-BEHIND-NAME: the survey reads another shard's name on shard 1's active volume ahead of the shard's receipt
+/// and of the volume's loss, so shard 1's row carries `VolumeNamedElsewhere`, which halts the gate on the shard of a
+/// watched action alone. The wave's one action is shard 2's, and the plan gives shard 1 no step under the name, so
+/// no tick latches a hold. The view names the correlated hold for shard 1 from its records and the gate halts
+/// `ReplacementHeld`, as it does for the same records under no such name: behind a receipt that reads held, on the
+/// tick an unheld receipt's hold comes due beside another impaired volume, and on the tick a loss with no receipt
+/// is confirmed beside one. Over an unheld receipt of an isolated loss the gate halts nothing. A single-reach
+/// record under the name takes no replacement: the same loss beside an impaired volume halts nothing for it. The
+/// view reads the hold plainly, so a due hold beside the owner's retirement request halts the gate under the name,
+/// where a shard under no such name reads the request first and halts nothing.
+#[test]
+fn a_correlated_hold_behind_another_shard_s_name_on_the_active_volume_halts_the_gate_as_a_held_replacement()
+ {
+    use super::actuate::{plant_shard, plant_volume, shard};
+    use crate::failover::loss::Receipt;
+    use crate::failover::records::Reach;
+    use crate::host::duties::tests::rewrite;
+    let named = (
+        ShardState::NamedElsewhere {
+            volume: volume(1),
+            shard: shard(2),
+        },
+        Some(Blocker::VolumeNamedElsewhere),
+    );
+    let halted = (State::Halted, Some(Reason::ReplacementHeld));
+    // An isolated loss starts an open, unheld receipt, and the name then lands on the volume's record.
+    let unheld = || {
+        let mut cell = lost_under_a_wave();
+        for _ in 0..20 {
+            let isolated = hold_tick(&mut cell, false);
+            assert_ne!(isolated.gate.0, State::Halted, "an isolated loss");
+            if isolated.held.is_some() {
+                break;
+            }
+        }
+        plant_volume(&cell, 1, |held| held.shard = Some(shard(2)));
+        let tick = hold_tick(&mut cell, false);
+        assert_eq!(
+            (tick.row, tick.due, tick.held),
+            (named, false, Some(false)),
+            "the survey reads the name ahead of the receipt"
+        );
+        assert_ne!(
+            tick.gate.0,
+            State::Halted,
+            "the name over an unheld receipt of an isolated loss: {:?}",
+            tick.gate
+        );
+        cell
+    };
+
+    let mut cell = unheld();
+    rewrite::<Receipt>(cell.store(), Key::Replacement(shard(1)), |mut receipt| {
+        receipt.held = true;
+        receipt
+    });
+    let held = hold_tick(&mut cell, false);
+    assert_eq!(
+        (held.row, held.due, held.held),
+        (named, false, Some(true)),
+        "a held receipt: the row keeps the name's blocker"
+    );
+    assert_eq!(held.gate, halted, "a held receipt");
+
+    let mut cell = unheld();
+    cell.fixture.world.volume(volume(2), warning());
+    let due = hold_tick(&mut cell, false);
+    assert_eq!(
+        (due.row, due.due, due.held),
+        (named, true, Some(false)),
+        "a due hold: the row keeps the name's blocker and no step latches the hold"
+    );
+    assert_eq!(due.gate, halted, "a due hold over an unheld receipt");
+
+    // The view reads the hold plainly: the owner's retirement request beside it changes nothing under the name.
+    let mut cell = unheld();
+    cell.fixture.world.volume(volume(2), warning());
+    let asked = hold_tick(&mut cell, true);
+    assert_eq!(
+        (asked.row, asked.due, asked.held),
+        (named, true, Some(false)),
+        "a due hold beside a retirement request"
+    );
+    assert_eq!(asked.gate, halted, "a due hold beside a retirement request");
+
+    let mut cell = lost_under_a_wave();
+    plant_volume(&cell, 1, |held| held.shard = Some(shard(2)));
+    cell.fixture.world.volume(volume(2), warning());
+    let mut confirmed = None;
+    let mut waited = 0;
+    for _ in 0..20 {
+        let tick = hold_tick(&mut cell, false);
+        assert_eq!(
+            (tick.row, tick.held),
+            (named, None),
+            "a loss with no receipt"
+        );
+        if tick.due {
+            confirmed = Some(tick.gate);
+            break;
+        }
+        assert_ne!(tick.gate.0, State::Halted, "a loss not yet confirmed");
+        waited += 1;
+    }
+    assert!(
+        waited > 0,
+        "no survey read the loss ahead of its confirmation"
+    );
+    assert_eq!(confirmed, Some(halted), "a confirmed loss with no receipt");
+
+    let mut cell = lost_under_a_wave();
+    plant_shard(&cell, 1, |record| {
+        record.reach = Reach::Instance;
+        record.standby = None;
+    });
+    plant_volume(&cell, 1, |held| held.shard = Some(shard(2)));
+    cell.fixture.world.volume(volume(2), warning());
+    let mut due = 0;
+    for _ in 0..6 {
+        let tick = hold_tick(&mut cell, false);
+        assert_eq!(
+            (tick.row, tick.held),
+            (named, None),
+            "a single-reach record"
+        );
+        assert_ne!(
+            tick.gate.0,
+            State::Halted,
+            "a single-reach record: {:?}",
+            tick.gate
+        );
+        due += usize::from(tick.due);
+    }
+    assert!(
+        due > 0,
+        "no survey read the single-reach record's loss beside the impaired volume"
+    );
+}
+
 /// The blocker of each shard in the gate's view of a tick, by shard number, and the runs of the step behind the
 /// view's pass, for a gate that holds `rows` rows. The zone is [`Zone::new`]'s with the transfer of its shard
 /// admitted and the gate rebuilt from a log of `rows` copies of that action, each under its own id, so every row
