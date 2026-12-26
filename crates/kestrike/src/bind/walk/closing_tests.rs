@@ -2589,7 +2589,7 @@ fn a_walk_s_closing_pass_holds_its_listings_under_a_ceiling_of_the_table_s_count
         let fixture = row.table();
         let os = planted(&fixture);
         let mut seen = BTreeSet::new();
-        let (taken, set, _) = closing_pass_held(&os, &mut seen);
+        let (taken, set, took) = closing_pass_held(&os, &mut seen);
         let (peak, left, read) = closing_pass_held(&os, &mut seen);
         let ceiling = row.ceiling();
         println!(
@@ -2601,10 +2601,13 @@ fn a_walk_s_closing_pass_holds_its_listings_under_a_ceiling_of_the_table_s_count
             row.processes,
             "premise: the walk's set holds each process of {row:?} once"
         );
+        // A pass reads the table under each process's ID, with its
+        // descriptors, and the table of each other thread, which holds one.
+        let tabled = row.processes * (row.descriptors + row.threads - 1);
         assert!(
-            read >= row.processes * (row.threads - 1),
-            "premise: the counted pass read the table of each thread of {row:?}, {read} \
-             descriptors"
+            took >= tabled && read >= tabled,
+            "premise: each pass read every table of {row:?}, {tabled} descriptors: the first \
+             read {took} and the counted pass {read}"
         );
         assert!(
             peak >= RECORDS + LISTING + 4 * row.processes,

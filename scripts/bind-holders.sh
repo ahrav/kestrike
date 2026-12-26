@@ -32,9 +32,11 @@
 # Both scans compare text and no device number, so a file of that name on another device can print with the
 # same mark. `no name shown: ` starts a line of the scan of a ring's registered files as well, for a slot whose
 # text shows no name to match: `/` and no more, or `/` and the kernel's mark of an unlinked file and no more, as
-# the kernel prints a root, or a text whose last part, behind its last `/`, is longer than 4,096 bytes. The file
-# of such a slot can be any, a node of the volume among them, and `kestrike-bind` refuses each bind beside it as
-# `rings-unread`, whichever volume the bind names. A process can choose a file's name, so behind the mark of a
+# the kernel prints a root. The file of such a slot can be any, a node of the volume among them, and
+# `kestrike-bind` refuses each bind beside it as `rings-unread`, whichever volume the bind names. The tool
+# refuses as well beside a slot whose last part, behind its last `/`, is longer than 4,096 bytes, and the scan
+# prints no line for that slot: a pattern that counts a part's bytes takes time that grows with a path another
+# process chose. A process can choose a file's name, so behind the mark of a
 # line of the scans by text each byte outside printable ASCII prints as `?`, each run of blanks prints as one
 # blank, and then the texts `device confirmed:`, `name match only:` and `no name shown:` print as
 # `device?confirmed:`, `name?match?only:` and `no?name?shown:`: no carriage return or escape sequence of a name
@@ -70,7 +72,7 @@
 # see a close or an exit that has not finished its release of the device, or a process that enters the table
 # while a pass runs, which that pass's listing may not hold. A scan's program that a signal ends prints no
 # error, and the script reads no status, so such a pass can end short with no line. The patterns rest on the GNU
-# forms of `find`, `stat`, `grep`, `xargs` and `paste`. The filter drops every error line under a /proc/PID that
+# forms of `find`, `stat`, `grep`, `sed`, `xargs` and `paste`. The filter drops every error line under a /proc/PID that
 # ends in one of its two texts, whatever raised it. The check of the device numbers compares two counts and
 # pairs no name with its number. The mount table is the text of /proc/self/mounts as the caller's mount
 # namespace shows it: a table that is another file system's text reads as the kernel's, and the script tests
@@ -155,10 +157,9 @@ names=$(ls -d /sys/block/$ns /sys/block/$ns/$ns* /sys/class/nvme/$ctrl /sys/clas
 # for, or nothing is read.
 [ -n "$want" ] && [ -n "$names" ] || refuse "no node of $ns and $ctrl has a device number that could be read"
 # The text of a ring's slot that shows no name to match, as the scan of a ring's registered files finds it and
-# as the filter behind the scans by text marks it: `/` and no more, `/` and the kernel's mark of an unlinked
-# file and no more, or a last part, behind the last `/`, of more than 4,096 bytes, the mark of an unlinked file
-# counted with it.
-unnamed='/(\\040\(deleted\))?|(.*/)?[^/]{4097,}'
+# as the filter behind the scans by text marks it: `/` and no more, or `/` and the kernel's mark of an unlinked
+# file and no more.
+unnamed='/(\\040\(deleted\))?'
 echo "looks for: $names"; echo "$want" | sed 's, /proc$,,' | paste -s -d ';'
 found=$(
 { errors=$( export LC_ALL=C

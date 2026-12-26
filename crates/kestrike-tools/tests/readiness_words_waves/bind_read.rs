@@ -39,8 +39,8 @@ const CONFIRMED: &str = "device confirmed: ";
 const NAME_ONLY: &str = "name match only: ";
 
 /// The mark that starts the line of a ring's slot whose text shows no name to match: `/` and no more,
-/// `/` and the kernel's mark of an unlinked file and no more, or a last part longer than 4,096 bytes.
-/// The bind tool refuses each bind beside such a slot, whichever volume the bind names.
+/// or `/` and the kernel's mark of an unlinked file and no more. The bind tool refuses each bind beside
+/// such a slot, whichever volume the bind names.
 const NO_NAME: &str = "no name shown: ";
 
 /// The longest wait for a shell that runs the read's commands over a fixture. Such a run takes well
@@ -540,7 +540,6 @@ enum Holder {
     RingPadded,
     RingRoot,
     RingRootUnlinked,
-    RingLong,
     RingMarked,
     Unreadable,
     Ended,
@@ -591,16 +590,13 @@ impl Holder {
             )
             .expect("the ring's listing is written");
         };
-        let ring = |slot: &str| {
+        let slotted = |mark: &str, slot: &str| {
             registered(slot);
             let printed = printable(&format!("{shown}/fdinfo/3:{slot}"));
-            vec![format!("{NAME_ONLY}{printed}")]
+            vec![format!("{mark}{printed}")]
         };
-        let unnamed = |slot: &str| {
-            registered(slot);
-            let printed = printable(&format!("{shown}/fdinfo/3:{slot}"));
-            vec![format!("{NO_NAME}{printed}")]
-        };
+        let ring = |slot: &str| slotted(NAME_ONLY, slot);
+        let unnamed = |slot: &str| slotted(NO_NAME, slot);
         // A name with a carriage return, an escape sequence, a delete character and a character outside
         // ASCII, which would redraw the line's start on a terminal: a scan by name prints `?` for each
         // such byte.
@@ -700,15 +696,13 @@ impl Holder {
                 registered(&format!("    0: {padded}"));
                 vec![format!("{NAME_ONLY}{shown}/fdinfo/3: 0: {unpadded}")]
             }
-            // A slot the kernel prints as a root, with and without its mark of an unlinked file, and
-            // a slot whose last part is one byte longer than the 4,096 the bind tool holds of a
-            // name: each shows no name to match, and the bind tool refuses a bind beside it.
+            // A slot the kernel prints as a root, with and without its mark of an unlinked file:
+            // each shows no name to match, and the bind tool refuses a bind beside it.
             Self::RingRoot => unnamed("    0: /"),
             Self::RingRootUnlinked => unnamed(r"    0: /\040(deleted)"),
-            Self::RingLong => unnamed(&format!("    0: /srv/{}", "n".repeat(4097))),
-            // A name that holds the words of the third mark is a name match, and the scan breaks
-            // the mark's words in it.
-            Self::RingMarked => ring(&format!("    0: /srv/{NO_NAME}/nvme7n1")),
+            // A name that holds the words of the third mark, once with two blanks between them and
+            // once as written, is a name match, and the scan breaks each place of the mark's words.
+            Self::RingMarked => ring(&format!("    0: /srv/no  name shown: {NO_NAME}/nvme7n1")),
             Self::Unreadable => {
                 fs::remove_file(task.join("maps")).expect("the maps is removed");
                 fs::create_dir(task.join("maps")).expect("the unreadable maps is made");
@@ -723,7 +717,7 @@ impl Holder {
 }
 
 /// The holders of the table's rows, in the order the cases read them.
-const HOLDERS: [Holder; 21] = [
+const HOLDERS: [Holder; 20] = [
     Holder::Nothing,
     Holder::Descriptor,
     Holder::MappedDevice,
@@ -741,7 +735,6 @@ const HOLDERS: [Holder; 21] = [
     Holder::RingPadded,
     Holder::RingRoot,
     Holder::RingRootUnlinked,
-    Holder::RingLong,
     Holder::RingMarked,
     Holder::Unreadable,
     Holder::Ended,
@@ -751,7 +744,8 @@ const HOLDERS: [Holder; 21] = [
 /// `variables` in the shell's environment. Process 100 holds near misses only: a node of another
 /// number, files whose names start or end with a wanted name, and a ring whose registered files are
 /// such files, a file under a root, a file whose name is the kernel's mark of an unlinked file with a
-/// byte behind it, and a file whose last part is 4,096 bytes long. Process 200 holds `holder`. The
+/// byte behind it, and a file whose last part is 4,097 bytes long, beside which the bind tool refuses
+/// and for which the read prints no line. Process 200 holds `holder`. The
 /// read prints its two headings and the holder's lines, and exits 0 with no line behind the headings
 /// and 1 with one.
 fn reads_the_holder(holder: Holder, variables: &[(&str, &str)]) {
@@ -773,7 +767,7 @@ fn reads_the_holder(holder: Holder, variables: &[(&str, &str)]) {
         format!(
             "UserFiles:\t5\n    0: /dev/xnvme7n1\n    1: /dev/nvme7n10\n    2: /null\n    3: \
              /\\040(deleted)x\n    4: /srv/{}\n",
-            "n".repeat(4096)
+            "n".repeat(4097)
         ),
     )
     .expect("the ring's listing is written");

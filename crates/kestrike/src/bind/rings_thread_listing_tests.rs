@@ -510,9 +510,6 @@ fn a_process_whose_listings_hold_no_exact_pair_refuses_under_the_threads_label()
 /// slots than the caller may hold open files, 1,024 on a host that sets
 /// no limit of its own.
 const TABLES: [usize; 2] = [8, 1000];
-/// The most bytes the kernel prints of a ring at rest outside the lines of
-/// its table's slots: one page.
-const UNSLOTTED: usize = 4096;
 
 /// The kernel renders a ring's record into a buffer of its own, which the
 /// reader's bound does not cover and which grows with the ring's table.
@@ -522,8 +519,8 @@ const UNSLOTTED: usize = 4096;
 /// tab, line feed and backslash of it, and a line feed, and the rest of a
 /// ring at rest is under a page. The kernel hands the record over from
 /// one buffer, the first of one page, two, four and so on that the record
-/// fits in with a byte to spare, so that buffer is under twice the
-/// record's length where the record is longer than a page, and under
+/// fits in with a byte to spare, so that buffer is at most twice the
+/// record's length where the record is longer than a page, and at most
 /// twice the ceiling.
 ///
 /// The ring here is a real ring of this process with one file in each
@@ -536,6 +533,9 @@ fn the_kernel_s_record_of_a_real_ring_stays_under_a_ceiling_of_its_slots() {
     let fixture = Fixture::new(4096);
     let path = fixture.root.join("registered");
     let file = File::create(&path).unwrap();
+    // The kernel prints the path it resolved, whatever links the fixture's
+    // own path passes.
+    let path = fs::canonicalize(&path).unwrap();
     let held = ring();
     let info = format!("/proc/self/fdinfo/{}", held.as_raw_fd());
     // SAFETY: `sysconf` takes a name alone.
@@ -550,7 +550,7 @@ fn the_kernel_s_record_of_a_real_ring_stays_under_a_ceiling_of_its_slots() {
     for slots in TABLES {
         register(&held, &vec![&file; slots]);
         let line = 5.max(slots.to_string().len()) + 2 + printed + 1;
-        let ceiling = UNSLOTTED + slots * line;
+        let ceiling = page + slots * line;
         let mut whole = vec![0u8; 2 * ceiling];
         let read = io::Read::read(&mut File::open(&info).unwrap(), &mut whole).unwrap();
         let record = fs::read(&info).unwrap();
@@ -588,16 +588,15 @@ fn the_kernel_s_record_of_a_real_ring_stays_under_a_ceiling_of_its_slots() {
             2 * ceiling
         );
         assert!(
-            longest <= line && unslotted <= UNSLOTTED,
-            "the record of {slots} slots holds a line of {longest} bytes, above {line}, or \
-             {unslotted} bytes outside its slots' lines, above {UNSLOTTED}"
+            longest <= line && unslotted <= page,
+            "the record of {slots} slots holds a line of {longest} bytes, against {line}, and \
+             {unslotted} bytes outside its slots' lines, against a page of {page}"
         );
         assert!(read <= ceiling && buffer <= 2 * ceiling);
         lengths.push(read);
     }
     assert!(
-        lengths[0] < page && page < lengths[1],
-        "premise: the record of the larger table passes a page, which that of the smaller \
-         does not: {lengths:?}"
+        lengths[0] + (TABLES[1] - TABLES[0]) <= lengths[1],
+        "premise: the record grows with the table's slots: {lengths:?}"
     );
 }

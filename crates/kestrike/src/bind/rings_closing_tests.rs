@@ -474,6 +474,10 @@ fn the_closing_passes_of_one_try_hold_at_once_what_one_pass_holds() {
         READS * 64,
         "premise: a pass reads every ring of {row:?}"
     );
+    assert!(
+        one >= RECORDS + CHUNK + CARRY + 4 * row.processes,
+        "premise: the {one} bytes of one pass hold its buffers and its list of IDs"
+    );
     let kernel = Kernel::read(&fixture.host.proc);
     let mut names = BTreeSet::new();
     let (passes, entered) = (AtomicUsize::new(0), AtomicU64::new(0));

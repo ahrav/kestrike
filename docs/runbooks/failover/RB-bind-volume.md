@@ -438,8 +438,10 @@ statements, and what does not:
   bind: on one aarch64 host with 16 vCPUs (Linux 6.12), as an unprivileged user, over the process table of a PID
   namespace of that user's session planted with sleeping processes of one thread whose descriptors stood on
   `/dev/null`, with no ring, 20 passes a row. At 405 processes with 8,800 planted descriptors a ring pass's closing
-  pass took 43.1 ms, 42.7 to 47.0, and the walk's 26.3 ms, 26.2 to 26.4; at 1,005 with 70,000 they took 315.1 ms,
-  312.9 to 325.2, and 193.6 ms, 188.7 to 196.1. The ring pass's times stand under the fit above. The walk's stand
+  pass took 43.1 ms at the middle of its 20 passes, 42.7 to 47.0, and the walk's 26.3 ms, 26.2 to 26.4; at 1,005
+  with 70,000 they took 315.1 ms, 312.9 to 325.2, and 193.6 ms, 188.7 to 196.1. The ring pass's 43.1 ms and
+  315.1 ms stand under the fit above, 45.4 ms and 339.1 ms, and the first row's longest pass, 47.0 ms, above it.
+  The walk's stand
   above it: a closing pass of the walk reads the table under the ID of a process that shows no thread from before
   the walk once more, so over processes of one thread its time follows the descriptors too, which the fit's 40
   microseconds a process leave out.
@@ -510,11 +512,11 @@ statements, and what does not:
   `device confirmed: `, and by its mapping and by its ring's registered file behind `name match only: `.
   The line of a ring's slot that shows no name to match came behind those runs. Its rows ran over the trees
   alone, on one aarch64 host (Linux 6.12) as an unprivileged user in a user namespace and a PID namespace of
-  that user's session: behind `no name shown: ` the read printed a slot whose text was `/`, one whose text was
-  `/\040(deleted)` and one whose last part was 4,097 bytes long, and exited 1 beside each; it printed no line
+  that user's session: behind `no name shown: ` the read printed a slot whose text was `/` and one whose text was
+  `/\040(deleted)`, and exited 1 beside each; it printed no line
   for a file under a root, for that mark of an unlinked file with a byte behind it and for a last part of
-  4,096 bytes, and it printed a ring's file whose path held the words `no name shown:` behind
-  `name match only: `, with `no?name?shown:` for those words. The read printed a line behind
+  4,097 bytes, and it printed a ring's file whose path held the words `no name shown:` twice behind
+  `name match only: `, with `no?name?shown:` for those words at both places. The read printed a line behind
   `no name shown: ` from a real ring's record 0 times.
   Before
   the script refused another user than root, it ran once for an NVMe namespace, the root volume of that host,
@@ -1177,9 +1179,10 @@ done
   with or without `\040(deleted)` behind it. Both scans compare text, not link state or device number, so a file of
   that name on another device can print with the same mark. A line of a ring's slot that shows no name to match
   starts `no name shown: `: the slot's text is `/` and no more, or `/\040(deleted)` and no more, as the kernel
-  prints a root, or its last part, behind its last `/`, is longer than 4,096 bytes. The file of such a slot can be
+  prints a root. The file of such a slot can be
   any, a node of the volume among them, and step 3's tool refuses each bind beside it under `rings-unread`,
-  whichever volume the bind names. Behind its mark, each byte outside printable ASCII
+  whichever volume the bind names. The tool refuses as well beside a slot whose last part, behind its last `/`,
+  is longer than 4,096 bytes, and the script prints no line for that slot. Behind its mark, each byte outside printable ASCII
   prints as `?`; each run of spaces is first reduced to one space, then `device confirmed:`, `name match only:`
   and `no name shown:` print as `device?confirmed:`, `name?match?only:` and `no?name?shown:`. A process can choose
   a file's name. The script makes no read
@@ -1606,9 +1609,11 @@ What the read does not see:
     unnamed pipe, which does not refuse; from Linux 6.14, by the kernel's source, it prints `/` for what stands
     at the root of a detached mount, which can be a device's node. So a registration that has nothing to do with
     the volume refuses too, whichever volume the bind names: through Linux 6.13 a ring that holds a file
-    system's root directory or a namespace's file registered, and on Linux 6.9 to 6.13 one that holds a pidfd,
+    system's root directory or a namespace's file registered, on Linux 6.9 to 6.13 one that holds a pidfd, and
+    from Linux 6.14 one that holds the root directory the tool itself runs under,
     refuses every bind on the host until the ring's table no longer holds that file or the slot prints a name
-    the tool reads. Step 2 prints a line for such a slot behind `no name shown: `, with the ring's process: run
+    the tool reads. Step 2 prints a line for a slot printed as `/` or as `/\040(deleted)` behind `no name shown: `,
+    with the ring's process, and no line for a last component above 4,096 bytes: run
     step 2, follow its Deviation for that line, and run this step again once step 2 prints no line.
   - Under each of these labels, where the refusal stays, escalate to `{escalation_owner}` with the output.
   - `kestrike-bind: identity: unverifiable what=loops` behind a bind whose readings waited: the host may have
@@ -1656,11 +1661,11 @@ What the read does not see:
     through four whole checks in all, and it waits 10 seconds ahead of each check that follows a listing, three
     waits at the most (the items on the two listing labels and on `what=loops` above). So the fit of the second
     check's closing windows, where each of its four checks runs to its last window, is four times those times,
-    488 s, 1,228 s and 2,088 s, and with its three waits 518 s, 1,258 s and 2,118 s, and the later run's times for
-    the walk add four times their 3 s and 46 s to the first two. The first check, which makes
+    488 s, 1,228 s and 2,088 s, and with its three waits 518 s, 1,258 s and 2,118 s; with four times the 3 s and
+    46 s that the later run's times for the walk add, the first two are 530 s and 1,442 s. The first check, which makes
     no closing pass and can be made four times with three waits of its own as well, 30 s, the rounds of each
     reading and the bind's other steps come on top, and no run timed them. A site sets `{bind_wait}` at or above
-    the fit of four checks and three waits for the largest table of its
+    the fit of four checks and three waits, with what the later run's times for the walk add to it, for the largest table of its
     hosts, since a shorter wait escalates a bind that can still answer; the fit is no run, no run timed a check
     made again, and the longest refusal timed took 232.7 s. `ls -d /proc/[0-9]* | wc -l` prints the host's count
     of processes, and the first number of `cat /proc/sys/fs/file-nr` its count of open files, which is a lower bound
