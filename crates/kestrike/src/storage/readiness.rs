@@ -250,6 +250,7 @@ impl Word {
 
     /// The refusal a new fill or builder takes, judged from one load of the word; `None` admits it. The first matching rule decides:
     ///
+    /// 1. `None` when the word's readiness, replacing and authority fields read `Live`, clear and `SERVING`.
     /// 2. `Closed` while readiness reads `Withheld` or `Closed`, under any authority.
     /// 3. `Withdrawn` under `WITHDRAWN`.
     /// 4. `Bootstrapping` under `RECOVERING`, or while an attached volume's gate runs.
@@ -333,7 +334,6 @@ impl Word {
     }
 }
 
-/// The authority code before the attach's first `set_authority`. A `Live` word admits fills under this code or `SERVING`.
 const UNPUBLISHED: u64 = 0;
 
 /// The authority code `set_authority` writes for `PreBoundary` and `Closed`.
