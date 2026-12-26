@@ -191,19 +191,19 @@ fn archive_mode(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) const HELD_CURE: &str = "chmod go-w cures a directory of this user, and a link or another \
-                                    user's directory gives way to a directory of this user";
+const HELD_CURE: &str = "chmod go-w cures a directory of this user; a link or another user's \
+                                    directory gives way to one";
 
 fn held(dir: &Path) -> Result<(), String> {
     for held in [dir.to_owned(), dir.join("archive")] {
         match file::existing_private_dir(&held) {
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                return Err(format!("{}: {error}; {HELD_CURE}", held.display()));
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // `existing_private_dir` names `held` in its refusal message.
+            Err(error) if error.raw_os_error().is_none() => {
+                return Err(format!("{error}; {HELD_CURE}"));
             }
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("{}: {error}", held.display()));
-            }
-            _ => {}
+            Err(error) => return Err(format!("{}: {error}", held.display())),
+            Ok(()) => {}
         }
     }
     Ok(())
@@ -944,9 +944,9 @@ mod tests {
         for shared in [&tree, &archive] {
             fs::set_permissions(shared, fs::Permissions::from_mode(0o775)).expect("the mode");
             let named = format!(
-                "{0}: {0} is writable by its group or other users; {1}",
-                shared.display(),
-                super::HELD_CURE
+                "{} is writable by its group or other users; chmod go-w cures a directory of \
+                 this user; a link or another user's directory gives way to one",
+                shared.display()
             );
             assert_eq!(super::verify_recorded(&state, &build), Err(named));
             assert!(!super::installed(&state, &commit));
@@ -959,8 +959,18 @@ mod tests {
         let refusal = super::verify_recorded(&state, &build)
             .expect_err("a linked archive with a matching build record is admitted");
         assert!(
-            refusal.starts_with(&format!("{}: ", archive.display())),
+            refusal.starts_with(&format!("{} is not a directory; ", archive.display())),
             "{refusal}"
+        );
+        // `status` and `report` quote up to 256 bytes of each reason.
+        let longest = format!(
+            "/data/sim-host/builds/{build}/archive is writable by its group or other users; {}",
+            super::HELD_CURE
+        );
+        assert!(
+            longest.len() <= crate::status::CAUSE_MAX,
+            "the report cuts the cure from a refusal of {} bytes",
+            longest.len()
         );
         fs::remove_dir_all(&state).expect("cleanup");
     }

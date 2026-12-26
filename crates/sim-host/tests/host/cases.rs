@@ -4539,9 +4539,8 @@ fn a_build_directory_that_others_can_write_blocks_the_stint_by_its_path_and_is_f
         installed = mode_and_inode(&dir).1;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).expect("its mode");
         format!(
-            "{0}: {0} is writable by its group or other users; chmod go-w cures a directory of \
-             this user, and a link or another user's directory gives way to a directory of \
-             this user",
+            "{} is writable by its group or other users; chmod go-w cures a directory of this \
+             user; a link or another user's directory gives way to one",
             dir.display()
         )
     });

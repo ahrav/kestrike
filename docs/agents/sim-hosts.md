@@ -842,12 +842,13 @@ to the private-directory check of the state directory, each where it
 stands and ahead of every read of a file under it: a directory that
 another user can write, or a link in its place, is refused by its path,
 and a fetch of the build `current.json` names then replaces the entry
-itself and never writes through it. The refusal reads `<path>: `, the
+itself and never writes through it. The refusal reads the path, the
 cause and
-`; chmod go-w cures a directory of this user, and a link or another user's directory gives way to a directory of this user`,
+`; chmod go-w cures a directory of this user; a link or another user's directory gives way to one`,
 and a runner whose build in force fails this check names it as the
-reason of phase `blocked`, which
-[`report`](#report) shows. For a build that `current.json` does
+reason of phase `blocked`. `status` and
+[`report`](#report) quote 256 bytes of a reason, which hold this line
+whole for the unit's state directory. For a build that `current.json` does
 not name, a person does what the line says: `chmod go-w` on a directory
 of the runner's user, and in place of a link or of another user's
 directory a directory that the runner's user made, with the build's
