@@ -1532,11 +1532,17 @@ fn the_scratch_directory_is_owner_only_and_the_listing_names_the_recovery_profil
             .any(|line| line.ends_with("/state/restarts restarts=20")),
         "{sets}"
     );
+    assert!(
+        sets.lines()
+            .any(|line| line.ends_with("/state/extent same_time=800")),
+        "{sets}"
+    );
     let run: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(host.root.join("scratch/run.json")).expect("the run record"),
     )
     .expect("a run record");
     assert_eq!(run["counts"]["recovery-fixture"], "restarts=20");
+    assert_eq!(run["counts"]["cluster-extent"], "same_time=800");
     assert_eq!(run["roots"], "1-50");
 }
 

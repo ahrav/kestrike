@@ -115,9 +115,9 @@ fn profiles_of(directory: &Path, profile: &str, first: i64) -> Result<Vec<PathBu
 /// `batches` judges the batches of the run under the directory `scratch` and writes `run.json`,
 /// `merge.list` and `violations.txt` there; it returns one line for each profile with the count
 /// of its roots that pass. The operands are the scratch directory, the profiles and the
-/// recovery profiles, each a list split at white space, the recovery profiles' and the long
-/// profile's counts, the commit, the build's flags, the last root, the batch width and the
-/// archive's build record.
+/// recovery profiles, each a list split at white space, the counts of the recovery profiles, of
+/// the long profile and of the extent profile, the commit, the build's flags, the last root,
+/// the batch width and the archive's build record.
 ///
 /// # Errors
 ///
@@ -128,13 +128,14 @@ fn profiles_of(directory: &Path, profile: &str, first: i64) -> Result<Vec<PathBu
 /// the batch's profile. It refuses operands that are no integers, a file it cannot read or
 /// write, a build record without its provenance, a manifest line without ` = ` and a manifest
 /// without `toolchain`, `build` or `executable`.
-pub fn batches(top: &Path, operands: &[OsString; 10]) -> Result<String, Stop> {
+pub fn batches(top: &Path, operands: &[OsString; 11]) -> Result<String, Stop> {
     let [
         scratch,
         profiles,
         recovery,
         restarts,
         long,
+        extent,
         commit,
         flags,
         last,
@@ -313,6 +314,7 @@ pub fn batches(top: &Path, operands: &[OsString; 10]) -> Result<String, Stop> {
         count(profile.clone(), text(restarts));
     }
     count(Text::from("cluster-long"), text(long));
+    count(Text::from("cluster-extent"), text(extent));
     counts.sort_by(|left, right| left.0.cmp(&right.0));
     let mut sorted = Object::new();
     for (profile, value) in counts {

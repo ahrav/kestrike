@@ -12,7 +12,7 @@ use crate::tools::json_field::document::{Stop, finish, get, members, parse, prin
 
 pub const USAGE: &str = "\
 usage: reach-measure campaign-executable
-       reach-measure batches SCRATCH PROFILES RECOVERY RESTARTS LONG COMMIT FLAGS LAST WIDTH BUILD
+       reach-measure batches SCRATCH PROFILES RECOVERY RESTARTS LONG EXTENT COMMIT FLAGS LAST WIDTH BUILD
        reach-measure hold [--group] STOP STATUS COMMAND [ARGUMENT ...]";
 
 /// The one executable that the messages of `lines`, each line one JSON message, name for the
@@ -84,7 +84,7 @@ pub fn answer<Lines: IntoIterator<Item = Result<String, Stop>>>(
     let word = args.first().and_then(|word| word.to_str());
     match (word, args.get(1..).unwrap_or_default()) {
         (Some("campaign-executable"), []) => campaign_executable(stdin()),
-        (Some("batches"), operands) => match <&[OsString; 10]>::try_from(operands) {
+        (Some("batches"), operands) => match <&[OsString; 11]>::try_from(operands) {
             Ok(operands) => batches(top, operands),
             Err(_) => Err(Stop::exit(2, USAGE)),
         },
