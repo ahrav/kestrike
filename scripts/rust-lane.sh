@@ -322,6 +322,15 @@ MOUNT_CASE=(
   bind::authority_mounts_tests::both_checks_refuse_a_tmpfs_or_ramfs_state_directory_and_admit_a_disk_directory_outside_run
   bind::authority_mounts_tests::both_checks_refuse_a_locked_disk_state_directory_that_a_tmpfs_is_mounted_over
   bind::authority_mounts_tests::a_mount_during_a_fresh_activation_or_a_refusal_s_handling_changes_no_verdict_and_no_record
+  soak::store::tests::record_mount::a_file_mounted_at_a_record_s_name_is_refused_ahead_of_every_slot_step
+  soak::store::tests::record_mount::a_record_of_a_store_directory_behind_a_mount_is_admitted
+  soak::store::tests::record_mount::a_record_reopened_under_a_covered_descriptor_directory_is_refused
+  soak::store::tests::record_mount::a_store_under_a_covered_descriptor_directory_reads_and_writes_its_own_records_or_refuses
+  soak::store::tests::record_mount::a_store_directory_s_open_under_a_covered_descriptor_directory_is_refused
+  soak::store::tests::record_mount::a_soak_whose_directory_is_opened_under_a_covered_descriptor_directory_is_told_to_escalate
+  soak::store::tests::record_mount::a_log_under_a_covered_descriptor_directory_reads_its_held_directory_s_file_or_refuses
+  soak::store::tests::record_mount::each_later_look_at_a_covered_watermark_answers_its_placement
+  soak::store::tests::record_mount::a_file_mounted_at_the_watermark_s_name_is_refused_ahead_of_every_write
 )
 readonly MOUNT_CASE
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
