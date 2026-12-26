@@ -726,6 +726,10 @@ pub const CASES: &[(&str, fn())] = &[
         streams::a_watch_and_a_publisher_cycle_on_behind_a_line_that_standard_output_refuses,
     ),
     (
+        "a_document_that_standard_output_refuses_ends_retire_at_2_and_report_at_3",
+        streams::a_document_that_standard_output_refuses_ends_retire_at_2_and_report_at_3,
+    ),
+    (
         "retire_exits_2_where_its_refusal_line_cannot_be_written",
         retire_exits_2_where_its_refusal_line_cannot_be_written,
     ),

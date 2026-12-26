@@ -426,3 +426,43 @@ pub(super) fn a_watch_and_a_publisher_cycle_on_behind_a_line_that_standard_outpu
         "the publisher stops cleanly: {output:?}"
     );
 }
+
+/// When a write to stdout fails, `retire` exits 2 for its listing and `report` exits 3.
+pub(super) fn a_document_that_standard_output_refuses_ends_retire_at_2_and_report_at_3() {
+    let case = Case::new("refused-listing");
+    let (first, _, _) = super::moved_state(&case);
+    let listing = || super::retire_command(&case, &first, None);
+    let stored = Case::new("refused-report");
+    let healthy = super::envelope(
+        "sim.i-0000000a.aa",
+        &"6".repeat(64),
+        "i-0000000a",
+        sim_host::host::now_s(),
+        super::swept(1, 1, json!({})),
+    );
+    super::stored_root(&stored, &healthy, &[], &super::no_findings());
+    fs::create_dir_all(stored.dir.join("tmp")).expect("a temporary directory");
+    let report = || stored.command(&["report", "--bucket", "sims"]);
+    type Word<'w> = (&'w str, &'w dyn Fn() -> Command, i32);
+    let words: [Word<'_>; 2] = [("retire", &listing, 2), ("report", &report, 3)];
+    for (word, make, refused) in words {
+        let open = make().output().expect("the program runs");
+        assert_eq!(
+            (open.status.code(), open.stdout.is_empty()),
+            (Some(0), false),
+            "premise: {word} prints its document over open streams: {open:?}"
+        );
+        for (what, run) in over(make, Stream::Output) {
+            let lost = what != CLOSED;
+            assert_eq!(
+                run.status.code(),
+                Some(if lost { refused } else { 0 }),
+                "{word} with standard output on {what}: {run:?}"
+            );
+            if lost {
+                let opening = format!("sim-host {word}: standard output: ");
+                one_line(&run, &opening, what);
+            }
+        }
+    }
+}
