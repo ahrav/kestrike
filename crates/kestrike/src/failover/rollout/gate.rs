@@ -838,6 +838,7 @@ pub struct HostFact<'a> {
 /// it on a watched action's shard alone.
 /// `enrolled` holds when the active volume record shows a live attach of the record's named standby with an
 /// enrolled pair.
+/// `capped` holds when the survey's row reads `ShardState::Protected` and carries a bound in `closed`.
 #[derive(Debug, Clone, Copy)]
 pub struct ShardFact<'a> {
     pub shard: Shard,
@@ -845,6 +846,7 @@ pub struct ShardFact<'a> {
     pub state: ShardState,
     pub blocker: Option<Blocker>,
     pub enrolled: bool,
+    pub capped: bool,
 }
 
 /// The survey's zone-wide hold and halt inputs.

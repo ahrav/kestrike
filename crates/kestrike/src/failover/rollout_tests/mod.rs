@@ -389,6 +389,7 @@ impl World {
                     state,
                     blocker,
                     enrolled: !self.unenrolled.contains(&record.shard),
+                    capped: false,
                 }
             })
             .collect();

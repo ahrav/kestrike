@@ -1907,7 +1907,9 @@ impl<'a> Zone<'a> {
                 false => done(ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed)),
             };
             if capped {
-                plan.blocker = plan.blocker.or(Some(Blocker::AttachClosed));
+                let premise = self.quorum_unreachable(&records.record);
+                let kept = plan.blocker.filter(|_| premise);
+                plan.blocker = kept.or(Some(Blocker::AttachClosed));
                 plan.closed = Some(Closed::EntryCap);
             }
             return (plan, work, silent);

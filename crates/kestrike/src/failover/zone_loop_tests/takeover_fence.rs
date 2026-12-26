@@ -4182,6 +4182,119 @@ fn a_protected_shard_whose_owner_cannot_be_fenced_reads_attach_closed_while_the_
     cell.clean();
 }
 
+fn full_record_over_a_bystander_s_gone_entry() -> (Cell, Host, Host) {
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    let bystander = Host::new(40).unwrap();
+    let build = |held: &mut VolumeRecord, owner: Host, _: Host| {
+        held.events.clear();
+        plant_gone(held, bystander, instance(bystander.get()));
+        while held.events.len() < MAX_EVENTS - 2 {
+            held.push(EventKind::Attach, Host::new(41).unwrap(), ERA)
+                .unwrap();
+            held.events.last_mut().unwrap().kind = EventKind::Gone;
+        }
+        held.push(EventKind::Attach, owner, ERA).unwrap();
+        held.events.last_mut().unwrap().instance = Some(instance(owner.get()));
+    };
+    let (cell, owner, _, _) = standby_recorded_over(build);
+    assert_eq!(cell.volume(1).events.len(), MAX_EVENTS);
+    (cell, owner, bystander)
+}
+
+#[test]
+fn a_handoff_is_refused_no_standby_while_the_owner_s_fence_has_no_row_for_its_mark() {
+    use super::observe::S;
+    use crate::failover::reconcile::StandbyGate;
+    use crate::failover::report::ExitOperation;
+    use crate::failover::rollout::{Bounds, Command, Decision, Reason as Refusal};
+    use crate::failover::standbys::Closed;
+    let (mut cell, _, bystander) = full_record_over_a_bystander_s_gone_entry();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let deadline = std::num::NonZeroU32::new(20_000_000).unwrap();
+    let opened = (cell.zone).open_served(&StandbyGate::qualified(), bounds, deadline, 100);
+    assert_eq!(opened, Ok(()));
+    let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), Vec::new(), None, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    let record = cell.shard(1);
+    let handoff = Command::Handoff {
+        id: ExitOperation::new([7; 16]).unwrap(),
+        shard: record.shard,
+        generation: record.generation,
+        attempts: record.attempts,
+    };
+    assert_eq!(cell.zone.command(handoff), Ok(()));
+    let decided = |cell: &mut Cell| {
+        let survey = super::deploy::surveyed_as(cell, |_| {});
+        let row = survey.plan().shards[0];
+        let answers = cell.zone.gate_answers(&survey, cell.now_us);
+        let answers = answers.expect("an open phase");
+        let decisions = answers.map(|(outcome, ..)| outcome.decisions);
+        ((row.state, row.blocker, row.closed), decisions)
+    };
+    let (row, [every, watched]) = decided(&mut cell);
+    assert_eq!(row, (ShardState::Protected, None, None));
+    assert!(matches!(every[..], [Decision::Admitted(_)]), "{every:?}");
+    assert_eq!(watched, every);
+    cell.fixture
+        .world
+        .attach(record.active, instance(bystander.get()));
+    let (row, [every, watched]) = decided(&mut cell);
+    let capped = (
+        ShardState::Protected,
+        Some(Blocker::AttachClosed),
+        Some(Closed::EntryCap),
+    );
+    assert_eq!(row, capped);
+    assert_eq!(every, [Decision::Refused(Refusal::NoStandby)]);
+    assert_eq!(watched, every);
+    cell.clean();
+}
+
+#[test]
+fn a_fence_with_no_row_for_its_mark_reads_attach_closed_ahead_of_the_owner_s_device_hold() {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::failover::standbys::Closed;
+    let (mut cell, owner, bystander) = full_record_over_a_bystander_s_gone_entry();
+    let record = cell.shard(1);
+    let (name, generation) = (record.active, record.generation.get());
+    let hold = VolumeEntry {
+        phase: Some(OwnerPhase::Held),
+        ..super::observe::entry(name.as_str(), 1, generation, record.attempts)
+    };
+    let read = |cell: &mut Cell| {
+        let tick = super::slot_host::publishing_tick(cell, Some((owner, &[hold])));
+        let row = tick.survey.plan().shards[0];
+        ((row.state, row.blocker, row.closed), tick.part)
+    };
+    let (row, roomy) = read(&mut cell);
+    let held = (
+        ShardState::Protected,
+        Some(Blocker::DeviceFailureHold),
+        None,
+    );
+    assert_eq!(row, held, "the record has the room");
+    let fired = |part| fired_on_parts("attach-closed", std::slice::from_ref(part));
+    assert_eq!(fired(&roomy), 0);
+    cell.fixture
+        .world
+        .attach(record.active, instance(bystander.get()));
+    let (row, short) = read(&mut cell);
+    let capped = (
+        ShardState::Protected,
+        Some(Blocker::AttachClosed),
+        Some(Closed::EntryCap),
+    );
+    assert_eq!(row, capped);
+    let counted = |blocker: Blocker| short.blockers[blocker.position()];
+    let counts = (
+        counted(Blocker::AttachClosed),
+        counted(Blocker::DeviceFailureHold),
+    );
+    assert_eq!(counts, (1, 0));
+    assert!(fired(&short) >= 1);
+    cell.clean();
+}
+
 #[test]
 fn a_standby_recorded_on_a_full_record_leaves_the_fence_its_room_and_takes_over() {
     let gone = |held: &mut VolumeRecord, candidate: Host| {

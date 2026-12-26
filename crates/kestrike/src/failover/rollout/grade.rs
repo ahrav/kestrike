@@ -250,6 +250,9 @@ pub(crate) fn standby_of<'a>(
             Reason::NoStandby
         });
     };
+    if fact.capped {
+        return Err(Reason::NoStandby);
+    }
     let report = observation.report(standby).ok_or(Reason::Stale)?;
     let listed = (report.entries.iter()).any(|entry| {
         entry.shard == record.shard
