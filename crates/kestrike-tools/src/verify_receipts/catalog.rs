@@ -16,7 +16,7 @@ use super::lane::{Arch, Build, Mode};
 use super::placement::{LIBRARY_CRATE, Place, Required, Resolved};
 use super::quint_cases::Runner;
 use super::quint_declaration::QuintDeclaration;
-use super::records::{keyed, malformed, records_of};
+use super::records::{absent, keyed, malformed, records_of};
 use super::report::Refusal;
 use super::rooting::{Kind, Rooting, rooting_and_harness};
 use super::shared::{nonblank, read_json, spelled};
@@ -1019,6 +1019,7 @@ impl Catalog<'_> {
         let required = Required::read(inventory, catalog, self.fuzz, self.library)?;
         let mut marks = Marks::default();
         let records = records_of(catalog)?;
+        refusals.extend(absent(catalog)?);
         refusals.extend(keyed(catalog, self.fuzz));
         for (index, record) in records.iter().enumerate() {
             if let Some(refused) = malformed(index, record, self.fuzz) {
