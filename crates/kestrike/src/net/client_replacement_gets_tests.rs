@@ -15,7 +15,8 @@
 //!   after `Client::session` and after each turn of the handshake, while the first session still serves
 //!   them. The outcomes are read in the READY's turn, long before either GET's 30-second wait, and each
 //!   carries that poll's time as the time it was decided. The owner then counts both requests draining. The
-//!   second GET's read returns, and the successor runs beside the first GET's draining custody: the owner
+//!   second GET's read returns and the client retires that GET, which frees a wire slot of the new session,
+//!   and the successor runs beside the first GET's draining custody: the owner
 //!   refuses a successor issued beside both draining requests with `Pressure(RequestPressure)`, since each
 //!   draining request keeps its share of the peer's cap.
 //! - `without_a_replacement_both_gets_stay_undecided_and_complete_once_their_reads_return`: the control.

@@ -5563,7 +5563,7 @@ struct Unwound {
     poisoned_closed: bool,
 }
 
-/// Runs one owner and one client over the link and the device. A GET of key 1 is admitted and its read held at the device. With `plant`, the owner's next send, a missing key's ERROR, panics inside `Owner::poll` and the run catches the unwind; right after it, before any poll, the owner refuses `extract` and a re-key. Complete polls follow, then a GET of key 2, a PUT BEGIN of key 3 and a re-key. With `close_held` the owner closes while the device holds the first read and the device returns the read to the closed owner; otherwise the device returns it to the open owner, which closes once the request drained.
+/// Runs one owner and one client over the link and the device. A GET of key 1 is admitted and its read held at the device. With `plant`, the owner's next send, a missing key's ERROR, panics inside `Owner::poll` and the run catches the unwind; right after it, before any poll, the owner refuses `extract` and a re-key. Complete polls follow, then a GET of key 2, which the client retires after its 400 turns, a PUT BEGIN of key 3 and a re-key. With `close_held` the owner closes while the device holds the first read and the device returns the read to the closed owner; otherwise the device returns it to the open owner, which closes once the request drained.
 fn unwound_turn(plant: bool, close_held: bool) -> Unwound {
     let first = payload(30_000, 28);
     let second = payload(9_000, 29);
@@ -6936,7 +6936,8 @@ const EDGE_OBJECTS: [(usize, usize); 8] = [
 /// seeded `seed`, and runs `gets` in one client session, in order. Each entry is a GET's caps and whether it
 /// completes. A GET that completes delivers the object's exact bytes, and every fragment it takes names the
 /// lengths the object was published with, whatever its caps. A GET that does not ends `Failed(TooLarge)` at
-/// the client with no byte taken and the client's pool as it was.
+/// the client with no byte taken and the client's pool as it was. The client retires each GET once its outcome is
+/// checked, so the session's next GET finds a wire slot.
 fn edge_gets(seed: u64, metadata: usize, object: &[u8], gets: &[((usize, usize), bool)]) {
     let body = object.len() - metadata;
     let storage = storage(8);

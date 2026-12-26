@@ -1,7 +1,8 @@
 //! One client holds a session with an owner that serves one object of several fragments, over a
 //! link without faults. The client polls once per turn at `turn * 100` and admits each GET at a time that no
 //! poll and no other admission has, so the poll or admission a decision time names is unambiguous. Four GETs
-//! of that client run in turn, and `Client::terminal` is read for each:
+//! of that client run in turn. `Client::terminal` is read for each, and the client retires each of the first
+//! three once its terminal is read, so the next GET finds a wire slot of the session:
 //!
 //! - The first GET completes. Its COMPLETE arrives in a later poll than the poll that received its START, and
 //!   its terminal carries the time passed to the poll that received the COMPLETE, with its own id as the

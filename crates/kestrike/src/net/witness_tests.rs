@@ -55,8 +55,10 @@ enum Tap {
 /// every RESULT toward the client as emission and handles it as `tap`
 /// says; the client's consumed outcome is recorded under the exact tuple
 /// and its class must agree with it, and `probe` reads the witness after
-/// every turn. Returns the consumed outcome, the caller's rows and the
-/// operation's tuple.
+/// every turn. A published upload is turned on and observed, within the
+/// same `turns`, until the client retires it, so the scene's next upload
+/// finds a wire slot of the session. Returns the consumed outcome, the
+/// caller's rows and the operation's tuple.
 fn witnessed(
     scene: &mut Scene<'_, '_>,
     witness: &mut Witness,

@@ -46,7 +46,7 @@ fn object(n: u8) -> Vec<u8> {
     payload(BODY, u64::from(n))
 }
 
-/// Runs `body` over a fresh scene whose objects hold `rights` rights each; the client's 24 receive buffers cover six windows, so its four request slots fill before its boxes do.
+/// Runs `body` over a fresh scene whose objects hold `rights` rights each; the client's 24 receive buffers cover six windows, so a session's wire slots fill before its boxes do.
 fn scene(rights: usize, body: impl FnOnce(Scene<'_, '_>)) {
     let storage = storage(rights);
     let buffers = arena(8);
