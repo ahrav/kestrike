@@ -37,6 +37,9 @@
 //! `<offset>` is that read's first byte and `[<start>, <end>)` the window. The marks are whole multiples of
 //! that length in the image, so a window that ends at or below the first of them above its start writes no
 //! such line.
+//!
+//! A read that the image refuses ends the scan with exit 2 and a line that names the read's length and offset
+//! ahead of the cause, as `reading "<path>": the 108 bytes at 4096: Input/output error (os error 5)`.
 
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -948,6 +951,7 @@ const STRIDE: u64 = 1 << 30;
 ///   the read, with the read's offset and the window's `bounds`, and moves `mark` to the next whole multiple
 ///   of [`STRIDE`] above that offset. `mark` starts at the first such multiple above the window's start. The
 ///   line is a function of the image's bytes and the window, so two scans of one image write the same lines.
+/// - A read that `file` refuses returns its error with the read's length and offset ahead of the cause.
 struct Watched<'a> {
     file: &'a File,
     bounds: (u64, u64),
@@ -975,7 +979,8 @@ fn next_mark(offset: u64) -> u64 {
 impl Image for Watched<'_> {
     /// # Errors
     ///
-    /// The error of a progress line that standard error refuses, or the error of `file`'s read.
+    /// The error of a progress line that standard error refuses, or the error of `file`'s read behind the
+    /// read's length and offset.
     fn read_into(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
         if offset >= self.mark.get() {
             let (start, end) = self.bounds;
@@ -985,7 +990,10 @@ impl Image for Watched<'_> {
             )?;
             self.mark.set(next_mark(offset));
         }
-        self.file.read_into(buf, offset)
+        self.file.read_into(buf, offset).map_err(|error| {
+            let read = format!("the {} bytes at {offset}: {error}", buf.len());
+            io::Error::new(error.kind(), read)
+        })
     }
 }
 
