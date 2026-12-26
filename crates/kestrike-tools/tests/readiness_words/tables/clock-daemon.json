@@ -41,9 +41,9 @@
    "region": [],
    "in": [
     "    clock_wait: START_WAIT,\n",
-    "        clock_wait,\n        Serving::requested,\n        CLOCK.max_uncertainty_ns,\n    ) {"
+    "        wait,\n        Serving::requested,\n        CLOCK.max_uncertainty_ns,\n    )\n    .map_err(|error| format!(\"clock: {error:?}\"))"
    ],
-   "count": {"SegmentV2::open_waiting(": 2}
+   "count": {"SegmentV2::open_waiting(": 1}
   },
   {
    "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",

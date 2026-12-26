@@ -285,7 +285,7 @@ pub(crate) struct Writer {
     admitted: Option<Admitted>,
     standing: ClockWriter,
     read_at: Option<u64>,
-    /// `seen` holds the `sha256` value from the parsed writer record. `admit` sets it as soon as parsing succeeds.
+    /// `seen` holds `record.sha256` if the latest `admit` call parsed a writer record, and `None` otherwise.
     seen: Option<[u8; DIGEST_LEN]>,
 }
 
@@ -378,10 +378,10 @@ impl Writer {
     }
 
     fn admit(&mut self, facts: &mut impl Facts) -> Result<Admitted, ClockWriter> {
+        self.seen = None;
         let refused = ClockWriter::RecordRefused;
         let mut bytes = [0; RECORD_MAX];
         let Some((owner, file, len)) = facts.record(&mut bytes) else {
-            self.seen = None;
             return Err(ClockWriter::NoRecord);
         };
         if !owner.sole_writer(self.owner) {
@@ -391,7 +391,6 @@ impl Writer {
             .filter(|len| *len < RECORD_MAX)
             .and_then(|len| WriterRecord::parse(&bytes[..len]))
         else {
-            self.seen = None;
             return Err(refused(RecordRefusal::Malformed));
         };
         self.seen = Some(record.sha256);

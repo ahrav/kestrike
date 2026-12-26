@@ -1241,6 +1241,80 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
 
 const HELP: &str = include_str!("../help/kestrike-soak.txt");
 
+#[test]
+fn the_clock_reading_word_prints_one_line_and_leaves_the_state_directory_unchanged() {
+    let dir = scratch("clock-reading");
+    fs::write(dir.join("mappings"), b"not a mappings record").unwrap();
+    let before = entries(&dir);
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+        .env_clear()
+        .arg("clock-reading")
+        .current_dir(&*dir)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let code = output.status.code();
+    assert!(
+        code == Some(0) || code == Some(1),
+        "exit {code:?}\n{stderr}{stdout}"
+    );
+    assert!(stderr.is_empty(), "{stderr}");
+    let line = stdout
+        .strip_suffix('\n')
+        .unwrap_or_else(|| panic!("the word prints one line and its newline: {stdout:?}"));
+    assert!(!line.contains('\n'), "{stdout:?}");
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    let keys = [
+        "trust=",
+        "reason=",
+        "earliest=",
+        "latest=",
+        "max_uncertainty_ns=",
+        "sample=",
+        "digest=",
+    ];
+    for key in keys {
+        assert!(
+            fields.iter().any(|field| field.starts_with(key)),
+            "{key} missing from {line}"
+        );
+    }
+    match code {
+        Some(0) => {
+            assert!(line.contains("reason=none"), "{line}");
+            assert_eq!(fields.len(), 7, "{line}");
+        }
+        Some(1) => {
+            assert!(line.contains("sub_reason="), "{line}");
+            assert_eq!(fields.len(), 8, "{line}");
+        }
+        _ => unreachable!(),
+    }
+    assert_eq!(entries(&dir), before);
+}
+
+/// When `printed` returns `Unjudged::Undelivered`, `kestrike-soak` reports the write error on standard error and exits with status 3.
+#[test]
+fn a_clock_reading_whose_line_standard_output_refuses_exits_3_and_names_the_refusal() {
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+        .env_clear()
+        .arg("clock-reading")
+        .stdout(full)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
+    assert!(
+        stderr.starts_with("kestrike-soak: standard output:"),
+        "{stderr:?}"
+    );
+}
+
 fn refused_word(quoted: &str) -> String {
     format!(
         "kestrike-soak: the command line holds {quoted}, and it takes --help or -h alone, or --version or -V, or clock-reading alone; the program reads its inputs from the environment, which kestrike-soak --help lists\n"

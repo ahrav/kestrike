@@ -22,7 +22,7 @@ takes one monotonic sample and one reading and judges them by
 names the trust and the reason, the earliest and latest bounds, the
 contract's maximum uncertainty, whether the monotonic sample stood ahead,
 and the daemon digest the reader parsed. Exit status 0 is a reading a warm
-load takes. Exit status 1 is a reading it withholds. The word opens no cache
+load takes. Exit status 1 is a reading under which a warm load that may hold a present expiry pair is refused. The word opens no cache
 device, sends no store request and changes no record. A reading it prints
 ahead of a start is no reading at the start: the start judges its own again.
 

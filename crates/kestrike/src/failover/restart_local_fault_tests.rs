@@ -555,37 +555,3 @@ fn the_same_report_without_the_local_fault_flips_or_reaches_the_fencing_boundary
         assert_eq!(seen.shard, shard_record(ATTEMPTS + 1), "{step:?}: {seen:?}");
     }
 }
-
-#[test]
-fn the_owner_clock_word_touches_neither_the_device_double_nor_the_store_double() {
-    use crate::storage::portable::{Reading, Trust};
-    use crate::storage::{ClockContract, ClockScale};
-    let card = Card::new();
-    let shared = crate::storage::store::sim::Shared::new();
-    let asked = shared.0.borrow().asked();
-    let contract = ClockContract {
-        scale: ClockScale::UtcSmeared,
-        max_uncertainty_ns: 10_000_000,
-        rate_error_ppb: 200_000,
-        provenance: 1,
-    };
-    let reading = Reading {
-        earliest: 1_000,
-        latest: 2_000,
-        trust: Trust::Trusted,
-    };
-    let (status, line) =
-        crate::storage::portable::owner_clock::line(&contract, Some(500), &reading, None);
-    assert_eq!(status, 0, "{line}");
-    assert!(line.contains("trust=trusted reason=none"), "{line}");
-    assert!(
-        card.log.is_empty(),
-        "the word issued a device command: {:?}",
-        card.log
-    );
-    assert_eq!(
-        shared.0.borrow().asked(),
-        asked,
-        "the word sent a store request"
-    );
-}

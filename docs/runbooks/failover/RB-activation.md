@@ -1468,7 +1468,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
        and the reading is no wider than the contract's maximum uncertainty; a synchronized system clock or a
        running daemon alone is not that check.
 
-    The word `clock-reading` of `kestrike-soak` prints the reading that an owner process's own reader takes, which check 12.3 holds (the soak's receipt prints the
+    The word `clock-reading` of `kestrike-soak` prints one reading of a reader that its executable constructs as its own start does, which check 12.3 holds (the soak's receipt prints the
     reader's trust, `clock_trust`, and no bounds). The probe's command of the three reads is the word
     `clock-probe` of the image inspector, `kestrike-inspect clock-probe`, which makes them in one run on one host
     and prints its own reader's reading with its bounds;
@@ -1538,14 +1538,14 @@ blocked for a host that lacks one of the three conditions of its Pass.
     `kestrike-soak` constructs that reader as the soak's start does, waits as that start waits, and judges one
     reading by `Recovery::verdict`. Its line names trusted or not with the reason, the earliest and latest
     bounds, the contract's maximum uncertainty, whether a monotonic sample stood ahead, and the daemon's digest
-    it saw. It exits 0 only where a warm load would take that reading. It opens no device, sends no store
+    it saw. It exits 0 only where a warm load would take that reading. It opens no cache device, sends no store
     request and changes no record. A reading it prints ahead of a start is no reading at the start: the start
-    judges its own again.
+    judges its own again. The word takes no setting: it reads with the paths, the scale, the read attempts, the suspend-bracket limit, the wait and the clock contract of its own executable's start. So it is run from the owner process's own executable, shown by its digest, and from each build its supervisor would start there, by the act that started check 12.2's probe for that owner process: as its user, with its access, in its mount view, and in the time and PID namespaces that check 12.2 states. On x86-64 its line ends `digest=absent`, since the reader there reads no writer's record.
     - Pass: the word exits 0 on each host for each owner process and for each build its supervisor would start
       there, and the line reads trusted, no wider than the contract's maximum uncertainty, behind a monotonic
       sample.
     - Blocked: a run whose exit status is not 0, that a signal ends, or whose line lacks a field; a line that
-      reads untrusted, wider than the contract's maximum uncertainty, or with no monotonic sample ahead.
+      reads untrusted, wider than the contract's maximum uncertainty, or with no monotonic sample ahead; an owner process or a build whose executable has no such word; a run whose executable, user, access, mount view or namespaces are not shown to be the owner's; a run that cannot be made; and the access to a host for the run, which the Required access row marks.
   - 12.4 The one contract: a checkpoint carries no clock contract, and its expiry pairs convert under the
     contract the recovering owner process configures, whose scale attach compares with the scale the owner names
     to its reader alone (ONE-CONTRACT of the warm stage); the segment names no time scale, so that scale is the
@@ -1837,13 +1837,13 @@ blocked for a host that lacks one of the three conditions of its Pass.
   hosts that the read independent of both lists shows. So does a change of a time namespace
   that this step compared: a compared link, the clock daemon's `ns/time` or the starter's
   `ns/time_for_children`, that reads another value at the owner's start than it read at the probe's run; and
-  the owner's own `ns/time`, which the operator reads once the owner's process runs, beside the observation of
-  the owner reader's first reading, where it differs from the link the probe printed. In either
+  the owner's own `ns/time`, which the operator reads once the owner's process runs,
+  where it differs from the link the probe printed. In either
   case the three reads count as blocked and not passed, and the probe makes them again in the owner's time
   namespace. So does a change of the time namespace of a role of step 1, or of how that role is started: it voids step 1's evidence of the time namespace on its host. At the retake the operator compares again the `ns/time` link of each role of step 1 on that host, the supervisor's core, the host agent, each owner process and each standby, each by `readlink` under its process directory, with the link of the host's first process, an absent entry read as step 1 reads one, for this link and for each link this retake reads beside that of the host's first process, and records each link beside that one; a role whose link reads another text, or cannot be read, is not started, and the step reads blocked for its host. A link read from a process that an earlier launch configuration started shows the time namespace that configuration gave it, and none that a changed one gives the role's next process. So where the change alters how a role of step 1 is started, the retake takes step 1's launch evidence for that role again: the operator records the changed launch configuration as the host holds it, and the time namespace that configuration gives the role, by one of two links, each read by `readlink` under its process directory and recorded beside the link of the host's first process: the `ns/time` link of a process of the role that the changed configuration started, or the `ns/time_for_children` link of the process that starts the role under that configuration. The record names which of the two it holds. Where that link reads another text than the link of the host's first process, where neither link can be read, or where the changed configuration cannot be read, the role is not started under it, and the step reads blocked for its host. A record that holds the `ns/time_for_children` link stands only until the role's first process under the changed configuration runs: the operator then reads that process's own `ns/time` link by `readlink` under its process directory, beside the link of the host's first process, and records it, and a link that reads another text, or that cannot be read, takes this step again, and the step reads blocked for its host. A same-host restart of an owner process that the deploy
   gate admits under a `Start` or a `Rollback` of the release that step 11's record names, onto a build that this
   step's record holds for it so, is no change of an input of this rule. The owner reader's own observation for
-  that build is the word `clock-reading` of `kestrike-soak` built from that build, as check 12.3 states it.
+  that build is the word `clock-reading` of that build's own executable, as check 12.3 states it.
   A reading the word prints ahead of a start is no reading at the start: the start judges its own again.
   The signed record stands for the inputs it holds: a change of an input this rule names, made
   behind the signature, wherever it is made, puts each host it bears on outside the record, and a host the
@@ -1872,8 +1872,8 @@ blocked for a host that lacks one of the three conditions of its Pass.
   rate and of each host's suspends, or the maintainers' recorded decision on them: a difference, a
   compared link that reads another text than the record holds, a role of step 1 whose link, or whose starter's link that this reread reads again, reads another text than that of the host's first process and a launch configuration of a role of step 1 that reads otherwise than its retake recorded it among them, or an owner
   process on a listed host that the record does not list, takes this step again, and a value this step owes that
-  cannot be read, a compared link, the link of a role of step 1 or of its starter, or a launch configuration that a retake recorded among them, blocks the signature. At the signature the probe takes the three reads of check 12.2 again, for each distinct set, and each running owner reader's current reading is read there:
-  a read that fails or reads blocked, a read 3 on an AArch64 host that does not end in `writer=admitted`, or a current reading that is untrusted, wider than the contract's maximum uncertainty or unread, blocks the signature. Those reads narrow the time in which a daemon can stop updating its segment, change its status or let a snapshot's void-after instant pass unseen; the warm stage's own reading at each load still decides. The reading
+  cannot be read, a compared link, the link of a role of step 1 or of its starter, or a launch configuration that a retake recorded among them, blocks the signature. At the signature the probe takes the three reads of check 12.2 again, for each distinct set, and the word `clock-reading` is run again there, as check 12.3 states it, for each owner process and each build the record holds:
+  a read that fails or reads blocked, a read 3 on an AArch64 host that does not end in `writer=admitted`, or a run of the word that does not exit 0 or cannot be made, blocks the signature. Those reads narrow the time in which a daemon can stop updating its segment, change its status or let a snapshot's void-after instant pass unseen; the warm stage's own reading at each load still decides. The reading
   of the daemon's writer in machine order of check 12.13 stands from the record at the signature for an x86-64 host: it rests on the daemon executable whose digest the
   record names, and a change of that digest takes it again with the step.
   Step 11's recheck at the same signature, whose first half is made for every change but one that enters at step 12 and whose second half for every change, confirms
@@ -1882,11 +1882,11 @@ blocked for a host that lacks one of the three conditions of its Pass.
   reader's repair, which this reread reads for each owner process's executable. The record covers the daemon
   executable whose digest it names alone.
 
-  The owner reader's own observation is the warm stage's deciding reading: the reading that `recovery_sample`
-  takes from the provider at a load, with the monotonic sample that call takes ahead
-  of it, the two that `Recovery::verdict` judges. A later reading of the same reader, or a sample taken behind
-  the reading, is another observation: it passes nothing of this one, and the record holds how the sample was
-  shown to precede the reading. A retake of this step keeps one reading from the record: the reading of the
+  The owner reader's own observation ahead of a start is the reading the word `clock-reading` takes, with
+  the monotonic sample the word takes ahead of it, the two that `Recovery::verdict` judges. It is not the
+  warm stage's deciding reading, which `recovery_sample` takes at each load with its own sample ahead of
+  it. A sample taken behind a reading passes nothing of check 12.3.
+  A retake of this step keeps one reading from the record: the reading of the
   daemon's writer in machine order rests on the daemon's running executable alone, so a retake for another input
   keeps it where that executable's digest reads as the record holds it, and every other reading is taken
   again. An owner process that already serves on a host a change bears on keeps serving, and the pairs it
@@ -1913,7 +1913,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
     missing, cannot be listed or lists no namespace entry; and, at a retake behind a change of the time namespace of a role of step 1 or of how that role is started, and at the reread at step 13's signature, the `ns/time` link of each role of step 1 on the host, the supervisor's core, the host agent, each owner process and each standby, beside that of the host's first process, or the words that a link could not be read; and, at a retake behind a change of how a role of step 1 is started, that role's changed launch configuration and the time namespace it gives the role, by the `ns/time` link of a process of the role that the changed configuration started or by the `ns/time_for_children` link of the process that starts the role under it, named as the one or the other, beside the link of the host's first process, or the words that neither link, or the configuration, could be read; and, where that record holds the `ns/time_for_children` link, the `ns/time` link of the role's first process under the changed configuration, read once that process runs, beside the link of the host's first process, or the words that it could not be read; and, at the reread at step 13's signature, that launch configuration as read again, beside the retake's record of it, and, where that record holds the `ns/time_for_children` link, that link as read again, beside the link of the host's first process, until the role's first process under the changed configuration has run and its own `ns/time` link is recorded, or the words that it could not be read. Where an entry is absent, each clause of this item records the listings that step 1's rule takes in the links' place.
   - 12.3: each owner reader's own reading behind its construction, for the build that runs and for each build its
     supervisor would start there, with its trust, the cause the reader gives where it is untrusted, its earliest
-    and latest bounds and whether a monotonic sample stood ahead of it, or the words that it cannot be observed, in
+    and latest bounds and whether a monotonic sample stood ahead of it, with the run's exit status, its whole line, the digest of the executable it ran from, and the user, the access, the mount view and the namespaces it ran in, or the words that it cannot be observed, in
     which case the line reads blocked.
   - 12.4: the scale each owner process passes to its reader beside its own contract's scale; the configured clock
     contract of each owner process that writes or can recover a shard; the contract in effect when each retained
