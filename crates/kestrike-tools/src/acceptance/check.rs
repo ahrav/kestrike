@@ -9,7 +9,7 @@
 //! [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels, the JSON reader's limit.
 
 use crate::hit_gate::{Refusal, integer};
-use crate::json::{Integer, Object, Value};
+use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::{self as mf, RecordKind};
 use crate::python::{equal, less, repr, same, str_of, truthy};
 use crate::text::{Text, text};
@@ -170,6 +170,32 @@ fn object_of(value: &Value) -> Option<&Object> {
     }
 }
 
+/// `unpinned` appends `records.<name> takes <pin>` to the refusal for each missing or mismatched
+/// pin, using the expected pin's JSON value.
+fn unpinned(stated: &Value, pins: &Object) -> Text {
+    let mut sentence = Text::from(
+        "the record pins are not the committed frame, statistics, policy and sizing worksheet",
+    );
+    let stated = object_of(stated);
+    let mut joint = ": ";
+    for (name, pin) in pins.iter() {
+        let held = stated.and_then(|stated| stated.get_text(name));
+        if held.is_some_and(|held| equal(held, pin)) {
+            continue;
+        }
+        sentence = text!(
+            sentence,
+            joint,
+            "records.",
+            name,
+            " takes ",
+            json::line(pin)
+        );
+        joint = ", ";
+    }
+    sentence
+}
+
 /// `same_names` holds where `one` and `other` hold the same names, each counted once.
 fn same_names(one: &[&str], other: &[&str]) -> bool {
     one.iter().all(|name| other.contains(name)) && other.iter().all(|name| one.contains(name))
@@ -216,10 +242,9 @@ pub fn check(record: &Value, ctx: &Context) -> Result<(Vec<Text>, Vec<Text>), Re
         pins.insert(kind.name(), mf::pin(&ctx.records, kind)?);
     }
     pins.insert("sizing", word(&ctx.sizing_sha256));
-    refuse(equal(held("records"), &Value::Object(pins)), || {
-        Text::from(
-            "the record pins are not the committed frame, statistics, policy and sizing worksheet",
-        )
+    let stated = held("records");
+    refuse(equal(stated, &Value::Object(pins.clone())), || {
+        unpinned(stated, &pins)
     })?;
     let verdicts = VERDICT.map(|(_, verdict)| verdict);
     need(

@@ -13,21 +13,19 @@ publish = false
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kestrike_lab)"] }
 
-# The tests' TLS server presents a certificate that no trust anchor signs.
-# rustls is the release ureq resolves, with features ureq already enables.
 [target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dev-dependencies]
 kept-threads = { path = "../kept-threads", features = ["test-support"] }
 # `tests/owner_cli.rs` includes `crates/kestrike/src/scratch.rs` by path, so the test target needs `libc` to
 # compile `crates/kestrike/src/bind/local_fs.rs`.
 libc = "0.2.189"
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 
 # The TLS stack is rustls with the ring provider and the bundled webpki-roots
 # trust anchors, through ureq's `rustls` feature; every other ureq feature is
 # off. ureq and hmac are pinned exactly, as the workspace pins its other large
 # third-party trees; sha2 and serde_json take the versions the workspace
-# already declares. `wire`'s `Connect` classification and its
-# one-request-per-send rule rest on ureq 3.5.2's behavior, so a ureq
+# declares. `wire` relies on ureq 3.5.2 for its `Connect`
+# classification, one request per send, and request-reply matching on a kept
+# connection (ureq pools a connection only after consuming all input), so a ureq
 # version change re-reads them. The library builds on 64-bit Linux only,
 # where `kestrike::bind` exists.
 [target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
@@ -35,6 +33,9 @@ base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 hmac = "=0.13.0"
 kestrike = { path = "../kestrike" }
 kept-threads = { path = "../kept-threads" }
+# The tests' TLS server presents a certificate that no trust anchor signs.
+# rustls is the release ureq resolves, with features ureq already enables.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 serde_json = "1.0.140"
 sha2 = "0.11.0"
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }

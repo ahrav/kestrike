@@ -229,11 +229,8 @@ fn a_failed_write_step_reads_as_unwritten_and_an_entry_behind_the_rename_stands(
     }
 }
 
-/// A control of the read-back. Under a creation mask that clears the owner's write bit the writer returns and
-/// leaves an entry of mode 0400, which the local source refuses. The lay reads `Unread`, where a lay that
-/// trusted the writer's return would read `Ok`, and the entry stands for the next lay to refuse.
 #[test]
-fn a_record_laid_under_a_mask_that_clears_an_owner_bit_reads_unread_and_stands() {
+fn a_record_laid_under_a_mask_that_clears_an_owner_bit_reads_back_at_mode_0600_and_stands() {
     in_own_working_directory(|| {
         let mut setup = unlaid();
         let path = setup.state.join("authority");
@@ -241,15 +238,15 @@ fn a_record_laid_under_a_mask_that_clears_an_owner_bit_reads_unread_and_stands()
         // SAFETY: `umask` takes no pointer and cannot fail. `in_own_working_directory` gave this thread file
         // system attributes of its own, so the mask changes for this thread alone.
         let inherited = unsafe { libc::umask(0o277) };
-        let refused = laid(&mut setup.lock, &lay);
+        let first = laid(&mut setup.lock, &lay);
         // SAFETY: as above; the call puts the thread's first mask back.
         unsafe { libc::umask(inherited) };
-        let unreadable = format!("{:?}", Local::Unreadable);
-        assert_eq!(refused, Err(Unlaid::Unread(unreadable.clone())));
-        assert_eq!(entry(&path).2 & 0o7777, 0o400);
+        assert_eq!(first, Ok(()));
+        assert_eq!(entry(&path).2 & 0o7777, 0o600);
         let stood = entry(&path);
         let again = laid(&mut setup.lock, &lay);
-        assert_eq!(again, Err(Unlaid::Standing(unreadable)));
+        let standing = Unlaid::Standing("a record that reads".to_owned());
+        assert_eq!(again, Err(standing));
         assert_eq!(entry(&path), stood);
     });
 }

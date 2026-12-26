@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-settles-behind-every-detach-seventh",
+  "kind": "contract-change",
+  "changed": "The LIMITS of loss-flip-settles-behind-every-detach state what follows where a step is late between its barrier and its detach request: the property fails, since no write of the store orders a later call of the provider; the settle covers a request sent within a tick of its barrier; no code bounds a longer pause; and Reconciler::barred_stands leaves at most one request of the paused batch behind the flip's commit.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-settles-behind-every-detach",
+    "reason": "With the stalled settings of loss-fence-stalled and a step that can also outlast its tick between its barrier and its request, FlipBehindDetaches fails in 22 states, and the other five invariants of Safety hold over the whole graph (8167099 classes of states under the symmetry of the loops), where no reread behind the flip's commit lets a further request out. With the time of the barrier in place of the time of the request, FlipBehindDetaches holds there (7529738 classes), and under the settings of loss-fence-late with the same step (1589964 classes): the other loop's first listing stands a tick and a settle period or more behind the barrier. ZoneLoop::actuate reads its clock once, at entry, and the request takes its one deadline just before its send, so neither ends the pause. The cases of the lane leave this step out."
+  }
+}

@@ -111,15 +111,14 @@ pub(super) fn plant(directory_path: &Path, files: &Object) {
             directory(&path);
         } else if entry.get("link").is_some() {
             symlink(string(entry.get("link")), &path).expect("the link is made");
+        } else if let Some(Value::Integer(mode)) = entry.get("mode") {
+            let mode = mode.to_string().parse().expect("a mode fits a u32");
+            crate::stand_in::executable_mode(&path, entry_bytes(Some(value)), mode);
         } else {
-            let mode = match entry.get("mode") {
-                Some(Value::Integer(mode)) => mode.to_string().parse().expect("a mode fits a u32"),
-                _ => 0o600,
-            };
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .mode(mode)
+                .mode(0o600)
                 .open(&path)
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             file.write_all(&entry_bytes(Some(value)))
@@ -219,7 +218,7 @@ pub(super) fn repository(case: &Path, top: &Path) {
         ][..],
     ] {
         let mut command = Command::new("/usr/bin/git");
-        command
+        crate::git_support::unmaintained(&mut command)
             .arg("-C")
             .arg(top)
             .args(words)
@@ -428,7 +427,18 @@ fn swapped(row: &Object, recorded: &[u8]) -> Vec<u8> {
 pub(super) const BASE: &str = "e2fd2386a1cbab54c08e3cf25c27a15f8b7832f5";
 pub(super) const SCRIPT_BLOB: &str = "6c6ed5860891f8249dce441bfd862da8540253dd";
 const DECLARATION_BLOB: &str = "46d4efd1279c4142d5dbb8fb621af3a5971c9df8";
+/// The Git blob ID of the record, as
+/// `git hash-object crates/kestrike-tools/tests/scan_barriers/replay_recorded.json` prints it from
+/// the repository's top. The record holds each case's name beside the words, files and environment
+/// that the replay runs and the outputs it compares, so the one ID binds a name to its inputs. A
+/// change that states a difference of a case or adds a case states the new ID with it.
+const RECORD_BLOB: &str = "8634433a24732644f80e24abccede4114b084356";
 
+/// The record names the base's script and declaration, counts as many cases as its sources state,
+/// and has the Git blob ID [`RECORD_BLOB`]. A record in which the case `demangler crlf` keeps its
+/// name and its words while its stand-in `crlf` holds the script of `demangler suffix`, or no
+/// longer appends a carriage return to each line, keeps every count and every name and passes the
+/// replay of each case; it has another blob ID.
 #[test]
 fn the_record_names_the_base_s_script_and_declaration_and_counts_its_cases() {
     let text = include_str!("replay_recorded.json");
@@ -460,6 +470,11 @@ fn the_record_names_the_base_s_script_and_declaration_and_counts_its_cases() {
     let cases = array(document().get("cases"));
     assert!(counted > 0);
     assert_eq!(u64::try_from(cases.len()).expect("a count fits"), counted);
+    assert_eq!(
+        blob_id::<Sha1>(text.as_bytes()).to_string(),
+        RECORD_BLOB,
+        "the record's bytes"
+    );
 }
 
 #[test]

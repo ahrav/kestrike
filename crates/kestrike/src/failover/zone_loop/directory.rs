@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use subtle::ConstantTimeEq;
 
 use crate::failover::arbiter::Partition;
-use crate::failover::attachments::InstanceId;
+use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::detect::beat::BeatKey;
 use crate::failover::detect::probe::ProbeKey;
 use crate::failover::planned::RequestKey;
@@ -161,6 +161,12 @@ pub enum SuccessionRefusal {
     Reassigned(Host),
     /// The host names its earlier instance in another zone than in the earlier directory.
     Rezoned(Host),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Follows {
+    Repeats,
+    Succeeds,
 }
 
 impl DerivedKey {
@@ -558,6 +564,14 @@ impl<P> Directory<P> {
             .filter(|entry| entry.placement.zone == self.zone)
     }
 
+    pub fn peers(&self) -> Vec<Peer> {
+        let peer = |entry: &HostEntry| Peer {
+            host: entry.host,
+            instance: entry.instance,
+        };
+        self.hosts.iter().map(peer).collect()
+    }
+
     /// The most hosts of the directory's zone, retired hosts left out, that share one placement partition.
     pub fn largest_partition(&self) -> usize {
         let mut counts = BTreeMap::new();
@@ -593,6 +607,13 @@ impl Directory<ReconcilerProjection> {
                 keys.same_report_key(&held.keys, entry.host)
                     && keys.same_request_key(&held.keys, entry.host)
             })
+    }
+
+    pub fn follows(&self, held: &Self) -> Result<Follows, SuccessionRefusal> {
+        if self.repeats(held) {
+            return Ok(Follows::Repeats);
+        }
+        self.succeeds(held).map(|()| Follows::Succeeds)
     }
 
     pub fn rekeyed(&self, prior: &Self) -> Vec<Host> {

@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
@@ -165,7 +166,8 @@ fn released(chatter: Option<Duration>) {
 
 #[test]
 fn a_released_control_child_detaches_no_thread() {
-    let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")]).unwrap();
+    let child =
+        ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new("release"))]).unwrap();
     drop(HELD.take());
     let outcome = child.finish(Instant::now() + DEADLINE);
     let Outcome::Completed { reports } = outcome else {
@@ -212,7 +214,7 @@ fn prompted() {
 }
 
 fn control(scenario: &str) -> ExactChild {
-    ExactChild::spawn(CONTROL, &[(SCENARIO, scenario)]).unwrap()
+    ExactChild::spawn(CONTROL, &[(SCENARIO, OsStr::new(scenario))]).unwrap()
 }
 
 /// A child that exits zero after its one test passed is credited, with the
@@ -225,6 +227,20 @@ fn a_child_that_passes_its_one_test_is_credited_with_its_reports() {
         panic!("{outcome:?}");
     };
     assert_eq!(reports, [entered(CONTROL), "passing".to_owned()]);
+}
+
+#[test]
+fn the_selected_child_is_credited_even_with_a_conflicting_marker_entry() {
+    let outcome = ExactChild::spawn(
+        CONTROL,
+        &[
+            (SCENARIO, OsStr::new("pass")),
+            (super::MARKER, OsStr::new("")),
+        ],
+    )
+    .unwrap()
+    .finish(Instant::now() + DEADLINE);
+    assert!(credited(CONTROL, &outcome), "{outcome:?}");
 }
 
 /// A child whose one test fails is not credited, although it entered the
@@ -872,7 +888,7 @@ fn childless() -> bool {
 /// that the process has no child.
 fn refused() -> io::Error {
     let before = (open_descriptors(), descriptor_zero(), signals_sent());
-    let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+    let started = ExactChild::spawn(CONTROL, &[(SCENARIO, OsStr::new("pass"))]);
     let after = (open_descriptors(), descriptor_zero(), signals_sent());
     let Err(error) = started else {
         panic!("a start owns a handle that no call of the kernel wrote");
@@ -961,7 +977,7 @@ fn a_start_succeeds_where_the_null_signal_is_refused() {
         );
 
         let before = open_descriptors();
-        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, OsStr::new("pass"))]);
         let started = started.unwrap_or_else(|error| {
             panic!("a start fails where the filter refuses signal 0: {error}")
         });
@@ -1041,7 +1057,7 @@ fn a_start_fails_where_its_wait_returns_success_and_writes_nothing() {
 fn refused_at_its_wait(id: &'static str, mut stalled: ExactChild, kind: io::ErrorKind) {
     {
         let before = (open_descriptors(), signals_sent());
-        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, OsStr::new("pass"))]);
         let Err(error) = started else {
             panic!("a start owns a descriptor through which its wait fails");
         };
@@ -1111,7 +1127,7 @@ fn first_wait_refused(id: &'static str, verdict: u32, kind: io::ErrorKind) {
         let polled = u32::try_from(libc::WEXITED | libc::WNOHANG).unwrap();
         answered_where(libc::SYS_waitid, 3, polled, verdict);
         let before = (open_descriptors(), signals_sent());
-        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, OsStr::new("pass"))]);
         let after = (open_descriptors(), signals_sent());
         let Err(error) = started else {
             panic!("a start whose first wait fails returns a supervisor");
@@ -1196,7 +1212,7 @@ fn a_start_whose_first_wait_fails_reaps_an_exited_child_at_its_handoff() {
             Ok(failure(libc::EPERM))
         });
         let before = (open_descriptors(), signals_sent());
-        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, OsStr::new("pass"))]);
         let after = (open_descriptors(), signals_sent());
         let Err(error) = started else {
             panic!("a start whose first wait fails returns a supervisor");
@@ -1239,6 +1255,10 @@ fn state_of(pid: u32) -> Option<char> {
 }
 
 /// `ended` tests whether `wait` can report the child's exit.
+/// `ended` requires state `Z`, the third field of `stat`, and a thread
+/// count of 1, the twentieth field.
+/// The kernel shows `Z` once the leader thread ends, and a wait reports the
+/// exit once every other thread of the group has ended.
 fn ended(stat: &str) -> bool {
     let Some((_, fields)) = stat.rsplit_once(") ") else {
         return false;
@@ -1290,6 +1310,13 @@ fn unreaped() -> usize {
     UNREAPED.lock().unwrap().len()
 }
 
+/// After `pidfd_send_signal` returns `EPERM`, `finish`,
+/// the drop during unwinding after `kill` panics, and a plain drop each wait [`GRACE`] for a child that keeps running.
+/// Each cleanup leaves that child in [`UNREAPED`].
+/// After each of the `finish` and `kill` cases, the next start reaps the child once it has exited.
+/// After a refused kill, `finish` returns [`Outcome::Stalled`] when the child exits within [`GRACE`].
+/// When `wait4` and `waitid` return `EPERM`, `reap_unreaped` keeps an exited child in [`UNREAPED`].
+/// The calling thread retains the seccomp filters until it exits.
 #[test]
 fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
     let id = "child::tests::a_cleanup_behind_a_refused_kill_returns_inside_its_bound";
@@ -1298,8 +1325,11 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
         answered(&[libc::SYS_pidfd_send_signal], refusal);
         let slack = Duration::from_secs(5);
         let held_as = |scenario: &str| {
-            let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, scenario)])
-                .unwrap_or_else(|error| panic!("a start fails where signals are refused: {error}"));
+            let child =
+                ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new(scenario))])
+                    .unwrap_or_else(|error| {
+                        panic!("a start fails where signals are refused: {error}")
+                    });
             let release = HELD.take().expect("the start made the child's pipe");
             (child, release)
         };
@@ -1442,8 +1472,9 @@ fn a_cleanup_keeps_the_child_that_stands_behind_a_kill_answered_with_no_such_pro
         answered_where(libc::SYS_pidfd_send_signal, 1, kill, gone);
         let slack = Duration::from_secs(5);
         let held_child = || {
-            let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")])
-                .unwrap_or_else(|error| panic!("a start fails behind the filter: {error}"));
+            let child =
+                ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new("release"))])
+                    .unwrap_or_else(|error| panic!("a start fails behind the filter: {error}"));
             let release = HELD.take().expect("the start made the child's pipe");
             (child, release)
         };
@@ -1530,7 +1561,7 @@ fn a_cleanup_whose_sleeps_are_refused_keeps_the_child_that_stands_behind_a_refus
     run(id, DEADLINE, || {
         let held_child = || {
             let late = ["-c", LATE, "sh"];
-            let env = [(SCENARIO, "release")];
+            let env = [(SCENARIO, OsStr::new("release"))];
             let child = ExactChild::spawn_under_through(held, "/bin/sh", &late, CONTROL, &env)
                 .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
             let release = HELD.take().expect("the start made the child's pipe");
@@ -1600,7 +1631,7 @@ fn a_cleanup_whose_sleeps_are_refused_keeps_the_child_that_stands_behind_a_refus
 }
 
 fn prompted_child() -> (ExactChild, io::PipeWriter) {
-    let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "prompted")])
+    let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new("prompted"))])
         .unwrap_or_else(|error| panic!("a start of the prompted child fails: {error}"));
     let prompts = HELD.take().expect("the start made the child's pipe");
     (child, prompts)
@@ -1831,7 +1862,7 @@ fn a_kept_child_the_kernel_released_leaves_the_list_at_a_later_start() {
     run(id, DEADLINE, || {
         let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
         answered(&[libc::SYS_pidfd_send_signal], refusal);
-        let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")])
+        let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new("release"))])
             .unwrap_or_else(|error| panic!("a start fails where signals are refused: {error}"));
         let release = HELD.take().expect("the start made the child's pipe");
         let pid = child.id();
@@ -1880,7 +1911,7 @@ fn a_kept_child_the_kernel_released_leaves_the_list_at_a_later_start() {
             "a later start keeps child {pid}, which the kernel released"
         );
 
-        let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")])
+        let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new("release"))])
             .unwrap_or_else(|error| panic!("a start fails where signals are refused: {error}"));
         let release = HELD.take().expect("the start made the child's pipe");
         let pid = child.id();
@@ -1900,7 +1931,8 @@ fn a_kept_child_the_kernel_released_leaves_the_list_at_a_later_start() {
             (-1, Some(libc::EPERM)),
             "premise: the filter refuses a wait by process ID"
         );
-        let started = ExactChild::spawn_through(starts_nothing, CONTROL, &[(SCENARIO, "pass")]);
+        let started =
+            ExactChild::spawn_through(starts_nothing, CONTROL, &[(SCENARIO, OsStr::new("pass"))]);
         assert_eq!(
             started.err().map(|error| error.to_string()),
             Some("the case starts no child".to_owned())
@@ -1942,7 +1974,7 @@ fn a_kept_child_stopped_under_the_callers_trace_stays_in_the_list() {
     run(id, DEADLINE, || {
         let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
         answered(&[libc::SYS_pidfd_send_signal], refusal);
-        let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")])
+        let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new("release"))])
             .unwrap_or_else(|error| panic!("a start fails where signals are refused: {error}"));
         let release = HELD.take().expect("the start made the child's pipe");
         let pid = child.id();
@@ -1971,7 +2003,7 @@ fn a_kept_child_stopped_under_the_callers_trace_stays_in_the_list() {
             (done, io::Error::last_os_error())
         };
         let later_start = || {
-            ExactChild::spawn_through(starts_nothing, CONTROL, &[(SCENARIO, "pass")])
+            ExactChild::spawn_through(starts_nothing, CONTROL, &[(SCENARIO, OsStr::new("pass"))])
                 .err()
                 .map(|error| error.to_string())
         };
@@ -2037,7 +2069,7 @@ fn a_child_the_kernel_reaps_inside_the_grace_ends_the_cleanup() {
             "premise: the case ignores `SIGCHLD`: {}",
             io::Error::last_os_error()
         );
-        let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")])
+        let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new("release"))])
             .unwrap_or_else(|error| panic!("a start fails where signals are refused: {error}"));
         let release = HELD.take().expect("the start made the child's pipe");
         let pid = child.id();
@@ -2243,8 +2275,9 @@ fn a_term_request_ends_a_running_child_and_a_settled_supervisor_sends_none() {
         );
         assert!(ended, "{outcome:?}");
 
-        let mut reaped = ExactChild::spawn_through(exited, CONTROL, &[(SCENARIO, "pass")])
-            .expect("premise: the control child starts");
+        let mut reaped =
+            ExactChild::spawn_through(exited, CONTROL, &[(SCENARIO, OsStr::new("pass"))])
+                .expect("premise: the control child starts");
         let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
         answered(&[libc::SYS_pidfd_send_signal], refusal);
         let told = std::iter::from_fn(|| reaped.next_report(until)).any(|line| line == "passing");
@@ -2260,7 +2293,8 @@ fn a_term_request_ends_a_running_child_and_a_settled_supervisor_sends_none() {
 
 #[test]
 fn a_wait_through_a_descriptor_leaves_the_exit_status() {
-    let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")]).unwrap();
+    let child =
+        ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new("release"))]).unwrap();
     drop(HELD.take());
     let fd = descriptor(&child).as_raw_fd();
     exits(child.id());
@@ -3585,7 +3619,7 @@ fn forged_start(
             answered(POLLS, refusal);
         }
 
-        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, OsStr::new("pass"))]);
         assert_eq!(
             attended.ended(),
             Ok(()),
@@ -3882,6 +3916,7 @@ fn an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper() 
         let detached = detaches();
         let ended = AtomicBool::new(false);
         let guard = Stopping(&ended);
+        let raised = std::cell::Cell::new(None);
         let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             interrupting(
                 SLEEPS,
@@ -3892,10 +3927,12 @@ fn an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper() 
                     while INTERRUPTS.load(Ordering::SeqCst) == 0 && Instant::now() < until {
                         std::thread::sleep(Duration::from_millis(1));
                     }
+                    raised.set(Some(Instant::now()));
                     std::panic::resume_unwind(Box::new("the target's own panic"))
                 },
             )
         }));
+        let unwound = raised.get().map(|raised| raised.elapsed());
         let ended = ended.load(Ordering::SeqCst);
         let detached = detaches() - detached;
         let until = Instant::now() + Duration::from_secs(1);
@@ -3913,6 +3950,10 @@ fn an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper() 
             "premise: the sender signals the target ahead of the panic"
         );
         assert!(ended, "the sender ended ahead of the panic");
+        assert!(
+            unwound.is_some_and(|unwound| unwound < REAP / 4),
+            "the panic left the helper {unwound:?} after the target raised it"
+        );
         assert_eq!(detached, 0, "the unwind detached no thread");
         assert!(before.is_some(), "premise: the case lists its threads");
         assert_eq!(
@@ -4137,12 +4178,13 @@ fn a_launch_keeps_the_child_whose_reap_behind_a_setup_error_fails() {
                 continued()
             })
         });
+        let sent = signals_sent();
         let mut missing = Launch::of("/kept-threads/no/such/program");
         assert_eq!(refusal(&mut missing), os(libc::ENOENT));
         assert_eq!(
-            unreaped(),
-            1,
-            "a launch whose reap failed left its child to no later wait"
+            (unreaped(), signals_sent()),
+            (1, sent),
+            "a launch whose reap failed inside its deadline left its child to no later wait, or signalled it"
         );
         let until = Instant::now() + REAP;
         while unreaped() > 0 {
@@ -4159,6 +4201,154 @@ fn a_launch_keeps_the_child_whose_reap_behind_a_setup_error_fails() {
             "a later sweep left the child whose reap failed unreaped"
         );
     });
+}
+
+const BOUND: Duration = Duration::from_secs(3);
+
+/// `Late` selects the call whose error response [`failing_wait`] delays by
+/// at least [`BOUND`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Late {
+    /// The first poll after the launch's first wait.
+    Poll,
+    /// The launch's second wait.
+    Wait,
+}
+
+/// `Script` holds the launch's count of polling waits, whether its first
+/// poll after its first wait arrived, and the arrival time of the late call.
+type Script = (AtomicUsize, AtomicBool, std::sync::OnceLock<Instant>);
+
+/// `failing_wait` installs a listener on the calling thread. The listener
+/// holds the child's first `exit_group` until the returned sender is
+/// dropped. It answers the launch's first poll after its first wait with
+/// `EINTR` and the launch's second wait with `EPERM`. It sends the error
+/// response of the call `late` selects at least [`BOUND`] after that call
+/// arrives.
+fn failing_wait(
+    id: &str,
+    late: Option<Late>,
+) -> (Attended, Arc<Script>, std::sync::mpsc::Sender<()>) {
+    let this = caller().cast_unsigned();
+    let polling = u32::try_from(libc::WEXITED | libc::WNOHANG).unwrap();
+    let wait: &[Arg] = &[Arg::Low {
+        index: 3,
+        word: polling,
+    }];
+    let mut reported: Vec<Reported<'_>> =
+        vec![(libc::SYS_exit_group, &[]), (libc::SYS_waitid, wait)];
+    reported.extend(POLLS.iter().map(|call| (*call, &[][..])));
+    let mut filter = reporting(&reported);
+    let (returned, returns) = std::sync::mpsc::channel::<()>();
+    let script: Arc<Script> = Arc::default();
+    let seen = Arc::clone(&script);
+    let (mut exit, mut held) = (None::<u64>, None::<(u64, Instant, libc::c_int)>);
+    let mut exited = false;
+    let attended = serving(
+        id,
+        || listener(&mut filter),
+        move |listener, notice| {
+            let (waits, interrupted, arrived) = &*seen;
+            let Some(notice) = notice else {
+                if let Some((id, _, errno)) = held.take_if(|(_, since, _)| since.elapsed() >= BOUND)
+                {
+                    let mut answer = libc::seccomp_notif_resp {
+                        id,
+                        ..failure(errno)
+                    };
+                    sent(listener, &mut answer)?;
+                }
+                let over = returns.try_recv() == Err(std::sync::mpsc::TryRecvError::Disconnected);
+                if let Some(id) = exit.take_if(|_| over) {
+                    sent(
+                        listener,
+                        &mut libc::seccomp_notif_resp { id, ..continued() },
+                    )?;
+                }
+                return Ok(None);
+            };
+            let call = libc::c_long::from(notice.data.nr);
+            if notice.pid != this {
+                let first = call == libc::SYS_exit_group && !std::mem::replace(&mut exited, true);
+                exit = first.then_some(notice.id).or(exit);
+                return Ok((!first).then(continued));
+            }
+            let failed = if call == libc::SYS_waitid {
+                (waits.fetch_add(1, Ordering::SeqCst) == 1).then_some((Late::Wait, libc::EPERM))
+            } else {
+                let first = POLLS.contains(&call)
+                    && waits.load(Ordering::SeqCst) == 1
+                    && !interrupted.swap(true, Ordering::SeqCst);
+                first.then_some((Late::Poll, libc::EINTR))
+            };
+            let Some((kind, errno)) = failed else {
+                return Ok(Some(continued()));
+            };
+            if late != Some(kind) {
+                return Ok(Some(failure(errno)));
+            }
+            let now = Instant::now();
+            let _ = arrived.set(now);
+            held = Some((notice.id, now, errno));
+            Ok(None)
+        },
+    );
+    (attended, script, returned)
+}
+
+fn kills_at_a_wait_that_fails_past_the_bound(id: &'static str, late: Late) {
+    run(id, DEADLINE, move || {
+        let before = (open_descriptors(), signals_sent());
+        let (attended, script, returned) = failing_wait(id, Some(late));
+        let began = Instant::now();
+        let launched = Launch::of("/kept-threads/no/such/program").spawn_within(BOUND);
+        let took = began.elapsed();
+        let (waits, interrupted, arrived) = &*script;
+        let scripted = (
+            waits.load(Ordering::SeqCst),
+            interrupted.load(Ordering::SeqCst),
+            arrived.get().map(|arrived| arrived.duration_since(began)),
+        );
+        drop(returned);
+        let refused = launched.map(|_| ()).map_err(|error| error.raw_os_error());
+        assert_eq!(refused, Err(Some(libc::ENOENT)));
+        assert!(
+            scripted.0 >= 2
+                && scripted.1
+                && scripted.2.is_some_and(|arrived| arrived < BOUND)
+                && took >= BOUND,
+            "premise: the launch's second wait fails past the bound, behind a call answered late \
+             that began inside it ({late:?}): {scripted:?} in {took:?}"
+        );
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            (open_descriptors(), signals_sent(), unreaped()),
+            (before.0, before.1 + 1, 0),
+            "the launch sent the child whose wait failed past the bound other than one `SIGKILL`, \
+             or kept it"
+        );
+        assert!(childless(), "the launch left the child it killed unreaped");
+    });
+}
+
+#[test]
+fn a_launch_whose_wait_fails_past_its_bound_behind_an_interrupted_poll_kills_its_child() {
+    kills_at_a_wait_that_fails_past_the_bound(
+        "child::tests::\
+         a_launch_whose_wait_fails_past_its_bound_behind_an_interrupted_poll_kills_its_child",
+        Late::Poll,
+    );
+}
+
+/// With `Late::Wait`, [`failing_wait`] holds the second wait's `EPERM`
+/// response for at least [`BOUND`] from arrival.
+#[test]
+fn a_launch_whose_wait_begins_inside_its_bound_and_fails_past_it_kills_its_child() {
+    kills_at_a_wait_that_fails_past_the_bound(
+        "child::tests::\
+         a_launch_whose_wait_begins_inside_its_bound_and_fails_past_it_kills_its_child",
+        Late::Wait,
+    );
 }
 
 #[test]
@@ -4320,7 +4510,8 @@ enum Identity {
     Taken,
     /// At the point where `Closed` closes the descriptor, the other
     /// supervisor kills and reaps its child and keeps the descriptor
-    /// open. A wait through the descriptor returns `ECHILD`.
+    /// open. A wait through the descriptor returns `ECHILD`. The listener
+    /// answers `PIDFD_GET_INFO` with `EINVAL`.
     Reaped,
 }
 
@@ -4466,7 +4657,7 @@ fn misnamed_start(id: &'static str, refused_poll: bool, identity: Identity) {
             Ok(Some(continued()))
         };
         let attended = serving(id, || listener(&mut filter), serve);
-        let unwritten = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")])
+        let unwritten = ExactChild::spawn(CONTROL, &[(SCENARIO, OsStr::new("pass"))])
             .unwrap_or_else(|error| panic!("a start whose descriptor word stands fails: {error}"))
             .finish(Instant::now() + DEADLINE);
         assert!(
@@ -4485,7 +4676,7 @@ fn misnamed_start(id: &'static str, refused_poll: bool, identity: Identity) {
                 "premise: the filter refuses the case's `ppoll`"
             );
         }
-        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, OsStr::new("pass"))]);
         assert_eq!(attended.ended(), Ok(()));
         let Err(error) = started else {
             panic!("a start owns descriptor {held}, which another supervisor owns");
@@ -4859,8 +5050,9 @@ impl Cleanup {
 /// later sweep reaps the child after it exits.
 fn stands_past_the_grace(id: &'static str, cleanup: Cleanup, hold: Duration) {
     run(id, DEADLINE, move || {
-        let mut child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "silent")])
-            .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
+        let mut child =
+            ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new("silent"))])
+                .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
         let release = HELD.take().expect("the start made the child's pipe");
         let until = Instant::now() + REAP;
         let silencing =
@@ -5023,8 +5215,9 @@ fn a_drop_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child() {
 fn a_finish_waits_no_more_once_its_sleep_behind_an_accepted_kill_ends_past_the_grace() {
     let id = "child::tests::a_finish_waits_no_more_once_its_sleep_behind_an_accepted_kill_ends_past_the_grace";
     run(id, DEADLINE, || {
-        let mut child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "silent")])
-            .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
+        let mut child =
+            ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, OsStr::new("silent"))])
+                .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
         let release = HELD.take().expect("the start made the child's pipe");
         let until = Instant::now() + REAP;
         let silencing =
@@ -6810,3 +7003,35 @@ fn a_sweep_keeps_the_child_whose_wait_returns_a_value_below_the_error_numbers() 
 mod clock;
 #[path = "descriptor_tests.rs"]
 mod descriptor;
+
+#[test]
+fn a_marked_process_selects_one_case_by_its_own_arguments() {
+    let held = |args: &[&str]| super::selects_one(args.iter().map(std::ffi::OsString::from));
+    assert!(held(&[
+        "--exact",
+        "a::case",
+        "--test-threads=1",
+        "--nocapture"
+    ]));
+    assert!(held(&[
+        "--exact",
+        "a::case",
+        "--include-ignored",
+        "--test-threads=1",
+        "--nocapture"
+    ]));
+    let refused: [&[&str]; 9] = [
+        &[],
+        &["a::case"],
+        &["--exact", "a::case"],
+        &["a::case", "--test-threads=1"],
+        &["--exact", "--test-threads=1"],
+        &["--exact", "a::case", "b::case", "--test-threads=1"],
+        &["--exact", "a::case", "--test-threads=2"],
+        &["--exact", "a::case", "--test-threads=1", "--skip", "b"],
+        &["--exact", "a::case", "--test-threads=1", "--ignored"],
+    ];
+    for args in refused {
+        assert!(!held(args), "{args:?}");
+    }
+}

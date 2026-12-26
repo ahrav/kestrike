@@ -7,7 +7,6 @@
 //! The `measure-tape tape` command must reproduce `tape.jsonl` byte for byte for `workload.json` at
 //! seed 6.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -16,6 +15,7 @@ use std::process::{Command, Output, Stdio};
 use kestrike_tools::measure::reader::{Value, parse};
 use kestrike_tools::measure::workload::Workload;
 use kestrike_tools::python::hexdigest;
+use kestrike_tools::rust_text;
 use kestrike_tools::rust_tokens::{self, Bracket, Kind};
 
 use crate::paths::tests::Scratch;
@@ -34,6 +34,8 @@ const ROOTS: [&str; 2] = ["measure_judge.rs", "measure_tape.rs"];
 const TAPE: &str = "crates/kestrike-tools/src/measure/tape.rs";
 const MODULE: &str = "crates/kestrike-tools/src/measure/mod.rs";
 const LIB: &str = "crates/kestrike-tools/src/lib.rs";
+const MAIN: &str = "crates/kestrike-tools/src/main.rs";
+const MANIFEST: &str = "crates/kestrike-tools/Cargo.toml";
 const TOOLS: &str = "crates/kestrike-tools/src/tools/mod.rs";
 const LIST: &str = "OUT_DIR/tools.rs";
 const INCLUDED: &str = "(concat!(env!(\"OUT_DIR\"), \"/tools.rs\"))";
@@ -158,16 +160,28 @@ impl Bench {
 
 impl Drop for Bench {
     fn drop(&mut self) {
-        let removed = fs::read_dir(self.path()).and_then(|entries| {
-            for entry in entries {
-                fs::remove_file(entry?.path())?;
-            }
-            fs::remove_dir(self.path())
-        });
+        let removed = fs::remove_dir_all(self.path());
         if !std::thread::panicking() {
             removed.expect("the scratch directory is removed");
         }
     }
+}
+
+#[test]
+fn a_bench_dropped_by_a_failing_case_removes_the_directories_that_case_made() {
+    let bench = Bench::new();
+    let made = bench.path().to_path_buf();
+    fs::create_dir(made.join("room")).expect("the directory is made");
+    planted(&made.join("room/stage"), b"staged");
+    let failed = std::thread::spawn(move || {
+        let _held = bench;
+        panic!("a failing assertion of the case");
+    })
+    .join();
+    assert!(failed.is_err(), "the case fails");
+    let left = fs::symlink_metadata(&made).err().map(|error| error.kind());
+    let gone = Some(std::io::ErrorKind::NotFound);
+    assert_eq!(left, gone, "{made:?} stands behind the failed case");
 }
 
 fn integer(value: &Value) -> u64 {
@@ -434,7 +448,7 @@ fn a_refused_workload_path_prints_escaped_on_one_line() {
     assert!(text.contains("absent\\nname.json"), "{text}");
 }
 
-fn unread_pipe() -> std::io::PipeWriter {
+pub(crate) fn unread_pipe() -> std::io::PipeWriter {
     use std::os::fd::AsRawFd;
     use std::time::{Duration, Instant};
     let (reader, writer) = std::io::pipe().expect("the pipe is made");
@@ -483,7 +497,7 @@ fn fifo(scratch: &Path, name: &str) -> PathBuf {
     fifo
 }
 
-struct Opens(fs::File, u32);
+pub(crate) struct Opens(fs::File, u32);
 
 /// `opens_in` counts the `IN_OPEN` records in `events`, the bytes of one read of an inotify
 /// queue. It returns `Err` when a record's mask includes `IN_Q_OVERFLOW`: dropped events
@@ -520,7 +534,7 @@ fn unavailable(error: &std::io::Error) -> bool {
         .is_some_and(|code| codes.contains(&code))
 }
 
-fn held(case: &str, watch: std::io::Result<Opens>) -> Option<Opens> {
+pub(crate) fn held(case: &str, watch: std::io::Result<Opens>) -> Option<Opens> {
     match watch {
         Ok(opens) => Some(opens),
         Err(error) if unavailable(&error) => {
@@ -536,7 +550,7 @@ impl Opens {
         Opens::of(path, libc::IN_OPEN)
     }
 
-    fn of(path: &Path, mask: u32) -> std::io::Result<Opens> {
+    pub(crate) fn of(path: &Path, mask: u32) -> std::io::Result<Opens> {
         use std::os::fd::{AsRawFd, FromRawFd};
         let name = std::ffi::CString::new(path.to_str().expect("UTF-8")).expect("no NUL byte");
         // SAFETY: the call takes flags alone and returns a new descriptor or -1.
@@ -556,7 +570,7 @@ impl Opens {
 
     /// `taken` drains the queue and returns the number of events whose masks share at least one
     /// bit with the watch mask.
-    fn taken(&mut self) -> usize {
+    pub(crate) fn taken(&mut self) -> usize {
         use std::io::Read;
         let (mut events, mut opens) = ([0_u8; 4096], 0);
         loop {
@@ -960,10 +974,8 @@ fn unlinked(path: &Path, directory: bool) -> Result<(), String> {
         (true, _) => Err(format!("{} is a symbolic link", path.display())),
         (false, true) if kind.is_dir() => Ok(()),
         (false, false) if kind.is_file() => Ok(()),
-        _ => Err(format!(
-            "{} is no regular file or directory",
-            path.display()
-        )),
+        (false, true) => Err(format!("{} is no directory", path.display())),
+        (false, false) => Err(format!("{} is no regular file", path.display())),
     }
 }
 
@@ -998,15 +1010,16 @@ fn walked_name(package: &Path, path: &Path) -> Result<String, String> {
     Ok(format!("crates/kestrike-tools/{inside}"))
 }
 
-/// Each pair contains a walked path and its checkout-relative name. A source file's name ends in
-/// `.rs` in any ASCII letter case: a directory that folds case resolves a `mod` line to such a
-/// file.
+/// `source_named` also accepts `.rſ` and `.Rſ` because `ſ` uppercases to `S`.
+fn source_named(name: &str) -> bool {
+    name.to_uppercase().ends_with(".RS")
+}
+
 fn sources(package: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     let mut files = Vec::new();
     for path in walked(&package.join("src"))? {
         let name = walked_name(package, &path)?;
-        let suffix = name.as_bytes().last_chunk::<3>();
-        if suffix.is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".rs")) {
+        if source_named(&name) {
             files.push((path, name));
         }
     }
@@ -1035,8 +1048,11 @@ fn sealed_in(dir: &Path) -> Result<Vec<String>, String> {
         if !kind.is_file() {
             return Err(format!("{name} is no regular file"));
         }
-        if name.starts_with('.') || !name.ends_with(".rs") {
+        if name.starts_with('.') || !source_named(&name) {
             continue;
+        }
+        if !name.ends_with(".rs") {
+            return Err(format!("{name} ends in .rs in another letter case"));
         }
         if !name.ends_with("_tests.rs") {
             paths.push(format!("crates/kestrike-tools/src/measure/{name}"));
@@ -1065,9 +1081,151 @@ fn listed_path(root: &str) -> String {
     format!("[path = {path:?}]")
 }
 
-/// `tools/mod.rs` includes the generated list, whose `path` attributes bind the module
-/// declarations to the files in `ROOTS`.
-fn modules_above<'a>(path: &str, lib: &'a str, tools: &'a str, list: &'a str) -> Vec<Above<'a>> {
+#[derive(Clone, Copy, Default)]
+struct Tree<'a> {
+    lib: &'a str,
+    main: &'a str,
+    module: &'a str,
+    tools: &'a str,
+    list: &'a str,
+}
+
+/// `Texts` owns the texts of `LIB`, `MAIN`, `MODULE` and `TOOLS`. The caller supplies the
+/// generated list to `Texts::tree`.
+struct Texts {
+    lib: String,
+    main: String,
+    module: String,
+    tools: String,
+}
+
+impl Texts {
+    fn read(top: &Path) -> Result<Texts, String> {
+        rooted(&sealed_text(top, MANIFEST))?;
+        discovered(&top.join("crates/kestrike-tools/src"))?;
+        let [lib, main, module, tools] =
+            [LIB, MAIN, MODULE, TOOLS].map(|path| sealed_text(top, path));
+        Ok(Texts {
+            lib,
+            main,
+            module,
+            tools,
+        })
+    }
+
+    fn tree<'a>(&'a self, list: &'a str) -> Tree<'a> {
+        Tree {
+            lib: &self.lib,
+            main: &self.main,
+            module: &self.module,
+            tools: &self.tools,
+            list,
+        }
+    }
+}
+
+/// `rooted` checks the crate-root paths declared in the manifest `text`.
+fn rooted(text: &str) -> Result<(), String> {
+    let refusal = |reason: String| format!("{MANIFEST}: {reason}");
+    let document = toml::de::DeTable::parse(text).map_err(|error| refusal(error.to_string()))?;
+    let document = document.get_ref();
+    let package = document
+        .get("package")
+        .and_then(|package| package.get_ref().as_table())
+        .ok_or_else(|| refusal("package is no table".to_owned()))?;
+    let own = package.get("name").and_then(|name| name.get_ref().as_str());
+    let own = own.ok_or_else(|| refusal("package.name is no string".to_owned()))?;
+    let mut named = Vec::new();
+    if let Some(lib) = document.get("lib") {
+        let lib = lib.get_ref().as_table();
+        let lib = lib.ok_or_else(|| refusal("lib is no table".to_owned()))?;
+        named.extend(lib.get("path").map(|path| ("lib", path.get_ref())));
+    }
+    for kind in ["bin", "example", "test", "bench"] {
+        let Some(targets) = document.get(kind) else {
+            continue;
+        };
+        let unread = || refusal(format!("{kind} is no array of tables"));
+        for target in targets.get_ref().as_array().ok_or_else(unread)?.iter() {
+            let target = target.get_ref().as_table().ok_or_else(unread)?;
+            if let Some(path) = target.get("path") {
+                named.push((kind, path.get_ref()));
+                continue;
+            }
+            let name = target.get("name").and_then(|name| name.get_ref().as_str());
+            let inferred = match kind {
+                "bin" => name != Some(own),
+                "bench" => name == Some("bench"),
+                _ => false,
+            };
+            if inferred {
+                let name = name.map_or("no name".to_owned(), |name| format!("the name {name:?}"));
+                return Err(refusal(format!("{kind} gives {name} and no path")));
+            }
+        }
+    }
+    let build = package.get("build");
+    let build = build.map(|build| ("package.build", build.get_ref()));
+    named.extend(build.filter(|(_, build)| !build.is_bool()));
+    for (kind, path) in named {
+        let path = path
+            .as_str()
+            .ok_or_else(|| refusal(format!("{kind} names a root by no string")))?;
+        if kind == "lib" {
+            if path != "src/lib.rs" {
+                return Err(refusal(format!(
+                    "lib names the root {path:?} in place of \"src/lib.rs\""
+                )));
+            }
+            continue;
+        }
+        let parts: Vec<&str> = path.split('/').collect();
+        if parts.iter().any(|part| matches!(*part, "" | "." | "..")) {
+            return Err(refusal(format!(
+                "{kind} names the root {path:?}, which is no path of plain names"
+            )));
+        }
+        if parts[0].to_uppercase() == "SRC" && (kind, path) != ("bin", "src/main.rs") {
+            return Err(refusal(format!("{kind} names the root {path:?} under src")));
+        }
+    }
+    Ok(())
+}
+
+/// By default, Cargo takes each `.rs` file of `src/bin`, and each `main.rs` one directory below
+/// it, as the crate root of a binary.
+fn discovered(src: &Path) -> Result<(), String> {
+    let held = |reason: String| format!("crates/kestrike-tools/src: {reason}");
+    for entry in fs::read_dir(src).map_err(|error| held(error.to_string()))? {
+        let name = entry.map_err(|error| held(error.to_string()))?.file_name();
+        let name = name
+            .into_string()
+            .map_err(|name| held(format!("{name:?} is no UTF-8 name")))?;
+        if name.to_uppercase() == "BIN" {
+            return Err(held(format!(
+                "the entry {name:?} stands where Cargo finds the roots of binaries"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `modules_above` returns the texts above the sealed file at `path`, `src/lib.rs` first.
+///
+/// For `src/measure/mod.rs` the list holds `src/lib.rs` with the edge `mod measure;`. For
+/// `src/measure/<stem>.rs` with another stem the list also holds `src/measure/mod.rs` with the
+/// edge `mod <stem>;`: rustc resolves a bare macro call in `<stem>.rs` through the
+/// `macro_rules!` definitions ahead of that declaration. For a tool root the list holds
+/// `src/lib.rs` with the edge `mod tools;`, `src/tools/mod.rs` with its `include!` of the
+/// generated list, and the generated list with the root's declaration. The `path` attributes of
+/// the generated list bind its module declarations to the files in `ROOTS`.
+///
+/// # Errors
+///
+/// `modules_above` returns an error unless `path` names a tool root or
+/// `crates/kestrike-tools/src/measure/<stem>.rs` with a nonempty `<stem>` free of `/`.
+fn modules_above<'a>(path: &str, tree: &Tree<'a>) -> Result<Vec<Above<'a>>, String> {
+    above::loads(tree.main).map_err(|refusal| format!("{MAIN}: {refusal}"))?;
     let above = |path, text, edge: &[&str], whole| Above {
         path,
         text,
@@ -1075,18 +1233,24 @@ fn modules_above<'a>(path: &str, lib: &'a str, tools: &'a str, list: &'a str) ->
         whole,
     };
     let child = |name| ["mod", name, ";"];
-    match tool_root(path) {
-        Some(root) => {
-            let (attribute, stem) = (listed_path(root), root.trim_end_matches(".rs"));
-            let declared = ["#", attribute.as_str(), "pub", "mod", stem, ";"];
-            vec![
-                above(LIB, lib, &child("tools"), false),
-                above(TOOLS, tools, &["include", "!", INCLUDED], true),
-                above(LIST, list, &declared, true),
-            ]
-        }
-        None => vec![above(LIB, lib, &child("measure"), false)],
+    if let Some(root) = tool_root(path) {
+        let (attribute, stem) = (listed_path(root), root.trim_end_matches(".rs"));
+        let declared = ["#", attribute.as_str(), "pub", "mod", stem, ";"];
+        let mut texts = vec![above(LIB, tree.lib, &child("tools"), false)];
+        texts.push(above(TOOLS, tree.tools, &["include", "!", INCLUDED], true));
+        texts.push(above(LIST, tree.list, &declared, true));
+        return Ok(texts);
     }
+    let stem = path
+        .strip_prefix("crates/kestrike-tools/src/measure/")
+        .and_then(|name| name.strip_suffix(".rs"))
+        .filter(|stem| !stem.is_empty() && !stem.contains('/'))
+        .ok_or_else(|| format!("{path} is no sealed file's path"))?;
+    let mut texts = vec![above(LIB, tree.lib, &child("measure"), false)];
+    if stem != "mod" {
+        texts.push(above(MODULE, tree.module, &child(stem), false));
+    }
+    Ok(texts)
 }
 
 const KEYWORDS: [&str; 22] = [
@@ -1094,7 +1258,9 @@ const KEYWORDS: [&str; 22] = [
     "match", "move", "mut", "pub", "ref", "return", "static", "use", "where", "while",
 ];
 
-/// `MACROS` lists the `std` macros and the module's `accessors` macro that `scan` permits by name.
+/// `MACROS` lists the macro names `scan` permits in bare calls: `std` macros and `accessors`.
+/// `scan` permits a bare `accessors` call only in the textual scope of the `src/measure/mod.rs`
+/// definition or behind the file's own copy of `ACCESSORS`.
 #[rustfmt::skip]
 const MACROS: [&str; 21] = [
     "accessors", "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq",
@@ -1111,13 +1277,25 @@ const ACCESSORS: &str = "macro_rules! accessors {
 }
 ";
 
+fn defined(
+    text: &str,
+    entries: &[rust_tokens::Entry],
+    tops: &[usize],
+) -> Option<(std::ops::Range<usize>, usize)> {
+    let start = text.find(ACCESSORS)?;
+    let place = tops
+        .iter()
+        .position(|at| entries[*at].range().start == start)?;
+    above::begins(text, entries, tops, place, "macro_rules ! accessors").ok()?;
+    Some((start..start + ACCESSORS.len(), entries[tops[place]].line()))
+}
+
 /// The seal's cases read the tokens of the sealed files through `scan`, the impl headers of the
 /// crate's other source files through `impls::outside`, and each Rust file under the package's
 /// `src` through `above::macro_use`.
 /// `scan` admits a path whose root is in `names::ROOTS` or is a name the file binds.
 /// `scan` counts a type parameter as bound from its list to the end of its item, items nested in
 /// that item included, although Rust resolves the parameter's name afresh inside a nested item.
-/// `scan` refuses a call of a macro that `above::shadows` finds in the file's textual scope.
 /// A file of the module can share a tool root's file name, so `scan` classes the sealed file by
 /// its checkout-relative `path`.
 fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Result<(), String> {
@@ -1127,7 +1305,8 @@ fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Resu
     let shadows = above::shadows(above)?;
     let tokens = above::lexed(text)?;
     let entries = tokens.entries();
-    if let Some(line) = above::conditional(text, entries, &above::top_level(entries)) {
+    let tops = above::top_level(entries);
+    if let Some(line) = above::conditional(text, entries, &tops) {
         return Err(format!("{file}: line {line} holds an inner cfg attribute"));
     }
     let admitted: Vec<&str> = MACROS.into_iter().chain(["cfg"]).collect();
@@ -1136,13 +1315,21 @@ fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Resu
     if text.matches(ACCESSORS).count() > usize::from(file == "mod.rs") {
         return Err("the accessors macro stands once, in mod.rs".to_owned());
     }
-    let held = text
-        .find(ACCESSORS)
-        .map(|start| start..start + ACCESSORS.len());
+    let copy = defined(text, entries, &tops).map(|(copy, _)| copy);
     let held = |index: usize| {
         let start = entries[index].range().start;
-        held.as_ref().is_some_and(|held| held.contains(&start))
+        copy.as_ref().is_some_and(|held| held.contains(&start))
     };
+    let module = above.iter().find(|text_above| text_above.path == MODULE);
+    let module_line = module.and_then(|module| {
+        let tokens = above::lexed(module.text).ok()?;
+        let entries = tokens.entries();
+        defined(module.text, entries, &above::top_level(entries)).map(|(_, line)| line)
+    });
+    let own = |shadow: &above::Shadow<'_>| {
+        shadow.name == "accessors" && shadow.path == MODULE && Some(shadow.line) == module_line
+    };
+    let declared_behind = shadows.iter().any(own);
     let places: HashMap<(Option<usize>, usize), usize> = entries
         .iter()
         .enumerate()
@@ -1209,9 +1396,11 @@ fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Resu
             && word(after) == "!"
             && step(after, 1)
                 .is_some_and(|next| matches!(entries[next].kind(), Kind::Group { .. }));
-        if called
-            && word(before) != "::"
-            && let Some(shadow) = shadows.iter().find(|shadow| shadow.name == word(at))
+        let bare = called && word(before) != "::";
+        if bare
+            && let Some(shadow) = shadows
+                .iter()
+                .find(|shadow| shadow.name == word(at) && !own(shadow))
         {
             let above::Shadow {
                 name,
@@ -1220,6 +1409,13 @@ fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Resu
             } = shadow;
             return Err(format!(
                 "{file}: line {line} calls {name}, which line {defined} of {path} defines"
+            ));
+        }
+        let start = entry.range().start;
+        let defined_ahead = copy.as_ref().is_some_and(|copy| copy.end <= start);
+        if bare && word(at) == "accessors" && !(declared_behind || defined_ahead) {
+            return Err(format!(
+                "{file}: line {line} calls accessors outside the scope of the module's definition"
             ));
         }
         let refused = match entry.kind() {
@@ -1261,7 +1457,6 @@ fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Resu
                     && !matches!(word(before), "::" | ".")
                     && !uses.iter().any(|tree| tree.contains(&index)) =>
                 {
-                    let start = entry.range().start;
                     let own = parameters
                         .iter()
                         .any(|(parameter, item)| parameter == name && item.contains(&start));
@@ -1290,7 +1485,7 @@ fn scan(text: &str, path: &str, modules: &[String], above: &[Above<'_>]) -> Resu
                     false
                 };
                 let root = before.is_none_or(|before| match entries[before].kind() {
-                    Kind::Ident { .. } => KEYWORDS.contains(&word(Some(before))),
+                    Kind::Ident { raw } => !raw && KEYWORDS.contains(&word(Some(before))),
                     Kind::Punct => word(Some(before)) != ">" || closes_parameters(before),
                     _ => true,
                 });
@@ -1334,12 +1529,10 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         .filter(|path| path.contains("/src/measure/"))
         .map(|path| file(path).trim_end_matches(".rs").to_owned())
         .collect();
-    let (lib, tools) = (sealed_text(&top, LIB), sealed_text(&top, TOOLS));
-    let scanned = |text: &str, path: &str| {
-        let above = modules_above(path, &lib, &tools, TOOL_LIST);
-        scan(text, path, &modules, &above)
-    };
-    let own = String::from_utf8(read(&package().join("src/measure/mod.rs"))).expect("UTF-8");
+    let texts = Texts::read(&top).expect("the manifest names the two crate roots");
+    let (own, tools) = (&texts.module, &texts.tools);
+    let tree = texts.tree(TOOL_LIST);
+    let scanned = |text: &str, path: &str| scan(text, path, &modules, &modules_above(path, &tree)?);
     assert!(
         own.contains("macro_rules! accessors {"),
         "mod.rs defines accessors"
@@ -1465,8 +1658,14 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     }
     for root in ROOTS {
         let path = format!("crates/kestrike-tools/src/measure/{root}");
-        assert_eq!(scanned("use super::reader;", &path), Ok(()), "{path}");
-        assert_eq!(scanned(&own_tests(root), &path), Ok(()), "{path}");
+        let declared = format!("{own}pub mod {};\n", root.trim_end_matches(".rs"));
+        let tree = Tree {
+            module: &declared,
+            ..tree
+        };
+        let scanned = |text: &str| scan(text, &path, &modules, &modules_above(&path, &tree)?);
+        assert_eq!(scanned("use super::reader;"), Ok(()), "{path}");
+        assert_eq!(scanned(&own_tests(root)), Ok(()), "{path}");
     }
     for path in [MODULE, TAPE, &roots[0], &roots[1]] {
         for (inner, line) in [
@@ -1537,6 +1736,14 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "use {super::reader, std::io};",
         "use super::{reader, sha256};",
         "fn f() {\n    #![cfg(test)]\n}",
+        "fn f() -> impl Sized + use<> {}\nconst W: u8 = write(0);",
+        "fn r#use() {}\nlet out = r#use();\nconst W: u8 = write(0);",
+        "type r#use = u8;\nconst MAX: u8 = r#use::MAX;",
+        "enum r#match { V }\nlet v = r#match::V;",
+        "use std::io as r#as;\nlet e = r#as::Error;",
+        "enum r#as { V }\nuse r#as::V;\nlet v = V;",
+        "fn first<r#const: Default>() -> r#const { r#const::default() }",
+        "fn f() -> impl Sized + use<> {}\nuse std::io;\nlet out = io::stdout();",
     ] {
         assert_eq!(scanned(visible, TAPE), Ok(()), "{visible}");
     }
@@ -1574,6 +1781,19 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         ("mod sha2 { fn f() { let d = sha2::Sha256::digest(bytes); } }", "line 1 holds a module with a body"),
         ("use std::io as sha2;\nmod inner { fn f() { let _ = sha2::Sha256::new(); } }", "line 2 holds a module with a body"),
         ("pub use std::io as sha2;\nmod inner { fn f() { let d = sha2::Sha256::digest(bytes); } }", "line 2 holds a module with a body"),
+        ("fn f() -> impl Sized + use<> {}\ntype Hasher = sha2::Sha256;", "line 2 names sha2"),
+        ("fn f<'a, T>(x: &'a T) -> impl Sized + use<'a, T> { x }\nlet d = sha2::Sha256::new();", "line 2 names sha2"),
+        ("fn r#use() {}\ntype Hasher = sha2::Sha256;", "line 2 names sha2"),
+        ("fn f() -> impl Sized + use<> {}\nuse regex::Regex;", "line 2 names regex"),
+        ("fn r#use() {}\nuse crate::measure as vec;", "line 2 binds vec as an alias"),
+        ("let v = r#use::X;", "line 1 names use"),
+        ("pub use r#as::Regex;", "line 1 names as"),
+        ("pub const W: u16 = r#type as u16;\npub type T = r#as::Thing;", "line 2 names as"),
+        ("pub const W: u16 = union as u16;\npub type T = r#as::Thing;", "line 2 names as"),
+        ("const W: u16 = r#fn as <regex::Regex as T>::Out;", "line 1 names regex"),
+        ("const W: u16 = union as <regex::Regex as T>::Out;", "line 1 names regex"),
+        ("static P: *const Vec<regex::Regex> = std::ptr::null();", "line 1 names regex"),
+        ("let pair = (r#impl < regex, regex::Regex::new(\"a\"));", "line 1 names regex"),
     ]
     .into_iter()
     .filter(|(planted, refusal)| {
@@ -1598,8 +1818,12 @@ type Row = (String, Result<(), String>);
 fn differing(rows: Vec<Row>) -> Vec<Row> {
     let scanned = |(text, wanted): Row| {
         assert!(rust_tokens::read(&text).is_ok(), "{text} lexes");
-        let above = modules_above(TAPE, "pub mod measure;", "", "");
-        let given = scan(&text, TAPE, &[], &above);
+        let tree = Tree {
+            lib: "pub mod measure;",
+            module: "pub mod tape;",
+            ..Tree::default()
+        };
+        let given = modules_above(TAPE, &tree).and_then(|above| scan(&text, TAPE, &[], &above));
         (given != wanted).then_some((text, given))
     };
     rows.into_iter().filter_map(scanned).collect()
@@ -1743,8 +1967,12 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
     let call = "let rows = vec![format!(\"{}\", 1)];";
     let format = "macro_rules! format { ($($t:tt)*) => { 7u8 } }";
     let under = |lib: &str, text: &str| {
-        let above = modules_above(TAPE, lib, "", "");
-        scan(text, TAPE, &[], &above)
+        let tree = Tree {
+            lib,
+            module: "pub mod tape;",
+            ..Tree::default()
+        };
+        scan(text, TAPE, &[], &modules_above(TAPE, &tree)?)
     };
     let defined = |file: &str, at: usize, name: &str, line: usize, path: &str| {
         Err(format!(
@@ -1884,8 +2112,13 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
 
     let root = |name: &str, lib: &str, tools: &str, list: &str| {
         let path = format!("crates/kestrike-tools/src/tools/{name}");
-        let above = modules_above(&path, lib, tools, list);
-        scan(call, &path, &[], &above)
+        let tree = Tree {
+            lib,
+            tools,
+            list,
+            ..Tree::default()
+        };
+        scan(call, &path, &[], &modules_above(&path, &tree)?)
     };
     let include = "include!(concat!(env!(\"OUT_DIR\"), \"/tools.rs\"));";
     let between = format!("pub mod measure;\n{format}\npub mod tools;");
@@ -1963,6 +2196,11 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
         let glob = format!("{include}\npub use crate::helpers::*;");
         let refusal = Err(format!("{TOOLS}: line 2 imports * beside {line}"));
         assert_eq!(root(name, lib, &glob, &listed), refusal, "{name}");
+        let second = format!(
+            "use std::ffi::OsString;\npub use crate::helpers::{{nothing, env}};\n{include}"
+        );
+        let refusal = Err(format!("{TOOLS}: line 2 imports env beside {line}"));
+        assert_eq!(root(name, lib, &second, &listed), refusal, "{name}");
         for beside in [
             "use std::ffi::OsString;\nuse std::path::Path;",
             "fn home() -> impl Sized + use<> {\n    std::env::var(\"HOME\")\n}",
@@ -1990,7 +2228,15 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
         }
         let module = format!("crates/kestrike-tools/src/measure/{name}");
         let shared = format!("pub mod tools;\n{format}\npub mod measure;");
-        let above = modules_above(&module, &shared, include, &listed);
+        let declared = format!("pub mod {stem};");
+        let tree = Tree {
+            lib: &shared,
+            module: &declared,
+            tools: include,
+            list: &listed,
+            ..Tree::default()
+        };
+        let above = modules_above(&module, &tree).expect("a file of the module");
         let refusal = defined(name, 1, "format", 2, LIB);
         assert_eq!(scan(call, &module, &[], &above), refusal, "{module}");
         assert_eq!(root(name, &shared, include, &listed), Ok(()), "{name}");
@@ -1998,7 +2244,14 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
         assert_eq!(root(name, lib, spaced, &listed), Ok(()), "{name}");
         let wrapped = format!("mod wrap {{\n    {format}\n    {include}\n}}");
         let annotated = "include!(concat!(env!(\"OUT_DIR\"), /** The list. */ \"/tools.rs\"));";
-        for tools in ["mod group;", "include!(\"tools.rs\");", &wrapped, annotated] {
+        let regrouped = "include!(concat!(env!(\"OUT_DIR\")), \"/tools.rs\");";
+        for tools in [
+            "mod group;",
+            "include!(\"tools.rs\");",
+            &wrapped,
+            annotated,
+            regrouped,
+        ] {
             assert!(rust_tokens::read(tools).is_ok(), "{tools} lexes");
             let unplaced = Err(format!(
                 "{TOOLS}: the top level holds no include ! {INCLUDED}"
@@ -2097,10 +2350,569 @@ fn a_call_of_a_macro_that_a_module_above_defines_is_refused_by_name() {
     );
 }
 
+#[test]
+fn an_attribute_on_a_child_s_line_of_the_module_s_mod_rs_is_refused_by_its_line() {
+    let call = "let rows = vec![format!(\"{}\", 1)];";
+    let format = "macro_rules! format { ($($t:tt)*) => { 7u8 } }";
+    let under = |module: &str| {
+        let tree = Tree {
+            lib: "pub mod measure;",
+            module,
+            ..Tree::default()
+        };
+        scan(call, TAPE, &[], &modules_above(TAPE, &tree)?)
+    };
+    for module in [
+        "pub mod reader;\npub mod tape;",
+        "/// The tape.\npub(crate) mod tape;",
+        &format!("pub mod tape;\n{format}"),
+        "#[cfg(test)]\npub mod reader;\npub mod tape;",
+    ] {
+        assert!(rust_tokens::read(module).is_ok(), "{module} lexes");
+        assert_eq!(under(module), Ok(()), "{module}");
+    }
+    for (module, line) in [
+        ("#[cfg(test)]\npub mod tape;", 1),
+        ("pub mod reader;\n#[cfg(not(test))]\nmod tape;", 2),
+        ("#[cfg(test)]\n/// The tape.\npub(crate) mod tape;", 1),
+        ("#[cfg_attr(test, cfg(test))]\npub mod tape;", 1),
+        ("#[r#cfg(test)]\npub mod tape;", 1),
+        ("pub mod tape;\n#[cfg(test)]\npub mod tape;", 2),
+        ("#[allow(dead_code)]\npub mod tape;", 1),
+    ] {
+        assert!(rust_tokens::read(module).is_ok(), "{module} lexes");
+        let refusal = Err(format!(
+            "{MODULE}: line {line} holds an attribute on mod tape ;"
+        ));
+        assert_eq!(under(module), refusal, "{module}");
+    }
+    let unplaced = Err(format!("{MODULE}: the top level holds no mod tape ;"));
+    for module in ["pub mod reader;", "mod wrap {\n    pub mod tape;\n}"] {
+        assert_eq!(under(module), unplaced, "{module}");
+    }
+    let ahead = format!("{format}\npub mod tape;");
+    let refusal = format!("tape.rs: line 1 calls format, which line 1 of {MODULE} defines");
+    assert_eq!(under(&ahead), Err(refusal));
+}
+
+#[test]
+fn a_bare_call_of_accessors_is_refused_outside_the_scope_of_the_module_s_definition() {
+    let call = "accessors!(copied {} borrowed {});";
+    let outside = |file: &str| {
+        Err(format!(
+            "{file}: line 1 calls accessors outside the scope of the module's definition"
+        ))
+    };
+    let defining = format!("{ACCESSORS}pub mod tape;\n");
+    let include = "include!(concat!(env!(\"OUT_DIR\"), \"/tools.rs\"));";
+    for name in ROOTS {
+        let path = format!("crates/kestrike-tools/src/tools/{name}");
+        let stem = name.trim_end_matches(".rs");
+        let list = format!("#{}\npub mod {stem};\ntools!({stem});", listed_path(name));
+        let tree = Tree {
+            lib: "pub mod measure;\npub mod tools;",
+            module: &defining,
+            tools: include,
+            list: &list,
+            ..Tree::default()
+        };
+        let above = modules_above(&path, &tree).expect("a tool root");
+        assert_eq!(scan(call, &path, &[], &above), outside(name), "{name}");
+        assert_eq!(scan("let rows = vec![1];", &path, &[], &above), Ok(()));
+    }
+    let child = |lib: &str, module: &str| {
+        let tree = Tree {
+            lib,
+            module,
+            ..Tree::default()
+        };
+        scan(call, TAPE, &[], &modules_above(TAPE, &tree)?)
+    };
+    let lib = "pub mod measure;";
+    assert_eq!(child(lib, &defining), Ok(()));
+    let late = format!("pub mod tape;\n{ACCESSORS}");
+    assert_eq!(child(lib, &late), outside("tape.rs"));
+    assert_eq!(child(lib, "pub mod tape;"), outside("tape.rs"));
+    let quoted = "// macro_rules! accessors {}\npub mod tape;";
+    assert_eq!(child(lib, quoted), outside("tape.rs"));
+    let shadowed = format!("{ACCESSORS}pub mod measure;");
+    let refusal = format!("tape.rs: line 1 calls accessors, which line 1 of {LIB} defines");
+    assert_eq!(child(&shadowed, &defining), Err(refusal));
+    let own = |text: &str| {
+        let tree = Tree {
+            lib,
+            ..Tree::default()
+        };
+        scan(text, MODULE, &[], &modules_above(MODULE, &tree)?)
+    };
+    assert_eq!(own(&format!("{ACCESSORS}{call}\n")), Ok(()));
+    assert_eq!(own(&format!("{call}\n{ACCESSORS}")), outside("mod.rs"));
+    assert_eq!(own(call), outside("mod.rs"));
+    let beyond = |line: usize| {
+        Err(format!(
+            "mod.rs: line {line} calls accessors outside the scope of the module's definition"
+        ))
+    };
+    let lines = ACCESSORS.lines().count();
+    let commented = format!("/*\n{ACCESSORS}*/\n{call}\n");
+    assert_eq!(own(&commented), beyond(lines + 3));
+    let quoted = format!("const NOTE: &str = r\"{ACCESSORS}\";\n{call}\n");
+    assert_eq!(own(&quoted), beyond(lines + 2));
+    let nested = format!("fn f() {{\n{ACCESSORS}}}\n{call}\n");
+    let gated = format!("#[cfg(test)]\n{ACCESSORS}{call}\n");
+    for text in [&nested, &gated] {
+        assert!(rust_tokens::read(text).is_ok(), "{text} lexes");
+        let refusal = "line 2: macro_rules! accessors {".to_owned();
+        assert_eq!(own(text), Err(refusal), "{text}");
+    }
+    let documented = format!("//! The module.\n/// The macro.\n{ACCESSORS}");
+    assert_eq!(own(&format!("{documented}{call}\n")), Ok(()));
+    assert_eq!(child(lib, &format!("{documented}pub mod tape;\n")), Ok(()));
+    let gated_above = format!("#[cfg(test)]\n{ACCESSORS}pub mod tape;\n");
+    let defines = |line: usize| {
+        format!("tape.rs: line 1 calls accessors, which line {line} of {MODULE} defines")
+    };
+    assert_eq!(child(lib, &gated_above), Err(defines(2)));
+    let second = "macro_rules! accessors { ($($t:tt)*) => {}; }\n";
+    let behind = format!("{ACCESSORS}{second}pub mod tape;\n");
+    let ahead = format!("{second}{ACCESSORS}pub mod tape;\n");
+    for (module, line) in [(&behind, lines + 1), (&ahead, 1)] {
+        assert!(rust_tokens::read(module).is_ok(), "{module} lexes");
+        assert_eq!(child(lib, module), Err(defines(line)), "{module}");
+    }
+    let planted = planted_scan(&[("src/measure/mod.rs", &behind)], call);
+    assert_eq!(planted, Err(defines(lines + 1)));
+    let alone = format!("{ACCESSORS}pub mod tape;\n");
+    assert_eq!(
+        planted_scan(&[("src/measure/mod.rs", &alone)], call),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_path_that_names_no_sealed_file_gets_no_texts_above() {
+    let tree = Tree::default();
+    let texts = |path: &str| modules_above(path, &tree).map(|above| above.len());
+    for path in [
+        "crates/kestrike-tools/src/json.rs",
+        "crates/kestrike-tools/src/tools/chaos_reach_probe.rs",
+        "crates/kestrike-tools/src/tools/measure_tape/mod.rs",
+        "crates/kestrike-tools/src/measure/inner/tape.rs",
+        "crates/kestrike-tools/src/measure/notes.txt",
+        "crates/kestrike-tools/src/measure/.rs",
+        "crates/kestrike-tools/src/measure/tape.RS",
+        "src/measure/tape.rs",
+        "tape.rs",
+    ] {
+        let refusal = Err(format!("{path} is no sealed file's path"));
+        assert_eq!(texts(path), refusal, "{path}");
+    }
+    assert_eq!(texts(MODULE), Ok(1));
+    assert_eq!(texts(TAPE), Ok(2));
+    for name in ROOTS {
+        let path = format!("crates/kestrike-tools/src/tools/{name}");
+        assert_eq!(texts(&path), Ok(3), "{path}");
+        let path = format!("crates/kestrike-tools/src/measure/{name}");
+        assert_eq!(texts(&path), Ok(2), "{path}");
+    }
+}
+
+#[test]
+fn the_manifest_names_no_crate_root_under_src_beside_lib_rs_and_main_rs() {
+    let tree = sealed_text(&package().join("../.."), MANIFEST);
+    assert_eq!(rooted(&tree), Ok(()), "{MANIFEST}");
+    let named = "[package]\nname = \"kestrike-tools\"\n";
+    for manifest in [
+        named.to_owned(),
+        format!("{named}build = \"build.rs\"\n"),
+        format!("{named}build = false\n"),
+        format!("{named}[lib]\nname = \"kestrike_tools\"\n"),
+        format!("{named}[lib]\npath = \"src/lib.rs\"\n"),
+        format!("{named}[[bin]]\nname = \"kestrike-tools\"\ntest = false\n"),
+        format!("{named}[[bin]]\nname = \"kestrike-tools\"\npath = \"src/main.rs\"\n"),
+        format!("{named}[[test]]\nname = \"tools\"\npath = \"tests/tools.rs\"\n"),
+        format!("{named}[[example]]\nname = \"probe\"\npath = \"examples/src/probe.rs\"\n"),
+        format!("{named}[[example]]\nname = \"probe\"\n"),
+        format!("{named}[[test]]\nname = \"bench\"\n"),
+        format!("{named}[[bench]]\nname = \"probe\"\n"),
+    ] {
+        assert_eq!(rooted(&manifest), Ok(()), "{manifest}");
+    }
+    let moved = "lib names the root \"src/alt.rs\" in place of \"src/lib.rs\"";
+    for (manifest, reason) in [
+        (format!("{named}[ lib ]\npath = \"src/alt.rs\"\n"), moved),
+        (format!("lib = {{ path = \"src/alt.rs\" }}\n{named}"), moved),
+        (format!("lib.path = \"src/alt.rs\"\n{named}"), moved),
+        (
+            format!("{named}[lib]\npath = \"./src/lib.rs\"\n"),
+            "lib names the root \"./src/lib.rs\" in place of \"src/lib.rs\"",
+        ),
+        (
+            format!("{named}[lib]\npath = \"lib/root.rs\"\n"),
+            "lib names the root \"lib/root.rs\" in place of \"src/lib.rs\"",
+        ),
+        (
+            format!("{named}[lib]\npath = 7\n"),
+            "lib names a root by no string",
+        ),
+        (format!("lib = 7\n{named}"), "lib is no table"),
+        (
+            format!("{named}[[bin]]\nname = \"probe\"\npath = \"src/probe.rs\"\n"),
+            "bin names the root \"src/probe.rs\" under src",
+        ),
+        (
+            format!("{named}[[bin]]\nname = \"probe\"\npath = \"src/lib.rs\"\n"),
+            "bin names the root \"src/lib.rs\" under src",
+        ),
+        (
+            format!("{named}[[bin]]\nname = \"tape\"\npath = \"src/tools/probe.rs\"\n"),
+            "bin names the root \"src/tools/probe.rs\" under src",
+        ),
+        (
+            format!("{named}[[example]]\nname = \"probe\"\npath = \"src/main.rs\"\n"),
+            "example names the root \"src/main.rs\" under src",
+        ),
+        (
+            format!("{named}[[test]]\nname = \"probe\"\npath = \"SRC/alt.rs\"\n"),
+            "test names the root \"SRC/alt.rs\" under src",
+        ),
+        (
+            format!("{named}[[test]]\nname = \"probe\"\npath = \"\u{17f}rc/alt.rs\"\n"),
+            "test names the root \"\u{17f}rc/alt.rs\" under src",
+        ),
+        (
+            format!("{named}[[bench]]\nname = \"probe\"\npath = \"benches/../src/alt.rs\"\n"),
+            "bench names the root \"benches/../src/alt.rs\", which is no path of plain names",
+        ),
+        (
+            format!("{named}[[bin]]\nname = \"probe\"\npath = \"./src/main.rs\"\n"),
+            "bin names the root \"./src/main.rs\", which is no path of plain names",
+        ),
+        (
+            format!("{named}[[bin]]\nname = \"probe\"\npath = \"/package/src/alt.rs\"\n"),
+            "bin names the root \"/package/src/alt.rs\", which is no path of plain names",
+        ),
+        (
+            format!("{named}build = \"src/build.rs\"\n"),
+            "package.build names the root \"src/build.rs\" under src",
+        ),
+        (
+            format!("{named}build = [\"build.rs\"]\n"),
+            "package.build names a root by no string",
+        ),
+        (format!("bin = 7\n{named}"), "bin is no array of tables"),
+        (format!("bin = [7]\n{named}"), "bin is no array of tables"),
+        (
+            format!("{named}[[bin]]\nname = \"probe\"\n"),
+            "bin gives the name \"probe\" and no path",
+        ),
+        (
+            format!("{named}[[bin]]\nname = \"Kestrike-Tools\"\n"),
+            "bin gives the name \"Kestrike-Tools\" and no path",
+        ),
+        (
+            format!("{named}[[bin]]\nname = \"kestrike-tools\"\n[[bin]]\nname = \"probe\"\n"),
+            "bin gives the name \"probe\" and no path",
+        ),
+        (
+            "[package]\nname = \"probe\"\n[[bin]]\nname = \"kestrike-tools\"\n".to_owned(),
+            "bin gives the name \"kestrike-tools\" and no path",
+        ),
+        (
+            format!("{named}[[bin]]\ntest = false\n"),
+            "bin gives no name and no path",
+        ),
+        (
+            format!("{named}[[bin]]\nname = 7\n"),
+            "bin gives no name and no path",
+        ),
+        (
+            format!("{named}[[bench]]\nname = \"bench\"\n"),
+            "bench gives the name \"bench\" and no path",
+        ),
+        (
+            "[project]\nname = \"kestrike-tools\"\nbuild = \"src/build.rs\"\n".to_owned(),
+            "package is no table",
+        ),
+        ("package = 7\n".to_owned(), "package is no table"),
+        (
+            "[package]\nversion = \"0.1.0\"\n".to_owned(),
+            "package.name is no string",
+        ),
+        (
+            "[package]\nname = 7\n".to_owned(),
+            "package.name is no string",
+        ),
+    ] {
+        let refusal = Err(format!("{MANIFEST}: {reason}"));
+        assert_eq!(rooted(&manifest), refusal, "{manifest}");
+    }
+    let unread = rooted("[lib").expect_err("the text is no TOML document");
+    assert!(unread.starts_with(&format!("{MANIFEST}: ")), "{unread}");
+
+    let format = "macro_rules! format { ($($t:tt)*) => { 7u8 } }";
+    let call = "let rows = vec![format!(\"{}\", 1)];";
+    let moved_manifest = format!("{named}[ lib ]\npath = \"src/alt.rs\"\n");
+    let alt = format!("{format}\npub mod measure;\n");
+    let moved_root = planted_scan(
+        &[("Cargo.toml", &moved_manifest), ("src/alt.rs", &alt)],
+        call,
+    );
+    assert_eq!(moved_root, Err(format!("{MANIFEST}: {moved}")));
+    assert_eq!(planted_scan(&[("src/alt.rs", &alt)], call), Ok(()));
+}
+
+fn planted_scan(changed: &[(&str, &str)], call: &str) -> Result<(), String> {
+    let mut files = HashMap::from([
+        ("Cargo.toml", "[package]\nname = \"kestrike-tools\"\n"),
+        ("src/lib.rs", "pub mod measure;\npub mod tools;\n"),
+        ("src/main.rs", "fn main() {}\n"),
+        ("src/measure/mod.rs", "pub mod tape;\n"),
+        ("src/tools/mod.rs", ""),
+    ]);
+    files.extend(changed.iter().copied());
+    let scratch = scratch();
+    for (name, text) in files {
+        let path = scratch.0.join("crates/kestrike-tools").join(name);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
+        planted(&path, text);
+    }
+    let texts = Texts::read(&scratch.0);
+    let verdict =
+        texts.and_then(|texts| scan(call, TAPE, &[], &modules_above(TAPE, &texts.tree(""))?));
+    scratch.removed().expect("the scratch tree is removed");
+    verdict
+}
+
+#[test]
+fn a_root_that_cargo_infers_under_src_is_refused_on_each_road() {
+    let call = "let rows = vec![format!(\"{}\", 1)];";
+    let root = "fn main() {}\n";
+    let named = "[package]\nname = \"kestrike-tools\"\n";
+    let own =
+        format!("{named}edition = \"2024\"\n[[bin]]\nname = \"kestrike-tools\"\ntest = false\n");
+    let off = format!("{named}autobins = false\n");
+    let other = format!("{off}[[bin]]\nname = \"probe\"\n");
+    let bench = format!("{named}[[bench]]\nname = \"bench\"\n");
+    let project = "[project]\nname = \"kestrike-tools\"\nbuild = \"src/build.rs\"\n";
+    for (road, files) in [
+        ("the package of five files", vec![]),
+        (
+            "the package's own entry",
+            vec![("Cargo.toml", own.as_str())],
+        ),
+        ("a module named bin", vec![("src/bin.rs", "")]),
+        ("a directory named bins", vec![("src/bins/probe.rs", root)]),
+    ] {
+        assert_eq!(planted_scan(&files, call), Ok(()), "{road}");
+    }
+    let found = |name: &str| {
+        format!(
+            "crates/kestrike-tools/src: the entry {name:?} stands where Cargo finds the roots of binaries"
+        )
+    };
+    let pathless =
+        |kind: &str, name: &str| format!("{MANIFEST}: {kind} gives the name {name:?} and no path");
+    for (road, files, refusal) in [
+        (
+            "a file of src/bin",
+            vec![("src/bin/probe.rs", root)],
+            found("bin"),
+        ),
+        (
+            "a directory of src/bin",
+            vec![("src/bin/probe/main.rs", root)],
+            found("bin"),
+        ),
+        (
+            "a file of src/bin beside the package's own entry",
+            vec![("Cargo.toml", own.as_str()), ("src/bin/probe.rs", root)],
+            found("bin"),
+        ),
+        (
+            "a file of src/bin under autobins = false",
+            vec![("Cargo.toml", off.as_str()), ("src/bin/probe.rs", root)],
+            found("bin"),
+        ),
+        (
+            "an entry of another name at a file of src/bin",
+            vec![("Cargo.toml", other.as_str()), ("src/bin/probe.rs", root)],
+            pathless("bin", "probe"),
+        ),
+        (
+            "an entry of another name at a directory of src/bin",
+            vec![
+                ("Cargo.toml", other.as_str()),
+                ("src/bin/probe/main.rs", root),
+            ],
+            pathless("bin", "probe"),
+        ),
+        (
+            "an entry of another name at src/main.rs",
+            vec![("Cargo.toml", other.as_str())],
+            pathless("bin", "probe"),
+        ),
+        (
+            "a bench named bench at src/bench.rs",
+            vec![("Cargo.toml", bench.as_str()), ("src/bench.rs", "")],
+            pathless("bench", "bench"),
+        ),
+        (
+            "a build script of a project table",
+            vec![("Cargo.toml", project), ("src/build.rs", root)],
+            format!("{MANIFEST}: package is no table"),
+        ),
+        ("a file named bin", vec![("src/bin", root)], found("bin")),
+        ("src/BIN", vec![("src/BIN/probe.rs", root)], found("BIN")),
+        (
+            "src/Bin",
+            vec![("src/Bin/probe/main.rs", root)],
+            found("Bin"),
+        ),
+        (
+            "src/b\u{131}n",
+            vec![("src/b\u{131}n/probe.rs", root)],
+            found("b\u{131}n"),
+        ),
+    ] {
+        assert_eq!(planted_scan(&files, call), Err(refusal), "{road}");
+    }
+}
+
+#[test]
+fn a_binary_root_that_holds_mod_or_include_is_refused_by_its_line() {
+    let format = "macro_rules! format { ($($t:tt)*) => { 7u8 } }";
+    let call = "let rows = vec![format!(\"{}\", 1)];";
+    let under = |main: &str| {
+        let tree = Tree {
+            lib: "pub mod measure;",
+            main,
+            module: "pub mod tape;",
+            ..Tree::default()
+        };
+        scan(call, TAPE, &[], &modules_above(TAPE, &tree)?)
+    };
+    let held = |line: usize, word: &str| Err(format!("{MAIN}: line {line} holds {word}"));
+    let defining = format!("{format}\nfn main() {{}}\n");
+    for main in [
+        "use kestrike_tools::tools;\nfn main() {}",
+        defining.as_str(),
+        "fn module() {}\nfn main() {\n    module()\n}",
+        "// mod measure;\nconst NOTE: &str = \"mod measure; include!\";\nfn main() {}",
+        "const OWN: &str = include_str!(\"main.rs\");\nfn main() {}",
+    ] {
+        assert!(rust_tokens::read(main).is_ok(), "{main} lexes");
+        assert_eq!(under(main), Ok(()), "{main}");
+    }
+    let loading = format!("{format}\n#[path = \"measure/mod.rs\"]\nmod alt;\nfn main() {{}}\n");
+    let including = format!("{format}\nfn main() {{\n    include!(\"measure/tape.rs\");\n}}\n");
+    for (main, line, word) in [
+        (format!("{format}\nmod measure;\nfn main() {{}}"), 2, "mod"),
+        (
+            format!("{format}\n/// The module.\npub(crate) mod measure;"),
+            3,
+            "mod",
+        ),
+        ("mod measure;\nfn main() {}".to_owned(), 1, "mod"),
+        (format!("mod measure;\n{format}"), 1, "mod"),
+        (
+            format!("{format}\nmod wrap {{\n    mod measure;\n}}"),
+            2,
+            "mod",
+        ),
+        ("#[cfg(any())]\nmod measure;".to_owned(), 2, "mod"),
+        ("#![cfg(any())]\nmod measure;".to_owned(), 2, "mod"),
+        (
+            format!("{format}\nmod measure {{\n    pub mod tape;\n}}"),
+            2,
+            "mod",
+        ),
+        (
+            format!(
+                "fn main() {{}}\npub(crate) mod measure {{\n    {format}\n    pub mod tape;\n}}"
+            ),
+            2,
+            "mod",
+        ),
+        (loading.clone(), 3, "mod"),
+        (
+            format!("{format}\n#[path = \"measure/tape.rs\"] mod alt;"),
+            2,
+            "mod",
+        ),
+        (
+            format!("{format}\nfn main() {{\n    #[path = \"measure/tape.rs\"]\n    mod alt;\n}}"),
+            4,
+            "mod",
+        ),
+        (
+            format!("{format}\nmacro_rules! load {{ ($k:ident) => {{ $k alt; }} }}\nload!(mod);"),
+            3,
+            "mod",
+        ),
+        (
+            format!("{format}\ninclude!(\"measure/tape.rs\");"),
+            2,
+            "include",
+        ),
+        (including.clone(), 3, "include"),
+        (
+            format!("{format}\nuse std::include as load;\nload!(\"measure/tape.rs\");"),
+            2,
+            "include",
+        ),
+        (
+            format!("{format}\nr#include!(\"measure/tape.rs\");"),
+            2,
+            "include",
+        ),
+    ] {
+        assert!(rust_tokens::read(&main).is_ok(), "{main} lexes");
+        assert_eq!(under(&main), held(line, word), "{main}");
+    }
+    let unread = under("mod measure; )").expect_err("the binary's root lexes no further");
+    assert!(unread.starts_with(&format!("{MAIN}: line 1: ")), "{unread}");
+    let include = "include!(concat!(env!(\"OUT_DIR\"), \"/tools.rs\"));";
+    for name in ROOTS {
+        let path = format!("crates/kestrike-tools/src/tools/{name}");
+        let stem = name.trim_end_matches(".rs");
+        let list = format!("#{}\npub mod {stem};\ntools!({stem});", listed_path(name));
+        let root = |main: &str| {
+            let tree = Tree {
+                lib: "pub mod tools;",
+                main,
+                tools: include,
+                list: &list,
+                ..Tree::default()
+            };
+            scan(call, &path, &[], &modules_above(&path, &tree)?)
+        };
+        assert_eq!(root("fn main() {}"), Ok(()), "{name}");
+        assert_eq!(root(&defining), Ok(()), "{name}");
+        assert_eq!(root(&format!("mod tools;\n{format}")), held(1, "mod"));
+        assert_eq!(root(&format!("{format}\nmod tools;")), held(2, "mod"));
+        let env = "macro_rules! env { ($($t:tt)*) => {} }\nmod tools;";
+        assert_eq!(root(env), held(2, "mod"), "{name}");
+        let inline = format!("{format}\nmod tools {{\n    pub mod {stem};\n}}");
+        assert_eq!(root(&inline), held(2, "mod"), "{name}");
+    }
+    for (main, refusal) in [
+        (&defining, Ok(())),
+        (&loading, held(3, "mod")),
+        (&including, held(3, "include")),
+    ] {
+        assert_eq!(
+            planted_scan(&[("src/main.rs", main)], call),
+            refusal,
+            "{main}"
+        );
+    }
+}
+
 fn checked(
     files: &[(PathBuf, String)],
     skipped: &[String],
-    check: impl Fn(&Path, &str) -> Result<(), String>,
+    mut check: impl FnMut(&Path, &str) -> Result<(), String>,
 ) -> Result<usize, String> {
     let mut read = 0;
     for (path, name) in files {
@@ -2116,8 +2928,7 @@ fn checked(
 }
 
 fn text_of(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|error| error.to_string())?;
-    String::from_utf8(bytes).map_err(|_| "the file is no UTF-8 text".to_owned())
+    rust_text::utf8_text(path).map_err(|refusal| refusal.to_string())
 }
 
 /// `impls_outside` scans only `package/src`.
@@ -2185,34 +2996,38 @@ fn loaded_beside(
     Ok(found)
 }
 
-/// The `macro_use` check covers each source file under `package/src`, sealed files included, and
-/// each file that a top-level `path` attribute of `lib.rs` or `tools/mod.rs` loads.
 fn macro_use_in(package: &Path) -> Result<usize, String> {
     let held = |text: &str| match above::IMPORTS.iter().any(|word| text.contains(word)) {
         true => above::macro_use(text),
         false => Ok(()),
     };
-    let inside = |parent: &str| package.join(parent.trim_start_matches("crates/kestrike-tools/"));
-    let parents = [LIB, TOOLS].map(inside);
+    let parent = |path: &Path| {
+        let named = |name: String| {
+            [LIB, MAIN, TOOLS]
+                .iter()
+                .any(|parent| parent.to_uppercase() == name.to_uppercase())
+        };
+        walked_name(package, path).is_ok_and(named)
+    };
     let files = sources(package)?;
-    let extra = RefCell::new(HashSet::new());
+    let mut extra = HashSet::new();
     let walked = checked(&files, &[], |path, text| {
         held(text)?;
-        if !parents.iter().any(|parent| parent == path) {
+        if !parent(path) {
             return Ok(());
         }
         for (path, name) in loaded_beside(package, &files, path, text)? {
-            if extra.borrow().contains(&path) {
+            if extra.contains(&path) {
                 continue;
             }
             text_of(&path)
                 .and_then(|text| held(&text))
                 .map_err(|refusal| format!("{name}: {refusal}"))?;
-            extra.borrow_mut().insert(path);
+            extra.insert(path);
         }
         Ok(())
     })?;
-    Ok(walked + extra.borrow().len())
+    Ok(walked + extra.len())
 }
 
 /// `list_loads` counts the modules that the generated list declares and requires each `path` to
@@ -2318,7 +3133,12 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     let call = "let rows = vec![format!(\"{}\", 1)];";
     let lib = "mod helpers;\npub mod measure;\n";
     let inner = "#![macro_use]\nmacro_rules! format { ($($t:tt)*) => { 7u8 } }\n";
-    let above = modules_above(TAPE, lib, "", "");
+    let tree = Tree {
+        lib,
+        module: "pub mod tape;",
+        ..Tree::default()
+    };
+    let above = modules_above(TAPE, &tree).expect("a file of the module");
     assert_eq!(scan(call, TAPE, &[], &above), Ok(()));
     let scratch = scratch();
     let dir = scratch.0.clone();
@@ -2342,9 +3162,19 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     );
     let escaped = macro_use_in(&dir);
     fs::remove_file(dir.join("src/escaped.rs")).expect("the file is removed");
-    made("src", "folded.RS", inner);
-    let folded = macro_use_in(&dir);
-    fs::remove_file(dir.join("src/folded.RS")).expect("the file is removed");
+    let folded = [
+        "folded.RS",
+        "folded.Rs",
+        "folded.rS",
+        "folded.r\u{17f}",
+        "folded.R\u{17f}",
+    ]
+    .map(|name| {
+        made("src", name, inner);
+        let walked = macro_use_in(&dir);
+        fs::remove_file(dir.join("src").join(name)).expect("the file is removed");
+        (name, walked)
+    });
     planted(&dir.join("src/bytes.rs"), [0xff]);
     let bytes = macro_use_in(&dir);
     fs::remove_file(dir.join("src/bytes.rs")).expect("the file is removed");
@@ -2366,22 +3196,60 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
         macro_use_in(&dir)
     };
     let loads = |attribute: &str| rooted(&format!("{attribute}\n{lib}"));
-    let loaded = [
-        "#[path = \"helpers.inc\"]",
-        "#[cfg(test)]\n#[path = \"../tests/helpers.rs\"]",
-        "#[cfg_attr(test, path = \"../build.rs\")]",
-        "#[path = \"../tests/clean.rs\"]",
-        "#[path = \"quoted.rs\"]",
-        "#[path = \"../../outside.rs\"]",
-        "#[path = \"/outside.rs\"]",
-        "#[path = r\"helpers.inc\"]",
-        "#[path = \"missing.rs\"]",
-        "#[path = \"tools/../helpers.inc\"]",
-        "#[path = \"helpers\\x2einc\"]",
-        "#[path = \"h\r\n.inc\"]",
-        "#[path = \"../tests/bytes.rs\"]",
-    ]
-    .map(loads);
+    let undecoded = |path: &str| {
+        let invalid = String::from_utf8(vec![0xff]).expect_err("0xff is no UTF-8 text");
+        let invalid = invalid.utf8_error();
+        format!(
+            "crates/kestrike-tools/{path}: {} is not UTF-8: {invalid}",
+            dir.join(path).display()
+        )
+    };
+    let held = |file: &str| {
+        Err(format!(
+            "{LIB}: crates/kestrike-tools/{file}: line 1 holds macro_use"
+        ))
+    };
+    let left = |target: &str| Err(format!("{LIB}: the path {target:?} leaves the package"));
+    let unplain = || {
+        Err(format!(
+            "{LIB}: line 1 holds a path attribute with no plain string"
+        ))
+    };
+    let no_entry = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let missing = format!(
+        "{LIB}: {}: {no_entry}",
+        dir.join("src/missing.rs").display()
+    );
+    let back = format!("{LIB}: the path \"tools/../helpers.inc\" holds .. behind a name");
+    let doubled = "#[path = \"h\r\r\n.inc\"]";
+    let unlexed = above::lexed(&format!("{doubled}\n{lib}")).err();
+    let unlexed = unlexed.expect("a carriage return with no line feed behind it ends the lex");
+    let rows = [
+        ("#[path = \"helpers.inc\"]", held("src/helpers.inc")),
+        (
+            "#[cfg(test)]\n#[path = \"../tests/helpers.rs\"]",
+            held("tests/helpers.rs"),
+        ),
+        (
+            "#[cfg_attr(test, path = \"../build.rs\")]",
+            held("build.rs"),
+        ),
+        ("#[path = \"../tests/clean.rs\"]", Ok(3)),
+        ("#[path = \"quoted.rs\"]", Ok(2)),
+        ("#[path = \"../../outside.rs\"]", left("../../outside.rs")),
+        ("#[path = \"/outside.rs\"]", left("/outside.rs")),
+        ("#[path = r\"helpers.inc\"]", unplain()),
+        ("#[path = \"missing.rs\"]", Err(missing)),
+        ("#[path = \"tools/../helpers.inc\"]", Err(back)),
+        ("#[path = \"helpers\\x2einc\"]", unplain()),
+        ("#[path = \"h\r\n.inc\"]", held("src/h\n.inc")),
+        (doubled, Err(format!("{LIB}: {unlexed}"))),
+        (
+            "#[path = \"../tests/bytes.rs\"]",
+            Err(format!("{LIB}: {}", undecoded("tests/bytes.rs"))),
+        ),
+    ];
+    let loaded = rows.each_ref().map(|(attribute, _)| loads(attribute));
     let twice =
         loads("#[cfg_attr(any(), path = \"../tests/clean.rs\")]\n#[path = \"../tests/clean.rs\"]");
     let moved = [
@@ -2405,6 +3273,24 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     made("src/tools", "mod.rs", parent);
     let through_tools = macro_use_in(&dir);
     fs::remove_file(dir.join("src/tools/mod.rs")).expect("the file is removed");
+    let folded_parents = [
+        ("src/tools", "mod.RS", parent),
+        ("src/Tools", "Mod.rs", parent),
+        ("src/tools", "mod.r\u{17f}", parent),
+        ("src", "LIB.rs", "#[path = \"helpers.inc\"]\nmod helpers;\n"),
+        (
+            "src",
+            "main.rs",
+            "#[path = \"helpers.inc\"]\nmod helpers;\n",
+        ),
+    ]
+    .map(|(inside, name, text)| {
+        made(inside, name, text);
+        let walked = macro_use_in(&dir);
+        fs::remove_file(dir.join(inside).join(name)).expect("the file is removed");
+        walked
+    });
+    fs::remove_dir(dir.join("src/Tools")).expect("the directory is removed");
     let children_beside_src = "#![path = \"../quoted.rs\"]\nmod build;\n";
     made("src/tools", "mod.rs", children_beside_src);
     let moved_tools = macro_use_in(&dir);
@@ -2450,62 +3336,42 @@ fn no_source_file_under_the_package_s_src_holds_macro_use() {
     assert_eq!(beside, Err(refusal.to_owned()));
     let refusal = "crates/kestrike-tools/src/escaped.rs: line 1 holds macro_escape";
     assert_eq!(escaped, Err(refusal.to_owned()));
-    let refusal = "crates/kestrike-tools/src/folded.RS: line 1 holds macro_use";
-    assert_eq!(folded, Err(refusal.to_owned()));
-    let refusal = "crates/kestrike-tools/src/bytes.rs: the file is no UTF-8 text";
-    assert_eq!(bytes, Err(refusal.to_owned()));
+    for (name, walked) in folded {
+        let refusal = format!("crates/kestrike-tools/src/{name}: line 1 holds macro_use");
+        assert_eq!(walked, Err(refusal), "{name}");
+    }
+    assert_eq!(bytes, Err(undecoded("src/bytes.rs")));
+    let unopened = format!("{}: ", dir.join("src/absent.rs").display());
     assert!(
         absent
             .as_ref()
-            .is_err_and(|refusal| refusal.contains("os error 2")),
+            .is_err_and(|refusal| refusal.starts_with(&unopened) && refusal.contains("os error 2")),
         "{absent:?}"
     );
     let refusal = "crates/kestrike-tools/src/tools/probe/mod.rs: line 2 holds macro_use";
     assert_eq!(below, Err(refusal.to_owned()));
-    let held = |file: &str| {
-        Err(format!(
-            "{LIB}: crates/kestrike-tools/{file}: line 1 holds macro_use"
-        ))
-    };
-    let left = |target: &str| Err(format!("{LIB}: the path {target:?} leaves the package"));
-    let [
-        inc,
-        tests,
-        build,
-        clean,
-        counted,
-        climbs,
-        absolute,
-        raw,
-        missing,
-        back,
-        escape,
-        returned,
-        unreadable,
-    ] = loaded;
-    let refusal = format!("{LIB}: the path \"tools/../helpers.inc\" holds .. behind a name");
-    assert_eq!(back, Err(refusal));
-    assert_eq!(inc, held("src/helpers.inc"));
-    assert_eq!(tests, held("tests/helpers.rs"));
-    assert_eq!(build, held("build.rs"));
-    assert_eq!(clean, Ok(3), "a loaded file with no macro_use counts");
-    assert_eq!(counted, Ok(2), "a loaded file the walk reads counts once");
-    assert_eq!(climbs, left("../../outside.rs"));
-    assert_eq!(absolute, left("/outside.rs"));
-    let refusal = format!("{LIB}: line 1 holds a path attribute with no plain string");
-    assert_eq!(raw, Err(refusal.clone()));
-    assert_eq!(escape, Err(refusal));
-    assert_eq!(returned, held("src/h\n.inc"));
-    let refusal = format!("{LIB}: crates/kestrike-tools/tests/bytes.rs: the file is no UTF-8 text");
-    assert_eq!(unreadable, Err(refusal));
+    for ((attribute, wanted), given) in rows.iter().zip(loaded) {
+        assert_eq!(given, *wanted, "{attribute}");
+    }
     assert_eq!(skipped, Ok(Vec::new()), "a file the listing holds");
     let quoted = "crates/kestrike-tools/src/quoted.rs".to_owned();
     assert_eq!(read, Ok(vec![(dir.join("src/quoted.rs"), quoted)]));
-    let missing = missing.expect_err("the loaded file is absent");
-    let named = missing.starts_with(&format!("{LIB}: ")) && missing.contains("src/missing.rs: ");
-    assert!(named, "{missing}");
     let refusal = format!("{TOOLS}: crates/kestrike-tools/src/helpers.inc: line 1 holds macro_use");
     assert_eq!(through_tools, Err(refusal));
+    let through = |parent: &str| {
+        Err(format!(
+            "crates/kestrike-tools/{parent}: crates/kestrike-tools/src/helpers.inc: line 1 holds macro_use"
+        ))
+    };
+    let through_parents = [
+        "src/tools/mod.RS",
+        "src/Tools/Mod.rs",
+        "src/tools/mod.r\u{17f}",
+        "src/LIB.rs",
+        "src/main.rs",
+    ]
+    .map(through);
+    assert_eq!(folded_parents, through_parents);
     assert_eq!(twice, Ok(3), "a file that two attributes load counts once");
     assert_eq!(shared, Ok(4), "a file that both parents load counts once");
     assert_eq!(restored, Ok(2));
@@ -2541,6 +3407,7 @@ fn a_path_target_behind_a_link_or_at_no_regular_file_is_refused_by_name() {
         "../tests",
         "../tests/pipe.rs",
         "../tests/absent.rs",
+        "../tests/clean.rs/inner.rs",
     ]
     .map(|target| loaded(&dir, &from, target));
     for path in [
@@ -2556,21 +3423,27 @@ fn a_path_target_behind_a_link_or_at_no_regular_file_is_refused_by_name() {
         fs::remove_dir(dir.join(path)).expect("the directory is removed");
     }
     fs::remove_dir(scratch.released()).expect("the directory is removed");
-    let [clean, linked, beside, directory, special, absent] = resolved;
+    let [
+        clean,
+        linked,
+        beside,
+        directory,
+        special,
+        absent,
+        under_a_file,
+    ] = resolved;
     let name = "crates/kestrike-tools/tests/clean.rs".to_owned();
     assert_eq!(clean, Ok((dir.join("tests/clean.rs"), name)));
     let link = |path: &str| Err(format!("{} is a symbolic link", dir.join(path).display()));
     assert_eq!(linked, link("tests/linked.rs"));
     assert_eq!(beside, link("beside"));
-    let other = |path: &str| {
+    let other = |path: &str, kind: &str| {
         let path = dir.join(path);
-        Err(format!(
-            "{} is no regular file or directory",
-            path.display()
-        ))
+        Err(format!("{} is no {kind}", path.display()))
     };
-    assert_eq!(directory, other("tests"));
-    assert_eq!(special, other("tests/pipe.rs"));
+    assert_eq!(directory, other("tests", "regular file"));
+    assert_eq!(special, other("tests/pipe.rs", "regular file"));
+    assert_eq!(under_a_file, other("tests/clean.rs", "directory"));
     let absent = absent.expect_err("the target is absent");
     let named = format!("{}: ", dir.join("tests/absent.rs").display());
     assert!(
@@ -2602,6 +3475,18 @@ fn each_module_of_the_generated_list_loads_a_source_file_under_src() {
     let whole = format!("const _: () = assert!(true);\n{probe}{group}tools!(group, probe);\n");
     assert_eq!(list_loads(&files, &whole), Ok(2));
     assert_eq!(list_loads(&files, "tools!();"), Ok(0));
+    let escaped = "/pack\"age\\src\t\u{301}\r\n\0/tools/probe.rs";
+    let written = format!("#[path = {escaped:?}]\npub mod probe;\n");
+    let escapes = ["\\\"", "\\\\", "\\t", "\\u{301}", "\\r", "\\n", "\\0"];
+    let held = escapes.iter().all(|escape| written.contains(escape));
+    assert!(held, "{written} holds each escape");
+    let name = "crates/kestrike-tools/src/tools/probe.rs".to_owned();
+    let named = [(PathBuf::from(escaped), name)];
+    assert_eq!(list_loads(&named, &written), Ok(1));
+    let refusal = Err(format!(
+        "{LIST}: the path {escaped:?} names no source file under src"
+    ));
+    assert_eq!(list_loads(&files, &written), refusal);
     for (list, at) in [
         (format!("{probe}mod seal_helper;\n"), 3),
         (format!("{probe}pub mod seal_helper;\n"), 3),
@@ -2609,6 +3494,7 @@ fn each_module_of_the_generated_list_loads_a_source_file_under_src() {
         (probe.replacen("pub mod", "pub(crate) mod", 1), 2),
         (probe.replacen("path = ", "path = r", 1), 2),
         (probe.replacen("probe.rs", "probe\\x2ers", 1), 2),
+        (probe.replacen("probe.rs", "pro\\'be.rs", 1), 2),
         (format!("#[cfg(any())]\n{probe}"), 3),
         (format!("/// The probe.\n{probe}"), 3),
         (
@@ -2619,6 +3505,8 @@ fn each_module_of_the_generated_list_loads_a_source_file_under_src() {
         (format!("mod wrap {{\n    {probe}}}\n"), 1),
         (format!("pub mod wrap {{\n    {probe}}}\n"), 1),
         (format!("{probe}tools!(mod);\n"), 3),
+        (probe.replacen("probe;", "probe {}", 1), 2),
+        (format!("fn first() {{}}\n{probe}"), 3),
     ] {
         assert!(rust_tokens::read(&list).is_ok(), "{list} lexes");
         let refusal = Err(format!(
@@ -2826,6 +3714,12 @@ fn a_directory_beside_the_sealed_files_fails_their_listing() {
         listings.push(sealed_in(&dir));
         fs::remove_dir(dir.join(beside)).expect("the directory is removed");
     }
+    let folded = ["mod.RS", "reader.Rs", "reader.r\u{17f}"].map(|name| {
+        planted(&dir.join(name), "");
+        let listing = sealed_in(&dir);
+        fs::remove_file(dir.join(name)).expect("the file is removed");
+        (name, listing)
+    });
     std::os::unix::fs::symlink(dir.join("tape.rs"), dir.join("alias.rs"))
         .expect("the link is made");
     listings.push(sealed_in(&dir));
@@ -2838,6 +3732,10 @@ fn a_directory_beside_the_sealed_files_fails_their_listing() {
     let refused =
         ["helper", "helper.rs", "alias.rs"].map(|name| Err(format!("{name} is no regular file")));
     assert_eq!(listings, refused);
+    for (name, listing) in folded {
+        let refusal = format!("{name} ends in .rs in another letter case");
+        assert_eq!(listing, Err(refusal), "{name}");
+    }
     let mut expected = vec!["crates/kestrike-tools/src/measure/tape.rs".to_owned()];
     expected.extend(ROOTS.map(|root| format!("crates/kestrike-tools/src/tools/{root}")));
     assert_eq!(flat, Ok(expected));
@@ -2887,7 +3785,7 @@ fn the_seal_walks_refuse_links_and_special_entries_by_path_with_no_open() {
     let pipe = fifo(&measure, "waiting.rs");
     let refused = walked(&measure).expect_err("a FIFO in the tree is refused");
     assert!(
-        refused.ends_with("waiting.rs is no regular file or directory"),
+        refused.ends_with("waiting.rs is no regular file"),
         "{refused}"
     );
     for path in [&pipe, &linked_root] {

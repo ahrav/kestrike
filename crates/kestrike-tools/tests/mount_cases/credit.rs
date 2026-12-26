@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::{hexdigest, repr_3_9};
 
-use super::{Scratch, declaration, lane_script, listed, made};
+use super::{Scratch, cases, declaration, lane_script, made};
 use crate::pre_push_checks::push::{BINARY, Tool, finished};
 
 const RECORDED: &str = include_str!("../verify_receipts_replay/credit_replay_recorded.json");
@@ -135,7 +135,8 @@ impl Bench {
         let lane = checkout.join(LANE);
         let script = fs::read_to_string(&lane).expect("the stand-in lane script reads");
         assert_eq!(script.matches(ONE).count(), 1, "{script}");
-        fs::write(&lane, script.replacen(ONE, &format!("{declared}\n"), 1))
+        let declared = format!("{declared}\nLIBRARY_TREE_PEAK_MIB=128\n");
+        fs::write(&lane, script.replacen(ONE, &declared, 1))
             .expect("the stand-in lane script is written");
         let Value::Array(rows) = member(&self.recorded, "rows") else {
             panic!("the recorded rows are a list");
@@ -145,6 +146,11 @@ impl Bench {
             .find(|row| string(member(row, "name")) == ROW)
             .expect("the recorded rows hold the complete workspace lane");
         plant(&work, members(member(row, "work"), "work"));
+        let peak = work.join("e/peak-rss.txt");
+        let recorded = fs::read_to_string(&peak).expect("the recorded peak record reads");
+        assert_eq!(recorded, "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\n");
+        fs::write(&peak, "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\t32768\n")
+            .expect("the peak record takes its own figure");
         Copy {
             checkout,
             evidence: work.join("e"),
@@ -220,7 +226,7 @@ fn output(outcomes: &[String], bodies: &[String]) -> String {
     for case in bodies {
         text.push_str(&format!("    {case}\n"));
     }
-    text.push_str("\ntest result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 11499 filtered out; finished in 0.13s\n");
+    text.push_str("\ntest result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 11494 filtered out; finished in 0.13s\n");
     text
 }
 
@@ -246,12 +252,6 @@ fn gap(cases: &[String], outcomes: &[String]) -> String {
         repr_3_9(&Value::Array(found)),
         named(cases)
     )
-}
-
-fn cases() -> Vec<String> {
-    let cases = listed(&lane_script());
-    assert_eq!(cases.len(), 7, "{cases:?}");
-    cases
 }
 
 fn passing(cases: &[String]) -> Vec<String> {
@@ -322,7 +322,7 @@ fn assert_refused_as(bench: &mut Bench, cases: &[String], name: &str, outcomes: 
 }
 
 #[test]
-fn the_seven_case_output_credits_on_each_path_and_the_receipt_binds_it() {
+fn the_twelve_case_output_credits_on_each_path_and_the_receipt_binds_it() {
     let cases = cases();
     let mut bench = Bench::new();
     let green = output(&passing(&cases), &cases);

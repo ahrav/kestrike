@@ -6,8 +6,12 @@
 //! ([`Job::Confirm`]), and opens the tenure's suffix ([`Job::Open`]) over the predecessor ends the warm load
 //! certified. A warm tenure publishes a FILL only after its log opens. The open stops before the set is built when
 //! the view's volume record holds a layout the volume does not admit: another layout than the one its attach
-//! bound, or one over another metadata prefix. A later view whose layout differs from the one the set was built
-//! under also stops it.
+//! bound, or one over another metadata prefix. It also stops there when the tenure's attach loaded no checkpoint and
+//! the view's shard record names one (LOAD-BEFORE-CHAIN). A later view whose layout differs from the one the set was
+//! built under also stops it. So does a later view of such a tenure that the duties would take for their read, to
+//! return the open to its Confirm or while the open stands `Opened`, when its shard record names a checkpoint that
+//! no Publish of the tenure wrote, and a view that would return that open to its Confirm when its shard record
+//! holds a suffix of another session.
 //!
 //! After a Publish whose outcome is unknown, the duties adopt a view's shard record as the next base only when it
 //! names the checkpoint that Publish's base named or the one it submitted; any other checkpoint stops the open, so
@@ -30,6 +34,13 @@
 //! the log closed. [`Open::Stopped`] ends job submission for the open. A completion that shows the lane's client
 //! withdrawn ends the tenure with [`Rerun::Withdrawn`]: the client issues no further request, so the next
 //! incarnation opens one from the durable watermark.
+//!
+//! An Open's completion carries the opening's decision that the record leaves no LSN for a suffix of the tenure
+//! ([`Done::Open`]). The turn that adopts a completion under that decision sets the owner's mutation latch,
+//! whatever the opening's certification write returned, and each later adoption sets it again. The opening certifies
+//! the predecessor ends before it refuses `Spent`, which stops the open. A certification write the store refused or
+//! left unanswered returns the open to its View with the latch set, and the next Open sends the certification
+//! writes the viewed record still lacks and no other request before it refuses `Spent`.
 //!
 //! The record view runs once per view period: the duties snapshot the last Report the authority evaluated and the
 //! last listing, then submit a [`Job::View`]. Its completion feeds [`Owner::observe_shard_view`], refreshes the
@@ -153,6 +164,24 @@
 //!   store call returns within the store deadline, and the lane thread and the owner thread run.
 //! - ACK-ON-COMMIT: [`Duties::acknowledged`] and every INVALIDATED the duty queues name only entries carried by a
 //!   page write whose acknowledged commit the turn adopted.
+//! - LOAD-BEFORE-CHAIN: a suffix enters a chain behind another tenure's suffix only by an opening of a tenure
+//!   whose committed warm load read that suffix; the suffix's certified end then stands at the end that load read,
+//!   or the opening first raises it to that end. The duties build their set for a tenure with no warm layout only
+//!   over a record that names no checkpoint, and that View stops on a record that names none and holds a suffix.
+//!   A later View of such a tenure becomes the duties' read, to return the open to its Confirm after a failed write
+//!   or as the base of the next shard-record write while the open stands `Opened`, only over a record that names
+//!   no checkpoint or one a Publish of the tenure wrote, by the whole name the duties kept at the completion of a
+//!   Publish that was acknowledged or may have committed, and only while the set the duties hold still holds that
+//!   name's slot: an own success that settled the set to another checkpoint disproved the Publish. A View that
+//!   returns the open of such a tenure to its Confirm passes, in addition, only over a record whose suffixes are
+//!   all of the tenure's own session, as its own reservation of unknown outcome leaves it, so the Open behind that
+//!   Confirm reserves the tenure's suffix behind no other tenure's. An Open that follows an acknowledged Publish
+//!   with no View between runs over the record that Publish returned. So a checkpoint its later shard-record
+//!   writes run over is its own. A View adopted while the open stands `Opened` is held to the checkpoint's name
+//!   and not to the ancestry.
+//!   A tenure with a warm layout reached `Live` behind its committed load: an attach that began a warm read ends
+//!   every other way with its readiness withheld, closed or stopped. The set's build takes that load's ends for the
+//!   Open.
 //! - A `Deposed` verdict ends the incarnation with [`Exit::Deposed`] when [`Owner::has_successor`] returns `true`.
 //!   When it returns `false`, `Deposed` ends the incarnation with the exit from [`super::serve::ended`], or with
 //!   [`Rerun::Withdrawn`] if `ended` returns `None`. A `Retire` verdict parks it with [`Exit::Retire`]. The `Deposed`
@@ -168,7 +197,7 @@ use super::inputs;
 use super::lane::{Done, Job, Lane, Plane};
 use crate::failover::attachments::{InstanceId, Mismatch, Peer};
 use crate::failover::bounds::Bounds;
-use crate::failover::evidence::{NotSole, Pair, ReservationType};
+use crate::failover::evidence::{Pair, ReservationType};
 use crate::failover::flip::volume_state;
 use crate::failover::poll::{self, Holder, Verdict};
 use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate};
@@ -185,7 +214,7 @@ use crate::storage::checkpoint::{
 };
 use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest};
 use crate::storage::store::{Read, Store, StoreError, Tally, WatermarkLog};
-use crate::storage::{Disk, Platform, PolledReport, Readiness};
+use crate::storage::{Disk, Platform, PolledRefusal, PolledReport, Readiness};
 
 /// `Viewing`, `Confirming` and `Opening` each cover both an outstanding job and the wait before its retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,11 +232,15 @@ pub enum Open {
     /// Publish moves the open back to `Opening`.
     Opened,
     /// The open ends here because the lane runs over another storage than the owner's, the suffix bounds or the
-    /// view's layout admit no log, the first View's layout differs from the warm read's layout, a later View's layout
-    /// differs from the set's layout or its checkpoint from the tenure's, the view shows another tenure or another
+    /// view's layout admit no log, the first View's layout differs from the layout the owner's attach bound, which
+    /// is the warm read's layout after a warm attach and the layout of the authority's volume record after a cold
+    /// one, that attach bound no layout over the storage's metadata units, the first View of a tenure with no warm
+    /// layout shows a record that names a checkpoint, a later View's layout
+    /// differs from the set's layout or its checkpoint from the tenure's, a View that returns the open of a tenure
+    /// with no warm layout to its Confirm holds a suffix of another session, the view shows another tenure or another
     /// active volume or a volume record that names another shard than the shard record's, a view record is missing
-    /// or undecodable, the client withdrew, the chain admits no suffix of the
-    /// tenure, the opening returned `WriteRefused::Layout` or `WriteRefused::Manifest`, or the owner withdrew.
+    /// or undecodable, the client withdrew, the chain admits no suffix of the tenure, the opening returned
+    /// `WriteRefused::Layout`, `WriteRefused::Manifest` or `WriteRefused::Spent`, or the owner withdrew.
     /// A suffix step ends the open when it returns `WriteRefused::Tenure` or `WriteRefused::Layout`.
     Stopped,
 }
@@ -397,7 +430,7 @@ type Stamped<T> = (T, u64);
 /// The Report and the listing a view's poll judges, both taken when the duties submit the view, and the view's
 /// stamp. The listing carries the stamp of its adoption.
 type Snapshot = (
-    Result<PolledReport, NotSole>,
+    Result<PolledReport, PolledRefusal>,
     Option<Stamped<Vec<String>>>,
     u64,
 );
@@ -459,14 +492,20 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// `unsettled` holds the checkpoints of Publishes with an unknown outcome until an acknowledged own write
     /// settles the set.
     unsettled: Option<Unsettled>,
+    /// The checkpoint names this tenure's own Publishes wrote: the name of the last acknowledged Publish, and of each
+    /// Publish since that ended in a store error and may have committed. A later own success that settles the set to
+    /// another checkpoint disproves such a Publish and leaves its name here, so a name counts only while the set
+    /// holds its slot. The completion of a Publish is its one writer, and `names_own`, the guard of a later View,
+    /// its one reader (LOAD-BEFORE-CHAIN).
+    wrote: Vec<NamedCheckpoint>,
     quarantine: Gauge,
     step_at: u64,
     /// A suffix step holds the set on the lane.
     stepping: bool,
     /// The signals of the last suffix step that returned them. `due` is `None` until a step returns them, and after a
-    /// step that fails to acquire the capture mutex on its single try, whose storage or opened log belongs to a
-    /// different pair than the set, or whose read the set does not hold under `own`. A Publish that commits after
-    /// that step clears the publication bit ([`Duties::publication_settled`]).
+    /// step whose sample fails its one try of the capture mutex or finds the storage in finalization, whose storage
+    /// or opened log belongs to a different pair than the set, or whose read the set does not hold under `own`. A
+    /// Publish that commits after that step clears the publication bit ([`Duties::publication_settled`]).
     due: Option<SuffixDue>,
     /// The refusal of the last step adopted, `None` once a step committed.
     #[cfg(test)]
@@ -491,6 +530,10 @@ pub struct Duties<'l, S, L, P: Platform> {
     rolling: Option<Box<roll::Roll>>,
     /// The open settled with the log closed; the next committed Publish runs the open again.
     open_again: bool,
+    /// `settle` sets it when the opening decided that the record leaves no LSN for a suffix of the tenure, beside
+    /// [`WriteRefused::Spent`], which stops the open, and beside a failed certification, behind which the open runs
+    /// again. Once set it stays set, and each turn that adopts a completion sets the owner's mutation latch under it.
+    spent: bool,
 }
 
 impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
@@ -568,6 +611,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             viewed_tenure: false,
             layout: None,
             unsettled: None,
+            wrote: Vec::new(),
             quarantine: Gauge::Unavailable,
             step_at: 0,
             stepping: false,
@@ -584,6 +628,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             roll_unpublished: false,
             rolling: None,
             open_again: false,
+            spent: false,
         }
     }
 
@@ -633,7 +678,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let mut paged = false;
         if let Some(done) = self.lane.poll() {
             paged = matches!(done, Done::Page { .. });
-            if let Some(exit) = self.adopt(owner, done, now) {
+            let exit = self.adopt(owner, done, now);
+            let latch = self.spent;
+            #[cfg(test)]
+            let latch = latch
+                && crate::storage::checkpoint::PLANT.with(std::cell::Cell::get)
+                    != Some(crate::storage::checkpoint::Plant::Unlatched);
+            if latch {
+                owner.refuse_mutations();
+            }
+            if let Some(exit) = exit {
                 self.publish(owner, now, true);
                 return Some(exit);
             }
@@ -699,8 +753,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     fn advance<'a, D: Disk, T: Datagrams<'a>>(&mut self, owner: &Owner<'_, 'a, '_, P, D, T>) {
         if self.open == Open::Due && owner.readiness() == Readiness::Live {
             let own = std::ptr::eq(self.lane.storage(), owner.storage());
-            let bounds = self.bounds.limits.bounded() && self.bounds.step > 0;
-            self.open = match own && bounds {
+            self.open = match own && self.bounds.admitted().is_ok() {
                 true => Open::Viewing,
                 false => Open::Stopped,
             };
@@ -827,16 +880,23 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     self.resettled(possible, confirmed);
                 } else {
                     self.returned(possible);
-                    self.settle(confirmed.map(|read| (read, false)), Open::Opening, now);
+                    let confirmed = confirmed.map(|read| (read, false));
+                    self.settle((confirmed, false), Open::Opening, now);
                 }
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
                 }
             }
-            Done::Open { possible, opened } => {
+            Done::Open {
+                possible,
+                opened,
+                spent,
+                lost,
+            } => {
+                owner.lane_lost(lost);
                 self.returned(possible);
                 let ended = write_withdrew(owner, &opened, now);
-                self.settle(opened, Open::Opened, now);
+                self.settle((opened, spent), Open::Opened, now);
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
                 }
@@ -845,7 +905,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 possible,
                 stepped,
                 due,
+                lost,
             } => {
+                owner.lane_lost(lost);
                 let ended = write_withdrew(owner, &stepped, now);
                 self.stepped(possible, stepped, due);
                 if ended {
@@ -873,7 +935,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let ended = write_withdrew(owner, &certified, now);
                 let storage = owner.storage();
                 self.roll_certified(possible, end, certified, |end| {
-                    let _ = storage.with_suffix(|log| log.certified(end));
+                    let _ = storage.with_suffix_counted(|log| log.certified(end));
                 });
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
@@ -1069,10 +1131,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             (_, Some(shard)) if self.open == Open::Opened && names => {
                 let judged = (self.read.as_ref()).map(|held| self.judge(held, &shard));
                 match judged {
-                    None if self.reconciles(&shard) => self.read = Some(shard),
-                    None | Some(Judged::Foreign) => self.open = Open::Stopped,
-                    Some(Judged::Base) => self.read = Some(shard),
                     Some(Judged::Stale) => {}
+                    None if !self.reconciles(&shard) => self.open = Open::Stopped,
+                    Some(Judged::Foreign) => self.open = Open::Stopped,
+                    // LOAD-BEFORE-CHAIN: the record becomes the duties' read, the base of their next shard-record
+                    // write, only where it names a checkpoint the tenure may run over.
+                    None | Some(Judged::Base) => match self.names_own(owner, shard.value()) {
+                        true => self.read = Some(shard),
+                        false => self.open = Open::Stopped,
+                    },
                 }
             }
             _ => {}
@@ -1113,14 +1180,43 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
+    /// LOAD-BEFORE-CHAIN for a View behind the set's build: whether `record` names a checkpoint the tenure may run
+    /// over. A tenure with a warm layout passes every record here. A tenure whose attach loaded no checkpoint passes
+    /// a record that names none, or one a Publish of the tenure wrote, by the whole name the duties kept in `wrote`,
+    /// whose slot the set the duties hold still holds, as its named slot or as the slot of an own write no success
+    /// settled; the session and the capture the record states decide nothing. A name kept at a Publish of unknown
+    /// outcome passes no longer once an own success settled the set to another checkpoint: that success took the
+    /// version the Publish needed, and the set quarantines its slot.
+    fn names_own<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        record: &ShardRecord,
+    ) -> bool {
+        owner.warm_layout().is_some()
+            || (record.checkpoint).is_none_or(|named| {
+                self.wrote.contains(&named)
+                    && matches!(&self.possible, Set::Here(set) if set.contains(named.slot))
+            })
+    }
+
     /// The duties build the set once, from the first View that returns both reads. The Confirm writes back the
     /// viewed value, so the committed record names the slot the set holds, as [`PossiblyNamed::new`] requires, and
     /// the first reservation follows that Confirm. A View after a failed write keeps the set, so an own write of
     /// unknown outcome stays possibly named until an own success settles it.
     ///
-    /// The suffix log maps each LSN to a prefix unit by the set's layout. The first View of a warm tenure must show
-    /// the layout of the warm read, and each later View must show the set's layout. A layout mismatch can direct a
-    /// suffix write to a unit holding the loaded checkpoint or a predecessor suffix block.
+    /// The suffix log maps each LSN to a prefix unit by the set's layout. The first View must show the layout the
+    /// owner's attach bound (`Owner::admits_layout`): the warm read's layout after a warm attach, and the layout of
+    /// the volume record the authority carried after a cold attach. An owner whose attach bound no layout over the
+    /// storage's metadata units admits none, so its first View ends the open. Each later View must show the set's
+    /// layout. A layout mismatch can direct a suffix write to a unit holding the loaded checkpoint, a checkpoint the
+    /// cold tenure wrote or a predecessor suffix block.
+    ///
+    /// LOAD-BEFORE-CHAIN: the first View of a tenure with no warm layout must show a record that names no
+    /// checkpoint. That tenure's attach loaded none and offers no certified end, so an Open over a record that names
+    /// one could reserve the tenure's suffix behind another tenure's suffix whose certified end no load of this
+    /// tenure wrote. A later View of that tenure, after a failed write returned the open to its View, must show a
+    /// record that names no checkpoint or one a Publish of the tenure wrote, which the duties keep in `wrote`, and
+    /// that holds no suffix of another session: the set is built by then, and the ends its build took are empty.
     fn begin<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
@@ -1134,11 +1230,23 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             && record.active == own
             && volume_state(record, volume) == Ok(VolumeState::Active);
         let (_, region) = required_history(record, &layout);
-        let admits = layout.check_floor().is_ok() && self.bounds.step <= region;
+        let admits = layout.check_floor().is_ok() && self.bounds.admitted_over(region).is_ok();
         let manifest = record.checkpoint.is_some() || record.ancestry.as_slice().is_empty();
         let bound = match &self.possible {
-            Set::Here(possible) => *possible.layout() == layout,
-            Set::Unbuilt => (owner.warm_layout()).is_none_or(|loaded| loaded == layout),
+            Set::Here(possible) => {
+                // LOAD-BEFORE-CHAIN: the set of a tenure whose attach loaded no checkpoint took no certified end, so
+                // its open returns to its Confirm only over a record whose suffixes are all of its own session.
+                let session = owner.tenure().get();
+                let chain = record.ancestry.as_slice();
+                let reserved = owner.warm_layout().is_some()
+                    || chain.iter().all(|suffix| suffix.session == session);
+                *possible.layout() == layout && self.names_own(owner, record) && reserved
+            }
+            Set::Unbuilt => match owner.warm_layout() {
+                Some(loaded) => loaded == layout,
+                // LOAD-BEFORE-CHAIN: an attach that loaded no checkpoint certified no predecessor end.
+                None => record.checkpoint.is_none(),
+            },
             Set::Away => true,
         };
         let unbuilt = matches!(self.possible, Set::Unbuilt);
@@ -1185,7 +1293,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         verdict: Verdict,
-        (names, polled): (bool, &Result<PolledReport, NotSole>),
+        (names, polled): (bool, &Result<PolledReport, PolledRefusal>),
         now: u64,
     ) -> Option<Exit> {
         match verdict {
@@ -1233,13 +1341,22 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// In `Open::Confirming` or `Open::Opening`, an acknowledged write replaces `self.read` and clears `self.unsettled`.
+    ///
+    /// `spent` is the decision of the job's opening that the record leaves no LSN for a suffix of the tenure
+    /// ([`Done::Open`]), and `false` for a Confirm. It sets `self.spent` in every state of the open and whatever
+    /// `written` holds, so the turn that adopts the completion sets the owner's mutation latch. `WriteRefused::Spent`
+    /// then stops the open. A store error beside the decision is a certification the store refused or left
+    /// unanswered: the open runs again from the next view as after every such error, and its next Open sends the
+    /// certification writes the record still lacks and nothing else, since an opening under the decision places no
+    /// log and requests no reservation.
     fn settle(
         &mut self,
-        written: Result<(Read<ShardRecord>, bool), WriteRefused>,
+        (written, spent): (Result<(Read<ShardRecord>, bool), WriteRefused>, bool),
         next: Open,
         now: u64,
     ) {
         self.writing = false;
+        self.spent |= spent;
         if !matches!(self.open, Open::Confirming | Open::Opening) {
             return;
         }
@@ -1269,6 +1386,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     capture.publish_due = true;
                 }
             }
+            // A stopped open halts capture under every capture policy.
+            Err(WriteRefused::Spent) => (self.open, self.spent) = (Open::Stopped, true),
             Err(
                 WriteRefused::Tenure
                 | WriteRefused::Chain
@@ -1676,14 +1795,23 @@ pub(crate) mod capture_tests;
 #[path = "duties_cover_tests.rs"]
 pub(super) mod cover_tests;
 #[cfg(test)]
+#[path = "duties_earlier_volume_tests.rs"]
+mod earlier_volume_tests;
+#[cfg(test)]
 #[path = "duties_lapse_tests.rs"]
 mod lapse_tests;
 #[cfg(test)]
 #[path = "duties_loss_grant_tests.rs"]
 mod loss_grant_tests;
 #[cfg(test)]
+#[path = "duties_margin_tests.rs"]
+mod margin_tests;
+#[cfg(test)]
 #[path = "duties_observed_tests.rs"]
 mod observed_tests;
+#[cfg(test)]
+#[path = "duties_read_fault_tests.rs"]
+mod read_fault_tests;
 #[cfg(test)]
 #[path = "duties_reclaim_tests.rs"]
 mod reclaim_tests;
@@ -1692,6 +1820,9 @@ mod roll;
 #[cfg(test)]
 #[path = "duties_roll_tests.rs"]
 pub(crate) mod roll_tests;
+#[cfg(test)]
+#[path = "duties_spent_tests.rs"]
+pub(crate) mod spent_tests;
 #[cfg(test)]
 #[path = "duties_status_tests.rs"]
 mod status_tests;
@@ -1707,3 +1838,6 @@ pub(crate) mod transfer_tests;
 #[cfg(test)]
 #[path = "duties_view_tests.rs"]
 pub(super) mod view_tests;
+#[cfg(test)]
+#[path = "duties_write_fault_tests.rs"]
+mod write_fault_tests;

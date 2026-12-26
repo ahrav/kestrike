@@ -241,16 +241,52 @@ fn result(output: &Output, code: i32) -> Value {
     );
     serde_json::from_slice(&output.stdout).unwrap()
 }
-fn wait(path: &Path) {
+fn within_ten_seconds(mut holds: impl FnMut() -> bool) -> bool {
     let began = Instant::now();
-    while !path.exists() {
-        assert!(
-            began.elapsed() < Duration::from_secs(10),
-            "missing {}",
-            path.display()
-        );
+    while !holds() {
+        if began.elapsed() >= Duration::from_secs(10) {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
+    true
+}
+fn wait(path: &Path) {
+    let exists = within_ten_seconds(|| path.exists());
+    assert!(exists, "missing {}", path.display());
+}
+fn wait_for_line(path: &Path) {
+    let mut read = Ok(Vec::new());
+    let whole = within_ten_seconds(|| {
+        read = fs::read(path);
+        matches!(&read, Ok(text) if text.ends_with(b"\n"))
+    });
+    let path = path.display();
+    assert!(
+        whole,
+        "no whole line in {path} inside ten seconds: {read:?}"
+    );
+}
+
+/// A thread's `stat` file under `/proc` gives its name in parentheses
+/// ahead of its state letter, and the name may hold `)`.
+fn thread_states(pid: u32) -> std::io::Result<String> {
+    let mut states = String::new();
+    for thread in fs::read_dir(format!("/proc/{pid}/task"))? {
+        let stat = fs::read_to_string(thread?.path().join("stat"))?;
+        let behind = stat.rsplit_once(')').map(|(_, behind)| behind.trim_start());
+        let state = behind.and_then(|behind| behind.chars().next());
+        let unread = || std::io::Error::other(format!("no state in {stat:?}"));
+        states.push(state.ok_or_else(unread)?);
+    }
+    Ok(states)
+}
+
+/// Threads can enter the `T` state at different times after a SIGSTOP,
+/// so a process stands stopped only where every thread reads `T`.
+fn stands_stopped(pid: u32) -> bool {
+    let stopped = |states: String| !states.is_empty() && states.chars().all(|state| state == 'T');
+    thread_states(pid).is_ok_and(stopped)
 }
 fn assert_alive(dir: &Path) {
     let path = dir.join("alive");
@@ -684,6 +720,10 @@ fn a_role_that_cannot_record_its_sigterm_ends_as_a_failed_case() {
 /// group's continue, so a failed one leaves no process stopped. The run
 /// stands under the state's runs, where the case's teardown releases a
 /// role that lingers.
+///
+/// The test waits for every member thread to reach `T` before writing
+/// `release`: a running member thread could observe `release` and exit
+/// before the test checks the controller.
 #[test]
 fn the_member_takes_its_groups_sigterm_and_ends_ahead_of_its_controller() {
     use std::os::unix::process::CommandExt;
@@ -707,25 +747,65 @@ fn the_member_takes_its_groups_sigterm_and_ends_ahead_of_its_controller() {
         let kill = Command::new("/bin/kill")
             .args([signal, "--", target])
             .status();
-        kill.unwrap().success()
+        kill.is_ok_and(|status| status.success())
     };
     let (controller, group) = (lane.id().to_string(), format!("-{}", lane.id()));
     wait(&run.join("ready"));
+    let member = fs::read_to_string(run.join("member-id")).unwrap();
+    let member: u32 = member.parse().unwrap();
     assert!(sent("-TERM", &group));
-    wait(&run.join("signals"));
-    wait(&run.join("member-signals"));
+    wait_for_line(&run.join("signals"));
+    wait_for_line(&run.join("member-signals"));
     let stopped = sent("-STOP", &group);
-    let released = fs::write(run.join("release"), "go");
-    let continued = sent("-CONT", &controller);
-    std::thread::sleep(Duration::from_millis(200));
-    let waits = matches!(lane.try_wait(), Ok(None)) && !run.join("exit-marker").exists();
+    let order = (|| {
+        if !stopped {
+            return Err("the group takes no SIGSTOP".to_owned());
+        }
+        if !within_ten_seconds(|| stands_stopped(member)) {
+            let threads = thread_states(member);
+            return Err(format!(
+                "the member does not stand stopped inside ten seconds: its threads read {threads:?}"
+            ));
+        }
+        fs::write(run.join("release"), "go").map_err(|error| format!("release: {error}"))?;
+        if !sent("-CONT", &controller) {
+            return Err("the controller takes no SIGCONT".to_owned());
+        }
+        let mut ended = Ok(None);
+        let awaited = within_ten_seconds(|| {
+            ended = lane.try_wait();
+            !matches!(ended, Ok(None)) || run.join("member-awaited").exists()
+        });
+        match ended {
+            Ok(Some(status)) => Err(format!(
+                "the controller ends ahead of its stopped member, with {status}"
+            )),
+            Err(error) => Err(format!("the controller's state is unread: {error}")),
+            Ok(None) if !awaited => Err(
+                "the released controller leaves no member-awaited inside ten seconds".to_owned(),
+            ),
+            Ok(None) if run.join("exit-marker").exists() => {
+                Err("the controller leaves its exit marker ahead of its stopped member".to_owned())
+            }
+            Ok(None) if !stands_stopped(member) => {
+                let threads = thread_states(member);
+                Err(format!(
+                    "the member leaves its stop: its threads read {threads:?}"
+                ))
+            }
+            Ok(None) => Ok(()),
+        }
+    })();
     let resumed = sent("-CONT", &group);
-    assert!(stopped && released.is_ok() && continued);
-    assert!(waits, "the controller ends ahead of its stopped member");
+    assert_eq!(order, Ok(()));
     assert!(resumed);
     assert_eq!(reaped(&mut lane).code(), Some(7));
     assert!(run.join("member-exit").exists());
-    assert!(run.join("exit-marker").exists());
+    let marker = fs::read_to_string(run.join("exit-marker")).unwrap();
+    assert_eq!(
+        marker,
+        "controller released itself behind its member (exit status: 0)"
+    );
     assert_eq!(fs::read_to_string(run.join("signals")).unwrap(), "15\n");
     let member = fs::read_to_string(run.join("member-signals")).unwrap();
     assert_eq!(member, "15\n");
@@ -749,7 +829,7 @@ fn one_sigterm_holds_a_live_controller_and_disposition_releases_admission() {
     signal(supervisor.id());
     let output = supervisor.wait_with_output().unwrap();
     assert_eq!(result(&output, 4)["class"], "held");
-    wait(&dir.join("signals"));
+    wait_for_line(&dir.join("signals"));
     assert_eq!(fs::read_to_string(dir.join("signals")).unwrap(), "15\n");
     assert!(!dir.join("member-signals").exists());
     wait(&dir.join("member-ready"));
@@ -831,7 +911,7 @@ fn platform_status_support_and_machine_gate_without_spawn() {
     ] {
         let case = Case::new(&format!("gate-{index}"));
         fs::write(&case.manifest, json!({"platforms": {"local": {"supported": supported, "machine": machine}}, "profiles": {"profile": {"platforms": {"local": status}, "roles": {"owner": {}}}}}).to_string()).unwrap();
-        let row = result(&case.run("exit", 0), 0);
+        let row = result(&case.run("exit", 0), 1);
         assert_eq!(row["class"], "gated");
         assert!(row["reason"].as_str().unwrap().contains(status));
         assert!(!case.dir(1).join("ready").exists());
@@ -845,11 +925,11 @@ fn platform_status_support_and_machine_gate_without_spawn() {
 fn controller_exit_and_signal_are_authoritative() {
     for (code, class, supervisor_code) in [
         (0, "completed", 0),
-        (1, "uncredited", 0),
-        (2, "rejected", 0),
+        (1, "uncredited", 1),
+        (2, "rejected", 1),
         (4, "held", 4),
-        (5, "interrupted", 0),
-        (9, "infrastructure", 0),
+        (5, "interrupted", 1),
+        (9, "infrastructure", 1),
     ] {
         let case = Case::new(&format!("exit-{code}"));
         let row = result(&case.run("exit", code), supervisor_code);
@@ -859,7 +939,7 @@ fn controller_exit_and_signal_are_authoritative() {
         assert_eq!(stored["phase"], "finished");
         assert_eq!(stored["exit"], code);
         assert_eq!(stored["class"], class);
-        if supervisor_code == 0 {
+        if supervisor_code != 4 {
             assert_eq!(result(&case.run("exit", 0), 0)["class"], "completed");
             assert!(case.dir(2).join("ready").exists());
         }
@@ -868,11 +948,38 @@ fn controller_exit_and_signal_are_authoritative() {
     let row = result(&case.run("signal", 0), 4);
     assert_eq!(row["signal"], 10);
     assert_eq!(row["class"], "held");
+    let reason = row["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("controller exit=none, signal=10, stopped=false, "),
+        "{reason}"
+    );
     let stored = &case.report()["hardware"][0];
     assert_eq!(stored["phase"], "finished");
     assert_eq!(stored["signal"], 10);
     assert_eq!(stored["exit"], Value::Null);
     assert_eq!(stored["class"], "held");
+}
+
+#[test]
+fn a_run_behind_a_held_run_is_refused_with_the_disposition_command() {
+    let case = Case::new("held-line");
+    let row = result(&case.run("exit", 4), 4);
+    let reason = row["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("controller exit=4, signal=none, stopped=false, "),
+        "{reason}"
+    );
+    let refused = case.run("exit", 0);
+    assert_eq!(refused.status.code(), Some(4));
+    assert!(refused.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        format!(
+            "campaign hardware: hardware run 0001 requires evidence-backed disposition: {reason}; \
+             record one with `campaign hardware dispose --state DIR --run 1 --evidence TEXT`\n"
+        )
+    );
+    assert!(!case.dir(2).exists());
 }
 
 #[test]

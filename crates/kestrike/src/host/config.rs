@@ -18,6 +18,7 @@
 //!   value's type.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::net::SocketAddrV4;
@@ -27,7 +28,7 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use super::duties::{PeriodRefusal, Periods};
-use crate::bind::{Mappings, named_volatile, overflow_uid, private_state_dir};
+use crate::bind::{HeldDirectory, Mappings, named_volatile, overflow_uid, private_state_dir};
 use crate::failover::attachments::InstanceId;
 #[cfg(kestrike_lab)]
 use crate::failover::attachments::{ControlPlane, Unlisted};
@@ -103,6 +104,20 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
         .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
         .open(path)
         .map_err(|_| FileError::Open)?;
+    read_named(&named, user)
+}
+
+/// `read_in` reads the entry `name` of `directory` under the file rules of [`read`]. The caller has already
+/// checked `directory` and its ancestors, so `read_in` resolves `name` relative to the checked `directory`.
+pub(crate) fn read_in(directory: &HeldDirectory, name: &OsStr) -> Result<Vec<u8>, FileError> {
+    let user = user()?;
+    let named = directory
+        .entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)
+        .map_err(|_| FileError::Open)?;
+    read_named(&named, user)
+}
+
+fn read_named(named: &fs::File, user: u32) -> Result<Vec<u8>, FileError> {
     let look = named.metadata().map_err(|_| FileError::Open)?;
     let kind = look.file_type();
     if kind.is_symlink() {
@@ -236,8 +251,9 @@ pub struct Client {
 pub struct Config {
     /// The absolute state directory, by its text outside `/run` and `/var/run` and with no `..` component. A
     /// link into either root, and a second mount of a root itself, is the owner lock's directory check to
-    /// refuse. A bind mount of a directory below a root passes that check, as its doc states, so that the
-    /// state directory stands on storage that outlasts a boot is the operator's to hold.
+    /// refuse. A bind mount of a directory below a root passes the path and identity rules; the tmpfs check
+    /// rejects state directories on tmpfs, including bind mounts of subdirectories of a tmpfs-backed `/run`.
+    /// On other file systems, the operator must ensure the state directory survives a reboot.
     pub state: PathBuf,
     /// The absolute path of the principal key file. The key source holds the file, and the directories above
     /// it, to the file rules. A writer gives each revision of the keys a file name of its own and never

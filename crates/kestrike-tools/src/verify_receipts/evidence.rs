@@ -8,12 +8,11 @@
 //! [`read_committed`] follows symbolic links when reading checkout files.
 
 use std::fs::File;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::fault::Fault;
 use super::register::kind_at;
-use super::shared::{Unread, bounded_read, spelled};
+use super::shared::{Link, Unread, bounded_read, open_nowait, spelled};
 pub(super) use super::walk::Status;
 use super::walk::{self, Unopened};
 use crate::json::Text;
@@ -156,10 +155,6 @@ pub(super) fn read_or_none(
 ///
 /// `read_committed` returns a system fault if the open fails and the fault of [`read_open`].
 pub(super) fn read_committed(path: &Path, limit: u64) -> Result<Vec<u8>, Fault> {
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-        .map_err(|error| Fault::system(path, &error))?;
+    let file = open_nowait(path, Link::Followed).map_err(|error| Fault::system(path, &error))?;
     read_open(file, path, limit)
 }

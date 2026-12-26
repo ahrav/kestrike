@@ -404,6 +404,28 @@ fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signa
         (1, 0, 2)
     );
     assert_ne!(form_functions(compiled).unwrap(), commented);
+    let plain = "pub(super) fn guarded(count: u32) -> u32 {\n    count\n}\n";
+    let noted = concat!(
+        "pub(super) fn guarded(\n    // the units of one run\n",
+        "    count: u32, /* at most the run */\n) -> u32 {\n    count\n}\n"
+    );
+    let [plain, noted] = [plain, noted].map(|form| form_functions(form).unwrap());
+    assert_eq!(noted, plain, "comments inside a signature");
+    let wider = "pub(super) fn guarded(count: u64) -> u32 {\n    count as u32\n}\n";
+    assert_ne!(form_functions(wider).unwrap(), plain, "another type");
+    for (single, bare) in [
+        (
+            "pub(super) fn guarded(count: (u32,)) -> u32 {\n    count.0\n}\n",
+            "pub(super) fn guarded(count: (u32)) -> u32 {\n    count\n}\n",
+        ),
+        (
+            "pub(super) fn guarded(count: u32) -> (u32,) {\n    (count,)\n}\n",
+            "pub(super) fn guarded(count: u32) -> (u32) {\n    count\n}\n",
+        ),
+    ] {
+        let [single, bare] = [single, bare].map(|form| form_functions(form).unwrap());
+        assert_ne!(single, bare, "a one-element tuple and its element's type");
+    }
     for (form, refused) in [
         (
             "#[cfg(test)]\npub(super) fn guarded() {}\n",

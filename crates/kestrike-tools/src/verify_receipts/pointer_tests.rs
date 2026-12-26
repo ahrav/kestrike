@@ -260,7 +260,8 @@ fn a_check_is_read_in_the_lane_form_alone() {
 }
 
 /// A property links a record where its `intent.ref` opens with the catalog's path, a comma and
-/// the word `record`, and names an id of one word behind them.
+/// the word `record`, and names an id of one word behind them. An id that holds white space or
+/// a control character, a line feed or U+0001 among them, is no one word and links none.
 #[test]
 fn a_property_links_a_record_by_the_one_form_of_its_intent_ref() {
     let linked_by = |named: &str| {
@@ -273,6 +274,7 @@ fn a_property_links_a_record_by_the_one_form_of_its_intent_ref() {
         "verification/obligations.json, record ",
         "verification/obligations.json, record a record",
         r"verification/obligations.json, record a\nrecord",
+        r"verification/obligations.json, record a\u0001record",
         "verification/obligations.json record a-record",
         "see verification/obligations.json, record a-record",
         "the owner's statement",
@@ -736,8 +738,10 @@ fn unread<'a>(left: &'a Items, right: &'a Items) -> Option<&'a str> {
 }
 
 /// Two lists of items differ at the first place that holds another item or that one of them
-/// lacks, or past the shorter list's end. A pair of files is asked of the two sides only where
-/// the comparison reaches it, so a file behind a differing item is not read.
+/// lacks, or past the shorter list's end. An item is its name with what it holds, so one value
+/// under two names at a place is two items, and the comparison names the lesser name. A pair of
+/// files is asked of the two sides only where the comparison reaches it, so a file behind a
+/// differing item is not read.
 #[test]
 fn two_lists_of_items_differ_at_the_first_place_that_holds_another_item() {
     let item = |name: &str, bytes: &[u8]| (name.to_owned(), Item::Bytes(Some(bytes.to_vec())));
@@ -758,6 +762,10 @@ fn two_lists_of_items_differ_at_the_first_place_that_holds_another_item() {
     );
     let absent = vec![item("one", b"1"), ("other".to_owned(), Item::Bytes(None))];
     assert_eq!(unread(&both(), &absent), Some("other"));
+    assert_eq!(
+        unread(&vec![item("one", b"1")], &vec![item("other", b"1")]),
+        Some("one")
+    );
     assert_eq!(unread(&vec![one], &both()), Some("other"));
     assert_eq!(unread(&both(), &vec![other]), Some("one"));
     let filed = || vec![item("one", b"1"), file("a"), file("b")];
@@ -1576,15 +1584,25 @@ fn held(label: &str) -> (Scratch, Value, String) {
     (scratch, json::parse(CATALOG).unwrap(), base)
 }
 
-/// `held_said` is what the rule says of the ledger of [`held`] under `environ`, where the
-/// Quint runner lists `cases`.
-fn held_said(top: &Path, catalog: &Value, environ: &Environ, cases: &[String]) -> Vec<String> {
+/// `held_judged` is what the rule says of the ledger of [`held`] under `environ`, where the
+/// Quint runner lists `cases`: its refusals, or the fault that ended the judgment.
+fn held_judged(
+    top: &Path,
+    catalog: &Value,
+    environ: &Environ,
+    cases: &[String],
+) -> Result<Vec<String>, Fault> {
     let listed = Scratch::new("pointer-held-runner");
     let quint = super::quint_cases_tests::listing(&listed, &format!("[{}]", cases.join(", ")));
     let named = [OsString::from("formal/ledger.json")];
-    let pointed = judgment(top, environ, catalog, &Value::Null, &quint, &named, None).unwrap();
+    let pointed = judgment(top, environ, catalog, &Value::Null, &quint, &named, None)?;
     let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
-    pointed.refusals.iter().map(said).collect()
+    Ok(pointed.refusals.iter().map(said).collect())
+}
+
+/// `held_said` is the refusals of [`held_judged`] for a judgment that ends in no fault.
+fn held_said(top: &Path, catalog: &Value, environ: &Environ, cases: &[String]) -> Vec<String> {
+    held_judged(top, catalog, environ, cases).unwrap()
 }
 
 /// A held property's test that the Quint runner lists twice, once as an exhaustive check and
@@ -1618,6 +1636,106 @@ fn a_held_property_s_test_that_the_runner_lists_twice_is_refused_in_either_order
         refused.len() == 1 && refused[0].starts_with(&unchecked),
         "{refused:?}"
     );
+}
+
+/// The rule reads a held property's expected outcomes through no link: with the file moved
+/// aside and a link to it in its place, the judgment ends in the rule's own crash, whether or
+/// not the `blocked` mapping of the linked file names the record's case. A reader of the
+/// file's ordinary pathname would pass the held status through the first link, and through the
+/// second refuse it for a blocked case.
+#[test]
+fn a_held_property_s_expected_outcomes_behind_a_link_are_the_rule_s_own_crash() {
+    use std::os::unix::fs::symlink;
+
+    use super::quint_cases_tests::case;
+    let checked = case("twice", "a", r#""invariant": "Inv""#);
+    let gated = r#", "tests": ["twice"], "blocked": {"twice": "a gate"}"#;
+    for gate in ["", gated] {
+        let (scratch, catalog, _) = held("pointer-held-link");
+        let file = scratch.0.join("verification/quint/expected.json");
+        let outcomes = r#""cases": {"twice": {"outcome": "ok Inv", "distinct": 1}}"#;
+        let aside = file.with_file_name("aside");
+        fs::write(aside, format!("{{{outcomes}{gate}}}")).unwrap();
+        fs::remove_file(&file).unwrap();
+        symlink("aside", &file).unwrap();
+        let listed = std::slice::from_ref(&checked);
+        let judged = held_judged(&scratch.0, &catalog, &environ(), listed);
+        let fault = judged.err().map(|fault| fault.to_string());
+        let crash = "Crash: unreadable verification/quint/expected.json in the working tree";
+        assert_eq!(fault.as_deref(), Some(crash), "{gate}");
+    }
+}
+
+/// The rule reads the cases that the lane withholds from a credited row through no link below
+/// the checkout's top, as it
+/// reads a held property's expected outcomes. A verification ledger's row reads `credited` over
+/// the Quint record `m`. With the expected-outcome file in its place the judgment passes the row
+/// where the file's `blocked` mapping is empty and refuses it where the mapping names the
+/// record's case. With the file moved aside and a link to it in its place, both judgments end
+/// in the rule's own crash. A rule that took the `blocked` mapping from the file's ordinary
+/// pathname would refuse the row through the second link for its blocked case; through the
+/// first it would end in the same crash, at its read of the case's pinned outcome.
+#[test]
+fn a_credited_row_s_blocked_cases_behind_a_link_are_the_rule_s_own_crash() {
+    use std::os::unix::fs::symlink;
+
+    use super::quint_cases_tests::{case, listing};
+    const CATALOG: &str =
+        r#"{"records": [{"id": "m", "job": "quint", "tests": ["twice"], "controls": []}]}"#;
+    let catalog = json::parse(CATALOG).unwrap();
+    let listed = Scratch::new("pointer-row-link-runner");
+    let checked = case("twice", "a", r#""invariant": "Inv""#);
+    let quint = listing(&listed, &format!("[{checked}]"));
+    let row = format!(
+        r#"{{"rows": [{{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row r --job quint --record m"}}]}}"#
+    );
+    let withheld = format!(
+        r#"ledger-link: {LINE}: row r: its record m holds a blocked case, which the lane withholds from credit: "twice" of 1 such cases"#
+    );
+    let crash = "Crash: unreadable verification/quint/expected.json in the working tree";
+    for (gate, direct) in [
+        ("{}", Vec::new()),
+        (r#"{"twice": "a gate"}"#, vec![withheld]),
+    ] {
+        let scratch = Scratch::new("pointer-row-link");
+        let top = scratch.0.as_path();
+        let file = top.join("verification/quint/expected.json");
+        let declared = format!(
+            r#"{{"tests": ["twice"], "cases": {{"twice": {{"outcome": "ok Inv", "distinct": 1}}}}, "blocked": {gate}}}"#
+        );
+        let written = [
+            (file.clone(), declared.as_str()),
+            (top.join(LINE), row.as_str()),
+            (
+                top.join("verification/e/project.yaml"),
+                "frozen_paths:\n  - a\n",
+            ),
+        ];
+        for (place, text) in written {
+            fs::create_dir_all(place.parent().unwrap()).unwrap();
+            fs::write(place, text).unwrap();
+        }
+        let judged = || {
+            let named = [OsString::from(LINE)];
+            let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+            match judgment(
+                top,
+                &environ(),
+                &catalog,
+                &Value::Null,
+                &quint,
+                &named,
+                None,
+            ) {
+                Ok(pointed) => Ok(pointed.refusals.iter().map(said).collect::<Vec<_>>()),
+                Err(fault) => Err(fault.to_string()),
+            }
+        };
+        assert_eq!(judged(), Ok(direct), "{gate}, the file");
+        fs::rename(&file, file.with_file_name("aside")).unwrap();
+        symlink("aside", &file).unwrap();
+        assert_eq!(judged(), Err(crash.to_owned()), "{gate}, a link");
+    }
 }
 
 /// A held property whose one exhaustive test counts under a step earns no credit where the
@@ -2026,14 +2144,16 @@ fn a_top_level_line_that_is_no_plain_key_is_refused_by_a_sentence_of_its_own() {
 /// though a run of it would credit the record, and a module that is only the opening of its
 /// record's own is another as well. Each is a link that does not resolve and names the
 /// module, a record's own
-/// quoted, so that a module of two lines in the catalog is one line of the refusal. A row of
-/// a keyed job whose module is its record's own meets the standing refusal of a link the
-/// rule does not read, a Loom record's and a profiled checker's alike, as its selection of
-/// exact tests meets the standing one of the lane they are read for: the rule admits no row
-/// of a keyed job. Ahead of them all stands the refusal of a judge that holds an absolute
+/// quoted, so that a module of two lines in the catalog is one line of the refusal.
+/// Ahead of them all stands the refusal of a judge that holds an absolute
 /// path, which reads the judge's words and so the module's: a module that opens with `/` is
 /// no link, whatever its job and its record. The rule asks the module of a row whatever its
-/// status: each row is refused by the same line where it reads `credited`.
+/// status: each row is refused by the same line where it reads `credited`. So is a row over a
+/// record of the job `quint`, which no module keys: under both statuses its module is the
+/// misfit of its job, in the words the row `spare` holds for the job `workspace`. A rule
+/// whose arm for a credited Quint record stood ahead of the module's would read that row's
+/// record for its withheld and unpinned cases, and refuse the credited row otherwise or
+/// pass it.
 #[test]
 fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s_job() {
     const CATALOG: &str = r#"{"records": [
@@ -2043,15 +2163,16 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
         {"id": "proof", "job": "kani", "module": "pr", "tests": [], "controls": []},
         {"id": "weak", "job": "genmc", "module": "pr", "tests": [], "controls": []},
         {"id": "trace", "job": "tlc", "module": "pr", "tests": [], "controls": []},
+        {"id": "paused", "job": "quint", "tests": [], "controls": []},
         {"id": "unit", "job": "workspace", "tests": [], "controls": []}]}"#;
     const EXACT: &str = "--package p --target lib --test a";
     let lacked = |job: &str| {
         format!(
-            "the job {job} takes --module with a value, the module that keys its records, and its judge names none"
+            "the job {job:?} takes --module with a value, the module that keys its records, and its judge names none"
         )
     };
-    let spare = "the job workspace takes no --module, which keys the records of another job, and its judge names the module \"credit_model\"";
-    let unread = "the rule reads no link of a row to a record of the job loom";
+    let spare = "the job \"workspace\" takes no --module, which keys the records of another job, and its judge names the module \"credit_model\"";
+    let unread = "the rule reads no link of a row to a record of the job genmc";
     let tests = |job: &str| format!("--job {job} {EXACT}");
     let linked = |id: &'static str, words: &str, reason: &str| {
         (id, words.to_owned(), "ledger-link", reason.to_owned())
@@ -2105,10 +2226,11 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
             spare,
         ),
         linked(
-            "own",
-            "--job loom --module credit_model --record model",
-            unread,
+            "spare-of-quint",
+            "--job quint --module credit_model --record paused",
+            &spare.replace("workspace", "quint"),
         ),
+        linked("own", "--job genmc --module pr --record weak", unread),
         linked(
             "own-of-a-checker",
             "--job kani --module pr --record proof",
@@ -2116,8 +2238,13 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
         ),
         linked(
             "own-of-tests",
+            &tests("genmc --module pr"),
+            "its judge selects exact tests, which the rule reads for the jobs workspace and loom alone",
+        ),
+        linked(
+            "own-of-loom-tests",
             &tests("loom --module credit_model"),
-            "its judge selects exact tests, which the rule reads for the job workspace alone",
+            "scripts/test-inventory.json declares no Loom module credit_model with a target",
         ),
         linked(
             "elsewhere",
@@ -2166,4 +2293,210 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
         let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
         assert_eq!(said, expected, "rows that read {status}");
     }
+}
+
+/// A judge's value names an absolute path where it, or a part of it directly behind a `:`,
+/// opens with `/`, whatever follows the `/`: the rule refuses a row by name whose judge holds
+/// such a value as its record's id or as its own, and a row that assumes a record by such an
+/// id. `/:x`, `/`, `a:/` and `/a` are each refused in the three places, and `crates/a`,
+/// `a/b:c` and `a:b/c`, which hold a `/` at no start and directly behind no `:`, pass in each. A rule that read a
+/// value as a detail line is read, cut at each `:` with a `/` that stands alone passed,
+/// would pass the first three values in each place, and one that refused each `/` behind a
+/// `:` would refuse the last.
+#[test]
+fn a_judge_s_value_that_opens_with_a_slash_or_holds_one_behind_a_colon_is_refused_by_name() {
+    const CATALOG: &str = r#"{"records": [
+        {"id": "unit", "job": "workspace", "tests": [], "controls": []},
+        {"id": "crates/a", "job": "workspace", "tests": [], "controls": []},
+        {"id": "a/b:c", "job": "workspace", "tests": [], "controls": []},
+        {"id": "a:b/c", "job": "workspace", "tests": [], "controls": []}]}"#;
+    const FORM: &str =
+        "word of [A-Za-z0-9_./:-] that holds no absolute path, at its start or behind a :";
+    let rooted = ["/:x", "/", "a:/", "/a"];
+    let judge = |row: &str, record: &str| {
+        format!(
+            "scripts/tool.sh verify-receipts row --ledger {LINE} --row {row} --job workspace --record {record}"
+        )
+    };
+    let (mut rows, mut expected) = (Vec::new(), Vec::new());
+    for (at, value) in rooted
+        .into_iter()
+        .chain(["crates/a", "a/b:c", "a:b/c"])
+        .enumerate()
+    {
+        let path = format!(
+            "its judge holds an absolute path, {value}, which no receipt's key holds, so the command row gives no verdict on the row"
+        );
+        let assumed = format!(
+            "its assumptions name a record by the id {value:?}, which is no {FORM}, so the rule reads no record of it"
+        );
+        let (record, assumes) = (format!("record-{at}"), format!("assumes-{at}"));
+        let places = [
+            (record.as_str(), judge(&record, value), String::new(), &path),
+            (value, judge(value, "unit"), String::new(), &path),
+            (
+                assumes.as_str(),
+                judge(&assumes, "unit"),
+                format!(
+                    r#", "strength": "sampled", "assumptions": ["verification/obligations.json, record {value}"]"#
+                ),
+                &assumed,
+            ),
+        ];
+        for (id, judge, members, reason) in places {
+            rows.push(format!(
+                r#"{{"id": "{id}", "status": "open", "judge": "{judge}"{members}}}"#
+            ));
+            if rooted.contains(&value) {
+                expected.push(format!("ledger-no-link: {LINE}: row {id}: {reason}"));
+            }
+        }
+    }
+    let scratch = Scratch::new("pointer-rooted");
+    let top = scratch.0.as_path();
+    let place = top.join(LINE);
+    fs::create_dir_all(place.parent().unwrap()).unwrap();
+    fs::write(place, format!(r#"{{"rows": [{}]}}"#, rows.join(", "))).unwrap();
+    let project = "frozen_paths:\n  - verification/e/statements/\n";
+    fs::write(top.join("verification/e/project.yaml"), project).unwrap();
+    let catalog = json::parse(CATALOG).unwrap();
+    let quint = Runner::new(Starts::own(top));
+    let named = [OsString::from(LINE)];
+    let pointed = judgment(
+        top,
+        &Environ::new(),
+        &catalog,
+        &Value::Null,
+        &quint,
+        &named,
+        None,
+    );
+    let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+    let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
+    assert_eq!(said, expected);
+}
+
+#[test]
+fn the_rule_reads_a_loom_row_s_link_and_holds_its_exact_tests_to_the_module_s_library() {
+    const CATALOG: &str = r#"{"records": [
+        {"id": "model", "job": "loom", "module": "credit_model", "tests": [], "controls": []}]}"#;
+    const INVENTORY: &str = r#"{"loom": {"credit_model": {"target": "replay"}},
+        "ordinary": {"replay": {"targets": ["replay"]}, "other": {"targets": ["other"]}}}"#;
+    let rows = [
+        ("linked", "--record model", None),
+        (
+            "of-the-library",
+            "--package replay --target lib --test a",
+            None,
+        ),
+        (
+            "of-another-package",
+            "--package other --target lib --test a",
+            Some("names other lib"),
+        ),
+        (
+            "of-another-target",
+            "--package replay --target replay_it --test a",
+            Some("names replay replay_it"),
+        ),
+    ];
+    let scratch = Scratch::new("pointer-loom");
+    let top = scratch.0.as_path();
+    let write = |path: &str, text: &str| {
+        let place = top.join(path);
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        fs::write(place, text).unwrap();
+    };
+    write(
+        "verification/e/project.yaml",
+        "frozen_paths:\n  - verification/e/statements/\n",
+    );
+    let row = |(id, words, _): &(&str, &str, Option<&str>)| {
+        format!(
+            r#"{{"id": "{id}", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} --job loom --module credit_model {words}"}}"#
+        )
+    };
+    let ledger = rows.iter().map(row).collect::<Vec<_>>().join(", ");
+    write(LINE, &format!(r#"{{"rows": [{ledger}]}}"#));
+    let (catalog, inventory) = (
+        json::parse(CATALOG).unwrap(),
+        json::parse(INVENTORY).unwrap(),
+    );
+    let quint = Runner::new(Starts::own(top));
+    let named = [OsString::from(LINE)];
+    let pointed = judgment(
+        top,
+        &Environ::new(),
+        &catalog,
+        &inventory,
+        &quint,
+        &named,
+        None,
+    );
+    let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+    let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
+    let library = "the lane's run of the module credit_model reports the library of the package replay alone, and its judge";
+    let refused = rows.iter().filter_map(|(id, _, named)| {
+        named.map(|named| format!("ledger-link: {LINE}: row {id}: {library} {named}"))
+    });
+    assert_eq!(said, refused.collect::<Vec<_>>());
+}
+
+#[test]
+fn the_rule_reads_a_tlc_row_s_link_to_a_record_of_its_own_profile_and_no_exact_tests() {
+    const CATALOG: &str = r#"{"records": [
+        {"id": "trace", "job": "tlc", "module": "pr", "tests": [], "controls": []}]}"#;
+    let rows = [
+        ("linked", "--module pr --record trace", None),
+        (
+            "of-another-profile",
+            "--module scheduled --record trace",
+            Some(
+                "its judge names the module \"scheduled\", and its record trace states the module \"pr\"",
+            ),
+        ),
+        (
+            "of-tests",
+            "--module pr --package p --target lib --test a",
+            Some(
+                "its judge selects exact tests, which the rule reads for the jobs workspace and loom alone",
+            ),
+        ),
+    ];
+    let scratch = Scratch::new("pointer-tlc");
+    let top = scratch.0.as_path();
+    let write = |path: &str, text: &str| {
+        let place = top.join(path);
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        fs::write(place, text).unwrap();
+    };
+    write(
+        "verification/e/project.yaml",
+        "frozen_paths:\n  - verification/e/statements/\n",
+    );
+    let row = |(id, words, _): &(&str, &str, Option<&str>)| {
+        format!(
+            r#"{{"id": "{id}", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} --job tlc {words}"}}"#
+        )
+    };
+    let ledger = rows.iter().map(row).collect::<Vec<_>>().join(", ");
+    write(LINE, &format!(r#"{{"rows": [{ledger}]}}"#));
+    let catalog = json::parse(CATALOG).unwrap();
+    let quint = Runner::new(Starts::own(top));
+    let named = [OsString::from(LINE)];
+    let pointed = judgment(
+        top,
+        &Environ::new(),
+        &catalog,
+        &Value::Null,
+        &quint,
+        &named,
+        None,
+    );
+    let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+    let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
+    let refused = rows.iter().filter_map(|(id, _, reason)| {
+        reason.map(|reason| format!("ledger-link: {LINE}: row {id}: {reason}"))
+    });
+    assert_eq!(said, refused.collect::<Vec<_>>());
 }

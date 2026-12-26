@@ -504,14 +504,8 @@ fn argv(
     port: Option<u16>,
     _model: Option<&str>,
 ) -> Result<Vec<OsString>, Refusal> {
-    let f = case.fields();
-    if f.command != Command::Typecheck && f.invariant.as_deref().is_none_or(str::is_empty) {
-        return Err(Refusal(format!(
-            "{}: the coverage command names no invariant",
-            f.name
-        )));
-    }
-    forms::instance_argv(case, quint, directory, port, "coverage")
+    let step = (!case.fields().recipe.is_empty()).then_some("recipe");
+    framed_argv(case, quint, directory, port, "coverage", step)
 }
 
 pub(super) const FAMILY: Family = Family {

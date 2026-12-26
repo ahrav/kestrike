@@ -826,3 +826,303 @@ fn the_lockfile_pins_every_dependency_and_quint_to_the_declared_archive() {
         );
     }
 }
+
+/// The Quint release that [`FLAGGED`]'s overrides were decided on.
+const QUINT: &str = "0.33.0";
+
+/// A flagged package, the first release outside its advisories' ranges, and, where an override lifts
+/// it there, the range that Quint [`QUINT`] declares for it.
+type Flagged = (&'static str, &'static str, Option<&'static str>);
+
+const FLAGGED: [Flagged; 3] = [
+    ("adm-zip", "0.6.1", Some("^0.5.16")),
+    ("tar", "8.0.2", Some("^7.5.13")),
+    ("cross-spawn", "7.1.1", None),
+];
+
+/// `release` returns `Some([major, minor, patch])` for exactly three dot-separated ASCII
+/// decimal fields that each fit in `u64`. Every other input yields `None`.
+fn release(version: &str) -> Option<[u64; 3]> {
+    let number = |part: &str| {
+        let digits = !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+        digits.then(|| part.parse::<u64>().ok()).flatten()
+    };
+    let mut parts = version.split('.').map(number);
+    let numbers = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(numbers)
+}
+
+fn stated(version: &str) -> [u64; 3] {
+    release(version).unwrap_or_else(|| panic!("{version} is no major.minor.patch release"))
+}
+
+/// The package a lock entry installs: its `name`, which npm writes where the directory bears
+/// another name, and otherwise the path behind the last `node_modules/`.
+fn installed<'a>(path: &'a str, entry: &'a Object) -> &'a str {
+    match entry.get("name") {
+        Some(name) => string(name),
+        None => path
+            .rsplit_once("node_modules/")
+            .map_or(path, |(_, name)| name),
+    }
+}
+
+/// Refuses a flagged package with no locked copy, a copy below its floor, and a copy whose
+/// `resolved` is another archive than its version's on the registry.
+fn check_floors(packages: &Object) -> Result<(), String> {
+    for (package, floor, _) in FLAGGED {
+        let least = stated(floor);
+        let archives = format!("https://registry.npmjs.org/{package}/-/{package}-");
+        let mut found = false;
+        for (path, entry) in packages.iter() {
+            let path = path.to_str().expect("a UTF-8 path");
+            let entry = object(entry);
+            let from = match entry.get("resolved") {
+                Some(Value::String(text)) => text.to_str().unwrap_or_default(),
+                _ => "",
+            };
+            let copy = installed(path, entry) == package || from.starts_with(&archives);
+            if path.is_empty() || !copy {
+                continue;
+            }
+            found = true;
+            let version = string(get(entry, "version"));
+            let Some(held) = release(version) else {
+                return Err(format!(
+                    "{path}: {package} {version} is no major.minor.patch release"
+                ));
+            };
+            if held < least {
+                return Err(format!("{path}: {version}"));
+            }
+            let resolved = string(get(entry, "resolved"));
+            if resolved != archive(package, version) {
+                return Err(format!("{path}: {version} from {resolved}"));
+            }
+        }
+        if !found {
+            return Err(format!("no {package}"));
+        }
+    }
+    Ok(())
+}
+
+fn archive(package: &str, version: &str) -> String {
+    format!("https://registry.npmjs.org/{package}/-/{package}-{version}.tgz")
+}
+
+/// Refuses another Quint release than [`QUINT`], overrides other than `flagged`'s, a declared range
+/// other than the row's, and a row whose range admits no release below the floor.
+fn check_overrides(flagged: &[Flagged], manifest: &Object, quint: &Object) -> Result<(), String> {
+    let version = string(get(quint, "version"));
+    if version != QUINT {
+        return Err(format!("Quint {version}"));
+    }
+    let lifted = || {
+        flagged
+            .iter()
+            .filter_map(|(package, floor, range)| range.map(|range| (*package, *floor, range)))
+    };
+    let decided = lifted().map(|(package, floor, _)| (package, text_value(&format!("^{floor}"))));
+    let decided = members(decided.collect());
+    let none = members(Vec::new());
+    let overrides = manifest.get("overrides").unwrap_or(&none);
+    if !equal(overrides, &decided) {
+        return Err(format!("overrides {}", json::line(overrides)));
+    }
+    for (package, floor, range) in lifted() {
+        let declared = string(get(object(get(quint, "dependencies")), package));
+        if declared != range {
+            return Err(format!("Quint declares {package} {declared}"));
+        }
+        let base = range
+            .strip_prefix('^')
+            .unwrap_or_else(|| panic!("{package}: {range} is no caret range"));
+        if stated(base) >= stated(floor) {
+            return Err(format!("{package}: {range} needs no override"));
+        }
+    }
+    Ok(())
+}
+
+fn text_value(text: &str) -> Value {
+    Value::String(Text::from(text))
+}
+
+fn locked_packages() -> Object {
+    let lock = read_tree_json("verification/quint/package-lock.json");
+    object(get(&lock, "packages")).clone()
+}
+
+fn locked_quint() -> Object {
+    object(get(
+        &locked_packages(),
+        "node_modules/@informalsystems/quint",
+    ))
+    .clone()
+}
+
+#[test]
+fn the_lockfile_holds_each_flagged_package_at_or_above_its_fixed_release() {
+    assert_eq!(check_floors(&locked_packages()), Ok(()));
+}
+
+#[test]
+fn a_locked_copy_below_its_floor_is_refused_at_its_path() {
+    let entry = |package: &str, version: &str| {
+        vec![
+            ("version", text_value(version)),
+            ("resolved", text_value(&archive(package, version))),
+        ]
+    };
+    let named = |package: &str, version: &str| {
+        let mut entry = entry(package, version);
+        entry.push(("name", text_value(package)));
+        entry
+    };
+    let nested = "node_modules/@informalsystems/quint/node_modules/tar";
+    let relabeled = vec![
+        ("version", text_value("8.1.12")),
+        ("resolved", text_value(&archive("tar", "7.5.22"))),
+    ];
+    let relabeled_fault = format!("node_modules/tar: 8.1.12 from {}", archive("tar", "7.5.22"));
+    let planted = [
+        (
+            "node_modules/adm-zip",
+            entry("adm-zip", "0.5.18"),
+            "node_modules/adm-zip: 0.5.18",
+        ),
+        (
+            "node_modules/tar",
+            entry("tar", "7.5.22"),
+            "node_modules/tar: 7.5.22",
+        ),
+        (
+            "node_modules/cross-spawn",
+            entry("cross-spawn", "7.1.0"),
+            "node_modules/cross-spawn: 7.1.0",
+        ),
+        (
+            nested,
+            entry("tar", "7.5.22"),
+            "node_modules/@informalsystems/quint/node_modules/tar: 7.5.22",
+        ),
+        (
+            "node_modules/unpack",
+            named("tar", "7.5.22"),
+            "node_modules/unpack: 7.5.22",
+        ),
+        ("node_modules/tar", relabeled, relabeled_fault.as_str()),
+    ];
+    for (path, entry, fault) in planted {
+        let mut packages = locked_packages();
+        packages.insert(path, members(entry));
+        assert_eq!(check_floors(&packages), Err(fault.to_owned()));
+    }
+
+    let mut packages = locked_packages();
+    packages.insert(nested, members(entry("tar", "10.0.0")));
+    packages.insert(
+        "node_modules/other/node_modules/tar",
+        members(named("other", "1.0.0")),
+    );
+    assert_eq!(check_floors(&packages), Ok(()));
+    packages.remove("node_modules/cross-spawn");
+    assert_eq!(check_floors(&packages), Err("no cross-spawn".to_owned()));
+}
+
+#[test]
+fn a_locked_copy_whose_name_states_another_package_is_held_by_its_archive() {
+    let relabeled = |version: &str| {
+        members(vec![
+            ("name", text_value("other")),
+            ("version", text_value(version)),
+            ("resolved", text_value(&archive("tar", version))),
+        ])
+    };
+    for path in ["node_modules/tar", "node_modules/unpack"] {
+        let mut packages = locked_packages();
+        packages.insert(path, relabeled("7.5.22"));
+        let below = format!("{path}: 7.5.22");
+        assert_eq!(check_floors(&packages), Err(below), "{path}");
+        packages.insert(path, relabeled("10.0.0"));
+        assert_eq!(check_floors(&packages), Ok(()), "{path}");
+    }
+}
+
+#[test]
+fn a_locked_version_with_a_prerelease_part_is_refused_by_package_and_version() {
+    for version in ["8.0.2-beta.1", "8.0", "8.0.2.1", "8.0.+2", "v8.0.2", ""] {
+        let mut packages = locked_packages();
+        let entry = vec![
+            ("version", text_value(version)),
+            ("resolved", text_value(&archive("tar", version))),
+        ];
+        packages.insert("node_modules/tar", members(entry));
+        let refused = format!("node_modules/tar: tar {version} is no major.minor.patch release");
+        assert_eq!(check_floors(&packages), Err(refused), "{version}");
+    }
+    assert_eq!(release("8.0.2"), Some([8, 0, 2]));
+    assert_eq!(release("18446744073709551616.0.0"), None);
+}
+
+#[test]
+fn each_override_stands_beside_the_range_the_locked_quint_declares() {
+    let manifest = read_tree_json("verification/quint/package.json");
+    assert_eq!(
+        check_overrides(&FLAGGED, &manifest, &locked_quint()),
+        Ok(())
+    );
+}
+
+#[test]
+fn an_override_outside_its_decision_is_refused() {
+    let manifest = read_tree_json("verification/quint/package.json");
+    let with_overrides = |pairs: Vec<(&str, &str)>| {
+        let mut manifest = manifest.clone();
+        let pairs = pairs
+            .into_iter()
+            .map(|(name, range)| (name, text_value(range)));
+        manifest.insert("overrides", members(pairs.collect()));
+        manifest
+    };
+    let with_tar = |range: &str| {
+        let mut quint = locked_quint();
+        let mut dependencies = object(get(&quint, "dependencies")).clone();
+        dependencies.insert("tar", text_value(range));
+        quint.insert("dependencies", Value::Object(dependencies));
+        quint
+    };
+    let refused = |flagged: &[Flagged], manifest: &Object, quint: &Object, fault: &str| {
+        let result = check_overrides(flagged, manifest, quint);
+        assert_eq!(result, Err(fault.to_owned()));
+    };
+    let quint = locked_quint();
+
+    let mut moved = quint.clone();
+    moved.insert("version", text_value("0.34.0"));
+    refused(&FLAGGED, &manifest, &moved, "Quint 0.34.0");
+
+    let lowered = with_overrides(vec![("adm-zip", "^0.6.1"), ("tar", "^8.0.0")]);
+    let fault = r#"overrides {"adm-zip": "^0.6.1", "tar": "^8.0.0"}"#;
+    refused(&FLAGGED, &lowered, &quint, fault);
+    refused(
+        &FLAGGED,
+        &manifest.without("overrides"),
+        &quint,
+        "overrides {}",
+    );
+
+    let fault = "Quint declares tar ^8.0.2";
+    refused(&FLAGGED, &manifest, &with_tar("^8.0.2"), fault);
+
+    let tar = |range| [FLAGGED[0], ("tar", "8.0.2", Some(range))];
+    let fault = "tar: ^8.0.2 needs no override";
+    refused(&tar("^8.0.2"), &manifest, &with_tar("^8.0.2"), fault);
+    let admits_lower = check_overrides(&tar("^8.0.0"), &manifest, &with_tar("^8.0.0"));
+    assert_eq!(admits_lower, Ok(()));
+
+    let retired = [("tar", "8.0.2", None)];
+    let bare = manifest.without("overrides");
+    assert_eq!(check_overrides(&retired, &bare, &quint), Ok(()));
+}

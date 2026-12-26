@@ -2,7 +2,7 @@
 //! behind a tenure the simulated disk's kill cut, with the planted lost write as the control.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -47,8 +47,10 @@ use super::reading::{
     refusal, replay, replay_within, replayed, standing, standing_within, timed,
 };
 use super::sizing;
-use crate::bind::authority_tests::{Setup, owner_records, owner_setup};
+use crate::bind::authority_tests::{Setup, marker_path, owner_records, owner_setup};
+use crate::failover::record::LocalRecord;
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, ROOT_UNITS, VolumeRecord};
+use crate::failover::restart::{Local, LocalSource};
 use crate::storage::device::identify_fixture;
 use crate::storage::device::sim::{Fault as DeviceFault, QuiesceMode, SimControl, Unwind};
 use crate::storage::owner_fixture::TestPlatform;
@@ -5535,10 +5537,10 @@ fn a_retry_start_does_not_enter_the_binder_beside_an_earlier_start_s_reader_that
     }
     let spawned = |role: &str, state: &str, name: &str| {
         let env = [
-            (ADMISSION_DIR, dir.to_str().unwrap()),
-            (ADMISSION_ROLE, role),
-            (ADMISSION_STATE, state),
-            (ADMISSION_MARK, name),
+            (ADMISSION_DIR, dir.as_os_str()),
+            (ADMISSION_ROLE, OsStr::new(role)),
+            (ADMISSION_STATE, OsStr::new(state)),
+            (ADMISSION_MARK, OsStr::new(name)),
         ];
         crate::exact_child::ExactChild::spawn(ADMISSION_CASE, &env).unwrap()
     };
@@ -6361,7 +6363,7 @@ const UNWOUND_MARKS: &str = "KESTRIKE_GATED_READING_MARKS";
 fn a_reading_that_unwinds_under_the_owner_s_guard_ends_the_process_ahead_of_a_second_read() {
     if !crate::exact_child::is_child(UNWOUND) {
         let marks = Scratch::new();
-        let env = [(UNWOUND_MARKS, marks.path().to_str().unwrap())];
+        let env = [(UNWOUND_MARKS, marks.path().as_os_str())];
         let child = crate::exact_child::ExactChild::spawn(UNWOUND, &env).unwrap();
         let outcome = child.finish(std::time::Instant::now() + Duration::from_secs(120));
         let crate::exact_child::Outcome::Crashed { signal, stderr, .. } = &outcome else {
@@ -7463,9 +7465,10 @@ fn a_first_line_past_the_bound_of_a_line_is_decoded_by_no_reader_of_the_record()
 }
 
 /// The cell's owner writes its open, ready, took and end records of a start only behind that start's tenure
-/// record, and no other command writes them. So one of them that stands at an earlier start with no tenure
-/// record is what is left of a tenure whose own record is gone, and the first-tenure rule takes it as an
-/// entered tenure: the device may hold that tenure's writes. For each of the four, standing alone: a start
+/// record, and a gated owner its endings record, and no other command writes them. So one of them that stands
+/// at an earlier start with no tenure record is what is left of a tenure whose own record is gone, and the
+/// first-tenure rule takes it as an entered tenure: the device may hold that tenure's writes. For each of the
+/// five, standing alone, the endings record as an empty entry: a start
 /// and an owner that find no writes record begin none behind it; a record whose writer stands behind it is
 /// not replayed; and neither is a record with such a start between its writer and the reading. Each control
 /// is the same history with the entry away, which is admitted, replays and passes the check.
@@ -7481,6 +7484,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
             ("ready", ready_record(&base, ordinal, &"ab".repeat(32))),
             ("took", took_record(ordinal, SECOND_BOOT)),
             ("end", end_record(&base, ordinal, Ended::Failed)),
+            ("endings", String::new()),
         ]
     };
     let stored: Vec<u8> = (0..9).flat_map(piece).collect();
@@ -7494,7 +7498,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
     };
     let (passed, unread) = ((json!(false), json!(UNHELD)), (json!(false), json!(UNREAD)));
     let first = Armed::First(HELD);
-    for at in 0..4 {
+    for at in 0..5 {
         // The start 1 left one record of its owner's and no tenure record; the start 2 finds no writes record.
         let scratch = Scratch::new();
         let dir = scratch.path();
@@ -7972,7 +7976,7 @@ fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_be
             "the hold runs the tenure through the owner entry: {held}"
         );
         let marks = Scratch::new();
-        let env = [(UNPROVEN_MARKS, marks.path().to_str().unwrap())];
+        let env = [(UNPROVEN_MARKS, marks.path().as_os_str())];
         let child = crate::exact_child::ExactChild::spawn(UNPROVEN_END, &env).unwrap();
         let outcome = child.finish(std::time::Instant::now() + Duration::from_secs(120));
         let crate::exact_child::Outcome::Crashed { signal, stderr, .. } = &outcome else {
@@ -8732,19 +8736,13 @@ fn a_skipped_hold_leaves_no_trip_record_and_reads_check_held_unit() {
 
 /// The open the cache gives behind each state whose hold stands in the cycle's first start, and whether
 /// the cell's rules as they stand pass it: both cycles over the simulated disk, through the second
-/// start's reading, its tenure, the cell's judgment and the gated check. A unit's park never returns; the
-/// case's does, and the tenure it returns into leaves a refused open record that a held start's unit
-/// never writes, so the case takes it away.
+/// start's reading, its tenure, the cell's judgment and the gated check. A unit's park never returns;
+/// the case's does, and the tenure it returns into leaves a refused open record. To reproduce the held
+/// unit's state at the park, the case removes the refused open record in both cycles and the
+/// retained-refusal marker in the `activation-write` cycle.
 ///
-/// Behind `root-slot-write` the second start opens cold, the cell's judgment passes it, and the check
-/// passes with the held unit read as it stood. Behind `activation-write` the second open is refused as
-/// `local` with the reason `Retained`, read through the local source the cell's commands build
-/// (`commands::local_records`), which demands the stored record's own binding beside its retained marker.
-/// That is the cache's own invariant RetainedRefusal, stated at the head of `failover/fresh.rs`: the fresh
-/// sequence lays its retained refusal ahead of the activation write and releases it on activation, so an
-/// interruption at that state leaves it, and the next start refuses at its local-record step. The cell's
-/// rules read a refused open as the failed rule `open`. The reading still read the held unit as it stood.
-/// The retention does not outlive the exercise's wipe.
+/// Behind `root-slot-write` and behind `activation-write` the second start opens cold, the cell's
+/// judgment passes it, and the check passes with the held unit read as it stood.
 #[test]
 fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_check() {
     for instant in [Instant::RootSlotWrite, Instant::ActivationWrite] {
@@ -8758,19 +8756,25 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
             (hung.at_park.as_ref()).unwrap_or_else(|| panic!("{name}: {:?}", hung.tenured));
         assert_eq!(hung.tenured.open, Opened::Refused, "{name}: no open");
         std::fs::remove_file(dir.join(record_name("open", 1))).unwrap();
-        // The fresh sequence's retained refusal stands at the park, where a unit's tenure stays, behind
-        // the activation write alone. The case's park returns, and the tenure it returns into adds the
-        // refused open record and no other entry.
-        let retained = |entries: &[String]| {
-            let refusal = |entry: &String| entry.starts_with("authority-refused-");
-            entries.iter().any(refusal)
-        };
-        let activating = instant == Instant::ActivationWrite;
-        assert_eq!(
-            retained(&at_park.entries),
-            activating,
-            "{name}: at the park"
-        );
+        // At `activation-write`, the unit remains parked before its tenure writes the retained-refusal
+        // marker. When the case's park returns, the tenure adds the refused open record and that marker.
+        let refusal = |entry: &String| entry.starts_with("authority-refused-");
+        assert!(!at_park.entries.iter().any(refusal), "{name}: at the park");
+        if instant == Instant::ActivationWrite {
+            let stood = owner_records(&setup);
+            let records = Records {
+                host: stood.host,
+                metadata: stood.metadata,
+            };
+            assert_eq!(
+                LocalSource::local(&local_records(&setup.lock, &records)),
+                Err(Local::Retained),
+                "the commands' local source over the marker of the returned tenure's refusal"
+            );
+            let stored = std::fs::read(dir.join("authority")).unwrap();
+            let record = LocalRecord::decode(&stored).unwrap();
+            std::fs::remove_file(marker_path(&setup, &record)).unwrap();
+        }
         assert_eq!(entries_of(&dir), at_park.entries, "{name}: behind the park");
         restarted(&dir);
         let (scratch, medium) = (Scratch::new(), rig.media.borrow().clone());
@@ -8788,50 +8792,6 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
         let mut rig = rebooted(&rig, &fresh);
         let mut doubled = hung.doubled;
         let event = (Event::Plain, Arm::Event);
-        if instant == Instant::ActivationWrite {
-            assert!(
-                retained(&entries_of(&dir)),
-                "the retained refusal stands at the second start"
-            );
-            let stood = owner_records(&setup);
-            let records = Records {
-                host: stood.host,
-                metadata: stood.metadata,
-            };
-            let run = Run {
-                pattern: counted(&acts()),
-                local: Some(local_records(&setup.lock, &records)),
-                ..Run::of(2)
-            };
-            let second = tenured_by(&mut rig, &mut doubled, &setup, run);
-            let refused = (second.open, second.code.as_str(), second.reason.as_deref());
-            assert_eq!(refused, (Opened::Refused, "local", Some("Retained")));
-            let opened = super::commands_tests::opening(&dir, 2);
-            let (cell, _) = super::commands_tests::judge_refused(&dir, &opened, event).unwrap();
-            assert_eq!(verdict(&cell), (false, "check:open"), "{cell}");
-            // The refused start's open record, which the cell's start prints as its `OPEN` line, states
-            // the code; the reason stands in the tenure's outcome, which the owner tells on its error
-            // stream. The check behind it prints the cell's failed rule with the reading beside it.
-            let line = state::read(&dir, &record_name("open", 2)).unwrap();
-            let line = line.expect("the refused start's open record");
-            let coded =
-                line.contains(r#""open":"refused""#) && line.contains(r#""reason_code":"local""#);
-            assert!(coded && !line.contains("Retained"), "{line}");
-            let (result, tags) = checked_at(&dir, instant, &cell);
-            assert_eq!(verdict(&result), (false, "check:open"), "{result}");
-            assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
-            // The retention is an entry of the state directory, and the exercise's wipe, which removes
-            // every entry there ahead of a cycle's `prepare`, clears it: in a directory that holds none
-            // of this cycle's entries, over the device as this cycle left it, the first start of a
-            // cycle of another state opens cold.
-            let wiped = owner_setup();
-            let again = shape().arena(TestPlatform::heap(4096));
-            let mut rig = rebooted(&rig, &again);
-            let next = self::hung(&wiped, &mut rig, Instant::SegmentWrite, true);
-            assert_eq!(next.tenured.open, Opened::Cold, "{:?}", next.tenured);
-            assert!(next.at_park.is_some(), "the next cycle's hold");
-            continue;
-        }
         let (second, judged) = served(&setup, &mut rig, &mut doubled, |call, open| {
             judge(&dir, call, open, event)
         });

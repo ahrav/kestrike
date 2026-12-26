@@ -203,8 +203,12 @@ impl Desk {
         self.0.0.join(name)
     }
 
+    /// Writes the fixture file `name`, and panics ahead of the write where the test process's
+    /// soft file size limit is below its length: a write past the limit would end the whole
+    /// test executable by SIGXFSZ in the place of failing the one case.
     pub(crate) fn put(&self, name: &str, text: &str) -> PathBuf {
         let path = self.path(name);
+        crate::fixtures::fits(text.len()).expect("the soft RLIMIT_FSIZE admits the fixture file");
         fs::write(&path, text).expect("the fixture file is written");
         path
     }
@@ -246,9 +250,10 @@ impl Desk {
     }
 
     /// The tool's words for a samples file of the bytes `samples`, which this writes, with
-    /// `more` behind the two files'.
+    /// `more` behind the two files'. It panics ahead of the write as [`Desk::put`] does.
     fn words(&self, samples: &[u8], more: &[&str]) -> Vec<OsString> {
         let path = self.path("samples.jsonl");
+        crate::fixtures::fits(samples.len()).expect("the soft RLIMIT_FSIZE admits the samples");
         fs::write(&path, samples).expect("the fixture file is written");
         let samples = path;
         let mut args: Vec<OsString> = vec!["lines".into(), "--workload".into()];

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -1203,7 +1204,8 @@ fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
             local.case(),
             super::super::super::subcommands::Started::Case,
         ),
-    );
+    )
+    .unwrap();
     let exact = words.iter().position(|word| word == "--exact").unwrap();
     assert_eq!(words[exact + 1], OWNER_CASE);
     assert!(words.contains(&format!("--setenv=KESTRIKE_CELL_SERIAL={LOCAL_SERIAL}")));
@@ -1782,6 +1784,8 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
     let other_format: Plant = Box::new(|state| Record::st1().write_in_the_other_format(state));
     let mut earlier = Record::st1();
     earlier.0.boot = EARLIER_BOOT.to_owned();
+    let mut current = Record::st1();
+    current.0.boot = super::super::BOOT.to_owned();
     let mut rows: Vec<(Plant, &str, Option<String>, u64)> = vec![
         (wrote(Record::sample()), VOLUME_SERIAL, another("kind"), 0),
         (wrote(Record::local()), VOLUME_SERIAL, another("kind"), 0),
@@ -1804,7 +1808,7 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
             foreign,
             0,
         ),
-        (wrote(Record::st1()), VOLUME_SERIAL, None, 1),
+        (wrote(current), VOLUME_SERIAL, None, 0),
         (wrote(earlier), VOLUME_SERIAL, None, 1),
         (Box::new(|_| {}), VOLUME_SERIAL, None, 1),
     ];
@@ -1878,18 +1882,27 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
     let other = Cycle::of("nvme", &nvme_pairs, SPARE_SERIAL);
     assert_eq!(other.unstopped(&[]).as_deref(), Some(unheld));
     assert_eq!(other.attempts.get(), 0, "a device of another serial");
-    let own = Cycle::of("nvme", &nvme_pairs, LOCAL_SERIAL);
-    Record::local().write(&own.held());
-    let lock = freed(|| OwnerLock::acquire(&own.state).map_err(|_| "the owner lock".to_owned()));
-    let lock = lock.unwrap();
-    assert_eq!(own.unstopped(&[]), None, "a live owner holds the lock");
-    assert_eq!(own.attempts.get(), 1, "beside the lock");
-    drop(lock);
-    let identity = own.held().join(super::super::super::record::IDENTITY);
-    std::fs::remove_file(identity).unwrap();
     let admitted = "the preflight admits a stop over no identity record";
-    assert_eq!(own.unstopped(&[]), None, "{admitted}");
-    assert_eq!(own.attempts.get(), 1, "{admitted}");
+    for (state, boot, attempts) in [
+        ("a record of an earlier boot", EARLIER_BOOT, 1),
+        ("a record of this boot", super::super::BOOT, 0),
+    ] {
+        let own = Cycle::of("nvme", &nvme_pairs, LOCAL_SERIAL);
+        let mut record = Record::local();
+        record.0.boot = boot.to_owned();
+        record.write(&own.held());
+        let lock =
+            freed(|| OwnerLock::acquire(&own.state).map_err(|_| "the owner lock".to_owned()));
+        let lock = lock.unwrap();
+        let live = format!("{state}: a live owner holds the lock");
+        assert_eq!(own.unstopped(&[]), None, "{live}");
+        assert_eq!(own.attempts.get(), attempts, "{live}");
+        drop(lock);
+        let identity = own.held().join(super::super::super::record::IDENTITY);
+        std::fs::remove_file(identity).unwrap();
+        assert_eq!(own.unstopped(&[]), None, "{state}: {admitted}");
+        assert_eq!(own.attempts.get(), attempts, "{state}: {admitted}");
+    }
 }
 
 #[test]
@@ -2852,8 +2865,17 @@ pub(super) fn control_write(path: &Path, value: &str) -> Option<std::io::Result<
 fn names_the_test_module(line: &str) -> bool {
     line.match_indices("tests::").any(|(at, _)| {
         let ahead = line[..at].chars().next_back();
-        !ahead.is_some_and(|ahead| matches!(ahead, ':' | '_') || ahead.is_alphanumeric())
+        !ahead.is_some_and(|ahead| ahead == '_' || ahead.is_alphanumeric())
     })
+}
+
+fn ungated(source: &str) -> Vec<(usize, &str)> {
+    let lines: Vec<&str> = source.lines().collect();
+    (0..lines.len())
+        .filter(|&at| names_the_test_module(lines[at]))
+        .filter(|&at| at == 0 || lines[at - 1].trim() != "#[cfg(test)]")
+        .map(|at| (at + 1, lines[at].trim()))
+        .collect()
 }
 
 /// `spdk/mod.rs` compiles `hardware_tests` under `any(test, feature = "measure")`, and `kinds.rs` declares `tests` under `#[cfg(test)]`. `#[cfg(test)]` keeps references to `tests` in builds where the module exists.
@@ -2863,12 +2885,8 @@ fn each_line_of_the_entries_that_names_the_test_module_follows_a_cfg_test_line()
     let naming: Vec<usize> = (0..lines.len())
         .filter(|&at| names_the_test_module(lines[at]))
         .collect();
-    let ungated: Vec<(usize, &str)> = (naming.iter())
-        .filter(|&&at| at == 0 || lines[at - 1].trim() != "#[cfg(test)]")
-        .map(|&at| (at + 1, lines[at].trim()))
-        .collect();
     assert_eq!(
-        ungated,
+        ungated(include_str!("kinds.rs")),
         Vec::<(usize, &str)>::new(),
         "a line names the test module in a build that holds none"
     );
@@ -2892,10 +2910,24 @@ fn each_line_of_the_entries_that_names_the_test_module_follows_a_cfg_test_line()
             "    \"storage::device::spdk::hardware_tests::cell::commands::owner\";",
             false,
         ),
-        ("    super::kinds::tests::after_resolution();", false),
+        ("    super::kinds::tests::after_resolution();", true),
+        ("    self::tests::after_resolution();", true),
+        ("    super::kinds_tests::after_resolution();", false),
         ("mod tests;", false),
     ] {
         assert_eq!(names_the_test_module(line), names, "{line}");
+    }
+}
+
+/// In `kinds.rs`, `self::tests` and `super::kinds::tests` both resolve to `tests`, so references through either path require `#[cfg(test)]` on the preceding line.
+#[test]
+fn a_path_to_the_test_module_through_self_or_the_entries_name_needs_its_cfg_test_line() {
+    for path in ["self::tests::", "super::kinds::tests::"] {
+        let call = format!("        {path}after_resolution();");
+        let bare = format!("fn resolved() {{\n{call}\n}}\n");
+        assert_eq!(ungated(&bare), [(2, call.trim())], "{path}");
+        let gated = format!("fn resolved() {{\n        #[cfg(test)]\n{call}\n}}\n");
+        assert_eq!(ungated(&gated), [], "{path}");
     }
 }
 
@@ -5442,8 +5474,8 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
             let row = format!("{kind} {arm}");
             let scratch = Scratch::checked();
             let env = [
-                (UNRECORDED, scratch.path().to_str().unwrap()),
-                (UNRECORDED_ROW, row.as_str()),
+                (UNRECORDED, scratch.path().as_os_str()),
+                (UNRECORDED_ROW, OsStr::new(&row)),
             ];
             let child = crate::exact_child::ExactChild::spawn(case, &env).unwrap();
             let limit = Instant::now() + Duration::from_secs(CHILD_LIMIT_S);
@@ -6207,7 +6239,6 @@ fn loss_mechanism(kind: DeviceKind, pci: (u16, u16)) -> Option<crate::storage::d
     crate::storage::device::mechanism(kind, pci, crate::storage::device::Supply::Loss)
 }
 
-/// Each entry holds S4's label at open for the kind its variables state, from ahead of its command to the command's end, on the thread that runs the command and attaches the device. The label stands for that kind alone and on that thread alone, and ends with the guard. Variables that state no kind select nothing, so the attach of such a command ends unsupplied.
 #[test]
 fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread() {
     use crate::storage::device::{Mechanism, attaches_kind};
@@ -6222,8 +6253,10 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
         (&[(VOLUME, VOLUME_ID)], DeviceKind::Hdd, (0x1d0f, 0x8061)),
     ];
     for (pairs, kind, pci) in rows {
-        assert_eq!(loss_mechanism(kind, pci), None, "{kind}: no entry runs");
-        assert!(!attaches_kind(kind, pci), "{kind}");
+        let everywhere = kind == DeviceKind::Nvme;
+        let unheld = everywhere.then_some(Mechanism::LabelAtOpen);
+        assert_eq!(loss_mechanism(kind, pci), unheld, "{kind}: no entry runs");
+        assert_eq!(attaches_kind(kind, pci), everywhere, "{kind}");
         let held = super::labelled(&var(pairs));
         assert!(held.is_some(), "{kind}");
         assert_eq!(
@@ -6232,15 +6265,18 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
             "{kind}"
         );
         assert!(attaches_kind(kind, pci), "{kind}");
-        let other = match kind {
-            DeviceKind::Nvme => (DeviceKind::Hdd, (0x1d0f, 0xcd02)),
-            _ => (DeviceKind::Nvme, (0x1d0f, 0xcd01)),
-        };
-        assert_eq!(loss_mechanism(other.0, other.1), None, "{kind}");
+        if everywhere {
+            let other = loss_mechanism(DeviceKind::Hdd, (0x1d0f, 0xcd02));
+            assert_eq!(other, None, "{kind}: the selection is its kind's alone");
+        }
         let apart = std::thread::spawn(move || loss_mechanism(kind, pci));
-        assert_eq!(apart.join().unwrap(), None, "{kind}: another thread");
+        assert_eq!(apart.join().unwrap(), unheld, "{kind}: another thread");
         drop(held);
-        assert_eq!(loss_mechanism(kind, pci), None, "{kind}: the guard's drop");
+        assert_eq!(
+            loss_mechanism(kind, pci),
+            unheld,
+            "{kind}: the guard's drop"
+        );
     }
     let unstated: [&[(&str, &str)]; 3] = [
         &[(SERIAL, LOCAL_SERIAL)],
@@ -6249,8 +6285,8 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
     ];
     for pairs in unstated {
         assert!(super::labelled(&var(pairs)).is_none(), "{pairs:?}");
-        assert_eq!(loss_mechanism(DeviceKind::Nvme, (0x1d0f, 0xcd01)), None);
         assert_eq!(loss_mechanism(DeviceKind::Hdd, (0x1d0f, 0xcd02)), None);
+        assert_eq!(loss_mechanism(DeviceKind::Hdd, (0x1d0f, 0x8061)), None);
     }
 
     let kinds = include_str!("kinds.rs");
@@ -7015,6 +7051,6 @@ fn the_kinds_owner_subcommand_names_the_case_the_owner_unit_runs() {
     assert_eq!(Subcommand::KindsOwner.case_name(), super::OWNER_CASE);
     assert_eq!(
         lane(super::OWNER_CASE, Started::Binary),
-        ["kinds-owner".to_owned()]
+        Ok(vec!["kinds-owner".to_owned()])
     );
 }

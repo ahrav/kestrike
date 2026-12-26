@@ -1099,6 +1099,8 @@ pub(crate) fn admitted_alone(
     Ok((cycle, admitted))
 }
 
+pub(crate) const HELD_STATE: &str = "the soak store's rule for its state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run by path and by identity, on a file system other than tmpfs and ramfs";
+
 pub(crate) fn admit_by(
     inputs: &Base,
     owner: u32,
@@ -1110,6 +1112,7 @@ pub(crate) fn admit_by(
     let lock = OwnerLock::acquire(&inputs.state)
         .map_err(|error| stated(format!("the owner lock: {:?}", error.kind())))?;
     held_dir(&lock, &inputs.state).map_err(|cut| stated(cut.what))?;
+    binding::state_admitted(&lock).map_err(|why| stated(format!("{HELD_STATE}: {why}")))?;
     // A launch's base spells the directory its start holds, so the identity record is read and claimed in that
     // directory, whatever the path the lock resolved names behind the check above.
     let state = match inputs.launch {

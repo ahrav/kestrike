@@ -157,6 +157,7 @@ fn take_over(
     let (mut card, local) = world.host(host);
     card.stop_at = stop_at;
     driver.recovery.start(RecoveryKind::Takeover, 0);
+    super::fence_ahead(&world.records, world.shard, host);
     let path = takeover_of(&world.records, host);
     for &arm in arms {
         world.records.schedule(arm);
@@ -318,6 +319,7 @@ fn each_single_shard_history_fires_exactly_its_expected_alarm_rows() {
             let captures = Captures {
                 refused: None,
                 abandoned: None,
+                side_list: false,
             };
             assert_eq!(entry.captures, captures, "{name}");
             assert_eq!(entry.pressure.quarantine, Gauge::Unavailable, "{name}");

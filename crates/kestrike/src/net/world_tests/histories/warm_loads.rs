@@ -213,8 +213,9 @@ use crate::oracle::{
     CutId, Hypothesis, KeyId, MAX_KEYS, NEVER_SERVED, Outcome as Answer, Recorder, Script, Tenure,
     Verdict, check, preserved,
 };
+use crate::storage::checkpoint::tests::open_suffix;
 use crate::storage::checkpoint::{
-    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, open_suffix, publish,
+    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, publish,
 };
 use crate::storage::owner_fixture::{last_sample, units_free};
 use crate::storage::page_coverage::{Coverage, Entry, Fencing, Interval, page_of};
@@ -932,7 +933,8 @@ pub(super) fn open_tenure_suffix(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         (read, warm.own),
         (storage, ends),
         BOUNDS,
-    );
+    )
+    .0;
     let Ok((read, opened)) = opened else {
         return premised(world, false, SUFFIX_OPENED);
     };

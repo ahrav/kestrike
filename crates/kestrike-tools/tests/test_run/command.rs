@@ -34,7 +34,7 @@ use super::recorded::{array, object, string};
 use super::standins::raw;
 use super::support::{Carried, ends, names_in, watched_by};
 use crate::pre_push_checks::push::fresh;
-use crate::restart::{bounded, executable};
+use crate::restart::{bounded, executable, shell_word};
 use crate::scratch_support::scratch_root;
 
 static DOCUMENT: LazyLock<Object> = LazyLock::new(|| {
@@ -231,6 +231,7 @@ fn started(state: &State, run: &Object, args: &[OsString], interrupt: &Interrupt
         quiet: &quiet,
         fallback: &fallback,
         host: &host,
+        below: &|| None,
     };
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let exit = reproduce(args, &process, &mut stdout, &mut stderr);
@@ -387,9 +388,15 @@ fn replayed(row: &Object) {
             } else {
                 bytes
             };
+            let wanted = expected.bytes(value);
+            let wanted = if file == "artifact.json" {
+                fixture::published(&String::from_utf8_lossy(&wanted)).into_bytes()
+            } else {
+                wanted
+            };
             assert_eq!(
                 String::from_utf8_lossy(&bytes),
-                String::from_utf8_lossy(&expected.bytes(value)),
+                String::from_utf8_lossy(&wanted),
                 "{label}: {file}"
             );
         }
@@ -545,6 +552,57 @@ fn the_record_spells_the_executable_as_the_build_does() {
     replayed_all(&ESCAPED);
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[test]
+fn an_executable_replaced_behind_the_build_ends_the_run_as_rejected_input_with_both_digests() {
+    for (name, unbound, last) in [
+        (CLEAN[0], "not reproduced in 3 attempts\n", 3),
+        (FIRST_FAILURE[0], "reproduced: reproduced on attempt 2\n", 2),
+    ] {
+        let row = row_named(name);
+        let run = object(array(row.get("runs")).first());
+        assert_eq!(
+            string(run.get("stdout")),
+            unbound,
+            "{name}: the line of a run that binds its verdict to no digest"
+        );
+        let (state, second) = state_of(row);
+        Expected::of(&state, run, &second).answers();
+        let (path, kept) = (state.path.join("kestrike"), state.path.join("second"));
+        let earlier = state.path.join("earlier");
+        fs::create_dir(&earlier).expect("the directory of the earlier starts is made");
+        fs::copy(&path, earlier.join("kestrike")).expect("the row's executable is copied");
+        fs::rename(&path, &kept).expect("the row's executable is set aside as the second");
+        let (at, aside) = (shell_word(&path), shell_word(&kept));
+        let (twin, runs) = (
+            shell_word(&earlier.join("kestrike")),
+            shell_word(&state.path.join("runs.txt")),
+        );
+        let first = format!(
+            "#!/bin/sh\nran=0\n[ -f {runs} ] && ran=$(/usr/bin/wc -l < {runs})\ncase \" $* \" in \
+             *\" --list \"*) ran=0 ;; esac\n[ \"$ran\" -lt {} ] && exec {twin} \"$@\"\n/usr/bin/mv \
+             {aside} {at} || exit 125\nexec {at} \"$@\"\n",
+            last - 1
+        );
+        executable(&path, &first);
+        let ended = started(&state, run, &argv(&state, run), &Interrupt::new());
+        let refusal = format!(
+            "rejected input: another build wrote the test executable {} during the run: its SHA-256 \
+             was {} behind the build and is {second} behind the last start\n",
+            path.display(),
+            hex(&Sha256::digest(first.as_bytes()))
+        );
+        assert_eq!((ended.exit, ended.stdout), (2, refusal), "{name}");
+        assert!(
+            !kept.exists(),
+            "{name}: the last start put the second executable at the build's path"
+        );
+    }
+}
+
 #[test]
 fn each_row_stands_in_one_case() {
     let groups: [&[&str]; 11] = [
@@ -582,12 +640,15 @@ fn a_hangup_sent_to_the_tool_stops_the_attempt_and_ends_with_code_5() {
     let (state, digest) = state_of(row);
     let expected = Expected::of(&state, run, &digest);
     expected.answers();
+    let top = state.path.join("tree");
+    fs::write(state.path.join("cwd"), top.as_os_str().as_bytes()).expect("cwd is written");
     let mut command = Command::new("/usr/bin/env");
     command
         .args(["--default-signal=HUP,INT,TERM", TOOL])
         .arg(&state.path)
         .arg("reproduce-test")
         .args(words(run.get("argv")).iter().map(|word| state.marked(word)))
+        .current_dir(&top)
         .env_clear()
         .envs(state.environ(run.get("environment")))
         .stdin(Stdio::null())
@@ -611,6 +672,243 @@ fn a_hangup_sent_to_the_tool_stops_the_attempt_and_ends_with_code_5() {
     assert_eq!(shown(&output.stderr), expected.member("stderr"));
     assert!(leader.ended(), "the attempt has ended");
     assert!(ends(&grandchild), "the attempt's grandchild is gone");
+}
+
+fn tool_in(
+    state: &State,
+    run: &Object,
+    directory: &Path,
+    launcher: &[&str],
+    variables: &[(&str, &Path)],
+) -> (Option<i32>, String, String) {
+    fs::write(state.path.join("cwd"), directory.as_os_str().as_bytes()).expect("cwd");
+    let mut started = launcher.iter().copied().chain([TOOL]);
+    let mut command = Command::new(started.next().expect("the tool's path is a word"));
+    command
+        .args(started)
+        .arg(&state.path)
+        .arg("reproduce-test")
+        .args(words(run.get("argv")).iter().map(|word| state.marked(word)))
+        .current_dir(directory)
+        .env_clear()
+        .envs(state.environ(run.get("environment")))
+        .envs(variables.iter().copied())
+        .stdin(Stdio::null());
+    let output = bounded(command, LIMIT);
+    let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (
+        output.status.code(),
+        shown(&output.stdout),
+        shown(&output.stderr),
+    )
+}
+
+fn said(program: &str, word: &str) -> String {
+    let mut command = Command::new(program);
+    command.arg(word).stdin(Stdio::null());
+    let output = bounded(command, LIMIT);
+    assert!(output.status.success(), "{program} {word}");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+#[test]
+fn the_record_names_no_host_and_spells_a_path_below_the_top_from_it_and_another_by_its_name() {
+    let row = row_named(CLEAN[0]);
+    let run = object(array(row.get("runs")).first());
+    let (state, digest) = state_of(row);
+    Expected::of(&state, run, &digest).answers();
+    let place = state.path.to_str().expect("the scratch path is UTF-8");
+    let top = state.path.join("tree");
+    let built = "target/debug/deps/kestrike";
+    fs::create_dir_all(top.join("target/debug/deps")).expect("the build's directory is made");
+    fs::create_dir_all(top.join("crates/kestrike")).expect("the package's directory is made");
+    executable(&top.join(built), &wrapper(&state.path));
+    let answers = state.path.join("replay.json");
+    let replay = fs::read_to_string(&answers)
+        .expect("the replay is read")
+        .replace(
+            &format!("{place}/pkg/"),
+            &format!("{place}/tree/crates/kestrike/"),
+        )
+        .replace(
+            &format!("{place}/kestrike\\\""),
+            &format!("{place}/tree/{built}\\\""),
+        );
+    fs::write(&answers, replay).expect("the replay is written");
+    let (exit, stdout, stderr) = tool_in(&state, run, &top, &[], &[]);
+    let failed = fs::read_to_string(state.path.join("standin.failed")).unwrap_or_default();
+    assert_eq!(
+        (exit, stdout.as_str()),
+        (Some(0), "not reproduced in 3 attempts\n"),
+        "{stderr}{failed}"
+    );
+    let text = fs::read_to_string(state.path.join("artifacts/ci-7-1-nightly/artifact.json"))
+        .expect("the record is read");
+    let Ok(Value::Object(record)) = json::parse(&text) else {
+        panic!("the record is an object");
+    };
+    assert_eq!(string(record.get("package_root")), "crates/kestrike");
+    assert_eq!(string(object(record.get("executable")).get("path")), built);
+    assert_eq!(
+        words(object(record.get("build")).get("command"))[0],
+        "cargo"
+    );
+    for attempt in array(record.get("attempts")) {
+        assert_eq!(words(object(Some(attempt)).get("command"))[0], built);
+    }
+    let host = object(record.get("host"));
+    let members: Vec<String> = host.iter().map(|(name, _)| name.to_string()).collect();
+    assert_eq!(members, ["architecture", "cpu", "kernel", "processors"]);
+    assert_eq!(string(host.get("kernel")), said("/usr/bin/uname", "-r"));
+    assert_eq!(
+        string(host.get("architecture")),
+        said("/usr/bin/uname", "-m")
+    );
+    let online: u64 = said("/usr/bin/getconf", "_NPROCESSORS_ONLN")
+        .parse()
+        .expect("a count of processors");
+    assert_eq!(host.get("processors"), Some(&Value::Integer(online.into())));
+    let machine = Text::from(said("/usr/bin/uname", "-m"));
+    let model = kestrike_tools::cpuinfo::cpu_model(None, Path::new("/proc"), &machine, &machine);
+    assert_eq!(
+        host.get("cpu"),
+        Some(&Value::String(model.expect("the CPU model is UTF-8")))
+    );
+    assert!(!text.contains(place), "{text}");
+}
+
+#[test]
+fn a_start_under_an_ignored_sigchld_ends_with_the_sigchld_sentence_and_starts_no_git() {
+    let refusal = "rejected input: supervise: SIGCHLD is ignored, so the child's exit cannot be \
+                   read\n";
+    let started = |first: bool| {
+        let row = row_named(CLEAN[0]);
+        let run = object(array(row.get("runs")).first());
+        let (state, digest) = state_of(row);
+        Expected::of(&state, run, &digest).answers();
+        let vacant = state.path.join("vacant");
+        fs::create_dir(&vacant).expect("the directory that holds no Git is made");
+        let mut path = vacant.into_os_string();
+        path.push(format!(":{}/bin:/usr/bin:/bin", state.path.display()));
+        let later = [("PATH", Path::new(&path))];
+        let variables: &[(&str, &Path)] = if first { &[] } else { &later };
+        let ignoring = ["/usr/bin/env", "--ignore-signal=CHLD"];
+        let top = state.path.join("tree");
+        let (exit, stdout, stderr) = tool_in(&state, run, &top, &ignoring, variables);
+        let git = fs::read_to_string(state.path.join("units.log")).unwrap_or_default();
+        (exit, stdout, stderr.contains("panicked"), git)
+    };
+    let refused = (Some(2), refusal.to_owned(), false, String::new());
+    assert_eq!(
+        [started(true), started(false)],
+        [refused.clone(), refused],
+        "the exit, standard output, a panic and the stand-in's log of its Git starts, with `git` \
+         in the first PATH entry and then in a later one"
+    );
+}
+
+#[test]
+fn a_start_below_the_top_of_its_repository_is_refused_by_the_top_s_name_with_no_directory_made() {
+    let row = row_named(CLEAN[0]);
+    let run = object(array(row.get("runs")).first());
+    let (state, digest) = state_of(row);
+    let expected = Expected::of(&state, run, &digest);
+    expected.answers();
+    let top = state.path.join("tree");
+    let below = top.join("below");
+    fs::create_dir(&below).expect("the directory below the top is made");
+    let started = |directory: &Path, variables: &[(&str, &Path)]| {
+        tool_in(&state, run, directory, &[], variables)
+    };
+    let refusal = format!(
+        "rejected input: {} is not the top level of its repository, {}\n",
+        below.display(),
+        top.display()
+    );
+    let redirected = [("GIT_WORK_TREE", below.as_path())];
+    assert_eq!(
+        started(&below, &redirected),
+        (Some(2), refusal, String::new()),
+        "Git names the top it finds from the directory, whatever work tree the variable names"
+    );
+    assert!(
+        !state.path.join("artifacts").exists(),
+        "the refused start makes no directory"
+    );
+    let taken = (
+        Some(i32::from(expected.exit())),
+        expected.member("stdout"),
+        expected.member("stderr"),
+    );
+    assert_eq!(started(&top, &[]), taken, "a start at the top runs the row");
+}
+
+#[test]
+fn a_binary_s_unit_test_is_built_by_bin_and_run_from_the_test_artifact_of_the_kind_bin() {
+    let row = row_named(CLEAN[0]);
+    let run = object(array(row.get("runs")).first());
+    let (state, digest) = state_of(row);
+    Expected::of(&state, run, &digest).answers();
+    let place = state.path.to_str().expect("the scratch path is UTF-8");
+    let line = |kind: &str, test: bool, executable: &str| {
+        format!(
+            "{{\"reason\": \"compiler-artifact\", \"target\": {{\"name\": \"kestrike-bind\", \
+             \"kind\": [\"{kind}\"]}}, \"profile\": {{\"test\": {test}}}, \"executable\": \
+             \"{place}/{executable}\"}}\n"
+        )
+    };
+    let built = [
+        line("test", true, "store_history"),
+        line("bin", false, "other_suite"),
+        line("bin", true, "kestrike"),
+    ]
+    .concat();
+    let asked = [
+        "test",
+        "-p",
+        "kestrike",
+        "--bin",
+        "kestrike-bind",
+        "--locked",
+        "--no-run",
+        "--message-format=json",
+    ];
+    let answers = state.path.join("replay.json");
+    let text = fs::read_to_string(&answers).expect("the replay is read");
+    let Ok(Value::Object(mut replay)) = json::parse(&text) else {
+        panic!("the replay is an object");
+    };
+    let Some(Value::Object(build)) = replay.get_mut("build") else {
+        panic!("the replay answers the build");
+    };
+    let mut stdout = Object::new();
+    stdout.insert("text", Value::String(Text::from(built)));
+    build.insert("stdout", Value::Object(stdout));
+    build.insert("argv", strings(&asked));
+    fs::write(&answers, json::text(&Value::Object(replay))).expect("the replay is written");
+    let mut args = argv(&state, run);
+    let target = args
+        .iter()
+        .position(|word| word == "--target")
+        .expect("the row names its target");
+    args[target] = OsString::from("--bin");
+    args[target + 1] = OsString::from("kestrike-bind");
+    let ended = started(&state, run, &args, &Interrupt::new());
+    let failed = fs::read_to_string(state.path.join("standin.failed")).unwrap_or_default();
+    assert_eq!(
+        (ended.exit, ended.stdout.as_str()),
+        (0, "not reproduced in 3 attempts\n"),
+        "{}{failed}",
+        ended.stderr
+    );
+    let record = state.path.join("artifacts/ci-7-1-nightly/artifact.json");
+    let record = fs::read_to_string(record).expect("the record is read");
+    let Ok(Value::Object(record)) = json::parse(&record) else {
+        panic!("the record is an object");
+    };
+    assert_eq!(string(record.get("target")), "kestrike-bind");
+    let command = words(object(record.get("build")).get("command"));
+    assert_eq!(command[1..], asked, "the recorded build");
 }
 
 fn lock_rows() -> impl Iterator<Item = &'static Object> {

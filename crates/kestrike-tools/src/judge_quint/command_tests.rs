@@ -367,6 +367,20 @@ fn a_failed_read_of_head_is_a_refusal_in_place_of_a_default_revision() {
     );
 }
 
+#[test]
+fn the_unloaded_view_returns_its_refusal_from_the_two_list_methods() {
+    use super::command::Unloaded;
+    use super::result::RunnerView as _;
+    let stored = crate::genmc::refusal::Refusal::new(Code::ToolFailure, "no cases".to_owned());
+    let view = Unloaded(&stored);
+    for found in [view.replay_actions(), view.witnesses()] {
+        match found {
+            Err(Error::Refusal(found)) => assert_eq!(found, stored),
+            other => panic!("{other:?} for the stored refusal"),
+        }
+    }
+}
+
 /// A roster whose listing a read of a model ended for want of room is no word on the
 /// registry or the runner's cases. The tree holds the checkout's models with one witness
 /// model padded past the thread's limit: with room it gives the shard its cases at exit 0,

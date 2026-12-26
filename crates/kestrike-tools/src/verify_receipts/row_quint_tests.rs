@@ -22,6 +22,7 @@ use super::super::pointer_links::{Judge, Selection};
 use super::super::pointer_sides::Tree;
 use super::super::quint_cases::Runner;
 use super::super::quint_cases_tests::{case, listing, start, starts};
+use super::super::quint_declaration::QuintDeclaration;
 use super::super::row::{Arm, Mutant, Run, verdict};
 use super::super::row_copy::Scratch as Worktree;
 use super::super::row_copy_tests::Temporary;
@@ -135,6 +136,7 @@ fn checkout(top: &Path, quint: Runner) -> Checkout<'_> {
     Checkout {
         top,
         quint,
+        declaration: QuintDeclaration::new(top),
         catalog: catalog(),
         inventory: Value::Null,
         fuzz: Vec::new(),

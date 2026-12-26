@@ -101,7 +101,8 @@ fn a_module_that_names_a_linux_only_library_module_is_built_on_linux_alone() {
     assert_eq!(
         declared,
         BTreeSet::from([
-            "apply", "cleared", "command", "digest", "prefix", "register", "scratch", "sums"
+            "apply", "cleared", "command", "digest", "outputs", "prefix", "register", "scratch",
+            "sums"
         ])
     );
     for module in declared {
@@ -157,6 +158,11 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         &["cleared", "true"],
         &["cleared", "true", "--"],
         &["scratch", "/a"],
+        &["named-output"],
+        &["named-output", "/a", "/b"],
+        &["unnamed-outputs"],
+        &["unnamed-outputs", "/a"],
+        &["unnamed-outputs", "/a", "/b", "/c"],
         &["build", "/a"],
         &["--help"],
     ] {
@@ -230,6 +236,8 @@ fn digest_prefixes_prints_the_record_s_prefix_or_raw_on_one_line() {
     let words = ["digest-prefixes", install, "/opt/spdk", &line].map(OsStr::new);
     let refusal = "native-install: the record's prefix `/usr\\n/local` is no line of UTF-8 text\n";
     assert_eq!(ran(&words), (Some(1), String::new(), refusal.to_owned()));
+    let words = ["digest-prefixes", install, "/opt", &line].map(OsStr::new);
+    assert_eq!(ran(&words), (Some(0), "raw\n".to_owned(), String::new()));
 }
 
 /// `build` of the install script refuses an answer of the word `prefix` that holds a byte outside
@@ -548,7 +556,6 @@ fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_al
         ("PATH", path.as_os_str()),
         ("HOME", OsStr::new("/home of the caller")),
         ("TMPDIR", case.0.as_os_str()),
-        ("PIP_CONFIG_FILE", OsStr::new("/etc/pip of the caller.conf")),
         ("CC", OsStr::new("cc -pipe")),
         ("CFLAGS", OsStr::new("-O1 -g")),
         ("LDFLAGS", OsStr::new("")),
@@ -563,6 +570,7 @@ fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_al
         ("LC_ALL", "C"),
         ("MAKE", "false"),
         ("MAKEFLAGS", "libdir=/elsewhere"),
+        ("PIP_CONFIG_FILE", "/etc/pip of the caller.conf"),
         ("PIP_INDEX_URL", "https://elsewhere.invalid/simple"),
         ("PKG_CONFIG_PATH", "/elsewhere"),
         ("prefix", "/elsewhere"),
@@ -575,7 +583,7 @@ fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_al
     );
     let line = |(name, value): &(&str, &OsStr)| format!("{name}={}", value.to_str().unwrap());
     assert_eq!(lines(&variables), kept.iter().map(line).collect());
-    let two = [kept[0], kept[4]];
+    let two = [kept[0], kept[3]];
     let mut variables = two.to_vec();
     variables.extend(
         beside
@@ -612,8 +620,7 @@ fn cleared_exits_127_for_a_command_it_does_not_find_and_126_for_one_it_cannot_st
     let plain = root.join("plain");
     fs::write(&plain, "#!/bin/sh\n").unwrap();
     let bare = root.join("bare");
-    fs::write(&bare, "exit 0\n").unwrap();
-    fs::set_permissions(&bare, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::stand_in::executable(&bare, "exit 0\n");
     let absent = root.join("absent");
     let variables = [("PATH", root.as_os_str())];
     for (command, code, error) in [

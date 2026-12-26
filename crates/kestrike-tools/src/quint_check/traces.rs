@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use super::dispatch::{DETECT_WITNESS_REPLAY, lacked_room};
+use super::dispatch::{DETECT_WITNESS_REPLAY, no_room};
 use super::{Case, Command, Dispatch, Refusal};
 use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
@@ -227,7 +227,7 @@ impl Dispatch {
 /// malformed: <reason>`; a differing member or digest gives `<name>: fixture model, recipe or bounds
 /// drifted`; and a wrong length of `states` gives `<name>: fixture stopped before its final action`.
 /// A reservation that the read of a model or of a trace, or the JSON reader over a trace, is refused
-/// leaves the thread's note through [`lacked_room`] beside its refusal: such a read says nothing of
+/// leaves the thread's note through [`no_room`] beside its refusal: such a read says nothing of
 /// the file. The read leaves it behind its file's close, and only where that close succeeds.
 pub fn verify_fixtures(
     directory: &Path,
@@ -281,7 +281,7 @@ fn check(directory: &Path, key: &str, trace: &Trace, digest: &str) -> Result<(),
         }
         Ok(Err(e)) => return Err(malformed(&e.to_string())),
         Err(unfit) => {
-            lacked_room();
+            no_room();
             return Err(Refusal(format!("{}: {unfit}", path.display())));
         }
     };
@@ -409,7 +409,7 @@ fn read(path: &Path) -> Result<Vec<u8>, Refusal> {
 /// reservation that the allocator refused apart from every other, since it alone says nothing of
 /// the file.
 #[derive(Debug, PartialEq)]
-enum Unfilled {
+pub(super) enum Unfilled {
     /// The refusal of the reservation of the file's size and one byte.
     NoRoom(Refusal),
     /// Every other refusal of the read.
@@ -424,7 +424,7 @@ impl From<Refusal> for Unfilled {
 
 /// `closed` returns the read's `outcome` behind a `close` that succeeded, and the refusal of a
 /// failed close in every outcome's place. Behind a close that succeeded it leaves the thread's
-/// note through [`lacked_room`] for a refused reservation, beside that refusal. A failed close
+/// note through [`no_room`] for a refused reservation, beside that refusal. A failed close
 /// leaves none: the refusal it returns is the close's, and the note would mark it as a read that
 /// found no room.
 fn closed(
@@ -437,7 +437,7 @@ fn closed(
     }
     outcome.map_err(|unfilled| match unfilled {
         Unfilled::NoRoom(refusal) => {
-            lacked_room();
+            no_room();
             refusal
         }
         Unfilled::Refused(refusal) => refusal,
@@ -451,7 +451,7 @@ pub(super) fn open_for_read(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Unfilled> {
+pub(super) fn whole(file: &File, path: &Path) -> Result<Vec<u8>, Unfilled> {
     let size = bounded(file, path)?;
     sized(file, size, path)
 }

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-marks-in-every-order",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-volume-replacement-actuation changes at the row that a loss flip's mark takes. The displaced write appends one detach for each host it ends, in the order of the record's events, and each took a free row ahead of its host's own gone entry. With one free row, a host whose older gone entry no other host's detach may remove took that row, the host behind it found none, and the flip refused Conflict on every tick, so a lost volume had no replacement. Each detach now takes its row by the function that the takeover fence's mark uses (reconcile::with_mark), so the order of the hosts in the record decides nothing. On a full record a detach may also remove the record's leading run, where it removed one gone entry alone. The kind is ebs, a shared Multi-Attach volume. nvme and hdd take no change: the flip's shard read refuses a record of Instance or Attached reach SingleReach ahead of every write (SINGLE-REACH-ONE-HOST in failover::reconcile).",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The invariant states the rule in \"the marks land whatever the order of those hosts in the record\". failover::zone_loop::tests::replace::barrier::a_flip_marks_each_ended_host_whichever_of_them_stands_first_in_the_record flips a record of 15 events with two ended hosts in both orders, and fails with the first host ahead where each detach takes a free row first."
+  }
+}

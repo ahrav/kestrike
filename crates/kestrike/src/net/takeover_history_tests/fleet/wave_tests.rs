@@ -517,8 +517,7 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
         "{log:?}"
     );
     assert!(log.unhalted.is_empty() && !log.restarted.iter().any(|&(zone, ..)| zone == 1));
-    // H0's restart and then its successor's takeover hold at the stalled device, and the standbys of H0's other
-    // shards take them over.
+    // H0's restart and then its successor's takeover hold at the stalled device.
     let held: Vec<(u64, u32)> = (report.hosts.held.iter())
         .map(|&(_, host, shard)| (host, shard))
         .collect();
@@ -530,32 +529,31 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
         "{:?} {log:?}",
         report.hosts.held
     );
-    let moved: Vec<(u32, u64)> = (report.hosts.takeovers.iter())
-        .map(|attempt| (attempt.shard, attempt.host))
+    let attempts: Vec<(u32, u64, Option<&str>, u64)> = (report.hosts.takeovers.iter())
+        .map(|attempt| {
+            (
+                attempt.shard,
+                attempt.host,
+                attempt.refused.as_deref(),
+                attempt.round,
+            )
+        })
         .collect();
-    assert_eq!(moved, [(1, H3), (2, H3), (3, H5)]);
-    // The takeovers of s1 and s2 load the seeded checkpoint, whose cut captured no FILL, so each sweep counts the
-    // seven seeded objects outside the INVALIDATE. The filled object returns from the suffix the boot tenure's
-    // duties certified, which the World's history does not record: the sweep serves it and does not count it.
-    for (shard, host) in [(2, H3), (3, H5)] {
-        let recoveries = &report.shards[shard - 1].recoveries;
-        let taken = recoveries.last().expect("a takeover");
-        assert_eq!(
-            (taken.host.get(), taken.sweep),
-            (host, Some((7, 7))),
-            "shard {shard}"
-        );
-        // The record's first version names the seeded checkpoint, and the takeover's bump, the first version that
-        // names the taking host, carries the checkpoint the takeover loads.
-        let (_, versions) = &report.evidence.histories[shard - 1];
-        let taking = Host::new(host).expect("a host identity");
-        let bump = versions.iter().find(|version| version.owner == taking);
-        let loaded = bump.expect("the takeover's bump").checkpoint;
-        assert!(loaded.is_some(), "shard {shard} names a checkpoint");
-        assert_eq!(
-            loaded, versions[0].checkpoint,
-            "shard {shard} loads the seeded checkpoint"
-        );
+    type Seen<'a> = (u32, u64, Option<&'a str>, u64);
+    let (waited, taken): (Vec<&Seen>, Vec<&Seen>) =
+        (attempts.iter()).partition(|attempt| attempt.2 == Some("Stopped"));
+    let moved: Vec<(u32, u64)> = taken.iter().map(|attempt| (attempt.0, attempt.1)).collect();
+    assert_eq!(moved, [(1, H3)], "{attempts:?}");
+    assert!(
+        waited
+            .iter()
+            .filter(|attempt| taken[0].3 >= attempt.3)
+            .all(|attempt| (attempt.0, attempt.1) == (1, H3)),
+        "each period that ended Stopped ahead of the takeover is H3's wait for s0, its step 1 refused Unfenced until the fence's mark of H0's entry stands: {attempts:?}"
+    );
+    for (shard, versions) in &report.evidence.histories[1..3] {
+        let owners: BTreeSet<u64> = versions.iter().map(|version| version.owner.get()).collect();
+        assert_eq!(owners, BTreeSet::from([H0]), "shard {shard:?}");
     }
     assert_eq!(placed(&admitted_in(log, 2)), [(H6, 7)]);
     let restarted =
@@ -1013,7 +1011,8 @@ fn differs(planted: &Report, unplanted: &Report) -> bool {
 /// the planned handoff read unplanted and the five other runs read planted; under `HealthyAtBump` each of the seven
 /// runs reads planted. In the apart case under `HealthyAtBump` the gate reads the first color done inside a bring-up
 /// of the cell that the case restarts outside the gate, and the controller sends that restart once that bring-up
-/// has ended (`Fleet::control_wave`). The refused wave under `UnrestartedHealthy` stalls and returns no report.
+/// and its recovery's sweep have ended (`Fleet::control_wave`). Under `UnrestartedHealthy`, the refused wave stalls
+/// before reporting.
 /// Under `UnrestartedHealthy` the sink withholds requests as well. In the wave, the wide wave and the apart and
 /// unenrolled cases under it the sink comes to withhold none, so they read planted from the changed grade alone. In
 /// the planned handoff the sink withholds a request, so that row reads planted with or without the grade branch's
@@ -1134,6 +1133,7 @@ fn served_configs() -> Vec<(String, Config)> {
             "planned-handoff-ended".to_string(),
             Config::planned_handoff_ended(1),
         ),
+        ("handoff-wave".to_string(), Config::handoff_wave(1, 20)),
     ];
     served.extend(cases.map(|case| (format!("{case:?}"), Config::wave_case(1, case))));
     let faults = super::handoff_faults::HandoffFault::all();
@@ -1153,7 +1153,7 @@ fn a_wave_or_planned_handoff_shape_of_two_reconcilers_is_refused_before_any_draw
     let served = served_configs();
     assert_eq!(
         served.len(),
-        8 + super::handoff_faults::HandoffFault::all().len()
+        9 + super::handoff_faults::HandoffFault::all().len()
     );
     for (name, config) in served {
         assert!(config.scenario.plans(), "{name}");

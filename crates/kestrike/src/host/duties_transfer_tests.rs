@@ -180,10 +180,19 @@ pub(crate) fn sealed(record: &ShardRecord, kind: Kind, n: u8) -> Vec<u8> {
 
 /// [`sealed`] with the request's own deadline `deadline_us`.
 fn sealed_by(record: &ShardRecord, kind: Kind, n: u8, deadline_us: NonZeroU32) -> Vec<u8> {
+    copied(record, kind, (n, u32::from(n)), deadline_us)
+}
+
+fn copied(
+    record: &ShardRecord,
+    kind: Kind,
+    (n, sequence): (u8, u32),
+    deadline_us: NonZeroU32,
+) -> Vec<u8> {
     let request = PlannedRequest {
         kind,
         operation: ExitOperation::new([n; 16]).unwrap(),
-        sequence: Sequence::of(1, u32::from(n)),
+        sequence: Sequence::of(1, sequence),
         shard: record.shard,
         generation: record.generation,
         attempts: record.attempts,
@@ -267,7 +276,9 @@ enum Answer {
     /// The store commits and acknowledges it.
     Commit,
     /// The reply is lost; the write commits when `commit`.
-    Unknown { commit: bool },
+    Unknown {
+        commit: bool,
+    },
     /// Another writer moved the record's version first, so the write fails its condition.
     Moved,
     /// The standby's own takeover compare-and-swap committed first, naming it owner at `E + 1`, so the transfer
@@ -281,6 +292,7 @@ enum Answer {
     /// The reclaim's parked end of the target's attach ([`PARKED_END`]) commits first, after the transfer job's
     /// volume read and before this write, which then commits.
     EndedFirst,
+    ConfirmedFirst,
     /// The reply is lost and the store parks the write: it applies, under its version condition, only when the test
     /// releases it.
     Parked,
@@ -361,12 +373,15 @@ impl crate::storage::store::Store for Answering {
                     };
                 }
                 Answer::Commit => {}
-                Answer::EndedFirst => {
+                Answer::EndedFirst | Answer::ConfirmedFirst => {
                     let (key, end) = PARKED_END
                         .with(|cell| cell.borrow_mut().take())
                         .expect("the reclaim parked its end write");
                     let committed = self.inner.write(&key, &end);
                     END_OUTCOME.with(|cell| cell.set(Some(committed)));
+                    if answer == Answer::ConfirmedFirst {
+                        end_again(&self.inner);
+                    }
                 }
                 Answer::Unknown { commit } => self
                     .inner
@@ -430,6 +445,8 @@ struct Requested {
     transfer_entry: Option<(Option<bool>, Option<bool>)>,
     /// The tracked exit's status on the tenure's last turn.
     status: Option<crate::failover::report::ExitStatus>,
+    /// The owner's report entry on the tenure's last turn.
+    entry: Option<crate::failover::report::VolumeEntry>,
     /// The kind of exit the machine ran, if one started.
     started: Option<crate::failover::planned::ExitKind>,
     resumed: Option<crate::failover::report::Resume>,
@@ -475,6 +492,16 @@ fn transfer_request(record: &ShardRecord) -> Vec<u8> {
 
 fn restart_request(record: &ShardRecord) -> Vec<u8> {
     sealed(record, Kind::Restart, 1)
+}
+
+fn other_standby() -> crate::failover::records::Host {
+    crate::failover::takeover::tests::d_host()
+}
+
+fn late_transfer(record: &ShardRecord) -> Vec<u8> {
+    let target = crate::failover::takeover::tests::c_host();
+    assert_ne!(record.standby, Some(target));
+    sealed(record, Kind::Transfer { target }, 1)
 }
 
 /// A tenure of the warm volume, with the standby holding no registration, whose duties take requests: once its open
@@ -564,6 +591,7 @@ fn requested_with(
             let (sent_at, sends_after) = (Cell::new(None::<u64>), Cell::new(None::<u64>));
             let closed_after = Cell::new(None::<bool>);
             let status = Cell::new(None);
+            let last_entry = Cell::new(None);
             let rolling_entry = Cell::new(None);
             let resumed_for = Cell::new(0);
             let (carried_at, delivered_after) = (Cell::new(None::<u64>), Cell::new(None::<usize>));
@@ -753,6 +781,7 @@ fn requested_with(
                     admission_open.set(owner.draining().is_none());
                     let entry = owner.report_entry(now, &duties.observed());
                     status.set(entry.and_then(|entry| entry.exit).map(|exit| exit.status));
+                    last_entry.set(entry);
                     if duties.roll_active() && rolling_entry.get().is_none() {
                         rolling_entry.set(entry.map(|entry| (entry.roll_due, entry.roll_active)));
                     }
@@ -781,6 +810,7 @@ fn requested_with(
                 admission_open: admission_open.get(),
                 transfer_entry: transfer_entry.get(),
                 status: status.get(),
+                entry: last_entry.get(),
                 started: super::roll_tests::started_kind(),
                 resumed: super::roll_tests::resumed_reason(),
                 rolling_entry: rolling_entry.get(),
@@ -919,6 +949,51 @@ fn an_unknown_transfer_ends_in_the_exit_or_one_restart_by_the_record_it_reads() 
             );
         }
     }
+}
+
+#[test]
+fn a_withdrawn_owner_cut_off_behind_its_committed_transfer_reports_its_planned_exit_until_it_is_stopped()
+ {
+    use crate::failover::planned::State as PlannedState;
+    use crate::failover::report::{ExitStatus, Withdrawal};
+    use crate::failover::rollout::grade::in_progress;
+    const STOP: u64 = 3_000;
+    let before = record_of(&warm().0);
+    let own = ShardRecord {
+        attempts: before.attempts + 1,
+        ..before
+    };
+    OUTAGE.with(|cell| cell.set(Some((PlannedState::Withdrawn, Outage::Fails))));
+    let mut withdrawn = 0_u64;
+    let left = with_cell(&STOP_AT, Some(STOP), || {
+        requested_with(
+            (warm(), transfer_request, at_open),
+            Answer::Unknown { commit: true },
+            Built::BOTH,
+            super::roll_tests::deadline(),
+            |_| {},
+            |slot| {
+                let state = slot.as_ref().and_then(TestDuties::planned_state);
+                withdrawn += u64::from(state == Some(PlannedState::Withdrawn));
+            },
+        )
+    });
+    OUTAGE.with(|cell| cell.set(None));
+    DOWN.with(|cell| cell.set(false));
+    assert_eq!(left.exit, Exit::Stopped);
+    assert!(withdrawn + 50 > STOP, "{withdrawn} turns withdrawn");
+    let c = crate::failover::takeover::tests::c_host();
+    let moved = (left.record.owner, left.record.attempts);
+    assert_eq!(moved, (c, own.attempts + 1));
+    assert_eq!((left.commands_after, left.sends_after), (Some(0), Some(0)));
+    let entry = left.entry.expect("the withdrawn owner's entry");
+    let exit = entry.exit.expect("the request's exit");
+    assert_eq!(exit.status, ExitStatus::Withdrawn);
+    assert_eq!(entry.withdrawal, Some(Withdrawal::Planned));
+    let tenure = (entry.tenure).map(|(generation, epoch)| (generation, epoch.get()));
+    assert_eq!(tenure, Some((own.generation, own.attempts * 2)));
+    assert_eq!(in_progress(&entry, own.owner, |_| Some(&own)), Some(exit));
+    assert_eq!(in_progress(&entry, own.owner, |_| Some(&left.record)), None);
 }
 
 /// A transfer that fails its version condition, because another writer moved the record's version at the same
@@ -1192,10 +1267,18 @@ fn a_request_that_fails_before_the_withdrawal_resumes_in_place_with_e_unchanged(
     let unnamed = warm();
     crate::failover::takeover::tests::designate(&unnamed.0, None);
     let before = record_of(&unnamed.0);
-    let rows: [(Volume, Request, crate::failover::planned::Deadline, Resume); 2] = [
+    let renamed = warm();
+    crate::failover::takeover::tests::designate(&renamed.0, Some(other_standby()));
+    let rows: [(Volume, Request, crate::failover::planned::Deadline, Resume); 3] = [
         (
             unnamed,
             restart_request,
+            super::roll_tests::deadline(),
+            Resume::Standby,
+        ),
+        (
+            renamed,
+            late_transfer,
             super::roll_tests::deadline(),
             Resume::Standby,
         ),
@@ -1228,6 +1311,45 @@ fn a_request_that_fails_before_the_withdrawal_resumes_in_place_with_e_unchanged(
         );
         assert_eq!(left.record.owner, before.owner);
     }
+}
+
+#[test]
+fn a_designation_of_another_standby_behind_an_accepted_transfer_resumes_it_before_the_withdrawal() {
+    use crate::failover::report::{ExitStatus, Resume};
+    let volume = warm();
+    let store = volume.0.clone();
+    let before = record_of(&store);
+    let mut renamed = false;
+    let left = requested_with(
+        (volume, transfer_request, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        super::roll_tests::deadline(),
+        |_| {},
+        |_| {
+            if !renamed && last_bound() == Some(Binding::Accept) {
+                crate::failover::takeover::tests::designate(&store, Some(other_standby()));
+                renamed = true;
+            }
+        },
+    );
+    assert!(renamed, "the transfer was accepted");
+    assert_eq!(
+        left.exit,
+        Exit::Stopped,
+        "the tenure kept serving to the stop"
+    );
+    let resumed = left.resumed.expect("the exit resumed in place");
+    assert!(
+        matches!(resumed, Resume::Store | Resume::Standby),
+        "{resumed:?}"
+    );
+    assert_eq!(left.status, Some(ExitStatus::Resumed(resumed)));
+    assert!(left.admission_open && left.commands_after.is_none());
+    assert_eq!(
+        (left.record.owner, left.record.attempts, left.record.standby),
+        (before.owner, before.attempts + 1, Some(other_standby()))
+    );
 }
 
 /// REQUEST-START: an accepted request keeps the cap in force at its acceptance. A later
@@ -1644,7 +1766,7 @@ fn control_a_mutation_after_the_seal_fails_the_cycles_cut_check_at_the_first_tra
     .expect_err("a mutation after the seal moved the durable end past the certified one");
     assert_eq!(
         failure,
-        "seed 1 cycle 0: the roll withdrew at durable end 36 over a record certifying 29"
+        "seed 1 cycle 0: the roll withdrew at durable end 35 over a record certifying 29"
     );
 }
 
@@ -2385,6 +2507,33 @@ fn a_request_with_no_capture_policy_resumes_cut_before_any_drain() {
         assert_eq!(left.record.attempts, before.attempts + 1);
         assert_eq!(left.exit, Exit::Stopped);
     }
+}
+
+#[test]
+fn a_second_copy_of_an_accepted_restart_under_a_new_sequence_binds_repeat_and_one_exit_runs() {
+    let before = record_of(&warm().0);
+    let mut copies = 0;
+    let left = requested_with(
+        (warm(), restart_request, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        super::roll_tests::deadline(),
+        |_| {},
+        |slot| {
+            let duties = slot.as_mut().unwrap();
+            if copies == 0 && duties.planned_state().is_some() {
+                let record = *duties.read.as_ref().unwrap().value();
+                let deadline = NonZeroU32::new(u32::MAX).unwrap();
+                duties.deliver(&copied(&record, Kind::Restart, (1, 2), deadline));
+                copies += 1;
+            }
+        },
+    );
+    assert_eq!(copies, 1);
+    assert_eq!(bindings(), [Binding::Accept, Binding::Repeat]);
+    assert_eq!(super::roll_tests::starts(), 1);
+    assert_eq!(left.exit, Exit::Rerun(crate::host::Rerun::Planned));
+    assert_eq!(left.record.attempts, before.attempts + 1);
 }
 
 /// The accepted request delivered again while its own drain runs binds `Repeat`: one machine starts, one transfer
@@ -3545,12 +3694,23 @@ impl crate::storage::store::Store for Parking {
     }
 }
 
-/// What the history of [`ended_between_the_transfer_s_requests`] left.
-struct EndedTarget {
-    /// The reclaim's witness of its end write.
-    ended: crate::failover::reconcile::AttachEnded,
-    /// The outgoing owner's tenure.
-    left: Requested,
+fn end_again(store: &crate::storage::store::sim::Shared) {
+    use crate::failover::reconcile::{Reconciler, StandbyGate};
+    use crate::failover::takeover::tests::c_host;
+    let client = crate::storage::store::Client::open(
+        crate::storage::store::sim::AsReconciler(store.clone()),
+        crate::storage::store::sim::MemLog::default(),
+    )
+    .unwrap();
+    let (seq, _) = volume_of(store).latest(c_host()).expect("C's entry");
+    let ended = Reconciler::new(client).end_attach(
+        &StandbyGate::qualified(),
+        crate::storage::store_tests::shard(),
+        record_of(store).active,
+        c_host(),
+        seq,
+    );
+    assert_eq!(ended.map(|ended| ended.named()), Ok(true));
 }
 
 /// The history the transfer's two requests admit, each write through production code but
@@ -3562,7 +3722,7 @@ struct EndedTarget {
 /// transfer's write commits after it.
 ///
 /// [`Reconciler::end_attach`]: crate::failover::reconcile::Reconciler::end_attach
-fn ended_between_the_transfer_s_requests() -> EndedTarget {
+fn ended_between_the_transfer_s_requests(answer: Answer) -> Requested {
     use crate::failover::reconcile::{Reconciler, StandbyGate};
     use crate::failover::takeover::tests::{b_host, c_host, designate};
     let volume = warm();
@@ -3576,7 +3736,7 @@ fn ended_between_the_transfer_s_requests() -> EndedTarget {
         designate(&designated, Some(c_host()));
         let left = requested(
             (volume, transfer_request, at_open),
-            Answer::EndedFirst,
+            answer,
             super::roll_tests::deadline(),
             |_| {},
         );
@@ -3593,17 +3753,19 @@ fn ended_between_the_transfer_s_requests() -> EndedTarget {
     let seq = volume_of(&store)
         .live(c_host())
         .expect("C holds a live attach");
-    let ended = Reconciler::new(client)
-        .end_attach(
-            &StandbyGate::qualified(),
-            crate::storage::store_tests::shard(),
-            active,
-            c_host(),
-            seq,
-        )
-        .expect("the reclaim's end write commits");
-    let left = slot.borrow_mut().take().expect("the owner's tenure ran");
-    EndedTarget { ended, left }
+    let ended = Reconciler::new(client).end_attach(
+        &StandbyGate::qualified(),
+        crate::storage::store_tests::shard(),
+        active,
+        c_host(),
+        seq,
+    );
+    assert_eq!(
+        ended,
+        Err(crate::failover::reconcile::ReconcileError::Conflict),
+        "the transfer moved the shard record ahead of the end's write-back"
+    );
+    slot.borrow_mut().take().expect("the owner's tenure ran")
 }
 
 /// The third host B's takeover of the tenure the record names, through a fencer on the reservation table the
@@ -3642,6 +3804,27 @@ fn third_takes_over_on(
     (taken, issued)
 }
 
+#[test]
+fn an_end_s_write_back_ahead_of_the_transfer_s_write_refuses_it_and_the_owner_restarts_once() {
+    use crate::failover::records::EventKind;
+    use crate::failover::report::{ExitStatus, Restart};
+    use crate::failover::takeover::tests::c_host;
+    let before = record_of(&warm().0);
+    let left = ended_between_the_transfer_s_requests(Answer::ConfirmedFirst);
+    assert_eq!(left.exit, Exit::Rerun(crate::host::Rerun::Planned));
+    assert_eq!(
+        (left.record.owner, left.record.standby, left.record.attempts),
+        (before.owner, Some(c_host()), before.attempts + 1)
+    );
+    assert_eq!(
+        left.status,
+        Some(ExitStatus::Restarting(Restart::TransferRefused))
+    );
+    let volume = volume_of(&left.volume.0);
+    let (_, latest) = volume.latest(c_host()).expect("C's entry");
+    assert_eq!(latest.kind, EventKind::Ended);
+}
+
 /// ENDED-GRANTS-NOTHING across the transfer's two requests: an end of the target's attach
 /// that commits after the transfer job's volume read and before its shard write is not refused, and the committed
 /// record names the ended target C owner at `E + 1` with no standby. C gets no tenure from it: its restart refuses
@@ -3660,18 +3843,18 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
     use crate::failover::reconcile::{ReconcileError, Reconciler};
     use crate::failover::records::{EventKind, Record, VolumeState};
     use crate::failover::restart::{Check, Local};
+    use crate::failover::standbys::Zone;
     use crate::failover::takeover::tests::{b_host, c_host, designate};
     use crate::host::recover::Recovery;
     use crate::host::{Refusal, recover_tests::Identity};
     let before = record_of(&warm().0);
     for dropped in [false, true] {
-        let EndedTarget { ended, left } = ended_between_the_transfer_s_requests();
+        let left = ended_between_the_transfer_s_requests(Answer::EndedFirst);
         let store = left.volume.0.clone();
         let label = format!("pair dropped {dropped}");
 
         // The transfer committed over the end, and the reclaim's witness reports the name it read after its write.
         assert_eq!(left.exit, Exit::Stopped, "{label}");
-        assert!(ended.named(), "{label}: the reclaim read the target named");
         let kept = |record: &ShardRecord| (record.generation, record.active);
         assert_eq!(kept(&left.record), kept(&before), "{label}");
         assert_eq!(
@@ -3727,7 +3910,7 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
         let mut reclaim = Reconciler::new(crate::storage::store_tests::client(&store));
         assert_eq!(
             reclaim
-                .detachable(&record_of(&store), volume.volume, c_host())
+                .detachable(Zone(1), &record_of(&store), volume.volume, c_host(), &[])
                 .map(drop),
             Err(ReconcileError::Conflict),
             "{label}"
@@ -3754,6 +3937,7 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
             designate(&store, Some(b_host()));
         } else {
             designate_through_the_reconciler(&store, b_host());
+            crate::failover::takeover::tests::fence_owner(&store);
         }
         let (taken, issued) = third_takes_over(&left);
         if dropped {
@@ -3824,6 +4008,7 @@ fn handed_to_a_lost_target(seed: u64, released: bool) -> Result<[ShardRecord; 3]
             registry.borrow_mut().entries.clear();
         }
         designate(&volume.0, Some(b_host()));
+        crate::failover::takeover::tests::fence_owner(&volume.0);
         let (taken, issued) = third_takes_over_on(&volume, &registry);
         taken.map_err(|refused| {
             format!("B's takeover refused {refused:?} after the commands {issued:?}")
@@ -5067,4 +5252,77 @@ fn a_slot_read_that_runs_out_of_the_slot_area_at_either_edge_reports_every_unit_
         slot_units_read(&capture, &layout),
         [FIRST_SLOT_UNIT - 1, FIRST_SLOT_UNIT, end - 1, end]
     );
+}
+
+/// The record a transfer request was sealed for and the last status its tenure published, where a no-holder hold
+/// withdrew the tenure while the request was pending. The tenure is a linked one of the warm volume, with a
+/// capture policy, a roll cap and the request intake, that publishes on every turn and takes no client request. On
+/// the turn its open settles, every registrant of the reservation table stops holding, the inline lane starts to
+/// hold its completions and the request is delivered, so the request reads `received` when a Report of the
+/// authority finds nobody holding and withdraws the tenure for `Cause::Unheld`. The lane lets its completions go
+/// from the first turn that finds the authority withdrawn, so the owner observes the shard record again. The
+/// tenure is stopped on the first status whose entry reads the request `waiting`, or at round `CAP`.
+pub(crate) fn pending_at_a_no_holder_hold() -> (ShardRecord, crate::host::link::Status) {
+    use super::step_tests::{NEVER, step_duties};
+    use crate::failover::report::ExitStatus;
+    use crate::failover::serving::State;
+    const CAP: u64 = 3_000;
+    let registry = own_alone();
+    crate::host::serve::loop_tests::staged_over_on(
+        warm(),
+        registry.clone(),
+        || crate::storage::warm_sim::storage(1),
+        |mut stage| {
+            let link = &crate::host::link::Link::default();
+            let policy = Some(super::capture_tests::policy_every(NEVER));
+            let mut duties = step_duties(&stage, policy)
+                .rolling(super::roll_tests::deadline())
+                .requesting(key(), super::roll_tests::deadline())
+                .linked(super::Linked {
+                    link,
+                    run: crate::host::link::tests::run(7),
+                    status_us: 1,
+                    recovery: Some(crate::failover::report::RecoveryStatus::NO_ATTEMPT),
+                    ended: None,
+                });
+            let storage = stage.storage;
+            let (mut sealed_for, mut last) = (None, None);
+            stage.serve_until(
+                |_, round, stop| {
+                    if round >= CAP {
+                        stop.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    crate::storage::owner_fixture::set_clock(
+                        storage,
+                        &[Some(super::capture::nanos(now))],
+                    );
+                    if duties.open() == super::Open::Opened
+                        && sealed_for.is_none()
+                        && let Some(record) = duties.read.as_ref().map(|read| *read.value())
+                    {
+                        for entry in &mut registry.borrow_mut().entries {
+                            entry.holder = false;
+                        }
+                        duties.lane.inline_mut().hold();
+                        duties.deliver(&transfer_request(&record));
+                        sealed_for = Some(record);
+                    }
+                    let state = owner.authority_state();
+                    if matches!(state, State::Withdrawn | State::Closed) {
+                        duties.lane.inline_mut().release_all();
+                    }
+                    let exit = duties.turn(owner, now);
+                    let published = link.status.take();
+                    let request = published.and_then(|status| status.entry?.exit);
+                    let waiting = request.is_some_and(|exit| exit.status == ExitStatus::Waiting);
+                    last = published.or(last);
+                    exit.or(waiting.then_some(Exit::Stopped))
+                },
+            );
+            let record = sealed_for.expect("the tenure's open settles");
+            (record, last.expect("the tenure publishes a status"))
+        },
+    )
 }

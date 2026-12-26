@@ -105,16 +105,16 @@ fn follows(actual: &[Case], frozen: &[CaseFields]) -> Result<(), String> {
 #[test]
 fn the_cases_are_the_recorded_rows_less_the_replay_in_order() {
     let expected = rows("cases");
-    assert_eq!(expected.len(), 61);
+    assert_eq!(expected.len(), 70);
     assert_eq!(text(get(&expected[1], "name")), "endbind-replay");
     let actual = cases().unwrap();
-    assert_eq!(actual.len(), 60);
+    assert_eq!(actual.len(), 69);
     follows(&actual, &held(&expected)).unwrap();
     let mut with_replay = actual.clone();
     with_replay.insert(1, Case::try_from(fields(&expected[1])).unwrap());
     assert_eq!(
         follows(&with_replay, &held(&expected)),
-        Err("61 cases for 60 frozen rows".into())
+        Err("70 cases for 69 frozen rows".into())
     );
     let mut changed = expected.clone();
     let Value::Object(row) = &mut changed[20] else {
@@ -142,7 +142,7 @@ fn compare(model: &[u8], say: &dyn Fn(&str)) {
     assert_eq!(same, hexdigest(model) == text(&recorded_sha));
     let cases = cases().unwrap();
     let recorded = rows("inputs");
-    assert_eq!(recorded.len(), 60);
+    assert_eq!(recorded.len(), 69);
     fs::write(dir.0.join(MODEL), model).unwrap();
     for (case, input) in cases.iter().zip(&recorded) {
         let name = &case.fields().name;
@@ -172,7 +172,7 @@ fn compare(model: &[u8], say: &dyn Fn(&str)) {
 
 #[test]
 fn recorded_argv_and_texts_hold_and_model_copy_digests_hold_under_the_recorded_model_alone() {
-    let model = fs::read(source().join(MODEL)).unwrap();
+    let model = crate::quint_check::sweep_tests::read_bytes(&source(), MODEL).unwrap();
     compare(&model, &recorded_tests::noticed);
     let mut changed = model;
     changed.push(b'\n');
@@ -206,7 +206,8 @@ fn recorded_argv_and_texts_hold_and_model_copy_digests_hold_under_the_recorded_m
 
 #[test]
 fn each_mutation_names_one_unique_text_of_the_model() {
-    let model = crate::text::newlines(fs::read_to_string(source().join(MODEL)).unwrap());
+    let model = crate::quint_check::sweep_tests::source_text(&source(), MODEL);
+    let model = crate::text::newlines(model);
     let mut n = 0;
     for case in cases()
         .unwrap()
@@ -221,7 +222,7 @@ fn each_mutation_names_one_unique_text_of_the_model() {
         assert_ne!(texts[0].1, model, "{}", f.name);
         n += 1;
     }
-    assert_eq!(n, 15);
+    assert_eq!(n, 20);
     let case = case_named("endbind-mutant-end-drops-the-binding");
     let altered = Scratch::new("endbind-altered");
     let target = &case.fields().mutations[0].0;
@@ -247,7 +248,7 @@ fn the_declaration_is_the_recorded_one_entry_by_entry_in_order() {
         )
     );
     let recorded = rows("declaration");
-    assert_eq!((recorded.len(), declared.traces().len()), (27, 27));
+    assert_eq!((recorded.len(), declared.traces().len()), (29, 29));
     for (trace, row) in declared.traces().iter().zip(&recorded) {
         let [name, model, metadata] = array(row) else {
             panic!("a declaration row")
@@ -261,10 +262,10 @@ fn the_declaration_is_the_recorded_one_entry_by_entry_in_order() {
 fn the_committed_traces_bind_to_the_model_and_the_declaration_and_a_changed_recipe_drifts() {
     let declared = declaration().unwrap();
     let directory = top().join(declared.directory());
-    assert_eq!(declared.traces().len(), 27);
+    assert_eq!(declared.traces().len(), 29);
     verify_fixtures(&directory, &source(), declared.key(), declared.traces()).unwrap();
     let changed = Scratch::new("endbind-model");
-    let mut model = fs::read(source().join(MODEL)).unwrap();
+    let mut model = crate::quint_check::sweep_tests::read_bytes(&source(), MODEL).unwrap();
     fs::write(changed.0.join(MODEL), &model).unwrap();
     verify_fixtures(&directory, &changed.0, declared.key(), declared.traces()).unwrap();
     model.push(b'\n');
@@ -478,7 +479,7 @@ fn a_missing_or_undecodable_model_names_its_path() {
             refusal.starts_with(&format!("{}: ", path.display())),
             "{refusal}"
         );
-        fs::copy(source().join(MODEL), &path).unwrap();
+        crate::quint_check::sweep_tests::restaged(&source(), MODEL, &dir.0).unwrap();
         assert_eq!(inputs(&typecheck, &dir.0).unwrap().len(), 2);
         seen.push(state.to_owned());
     }

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 5 |
+| Revision | 6 |
 | Status | DRAFT |
 | Outcome | The operator knows which of the reconciler's sources read in part and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `control-plane` and whose `runbook` is this guide. `enumeration-unlisted` names [RB-control-plane](RB-control-plane.md) and `attach-failed` names [RB-attach-slots](RB-attach-slots.md) directly. |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` |
 | Verification | The procedure the table names is open, or the observation is recorded. |
 | Escalation | `{escalation_provider}` |
-| Entry points | `sources-unread`, `instances-unread`, `warm-up-unended` (ticket). |
+| Entry points | `sources-unread`, `instances-unread`, `volumes-unread`, `warm-up-unended` (ticket). |
 | Evidence | The alarm record and the fields read, in `{evidence_store}`. |
 
 An alarm confers no authority. A page never licenses a takeover, a replacement, a retirement or a hold release.
@@ -26,6 +26,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 | --- | --- | --- | --- | --- |
 | `sources-unread` | ticket | All four sources read incomplete on six ticks in a row: the store, the host reports, the instance listing and the volume listing. A tick whose directory read failed or was refused reads all four false and reads no record. | `complete` in `status.json`; shard rows with `source` `Directory` or `Succession` | [RB-control-plane](RB-control-plane.md); a directory file the loop refused: the procedure step that made the edit restores it under its own approvals ([RB-zone-hold](RB-zone-hold.md#step-1-set-or-clear-the-flag), [RB-handoff](RB-handoff.md#step-5-drain-a-host), [RB-host-replacement](RB-host-replacement.md)), as the last rule of [editing the directory file](README.md#editing-the-directory-file) states. |
 | `instances-unread` | ticket | The instance listing read incomplete on six ticks in a row, or held two differing rows for one tracked instance, alone or with the other sources; with all four false, `sources-unread` fires beside it. | `complete.instances`, `verdicts` | [RB-control-plane](RB-control-plane.md) |
+| `volumes-unread` | ticket | The volume listing read incomplete on six ticks in a row, alone or with the other sources; with all four false, `sources-unread` fires beside it. A failed `DescribeVolumes` or `DescribeVolumeStatus` call or credential read, a denial, a reply the listing cannot use, the `pages` stop, the listing's deadline and a volume named in two forms all read so. While the flag reads false the loop judges no volume's health: it decides no loss, and the status counts as lost only a volume whose last judgement read lost. | `complete.volumes` | [RB-control-plane](RB-control-plane.md) |
 | `warm-up-unended` | ticket | The zone part read `zones.flags.warm-up` true on 30 statuses in a row (an assumed window). The survey holds every step for warm-up until the settle time has passed and each source (the host reports, the instance listing, the volume listing and the store) has read whole on some tick of the run (`survey` in `zone_loop/plan.rs`). While the hold is on the loop plans no step, and the rows that guard on it are held. | `holds.warm_up` in `status.json`, then the `complete` field of each tick's status line in the journal since the service started, since `status.json` holds only the latest tick: a source that no line lists holds the warm-up. For the store the hold waits for a tick on which the store answered every read (`answered` in `survey`; [the reconciler guide](../../agents/reconciler.md)): stored bytes that do not decode, and an absent record of a shard's active, spare or later-generation replacement volume, count as an answer, so a tick whose only unread shards have one of the two credits the store while its line omits `store` from `complete` | The source names it. `instances` or `volumes`: [RB-control-plane](RB-control-plane.md). `store`: [RB-store-degraded](RB-store-degraded.md). `reports`: observation; on this tree the hold stays on for a run whose every admitted directory listed a host in the zone ([RB-activation](RB-activation.md#step-4-the-service-has-a-report-source)). |
 
 ### Step G1: Tell the rows apart
@@ -44,7 +45,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   `Unobserved` from `Directory` or `Succession`: the directory file failed a check or was refused (the journal names
   the check). All four false with the shards `Unobserved` from `Store`: the store and both listings failed together.
   `instances` false, alone or beside `reports` or `volumes` and short of all four: the EC2 instance listing; on this
-  tree `reports` reads false beside it while the directory lists a host in the zone. `warm-up-unended`: read
+  tree `reports` reads false beside it while the directory lists a host in the zone. `volumes` false, alone or
+  beside `reports` or `instances` and short of all four: the EC2 volume listing (`volumes-unread`). `warm-up-unended`: read
   `holds.warm_up`, and then the `complete` field of each tick's status line in the journal since the service started
   (`journalctl -u kestrike-reconciler --since '{since}'`); `status.json` holds only the latest tick. A source
   that no line lists holds the warm-up; a source that read whole once no longer holds it, though it reads false

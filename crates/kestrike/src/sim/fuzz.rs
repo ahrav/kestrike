@@ -268,12 +268,14 @@ fn retain(input: &[u8], claim: &str, bundle: &[u8]) -> String {
     let Some(dir) = ARTIFACTS.get() else {
         return "no artifact directory".into();
     };
-    let write = |name: &str, bytes: &[u8]| {
+    let create = |name: &str| {
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(dir.join(name))
-            .and_then(|mut file| file.write_all(bytes).and_then(|()| file.flush()))
+    };
+    let write = |name: &str, bytes: &[u8]| {
+        create(name).and_then(|mut file| file.write_all(bytes).and_then(|()| file.flush()))
     };
     let kept = if bundle.is_empty() {
         "first-failure.input"
@@ -281,11 +283,19 @@ fn retain(input: &[u8], claim: &str, bundle: &[u8]) -> String {
         "first-failure.bundle"
     };
     let written = write("first-failure.input", input)
+        .and_then(|()| write("first-failure.claim", format!("{claim}\n").as_bytes()))
         .and_then(|()| match bundle.is_empty() {
             true => Ok(()),
-            false => write("first-failure.bundle", bundle),
-        })
-        .and_then(|()| write("first-failure.claim", format!("{claim}\n").as_bytes()));
+            false => {
+                let name = "first-failure.bundle";
+                let mut file = create(name)?;
+                let filled = file.write_all(bundle).and_then(|()| file.flush());
+                if filled.is_err() {
+                    let _ = std::fs::remove_file(dir.join(name));
+                }
+                filled
+            }
+        });
     match written {
         Ok(()) => dir.join(kept).display().to_string(),
         Err(error) => format!("kept the earlier failure: {error}"),

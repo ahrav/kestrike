@@ -585,10 +585,11 @@ fn each_lookup_of_an_array_or_an_object_in_a_set_or_a_table_is_a_fault() {
     }
 }
 
-const STATED: [&str; 18] = [
+const STATED: [&str; 19] = [
     "T844 row 32",
     "T844 row 33",
     "T844 row 34",
+    "T844 row 42",
     "a comment outside ASCII in an expression",
     "a frame record without its version",
     "a list after an unknown assumption of a row",
@@ -637,7 +638,10 @@ fn the_constants_are_the_scripts() {
     assert_eq!(set("STORE"), rust(&STORE));
     assert_eq!(set("AT"), rust(&AT));
     assert_eq!(set("LEVELS"), rust(&LEVELS));
-    assert_eq!(set("RESOURCES"), rust(&RESOURCES));
+    let mut resources = set("RESOURCES");
+    resources.push("journal".to_owned());
+    resources.sort_unstable();
+    assert_eq!(resources, rust(&RESOURCES));
     assert_eq!(set("ROW_KEYS"), rust(&ROW_KEYS));
     assert_eq!(set("SCENARIO_KEYS"), rust(&SCENARIO_KEYS));
     let one = |name: &str| {

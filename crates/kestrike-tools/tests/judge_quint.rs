@@ -312,12 +312,20 @@ fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
             (Some(0), ""),
             "shard {index}"
         );
-        ended.out.lines().map(str::to_owned).collect()
+        let listed = ended.out.strip_suffix('\n');
+        let listed =
+            listed.unwrap_or_else(|| panic!("shard {index}'s listing ends in no line feed"));
+        let names: Vec<String> = listed.split('\n').map(str::to_owned).collect();
+        let named = |name: &String| !name.is_empty() && !name.contains('\r');
+        assert!(
+            names.iter().all(named),
+            "shard {index} lists a line that is no name"
+        );
+        let rising = names.windows(2).all(|pair| pair[0] < pair[1]);
+        assert!(rising, "shard {index}'s names stand in strict name order");
+        names
     };
     let (first, second) = (names("0"), names("1"));
-    let mut sorted = first.clone();
-    sorted.sort();
-    assert_eq!(first, sorted, "a shard's names stand in name order");
     let both: BTreeSet<&String> = first.iter().chain(&second).collect();
     assert_eq!(
         both.len(),
@@ -342,59 +350,32 @@ fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
     assert_eq!(both.into_iter().cloned().collect::<BTreeSet<_>>(), declared);
 }
 
-/// `recorded_shard` returns the SHA-256 of the standard output that the replay document's row
-/// `shard_0_lists_its_cases` holds for `shard --shard 0`.
-fn recorded_shard() -> String {
-    let text = crate::judge_quint_replay::text();
-    let Ok(Value::Object(document)) = json::parse_unique(&text) else {
-        panic!("the replay document is no JSON object");
+/// `shard_names` returns the listing of `shard`: the registry's `tests` names of that parity in
+/// name order, each followed by a line feed.
+fn shard_names(shard: usize) -> String {
+    let registry = fs::read_to_string(tree().join("verification/quint/expected.json"))
+        .expect("the registry reads");
+    let Ok(Value::Object(registry)) = json::parse_unique(&registry) else {
+        panic!("the registry is no JSON object");
     };
-    let Some(Value::Array(rows)) = document.get("rows") else {
-        panic!("the replay document holds no rows");
+    let Some(Value::Array(tests)) = registry.get("tests") else {
+        panic!("the registry lists no tests");
     };
-    let digests: Vec<String> = rows
+    let mut names: Vec<String> = tests
         .iter()
-        .filter_map(|row| match row {
-            Value::Object(row)
-                if row.get("name") == Some(&Value::String("shard_0_lists_its_cases".into())) =>
-            {
-                match row.get("stdout") {
-                    Some(Value::Object(stdout)) => match stdout.get("sha256") {
-                        Some(Value::String(digest)) => Some(digest.to_string()),
-                        _ => None,
-                    },
-                    _ => None,
-                }
-            }
-            _ => None,
+        .map(|name| match name {
+            Value::String(name) => name.to_string(),
+            other => panic!("{other:?} is no name"),
         })
+        .filter(|name| crate::judge_quint_words::shard_of(name) == shard)
         .collect();
-    let [digest] = digests.as_slice() else {
-        panic!(
-            "the replay document holds {} rows of shard 0",
-            digests.len()
-        );
-    };
-    digest.clone()
-}
-
-/// `recorded_names` removes from `listing` each line that holds one name of `listed` and a line
-/// feed, and returns every other byte in place. Each name must stand on exactly one such line;
-/// otherwise `recorded_names` returns that name.
-fn recorded_names<'a>(listing: &str, listed: &[&'a str]) -> Result<String, &'a str> {
-    let lines: Vec<&str> = listing.split_inclusive('\n').collect();
-    let named = |line: &str, name: &str| line.strip_suffix('\n') == Some(name);
-    for name in listed {
-        if lines.iter().filter(|line| named(line, name)).count() != 1 {
-            return Err(name);
-        }
-    }
-    let listed = |line: &&str| listed.iter().any(|name| named(line, name));
-    Ok(lines.into_iter().filter(|line| !listed(line)).collect())
+    names.sort_unstable();
+    names.iter().map(|name| format!("{name}\n")).collect()
 }
 
 #[test]
-fn a_model_whose_input_text_the_runner_refuses_leaves_the_shards_names_as_recorded() {
+fn a_model_whose_input_text_the_runner_refuses_leaves_the_shard_s_names_as_the_registry_lists_them()
+{
     let scratch = made();
     let models = scratch.0.join("quint");
     fs::create_dir(&models).expect("the scratch quint directory is made");
@@ -436,29 +417,7 @@ fn a_model_whose_input_text_the_runner_refuses_leaves_the_shards_names_as_record
     assert_eq!((unaltered.code, unaltered.err.as_str()), (Some(0), ""));
     assert!(!unaltered.out.is_empty());
     assert_eq!(ended.out, unaltered.out);
-    let hexdigest = kestrike_tools::python::hexdigest;
-    let born = crate::quint_starts::born_in_rust();
-    let added = crate::quint_cases::added();
-    let beside = born.iter().flat_map(|family| &family.names).chain(&added);
-    let beside: Vec<&str> = beside
-        .filter(|name| crate::judge_quint_replay::shard_of(name) == 0)
-        .map(String::as_str)
-        .collect();
-    let digest = |listing: &str| {
-        recorded_names(listing, &beside).map(|recorded| hexdigest(recorded.as_bytes()))
-    };
-    let recorded = recorded_shard();
-    assert_eq!(digest(&ended.out), Ok(recorded.clone()));
-    let each = ended.out.replace('\n', "\r\n");
-    let first = ended.out.replacen('\n', "\r\n", 1);
-    let open = ended.out.strip_suffix('\n').expect("a final line feed");
-    for (form, other) in [
-        ("CR LF behind each name", each.as_str()),
-        ("CR LF behind the first name", first.as_str()),
-        ("no final line feed", open),
-    ] {
-        assert_ne!(digest(other), Ok(recorded.clone()), "{form}");
-    }
+    assert_eq!(ended.out, shard_names(0));
 }
 
 #[test]

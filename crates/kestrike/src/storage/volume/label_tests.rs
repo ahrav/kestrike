@@ -258,15 +258,27 @@ fn a_sealed_cold_attach_under_a_label_decides_its_label_once_the_scan_finds_no_w
             (MetadataOutcome::Open, scanned.chain(reset).collect()),
             "{label:?}: the own roots reset behind the read of each slot B candidate"
         );
-        let reset = Root::reset(
-            crate::storage::session_at(1, 7).get(),
-            crate::storage::TEST_CLOCK.encode(),
-            crate::storage::TEST_FEED.encode(),
-        );
+        let session = crate::storage::session_at(1, 7).get();
+        let reset = Root {
+            generation: session,
+            sequence: 0,
+            history: session,
+            incarnation: session,
+            journal: 0..0,
+            clock: crate::storage::TEST_CLOCK.encode(),
+            feed: crate::storage::TEST_FEED.encode(),
+        };
+        let versions = [0, 4096].map(|at| [store.borrow()[at + 8], store.borrow()[at + 9]]);
         assert_eq!(
-            super::super::volume_fixture::decoded_roots(&store, LAYOUT),
-            [Some((FORMAT, reset.clone())), Some((FORMAT, reset))],
-            "{label:?}: each written slot decodes to the session's RESET root under the label's ID"
+            (
+                versions,
+                super::super::volume_fixture::decoded_roots(&store, LAYOUT),
+            ),
+            (
+                [[0x05, 0x80]; 2],
+                [Some((FORMAT, reset.clone())), Some((FORMAT, reset))],
+            ),
+            "{label:?}: each written slot holds the session's sealed RESET root under the label's ID"
         );
     }
     let beside = media(MEDIA);

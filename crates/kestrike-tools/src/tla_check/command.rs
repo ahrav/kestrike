@@ -23,6 +23,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::ownership::PathError;
 use crate::stream::{Unbuffered, writable};
 use crate::temp_dir::{self, TempDirError};
+use crate::text::Text;
 use crate::{process, python};
 
 const JAR_BOUND: u64 = 256 * 1024 * 1024;
@@ -96,7 +97,7 @@ fn jar(values: &Values, environ: &Environ) -> Result<PathBuf, Unselected> {
     match crate::ownership::is_file(&jar) {
         Ok(true) => {}
         Ok(false) => return Err(absent()),
-        Err(error) => return Err(Unselected::Lookup(at(&jar)(error.into_error()))),
+        Err(error) => return Err(Unselected::Lookup(error.into())),
     }
     let resolved =
         crate::paths::resolve(&jar).map_err(|error| Unselected::Lookup(at(&jar)(error)))?;
@@ -162,16 +163,10 @@ fn select<'a>(
 
 fn output(path: Option<&Path>, environ: &Environ) -> Result<PathBuf, RunFailure> {
     if let Some(path) = path {
-        created(path, DirBuilder::new().mode(0o700)).map_err(|error| {
-            let failed = error.path().to_path_buf();
-            at(&failed)(error.into_error())
-        })?;
+        created(path, 0o700)?;
         return path.canonicalize().map_err(at(path));
     }
-    let temporary = first_made(scratch_parents(environ), |parent| {
-        temp_dir::make_temp_dir("kestrike-tlc-", parent)
-    })
-    .map_err(unmade)?;
+    let temporary = temporary("kestrike-tlc-", environ).map_err(unmade)?;
     temporary.canonicalize().map_err(at(&temporary))
 }
 
@@ -185,22 +180,25 @@ fn unmade(untaken: Untaken) -> RunFailure {
             io::ErrorKind::AlreadyExists,
             TempDirError::Exhausted.to_string(),
         )),
-        Untaken::Refused(_) => at(Path::new("temporary output"))(io::Error::new(
+        Untaken::Refused(parents) => RunFailure::Io(io::Error::new(
             io::ErrorKind::NotFound,
-            "no usable temporary directory",
+            refused_parents(&parents),
         )),
     }
 }
 
-/// `leaf` controls the creation of `path`. Missing ancestors use the default directory mode, and
-/// `created` accepts existing ancestor directories.
+/// `created` creates `path` with `mode` filtered by the umask. An existing entry at `path` causes an
+/// error. Missing ancestors use the default directory mode, and `created` accepts existing ancestor
+/// directories.
 ///
 /// # Errors
 ///
 /// The error holds the path whose creation failed: `path` or one of its ancestors.
-pub(crate) fn created(path: &Path, leaf: &DirBuilder) -> Result<(), PathError> {
+pub(crate) fn created(path: &Path, mode: u32) -> Result<(), PathError> {
+    let mut leaf = DirBuilder::new();
+    leaf.mode(mode);
     let made = match leaf.create(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !path.ends_with("..") => {
             made_parents(path)?;
             leaf.create(path)
         }
@@ -209,24 +207,53 @@ pub(crate) fn created(path: &Path, leaf: &DirBuilder) -> Result<(), PathError> {
     made.map_err(|error| PathError::new(path, error))
 }
 
-fn made_parents(path: &Path) -> Result<(), PathError> {
-    let Some(parent) = path
-        .parent()
+fn above(path: &Path) -> Option<&Path> {
+    path.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
-    else {
-        return Ok(());
-    };
-    let made = match fs::create_dir(parent) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            made_parents(parent)?;
-            fs::create_dir(parent)
+}
+
+/// `made_parents` retries ancestors whose creation returned `NotFound`, shallowest first, so
+/// call-stack depth stays constant.
+fn made_parents(path: &Path) -> Result<(), PathError> {
+    let mut missing = Vec::new();
+    let mut next = above(path);
+    while let Some(parent) = next {
+        match fs::create_dir(parent) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if parent.ends_with("..") {
+                    return Err(PathError::new(parent, error));
+                }
+                missing.push(parent);
+                next = above(parent);
+            }
+            made => {
+                standing(parent, made)?;
+                break;
+            }
         }
-        first => first,
-    };
-    match made {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && parent.is_dir() => Ok(()),
-        made => made.map_err(|error| PathError::new(parent, error)),
     }
+    missing
+        .into_iter()
+        .rev()
+        .try_for_each(|parent| standing(parent, fs::create_dir(parent)))
+}
+
+/// `standing` accepts `AlreadyExists` for a `parent` that is a directory.
+///
+/// # Errors
+///
+/// The error names `parent`. It holds the status read's error when that read fails with a kind
+/// other than `NotFound`, and the error of `made` otherwise.
+fn standing(parent: &Path, made: io::Result<()>) -> Result<(), PathError> {
+    let made = match made {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => match fs::metadata(parent) {
+            Ok(status) if status.is_dir() => Ok(()),
+            Err(unread) if unread.kind() != io::ErrorKind::NotFound => Err(unread),
+            _ => Err(error),
+        },
+        made => made,
+    };
+    made.map_err(|error| PathError::new(parent, error))
 }
 
 /// The reason [`first_made`] returns no directory.
@@ -240,6 +267,13 @@ pub(crate) enum Untaken {
     Refused(Vec<PathBuf>),
 }
 
+/// Both runners use the same diagnostic when every parent refuses directory creation.
+pub(crate) fn refused_parents(parents: &[PathBuf]) -> String {
+    let parents = parents.iter().map(|parent| parent.as_os_str());
+    let listed = python::repr_3_9(&strings(parents.map(Text::from_os)));
+    format!("No usable temporary directory found in {listed}")
+}
+
 /// When `--output` is absent, a runner tries these evidence-directory parents in order: each of
 /// `TMPDIR`, `TEMP` and `TMP` that `environ` sets to one byte or more, then `/tmp`, `/var/tmp`,
 /// `/usr/tmp` and the working directory.
@@ -248,7 +282,7 @@ pub(crate) enum Untaken {
 /// path to the working directory if the runner can determine that directory, then normalizes the
 /// path text: it drops empty and `.` components, and it removes each `..` with the component
 /// before it. `absent/../made` therefore names `made` whether or not `absent` exists.
-pub(crate) fn scratch_parents(environ: &Environ) -> Vec<PathBuf> {
+fn scratch_parents(environ: &Environ) -> Vec<PathBuf> {
     let working = std::env::current_dir().ok();
     let named = ["TMPDIR", "TEMP", "TMP"]
         .into_iter()
@@ -283,7 +317,7 @@ pub(crate) fn scratch_parents(environ: &Environ) -> Vec<PathBuf> {
 /// A failed draw of random bytes, or a parent whose drawn names are all taken, ends the search
 /// at that parent. [`Untaken::Refused`] holds the parents when `make` created no directory
 /// under any of them.
-pub(crate) fn first_made(
+fn first_made(
     parents: impl IntoIterator<Item = PathBuf>,
     mut make: impl FnMut(&Path) -> Result<PathBuf, TempDirError>,
 ) -> Result<PathBuf, Untaken> {
@@ -297,6 +331,12 @@ pub(crate) fn first_made(
         }
     }
     Err(Untaken::Refused(refused))
+}
+
+pub(crate) fn temporary(prefix: &str, environ: &Environ) -> Result<PathBuf, Untaken> {
+    first_made(scratch_parents(environ), |parent| {
+        temp_dir::make_temp_dir(prefix, parent)
+    })
 }
 
 fn timestamp(now: SystemTime) -> Result<String, RunFailure> {
@@ -370,7 +410,7 @@ fn record(jar: &Path, facts: &Facts<'_>) -> Result<Object, RunFailure> {
     if !file.metadata().map_err(at(jar))?.is_file() {
         return Err(RunFailure::Invalid("the jar is no regular file".to_owned()));
     }
-    let bytes = read_limited(file, facts.jar_bound, "the jar", at(jar))?;
+    let bytes = read_limited(file, facts.jar_bound, &"the jar", jar)?;
     let manifest = member(&bytes, "META-INF/MANIFEST.MF")
         .map_err(|error| RunFailure::Invalid(error.to_string()))?;
     let manifest = String::from_utf8(manifest).map_err(|error| RunFailure::Decode {
@@ -425,6 +465,8 @@ fn execute(
         Ok::<(), RunFailure>(())
     });
     check_interrupt(facts.interrupt)?;
+    #[cfg(test)]
+    tests::encoding();
     let count = results.len();
     summary.insert("results", Value::Array(results));
     let mut bytes = json::indented_in_order(&Value::Object(summary));

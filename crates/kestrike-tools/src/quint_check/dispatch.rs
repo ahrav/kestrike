@@ -1,10 +1,9 @@
 //! Family lookup follows name order. Case generation follows module order and trusts the caller's source directory.
-//! A read that is refused a reservation of its buffer leaves a note on its thread through
-//! [`lacked_room`]: a read of a model's text through [`read_opened`] or [`read_sized`], and a
-//! read of a replay's model or trace through the trace binder's reader. The listing, which is
-//! built on Linux alone, takes the note through `unreserved`.
+//! A reservation that is refused leaves a note on its thread through [`no_room`]: the buffer of a
+//! read of a model's text through [`read_opened`] or [`read_sized`], the buffer of a read of a
+//! replay's model or trace through the trace binder's reader, and the standbys reducer's line
+//! table and blanked copy of a model's text. The listing takes the note through [`unreserved`].
 
-#[cfg(target_os = "linux")]
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -284,6 +283,25 @@ impl Dispatch {
         checked_argv(case, argv)
     }
 
+    /// A replay's command depends on its case alone, so `replay_test` passes empty tool arguments.
+    pub(super) fn replay_test(&self, case: &Case) -> Option<String> {
+        self.operand(case, Command::Replay, "--exact")
+    }
+
+    pub(super) fn main_module(&self, case: &Case) -> Option<String> {
+        self.operand(case, Command::Tlc, "--main")
+    }
+
+    fn operand(&self, case: &Case, command: Command, option: &str) -> Option<String> {
+        if case.fields().command != command {
+            return None;
+        }
+        let argv = self.command(case, OsStr::new(""), Path::new(""), None, None);
+        let argv = argv.ok()?;
+        let named = argv.iter().position(|argument| argument == option)?;
+        argv.get(named + 1)?.to_str().map(str::to_owned)
+    }
+
     /// Lists the named family's cases from its own module using caller-supplied normalized text,
     /// or `None` for a model-free generator. The bulk listing also includes cases from other modules.
     pub fn family_cases(&self, case: &Case, model: Option<&str>) -> Result<Vec<Case>, Refusal> {
@@ -478,33 +496,30 @@ pub(super) fn read_sized(
     read_between(file, size, size, close)
 }
 
-#[cfg(target_os = "linux")]
 thread_local! {
-    /// Whether a read on this thread was refused a reservation of its buffer since the note
-    /// was last taken. [`lacked_room`] sets it, for [`read_between`], which reads a model's
-    /// text for [`read_opened`] and [`read_sized`], and for the reader of a replay's fixtures
-    /// in `traces.rs`, which reads a replay's models and traces into a buffer of its own.
-    /// Each leaves the note only where it returns that refused reservation, behind a close
-    /// that succeeded. The listing takes it through [`unreserved`] where it starts to
-    /// gather its cases and where it turns a [`Refusal`] into its own error, so the note is
-    /// read on the thread that made the read, inside the same listing. The kind does not
-    /// travel in the `Refusal`: that is one sentence, which each family's own reader words
-    /// from the read's error.
+    /// Whether a reservation on this thread was refused since the note was last taken.
+    /// [`no_room`] sets the note on the calling thread: for [`read_between`], which reads a
+    /// model's text for [`read_opened`] and [`read_sized`], for the reader of a replay's
+    /// fixtures in `traces.rs`, which reads a replay's models and traces into a buffer of its
+    /// own, and for the standbys reducer's line table and blanked copy of a model's text.
+    /// Each of the two readers leaves the note only where it returns that refused
+    /// reservation, behind a close that succeeded. The listing takes it through
+    /// [`unreserved`] where it starts to gather its cases and where it turns a [`Refusal`]
+    /// into its own error, so the note is read on the thread that made the read, inside the
+    /// same listing. The kind does not travel in the `Refusal`: that is one sentence, which
+    /// each family's own reader words from the read's error.
     static UNRESERVED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// `unreserved` takes the thread's note: whether a read on this thread was refused a
-/// reservation of its buffer since the last call. The call clears the note.
+/// `unreserved` takes the thread's note: whether a reservation on this thread was refused
+/// since the last call. The call clears the note.
 #[cfg(target_os = "linux")]
 pub(super) fn unreserved() -> bool {
     UNRESERVED.replace(false)
 }
 
-/// `lacked_room` leaves the thread's note: a read on this thread was refused a reservation of
-/// its buffer. The listing alone takes the note, so on a target that builds no listing the
-/// call leaves none.
-pub(super) fn lacked_room() {
-    #[cfg(target_os = "linux")]
+/// `no_room` records a failed reservation on the calling thread until [`unreserved`] clears the flag.
+pub(in crate::quint_check) fn no_room() {
     UNRESERVED.set(true);
 }
 
@@ -545,7 +560,7 @@ fn read_between(
     };
     close(file)?;
     if lacked {
-        lacked_room();
+        no_room();
     }
     read?;
     let undecodable = |_| {

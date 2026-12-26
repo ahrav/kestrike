@@ -3,7 +3,7 @@
 //! prefix.
 //!
 //! ```sh
-//! bash scripts/tool.sh lane-probe STATUS PREFIX LINE COMMAND [ARGUMENT ...]
+//! bash scripts/tool.sh lane-probe [pair] STATUS PREFIX LINE COMMAND [ARGUMENT ...]
 //! ```
 //!
 //! The command reads the tool's standard input, and its standard output goes to the null device.
@@ -11,7 +11,11 @@
 //! standard error as it arrives, so its verdict rests on the bytes the command wrote and on no
 //! file that a name reaches. It exits 0 where the command exited with `STATUS` and the first line
 //! of its standard error that starts with `PREFIX` is `LINE`, whole and by its bytes; an empty
-//! `PREFIX` takes the first line. Every other ending exits 1 with one line behind the command's
+//! `PREFIX` takes the first line. With the word `pair` ahead of `STATUS`, `LINE` is that line's
+//! opening, by its bytes, and behind it the line holds, to its end, a pair of digests:
+//! `{"install":H,"commit":H}` with no space, each `H` 64 lowercase hexadecimal digits in double
+//! quotes, or `null` in the first one's place. The tool holds the pair to that form and to no
+//! digest's value. Every other ending exits 1 with one line behind the command's
 //! own, which names each fault, or 120 where that line cannot be written; words the tool cannot
 //! read exit 2 with the usage. The tool sets no limit: the caller runs it under one, and the tool
 //! reads the command's standard error to its end, so a process that holds that stream open behind

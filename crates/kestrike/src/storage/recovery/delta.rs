@@ -40,10 +40,14 @@ pub const PART_HEADER: usize = 16;
 /// The payload bytes before the first part.
 const PARTS_AT: usize = 10;
 
+const KEY_PREFIX: [u8; 8] = *b"IMGCKDL1";
+const SECTORED_KEY_PREFIX: [u8; 8] = *b"IMGCKDS1";
+pub(crate) const KEY_PREFIXES: [[u8; 8]; 2] = [KEY_PREFIX, SECTORED_KEY_PREFIX];
+
 /// The delta key of `shard`: `"IMGCKDL1"`, the shard big-endian, then zeros; no content hash of an object equals it.
 pub fn key(shard: Shard) -> [u8; 32] {
     let mut key = [0; 32];
-    key[..8].copy_from_slice(b"IMGCKDL1");
+    key[..8].copy_from_slice(&KEY_PREFIX);
     key[8..12].copy_from_slice(&shard.get().to_be_bytes());
     key
 }
@@ -51,7 +55,7 @@ pub fn key(shard: Shard) -> [u8; 32] {
 /// For the same `shard`, [`sectored_key`] and [`key`] differ only in their eight-byte prefix.
 pub fn sectored_key(shard: Shard) -> [u8; 32] {
     let mut key = key(shard);
-    key[..8].copy_from_slice(b"IMGCKDS1");
+    key[..8].copy_from_slice(&SECTORED_KEY_PREFIX);
     key
 }
 
@@ -405,6 +409,16 @@ impl Packer {
         Some((sealed + later, u16::try_from(1 + later).ok()?))
     }
 
+    pub fn widest(write: BlockWrite) -> usize {
+        let last = |open| {
+            let planned = Self::plan(write, open, BODY_LIMIT);
+            planned
+                .expect("a body of BODY_LIMIT bytes fits u16::MAX parts")
+                .0
+        };
+        (0..=room_under(write)).map(last).fold(0, usize::max)
+    }
+
     /// Appends a record of kind `kind` as sequence `seq`, sealing full blocks as its parts fill them; `fill` appends
     /// the record's `len` body bytes.
     pub fn push(&mut self, seq: u64, (kind, len): (u8, usize), fill: impl FnOnce(&mut Vec<u8>)) {
@@ -533,7 +547,6 @@ pub fn seal(crc: Crc32c, block: Block, payload: &[u8]) -> Box<[u8; UNIT_LEN]> {
     unit
 }
 
-/// Why a unit holds no valid block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockHole {
     /// The record header failed: magic, crc, or an identity of another LSN, session or shard.
@@ -545,6 +558,7 @@ pub enum BlockHole {
     Content,
     /// The device could not read the unit, or the bytes are not a whole unit.
     Unread,
+    Closed,
 }
 
 /// A part's header: its record's kind byte and sequence, and the part's index among the record's `count` parts.
@@ -587,6 +601,15 @@ pub fn decode<'a>(
         len_units: 1,
         lengths: Some((0, layout.body_len())),
     };
+    #[cfg(test)]
+    if super::block::planted(super::block::Plant::MagicAlone)
+        && !matches!(
+            verify_header(crc, &config, bytes, &header),
+            Err(HeaderMismatch::Magic { .. })
+        )
+    {
+        return parts_of(&bytes[layout.header_bytes()..], parts);
+    }
     let verified = verify_header(crc, &config, bytes, &header).map_err(BlockHole::Header)?;
     let payload = &bytes[layout.header_bytes()..];
     #[cfg(test)]

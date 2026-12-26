@@ -88,10 +88,7 @@ pub(crate) enum HandoffFault {
 
 /// The rounds the store-down cell's duty store stays down from its Publish write.
 pub(crate) const OUTAGE_ROUNDS: u64 = 30;
-/// The rounds the store requests of the zone's reconciler fail in the unread-takeover cell. The outage outlasts the
-/// outgoing owner's restart and the target's takeover: on each of roots 1 to 500 it fires at round 51 and the
-/// target's takeover is logged at round 109 or 110.
-pub(crate) const UNREAD_ROUNDS: u64 = 100;
+pub(crate) const UNREAD_ROUNDS: u64 = 200;
 
 impl HandoffFault {
     pub(crate) fn all() -> Vec<Self> {
@@ -370,6 +367,20 @@ pub(super) fn down_open(hook: &FaultHook) -> bool {
     (hook.armed).is_some_and(|(fault, ..)| {
         !hook.answered.is_empty() && hook.down_rounds < fault.down_rounds()
     })
+}
+
+thread_local! {
+    /// When true, [`target_due`] fires once the gate has admitted the transfer.
+    pub(crate) static LOST_AT_ADMISSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For `target-dies`, [`target_due`] follows [`target_named`] when [`LOST_AT_ADMISSION`] is false and fires at
+/// transfer admission when the flag is true.
+pub(super) fn target_due(fleet: &Fleet<'_>) -> bool {
+    match LOST_AT_ADMISSION.get() {
+        true => fleet.waves.first_transfer().is_some(),
+        false => target_named(fleet),
+    }
 }
 
 /// Whether the handed cell's record names the armed fault's target owner.

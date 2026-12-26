@@ -706,8 +706,10 @@ pub(super) fn hold<N: Native>(
     let entry = (mappings.nvme.as_ref()).expect("the mappings record a volume");
     let admitted = (Some(limits), entry, None);
     let mut disk =
-        SpdkDisk::<N>::attach_mapped(host, lock, metadata, &mut registration, config, admitted)
-            .unwrap_or_else(|error| panic!("the holder's attach refused: {error}"));
+        super::super::super::connect::attach_or_hold(&mut registration, |registration| {
+            SpdkDisk::<N>::attach_mapped(host, lock, metadata, registration, config, admitted)
+        })
+        .unwrap_or_else(|error| panic!("the holder's attach refused: {error}"));
     registration.map().expect("the registration maps its arena");
     registration
         .verify()

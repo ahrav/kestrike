@@ -16,6 +16,7 @@ use super::recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 use super::registration::{ArenaRegistration, DeviceId, DeviceLease};
 use super::registration_tests::ready;
 use super::watchdog::{Rearmable, Shared, State, Supervisor, Timer};
+use super::watchdog_tests::Hold;
 use super::wire::{Refused, RxMeta, Station, Wire};
 use crate::net::{
     DatagramError, Datagrams, FRAGMENT_LEN, FRAME_OVERHEAD, HEADER_LEN, Header, INDEX_AT, KIND_AT,
@@ -251,8 +252,21 @@ fn refuse<'a>(
     batch: usize,
     budget: &mut EngineBudget,
 ) -> BurstRefusal<'a, MockPort> {
-    let wire = Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap();
     let watch = mock::watch();
+    refuse_watched(arena, port, pools, registration, watch, batch, budget)
+}
+
+/// [`refuse`] with `watch` as the recovery watch the construction is handed.
+fn refuse_watched<'a>(
+    arena: &BufferArena<TestPlatform>,
+    port: MockPort,
+    pools: [&'a PacketMempool<'static>; 3],
+    registration: &'a ArenaRegistration<'_>,
+    watch: RecoveryWatch,
+    batch: usize,
+    budget: &mut EngineBudget,
+) -> BurstRefusal<'a, MockPort> {
+    let wire = Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap();
     let (before, unchanged) = (custody(arena), *budget);
     let allocations = crate::instrument::allocations();
     let outcome = Burst::over(port, wire, pools, registration, watch, batch, budget);
@@ -286,7 +300,7 @@ fn reclaim(mut port: MockPort, registration: &mut ArenaRegistration<'_>) {
     registration.device_stopped(lease.stopped()).unwrap();
 }
 
-/// A port leased for one device is refused over the pools of another, even when both leases are of the same registration, as is a port holding no lease; each refusal returns the port as it came, having allocated nothing and driven no device.
+/// A port leased for one device is refused over the pools of another, even when both leases are of the same registration, as is a port holding no lease; each refusal returns the port as it came, having allocated nothing and driven no device. A recovery watch whose worker did not start is refused the same way, ahead of the port's lease.
 #[test]
 fn burst_logic_refuses_a_port_leased_for_another_device() {
     let (env, arena) = (Environment::detached(), mock::arena());
@@ -328,6 +342,21 @@ fn burst_logic_refuses_a_port_leased_for_another_device() {
         refused.error,
         BurstError::Port,
         "a port with no lease is refused"
+    );
+    // The same unleased port with a watch whose worker did not start: the watch is read first, so its cause stands in place of the port's.
+    let refused = refuse_watched(
+        arena,
+        refused.port,
+        pools.each_ref(),
+        &registration,
+        mock::unarmed_watch(),
+        8,
+        &mut EngineBudget::unlimited(),
+    );
+    assert_eq!(
+        refused.error,
+        BurstError::Watch,
+        "a watch whose worker did not start is refused ahead of the port's lease"
     );
     drop(pools);
     registration.device_stopped(b.stopped()).unwrap();
@@ -1326,6 +1355,63 @@ fn byte_refusals_between_accepted_frames_leave_the_leases_contiguous() {
         "only the three leases hold buffers"
     );
     drop(leases);
+    assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
+}
+
+/// A receive that is offered more slots than the burst's batch takes one batch and no more, and writes what it took into the leading slots. Over a burst whose batch is two, with three frames at the port and four slots offered, the first call leases the first two frames in arrival order into slots 0 and 1, each with the metadata of a whole frame of the peer, and leaves the third with the port; the next call leases the third into slot 0. On both calls each slot past the returned count stands as the case set it ahead of the call: no lease, and metadata no receive writes. Once the leases drop every receive buffer is back on its free stack. The burst's own receive array holds one batch, so a receive that asked the port for as many frames as its caller offered slots would index past that array; a receive that wrote its frames into other slots than the leading ones would hand a caller that reads the leading slots nothing.
+#[test]
+fn a_receive_offered_more_slots_than_its_batch_takes_one_batch_and_leaves_the_rest() {
+    /// Metadata no receive of this scene writes: a peer it has none of, on a datagram cut short.
+    const UNWRITTEN: Received = Received {
+        peer: Some(PeerId(7)),
+        truncated: true,
+    };
+    /// The metadata of a whole frame of the scene's one peer.
+    const WHOLE: Received = Received {
+        peer: Some(PeerId(0)),
+        truncated: false,
+    };
+    let wire = Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap();
+    let (translate, recheck) = (Box::new(iova), Box::new(|| true));
+    let watch = mock::watch();
+    let mut f = fixture_built(mock::arena(), wire, translate, recheck, watch, 8, 2);
+    let payloads: [&[u8]; 3] = [b"first", b"second", b"third"];
+    let arriving = payloads.map(|payload| {
+        let (frame, meta) = mock::inbound(&LOCAL, &PEER, payload);
+        arrive(&f, &frame, meta, std::ptr::null_mut())
+    });
+    f.burst.port_mut().arriving = arriving.to_vec();
+    let mut leases: [Option<PacketLease<'_>>; 4] = std::array::from_fn(|_| None);
+    let mut meta = [UNWRITTEN; 4];
+    assert_eq!(
+        f.burst.receive(f.receive, &mut leases, &mut meta),
+        Ok(2),
+        "four slots offered to a batch of two"
+    );
+    // Each leading slot holds its frame's payload and metadata, and each slot behind them stands as the case set it.
+    let held = |leases: &[Option<PacketLease<'_>>; 4], meta: &[Received; 4], frames: &[&[u8]]| {
+        for (at, slot) in leases.iter().enumerate() {
+            let leased = slot.as_ref().map(PacketLease::bytes);
+            let (frame, written) = match frames.get(at) {
+                Some(frame) => (Some(*frame), WHOLE),
+                None => (None, UNWRITTEN),
+            };
+            assert_eq!(leased, frame, "the lease of slot {at}");
+            assert_eq!(meta[at], written, "the metadata of slot {at}");
+        }
+    };
+    held(&leases, &meta, &payloads[..2]);
+    assert_eq!(
+        f.burst.port_mut().arriving,
+        arriving[2..],
+        "the third frame stays with the port"
+    );
+    leases = std::array::from_fn(|_| None);
+    meta = [UNWRITTEN; 4];
+    assert_eq!(f.burst.receive(f.receive, &mut leases, &mut meta), Ok(1));
+    held(&leases, &meta, &payloads[2..]);
+    drop(leases);
+    assert_eq!(f.burst.report().received, 3);
     assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
 }
 
@@ -2532,12 +2618,7 @@ struct StallState {
     armed: Mutex<Option<Shared>>,
     /// Watchdog workers the watch started.
     starts: Mutex<u32>,
-    /// The worker records each requested `timeout` before blocking on `wake`.
-    waits: Mutex<Vec<Duration>>,
-    waited: Condvar,
-    /// The worker counts each return from `wake.wait` while holding the watchdog's lock.
-    wakes: Mutex<u32>,
-    crossed: Mutex<bool>,
+    hold: Hold,
     /// `pending` stores the designated thread, its remaining `now` calls before the crossing, and the clock value to install at the crossing.
     pending: Mutex<Option<(std::thread::ThreadId, u32, Duration)>>,
 }
@@ -2549,7 +2630,7 @@ impl Timer for StallClock {
             && *reader == std::thread::current().id()
         {
             if *first == 0 {
-                *self.0.crossed.lock().unwrap() = true;
+                self.0.hold.set(true);
                 *self.0.reading.lock().unwrap() = Some(*reading);
                 *pending = None;
             } else {
@@ -2562,19 +2643,11 @@ impl Timer for StallClock {
 
     fn wait<'a>(
         &self,
-        mut state: MutexGuard<'a, State>,
+        state: MutexGuard<'a, State>,
         wake: &Condvar,
         timeout: Duration,
     ) -> MutexGuard<'a, State> {
-        self.0.waits.lock().unwrap().push(timeout);
-        self.0.waited.notify_all();
-        loop {
-            state = wake.wait(state).unwrap_or_else(PoisonError::into_inner);
-            *self.0.wakes.lock().unwrap() += 1;
-            if state.decided() || !*self.0.crossed.lock().unwrap() {
-                return state;
-            }
-        }
+        self.0.hold.wait(state, wake, timeout)
     }
 }
 
@@ -2584,13 +2657,13 @@ impl StallClock {
         let armed = self.0.armed.lock().unwrap().clone();
         let shared = armed.expect("the episode armed its watchdog");
         let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-        *self.0.crossed.lock().unwrap() = false;
+        self.0.hold.set(false);
         *self.0.reading.lock().unwrap() = Some(deadline + Duration::from_millis(1));
         shared.1.notify_all();
         drop(guard);
     }
 
-    /// Once the worker's latest recorded wait equals `deadline`, `cross` sets `crossed` to `true` and `reading`
+    /// Once the worker's latest recorded wait equals `deadline`, `cross` sets the hold and sets `reading`
     /// to `Some(reading)` under the watchdog's lock. A reader holding that lock observes the two changes
     /// together.
     pub(super) fn cross(&self, deadline: Duration, reading: Duration) {
@@ -2598,7 +2671,7 @@ impl StallClock {
         let armed = self.0.armed.lock().unwrap().clone();
         let shared = armed.expect("the watch started its watchdog");
         let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-        *self.0.crossed.lock().unwrap() = true;
+        self.0.hold.set(true);
         *self.0.reading.lock().unwrap() = Some(reading);
         drop(guard);
     }
@@ -2610,9 +2683,10 @@ impl StallClock {
     }
 
     fn timing(&self, deadline: Duration) {
-        let waits = self.0.waits.lock().unwrap();
+        let waits = self.0.hold.waits.lock().unwrap();
         let (waits, timeout) = self
             .0
+            .hold
             .waited
             .wait_timeout_while(waits, Duration::from_secs(20), |waits| {
                 waits.last() != Some(&deadline)
@@ -2627,18 +2701,7 @@ impl StallClock {
     pub(super) fn wake(&self) {
         let armed = self.0.armed.lock().unwrap().clone();
         let shared = armed.expect("the watch started its watchdog");
-        let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = *self.0.wakes.lock().unwrap();
-        shared.1.notify_all();
-        drop(guard);
-        let notified = std::time::Instant::now();
-        while *self.0.wakes.lock().unwrap() == before {
-            assert!(
-                notified.elapsed() < Duration::from_secs(20),
-                "the worker returned from its wait"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        self.0.hold.wake(&shared, || {});
     }
 
     pub(super) fn published(&self) -> bool {
