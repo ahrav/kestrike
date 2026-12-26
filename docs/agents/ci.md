@@ -81,9 +81,10 @@ Pull requests and pushes to `main` run, in dependency order:
    the four settings and `MOUNT_CASE` read-only behind their
    declarations, so a later write of one in any form ends the lane.
    The two bounds sum to
-   11264 MiB, 5120 MiB under the 16384 MiB at which the service of this
-   lane's runner ends a step, so a full test process and the largest process
-   it starts fit that runner together. The sum was set 1024 MiB under
+   11264 MiB, 5120 MiB less than the 16384 MiB at which the service of this
+   lane's runner ends a step. The bounds read two figures of one test
+   binary and the maximum counts every process of the step, so that
+   difference is no measured reserve. The sum was set 1024 MiB under
    12288 MiB, the maximum this lane's runner had then. The tree's figure also holds each
    case that a test runs in a fresh process of its own executable: such
    a process is a waited child, so it is held to the tree's bound and
@@ -587,7 +588,8 @@ Pull requests and pushes to `main` run, in dependency order:
    deadlines and holds the sentence above, the one such sentence of this
    guide, to its count:
    the sum, the minutes of that sum above the workflow's step, and the
-   step. A deadline that moves without that sentence fails the case, and
+   step. A deadline whose move changes the sum without that sentence
+   fails the case, and
    so does a workflow step that moves without it. Until 2026-12-26 the
    case also held five minutes of margin between the sum and the step;
    it holds none now. When the workflow is switched on again, its step
@@ -7682,12 +7684,18 @@ Each Linux VM has eight vCPUs, 32 GiB RAM, and a 256 GiB disk. Each of its two
 runner services uses a separate non-admin account and work directory and a
 four-CPU quota, with autostart enabled. A VM of that size holds one service
 with a memory maximum of 16 GiB beside one with 12 GiB. The workspace lane
-requires the service of 16 GiB, and every other lane's frame is the service of
-12 GiB. No label and no check of the lane holds that requirement today: the
+requires the service of 16 GiB. No label and no check of the lane holds
+that requirement today: the
 workflow's `runs-on` names a VM's label, which both registrations of a VM
 carry, and the lane reads no memory maximum of the cgroup it runs in. On a
 service of 12 GiB the kernel ends the compilers of three build steps, as the
-record of 2026-12-25 below shows. Each job
+record of 2026-12-25 below shows, so the lane ends red at that step and
+never green. The other lanes keep the service of
+12 GiB. Several of those lanes compile one of the kernel crate's whole-tree
+test targets themselves, and no run has read them in that frame at today's
+tree: the readings below are of the workspace lane's build steps on an
+aarch64 host at two Cargo jobs. Such a lane is read in its own frame, from
+an empty target directory, before routing is activated. Each job
 uses four Cargo workers and four Rust test threads, except the workspace
 lane's step, which the workflow gives two Cargo workers, the ASan lane's three
 build steps, which name two Cargo jobs (`ASAN_BUILD_JOBS`) on their command
@@ -7740,9 +7748,12 @@ that crate's unit tests. The workspace lane builds the seven
 one at a time, each in
 a build step of its own, and on two Cargo workers it holds each step's
 largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 15 GiB
-(15,360 MiB), one gibibyte under the 16 GiB maximum of the lane's runner
-service: a step above the bound fails the lane with
-its figure while its compiler still fits that runner. Until 2026-12-26 the
+(15,360 MiB), 1,024 MiB less than the 16 GiB maximum of the lane's runner
+service. The bound reads one process behind the step's end, and the
+service's maximum counts every process of the step together, so the
+difference is no measured reserve: the kernel can end a step's compiler
+ahead of the lane's line. A step that ended by itself above the bound fails
+the lane with its figure. Until 2026-12-26 the
 bound stood at 11 GiB (11,264 MiB) under a maximum of 12 GiB, and the records
 below up to 2026-12-19 are read against those two figures. The lane's summary
 states the steps' figures in the lane's order; on two Cargo workers it ends
