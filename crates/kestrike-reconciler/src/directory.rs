@@ -23,6 +23,7 @@ use kestrike::failover::zone_loop::directory::{
     Placement, ReconcilerProjection, ShardEntry,
 };
 use kestrike::net::ownership::Shard;
+use kestrike_aws::sha256_hex;
 use serde::Deserialize;
 
 use crate::file::{self, Access, FileError};
@@ -271,11 +272,11 @@ impl Keys {
     }
 
     pub fn report_digest(&self, host: Host) -> Option<String> {
-        self.reports.get(&host).map(|key| file::sha256(key))
+        self.reports.get(&host).map(|key| sha256_hex(key))
     }
 
     pub fn request_digest(&self, host: Host) -> Option<String> {
-        self.requests.get(&host).map(|key| file::sha256(key))
+        self.requests.get(&host).map(|key| sha256_hex(key))
     }
 }
 

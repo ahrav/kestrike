@@ -7,6 +7,8 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::{fmt, fs};
 
+use kestrike_aws::sha256_hex;
+
 use crate::check::{self, Checked, Held, Place, Refused, Words};
 use crate::directory::LIMIT;
 use crate::file::{self, Access, FileError};
@@ -311,7 +313,7 @@ fn linked(
 
 fn keep(place: &Place, former: &[u8], disk: &mut impl Disk) -> Result<Kept, String> {
     let text = |error: io::Error| error.to_string();
-    let digest = file::sha256(former);
+    let digest = sha256_hex(former);
     let file = written(place, former).map_err(text)?;
     disk.sync(&file, Step::Kept).map_err(text)?;
     let suffix = format!(".kept.{}", &digest[..8]);
@@ -359,7 +361,7 @@ pub fn install(order: &Order<'_>, disk: &mut impl Disk) -> Result<Installed, Sto
     let read = file::read_held(order.candidate, LIMIT, Access::Private);
     let (candidate, bytes) =
         read.map_err(|error| refused(Refused::Candidate(check::unread(error))))?;
-    let digest = file::sha256(&bytes);
+    let digest = sha256_hex(&bytes);
     if digest != order.sha256 {
         return Err(Stopped::Digest {
             configured: configured.clone(),

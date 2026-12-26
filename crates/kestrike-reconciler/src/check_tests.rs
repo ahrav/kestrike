@@ -13,7 +13,7 @@ use crate::fixture::{DIRECTORY, Scratch};
 
 fn recorded(path: &Path) -> Prior {
     let sha256 =
-        fs::read(path).map_or_else(|_| "0".repeat(64), |bytes| crate::file::sha256(&bytes));
+        fs::read(path).map_or_else(|_| "0".repeat(64), |bytes| kestrike_aws::sha256_hex(&bytes));
     Prior {
         path: path.to_owned(),
         sha256,

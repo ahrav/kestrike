@@ -9,6 +9,7 @@ use std::{fmt, io};
 use kestrike::failover::records::Host;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::directory::{Follows, SuccessionRefusal};
+use kestrike_aws::sha256_hex;
 
 use crate::change::{self, Keyed};
 use crate::config::{self, ConfigError, Target};
@@ -317,7 +318,7 @@ pub(crate) fn prior(words: &Words) -> Result<Option<(PathBuf, Held)>, Refused> {
     };
     let held = match file::read(path, directory::LIMIT, Access::Private) {
         Ok(bytes) => {
-            let read = file::sha256(&bytes);
+            let read = sha256_hex(&bytes);
             if read != *sha256 {
                 return Err(Refused::PriorDigest {
                     prior: path.clone(),
@@ -410,7 +411,7 @@ pub(crate) fn judge(
     if !(unnamed.is_empty() && unretired.is_empty()) {
         return Err(Refused::Retire { unnamed, unretired });
     }
-    let digest = file::sha256(candidate);
+    let digest = sha256_hex(candidate);
     Ok(Checked {
         compared,
         change,
