@@ -285,11 +285,9 @@ pub(crate) fn admitted(authority: &ServingAuthority, pair: Pair) -> Result<Pair,
     }
 }
 
-/// A `Publisher` writes a named record in the supplied directory, as `state::publish` does. The gated tenure
-/// supplies the `/proc/thread-self/fd/<fd>` path of the directory its owner lock holds and calls the publisher on
-/// its own thread or its scoped writer thread. The path names the held directory for the length of the call when
-/// the calling thread can follow the link under `/proc/thread-self/fd` and holds the descriptor at that number;
-/// both threads hold it through their shared descriptor table.
+/// A `Publisher` writes a named record in the supplied directory using the given `Put` form. The gated tenure
+/// calls `Publisher` on its own thread or its scoped writer thread, passing `/proc/thread-self/fd/<fd>` for the
+/// directory its owner lock holds.
 pub(crate) type Publisher<'p> = dyn Fn(&Path, &str, &[u8], Put) -> io::Result<()> + Sync + 'p;
 
 /// `boot_ticks` reads `CLOCK_BOOTTIME` in nanoseconds.
@@ -655,25 +653,33 @@ impl Scope<'_> {
         let read = self.read.get().copied();
         let line = self.line(Opened::Refused, code, read, fallback, None);
         let stays = format!("{name} holds another writer's entry, which stays");
-        let removal = match self.offered.get() {
-            Some((accepted, spare)) if !self.foreign.load(Ordering::Acquire) => {
-                let spared = self.spared.load(Ordering::Acquire);
-                let own = |bytes: &[u8]| {
-                    bytes == accepted.as_bytes() || (spared && bytes == spare.as_bytes())
-                };
-                let removed = state::remove_read(&self.dir, &name, state::TEXT_LIMIT, own);
-                removed
-                    .err()
-                    .map(|kept| format!("{name}'s removal {:?}", kept.kind()))
-            }
-            _ => None,
-        };
+        let reclaimed = (self.offered.get()).filter(|_| !self.foreign.load(Ordering::Acquire));
+        let removal = reclaimed.and_then(|(accepted, spare)| {
+            let spared = self.spared.load(Ordering::Acquire);
+            let own = |bytes: &[u8]| {
+                bytes == accepted.as_bytes() || (spared && bytes == spare.as_bytes())
+            };
+            let removed = state::remove_read(&self.dir, &name, state::TEXT_LIMIT, own);
+            removed
+                .err()
+                .map(|kept| format!("{name}'s removal {:?}", kept.kind()))
+        });
         match state::lodged(&self.dir, &name, line.as_bytes()) {
             Ok(true) => {
                 let (record, note) = self.stands(&line);
                 (record, joined(removal, note))
             }
-            Ok(false) => (Recorded::Unresolved, Some(removal.unwrap_or(stays))),
+            Ok(false) => {
+                // With a line offered, `Ok(false)` establishes only that the link found an existing entry. The
+                // entry's publisher remains unknown.
+                let found = match self.offered.get() {
+                    Some(_) => {
+                        format!("{name} holds an entry of no confirmed publication, which stays")
+                    }
+                    None => stays,
+                };
+                (Recorded::Unresolved, Some(removal.unwrap_or(found)))
+            }
             Err(error) if state::replaced(&error) => {
                 (Recorded::Unresolved, joined(removal, Some(stays)))
             }

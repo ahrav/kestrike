@@ -45,6 +45,7 @@ fn a_lane_binds_its_judges_raw_files_and_a_job_with_none_binds_nothing() {
     );
     assert_eq!(
         files("kani", &["run.json", "batch-1.cmd"]),
-        "report.json identity.json pins.txt kani-list.json Cargo.lock run.json batch-1.cmd"
+        "report.json identity.json pins.txt kani-list.json kani-list.d Cargo.lock run.json \
+         batch-1.cmd"
     );
 }

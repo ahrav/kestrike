@@ -530,3 +530,48 @@ fn a_get_behind_an_invalidate_the_transport_took_is_offered_in_that_turn() {
         );
     });
 }
+
+/// A get behind an invalidate that the engine refused for its client's spent request numbers is offered in that turn: every offered INVALIDATE lifts the stops, also one whose refusal changed no client and ran no transport. Two gets in flight hold both request slots, and the client's count of invalidate request fields stands at its last value. A get, an invalidate of another key and a second get are submitted in that order. The turn behind them has the engine refuse the first get for a request slot, which sets the stop; the invalidate is refused unsent and ends `OwnerUnavailable` in that turn; and the second get, offered behind it, is refused for a slot as the first was. The engine's own count reads two refused offers in that turn and the driver's two gets. A pass that lifts nothing behind the spent request numbers keeps the second get from the engine, and each count reads one.
+#[test]
+fn a_get_behind_an_invalidate_refused_for_spent_request_numbers_is_offered_in_that_turn() {
+    let sizes = Sizes {
+        entries: 5,
+        request_slots: Some(2),
+        ..SIZES
+    };
+    scene_sized(0x0DD, slot_zero, &[], sizes, |mut scene| {
+        let held = hold_room(&mut scene, 2);
+        scene.driver.client_mut().seed_invalidate_request(u64::MAX);
+        let before = [offers_refused(&scene), gets_refused(&scene)];
+        let first = scene.submit(key(1), Request::Get, &[], WAIT_US);
+        let asked = Request::Invalidate { low: 0, high: 9 };
+        let invalidate = scene.submit(key(3), asked, &[], WAIT_US);
+        let second = scene.submit(key(1), Request::Get, &[], WAIT_US);
+        let now = scene.now();
+        scene.round();
+        let Taken::Done(ended) = scene.take(invalidate) else {
+            panic!(
+                "premise: the spent request numbers end the invalidate in the turn that offers it"
+            );
+        };
+        assert_eq!(
+            (ended.outcome, ended.admitted_us, ended.decided_us),
+            (Outcome::OwnerUnavailable, None, now),
+            "premise: the invalidate was refused unsent"
+        );
+        assert_eq!(
+            [first, second].map(|id| scene.driver.admitted_us(id)),
+            [None, None],
+            "premise: both gets wait"
+        );
+        assert_eq!(
+            [
+                since(offers_refused(&scene), before[0]),
+                since(gets_refused(&scene), before[1]),
+            ],
+            [[0, 0, 2, 0]; 2],
+            "the engine's refused get calls and the driver's refused gets in the turn of the refused invalidate"
+        );
+        finish(&mut scene, held.into_iter().chain([first, second]));
+    });
+}

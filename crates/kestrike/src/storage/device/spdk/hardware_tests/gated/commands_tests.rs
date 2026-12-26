@@ -1503,34 +1503,119 @@ fn holding(
 
 #[test]
 fn a_held_ready_writer_does_not_hold_the_owners_failed_end_record() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "a_held_ready_writer_does_not_hold_the_owners_failed_end_record",
+    );
+    crate::exact_child::run(case, Duration::from_secs(120), || {
+        let dir = unlocked();
+        let base = based(&dir);
+        let digest = "ab".repeat(32);
+        let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
+        let (publish, entered, release) = holding(pending);
+        let stop = Arc::new(AtomicBool::new(false));
+        let held = std::fs::File::open(&dir);
+        let writer = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
+        let entered = entered.recv_timeout(Duration::from_secs(10));
+        writer.withdraw();
+        let (observed, kept, left) = ended_beside(writer, &base, release);
+        entered.expect("the premise: the writer enters its publication");
+        let (reported, exit, status) = observed.expect("the owner's end record");
+        assert!(
+            reported.is_err(),
+            "the held writer has no answer: {reported:?}"
+        );
+        assert_eq!((exit, status), (1, Ok(Some(1))));
+        assert_eq!(
+            (kept, left),
+            (1, 0),
+            "the list holds the running writer, and the released writer ends and is joined"
+        );
+    });
+}
+
+type Sampled = Result<Vec<String>, Vec<String>>;
+
+type OwnersEnd = (Sampled, i32, Result<Option<i64>, String>);
+
+fn ended_beside<R>(
+    writer: super::commands::Readying,
+    base: &super::super::cell::inputs::Base,
+    release: R,
+) -> (Option<OwnersEnd>, usize, usize) {
     use super::super::cell::commands::end_published;
     use super::super::cell::exercise::{Ended, end_status};
-    let dir = unlocked();
-    let base = based(&dir);
-    let digest = "ab".repeat(32);
-    let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
-    let (publish, entered, release) = holding(pending);
-    let stop = Arc::new(AtomicBool::new(false));
-    let writer = super::commands::Readying::start(
-        std::fs::File::open(&dir),
-        (&base, 2, &digest),
-        publish,
-        Arc::clone(&stop),
-    );
-    entered.recv_timeout(Duration::from_secs(10)).unwrap();
-    writer.withdraw();
+    use super::commands::WRITERS;
+    let owned = base.clone();
     let (sent, result) = std::sync::mpsc::channel();
     let owner = std::thread::spawn(move || {
         let reported = writer.reported();
-        assert!(reported.is_err(), "the ready writer is held");
-        let exit = end_published(&base, 2, Ended::Failed);
-        let status = end_status(&base.state, 2, &base);
-        sent.send((exit, status)).unwrap();
+        let exit = end_published(&owned, 2, Ended::Failed);
+        let status = end_status(&owned.state, 2, &owned);
+        let _ = sent.send((reported, exit, status));
     });
-    let observed = result.recv_timeout(Duration::from_secs(10));
+    let observed = result.recv_timeout(Duration::from_secs(10)).ok();
+    let kept = WRITERS.unfinished();
     drop(release);
-    owner.join().unwrap();
-    assert_eq!(observed.unwrap(), (1, Ok(Some(1))));
+    let joined = owner.join();
+    let begun = std::time::Instant::now();
+    while WRITERS.unfinished() != 0 && begun.elapsed() < SPAN {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let left = WRITERS.unfinished();
+    WRITERS.join_finished(kept_threads::forget_payload);
+    joined.expect("the owner's thread");
+    (observed, kept, left)
+}
+
+struct Latch(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
+impl Drop for Latch {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+        let _ = self.1.recv_timeout(Duration::from_secs(60));
+    }
+}
+
+#[test]
+fn an_answered_ready_writer_in_teardown_does_not_hold_the_owners_end_record() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "an_answered_ready_writer_in_teardown_does_not_hold_the_owners_end_record",
+    );
+    crate::exact_child::run(case, Duration::from_secs(120), || {
+        let dir = unlocked();
+        let base = based(&dir);
+        let digest = "ab".repeat(32);
+        let (dropping, dropped) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let latch = Latch(dropping, released);
+        let publish = Box::new(
+            move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+                let _ = &latch;
+                put(dir, name, bytes, form)
+            },
+        );
+        let stop = Arc::new(AtomicBool::new(false));
+        let held = std::fs::File::open(&dir);
+        let writer = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
+        let dropped = dropped.recv_timeout(Duration::from_secs(10));
+        let confirmed = writer.confirmed();
+        let (observed, kept, left) = ended_beside(writer, &base, release);
+        dropped.expect("the premise: the writer drops its publisher");
+        assert!(
+            confirmed,
+            "the premise: the writer answered ahead of its teardown"
+        );
+        let (reported, exit, status) = observed.expect("the owner's end record");
+        assert_eq!(reported, Ok(Vec::new()), "the sampled answer");
+        assert_eq!((exit, status), (1, Ok(Some(1))));
+        assert_eq!(
+            (kept, left),
+            (1, 0),
+            "the list holds the writer in teardown, and the released writer ends and is joined"
+        );
+    });
 }
 
 #[test]
@@ -1563,14 +1648,135 @@ fn finished_returns_once_the_writer_s_thread_has_ended() {
     );
 }
 
+#[test]
+fn finished_forgets_the_payload_of_a_writer_that_panics_behind_its_answer() {
+    struct Bomb;
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            panic!("the payload's destructor ran on the joining thread");
+        }
+    }
+    struct Thrower;
+    impl Drop for Thrower {
+        fn drop(&mut self) {
+            std::panic::resume_unwind(Box::new(Bomb));
+        }
+    }
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let digest = "ab".repeat(32);
+    let thrower = Thrower;
+    let publish = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            let _ = &thrower;
+            put(dir, name, bytes, form)
+        },
+    );
+    let held = std::fs::File::open(&setup.state);
+    let stop = Arc::new(AtomicBool::new(false));
+    let started = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
+    let note = "the ready record's writer panicked behind its answer".to_owned();
+    assert_eq!(started.finished(), Ok(vec![note]));
+}
+
 fn unlocked() -> std::path::PathBuf {
-    use std::os::unix::fs::MetadataExt;
-    let owner = std::fs::metadata("/proc/self").unwrap().uid();
-    let states = std::env::var_os("HOME")
-        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
-        .join(".tmp/kestrike-gated-commands-tests");
-    crate::bind::prepare_state_dir(&states, owner).unwrap();
-    crate::scratch::own_dir(&states, "ready", 0o700)
+    crate::scratch::own_dir(&custody::states(), "ready", 0o700)
+}
+
+/// A gated start requires `<state>/owner.sock` to fit within the 107-byte Unix socket pathname limit. The longest
+/// home directory that keeps a cycle's socket path within the limit yields the state directory. A home one byte
+/// longer yields an error that reports the home, the socket path length, the 107-byte limit, and the maximum
+/// home length in bytes.
+#[test]
+fn a_home_that_puts_a_cycle_s_socket_past_its_address_gives_these_cases_a_refusal_that_names_the_bound()
+ {
+    use std::os::unix::net::SocketAddr;
+    use std::path::{Path, PathBuf};
+    let home = |bytes: usize| PathBuf::from(format!("/{}", "h".repeat(bytes - 1)));
+    let socket = |states: &Path| {
+        let root = crate::scratch::named("cycle", std::process::id(), u64::MAX);
+        states.join(root).join("state/owner.sock")
+    };
+    let length = |path: &Path| path.as_os_str().len();
+    let below = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+    let own = custody::states_below(&below).map(|states| length(&socket(&states)));
+    let made = custody::Cycle::new();
+    assert_eq!(
+        own,
+        Ok(length(&made.state.join("owner.sock"))),
+        "premise: the length this case reads is the length of a cycle's socket path"
+    );
+    let tail = length(&socket(&custody::states_below(Path::new("/")).unwrap()));
+    let longest = custody::ADDRESS_BYTES - tail;
+    let fitting = custody::states_below(&home(longest)).unwrap();
+    assert!(fitting.starts_with(home(longest)), "{fitting:?}");
+    let at_bound = socket(&fitting);
+    assert_eq!(length(&at_bound), custody::ADDRESS_BYTES);
+    assert!(SocketAddr::from_pathname(&at_bound).is_ok());
+    let long = home(longest + 1);
+    let refused = custody::states_below(&long).unwrap_err();
+    let words = format!(
+        "the home directory {} gives the gated cases no state directory: a cycle's socket path below it takes \
+         108 bytes, and a Unix socket address holds 107 at most; run the cases under a home directory of \
+         {longest} bytes or fewer",
+        long.display()
+    );
+    assert_eq!(refused, words);
+    let far = custody::states_below(&home(longest + 11)).unwrap_err();
+    let named = far.contains(" takes 118 bytes, ")
+        && far.ends_with(&format!(" of {longest} bytes or fewer"));
+    assert!(named, "{far}");
+}
+
+/// A relative home directory yields the relative-path error for a short path and for one longer than the
+/// socket limit. The empty path is relative.
+#[test]
+fn a_relative_home_gives_these_cases_a_refusal_of_its_own_ahead_of_the_length_check() {
+    use std::path::Path;
+    let words = |home: &str| {
+        format!(
+            "the home directory {home:?} gives the gated cases no state directory: its path is relative, and a \
+             gated start takes its state directory as an absolute path; run the cases under an absolute home \
+             directory"
+        )
+    };
+    let long = "h".repeat(2 * custody::ADDRESS_BYTES);
+    for home in ["h", "", ".", "home/user", long.as_str()] {
+        let refused = custody::states_below(Path::new(home)).unwrap_err();
+        assert_eq!(refused, words(home));
+    }
+    let fitting = custody::states_below(Path::new("/h"));
+    assert!(
+        fitting.is_ok(),
+        "premise: the absolute home of the same length fits: {fitting:?}"
+    );
+}
+
+/// An absolute home directory that is not valid UTF-8 yields the UTF-8 error for a short path and for one
+/// longer than the socket limit. A relative home that is not valid UTF-8 yields the relative-path error.
+#[test]
+fn a_home_outside_utf_8_gives_these_cases_a_refusal_of_its_own_ahead_of_the_length_check() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    let short = Path::new(OsStr::from_bytes(b"/h\xff"));
+    let refused = custody::states_below(short).unwrap_err();
+    let words = "the home directory \"/h\\xFF\" gives the gated cases no state directory: its path is not valid \
+                 UTF-8, and the cases pass a gated start its state directory as text; run the cases under a home \
+                 directory whose path is valid UTF-8";
+    assert_eq!(refused, words);
+    let mut bytes = vec![b'/'];
+    bytes.extend([b'h'; 2 * custody::ADDRESS_BYTES]);
+    bytes.push(0xff);
+    let long = custody::states_below(Path::new(OsStr::from_bytes(&bytes))).unwrap_err();
+    assert!(long.contains(": its path is not valid UTF-8, "), "{long}");
+    let relative = custody::states_below(Path::new(OsStr::from_bytes(b"h\xff"))).unwrap_err();
+    assert!(relative.contains(": its path is relative, "), "{relative}");
+    let fitting = custody::states_below(Path::new("/h\u{ff}"));
+    assert!(
+        fitting.is_ok(),
+        "premise: a home of UTF-8 text beside it fits: {fitting:?}"
+    );
 }
 
 #[test]
@@ -1821,6 +2027,7 @@ pub(super) mod custody {
     use super::super::super::cell::binding::{
         Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound, admitted_volume,
     };
+    use super::super::super::cell::channel::SOCKET;
     use super::super::super::cell::commands::Owner;
     use super::super::super::cell::exercise::{record_name, start_record};
     use super::super::super::cell::inputs::{Launch, Reader};
@@ -1959,12 +2166,58 @@ pub(super) mod custody {
         pub(in super::super) vars: HashMap<String, String>,
     }
 
-    /// The state directory holds each `Cycle`'s root.
+    /// The maximum length in bytes of a Unix socket pathname: `sun_path` holds 108 bytes, the last a NUL.
+    pub(super) const ADDRESS_BYTES: usize = 107;
+
+    /// `states_below` returns the directory below `home` that holds each `Cycle`'s root.
+    ///
+    /// # Errors
+    ///
+    /// `states_below` names `home` in the error if `home` is relative, or if `home` is absolute but is not valid
+    /// UTF-8. For any other `home`, when `<root>/state/owner.sock` exceeds [`ADDRESS_BYTES`] for the longest
+    /// `Cycle` root name, the error reports `home`, the socket path length, the 107-byte limit, and the maximum
+    /// `home` length in bytes.
+    pub(super) fn states_below(home: &Path) -> Result<PathBuf, String> {
+        if !home.is_absolute() {
+            return Err(format!(
+                "the home directory {home:?} gives the gated cases no state directory: its path is relative, and \
+                 a gated start takes its state directory as an absolute path; run the cases under an absolute \
+                 home directory"
+            ));
+        }
+        if home.to_str().is_none() {
+            return Err(format!(
+                "the home directory {home:?} gives the gated cases no state directory: its path is not valid \
+                 UTF-8, and the cases pass a gated start its state directory as text; run the cases under a \
+                 home directory whose path is valid UTF-8"
+            ));
+        }
+        let states = home.join(".tmp/kestrike-gated-commands-tests");
+        let root = crate::scratch::named("cycle", std::process::id(), u64::MAX);
+        let socket = states.join(root).join("state").join(SOCKET);
+        if std::os::unix::net::SocketAddr::from_pathname(&socket).is_ok() {
+            return Ok(states);
+        }
+        let taken = socket.as_os_str().len();
+        let longest = (home.as_os_str().len().saturating_add(ADDRESS_BYTES)).saturating_sub(taken);
+        Err(format!(
+            "the home directory {} gives the gated cases no state directory: a cycle's socket path below it \
+             takes {taken} bytes, and a Unix socket address holds {ADDRESS_BYTES} at most; run the cases under a \
+             home directory of {longest} bytes or fewer",
+            home.display()
+        ))
+    }
+
+    /// `states` returns the state directory that holds each `Cycle`'s root and creates it when missing.
+    ///
+    /// # Panics
+    ///
+    /// If [`states_below`] rejects the process's home directory, `states` panics with that error before
+    /// creating any directory.
     pub(super) fn states() -> PathBuf {
         let owner = std::fs::metadata("/proc/self").unwrap().uid();
-        let states = std::env::var_os("HOME")
-            .map_or_else(std::env::temp_dir, PathBuf::from)
-            .join(".tmp/kestrike-gated-commands-tests");
+        let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+        let states = states_below(&home).unwrap_or_else(|refusal| panic!("{refusal}"));
         crate::bind::prepare_state_dir(&states, owner).unwrap();
         states
     }
@@ -2122,6 +2375,7 @@ fn the_gated_tenure_parts_with_the_device_ahead_of_its_wait_for_the_ready_writer
     let waited = at("Readying::reported");
     assert!(at("hand.until(") < waited, "{body}");
     assert!(at("hand.parted(") < waited, "{body}");
+    assert_eq!(body.matches("join(").count(), 0, "{body}");
 }
 
 /// The gated command hands its owner the exercise's own seed and key count. The owner's start record states
@@ -2560,7 +2814,9 @@ struct HeldServing {
     released: bool,
 }
 
-type Served = std::thread::JoinHandle<(String, custody::Cycle)>;
+type Served<T = custody::Cycle> = std::thread::JoinHandle<(String, T)>;
+
+type Captured<T = custody::Cycle> = Result<(HeldServing, Vec<u8>, T), (Cut, Served<T>)>;
 
 const HELD_PARSES: usize = 120;
 
@@ -2571,7 +2827,7 @@ const CAPTURED: usize = 1 << 20;
 /// `Cut` is the reason `read_serving` returns a serving thread unjoined.
 #[derive(Debug)]
 enum Cut {
-    /// `read_serving` observes `owner` unfinished, then measures elapsed time at or above `limit`.
+    /// `read_serving` reads elapsed time at or above `limit`, then observes `owner` unfinished.
     Limit,
     /// Appending the bytes returned by `packet` would grow the capture past `CAPTURED` bytes.
     Bytes,
@@ -2583,8 +2839,17 @@ fn read_serving(
     owner: Served,
     reader: &std::fs::File,
     reached: impl Fn() -> bool,
+    limits: (Duration, Duration),
+) -> Captured {
+    read_serving_by(owner, || packet(reader), reached, limits)
+}
+
+fn read_serving_by<T>(
+    owner: Served<T>,
+    mut take: impl FnMut() -> std::io::Result<Option<Vec<u8>>>,
+    reached: impl Fn() -> bool,
     (stall, limit): (Duration, Duration),
-) -> Result<(HeldServing, Vec<u8>, custody::Cycle), (Cut, Served)> {
+) -> Captured<T> {
     use std::time::Instant;
 
     use crate::net::serving::Serving;
@@ -2597,7 +2862,7 @@ fn read_serving(
     let began = Instant::now();
     loop {
         let finished = owner.is_finished();
-        let taken = match packet(reader) {
+        let taken = match take() {
             Ok(taken) => taken,
             Err(failed) => return Err((Cut::Stream(failed), owner)),
         };
@@ -2615,7 +2880,9 @@ fn read_serving(
         if finished && drained {
             break;
         }
-        if !finished && began.elapsed() >= limit {
+        // At the limit, the second `is_finished()` check lets the loop keep reading if `owner` finished
+        // during `take`.
+        if began.elapsed() >= limit && !owner.is_finished() {
             return Err((Cut::Limit, owner));
         }
     }
@@ -2630,6 +2897,33 @@ fn read_serving(
         released: Serving::try_installed().is_ok(),
     };
     Ok((held, text, cycle))
+}
+
+/// `HeldEnd` is the result of `exercise::ending` for start 1: the status and the clean-stop claim, `None`
+/// when no entry stands, or the error of a failed read or parse.
+type HeldEnd = Result<Option<(i64, bool)>, String>;
+
+fn held_end(state: &std::path::Path, base: &super::super::cell::inputs::Base) -> HeldEnd {
+    super::super::cell::exercise::ending(state, 1, base)
+}
+
+#[test]
+fn the_held_owner_s_end_is_an_error_where_the_record_does_not_read_and_none_where_it_is_absent() {
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    assert_eq!(held_end(&setup.state, &base), Ok(None), "no entry stands");
+    let name = super::super::cell::exercise::record_name("end", 1);
+    let entry = setup.state.join(name);
+    std::fs::write(&entry, [0xff]).unwrap();
+    let unread = held_end(&setup.state, &base);
+    assert!(unread.is_err(), "bytes that are no text: {unread:?}");
+    std::fs::remove_file(&entry).unwrap();
+    std::fs::create_dir(&entry).unwrap();
+    let unread = held_end(&setup.state, &base);
+    assert!(
+        unread.is_err(),
+        "a directory at the record's name: {unread:?}"
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -2649,11 +2943,11 @@ impl Row {
     }
 }
 
-fn held_owner(row: Row) -> (HeldServing, String, Option<String>) {
+fn held_owner(row: Row) -> (HeldServing, String, HeldEnd) {
     use std::os::fd::AsFd;
 
     use super::super::cell::binding::Binder;
-    use super::super::cell::exercise::{Exercise, record_name};
+    use super::super::cell::exercise::Exercise;
     use super::super::cell::owner::Refused;
     const STALL: Duration = Duration::from_secs(20);
     let Row {
@@ -2669,7 +2963,8 @@ fn held_owner(row: Row) -> (HeldServing, String, Option<String>) {
     let serial = crate::bind::mappings_tests::sample(None).nvme.unwrap();
     let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
     let state = cycle.state.clone();
-    let ended = move || state::read(&state, &record_name("end", 1)).ok().flatten();
+    let base = exercise.base.clone();
+    let ended = move || held_end(&state, &base);
     let logged = Arc::new(AtomicBool::new(false));
     let admitted = Arc::clone(&logged);
     let owner = move || {
@@ -2714,7 +3009,10 @@ fn held_owner(row: Row) -> (HeldServing, String, Option<String>) {
     // The hook suppresses the row's panic report during stderr capture.
     std::panic::set_hook(Box::new(|_| {}));
     let seen = crate::exact_child::on_standard_error(writer.as_fd(), || {
-        let reached = || logged.load(Ordering::Acquire) && (unwinds || ended().is_some());
+        let reached = || {
+            let stands = || !matches!(ended(), Ok(None));
+            logged.load(Ordering::Acquire) && (unwinds || stands())
+        };
         read_serving(std::thread::spawn(owner), &reader, reached, (STALL, limit))
     });
     std::panic::set_hook(hook);
@@ -2758,12 +3056,12 @@ fn the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm
             [&whole("1"), &whole("unwound")],
             "the refused tenure, then the unwound one"
         );
-        let end = refused.2.as_deref().unwrap_or_default();
-        assert!(
-            end.contains("\"status\":1"),
-            "the refused tenure's end: {end}"
+        assert_eq!(
+            refused.2,
+            Ok(Some((1, false))),
+            "the refused tenure's end states status 1 and no clean stop"
         );
-        assert_eq!(unwound.2, None, "the unwound tenure publishes no end");
+        assert_eq!(unwound.2, Ok(None), "the unwound tenure publishes no end");
         let banner = "\0owner serving until 18446744073709551615.999999999s or SIGTERM\n";
         let release = "cell: the watched binder answers its release with no node to read\n";
         let parse = [
@@ -2812,6 +3110,58 @@ fn the_stream_s_reader_returns_a_serving_thread_that_is_live_at_its_limit() {
     assert!(
         matches!(cut, Cut::Limit),
         "the limit ends the read: {cut:?}"
+    );
+}
+
+/// The worker stores its result before thread-local teardown drops `Ended`. The first poll waits for the drop
+/// signal, and the limit of zero has passed when that poll returns.
+#[test]
+fn the_stream_s_reader_joins_a_serving_thread_that_ends_inside_the_poll_that_passes_its_limit() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "the_stream_s_reader_joins_a_serving_thread_that_ends_inside_the_poll_that_passes_its_limit",
+    );
+    crate::exact_child::run(case, Duration::from_secs(180), joined_inside_the_poll);
+}
+
+fn joined_inside_the_poll() {
+    use std::sync::mpsc::{Sender, channel};
+    struct Ended(Sender<()>);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    thread_local! {
+        static ENDED: RefCell<Option<Ended>> = const { RefCell::new(None) };
+    }
+    const HELD: Duration = Duration::from_secs(60);
+    let (release, held) = channel::<()>();
+    let (end, ended) = channel::<()>();
+    let owner = std::thread::spawn(move || {
+        ENDED.set(Some(Ended(end)));
+        let _ = held.recv_timeout(HELD);
+        ("ended".to_owned(), ())
+    });
+    let polls = Cell::new(0);
+    let take = || {
+        polls.set(polls.get() + 1);
+        if polls.get() == 1 {
+            release.send(()).unwrap();
+            ended.recv_timeout(HELD).unwrap();
+        }
+        Ok(None)
+    };
+    let limits = (Duration::ZERO, Duration::ZERO);
+    let read = read_serving_by(owner, take, || true, limits);
+    let (held, text, ()) = read.unwrap_or_else(|(cut, owner)| {
+        let joined = owner.join();
+        panic!("the reader cut a thread that ended inside its poll: {cut:?}, {joined:?}")
+    });
+    assert_eq!(
+        (held.exit.as_str(), text.len(), polls.get()),
+        ("ended", 0, 2),
+        "the reader drains once more behind the thread's end and joins it"
     );
 }
 
@@ -2911,7 +3261,7 @@ fn a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_l
         };
         for (row, served) in [lingering, Row::prompt(true)].into_iter().enumerate() {
             report(&format!("row {row} starts"));
-            held_owner(served);
+            let _ended = held_owner(served);
         }
         return;
     }

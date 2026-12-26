@@ -87,6 +87,7 @@ pub(crate) use self::obligation::{EvidenceLabel, OBLIGATIONS, Obligation};
 pub(crate) use self::outcome::{Failure, LoadCause, NoInformation, Outcome, VisibilityCause};
 pub(crate) use self::preservation::{NEVER_SERVED, Preserved, preserved};
 pub(crate) use self::recorder::Recorder;
+pub(crate) use self::retention::used_drops;
 pub(crate) use self::row::{ReportKind, ReportState, Row};
 pub(crate) use self::script::Script;
 pub(crate) use self::verdict::{Inconclusive, Verdict, Violation};

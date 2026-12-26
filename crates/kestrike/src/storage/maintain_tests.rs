@@ -1232,14 +1232,17 @@ fn a_poisoned_shard_leaves_more_work_while_a_healthy_shard_can_evict() {
     for &n in &oldest {
         publish_big(&storage, n);
     }
+    // The storage draws its hash keys, so a key's shard is known only from its route. The fill opens with
+    // a key that routes to the healthy shard, chosen as the two oldest are, and goes on in key order.
+    let first = (1..=u8::MAX).find(|&n| !poisoned(n)).unwrap();
+    let mut fill = std::iter::once(first).chain((1..=u8::MAX).filter(|&n| n != first));
     let mut healthy = 0;
-    let mut next = 1;
     while storage.pool_report().unwrap().ledger.unwrap().raw.free != RESERVE {
+        let next = fill.next().unwrap();
         if !oldest.contains(&next) {
             publish_big(&storage, next);
             healthy += usize::from(!poisoned(next));
         }
-        next += 1;
     }
     assert!(
         healthy > 0,
