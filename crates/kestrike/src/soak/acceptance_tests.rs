@@ -22,7 +22,7 @@ use crate::native::watchdog_tests::{Scripted as Clocked, reserved_for};
 use crate::native::{Environment, Reserved, Watchdog, registration_tests};
 use crate::sim::fork::threads;
 use crate::storage::device::connect::{
-    HELD, Inspected, TEARDOWN, Within, parking_watchdog, stop, teardown_watchdog,
+    HELD, Inspected, Within, parking_watchdog, stop, teardown_watchdog,
 };
 use crate::storage::device::{
     Call, Live, Scripted, calls, isolated, on_detach, pause, recorded_attach, scripted_attached,
