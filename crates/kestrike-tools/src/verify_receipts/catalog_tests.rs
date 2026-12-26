@@ -5321,8 +5321,9 @@ fn copied(from: &Path, to: &Path) {
 /// file of commands in a tree of `cell_unit` hands its tests to a root macro that the
 /// library's root and `cell_unit`'s both keep: a test planted there is admitted in each of
 /// the two and refused in `storage_unit`, which drops it, with both, where a test of that
-/// tree's `commands_tests` is `cell_unit`'s alone. A keeper that hands its tests elsewhere
-/// than the tree's list says leaves no test of `storage` with a proved target.
+/// tree's `commands_tests` is `cell_unit`'s alone. A `unit_test!` in a file outside the
+/// trees, which a tree can mount by a path, and a keeper that hands its tests elsewhere
+/// than the tree's list says, each leave no test of `storage` with a proved target.
 #[test]
 fn a_test_of_a_storage_keeper_is_the_library_s_and_its_neighbour_storage_unit_s() {
     let top = Scratch::new("catalog-split-storage");
@@ -5377,6 +5378,17 @@ fn a_test_of_a_storage_keeper_is_the_library_s_and_its_neighbour_storage_unit_s(
             dropped(command, "storage_unit", "kestrike and cell_unit")
         ]
     );
+    let outside = source.join("other.rs");
+    let definition = "macro_rules! unit_test {\n    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };\n}\n";
+    fs::write(&outside, definition).unwrap();
+    let defined = "crates/kestrike/src/other.rs defines a unit_test! outside failover, host, \
+                   net and storage, the trees whose keepers this check reads";
+    let expected = [
+        unproved(kept, "kestrike", defined),
+        unproved(moved, "storage_unit", defined),
+    ];
+    assert_eq!(judged(&[kept], "storage_unit", &[moved]), expected);
+    fs::remove_file(&outside).unwrap();
     let keeper = source.join("storage/publication_tests.rs");
     let text = fs::read_to_string(&keeper).unwrap();
     fs::write(
