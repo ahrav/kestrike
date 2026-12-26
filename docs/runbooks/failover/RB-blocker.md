@@ -77,7 +77,11 @@ status), in either case built from the same process's recovery status for this v
   the next tick's document. A row's `class` is the class its tick
   counted for the shard, so the list names every shard that tick counted as blocked, not only the one an entry
   point named. Where the document's `observed_at_us` is after the alarm's time, label the list as later: a shard
-  can have left the class or joined it since the firing. The two times are read on two clocks, the reconciler
+  can have left the class or joined it since the firing. Hold both as counts of whole seconds since the Unix
+  epoch, each recorded beside its time in UTC ([the recipe](README.md#reading-the-reconciler-status)): the
+  alarm's time is the time its record gives the firing, and where that record gives a time with no zone or
+  offset it yields no count, so make no comparison, give the list no label and record the time as printed.
+  The two times are read on two clocks, the reconciler
   host's wall clock and the evaluator's receive clock, so the comparison orders the list against the firing in
   neither direction: a list with no label is not shown to be the firing tick's, and a labelled list is not shown
   to be a later tick's. A document whose `format` reads below 4 prints no `class`: its list is every row whose
@@ -220,7 +224,7 @@ status), in either case built from the same process's recovery status for this v
   list holds.
 - **Retry or reconcile:** read again on the next tick; states are recomputed every tick.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the alarm's series and time where an alarm fired; the list of rows of class `Blocked`, or below
+- **Evidence:** the alarm's series and time where an alarm fired, the time as the Action holds it; the list of rows of class `Blocked`, or below
   format 4 of the three states of that class, with its
   document's `format`, `zone`, `tick` and `observed_at_us`, marked later where that `observed_at_us` is after the
   alarm's time, a mark that compares two clocks as the Action states; each row read outside the list with its own
