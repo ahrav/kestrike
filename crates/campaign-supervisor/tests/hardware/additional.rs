@@ -38,7 +38,7 @@ fn unknown_platform_row_is_gated_without_controller_spawn() {
         .options(&[("--platform", Some("absent"))])
         .output()
         .unwrap();
-    let row = result(&output, 0);
+    let row = result(&output, 1);
     assert_eq!(row["class"], "gated");
     assert!(row["reason"].as_str().unwrap().contains("undeclared"));
     assert!(!case.dir(1).join("ready").exists());
@@ -423,7 +423,7 @@ fn stored_fleet_runs_are_reported_admitted_by_class_and_disposed() {
     for (code, class) in [(2, "rejected"), (4, "held")] {
         let case = Case::alone(&format!("fleet-stored-{class}"));
         let held = class == "held";
-        result(&case.run("exit", code), if held { 4 } else { 0 });
+        result(&case.run("exit", code), if held { 4 } else { 1 });
         let store = Store::open(&case.state.join("hardware")).unwrap();
         let runs = store
             .open_dir(store.root(), &Name::new("runs").unwrap())
@@ -489,7 +489,7 @@ fn ambient_role_files_pass_through_and_unprovisioned_sweeps_start_nothing() {
 fn hardware_gate_exec_failure_records_exit_125_without_controller_spawn() {
     let case = Case::new("gate-exec-failure");
     let output = case.command().env("PATH", "/nonexistent").output().unwrap();
-    let row = result(&output, 0);
+    let row = result(&output, 1);
     assert_eq!(row["exit"], 125);
     assert_eq!(row["class"], "infrastructure");
     assert!(!case.dir(1).join("ready").exists());
@@ -695,7 +695,7 @@ fn stopped_controller_exit_preserves_status_and_interruption() {
         case.dir(1).join("ready").exists(),
         "controller startup witness"
     );
-    let row = result(&output, 0);
+    let row = result(&output, 1);
     assert_eq!(row["class"], "interrupted");
     assert_eq!(row["exit"], 3);
     assert_eq!(row["stopped"], true);
@@ -1040,4 +1040,51 @@ fn campaign_storage_budget_charges_every_slot_for_hardware_admission() {
     assert_eq!(refused.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&refused.stderr).contains("artifact_inodes"));
     assert!(!case.dir(1).exists());
+}
+
+#[test]
+fn a_lone_help_word_prints_the_usage_and_each_refusal_beside_it_stands() {
+    let case = Case::new("help");
+    let hardware = |words: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_campaign"))
+            .arg("hardware")
+            .args(words)
+            .current_dir(&case.root)
+            .output()
+            .unwrap()
+    };
+    for words in [&["--help"][..], &["run", "--help"], &["dispose", "--help"]] {
+        let output = hardware(words);
+        let usage = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{words:?}");
+        assert!(output.stderr.is_empty(), "{words:?}");
+        assert!(
+            usage.starts_with("usage: campaign hardware run --state DIR --profile NAME "),
+            "{words:?}: {usage}"
+        );
+        assert!(
+            usage.contains(
+                "\n       campaign hardware dispose --state DIR --run N --evidence TEXT\n"
+            ),
+            "{words:?}: {usage}"
+        );
+        assert!(usage.ends_with("on the host.\n"), "{words:?}: {usage}");
+    }
+    for (words, line) in [
+        (&[][..], "campaign hardware: expected hardware action\n"),
+        (
+            &["help"][..],
+            "campaign hardware: expected run or dispose\n",
+        ),
+        (
+            &["run", "--help", "--state"][..],
+            "campaign hardware: unknown or repeated --help\n",
+        ),
+    ] {
+        let output = hardware(words);
+        assert_eq!(output.status.code(), Some(2), "{words:?}");
+        assert!(output.stdout.is_empty(), "{words:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), line, "{words:?}");
+    }
+    assert!(!case.state.join("hardware").exists());
 }
