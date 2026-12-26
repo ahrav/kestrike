@@ -1630,16 +1630,9 @@ fn each_halt_input_latches_until_a_resume_that_finds_it_cleared() {
             true,
         ),
         (
-            "an active volume whose record names another shard",
+            "the blocker of an active volume whose record names another shard",
             |world, _| {
-                let volume = world.records[&shard(1)].active;
-                let state = (
-                    ShardState::NamedElsewhere {
-                        volume,
-                        shard: shard(2),
-                    },
-                    Some(Blocker::ForeignVolume),
-                );
+                let state = (ShardState::Protected, Some(Blocker::ForeignVolume));
                 world.states.insert(shard(1), state);
             },
             Reason::RestartRefused,

@@ -219,31 +219,6 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(withdrawn["store_alarm"], json!("Regression"));
 }
 
-/// In a `NamedElsewhere` row, `shard` identifies the reported shard and `named` identifies the shard in the active
-/// volume's record.
-#[test]
-fn a_named_elsewhere_row_prints_its_volume_and_the_shard_the_volume_s_record_names() {
-    let mut status = status();
-    let state = ShardState::NamedElsewhere {
-        volume: VolumeId::new("vol-0a").unwrap(),
-        shard: Shard::new(9).unwrap(),
-    };
-    status.shards = vec![row(1, state, Some(Blocker::ForeignVolume))];
-    let context = Context {
-        classes: &ROWS[..1],
-        ..context(StoreAlarm::Clear)
-    };
-    let rendered = document(&status, &part(), &context);
-    assert_eq!(
-        rendered["shards"],
-        json!([{
-            "shard": 1, "state": "NamedElsewhere", "volume": "vol-0a", "named": 9,
-            "blocker": "ForeignVolume", "closed": null, "target": null, "exposure_us": null,
-            "overdue": false, "class": "Served",
-        }])
-    );
-}
-
 /// A row whose store error is `Unavailable` names the context's fault behind it, and no other row's `error`
 /// changes: under a fault the `Unavailable` row reads `Unavailable(AccessDeniedException)`, a row whose store
 /// error is `Absent`, the succession row and the directory row read as they do under no fault, and under no fault
@@ -343,10 +318,6 @@ fn a_row_of_each_state_prints_the_class_at_its_place_in_the_context() {
         ShardState::ReplacementHeld,
         ShardState::ReplacementExhausted,
         ShardState::RetirementRequested,
-        ShardState::NamedElsewhere {
-            volume: VolumeId::new("vol-0a").unwrap(),
-            shard: Shard::new(9).unwrap(),
-        },
         ShardState::Unobserved(Source::Directory),
         ShardState::Unobserved(Source::Store(StoreError::Unavailable)),
         ShardState::Unobserved(Source::Succession(departed)),
@@ -804,10 +775,6 @@ fn every_state_is_named_by_its_variant() {
         ShardState::ReplacementHeld,
         ShardState::ReplacementExhausted,
         ShardState::RetirementRequested,
-        ShardState::NamedElsewhere {
-            volume: VolumeId::new("vol-0a").unwrap(),
-            shard: Shard::new(9).unwrap(),
-        },
         ShardState::Unobserved(Source::Store(StoreError::Unavailable)),
     ];
     for state in states {
