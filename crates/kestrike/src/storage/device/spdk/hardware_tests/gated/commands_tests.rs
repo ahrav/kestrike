@@ -4195,4 +4195,14 @@ fn a_checkpoint_s_point_alone_lengthens_the_capture_s_ceiling_to_a_sixteenth_of_
         (plain, super::commands::ceiling(Armed::Nothing, 160)),
         (default, default)
     );
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let passed = "ceiling_ns: ceiling(armed, base.limit_s),";
+    let counts = [passed, "ceiling_ns:", "TIME_CEILING_NS"].map(|text| body.matches(text).count());
+    assert_eq!(
+        counts,
+        [1, 1, 0],
+        "the start's tenure hands the owner its arming's ceiling"
+    );
 }
