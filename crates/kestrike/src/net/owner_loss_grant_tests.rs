@@ -1560,9 +1560,10 @@ fn a_frame_withheld_behind_a_loss_takes_no_send_sequence() {
     assert!(departures.is_empty(), "{departures:#?}");
 }
 
-struct Expiring {
-    readings: Rc<Cell<usize>>,
-    within: usize,
+/// A serving clock inside its window for its first `within` readings and past every window from the next reading on.
+pub(super) struct Expiring {
+    pub(super) readings: Rc<Cell<usize>>,
+    pub(super) within: usize,
 }
 
 impl crate::storage::ServingClock for Expiring {

@@ -4,6 +4,10 @@
 //!
 //! The cases run over the scene of the PUT cases, whose two clients hold active sessions over one link each. A link's count of sends of which it took no frame counts the owner's transport calls toward its peer, since the owner's transport offers the link one datagram a call and stops a batch at the first datagram a link refuses.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
+use super::loss_grant_tests::Expiring;
 use super::tests::{install_view, query_body, session_header, token};
 use super::*;
 use crate::net::link::Faults;
@@ -348,4 +352,73 @@ fn a_window_that_expires_behind_a_refused_send_refuses_the_retry_and_sends_no_da
             "the retry is refused: the CHALLENGE waits whole, no frame leaves toward either peer, and peer 1's answers stay in its ring and with the owner"
         );
     });
+}
+
+/// A reply's own admission is denied behind a precheck that passed, in a round whose first reply took no frame. A CHALLENGE waits for each peer, peer 0's on a link that takes no frame, and the round visits peer 0's first. While the window stands the round goes on behind the refused send: peer 1's CHALLENGE leaves, the data round sends peer 1's first INVALIDATED, and a kept answer takes its place in the ring. Where the window ends behind the first reply's admission, the admission of peer 1's CHALLENGE is denied and the batch ends there: both CHALLENGEs wait whole, no frame leaves toward peer 1, and its answers stay where they were, one in its ring and two with the owner.
+#[test]
+fn a_reply_s_denied_admission_behind_a_refused_send_ends_the_batch_with_no_data_sent() {
+    for stands in [true, false] {
+        scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+            let (_covered, asked) = keep_answers(&mut scene, 3);
+            // From each peer's HELLO: its CHALLENGE names the epoch behind the last one the owner issued it and echoes the HELLO's sequence.
+            let challenges = [0, 1].map(|peer| {
+                let issued = scene.owner.sessions.view(PeerId(peer as u16)).issued;
+                (
+                    Kind::Challenge,
+                    issued + 1,
+                    hello(&mut scene, peer).sequence,
+                )
+            });
+            receive(&mut scene);
+            let waited = slots(&scene);
+            assert_eq!(
+                ([0, 1].map(|peer| waited.of(peer)), waited.held()),
+                (challenges.map(|challenge| vec![challenge]), 2),
+                "stands {stands}, premise: a CHALLENGE waits for each peer"
+            );
+            scene.owner.reply_cursor = 0;
+            set_refusing(&scene, 0, true);
+            // Each admission of a reply takes one reading of the serving clock, and the round's precheck takes none: the first reading admits peer 0's CHALLENGE, and the second is the admission of peer 1's.
+            scene.owner.set_serving_clock(Box::new(Expiring {
+                readings: Rc::new(Cell::new(0)),
+                within: if stands { usize::MAX } else { 1 },
+            }));
+            let (offered, sent) = (refused(&scene, 0), scene.owner.report.sent);
+            scene.owner.send_batch(scene.turn * 100);
+            scene.owner.offer_kept();
+            let toward = left_toward(&mut scene, 1);
+            let left = (
+                of_kind(&toward, Kind::Challenge),
+                invalidated(&toward),
+                scene.owner.report.sent - sent,
+                scene.owner.kept_invalidated().len(),
+            );
+            assert_eq!(
+                refused(&scene, 0) - offered,
+                1,
+                "stands {stands}: the round offers peer 0's CHALLENGE once, behind the precheck and its own admission"
+            );
+            if stands {
+                let behind = Slots {
+                    replies: [waited.replies[0], None],
+                    waiting: 1,
+                    ..waited
+                };
+                assert_eq!(
+                    (slots(&scene), left),
+                    (
+                        behind,
+                        (vec![challenges[1]], vec![asked[0].1.request], 2, 1)
+                    ),
+                    "the window stands: behind the refused send peer 1's CHALLENGE and its first INVALIDATED leave, and peer 0's CHALLENGE waits whole"
+                );
+            } else {
+                assert_eq!(
+                    (slots(&scene), left),
+                    (waited, (Vec::new(), Vec::new(), 0, 2)),
+                    "the window ends: both CHALLENGEs wait whole, no frame leaves, and peer 1's answers stay in its ring and with the owner"
+                );
+            }
+        });
+    }
 }
