@@ -6291,6 +6291,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the child's premise is a thread that the host refuses to start"
+    )]
     fn a_move_that_can_start_no_helper_thread_writes_its_last_line_alone() {
         if let Ok(state_dir) = std::env::var(REPORT_CHILD) {
             let premise = soft_limit(libc::RLIMIT_NPROC, 0)
