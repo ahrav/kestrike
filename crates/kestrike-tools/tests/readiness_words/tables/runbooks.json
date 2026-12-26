@@ -2192,6 +2192,7 @@
           "where the stop, the unregistration or the detach is refused, the last line, where the receipt takes it, reads `concluded: error` and the run exits 2",
           "a drained stop exits 1 with `Interrupted`, its receipt's soak line reading `lifecycle: drained`",
           "SIGINT and SIGHUP ask the same from that line on, each where the run was not started with it ignored",
+          "A request that stands when the run comes to an attach ends the run there, with that attach not made",
           "SIGQUIT ends a run where it stands",
           "A parked soak ignores SIGINT, SIGHUP and SIGQUIT as well",
           "A kill, another fatal signal or a unit's stop timeout ends its custody, and none of them proves the device contained",

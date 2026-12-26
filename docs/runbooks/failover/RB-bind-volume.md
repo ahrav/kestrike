@@ -332,7 +332,9 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   line, where the receipt takes it, reads `concluded: error` and the run exits 2; a stop between the two
   attaches of a start writes no line, since it comes ahead of the run line; a build that writes no
   `concluded` line ends its receipt at the lifecycle
-  line. SIGQUIT ends a run where it stands, and a SIGINT or a SIGHUP that the run was started with ignored does
+  line. A request that stands when the run comes to an attach ends the run there, with that attach not made: the
+  run exits 2 behind the line `kestrike-soak: <signal>: the soak run stopped ahead of an attach`.
+  SIGQUIT ends a run where it stands, and a SIGINT or a SIGHUP that the run was started with ignored does
   nothing. The run's `soak:` notices and its line
   `owner serving until` have one second each on standard error; a notice whose bound passes can be lost, and
   the receipt's lifecycle and `concluded` lines then name the close. A parked soak, whose stop the device did not prove, holds
