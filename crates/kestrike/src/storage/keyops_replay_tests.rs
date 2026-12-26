@@ -146,7 +146,7 @@ fn parsed(json: &str) -> Result<Value, String> {
     if states != recipe + 1 {
         return Err("fixture recipe length".into());
     }
-    plain(&mut trace);
+    plain(&mut trace["states"]);
     Ok(trace)
 }
 

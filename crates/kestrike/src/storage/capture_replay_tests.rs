@@ -256,7 +256,7 @@ pub(super) fn parsed(json: &str, key: &str, model: &[u8]) -> Result<Value, Strin
     if record["steps"].as_u64() != Some(recipe as u64) || states != recipe + 1 {
         return Err("fixture steps".into());
     }
-    plain(&mut trace);
+    plain(&mut trace["states"]);
     Ok(trace)
 }
 
