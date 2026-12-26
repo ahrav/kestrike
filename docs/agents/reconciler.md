@@ -120,7 +120,7 @@ version word is answered ahead of the parse.
   first reads
   `directory file <path>: admitted version 7 as this run's first directory, compared with no earlier directory`,
   and each later one that does not repeat the last reads
-  `directory file <path>: admitted: version 7 -> 8; zone_hold false -> true`,
+  `directory file <path>: admitted: version 7 -> 8; zone_hold false -> true; 131 of at most 4096 hosts listed`,
   with the phrases `check` prints for the same change. A tick whose file
   fails a check or is refused by succession prints the lines above and no
   `admitted` line.
@@ -168,12 +168,13 @@ version word is answered ahead of the parse.
   file only from a process of the user that owns it. Behind a whole
   comparison that the rule admits it exits 0 and prints two lines on
   standard output. The first holds the phrases of the change with the
-  version first, or that the candidate repeats the compared file. The
-  second holds the SHA-256 of the candidate's bytes, the digest that
-  `sha256sum` prints for the file and that `install` takes:
+  version first and the count of the candidate's hosts last, or that the
+  candidate repeats the compared file. The second holds the SHA-256 of the
+  candidate's bytes, the digest that `sha256sum` prints for the file and
+  that `install` takes:
 
   ```text
-  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active, instance i-0123456789abcdef0, zone 1, partition 3, color 0, report key SHA-256 of its 32 bytes deb0e38ced1e41de6f92e70e80c418d2d356afaaa99e26f5939dbc7d3ef4772a, request key SHA-256 of its 32 bytes bb391415c05e39d77ca17381d3be3f7d0cd5e5332e5a579311adaa0aa62106e9; host 11 report key replaced, SHA-256 of its 32 bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout changed, units 64 -> 128; shard 4 added, units 64, slots 3, slot_units 3, entries 64; shard 3 removed
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active, instance i-0123456789abcdef0, zone 1, partition 3, color 0, report key SHA-256 of its 32 bytes deb0e38ced1e41de6f92e70e80c418d2d356afaaa99e26f5939dbc7d3ef4772a, request key SHA-256 of its 32 bytes bb391415c05e39d77ca17381d3be3f7d0cd5e5332e5a579311adaa0aa62106e9; host 11 report key replaced, SHA-256 of its 32 bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout changed, units 64 -> 128; shard 4 added, units 64, slots 3, slot_units 3, entries 64; shard 3 removed; 131 of at most 4096 hosts listed
   kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: SHA-256 of its bytes e3e8009b5fe9cae44b50423c3064074c4c8de019577af73bc20a69bc8858de5c
   kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: it repeats version 7, with the same listing and keys
   ```
@@ -187,8 +188,15 @@ version word is answered ahead of the parse.
   key's 32 bytes, the bytes that the file's 64 digits spell, so
   `xxd -r -p -- <a private file of the 64 digits> | sha256sum` prints the
   same digest for an approved key, with the key in no command line, and a
-  digest of the 64 digits as text is another value. A line whose one phrase is the version ends
-  `; the version alone changed`. The run's `admitted` line carries the
+  digest of the 64 digits as text is another value. The last
+  phrase counts the hosts the candidate lists, retired hosts and hosts of
+  other zones included, beside the 4096 a directory lists at most
+  (`MAX_HOSTS` in `crates/kestrike/src/failover/zone_loop/directory.rs`).
+  A later directory lists every host an earlier one listed, so the count
+  of one run of the loop never falls, and a file that lists more than the
+  bound fails its check with `refused: TooMany`. A line of `check` whose
+  one change is the version reads `; the version alone changed` ahead of
+  that count. The run's `admitted` line carries the
   same phrases, so the digests reach the journal. A digest confirms a key
   to a reader who holds that key and shows where two entries hold one
   key. A reader without the key finds it only by hashing candidate keys,

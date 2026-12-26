@@ -224,6 +224,40 @@ fn a_sigterm_closes_the_run_where_standard_error_is_a_pipe_that_filled_behind_th
 }
 
 #[test]
+fn the_environment_s_native_log_ends_at_the_notice_s_bound_where_standard_error_is_a_full_pipe_nobody_reads()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::the_environment_s_native_log_ends_at_the_notice_s_bound_where_standard_error_is_a_full_pipe_nobody_reads",
+        Duration::from_secs(120),
+        || {
+            let (saved, reader, mut writer) = piped_standard_error();
+            filled(&mut writer, 0);
+            let (done, started) = std::sync::mpsc::channel();
+            let owner = std::thread::spawn(move || {
+                let began = std::time::Instant::now();
+                let env = super::bound::started(|log| {
+                    log.push_str(&"EAL: a line of the native log\n".repeat(4096));
+                    Ok(Environment::detached())
+                });
+                let _ = done.send((env.is_ok(), began.elapsed()));
+            });
+            let waited = started.recv_timeout(Duration::from_secs(30));
+            let filler = drained(saved, reader, writer);
+            owner.join().unwrap();
+            let (initialized, waited) = waited.expect("the start ends at the notice's bound");
+            assert!(
+                initialized && waited < Duration::from_secs(10),
+                "the start returns its environment behind a log of 122,880 bytes that no reader takes: {waited:?}"
+            );
+            assert!(
+                filler.iter().all(|byte| *byte == b'.'),
+                "the notice the bound ended left no byte in the pipe"
+            );
+        },
+    );
+}
+
+#[test]
 fn the_serving_banner_ends_at_its_bound_where_standard_error_is_a_full_pipe_nobody_reads() {
     crate::exact_child::run(
         "soak::bound_tests::the_serving_banner_ends_at_its_bound_where_standard_error_is_a_full_pipe_nobody_reads",
@@ -404,6 +438,71 @@ fn a_stop_that_stays_unproven_parks_the_run_when_standard_error_cannot_be_writte
 }
 
 const PARK_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, and escalate with these lines";
+
+#[test]
+fn a_park_of_the_driver_prints_the_failure_its_run_recorded_and_the_park_s_act_ahead_of_its_notice()
+{
+    crate::exact_child::run(
+        "soak::bound_tests::a_park_of_the_driver_prints_the_failure_its_run_recorded_and_the_park_s_act_ahead_of_its_notice",
+        Duration::from_secs(120),
+        || {
+            use crate::storage::device::connect::{ahead_of_a_park, hold};
+            use std::os::fd::{AsFd, AsRawFd};
+            const NOTICES: [&str; 4] = [
+                "the controller's stop stayed unproven",
+                "the controller gave no stop proof",
+                "attach: refused\nkestrike: the refused attach kept the controller attached",
+                "the teardown watchdog expired",
+            ];
+            let dir = state("driver-park-lines");
+            let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
+            let outcome = silent_gate_outcome(PATIENT);
+            assert_eq!(
+                (outcome, ahead_of_a_park(None)),
+                (
+                    Ok(Some(SoakFailure::NeverServing)),
+                    Some(format!(
+                        "kestrike-soak: NeverServing\n\
+                         kestrike-soak: cause: the serving authority never reached Serving, so the volume admitted no fill and no read\n\
+                         {PARK_ACT}"
+                    ))
+                ),
+                "(the run's outcome, the lines it set ahead of its controller's stop)"
+            );
+            for (at, why) in NOTICES.into_iter().enumerate() {
+                let log = dir.join(format!("standard-error-{at}"));
+                let file = fs::File::create(&log).unwrap();
+                // SAFETY: `file` keeps the source descriptor open during `dup2`; the redirection affects
+                // descriptor 2 in the child process.
+                assert_eq!(unsafe { libc::dup2(file.as_raw_fd(), 2) }, 2);
+                let (parked, park) = std::sync::mpsc::channel();
+                let _parked = std::thread::spawn(move || {
+                    HELD.set(Some(Box::new(move |why: &str| {
+                        let _ = parked.send(why.to_owned());
+                    })));
+                    let failed = Err("volume: a refused attach".to_owned());
+                    super::bound::parks_behind(&failed);
+                    hold(why)
+                });
+                let held = park.recv_timeout(Duration::from_secs(60));
+                // SAFETY: `saved` is a live descriptor this case owns, and `dup2` repoints descriptor 2 at it.
+                assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
+                assert_eq!(held, Ok(why.to_owned()), "premise: the thread parked");
+                assert_eq!(
+                    fs::read_to_string(&log).unwrap(),
+                    format!(
+                        "kestrike-soak: volume: a refused attach\n\
+                         {PARK_ACT}\n\
+                         kestrike: {why}; custody stays held until the host is contained\n"
+                    ),
+                    "the run's error and the park's act, then the park's notice"
+                );
+                fs::remove_file(&log).unwrap();
+            }
+            remove(&dir);
+        },
+    );
+}
 
 #[test]
 fn a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_the_park_s_act_ahead_of_the_park_s_notice()
@@ -716,15 +815,14 @@ fn an_environment_failure_releases_the_arena_before_the_storage_s_first_unmap() 
     }
 }
 
-#[test]
-fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_the_act() {
+fn refused_arena(reservations: Option<ReservationLimits>, shape: &AttachShape) -> String {
     let (platform, arena_log) = logged_platform(Some(Fail {
         op: Op::MapHuge(crate::storage::HugepageSize::TwoMiB),
         ordinal: 1,
         code: OsCode(libc::ENOMEM),
         region: None,
     }));
-    let error = arena_with(platform, Some(reservation_limits()), &EBS)
+    let error = arena_with(platform, reservations, shape)
         .expect_err("the platform refuses the arena's map");
     assert_eq!(
         arena_log
@@ -732,10 +830,28 @@ fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_th
             .len(),
         1
     );
+    error
+}
+
+#[test]
+fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_the_act() {
     assert_eq!(
-        error,
+        refused_arena(Some(reservation_limits()), &EBS),
         format!(
             "arena: the Map of 4 hugepages of 2 MiB on node 0 failed: {}; reserve 4 free 2 MiB pages on node 0 \
+             beyond the native environment's draw from the same pool, and run again",
+            std::io::Error::from_raw_os_error(libc::ENOMEM)
+        )
+    );
+}
+
+#[test]
+fn an_arena_of_the_nvme_kind_s_first_shape_with_no_reservation_pool_asks_for_two_pages_of_2_mib() {
+    let shape = AttachShape::expected(DeviceKind::Nvme, CHUNK);
+    assert_eq!(
+        refused_arena(None, &shape),
+        format!(
+            "arena: the Map of 2 hugepages of 2 MiB on node 0 failed: {}; reserve 2 free 2 MiB pages on node 0 \
              beyond the native environment's draw from the same pool, and run again",
             std::io::Error::from_raw_os_error(libc::ENOMEM)
         )
@@ -1795,9 +1911,11 @@ fn a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_la
                 };
                 let first = line("02020202020202020202020202020202", "0x0000000200000001");
                 let second = line("0123456789abcdeffedcba9876543210", "0x0000000300000009");
+                let replaced = "kestrike-soak: replaced: Interrupted: a SIGTERM ended the run before its duration. The close then met the failure this run ends with, whose act comes ahead of a rerun\n";
                 let lines = match case {
                     "acquire" => first,
                     "unread" => String::new(),
+                    "interrupted" => first + &second + replaced,
                     _ => first + &second,
                 };
                 assert_eq!(
@@ -1805,11 +1923,8 @@ fn a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_la
                     lines,
                     "{case} behind {spent} empty picks"
                 );
-                let recorded = match interrupted {
-                    true => SoakFailure::Interrupted,
-                    false => SoakFailure::Metadata {
-                        outcome: MetadataOutcome::Unfenced(refusal),
-                    },
+                let recorded = SoakFailure::Metadata {
+                    outcome: MetadataOutcome::Unfenced(refusal),
                 };
                 assert_eq!(ended.ok().flatten(), Some(recorded), "{case}");
             }
@@ -3533,7 +3648,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
             Some(
                 "kestrike-soak: Inconclusive\n\
                  kestrike-soak: cause: the soak could not go on: its ledger was full at its next operation, or its close found no way to read a published key back within its patience\n\
-                 kestrike-soak: remedy: this run proves nothing about the volume past the step at which it stopped: run the soak again once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write"
+                 kestrike-soak: remedy: this run proves nothing about the volume past the step at which it stopped: run the soak again once this process has exited, and with a receipt path of its own, since a run that concludes at the same receipt path replaces the receipt"
                     .to_owned()
             )
         )
@@ -3550,11 +3665,29 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
             Some(
                 "kestrike-soak: Receipt { error: No space left on device (os error 28), withdrawn: None }\n\
                  kestrike-soak: cause: a line of the receipt did not reach its file: No space left on device (os error 28)\n\
-                 kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Give the receipt's file system room, or make it writable, and run again\n\
-                 kestrike-soak: the receipt receipts/soak lacks lines of this run, and where this run could not empty the file it still holds an earlier run's"
+                 kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Clear the cause the line above names: give the receipt's file system room, make the receipt writable, or give its pipe a reader that stays. Then run again once this process has exited. Where the receipt is a file, give that run a receipt path of its own: a run at this path replaces what this run wrote, and it is refused while the file of this receipt's name with .partial behind it stands\n\
+                 kestrike-soak: the receipt receipts/soak is not confirmed as this run's whole receipt. The lines this run wrote stand in the file of its name with .partial behind it where that file stands. A receipt that took its lines in place, or whose rename had begun, holds them itself"
                     .to_owned()
             )
         )
+    );
+    let taken = SoakFailure::Receipt {
+        error: super::ReceiptError::of(&std::io::Error::from_raw_os_error(libc::EEXIST)),
+        withdrawn: None,
+    };
+    let (status, diagnostic) = soak_status(Ok(Some((taken, Reach::Shared))), receipt);
+    assert_eq!(
+        (
+            status,
+            diagnostic.as_deref().and_then(|lines| lines.lines().nth(3))
+        ),
+        (
+            1,
+            Some(
+                "kestrike-soak: the receipt receipts/soak holds no line of this run, and neither does the file of its name with .partial behind it: that entry appeared behind this run's open, is another writer's and keeps what it holds"
+            )
+        ),
+        "a first line that found an entry at the partial receipt's name"
     );
     let stale = SoakFailure::Metadata {
         outcome: MetadataOutcome::StaleSession,
@@ -3611,6 +3744,7 @@ fn the_run_line_names_the_host_of_the_checked_record_its_entry_and_the_store_s_s
         &nvme,
         reach,
         session,
+        None,
     );
     for member in [
         "\"seed\": 1, \"seconds\": 60,".to_owned(),
@@ -3686,6 +3820,12 @@ impl std::io::Write for Refusing {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+impl super::bound::Concluding for Refusing {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
+        written(self, line, patience)
     }
 }
 
@@ -3793,6 +3933,12 @@ impl std::io::Write for Signalled<'_> {
             return Err(std::io::Error::last_os_error());
         }
         Err(std::io::ErrorKind::WouldBlock.into())
+    }
+}
+
+impl super::bound::Concluding for Signalled<'_> {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
+        written(self, line, patience)
     }
 }
 
@@ -3989,6 +4135,12 @@ impl std::io::Write for Stopping {
     }
 }
 
+impl super::bound::Concluding for Stopping {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
+        self.receipt.conclude(line, patience)
+    }
+}
+
 #[test]
 fn a_fifo_receipt_whose_reader_stops_reading_fails_the_run_as_receipt_and_the_soak_closes_drained()
 {
@@ -4077,6 +4229,9 @@ struct Steps {
     requests: Vec<u32>,
     builds: Vec<(AttachShape, Log)>,
     first: Log,
+    first_shape: AttachShape,
+    receipt: Vec<u8>,
+    served_buffer: Option<u32>,
     seen_at_second: Option<(usize, bool)>,
     watchdogs_at_second: Option<usize>,
 }
@@ -4115,6 +4270,9 @@ impl Steps {
             requests: Vec::new(),
             builds: Vec::new(),
             first: first.clone(),
+            first_shape: EBS,
+            receipt: Vec::new(),
+            served_buffer: None,
             seen_at_second: None,
             watchdogs_at_second: None,
         }
@@ -4190,6 +4348,10 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
         self.builds.push((*shape, log));
         Ok((storage, arena))
     }
+
+    fn first_shape(&self) -> AttachShape {
+        self.first_shape
+    }
 }
 
 const REFUSED_ATTACH: &str = "attach: the scripted step refuses this attach";
@@ -4201,14 +4363,18 @@ fn attached_over(
     steps: &mut Steps,
     storage: Storage<TestPlatform>,
 ) -> Result<Result<Option<SoakFailure>, String>, String> {
-    attached_from(steps, (storage, serving_arena()))
+    attached_from(steps, (EBS, storage, serving_arena()))
 }
 
 fn attached_from(
     steps: &mut Steps,
-    first: (Storage<TestPlatform>, BufferArena<TestPlatform>),
+    built: (
+        AttachShape,
+        Storage<TestPlatform>,
+        BufferArena<TestPlatform>,
+    ),
 ) -> Result<Result<Option<SoakFailure>, String>, String> {
-    attached_with(steps, first, || {
+    attached_with(steps, built, || {
         Ok(super::bound::Activated {
             session: crate::storage::next_session(),
             records: None,
@@ -4219,23 +4385,60 @@ fn attached_from(
 
 fn attached_with<'c>(
     steps: &mut Steps,
-    (storage, arena): (Storage<TestPlatform>, BufferArena<TestPlatform>),
+    built: (
+        AttachShape,
+        Storage<TestPlatform>,
+        BufferArena<TestPlatform>,
+    ),
     begin: impl FnOnce() -> Result<super::bound::Activated<'c>, String>,
 ) -> Result<Result<Option<SoakFailure>, String>, String> {
     let env = Environment::detached();
-    attach_and_drive(
+    let mut receipt = Vec::new();
+    let ended = attach_and_drive(
         &env,
-        (storage, arena),
+        built,
         steps,
         PATIENT,
         (serving(), begin),
         &QUICK_BOUND,
-        Vec::new(),
+        &mut receipt,
     )
     .map(|(outcome, _watchdog, arena)| {
+        steps.served_buffer = Some(arena.config().pool(PoolKind::ReadResponse).buffer_len);
         assert_eq!(release(arena), Ok(()));
         outcome
-    })
+    });
+    steps.receipt = receipt;
+    ended
+}
+
+fn run_built_under(
+    address: &'static str,
+    first: AttachShape,
+    grants: &[(u32, u32)],
+) -> (Result<Option<SoakFailure>, String>, Steps) {
+    let mut steps = Steps::new(address, grants, &Log::default());
+    steps.first_shape = first;
+    let built = super::bound::first_build(&mut steps).expect("the first storage and arena");
+    steps.first = steps.builds[0].1.clone();
+    let outcome = attached_from(&mut steps, built)
+        .expect("the controller stopped, so the run hands its outcome back");
+    (outcome, steps)
+}
+
+fn built_shapes(steps: &Steps) -> Vec<AttachShape> {
+    steps.builds.iter().map(|(shape, _)| *shape).collect()
+}
+
+fn assert_one_run_line(steps: &Steps) {
+    let receipt = std::str::from_utf8(&steps.receipt).expect("a receipt of text");
+    let line = super::bound::DRIVEN;
+    assert!(receipt.starts_with(&format!("{line}\n")), "{receipt}");
+    assert_eq!(receipt.matches(line).count(), 1, "{receipt}");
+}
+
+fn assert_no_run_line(steps: &Steps) {
+    assert_eq!(String::from_utf8_lossy(&steps.receipt), "");
 }
 
 /// The soak's first storage over a logged platform, and the steps of a run over `grants` that read its log.
@@ -4260,13 +4463,59 @@ fn assert_first_drained_before_the_second_attach(steps: &Steps) {
     assert_unmapped_in_reverse(&steps.first);
 }
 
+fn attaches_once(
+    address: &'static str,
+    first: AttachShape,
+    granted: u32,
+    depth: u32,
+    served_buffer: u32,
+) {
+    let grant = (QUEUE_ENTRIES, granted);
+    let (outcome, steps) = run_built_under(address, first, &[grant, grant]);
+    assert_eq!(steps.requests, [depth]);
+    assert_eq!(outcome, Ok(Some(SoakFailure::NeverServing)));
+    assert_eq!(built_shapes(&steps), [first], "no rebuild");
+    assert_eq!(steps.served_buffer, Some(served_buffer));
+    assert_one_run_line(&steps);
+    assert_unmapped_in_reverse(&steps.first);
+    assert!(!scripted_attached(address));
+}
+
+fn attaches_twice(
+    address: &'static str,
+    first: AttachShape,
+    granted: u32,
+    depths: [u32; 2],
+    served_buffer: u32,
+) {
+    let grant = (QUEUE_ENTRIES, granted);
+    let (outcome, steps) = run_built_under(address, first, &[grant, grant]);
+    assert_eq!(steps.requests, depths);
+    assert_eq!(
+        outcome,
+        Ok(Some(SoakFailure::NeverServing)),
+        "the soak ran its workload over the silent driver and closed its volume"
+    );
+    assert_eq!(built_shapes(&steps), [first, selected(granted)]);
+    assert_first_drained_before_the_second_attach(&steps);
+    assert_eq!(
+        steps.watchdogs_at_second,
+        Some(0),
+        "the first stop's teardown watchdog ended before the second attach"
+    );
+    assert_unmapped_in_reverse(&steps.builds[1].1);
+    assert_eq!(steps.served_buffer, Some(served_buffer));
+    assert_one_run_line(&steps);
+    assert!(!scripted_attached(address));
+    assert!(steps.grants.is_empty());
+}
+
 #[test]
-fn a_run_over_a_131_072_grant_attaches_twice_the_second_at_24_and_drains() {
+fn a_run_of_the_ebs_kind_over_a_131_072_grant_attaches_twice_the_second_at_24_and_drains() {
     crate::exact_child::run(
-        "soak::bound_tests::a_run_over_a_131_072_grant_attaches_twice_the_second_at_24_and_drains",
+        "soak::bound_tests::a_run_of_the_ebs_kind_over_a_131_072_grant_attaches_twice_the_second_at_24_and_drains",
         Duration::from_secs(120),
         || {
-            const ADDRESS: &str = "scripted:soak-two-attaches";
             let armed = crate::storage::device::connect::teardown_watchdog().unwrap();
             assert_eq!(
                 teardown_watchdogs(1),
@@ -4274,48 +4523,106 @@ fn a_run_over_a_131_072_grant_attaches_twice_the_second_at_24_and_drains() {
                 "premise: the listing shows an armed teardown watchdog"
             );
             drop(armed);
-            let grant = (QUEUE_ENTRIES, 131_072);
-            let (storage, mut steps) = first_steps(ADDRESS, &[grant, grant]);
-            let outcome = attached_over(&mut steps, storage)
-                .expect("the controller stopped, so the run hands its outcome back");
-            assert_eq!(
-                outcome,
-                Ok(Some(SoakFailure::NeverServing)),
-                "the soak ran its workload over the silent driver and closed its volume, as at 262,144"
+            let first = AttachShape::expected(DeviceKind::Ebs, CHUNK);
+            attaches_twice(
+                "scripted:soak-two-attaches",
+                first,
+                131_072,
+                [16, 24],
+                131_072,
             );
-            assert_eq!(steps.requests, [16, 24]);
-            assert_first_drained_before_the_second_attach(&steps);
-            assert_eq!(
-                steps.watchdogs_at_second,
-                Some(0),
-                "the first stop's teardown watchdog ended before the second attach"
-            );
-            let [(shape, log)] = &steps.builds[..] else {
-                panic!("one rebuild: {:?}", steps.builds.len());
-            };
-            assert_eq!(*shape, selected(131_072));
-            assert_unmapped_in_reverse(log);
-            assert!(!scripted_attached(ADDRESS));
-            assert!(steps.grants.is_empty());
         },
     );
 }
 
 #[test]
-fn a_run_over_a_262_144_grant_attaches_once_at_16() {
+fn a_run_of_the_nvme_kind_over_a_131_072_grant_attaches_once_at_24() {
     crate::exact_child::run(
-        "soak::bound_tests::a_run_over_a_262_144_grant_attaches_once_at_16",
+        "soak::bound_tests::a_run_of_the_nvme_kind_over_a_131_072_grant_attaches_once_at_24",
         Duration::from_secs(120),
         || {
-            const ADDRESS: &str = "scripted:soak-one-attach";
-            let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 262_144)]);
-            let outcome = attached_over(&mut steps, storage)
-                .expect("the controller stopped, so the run hands its outcome back");
-            assert_eq!(outcome, Ok(Some(SoakFailure::NeverServing)));
-            assert_eq!(steps.requests, [16]);
-            assert!(steps.builds.is_empty(), "no rebuild");
-            assert_unmapped_in_reverse(&steps.first);
-            assert!(!scripted_attached(ADDRESS));
+            let first = AttachShape::expected(DeviceKind::Nvme, CHUNK);
+            attaches_once("scripted:soak-nvme-one-attach", first, 131_072, 24, 131_072);
+        },
+    );
+}
+
+#[test]
+fn a_run_of_the_nvme_kind_over_a_196_608_grant_attaches_once_at_24() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_of_the_nvme_kind_over_a_196_608_grant_attaches_once_at_24",
+        Duration::from_secs(120),
+        || {
+            let first = AttachShape::expected(DeviceKind::Nvme, CHUNK);
+            attaches_once("scripted:soak-nvme-196608", first, 196_608, 24, 131_072);
+        },
+    );
+}
+
+#[test]
+fn a_run_of_the_nvme_kind_over_a_262_144_grant_attaches_twice_and_serves_under_the_ebs_shape() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_of_the_nvme_kind_over_a_262_144_grant_attaches_twice_and_serves_under_the_ebs_shape",
+        Duration::from_secs(120),
+        || {
+            let first = AttachShape::expected(DeviceKind::Nvme, CHUNK);
+            attaches_twice(
+                "scripted:soak-nvme-wide-grant",
+                first,
+                262_144,
+                [24, 16],
+                262_144,
+            );
+            assert_eq!(selected(262_144), EBS);
+        },
+    );
+}
+
+#[test]
+fn a_run_of_the_nvme_kind_over_a_65_536_grant_attaches_twice_at_24_under_the_grant_s_shape() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_of_the_nvme_kind_over_a_65_536_grant_attaches_twice_at_24_under_the_grant_s_shape",
+        Duration::from_secs(120),
+        || {
+            let first = AttachShape::expected(DeviceKind::Nvme, CHUNK);
+            attaches_twice(
+                "scripted:soak-nvme-narrow-grant",
+                first,
+                65_536,
+                [24, 24],
+                65_536,
+            );
+        },
+    );
+}
+
+#[test]
+fn a_run_built_for_65_536_bytes_over_a_131_072_grant_attaches_twice_at_24_under_the_grant_s_shape()
+{
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_built_for_65_536_bytes_over_a_131_072_grant_attaches_twice_at_24_under_the_grant_s_shape",
+        Duration::from_secs(120),
+        || {
+            let first = selected(65_536);
+            attaches_twice(
+                "scripted:soak-unselected-first-shape",
+                first,
+                131_072,
+                [24, 24],
+                131_072,
+            );
+        },
+    );
+}
+
+#[test]
+fn a_run_of_the_ebs_kind_over_a_262_144_grant_attaches_once_at_16() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_of_the_ebs_kind_over_a_262_144_grant_attaches_once_at_16",
+        Duration::from_secs(120),
+        || {
+            let first = AttachShape::expected(DeviceKind::Ebs, CHUNK);
+            attaches_once("scripted:soak-one-attach", first, 262_144, 16, 262_144);
         },
     );
 }
@@ -4336,6 +4643,7 @@ fn a_second_attach_whose_queue_grants_fewer_than_24_commands_ends_the_run_with_t
         ))
     );
     assert_eq!(steps.requests, [16, 24]);
+    assert_no_run_line(&steps);
     assert!(
         !scripted_device_commanded(),
         "a refused shape reaches the device with no command"
@@ -4355,7 +4663,7 @@ fn a_stop_refused_behind_a_failed_bump_names_the_bump_s_error_in_its_own() {
             const FAILED: &str = "soak session: the scripted bump fails behind its acknowledgement";
             let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 262_144)]);
             steps.lease_first = true;
-            let error = attached_with(&mut steps, (storage, serving_arena()), || {
+            let error = attached_with(&mut steps, (EBS, storage, serving_arena()), || {
                 Err(FAILED.to_owned())
             })
             .expect_err("the registration keeps a device that proved no stop");
@@ -4386,6 +4694,7 @@ fn a_second_attach_of_another_device_ends_the_run(
     let error = outcome.expect_err("a second attach of another device serves nothing");
     assert!(error.starts_with(words), "{error}");
     assert_eq!(steps.requests, [16, 24]);
+    assert_no_run_line(&steps);
     assert!(
         !scripted_device_commanded(),
         "the second driver took no command"
@@ -4440,6 +4749,7 @@ fn a_second_attach_at_another_grant_ends_the_run_with_the_member_that_departs() 
             "a second grant of {again}"
         );
         assert_eq!(steps.requests, [16, 24]);
+        assert_no_run_line(&steps);
         assert!(
             !scripted_device_commanded(),
             "a refused shape reaches the device with no command"
@@ -4466,6 +4776,7 @@ fn a_run_over_a_grant_below_the_record_chunk_ends_with_the_shape_s_refusal_behin
     );
     assert_eq!(steps.requests, [16], "no second attach");
     assert!(steps.builds.is_empty(), "no rebuild");
+    assert_no_run_line(&steps);
     assert!(
         !scripted_device_commanded(),
         "a refused shape reaches the device with no command"
@@ -4485,6 +4796,7 @@ fn a_failed_stop_between_the_attaches_ends_the_run_with_its_error_and_no_second_
     assert!(error.starts_with("unregister: "), "{error}");
     assert_eq!(steps.requests, [16], "no second attach");
     assert!(steps.builds.is_empty(), "no rebuild");
+    assert_no_run_line(&steps);
     assert!(
         steps.first.calls(Op::Unmap).is_empty(),
         "a failed stop leaves every storage mapping mapped"
@@ -4501,10 +4813,11 @@ fn cleanup_refused_between_the_attaches(
     let arena = arena_with(platform, Some(reservation_limits()), &EBS).expect("the soak's arena");
     let grant = (QUEUE_ENTRIES, 131_072);
     let mut steps = Steps::new(address, &[grant, grant], &log);
-    let error = attached_from(&mut steps, (storage, arena))
+    let error = attached_from(&mut steps, (EBS, storage, arena))
         .expect_err("a cleanup that failed between the attaches ends the run");
     assert_eq!(steps.requests, [16], "no second attach");
     assert!(steps.builds.is_empty(), "no rebuild");
+    assert_no_run_line(&steps);
     assert!(!scripted_attached(address));
     (error, steps)
 }
@@ -4594,6 +4907,29 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
     }
     drop(steps);
     assert!(free(), "the steps' end released the device lock");
+}
+
+#[test]
+fn the_shipped_steps_name_the_first_shape_that_the_recorded_kind_expects() {
+    use crate::storage::device::recorded_serving_attach;
+    let setup = recorded_serving_attach("0000:5c:1c.0");
+    let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+    let expected = [
+        (DeviceKind::Ebs, (16, 262_144)),
+        (DeviceKind::Hdd, (16, 262_144)),
+        (DeviceKind::Nvme, (24, 131_072)),
+    ];
+    let recorded = expected.map(|(kind, _)| NvmeBinding {
+        kind,
+        ..nvme.clone()
+    });
+    let mut steps = shipped(&setup, &nvme);
+    for (binding, (kind, members)) in recorded.iter().zip(expected) {
+        steps.nvme = binding;
+        let first = steps.first_shape();
+        assert_eq!((first.table_depth, first.buffer_bytes), members, "{kind}");
+        assert_eq!(first, selected(first.buffer_bytes), "{kind}");
+    }
 }
 
 #[test]
@@ -4692,6 +5028,7 @@ fn a_device_whose_atomic_unit_exceeds_its_command_ends_the_run_at_the_volume_att
         )
     );
     assert_eq!(steps.requests, [16, 24]);
+    assert_no_run_line(&steps);
     assert_unmapped_in_reverse(&steps.builds[0].1);
     assert!(!scripted_attached(ADDRESS));
 }
@@ -4731,6 +5068,39 @@ fn the_shipped_attach_names_the_metadata_read_that_failed_and_leaves_no_controll
         0,
         "the registration counts no device"
     );
+}
+
+/// `written` writes `line` and retries `flush` on `WouldBlock` while `patience` remains.
+fn written<W: std::io::Write + ?Sized>(
+    receipt: &mut W,
+    line: &str,
+    patience: Duration,
+) -> std::io::Result<()> {
+    writeln!(receipt, "{line}")?;
+    let begun = std::time::Instant::now();
+    loop {
+        match receipt.flush() {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if begun.elapsed() > patience {
+                    return Err(std::io::ErrorKind::TimedOut.into());
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            flushed => return flushed,
+        }
+    }
+}
+
+impl super::bound::Concluding for Vec<u8> {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
+        written(self, line, patience)
+    }
+}
+
+impl<W: super::bound::Concluding + ?Sized> super::bound::Concluding for &mut W {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
+        (**self).conclude(line, patience)
+    }
 }
 
 #[test]
@@ -4822,7 +5192,7 @@ fn a_run_refused_at_an_attach_or_its_identity_comparison_spends_no_attempt_and_o
                 let line = |session| format!("{{\"tenure_session\": {session}}}");
                 let outcome = super::bound::attach_and_bump(
                     &env,
-                    (storage, serving_arena()),
+                    (EBS, storage, serving_arena()),
                     &mut steps,
                     PATIENT,
                     (serving(), prepared, &mut client, line),
@@ -4858,7 +5228,7 @@ fn a_bump_that_fails_behind_the_attach_ends_the_run_behind_the_proven_stop_with_
     const FAILED: &str = "soak store: the scripted bump fails";
     let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 262_144)]);
     steps.watched = true;
-    let outcome = attached_with(&mut steps, (storage, serving_arena()), || {
+    let outcome = attached_with(&mut steps, (EBS, storage, serving_arena()), || {
         Err(FAILED.to_owned())
     });
     assert_eq!(

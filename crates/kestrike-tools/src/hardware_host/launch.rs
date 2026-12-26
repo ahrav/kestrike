@@ -348,26 +348,25 @@ fn source_bytes<S: Read>(
 }
 
 /// The facts of a mappings file whose bytes are `data`, recorded under `path`, as [`mappings_facts`]
-/// states them.
+/// states them. The scan for the format stops at its line, and one walk of the fields keeps the
+/// functions, the first volume and the first address as it meets them: beside `data` and its
+/// decoded text, what the call holds grows with the functions and with no other line.
 pub(crate) fn facts(path: &OsStr, data: &[u8]) -> Object {
     let text = String::from_utf8_lossy(data);
     let version = text
         .lines()
         .find_map(|line| line.strip_prefix("format="))
         .map(Text::from);
-    let pairs: Vec<(&str, &str)> = fields(&text).collect();
-    let mut functions: Vec<Text> = pairs
-        .iter()
-        .filter(|(key, _)| ["nvme.bdf", "eni.bdf"].contains(key))
-        .map(|(_, value)| Text::from(*value))
-        .collect();
+    let (mut functions, mut volume, mut address) = (Vec::new(), None, None);
+    for (key, value) in fields(&text) {
+        match key {
+            "nvme.bdf" | "eni.bdf" => functions.push(Text::from(value)),
+            "nvme.volume" if volume.is_none() => volume = Some(Text::from(value)),
+            "eni.ipv4" if address.is_none() => address = Some(Text::from(value)),
+            _ => {}
+        }
+    }
     functions.sort();
-    let first = |name: &str| {
-        pairs
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| Text::from(*value))
-    };
     let or_null = |value: Option<Text>| value.map_or(Value::Null, Value::String);
     let mut facts = Object::new();
     facts.insert("path", Value::String(Text::from_os(path)));
@@ -377,8 +376,8 @@ pub(crate) fn facts(path: &OsStr, data: &[u8]) -> Object {
         "functions",
         Value::Array(functions.into_iter().map(Value::String).collect()),
     );
-    facts.insert("volume", or_null(first("nvme.volume")));
-    facts.insert("address", or_null(first("eni.ipv4")));
+    facts.insert("volume", or_null(volume));
+    facts.insert("address", or_null(address));
     facts
 }
 

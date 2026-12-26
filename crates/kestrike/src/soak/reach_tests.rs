@@ -1372,36 +1372,47 @@ fn a_store_unavailable_for_the_closed_read_bound_ends_the_run_unrenewed() {
 #[test]
 fn a_close_behind_one_closed_read_fails_the_run_unrenewed_with_that_read_s_count_and_store_class() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
-    let (state, mut lock) = scratch("reach-unrenewed-at-close");
-    let device = media(MEDIA);
-    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
-        let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
-        assert!(scene.until(400, live));
-        shard_mode(lock, 0o644);
-        scene.now.set(PERIOD);
-        scene.step();
-        shard_mode(lock, 0o600);
+    for interrupted in [false, true] {
+        let (state, mut lock) = scratch("reach-unrenewed-at-close");
+        let device = media(MEDIA);
+        let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+            let live = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Live;
+            assert!(scene.until(400, live));
+            shard_mode(lock, 0o644);
+            scene.now.set(PERIOD);
+            scene.step();
+            shard_mode(lock, 0o600);
+            assert_eq!(
+                scene.soak.failure(),
+                None,
+                "premise: one closed read is below the bound"
+            );
+            assert!(
+                scene.soak.paused(),
+                "premise: the record window reads closed"
+            );
+            if interrupted {
+                scene.soak.interrupt();
+            }
+        })
+        .unwrap();
+        drop(lock);
+        remove(&state);
+        let class = crate::failover::report::StoreClass::from(
+            &crate::storage::store::StoreError::Unavailable,
+        );
+        let unrenewed = Some(SoakFailure::Unrenewed {
+            reads: 1,
+            store: Some(class),
+        });
+        assert_eq!(run.failure, unrenewed, "interrupted={interrupted}: {run:?}");
+        assert!(names_failure(&run.line, unrenewed), "{run:?}");
         assert_eq!(
-            scene.soak.failure(),
-            None,
-            "premise: one closed read is below the bound"
+            run.line.contains("\"replaced\": \"Interrupted\""),
+            interrupted,
+            "a SIGTERM ahead of the close is the replaced failure: {run:?}"
         );
-        assert!(
-            scene.soak.paused(),
-            "premise: the record window reads closed"
-        );
-    })
-    .unwrap();
-    drop(lock);
-    remove(&state);
-    let class =
-        crate::failover::report::StoreClass::from(&crate::storage::store::StoreError::Unavailable);
-    let unrenewed = Some(SoakFailure::Unrenewed {
-        reads: 1,
-        store: Some(class),
-    });
-    assert_eq!(run.failure, unrenewed, "{run:?}");
-    assert!(names_failure(&run.line, unrenewed), "{run:?}");
+    }
 }
 
 #[test]
@@ -4298,38 +4309,51 @@ fn a_failure_that_stands_on_its_own_keeps_its_name_behind_a_withdrawal_and_stays
 }
 
 #[test]
-fn a_run_that_never_served_keeps_a_refused_operation_s_name_behind_a_withdrawal_and_ends_never_serving()
+fn a_run_that_never_served_keeps_a_refused_operation_s_name_behind_a_withdrawal_and_ends_on_the_close_s_lost_authority()
  {
     use crate::storage::gate_fixture::{arena_with, attach_reserving};
-    let (storage, _) = fixture();
-    let arena = arena_with(16, 8);
-    let standby = crate::storage::ServingAuthority::fixture_standby();
-    let (volume, control, _registry) = attach_reserving(&storage, &arena, standby);
-    let reader = storage.register().unwrap();
-    let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
-    soak.device = Some(control);
-    for _ in 0..16 {
-        let _ = soak.step();
+    for recorded in [false, true] {
+        let (storage, _) = fixture();
+        let arena = arena_with(16, 8);
+        let standby = crate::storage::ServingAuthority::fixture_standby();
+        let (volume, control, _registry) = attach_reserving(&storage, &arena, standby);
+        let reader = storage.register().unwrap();
+        let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
+        soak.device = Some(control);
+        for _ in 0..16 {
+            let _ = soak.step();
+        }
+        assert_eq!(
+            (soak.witnesses().served, soak.failure()),
+            (false, None),
+            "premise: the authority never served"
+        );
+        let event = crate::failover::serving::Event::Withdraw(Cause::Planned);
+        let _ = soak.volume.authority_event(event);
+        assert_eq!(
+            soak.volume.authority_withdrawal(),
+            Some(Cause::Planned),
+            "premise: the authority holds a withdrawal"
+        );
+        let refused = SoakFailure::Read {
+            key: 2,
+            status: crate::storage::ReadStatus::Quiesced,
+        };
+        if recorded {
+            soak.fail(refused);
+            assert_eq!(soak.failure(), Some(refused));
+        }
+        let ended = soak.close();
+        let lost = SoakFailure::Metadata {
+            outcome: MetadataOutcome::Unfenced(crate::storage::GateRefusal::AuthorityLost),
+        };
+        assert_eq!(
+            (ended.failure, ended.replaced),
+            (Some(lost), recorded.then_some(refused)),
+            "recorded={recorded}: the close's refusal at the gate is the run's with and without a recorded \
+             failure that a volume that never served explains"
+        );
     }
-    assert_eq!(
-        (soak.witnesses().served, soak.failure()),
-        (false, None),
-        "premise: the authority never served"
-    );
-    let event = crate::failover::serving::Event::Withdraw(Cause::Planned);
-    let _ = soak.volume.authority_event(event);
-    assert_eq!(
-        soak.volume.authority_withdrawal(),
-        Some(Cause::Planned),
-        "premise: the authority holds a withdrawal"
-    );
-    let refused = SoakFailure::Read {
-        key: 2,
-        status: crate::storage::ReadStatus::Quiesced,
-    };
-    soak.fail(refused);
-    assert_eq!(soak.failure(), Some(refused));
-    assert_eq!(soak.close().failure, Some(SoakFailure::NeverServing));
 }
 
 /// `AGE_FILL` supplies the open fill's age for the turn. `advance` records `SoakFailure::Fill` when the fill's age
@@ -5489,7 +5513,8 @@ fn on_the_report_basis_another_holder_s_report_at_the_first_poll_behind_serving_
         let failure = soak.close().failure;
         (failure, printed(failure))
     };
-    let keep = "kestrike-soak: remedy: keep the receipt and the volume as they stand";
+    let keep = "kestrike-soak: remedy: keep the receipt, the file of its name with .partial behind it where one \
+                stands, and the volume as they stand";
     let (failure, lines) = ended(false);
     assert_eq!(
         failure,

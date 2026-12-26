@@ -1389,9 +1389,11 @@ impl<'r> Rule<'r> {
     /// reading stays the baseline: on the first report of a writer boot, where a sequence gap stands directly
     /// ahead of the reading, where that report arrives behind the reading, and for a monitor whose first report of
     /// the writer boot carries the reading.
-    /// A limit: the two shipped rows that read such a count carry no `where` filter and no guard, and no case pins
-    /// the exception under either. A record that a filter or a guard sets aside still stands as the report ahead,
-    /// while its reading is not held, so such a row could count from zero a count the monitor received.
+    /// A limit: the validator refuses a `delta` row with a `where` filter or with a completeness guard
+    /// (`validate_missing`) and admits one with a guard on another field. The two shipped `delta` rows that read
+    /// such a count carry no guard, and no case pins the exception under one. A record that such a guard sets
+    /// aside still stands as the report ahead, while its reading is not held, so a row under one could count from
+    /// zero a count the monitor received.
     fn unseen(&self, scope: &Value, ahead: Option<&Tenures>) -> bool {
         let reset = PINNED[self.source].counters.get(self.signal);
         let counts = reset.is_some_and(|at| at == "tenure");
