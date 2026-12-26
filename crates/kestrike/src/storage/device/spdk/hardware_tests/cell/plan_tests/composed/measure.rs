@@ -102,8 +102,9 @@ cell-composed
 holds one line for the run (form, run, kind, seed, workload_sha256, retired_units, reserve_units, low_units,
 attach_budget_bytes), each replace and invalidation as a row of the samples' form, and behind a phase's rows
 one line for the phase: open, the index of its open among the record's opens; rows; issued and ended by word;
-refused by cause; history; absent, the acknowledged invalidations of keys the storage held no entry for;
-restarted; evicted, the evictions of the phase's storage; writes_failed, the payload write commands that a
+refused by cause; history; held and absent, the acknowledged invalidations of keys whose lookup at the row's
+preparation took a lease and of keys the storage held no entry for, which leave out an acknowledged
+invalidation whose lookup ended in another error; restarted; evicted, the evictions of the phase's storage; writes_failed, the payload write commands that a
 poll of the phase's loop applied as failed, which counts no write refused at its submit and no failed
 publication; maintained, the calls and their microseconds by
 result; and elapsed_us, the phase's span in the samples, null where the phase's loop was cut or the samples

@@ -448,7 +448,8 @@ fn a_replace_is_a_fill_of_version_two_or_more_and_each_refusal_is_counted_by_its
         .collect();
     assert_eq!(causes, [("publication", 1), ("revoked", 1)]);
     assert_eq!(ran.tally.issued, [1, 3, 2, 2]);
-    assert_eq!((ran.tally.history, ran.tally.absent), (0, 2));
+    let looked = (ran.tally.held, ran.tally.absent);
+    assert_eq!((ran.tally.history, looked), (0, (0, 2)));
 }
 
 #[test]
@@ -486,7 +487,8 @@ fn an_invalidation_of_an_absent_key_counts_as_absent_where_it_is_acknowledged_al
     );
     assert_eq!(ran.tally.issued, [0, 0, 4, 0]);
     assert_eq!(
-        ran.tally.absent, 1,
+        (ran.tally.held, ran.tally.absent),
+        (0, 1),
         "the storage holds none of the four keys, and one invalidation is acknowledged"
     );
 }
@@ -681,6 +683,26 @@ fn a_refused_invalidation_whose_second_lookup_ends_closed_counts_as_that_lookup(
         "a lookup that ends closed shows neither a held key nor an absent one"
     );
     assert_eq!((closed.tally.history, closed.tally.absent), (0, 0));
+}
+
+#[test]
+fn an_acknowledged_invalidation_whose_lookup_fails_counts_as_neither_held_nor_absent() {
+    let rows = [row(Op::Invalidate, 1, 1)];
+    let answers: [(u64, &[Answer]); 1] = [(1, &[Answer::Later(1, Outcome::Acked)])];
+    let acked = |ran: &Looped| ran.tally.ended[Word::Invalidate as usize][2];
+    let open = looped(&rows, &answers, false);
+    assert_eq!(
+        (acked(&open), open.tally.held, open.tally.absent),
+        (1, 0, 1),
+        "the control: the storage holds no key 1, and its lookup ends missing"
+    );
+    let closed = over(&rows, &answers, false, None, true);
+    assert_eq!(closed.ran.as_ref().err(), None);
+    assert_eq!(
+        (acked(&closed), closed.tally.held, closed.tally.absent),
+        (1, 0, 0),
+        "a lookup that ends closed shows neither a held key nor an absent one"
+    );
 }
 
 #[test]
@@ -939,17 +961,21 @@ fn an_invalidation_counts_as_absent_by_the_lookup_taken_at_its_own_preparation()
         Step::Start(invalidate(4)),
         Step::Drain,
     ];
-    let phases: [(&[Step], u64, &str); 4] = [
-        (&filled_behind_the_preparation, 1, "the key was absent"),
-        (&present, 0, "the storage holds the key"),
-        (&gone, 1, "the first invalidation removed the key"),
-        (&prepared_for_another_key, 0, "the lookup of key 6"),
+    let phases: [(&[Step], (u64, u64), &str); 4] = [
+        (&filled_behind_the_preparation, (0, 1), "the key was absent"),
+        (&present, (1, 0), "the storage holds the key"),
+        (&gone, (0, 1), "the first invalidation removed the key"),
+        (
+            &prepared_for_another_key,
+            (1, 0),
+            "the lookup of key 4 at the start, behind the preparation's of key 6",
+        ),
     ];
     let ran = volume(&phases.map(|(steps, ..)| steps));
-    for (phase, (_, absent, why)) in ran.iter().zip(phases) {
+    for (phase, (_, looked, why)) in ran.iter().zip(phases) {
         let unacked = |(_, outcome): &&(u64, Outcome)| *outcome != Outcome::Acked;
         assert_eq!(phase.ended.iter().find(unacked), None, "{why}");
         assert_eq!(phase.tally.issued[Word::Invalidate as usize], 1, "{why}");
-        assert_eq!(phase.tally.absent, absent, "{why}");
+        assert_eq!((phase.tally.held, phase.tally.absent), looked, "{why}");
     }
 }

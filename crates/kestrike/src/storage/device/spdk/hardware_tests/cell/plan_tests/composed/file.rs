@@ -127,6 +127,7 @@ impl Lines {
             "ended": by_word(&ended),
             "refused": tally.refused,
             "history": tally.history,
+            "held": tally.held,
             "absent": tally.absent,
             "restarted": tally.restarted,
             "evicted": phased.evicted,

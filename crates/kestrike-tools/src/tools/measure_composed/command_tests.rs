@@ -71,7 +71,7 @@ const NOT_FULL: &str = "the run is no run of a full volume and enters no row: ";
 const UNEVICTED: &str = "load, steady and saturation evicted nothing";
 const UNREPLACED: &str = "steady acknowledged no replace";
 const UNINVALIDATED: &str = "steady acknowledged no invalidation of a held key";
-const RESTART_REPLACES: &str = "\"replace\":{\"acked\":0,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":5}},\"evicted\":0,\"history\":9";
+const RESTART_REPLACES: &str = "\"replace\":{\"acked\":0,\"error\":0,\"hit\":0,\"mismatched\":0,\"miss\":0,\"refused\":5}},\"evicted\":0,\"held\":0,\"history\":9";
 
 #[test]
 fn the_golden_run_s_files_judge_to_the_lines_of_the_present_judge_for_its_samples() {
@@ -541,8 +541,8 @@ fn the_judge_holds_both_files_to_the_digests_of_the_composed_file_s_last_line() 
         Err(unsealed.to_owned())
     );
     let upper = by_the_cell.replace(
-        "\"composed_sha256\":\"a0971d9d",
-        "\"composed_sha256\":\"A0971D9D",
+        "\"composed_sha256\":\"57be633b",
+        "\"composed_sha256\":\"57BE633B",
     );
     assert_ne!(upper, by_the_cell);
     assert_eq!(judge(&files.samples, &upper), Err(unsealed.to_owned()));
@@ -700,17 +700,28 @@ fn a_run_short_of_the_full_volume_condition_is_named_ahead_of_the_other_notes_an
     for (line, phase) in [(20, "restart"), (21, "refill")] {
         assert_eq!(with(evicting(line)), whole, "an eviction of {phase}");
     }
-    let absent = |keys: u64| {
-        let absent = format!("\"absent\":{keys}");
-        with(lined(&evicting(2), 10, "\"absent\":0", &absent))
+    let looked = |held: u64, absent: u64| {
+        let line = lined(&evicting(2), 10, "\"held\":3", &format!("\"held\":{held}"));
+        with(lined(
+            &line,
+            10,
+            "\"absent\":0",
+            &format!("\"absent\":{absent}"),
+        ))
     };
+    for (absent, what) in [(3, "an absent key"), (0, "a key whose lookup failed")] {
+        assert_eq!(
+            looked(0, absent).notes.first(),
+            Some(&format!("{NOT_FULL}{UNINVALIDATED}")),
+            "each of steady's three acknowledged invalidations is of {what}"
+        );
+    }
     assert_eq!(
-        absent(3).notes.first(),
-        Some(&format!("{NOT_FULL}{UNINVALIDATED}")),
-        "each of steady's three acknowledged invalidations is of an absent key"
+        looked(1, 0).notes,
+        others,
+        "one of the three is of a held key"
     );
-    assert_eq!(absent(2).notes, others, "one of the three is of a held key");
-    let unheld = with(lined(&files.composed, 10, "\"absent\":0", "\"absent\":3"));
+    let unheld = with(lined(&files.composed, 10, "\"held\":3", "\"held\":0"));
     assert_eq!(
         unheld.notes.first(),
         Some(&format!("{NOT_FULL}{UNEVICTED}; {UNINVALIDATED}"))
@@ -731,7 +742,8 @@ fn a_run_short_of_the_full_volume_condition_is_named_ahead_of_the_other_notes_an
         ..member
     };
     assert_eq!(short_of_full(&phases, &no_replaces), [""; 0]);
-    phases[1].absent = phases[1].ended[2][ACKED];
+    assert_eq!((phases[1].held, phases[1].absent), (3, 0));
+    phases[1].held = 0;
     assert_eq!(
         short_of_full(&phases, &member),
         [UNREPLACED, UNINVALIDATED],
@@ -1107,11 +1119,25 @@ fn a_refill_at_its_cap_a_saturation_short_of_its_span_and_other_opens_or_absent_
         composed,
         ..files()
     };
-    let absent = lined(&whole.composed, 20, "\"absent\":1", "\"absent\":2");
-    assert_eq!(
-        composed(absent).refusal(),
-        "the composed file counts more absent keys in phase restart than acknowledged invalidations"
-    );
+    for (line, phase, from, to) in [
+        (20, "restart", "\"absent\":1", "\"absent\":2"),
+        (20, "restart", "\"held\":0", "\"held\":1"),
+        (10, "steady", "\"held\":3", "\"held\":4"),
+        (
+            10,
+            "steady",
+            "\"absent\":0",
+            "\"absent\":18446744073709551613",
+        ),
+    ] {
+        assert_eq!(
+            composed(lined(&whole.composed, line, from, to)).refusal(),
+            format!(
+                "the composed file counts more held and absent keys in phase {phase} than acknowledged invalidations"
+            ),
+            "{to}: steady acknowledges 3 invalidations and holds the keys of all 3, and the restart acknowledges 1, of an absent key"
+        );
+    }
     let revoked = "the composed file counts more revoked writes in phase steady than its refused fills and replaces, or one in a phase that replays no invalidation";
     let two = "[5690166,5691250,5693500,\"replace\",2,4096,\"acked\"]";
     let refused = changed(&whole.composed, two, &two.replace("acked", "refused"));

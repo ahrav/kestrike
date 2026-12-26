@@ -46,7 +46,7 @@ refuses a phase that issued other counts of rows than it ended, whose refusals b
 otherwise than its refused rows and its restarted fills, or whose elapsed_us is another span than the samples
 file holds for it, and an invalidate or replace row in load, saturation or refill. It refuses restarted fills
 outside the load, a load that issued another count of fills than the population or ended one unacknowledged,
-more absent keys than acknowledged invalidations, more revoked writes than a phase's refused fills and
+more held and absent keys together than acknowledged invalidations, more revoked writes than a phase's refused fills and
 replaces or one outside steady and restart, a refill that ends at or behind refill_cap_s from its
 command, a saturation that ends ahead of saturation_s from its begin, other opens than 0, 0, 0, 1 and 2 for
 the five phases, a row of a word whose share is 0, and a row's size of a class whose weight is 0. It refuses a samples file
@@ -59,8 +59,10 @@ acknowledged fill or replace of their key ended ahead of, the span's seconds whe
 count of such replaces on standard error. Where a phase counts failed payload write commands beside fills or replaces that count as
 revoked, it names both counts on standard error. A run is a run of a full volume where load, steady or
 saturation evicted an object and steady acknowledged a replace and an invalidation of a held key, each for a
-word whose share is above 0; for a run short of that, judge prints the lines all the same and names on
-standard error what the run is short of.
+word whose share is above 0. A phase line counts as held the acknowledged invalidations whose lookup at the
+row's preparation took a lease, and as absent those whose lookup ended missing or expired; one whose lookup
+ended in another error is in neither count and shows no held key. For a run short of that, judge prints the
+lines all the same and names on standard error what the run is short of.
 A workload or targets file is read up to 1 MiB, a samples file up to 8 GiB and a composed file up to 2 GiB,
 of which each line holds at most 65536 bytes. tape writes its lines as it draws them, and judge writes its
 lines once it has read its files.
@@ -131,8 +133,8 @@ fn short_of_full(phases: &[Phase], member: &Member) -> Vec<&'static str> {
     if member.replace_share.0 > 0 && acked(3) == 0 {
         short.push("steady acknowledged no replace");
     }
-    let absent = steady.map_or(0, |phase| phase.absent);
-    if member.invalidate_share.0 > 0 && acked(2).saturating_sub(absent) == 0 {
+    let held = steady.map_or(0, |phase| phase.held);
+    if member.invalidate_share.0 > 0 && held == 0 {
         short.push("steady acknowledged no invalidation of a held key");
     }
     short
@@ -259,9 +261,10 @@ pub fn judged(
                 "holds a closed load that issued another count of fills than the population, or that ended one of them unacknowledged",
             );
         }
-        if phase.absent > ended[2][ACKED] {
+        let looked = phase.held.checked_add(phase.absent);
+        if looked.is_none_or(|keys| keys > ended[2][ACKED]) {
             return stated(&format!(
-                "counts more absent keys in phase {word} than acknowledged invalidations"
+                "counts more held and absent keys in phase {word} than acknowledged invalidations"
             ));
         }
         let replays = matches!(phase.name, PhaseName::Steady | PhaseName::Restart);
