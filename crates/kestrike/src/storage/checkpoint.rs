@@ -1541,6 +1541,8 @@ fn planted_unknown() -> bool {
 /// read's from its issue until the read completes.
 pub const WINDOWS: usize = 2 * READ_DEPTH;
 
+const LOST_WINDOWS: u64 = 1;
+
 /// The reader of the one slot the store names and of its ancestry's suffix blocks, whose [`decode`](Self::decode) runs
 /// on the recovery helpers.
 pub struct SlotReader {
@@ -1564,6 +1566,7 @@ pub struct SlotReader {
     blocks: Vec<(DeviceRange, u64)>,
     budget: Option<u32>,
     splits: Vec<Split>,
+    lost: u64,
 }
 
 struct Split {
@@ -1744,6 +1747,7 @@ impl SlotReader {
             blocks: Vec::new(),
             budget: None,
             splits: Vec::new(),
+            lost: 0,
         })
     }
 
@@ -1862,19 +1866,33 @@ impl SlotReader {
             Ended::Read(_) | Ended::Failed => UnitRead::Unread,
             Ended::Unreadable => UnitRead::Due(failures + 1),
         };
-        if split.units[place] == UnitRead::Unread {
-            let due = |unit: &&mut UnitRead| matches!(unit, UnitRead::Due(_));
-            (split.units.iter_mut().filter(due)).for_each(|unit| *unit = UnitRead::Unread);
-        }
         self.settled(at)
     }
 
     fn settled(&mut self, at: usize) -> Option<Work> {
-        let budget = self.budget.unwrap_or(0);
+        let cap = LOST_WINDOWS * (self.read_len / IO_UNIT as u64);
         let split = &mut self.splits[at];
-        let spent =
-            |unit: &&mut UnitRead| matches!(unit, UnitRead::Due(failures) if *failures >= budget);
-        (split.units.iter_mut().filter(spent)).for_each(|unit| *unit = UnitRead::Lost);
+        for unit in &mut split.units {
+            let spent =
+                |budget: u32| matches!(unit, UnitRead::Due(failures) if *failures >= budget);
+            if self.budget.is_some_and(spent) {
+                let lost = self.lost < cap;
+                self.lost += u64::from(lost);
+                *unit = match lost {
+                    true => UnitRead::Lost,
+                    false => UnitRead::Unread,
+                };
+            }
+        }
+        let holds = split.units.contains(&UnitRead::Unread)
+            || (split.first == 0 && split.units[0] == UnitRead::Lost);
+        if holds {
+            self.budget = None;
+        }
+        if self.budget.is_none() {
+            let due = |unit: &&mut UnitRead| matches!(unit, UnitRead::Due(_));
+            (split.units.iter_mut().filter(due)).for_each(|unit| *unit = UnitRead::Unread);
+        }
         let open = |unit: &UnitRead| matches!(unit, UnitRead::Due(_) | UnitRead::Outstanding(_));
         if split.units.iter().any(open) {
             return None;
@@ -1970,11 +1988,19 @@ impl SlotReader {
             return self.unit_ended(at, place, ended);
         }
         match ended {
-            Ended::Read(bytes) => Some(self.decode.window(first, count, bytes)),
+            Ended::Read(bytes) => {
+                if bytes.len() < count as usize * UNIT_LEN {
+                    self.budget = None;
+                }
+                Some(self.decode.window(first, count, bytes))
+            }
             Ended::Unreadable if self.budget.is_some() && !self.decode.rereads(first, count) => {
                 self.split(first, count)
             }
-            Ended::Failed | Ended::Unreadable => Some(self.decode.window(first, count, Vec::new())),
+            Ended::Failed | Ended::Unreadable => {
+                self.budget = None;
+                Some(self.decode.window(first, count, Vec::new()))
+            }
         }
     }
 

@@ -5807,6 +5807,60 @@ fn unit_reads_of_a_split_window_are_issued_while_a_suffix_reread_waits_for_a_win
     }
 }
 
+fn unit_reads_that_fail(reader: &mut SlotReader) -> usize {
+    let mut reads = 0;
+    while let Some(range) = reader.next_read() {
+        assert_eq!(range.byte_len() as usize, IO_UNIT, "a read of one unit");
+        reads += 1;
+        let job = reader.unreadable(range);
+        settle(reader.decode(), job);
+    }
+    reads
+}
+
+#[test]
+fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_alone() {
+    let (entries, layout, ck, _) = two_windows();
+    let retries = 4;
+    let reader = || two_window_reader(&layout, ck, entries.len()).reading_units(retries);
+    let all: Vec<u32> = (0..ck.units).collect();
+
+    let mut unread = reader();
+    let (first, second) = (unread.next_read().unwrap(), unread.next_read().unwrap());
+    unread.fail_read(first);
+    let job = unread.unreadable(second);
+    assert!(
+        job.is_some(),
+        "behind an unread unit a slot read that ends in an unrecovered read error is not split"
+    );
+    settle(unread.decode(), job);
+    assert_eq!(unit_reads_that_fail(&mut unread), 0);
+    let slot = unread.load();
+    assert!(!slot.installable() && slot.lost.is_empty());
+    assert_eq!(slot.damage.expect("the unread units").unread, all);
+
+    let mut counts = reader();
+    let (first, second) = (counts.next_read().unwrap(), counts.next_read().unwrap());
+    assert!(
+        counts.unreadable(first).is_none(),
+        "the first window splits"
+    );
+    assert_eq!(
+        unit_reads_that_fail(&mut counts),
+        1 + retries as usize,
+        "unit 0 takes its budget of reads, and no other unit of the window is read behind its loss"
+    );
+    let job = counts.unreadable(second);
+    assert!(
+        job.is_some(),
+        "behind the loss of unit 0 a slot read that ends in an unrecovered read error is not split"
+    );
+    settle(counts.decode(), job);
+    let slot = counts.load();
+    assert!(!slot.installable() && slot.lost.is_empty());
+    assert_eq!(slot.damage.expect("the unread units").unread, all);
+}
+
 /// A matching capture number identifies a pass only within its shard and session.
 #[test]
 fn a_publish_under_the_same_counters_proof_of_another_tenure_refuses() {
