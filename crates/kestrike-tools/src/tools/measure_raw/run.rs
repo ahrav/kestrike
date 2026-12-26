@@ -327,7 +327,9 @@ the command requires cell-record
 to hold the file it wrote, moves it to cell-record.withdrawn and removes it there where it is
 still that file. Whatever that removal returns, it removes its own file at cell-record.tmp the
 same way. Behind both removals it syncs the directory, says that the installed entry is removed
-again, and exits 1. Where a removal or that sync fails in turn, or the withdrawal stops ahead of
+again, and exits 1. Where the removal of cell-record.tmp alone fails, it says that the installed
+entry is removed again and names cell-record.tmp as not removed. Where the removal of
+cell-record or that sync fails in turn, or the withdrawal stops ahead of
 that sync, it says that cell-record may stand, and it names cell-record.tmp where that file's
 removal failed. Where the unlink of cell-record.withdrawn fails, it syncs the directory behind
 the move, and the name it says may stand is cell-record.withdrawn. Where that sync fails in

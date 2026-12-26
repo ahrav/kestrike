@@ -1258,7 +1258,7 @@ fn refusal_marker_blocks_delayed_unknown_bump_rerun_and_post_fb_restart() {
                 Check::Persist(AdmissionError::Retained)
             }
         );
-        let rerun_request = again.retirement(tests::holder().volume);
+        let rerun_request = again.retirement(shard(), tests::holder().volume);
         assert_eq!(rerun_request.is_some(), !post_fb);
         if !post_fb {
             assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 1);
@@ -1277,7 +1277,7 @@ fn refusal_marker_blocks_delayed_unknown_bump_rerun_and_post_fb_restart() {
             .unwrap();
         assert_eq!(current.value().attempts, 1);
         assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 2);
-        let request = refused.retirement(tests::holder().volume).unwrap();
+        let request = refused.retirement(shard(), tests::holder().volume).unwrap();
         assert!(request.admit(current.value()).is_ok());
         if let Some(rerun_request) = rerun_request {
             assert!(
@@ -1625,7 +1625,7 @@ fn a_failed_retention_whose_removal_also_fails_keeps_the_local_record_and_the_re
         ),
         (false, Ok(tests::local_record()))
     );
-    let request = refused.retirement(tests::holder().volume).unwrap();
+    let request = refused.retirement(shard(), tests::holder().volume).unwrap();
     let read = |store: &crate::storage::store::sim::Shared| {
         let record = client(store).read::<ShardRecord>(Key::Shard(shard()));
         *record.unwrap().value()
