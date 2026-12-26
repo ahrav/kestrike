@@ -1232,6 +1232,13 @@ fn damage_behind_a_kill_zeroes_the_blocks_above_the_store_s_end_and_names_the_ke
         assert!(unchanged && cut.laid.record(1).is_none(), "change {at}");
     }
     std::fs::write(&instant, line(&cut.hold)).unwrap();
+    // An entry at the record's staging name refuses the run ahead of its trace, and so ahead of its first block.
+    let staging = cut.laid.cycle.dir().join("cell-damage.1.tmp");
+    std::fs::write(&staging, "").unwrap();
+    assert_eq!(cut.damage(&volume), none(), "a staged entry");
+    let unchanged = cut.laid.bytes(&volume) == ahead;
+    assert!(unchanged && cut.laid.record(1).is_none(), "a staged entry");
+    std::fs::remove_file(&staging).unwrap();
     let (exit, out) = cut.damage(&volume);
     let record = cut.laid.record(1).expect("the damage record");
     let stands = format!("\nDAMAGE {}\n", line(&record).trim_end());
