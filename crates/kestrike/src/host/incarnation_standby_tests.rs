@@ -916,6 +916,17 @@ fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
     );
 }
 
+#[test]
+fn a_standby_s_bring_up_is_handed_no_exit_label_and_a_restart_s_and_a_fresh_one_s_keep_theirs() {
+    use super::super::handed_label;
+    let target = Target::of(&shard_now(&World::fenced().store));
+    let held = Some(Label::Held);
+    assert_eq!(handed_label(Role::Standby { target }, held), None);
+    assert_eq!(handed_label(Role::Restart, held), held);
+    assert_eq!(handed_label(Role::Fresh, held), held);
+    assert_eq!(handed_label(Role::Restart, None), None);
+}
+
 /// FALLBACK-PAIRED on the standby's arm. Through the driver a standby's takeover over the warm volume whose
 /// suffix block fails its check ends its bring-up held on the refused warm load, as a restart's does, and the
 /// driver hands its one fallback the checkpoint the takeover's warm source named: the one clear commits behind
@@ -2089,4 +2100,29 @@ fn serving_inputs_refused_from_the_inputs_alone_end_a_nominated_standby_beside_a
             });
         }
     }
+}
+
+#[test]
+fn a_takeover_whose_warm_plan_passes_the_budget_clears_the_checkpoint_once() {
+    use super::envelope::{Open, UNFIT, cleared, least};
+    let (cold, warm) = (least(linked, Open::Unfit), least(linked, Open::Warm));
+    let budget = cold + (warm - cold) / 2;
+    let world = World::standby();
+    fence_owner(&world.store);
+    let link = Link::default();
+    let witness = witness_of(&world.store);
+    let mut deliver = || {
+        let _ = link.inbox.deliver(Inbound::Nominate(witness));
+    };
+    let drive = Drive {
+        budget,
+        ..nominated(&mut deliver)
+    };
+    let taken = incarnation(&world, &link, drive);
+    assert_eq!(open_lines(&taken), [UNFIT]);
+    let ending = taken.ending.expect("a takeover's tenure ends at the stop");
+    let held = matches!(ending.exit, Exit::Held { recovery } if recovery.attempts == 5);
+    assert!(held && cleared(&ending), "{:?}", ending.exit);
+    let record = shard_now(&world.store);
+    assert_eq!((record.owner, record.checkpoint), (c_host(), None));
 }

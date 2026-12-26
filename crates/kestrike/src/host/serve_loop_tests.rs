@@ -40,6 +40,9 @@ use crate::storage::{
 
 /// The microseconds one round lasts.
 pub(crate) const ROUND_US: u64 = 100;
+thread_local! {
+    pub(crate) static ROUND_CAP: Cell<u64> = const { Cell::new(20_000) };
+}
 /// The network end of the stage's client, and the end of its owner.
 pub(crate) const CLIENT_END: usize = 0;
 pub(crate) const OWNER_END: usize = 1;
@@ -153,7 +156,7 @@ impl Rounds<'_> {
     /// Runs one round and returns its time, the owner's next poll time.
     pub(crate) fn round(&self) -> u64 {
         let turn = self.turn.get();
-        assert!(turn < 20_000, "the tenure never ended");
+        assert!(turn < ROUND_CAP.with(Cell::get), "the tenure never ended");
         ROUND_START.with(|observer| {
             if let Some(observer) = observer.borrow_mut().as_mut() {
                 observer(turn, &self.control);
@@ -225,7 +228,7 @@ impl Rounds<'_> {
     }
 
     /// The lines `serve` wrote to its record sink so far.
-    fn lines(&self) -> Vec<String> {
+    pub(crate) fn lines(&self) -> Vec<String> {
         let record = String::from_utf8(self.record.borrow().clone()).unwrap();
         record.lines().map(str::to_owned).collect()
     }
@@ -927,9 +930,10 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             "no fill was submitted by the first hit"
         );
         let warm = report.warm;
-        let counts: [(&str, u64); 10] = [
+        let counts: [(&str, u64); 11] = [
             ("installed", warm.installed),
             ("omitted", warm.omitted),
+            ("expired", warm.expired),
             ("failed-units", warm.failed_units.into()),
             ("unread-units", warm.unread_units.into()),
             ("suffix-damage", warm.suffix_damage.into()),

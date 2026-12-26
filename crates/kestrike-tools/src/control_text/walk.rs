@@ -428,13 +428,19 @@ fn unread(source: &Path, words: String) -> PathError {
     PathError::new(source, io::Error::new(io::ErrorKind::InvalidData, words))
 }
 
-fn interpreter_runs_on(text: &str) -> bool {
+pub(super) fn interpreter_runs_on(text: &str) -> bool {
     if !interpreted(text) {
         return false;
     }
     let line = shebang_end(text);
     let mut ahead = lexemes(text).into_iter();
     ahead.any(|(_, start, end)| start < line && line < end)
+}
+
+pub(super) fn run_on(source: &Path) -> PathError {
+    let words = "the file's interpreter line opens a comment or a literal that ends below it, \
+                 and the compiler reads the file without that line";
+    unread(source, words.to_owned())
 }
 
 fn names_path(inner: &str) -> bool {
@@ -740,9 +746,7 @@ fn walked(
             ));
         }
         if listing && opens_file && interpreter_runs_on(&body) {
-            let words = "the file's interpreter line opens a comment or a literal that ends \
-                         below it, and the compiler reads the file without that line";
-            return Err(unread(&source, words.to_owned()));
+            return Err(run_on(&source));
         }
         if listing && names.is_empty() && body.contains("/*") {
             let unclosed = |item: &(Lexeme, usize, usize)| item.0 == Lexeme::Unclosed;
