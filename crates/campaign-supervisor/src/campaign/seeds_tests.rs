@@ -4849,9 +4849,17 @@ fn a_resume_holds_a_row_whose_catch_or_miss_the_listing_s_class_cannot_earn() {
     let plan = plan(&case, 1);
     std::fs::create_dir_all(plan.root.join("manifests")).unwrap();
     let pins = pins('b');
-    let listing = with_histories(4);
+    let upload = "profile: upload class=live";
+    let listed = histories_listed(4);
+    let (head, tail) = listed
+        .split_once(upload)
+        .expect("the listing's upload line");
+    let (line, _) = tail.split_once('\n').expect("the line's end");
+    let planted = format!("profile: planted class=control{line}\n");
+    let listing = Listing::parse(&format!("{head}{planted}{upload}{tail}")).unwrap();
     let histories = histories_of(&listing).unwrap();
-    let bind = |stored| bound(&plan, &pins, &listing, (&[], &histories), stored);
+    let controls = [word("planted")];
+    let bind = |stored| bound(&plan, &pins, &listing, (&controls, &histories), stored);
     let bound = serde_json::to_value(bind(None).unwrap().0).unwrap();
     let checkpoint = plan.root.join("sweep.json");
     for (profile, count) in [
@@ -4886,10 +4894,16 @@ fn a_resume_holds_a_row_whose_catch_or_miss_the_listing_s_class_cannot_earn() {
     for member in ["next", "runs", "caught", "missed"] {
         row.insert(member.to_owned(), 1.into());
     }
+    let row = declared["profiles"]["planted"].as_object_mut().unwrap();
+    for member in ["next", "runs", "caught", "missed"] {
+        row.insert(member.to_owned(), 1.into());
+    }
     let bytes = serde_json::to_vec(&declared).unwrap();
     crate::store::replace_host(&checkpoint, &bytes).unwrap();
     let rebound = bind(stored(&plan, &pins.build).unwrap()).unwrap().0;
     assert_eq!(rebound.profiles["h1-get-stale"].caught, 1);
+    let control = &rebound.profiles["planted"];
+    assert_eq!((control.caught, control.missed), (1, 1));
 }
 
 #[test]
@@ -5890,6 +5904,10 @@ fn one_batch_in_sixteen_runs_a_control_and_one_a_history() {
 /// `h1-get-unheld` an unsuccessful ending. At version 4 the listing
 /// declares the failure of the last two.
 fn with_histories(capabilities: u32) -> Listing {
+    Listing::parse(&histories_listed(capabilities)).unwrap()
+}
+
+fn histories_listed(capabilities: u32) -> String {
     let upload = "profile: upload class=live support=implemented campaign=unqualified \
                   held=bytes=1,every=1,pending=1,records=1,ring=1,turns=1\n";
     let history = |name: &str, expected: &str| {
@@ -5914,7 +5932,7 @@ fn with_histories(capabilities: u32) -> Listing {
         text.push_str("fails: h1-get-stale violation 2 a stale hit\n");
         text.push_str("fails: h1-get-unheld unsuccessful old read held\n");
     }
-    Listing::parse(&text).unwrap()
+    text
 }
 
 /// A sweep runs every listed history it can judge, in the listing's
