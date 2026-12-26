@@ -11,6 +11,10 @@ use std::sync::atomic::Ordering::Relaxed;
 #[path = "resolve_tests.rs"]
 mod tests;
 
+/// The failure of a corpus whose dead module routes did not hold within
+/// its rounds.
+const UNSETTLED: &str = "dead module routes did not stabilize";
+
 #[derive(Default, Debug)]
 pub(in super::super) struct Report {
     pub(in super::super) rules: BTreeSet<String>,
@@ -43,15 +47,44 @@ pub(in super::super) struct Corpus {
 
 impl Corpus {
     pub(in super::super) fn new(input: &[(String, String)], prune: bool) -> Self {
+        let scanned = || input.iter().filter(|(path, _)| !sources::excluded(path));
+        let mut definitions = index::Definitions::new();
+        for (_, text) in scanned() {
+            index::definitions(text, &mut definitions);
+        }
+        loop {
+            let mut grew = false;
+            let names: Vec<String> = definitions.keys().cloned().collect();
+            for name in names {
+                let reached: Vec<String> = definitions[&name]
+                    .iter()
+                    .filter_map(|word| definitions.get(word))
+                    .flatten()
+                    .cloned()
+                    .collect();
+                let words = definitions.entry(name).or_default();
+                let held = words.len();
+                words.extend(reached);
+                grew |= words.len() > held;
+            }
+            if !grew {
+                break;
+            }
+        }
+        let definitions = std::sync::Arc::new(definitions);
+        let files = scanned()
+            .map(|(path, text)| index::parse(path, text, &definitions))
+            .collect();
+        Self::of(files, input, prune)
+    }
+
+    /// The corpus of `files`, the parse of each source of `input` that the
+    /// corpus filter keeps, in `input`'s order.
+    pub(super) fn of(mut files: Vec<File>, input: &[(String, String)], prune: bool) -> Self {
         let omitted: BTreeSet<&str> = input
             .iter()
             .map(|(path, _)| path.as_str())
             .filter(|path| sources::excluded(path))
-            .collect();
-        let mut files: Vec<_> = input
-            .iter()
-            .filter(|(path, _)| !omitted.contains(path.as_str()))
-            .map(|(path, text)| index::parse(path, text))
             .collect();
         let possible = files
             .iter()
@@ -119,7 +152,7 @@ impl Corpus {
                 break (map.labels, map.inactive, map.roots, errors);
             }
             if rounds > files.len() {
-                errors.push("dead module routes did not stabilize".into());
+                errors.push(UNSETTLED.into());
                 break (map.labels, map.inactive, map.roots, errors);
             }
             dead = next;
@@ -321,6 +354,12 @@ impl Corpus {
             corpus.prune();
         }
         corpus
+    }
+
+    /// Whether the dead module routes held within the rounds of the read,
+    /// so that each file the corpus drops as dead is proved dead.
+    pub(super) fn settled(&self) -> bool {
+        !self.module_errors.iter().any(|error| error == UNSETTLED)
     }
 
     /// Files whose chains end at separate crate roots name separate items.

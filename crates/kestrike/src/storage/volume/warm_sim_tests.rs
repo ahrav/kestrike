@@ -45,13 +45,14 @@ use super::super::helpers::PARK;
 pub(in crate::storage::volume) use super::suffix_sim_tests::first_write;
 pub(in crate::storage::volume) use super::tests::tick;
 use super::tests::{live, units};
-pub(crate) use super::{HOLD_SKIPS_RESTORE, REFUSE_ABSENT, RETAIN_ABSENT};
+pub(crate) use super::{HOLD_SKIPS_RESTORE, KEPT_PAIRS_ALONE, REFUSE_ABSENT, RETAIN_ABSENT};
 use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, b_host, b_pair, c_host, c_pair, designate, fence_owner, stored_b,
-    stored_c, takeover_of, with_c, with_c_and_b,
+    Card, a_holds_c_registered, b_host, b_pair, c_host, c_pair, d_host, designate,
+    designate_fresh_host, fence_owner, fence_page_zero, stored_b, stored_c, takeover_of, with_c,
+    with_c_and_b,
 };
 use crate::storage::budget::WorkBudget;
 use crate::storage::store::sim::Shared;
@@ -410,6 +411,10 @@ pub(crate) fn tenure_a_untrusted(
     untrusted: u8,
     content: impl Fn(u8) -> Vec<u8>,
 ) -> TenureA {
+    assert!(
+        (1..=count).contains(&untrusted),
+        "object {untrusted} is none of the tenure's {count} objects"
+    );
     let session = predecessor_session();
     tenure_on(
         media(MEDIA),
@@ -421,6 +426,14 @@ pub(crate) fn tenure_a_untrusted(
         Some(untrusted),
     )
     .0
+}
+
+const EVERY: u8 = 0;
+
+pub(crate) fn tenure_a_unpaired(count: u8, content: impl Fn(u8) -> Vec<u8>) -> TenureA {
+    let session = predecessor_session();
+    let store = media(MEDIA);
+    tenure_on(store, shard(), session, count, content, None, Some(EVERY)).0
 }
 
 /// [`tenure_a_with`] for `shard`: the checkpoint and its unit identities name `shard`.
@@ -514,7 +527,9 @@ fn tenure_on(
     let wrote = session.get();
     let authority = crate::storage::ServingAuthority::fixture_under(session).laid_out(layout());
     let (clock, readings) = ScriptedClock::with_script();
-    readings.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
+    if untrusted != Some(EVERY) {
+        readings.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
+    }
     let (mut volume, control) = super::super::super::volume_fixture::attach_under_clock(
         &storage, &buffers, &store, authority, clock,
     )
@@ -525,7 +540,7 @@ fn tenure_on(
     for n in (1..=count).filter(|&n| Some(n) != untrusted) {
         publish_object(&storage, &mut dev, n, &content(n));
     }
-    if let Some(n) = untrusted {
+    if let Some(n) = untrusted.filter(|&n| n != EVERY) {
         use super::super::super::portable::{Reading, Untrusted};
         assert!(
             count > 1,
@@ -1918,12 +1933,19 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
         (crate::failover::restart::Check::Deposed, None),
         "the predecessor's restart requests no replacement"
     );
-    designate(&records, Some(b_host()));
-    let mut card_b = Card::new(b_pair(), &reservation);
+    fence_page_zero(&records);
+    let fresh = designate_fresh_host(&records);
+    let registered = registrant(fresh.pair(), 4, false);
+    reservation.borrow_mut().entries.push(registered);
+    let mut card_d = Card::new(fresh.pair(), &reservation);
     takeover(
         &records,
         &store,
-        (b_host(), &mut card_b, &stored_b()),
+        (
+            d_host(),
+            &mut card_d,
+            &restart_tests::Stored(Ok(fresh.clone())),
+        ),
         |storage, volume, control| {
             load(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
@@ -1937,7 +1959,7 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
         },
     );
     assert_eq!(
-        card_b.log,
+        card_d.log,
         restart_tests::FULL,
         "the named standby preempts the superseded holder"
     );
@@ -1948,7 +1970,7 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
         .filter(|e| e.holder)
         .map(|e| e.pair)
         .collect();
-    assert_eq!(holders, [b_pair()]);
+    assert_eq!(holders, [fresh.pair()]);
     assert_eq!(
         manifest(&records),
         before,

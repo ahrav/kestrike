@@ -3181,12 +3181,8 @@ fn the_duties_keep_whether_their_host_gate_requires_the_granted_shape() {
 }
 
 #[test]
-fn a_roll_cap_or_a_request_intake_with_no_composition_of_the_next_start_refuses_the_duties() {
-    for mask in [
-        [false, true, false, false],
-        [false, false, true, false],
-        [true; 4],
-    ] {
+fn a_request_intake_with_no_composition_of_the_next_start_refuses_the_duties() {
+    for mask in [[false, false, true, false], [true; 4]] {
         let uncomposed = Serving {
             next_start: None,
             ..builder(mask)
@@ -3197,11 +3193,17 @@ fn a_roll_cap_or_a_request_intake_with_no_composition_of_the_next_start_refuses_
             "{mask:?}: {refused:?}"
         );
     }
-    let unplanned = Serving {
-        next_start: None,
-        ..builder([true, false, false, true])
-    };
-    assert!(build(unplanned, &mut EngineBudget::unlimited()).is_ok());
+    // A roll cap builds with `next_start: None`: the request intake alone requires `next_start`.
+    for mask in [[true, false, false, true], [true, true, false, true]] {
+        let unplanned = Serving {
+            next_start: None,
+            ..builder(mask)
+        };
+        let composes = build_at(unplanned, &mut EngineBudget::unlimited(), 0, |duties| {
+            (duties.builders()[1], duties.composes())
+        });
+        assert_eq!(composes, Ok((mask[1], false)), "{mask:?}");
+    }
 }
 
 /// Control of [`four_builders`]: duties built with the roll cap dropped fail the rule on the roll cap's row.
@@ -8745,7 +8747,7 @@ fn a_gate_reads_no_handled_exit_from_a_tenure_withdrawn_to_a_no_holder_hold_unde
             retry: 0,
         };
         let mut gate = Gate::new(fixture::bounds());
-        gate.rebuild([action], [], [], None, zone.now_us).unwrap();
+        gate.rebuild([action], [], None, zone.now_us).unwrap();
         zone.later(1);
         let mut view = zone.observation();
         let owner = view.hosts.iter_mut().find(|fact| fact.host == own);

@@ -2,7 +2,9 @@
 //! obligations they are judged against, and verdicts that satisfy a gate
 //! only as `Pass` with every declared obligation activated.
 //! `preservation` judges a passing history's retained sets for the stronger
-//! claim that every member was served or lies on a damaged unit.
+//! claim that every member was served or lies on a damaged unit, or that its
+//! load refused the whole cut, its tenure made no use of the cut, and a
+//! recorded fault names a journal block the load read.
 //! `ownership` judges one volume's ownership steps, which are separate from the
 //! history rows, and returns a pass or a `Restart` violation or a malformed
 //! verdict; its verdicts pass through no ledger and activate no obligation.
@@ -61,6 +63,7 @@ mod ownership_tests;
 mod qualified_tests;
 mod reach_guard_tests;
 mod recovery_tests;
+mod refused_load_tests;
 mod tenure_golden;
 mod vocabulary_tests;
 

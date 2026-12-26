@@ -142,7 +142,6 @@ pub(super) fn shape() -> Shape {
         concurrency: 4,
         record: None,
         cpus: None,
-        composition: None,
     }
 }
 
@@ -1211,7 +1210,6 @@ fn a_layout_laid_at_a_width_of_two_carries_a_wider_tenure_only_where_twice_the_k
         concurrency: 1,
         record: None,
         cpus: None,
-        composition: None,
     };
     let laid = |keys, width| {
         let shape = keyed(keys);
@@ -1371,7 +1369,6 @@ fn device<'a, 'l>(
         cycle: 1,
         bytes: shape().bytes,
         depth: 8,
-        budget: super::super::cell::owner::ENGINE_BUDGET,
         unstopped: false,
         io: None,
         started: Vec::new(),
@@ -6391,7 +6388,7 @@ fn a_page_the_store_rolls_back_behind_the_vetting_step_s_read_is_a_regression_to
     );
     assert_eq!(
         (tenured.open, tenured.code.as_str()),
-        (Opened::Refused, "Exit::Rerun"),
+        (Opened::Refused, "Exit::Rerun Unactivated"),
         "{tenured:?}"
     );
     let reason = tenured.reason.as_deref().unwrap_or_default();
@@ -7988,7 +7985,7 @@ fn a_fallback_that_unwinds_ahead_of_its_commit_or_after_it_ends_unknown_with_one
             (
                 Opened::Refused,
                 "LoadRefusal::StaleWrite cause=Saved",
-                Some("Exit::Rerun"),
+                Some("Exit::Rerun Unwound"),
                 &Stopped::Clean,
                 1
             ),

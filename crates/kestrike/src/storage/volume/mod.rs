@@ -102,6 +102,9 @@ mod label_tests;
 pub(crate) use fence::gated;
 #[cfg(test)]
 mod fenced_invalidation_tests;
+mod following;
+#[cfg(test)]
+mod following_tests;
 #[cfg(test)]
 mod gate_command_wait_tests;
 #[cfg(any(test, feature = "measure"))]
