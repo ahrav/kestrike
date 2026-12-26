@@ -137,6 +137,8 @@ pub(super) struct State<'s, 'm> {
     draining: Option<RequestId>,
     /// The number of GETs [`share_left_two`] cancelled and retired.
     drained: u32,
+    /// The wire slot of the GET [`share_left_two`] last retired, until the owner's binding of it cleared.
+    unbinding: Option<u16>,
     /// The owner's GET refusals for request pressure, by cause, when the tiny boundary issued its GET past the share.
     pub(super) probed: super::super::serve::PressureRefusals,
     fill: Option<WritableFill<'s, 'm, TestPlatform>>,
@@ -2815,23 +2817,33 @@ fn released_unreclaimed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// cancels each once the device holds its read and retires it. The owner's
 /// record of each drains with its held read and stays charged to the peer,
 /// and the client can issue the next GET. The function returns `false`
-/// until the owner counts each cancelled GET as draining. The caller's
-/// script holds reads from before the first call until its release step.
+/// until the owner ended each cancelled GET's wire identity: the wire slot
+/// the GET held is bound to no request. It reads no census, so the charge
+/// a caller's judgment compares forms no part of its setup: an owner that
+/// reports a draining record short reaches that judgment with the reads
+/// held. The caller's script holds reads from before the first call until
+/// its release step.
 fn share_left_two(world: &mut Mixed<'_, '_, '_>, client: usize, now: u64) -> bool {
     let peer = PeerId(u16::try_from(client).expect("a client index"));
     if let Some(id) = world.history.draining {
         if world.history.held.len() <= world.history.drained as usize {
             return false;
         }
+        let wire = world.scene.clients[client].get_wire(id);
         world.scene.clients[client].cancel(id);
         if !world.scene.clients[client].retire(id) {
             return false;
         }
         world.history.draining = None;
         world.history.drained += 1;
+        world.history.unbinding = wire.map(|wire| RequestId::from_wire(wire).slot());
     }
-    if world.scene.owner.peer_census(peer).draining < world.history.drained {
-        return false;
+    if let Some(slot) = world.history.unbinding {
+        let bound = world.scene.owner.request_slot(peer, slot);
+        if bound.is_some_and(|slot| slot.active.is_some()) {
+            return false;
+        }
+        world.history.unbinding = None;
     }
     if world.history.drained + 2 == world.plan.peer_share() {
         return true;

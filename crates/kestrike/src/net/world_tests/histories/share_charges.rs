@@ -14,8 +14,10 @@
 //!   client issued the third GET, and the device still holds the peer's reads at the judgment. The first
 //!   reads no census, which is the value the judgment compares: the share was full when the peer's client
 //!   holds both of its GETs undecided and the device holds a pending read for each record the owner
-//!   charges. The history then releases the reads and waits until every GET of the
-//!   peer was decided.
+//!   charges. The step `saturate` reads none either: it waits for the device's hold of each cancelled GET's
+//!   read and for the owner's wire binding of that GET to clear, so an owner that reports a draining record
+//!   short still reaches the judgment, with every read held. The history then releases the reads and waits
+//!   until every GET of the peer was decided.
 //! - `sc1-get-share-held-full`: the same steps without the fault. It issues no GET past
 //!   the share, so the same judgment finds the peer charged its two draining records and its two held GETs.
 //!
