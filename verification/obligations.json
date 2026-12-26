@@ -29477,7 +29477,8 @@
         "failover::zone_loop::tests::fence_waits::no_further_mark_lands_while_a_marked_host_of_the_set_lists_again",
         "failover::zone_loop::tests::fence_waits::a_live_host_behind_the_owner_s_mark_alarms_fence_at_the_bound_though_the_standby_reports_no_more",
         "failover::zone_loop::tests::unserved_end::with_two_hosts_a_fence_end_inside_the_transfer_leaves_the_shard_down_and_pages_at_the_unserved_bound",
-        "failover::zone_loop::tests::unserved_end::a_pair_cap_beside_an_owner_that_does_not_serve_ends_nothing_and_pages_at_the_unserved_bound"
+        "failover::zone_loop::tests::unserved_end::a_pair_cap_beside_an_owner_that_does_not_serve_ends_nothing_and_pages_at_the_unserved_bound",
+        "failover::zone_loop::tests::reclaim::an_end_that_writes_nothing_returns_one_write_and_no_second"
       ],
       "controls": [
         {

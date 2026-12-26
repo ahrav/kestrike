@@ -49,6 +49,7 @@
 //!   version field is damaged reads `Unsupported`, a root slot whose read failed reads `SlotUnreadable`, beside a
 //!   whole root of another version included, and a slot that fails its identity reads `Unloadable`; each holds,
 //!   since none shows the format.
+//!   `short_of_live` gives a withdrawn authority's flip request precedence over the root's outcome: `Exit::Retire(flip)`.
 //! - ONE-ARENA: the volume attaches over the arena the tenure's fencer built its table over, the one whose memory
 //!   the recovered driver registered.
 //! - ONE-EXIT, NoPredecessorEffectAfterFB: [`serve`] ends its tenure through one [`Exit`], then closes the owner
@@ -315,6 +316,11 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// - `MetadataOutcome::ForeignFormat` under any other standing authority parks as [`Exit::Retire`] at the tenure's
 ///   `(g, owner, E)` (STORED-FORMAT-RETIRES);
 /// - every other end is [`Exit::Held`] at that tenure.
+///
+/// When `records` is `None` and `owner.window_basis()` is `Some(Basis::Record)`, `turn_up` returns
+/// `Rising::Short(Exit::Fault(NO_STORE_HANDLE.to_owned()))` before calling `owner.poll(now)`.
+/// When `records.read(owner, now)` returns `Err(error)` and `error != StoreError::Unavailable`, `turn_up` returns
+/// `Rising::Short(Exit::Fault(..))` whose text is the `Debug` form of `StoreClass::from(&error)`.
 ///
 /// A turn that unwinds ends [`Rerun::Unwound`] with the owner in builds whose panics unwind; [`Volume::attach`] and
 /// [`Owner::start`] take the driver by value and run outside that boundary. The start-up contains the drop of
@@ -1211,6 +1217,7 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ///   cause named a later tenure. Under this row and the row before it, a `Deposed` verdict with no later tenure
 ///   named finds no exit here, and the tenure's duties rerun it ([`Rerun::Withdrawn`]);
 /// - a withdrawal for a planned exit (`Cause::Planned`), open or closed, reruns ([`Rerun::Planned`]);
+/// - `ended` returns [`Exit::Fault`] for a `Cause::HolderVolume` withdrawal, for a holder of another volume;
 ///
 /// `ended` inlines into its caller.
 #[inline(always)]

@@ -6191,6 +6191,39 @@ fn the_authority_rule_refuses_a_state_directory_whose_owner_reads_as_the_overflo
 }
 
 #[test]
+fn the_authority_rule_refuses_an_ancestor_whose_owner_reads_as_the_overflow_user_id() {
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let root = fs::symlink_metadata("/").unwrap();
+    assert_eq!(
+        root.uid(),
+        0,
+        "the premise: root owns /, an ancestor of the state directory"
+    );
+    if owner == 0 {
+        super::fixture::not_run(
+            "under root the state directory's own owner reads as the overflow user ID 0, so the walk of its ancestors decides nothing",
+        );
+        return;
+    }
+    let judged = |overflow: u32| {
+        let _overflow =
+            super::fixture::StandInOverflow::holding(&setup.root, &format!("{overflow}\n"));
+        (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+        )
+    };
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        [judged(u32::MAX), judged(0)],
+        [(Ok(owner), Ok(owner)), (refused, refused)],
+        "(authority_directory, check_authority_directory) of a state directory of another user than root, with \
+         the overflow user ID no file carries, then with 0, the owner of / above it"
+    );
+}
+
+#[test]
 fn a_fresh_attach_refuses_an_unread_and_a_malformed_overflow_user_id_as_overflow_user() {
     use super::fixture::StandInOverflow;
     use crate::native::{Environment, registration_tests};

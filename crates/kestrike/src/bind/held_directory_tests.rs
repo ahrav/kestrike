@@ -892,6 +892,13 @@ fn a_name_replaced_between_the_pin_and_the_placed_reopen_is_read_as_the_pinned_e
     a_replaced_name_reads_as_the_pin(HeldDirectory::regular_placed);
 }
 
+#[test]
+fn a_path_replaced_between_the_pin_and_the_reopen_is_read_as_the_pinned_entry_alone() {
+    a_replaced_name_reads_as_the_pin(|held, name, write| {
+        HeldDirectory::regular_at(&held.anchored().join(name), write)
+    });
+}
+
 fn a_replaced_name_reads_as_the_pin(open: Open) {
     use std::io::Read;
 
@@ -912,6 +919,7 @@ fn a_replaced_name_reads_as_the_pin(open: Open) {
         let new_opened = super::fixture::data_opened(&other, || {
             opened = Some(open(&held, OsStr::new("record"), false));
         });
+        let renamed = PINNED.take().is_none();
         let read = opened
             .unwrap()
             .map_err(|error| error.kind())
@@ -920,9 +928,9 @@ fn a_replaced_name_reads_as_the_pin(open: Open) {
                 file.read_to_end(&mut bytes).unwrap();
                 bytes
             });
-        let named = fs::read(&record).unwrap();
+        let named = super::host::Host::bytes_of(&record, 64);
         fs::remove_dir_all(&dir).unwrap();
-        seen.push((pinned_fifo, read, new_opened, named));
+        seen.push((pinned_fifo, read, new_opened, renamed, named));
     }
     assert_eq!(
         seen,
@@ -931,16 +939,19 @@ fn a_replaced_name_reads_as_the_pin(open: Open) {
                 true,
                 Err(ErrorKind::InvalidData),
                 false,
-                b"the new file".to_vec()
+                true,
+                Some(b"the new file".to_vec())
             ),
             (
                 false,
                 Ok(b"the pinned file".to_vec()),
                 false,
-                b"the new file".to_vec()
+                true,
+                Some(b"the new file".to_vec())
             ),
         ],
-        "(a FIFO was pinned, the read, a data open of the new file, the bytes under the name behind the read)"
+        "(a FIFO was pinned, the read, a data open of the new file, the rename ran behind the pin, the bytes of a \
+         regular file under the name behind the read)"
     );
 }
 
@@ -1086,5 +1097,31 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
             ("socket", false, false, all(Err("InvalidData"), false)),
         ],
         "(the entry, a write open, a data open of the entry, each reader's answer)"
+    );
+}
+
+#[test]
+fn a_path_descriptor_holds_o_path_and_the_final_link_itself_under_o_nofollow() {
+    use std::os::fd::AsRawFd;
+
+    use super::held_directory::path_descriptor;
+    let dir = scratch("path-descriptor");
+    std::os::unix::fs::symlink(&dir, dir.join("link")).unwrap();
+    let held = |opened: std::io::Result<fs::File>| {
+        opened.map_err(|error| error.raw_os_error()).map(|file| {
+            // SAFETY: `F_GETFL` takes no argument and reads the status flags of a descriptor this test owns.
+            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            let link = file.metadata().unwrap().file_type().is_symlink();
+            (flags & libc::O_PATH != 0, link)
+        })
+    };
+    let directory = held(path_descriptor(&dir, libc::O_DIRECTORY));
+    let link = held(path_descriptor(&dir.join("link"), libc::O_NOFOLLOW));
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        (directory, link),
+        (Ok((true, false)), Ok((true, true))),
+        "(the descriptor's status flags hold `O_PATH`, it holds a symbolic link) for [a directory under \
+         `O_DIRECTORY`, a link to it under `O_NOFOLLOW`]: an open that lost `O_PATH` fails on the link with `ELOOP`"
     );
 }
