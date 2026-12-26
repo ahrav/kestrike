@@ -34,6 +34,17 @@ pub fn protected_reference(digest: &Text) -> Text {
     )
 }
 
+/// The return value of [`measured_line`] starts with `MEASURED_LINE`.
+pub const MEASURED_LINE: &str = "- measured archives_sha256 ";
+
+pub fn measured_line(digest: &Text) -> Text {
+    text!(
+        MEASURED_LINE,
+        digest,
+        ": the SHA-256 of the install's archive rows"
+    )
+}
+
 /// `measured` is the expected SHA-256 of the archive-rows file at `path`.
 #[derive(Clone, Debug)]
 pub struct ArchiveRows {
@@ -253,6 +264,10 @@ pub fn reference_rows(reference: &Text, rows: &ArchiveRows) -> Result<Option<Tex
     let digest = archive_rows(&rows.path, &rows.measured)?;
     let named = reference_rows_digest(reference)?;
     bound_rows(named.as_ref(), reference, Some((&rows.path, digest)))
+}
+
+pub fn measured_rows(rows: &ArchiveRows) -> Result<Text, Refusal> {
+    archive_rows(&rows.path, &rows.measured).map(|digest| measured_line(&digest))
 }
 
 fn named(variable: Option<&Text>) -> Value {

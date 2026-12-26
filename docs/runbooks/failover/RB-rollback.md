@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 90 |
+| Revision | 91 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the earlier artifact's declared shard record read range, or a build that declares writes of receipt format 2 while receipt format 2 lies outside the earlier artifact's declared receipt read range, or step 1 reads a shard record stored in a format that lies outside that range, or either of step 1's lists shows a build that declares writes of shard record format 5, 6 or 7 while the earlier artifact's declared row for the shard record reads below 7, or step 1's list of the builds that attached a device of the zone shows a possible writer of recovery block version `0x8005`, an entry whose kind reads unknown among them, while `0x8005` lies outside the earlier artifact's declared recovery block read range, or a retained shard record is stored in a format that lies outside the earlier artifact's declared shard record read range, or in a format that lies outside its declared shard record write range while `{approver}` has accepted no park list that holds the record's shard, or a shard record's format cannot be read, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where a wave of the rollback's release is installed, or a `Rollback` or a `Start` of that release sent earlier has no decision read and can still install one, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past [RB-wave](RB-wave.md) step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Rollback` for a later color waits for an escalation's answer past that step's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3); or the gate holds the wave `Held` with `incompatible` on a host that owns a shard of the accepted park list, and the procedure ends with that host on its build and its shards serving, the rollout partial, and the host, the shard and its stored format recorded and escalated (step 1); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -212,15 +212,15 @@ production build makes a `StandbyGate` on this tree (`StandbyGate::qualified` is
 `StandbyGate::lab` under the lab cfg `kestrike_lab` alone, which no shipped binary is built with), so no
 production caller reaches the create yet.
 
-A build of this revision seals the reconciler status in schema 6 (`report::status::SCHEMA`). The status is no
+A build of this revision seals the reconciler status in schema 7 (`report::status::SCHEMA`). The status is no
 family of the gate's comparison and no row of a build's format set: the reconciler seals each status whole at its
 tick, no build of the fleet reads one, and its reader is the operators' evaluator, built from the status contract
 of the build that seals it. That reader accepts its own schema alone and refuses a status of another by name. So
 a step of the status schema stops no rollback and no wave: the gate admits one, in either direction, between this
-build and a build that seals status schema 5 wherever it admits the format sets of the two, and step 1 compares
+build and a build that seals status schema 6 wherever it admits the format sets of the two, and step 1 compares
 no status. It refuses a build that declares another link version or another report schema than this build,
-whatever status the build seals. The status schema's steps from 1 to 2, from 2 to 3, from 3 to 4, from 4 to 5 and from 5 to 6 are
-recorded breaks, each with no reader of both sides, and their migration is the evaluator's: before the first
+whatever status the build seals. The status schema's steps from 1 to 2, from 2 to 3, from 3 to 4, from 4 to 5,
+from 5 to 6 and from 6 to 7 are recorded breaks, each with no reader of both sides, and their migration is the evaluator's: before the first
 start of a reconciler executable in a zone, the evaluator holds a reader for the schema that executable seals, built from
 the status contract of its build, with the alarm catalog of that build, which pins that contract, beside its
 reader for the schema the running service seals, and it keeps the
@@ -237,9 +237,11 @@ first start is the default of every such start, a zone whose running schema is u
 service and a zone's first reconciler start among them, and it is waived only where both schemas are read and
 equal, the executable's read from that executable. A waived check covers the reader alone: it reads no alarm
 catalog at an equal schema. The check gates the install of an executable and holds no start: a start behind a
-stop, a failure or a boot is no first start unless the same change placed another file at the unit's path, and
-where the evaluator holds no reader of the schema a run seals, `status-absent` fires and the service keeps
-running.
+stop, a failure or a boot is no first start unless the same change placed another file at the unit's path.
+Where the evaluator holds no reader of the schema a run seals, the service keeps running, and `status-absent`
+fires only for a writer and zone of which the evaluator accepted a status ahead of the silence. At a zone's
+first start with no reader the row stays quiet: its silence shows no reader, and the check ahead of the install
+is the one guard.
 [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
 makes that check its own and leaves the status row of an artifact built while the status was a family out of
 its comparison of a listed set with that artifact, so the format comparison record holds that row as left out

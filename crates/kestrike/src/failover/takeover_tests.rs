@@ -270,7 +270,15 @@ pub(crate) fn fence_among(
                 .mark_deposed(&gate, &witness, &[], &listings, timing, newest)
                 .unwrap();
         } else {
-            let ended = steps.detachable(&record, record.active, host, &[]).unwrap();
+            let ended = steps
+                .detachable(
+                    crate::failover::standbys::Zone(1),
+                    &record,
+                    record.active,
+                    host,
+                    &[],
+                )
+                .unwrap();
             steps
                 .release_attach(&gate, &record, &ended, &listings, timing, &[], || {
                     Ok(Vec::new())
@@ -1249,6 +1257,7 @@ fn two_successor_requests_yield_one_tenure() {
         vec![registrant(c_pair(), 2, true)]
     );
     let stale = Retirement::new(
+        shard(),
         volume_id(),
         Role::Active,
         Target::of(&shard_record()),
@@ -5835,7 +5844,13 @@ fn a_late_register_under_a_dropped_key_does_not_strand_the_takeover() {
         writer.replace(&read, dropped).unwrap();
         if gone {
             let witness = reconciler
-                .detachable(&shard_now(&store), volume_id(), b_host(), &[])
+                .detachable(
+                    crate::failover::standbys::Zone(1),
+                    &shard_now(&store),
+                    volume_id(),
+                    b_host(),
+                    &[],
+                )
                 .unwrap();
             let others: Vec<String> = [owner_host(), c_host()]
                 .map(|host| instance_of(host).as_str().to_owned())

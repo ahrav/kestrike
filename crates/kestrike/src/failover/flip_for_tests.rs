@@ -197,11 +197,18 @@ fn serve_on(
 }
 
 fn ordinary(target: Target) -> Retirement {
-    Retirement::new(first_volume(), Role::Active, target, Trigger::Activation).unwrap()
+    Retirement::new(
+        shard(),
+        first_volume(),
+        Role::Active,
+        target,
+        Trigger::Activation,
+    )
+    .unwrap()
 }
 
 fn recovering(target: Target) -> Retirement {
-    Retirement::recovering(first_volume(), target, Trigger::Activation).unwrap()
+    Retirement::recovering(shard(), first_volume(), target, Trigger::Activation).unwrap()
 }
 
 fn shard_now(store: &Shared) -> ShardRecord {
@@ -362,8 +369,14 @@ fn a_request_the_record_no_longer_admits_is_stale_with_no_write() {
         generation: ShardGeneration::new(exact.generation.get() + 1).unwrap(),
         ..exact
     };
-    let other_volume =
-        Retirement::new(spare_volume(), Role::Active, exact, Trigger::Activation).unwrap();
+    let other_volume = Retirement::new(
+        shard(),
+        spare_volume(),
+        Role::Active,
+        exact,
+        Trigger::Activation,
+    )
+    .unwrap();
     let cases: [(&str, Result<(), Stale>, Seen); 7] = [
         (
             "an ordinary request after the owner's bump from E = 0",
@@ -709,7 +722,14 @@ fn a_spare_that_changes_between_rounds_is_a_conflict() {
 #[test]
 fn a_request_for_the_spare_role_is_a_conflict_before_any_request() {
     let exact = Target::of(&shard_record(1));
-    let request = Retirement::new(spare_volume(), Role::Spare, exact, Trigger::Activation).unwrap();
+    let request = Retirement::new(
+        shard(),
+        spare_volume(),
+        Role::Spare,
+        exact,
+        Trigger::Activation,
+    )
+    .unwrap();
     let seen = serve(shard_record(1), |_| {}, &request, None);
     let holds = seen.admission == Ok(())
         && seen.ending == Ending::Conflict
