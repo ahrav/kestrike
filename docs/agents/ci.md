@@ -1679,8 +1679,9 @@ when the step's test selection or the nightly pin changes.
   judge refuses a target that lists no runnable test of a required module, so
   those three modules have the judge require a runnable test of each tree.
   Two of them, or the module above the three, leave the third tree to the
-  controls an entry names among its `tests`. The check compares the list whole, so the
-  modules stand in the order of `CELL_UNIT`, as those of the target's
+  controls an entry names among its `tests`. The check compares the witness
+  whole, its empty `tests` included, so the modules stand in the order of
+  `CELL_UNIT`, as those of the target's
   ordinary entry do; the order changes no judgment of the listing judge.
   The lane sets `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`:
   leak detection is off and earns no credit, and the sanitizer's allocator
@@ -1740,7 +1741,8 @@ when the step's test selection or the nightly pin changes.
   ten minutes or more. Each of the three runs ended with status 0 and gave
   the result of all six executables. They ran the lane's commands by hand;
   no run of the scheduled job on its runner class has ended with `cell_unit`
-  in it yet, and whether that class has the memory is open. The rule of
+  in it yet, and the 12 GiB service that this guide gives the lane is under
+  the readings of four of the five builds. The rule of
   ten times a run keeps the job's limit inside a day only while a run stays
   below about 107 minutes beside these builds; a run past that needs
   another rule. A build

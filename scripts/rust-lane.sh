@@ -1437,12 +1437,11 @@ loom() {
 
 ASAN_TARGET=x86_64-unknown-linux-gnu
 ASAN_RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"
-# The Cargo job count of each of the three sanitized build steps. A sanitized
-# compiler of a target that holds Kestrike's whole module tree peaks
-# near a runner's memory: with a four-CPU mask on an x86-64 host the process
-# tree of the `build` step peaked at 13066 MiB on four jobs, above a
-# runner's 12288 MiB, and at 11377 MiB on two.
-# verification/asan/measurement.json records the build at this count.
+# The Cargo job count of each of the five sanitized build steps. On 4 December
+# 2026, with a four-CPU mask on an x86-64 host, the process tree of the `build`
+# step peaked at 13066 MiB on four jobs and at 11377 MiB on two. The three runs
+# of verification/asan/measurement.json use two jobs, and four of their five
+# builds peak above 12288 MiB.
 ASAN_BUILD_JOBS=2
 ASAN_BUILD_MINUTES=83
 ASAN_LIST_MINUTES=2
