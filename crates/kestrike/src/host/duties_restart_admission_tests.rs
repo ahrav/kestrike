@@ -914,6 +914,34 @@ fn a_member_admitted_between_the_check_and_the_stop_resumes_the_restart_at_the_w
 }
 
 #[test]
+fn a_withdrawal_waits_for_a_count_that_a_held_pool_gate_delays_and_the_restart_runs_on() {
+    const HELD: u32 = 12;
+    let waited = Rc::new(Cell::new(0_u32));
+    let seen = Rc::clone(&waited);
+    let (left, kept) = under_serving_caps(|| {
+        with_cell(&super::GATE_SEALED, HELD, || {
+            composed(
+                restart_request,
+                vec![lowered_caps()],
+                &Rc::default(),
+                move |slot| {
+                    let duties = slot.as_ref().expect("the harness keeps its duties");
+                    if duties.roll_certify_held() {
+                        seen.set(seen.get() + 1);
+                    }
+                },
+            )
+        })
+    });
+    assert_eq!(bindings(), [Binding::Accept]);
+    assert_eq!(super::GATED_TURNS.get(), HELD, "turns under the pool gate");
+    assert!(waited.get() > 0, "the acknowledged certify waited");
+    assert_eq!(kept.refused.get(), Some(UNCOUNTED));
+    assert_eq!(left.resumed, None);
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+}
+
+#[test]
 fn a_count_on_a_serving_owner_issues_no_command_and_no_store_request() {
     use crate::storage::{Counted, MemberCount};
     let checked = Rc::new(Cell::new(0_u32));

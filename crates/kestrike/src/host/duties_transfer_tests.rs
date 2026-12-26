@@ -85,6 +85,10 @@ thread_local! {
     /// on the first turn where `due(duties)` returns true.
     static LARGE_FILL: Cell<Option<(Due, usize)>> = const { Cell::new(None) };
     static LARGE_FILLED: Cell<Option<bool>> = const { Cell::new(None) };
+    /// In each harness tenure, the first `GATE_SEALED` turns satisfying `duties.roll_sealed()` consume the gate
+    /// budget. The harness holds the pool gate only on those turns where `busy_turn` is false.
+    static GATE_SEALED: Cell<u32> = const { Cell::new(0) };
+    static GATED_TURNS: Cell<u32> = const { Cell::new(0) };
     /// The reclaim's end write of the target's attach, issued and not yet committed ([`Parking`]).
     static PARKED_END: std::cell::RefCell<Option<(crate::storage::store::Key, crate::storage::store::Write)>> =
         const { std::cell::RefCell::new(None) };
@@ -653,6 +657,7 @@ fn requested_with(
             let mut filling: super::tests::Filling<'_> = None;
             let mut filling_large: super::tests::Filling<'_> = None;
             LARGE_FILLED.set(None);
+            GATED_TURNS.set(0);
             let volume_clock = stage.clock.clone();
             let mut clocked = None;
             let (served, _) = stage.serve_until(
@@ -791,11 +796,16 @@ fn requested_with(
                         (busy.borrow().as_ref())
                             .is_some_and(|busy| busy.holds(duties.roll_sealed()))
                     });
-                    let exit = match busy_turn {
-                        true => storage
+                    let gated = duties.roll_sealed() && GATED_TURNS.get() < GATE_SEALED.get();
+                    if gated {
+                        GATED_TURNS.set(GATED_TURNS.get() + 1);
+                    }
+                    let exit = match (busy_turn, gated) {
+                        (true, _) => storage
                             .with_suffix(|_| duties.turn(owner, now))
                             .expect("the capture mutex"),
-                        false => duties.turn(owner, now),
+                        (false, true) => storage.with_pool_gate_held(|| duties.turn(owner, now)),
+                        (false, false) => duties.turn(owner, now),
                     };
                     let asked = duties.roll_seal_asked();
                     BUSY_SEAL.with(|busy| {
