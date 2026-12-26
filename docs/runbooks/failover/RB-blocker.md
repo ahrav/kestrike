@@ -2368,7 +2368,8 @@ positions are the root slots of every other layout and unit: the sealed layout's
 atomic layout's at bytes 0 and `u` for each unit `u` of 4,096, 8,192, 12,288 and 16,384 bytes (`elsewhere` in
 `storage/recovery/root.rs`). A position is ruled out by its returned framing bytes, or its slot is verified once
 its whole bytes have been returned. The first read or slot that ends the open is the last, and no format, reset
-or warm load treats an outstanding position as clear. In the labeled atomic warm check a nominal slot that the
+or warm load treats an outstanding position as clear. Under a committed label a root of another format ID at such a
+position ends the open only behind the last one, so the label's own root at a later position ends it `format-mismatch`. In the labeled atomic warm check a nominal slot that the
 nominal decode refuses for its version or its recorded layout, beside a valid root of the label's ID, is judged on
 its whole nominal block ahead of the other positions' filters, whatever unit its header records. A failed crc32c
 counts as a torn slot: it ends nothing by itself and admits nothing by itself. A whole block of another encoding

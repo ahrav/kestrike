@@ -1326,11 +1326,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let last = usize::try_from(after).unwrap_or(usize::MAX);
         let to = last.saturating_add(1).saturating_mul(unit).min(read.len());
-        let from = match after == Slot::B.block() {
+        let label = self.authority.label;
+        let committed = match label {
+            Labeled::Committed(id) => Some(id),
+            Labeled::Shared | Labeled::Unlabeled | Labeled::Pending(_) => None,
+        };
+        let ends = candidates(&self.metadata.area, None).all(|block| block <= after);
+        let from = match after == Slot::B.block() || (committed.is_some() && ends) {
             true => 0,
             false => last.saturating_mul(unit).min(to),
         };
-        let label = self.authority.label;
         let own = match label {
             Labeled::Pending(id) | Labeled::Committed(id) => Some(id),
             Labeled::Shared | Labeled::Unlabeled => None,
@@ -1344,18 +1349,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             )
         });
         let read = (&read[..to], self.metadata.copies.root_read);
-        match elsewhere(self.crc, &self.metadata.area, read, from, framed) {
+        match elsewhere(self.crc, &self.metadata.area, read, from, framed, committed) {
             Elsewhere::Clear => None,
             Elsewhere::Found(_, Ok(format)) if Some(format) == own => {
                 Some(MetadataOutcome::FormatMismatch)
             }
-            Elsewhere::Found(_, Ok(_)) => Some(match label {
-                Labeled::Committed(id) => match unowned(&pair.0, &pair.1, id) {
-                    MetadataOutcome::BlankDevice => MetadataOutcome::OtherDevice,
-                    refusal => refusal,
-                },
-                _ => MetadataOutcome::OtherDevice,
-            }),
+            Elsewhere::Found(_, Ok(_)) => match committed.map(|id| unowned(&pair.0, &pair.1, id)) {
+                None => Some(MetadataOutcome::OtherDevice),
+                Some(MetadataOutcome::BlankDevice | MetadataOutcome::OtherDevice) => {
+                    ends.then_some(MetadataOutcome::OtherDevice)
+                }
+                refusal => refusal,
+            },
             Elsewhere::Found(slot, Err(whole)) => Some(beside(&pair.0, &pair.1, (slot, whole))),
             Elsewhere::Unread => Some(MetadataOutcome::SlotUnreadable {
                 slot: if pair.0.is_none() { Slot::A } else { Slot::B },

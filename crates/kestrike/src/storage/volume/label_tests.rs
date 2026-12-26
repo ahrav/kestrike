@@ -226,6 +226,53 @@ mod grids {
         far_root(BlockWrite::Sealed, 8192, &wide_root(8192, false, Slot::B));
     }
 
+    type Image<'a> = (&'a [(FormatId, usize)], Option<u64>, MetadataOutcome);
+
+    #[test]
+    fn a_cold_attach_reads_the_own_root_behind_another_device_s_root_at_two_other_positions() {
+        let label = Labeled::Committed(FORMAT);
+        let (mismatch, other) = (
+            MetadataOutcome::FormatMismatch,
+            MetadataOutcome::OtherDevice,
+        );
+        let unread = MetadataOutcome::SlotUnreadable { slot: Slot::B };
+        let rows: [Image<'_>; 10] = [
+            (&[(FORMAT, 8192)], None, mismatch),
+            (&[(FORMAT, 12_288)], None, mismatch),
+            (&[(FORMAT, 16_384)], None, mismatch),
+            (&[(OTHER, 8192), (FORMAT, 16_384)], None, mismatch),
+            (&[(FORMAT, 8192), (OTHER, 16_384)], None, mismatch),
+            (&[(OTHER, 8192), (OTHER, 16_384)], None, other),
+            (&[(OTHER, 8192)], Some(16_384), unread),
+            (&[(OTHER, 8192), (FORMAT, 16_384)], Some(12_288), unread),
+            (&[(OTHER, 8192), (FORMAT, 16_384)], Some(16_384), unread),
+            (&[(OTHER, 8192), (FORMAT, 16_384)], Some(20_480), unread),
+        ];
+        for (held_a, held_b) in [
+            (Held::Zero, Held::Zero),
+            (Held::Other, Held::Zero),
+            (Held::Zero, Held::Other),
+            (Held::Other, Held::Other),
+        ] {
+            for (roots, fault, ended) in rows {
+                let store = media(MEDIA);
+                for (at, held) in [(Slot::A, held_a), (Slot::B, held_b)] {
+                    let start = at.block() as usize * UNIT;
+                    let bytes = image(held, below(), at, BlockWrite::Atomic).expect("bytes");
+                    store.borrow_mut()[start..start + UNIT].copy_from_slice(&bytes);
+                }
+                for &(format, unit) in roots {
+                    let far = root(format, below(), LAYOUT.metadata_units, Slot::B, unit);
+                    store.borrow_mut()[unit..2 * unit].copy_from_slice(&far);
+                }
+                let before = store.borrow().clone();
+                let row = format!("{held_a:?}, {held_b:?}, then {roots:?} with {fault:?} unread");
+                assert_eq!(opened_at(&store, label, fault), (ended, 0), "{row}");
+                assert!(*store.borrow() == before, "{row}: the medium");
+            }
+        }
+    }
+
     fn far_root(write: BlockWrite, at_far: usize, far: &[u8]) {
         let label = Labeled::Committed(FORMAT);
         let stale = crate::storage::session_at(1, 7).get();

@@ -7410,6 +7410,7 @@
             "storage::volume::label_tests::a_sealed_cold_attach_under_a_label_reads_the_longer_layouts_slot_b_before_its_label_refusal",
             "storage::volume::label_tests::grids::a_cold_attach_over_a_disk_whose_first_4_or_16_kib_alone_read_zero_writes_nothing_and_its_zeroed_root_area_reads_blank",
             "storage::volume::label_tests::grids::a_cold_attach_over_another_device_s_root_pair_reads_the_own_root_at_another_position",
+            "storage::volume::label_tests::grids::a_cold_attach_reads_the_own_root_behind_another_device_s_root_at_two_other_positions",
             "storage::volume::label_tests::grids::a_cold_attach_under_a_committed_label_ends_every_pair_of_slots_as_its_grid_states",
             "storage::volume::label_tests::grids::a_cold_attach_under_a_pending_label_and_under_none_ends_every_pair_of_slots_as_its_grid_states",
             "storage::volume::label_tests::positions::a_close_during_a_nominal_probe_or_a_sealed_area_s_scan_keeps_the_outcome_bootstrapping",

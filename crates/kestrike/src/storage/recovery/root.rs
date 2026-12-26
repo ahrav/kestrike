@@ -309,13 +309,15 @@ pub(crate) enum Elsewhere {
 /// returns `Err(Undecodable::Invalid)`. After header verification succeeds, `Err(Undecodable::Invalid)` from `fields`
 /// also excludes the slot. `elsewhere` skips slots whose exclusive end exceeds `read.len()`.
 /// The result is [`Elsewhere::Found`] for the first verified slot, else
-/// [`Elsewhere::Unread`] when a plausible slot holds an unread piece, else [`Elsewhere::Clear`].
+/// [`Elsewhere::Unread`] when a plausible slot holds an unread piece, else [`Elsewhere::Clear`]. With `committed` set to
+/// `Some(id)`, a later verified slot takes precedence over a slot whose root has a format ID other than `id`.
 pub(crate) fn elsewhere(
     crc: Crc32c,
     area: &Area,
     (read, pieces): (&[u8], u64),
     from: usize,
     own_slots: [bool; 2],
+    committed: Option<FormatId>,
 ) -> Elsewhere {
     let unit = super::layout::UNIT_BYTES as usize;
     let whole =
@@ -323,6 +325,7 @@ pub(crate) fn elsewhere(
     let own = (area.layout().unit as usize, area.block_write());
     let atomic = (1..=MAX_ROOT_UNIT as usize / unit).map(|n| (n * unit, BlockWrite::Atomic));
     let mut unread = false;
+    let mut other = None;
     let found = std::iter::once((unit, BlockWrite::Sealed))
         .chain(atomic)
         .flat_map(|(len, write)| [Slot::A, Slot::B].map(|slot| (slot, len, write)))
@@ -351,10 +354,15 @@ pub(crate) fn elsewhere(
             };
             match found.and_then(|opened| fields(block, opened)) {
                 Err(Undecodable::Invalid) => None,
+                Ok((format, _)) if committed.is_some_and(|id| id != format) => {
+                    other.get_or_insert((slot, Ok(format)));
+                    None
+                }
+                Err(_) if nominal && other.is_some() => None,
                 found => Some((slot, found.map(|(format, _)| format))),
             }
         });
-    match found {
+    match found.or(other) {
         Some((slot, found)) => Elsewhere::Found(slot, found),
         None if unread => Elsewhere::Unread,
         None => Elsewhere::Clear,
