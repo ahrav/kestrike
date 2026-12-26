@@ -1376,7 +1376,7 @@ object's absence is accounted to it.
   "submitted, holds the next start one view period, as a refused start does; a publication that came due while"
   and the sentence of its documentation on a read that names no checkpoint;
   `Duties::start`:
-  "shard record, and the set is on the owner thread. A refused start waits one view period. A halted tenure";
+  "A refused start waits one view period. A halted tenure";
   in its body: "let due = now >= capture.start_at").
   The retry holds the closed log required while it runs, over what the tenure stored by its start, and its
   proof requires the log until the open that runs again behind a committed Publish opens it
