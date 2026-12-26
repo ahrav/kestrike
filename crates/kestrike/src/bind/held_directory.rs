@@ -31,9 +31,13 @@ pub(crate) struct Place {
 /// The `InvalidData` cause of [`HeldDirectory::regular_placed`]. Each variant holds the entry's name.
 #[derive(Debug)]
 pub(crate) enum Misplaced {
-    /// The opened file's mount ID differs from the directory's.
-    OtherMount(OsString),
-    /// [`HeldDirectory::shares_mount`] returned `Unsupported`; either descriptor's `statx` result can omit the
+    /// The opened file's mount ID, `file`, differs from the directory's, `directory`.
+    OtherMount {
+        name: OsString,
+        file: u64,
+        directory: u64,
+    },
+    /// [`HeldDirectory::mounts`] returned `Unsupported`; either descriptor's `statx` result can omit the
     /// mount ID or inode.
     NoMountId(OsString),
     /// The parent directory's open or a mount ID read failed with the held error.
@@ -49,9 +53,13 @@ impl Misplaced {
 impl std::fmt::Display for Misplaced {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::OtherMount(name) => write!(
+            Self::OtherMount {
+                name,
+                file,
+                directory,
+            } => write!(
                 f,
-                "the file {} stands on another mount than its directory",
+                "the file {} stands on another mount (mount ID {file}) than its directory (mount ID {directory})",
                 Path::new(name).display()
             ),
             Self::NoMountId(name) => write!(
@@ -420,12 +428,23 @@ impl HeldDirectory {
         Place::of(&self.0)
     }
 
+    /// `mounts` returns the mount ID of `other` and then the held directory's.
+    ///
     /// # Errors
     ///
-    /// `shares_mount` propagates `statx` errors and returns `Unsupported` if the kernel omits the mount ID or
+    /// `mounts` propagates `statx` errors and returns `Unsupported` if the kernel omits the mount ID or
     /// inode for either descriptor.
+    pub(crate) fn mounts(&self, other: &File) -> io::Result<(u64, u64)> {
+        let directory = self.place()?.mount;
+        Ok((Place::of(other)?.mount, directory))
+    }
+
+    /// # Errors
+    ///
+    /// `shares_mount` propagates the errors of [`mounts`](Self::mounts).
     pub(crate) fn shares_mount(&self, other: &File) -> io::Result<bool> {
-        Ok(self.place()?.mount == Place::of(other)?.mount)
+        let (file, directory) = self.mounts(other)?;
+        Ok(file == directory)
     }
 
     pub(crate) fn placed(&self, name: &OsStr) -> io::Result<File> {
@@ -434,27 +453,30 @@ impl HeldDirectory {
         let failed = UNREAD.take().map(io::Error::from_raw_os_error);
         #[cfg(not(test))]
         let failed = None;
-        let cause = match failed.map_or_else(|| self.shares_mount(&pinned), Err) {
-            Ok(true) => return Ok(pinned),
-            Ok(false) => Misplaced::OtherMount(name.to_owned()),
-            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
-                Misplaced::NoMountId(name.to_owned())
-            }
-            Err(error) => Misplaced::Unread(name.to_owned(), error),
+        let name = name.to_owned();
+        let cause = match failed.map_or_else(|| self.mounts(&pinned), Err) {
+            Ok((file, directory)) if file == directory => return Ok(pinned),
+            Ok((file, directory)) => Misplaced::OtherMount {
+                name,
+                file,
+                directory,
+            },
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => Misplaced::NoMountId(name),
+            Err(error) => Misplaced::Unread(name, error),
         };
         Err(io::Error::new(io::ErrorKind::InvalidData, cause))
     }
 
     /// `regular_placed` pins `name`, requires the pinned entry to share this directory's mount
-    /// ([`shares_mount`](Self::shares_mount)), and then opens it for data as [`regular`](Self::regular) does. A
+    /// ([`mounts`](Self::mounts)), and then opens it for data as [`regular`](Self::regular) does. A
     /// file mounted at `name` stands on a different mount.
     ///
     /// # Errors
     ///
     /// `regular_placed` propagates errors from pinning `name`, including `NotFound` for a missing entry, and
-    /// from [`reopened_regular`]. It returns `InvalidData` carrying [`Misplaced::OtherMount`] when the mounts
-    /// differ, [`Misplaced::NoMountId`] when [`shares_mount`](Self::shares_mount) returns `Unsupported`, and
-    /// [`Misplaced::Unread`] for every other error of [`shares_mount`](Self::shares_mount).
+    /// from [`reopened_regular`]. It returns `InvalidData` carrying [`Misplaced::OtherMount`] with both mount
+    /// IDs when the mounts differ, [`Misplaced::NoMountId`] when [`mounts`](Self::mounts) returns
+    /// `Unsupported`, and [`Misplaced::Unread`] for every other error of [`mounts`](Self::mounts).
     /// `regular_placed` returns an error when the reopened file and the pinned file have different [`Place`] values.
     pub(crate) fn regular_placed(&self, name: &OsStr, write: bool) -> io::Result<File> {
         reopened_regular(name, &self.placed(name)?, write)

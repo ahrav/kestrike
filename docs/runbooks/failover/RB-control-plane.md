@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1035,7 +1035,8 @@
     `Log`: first read whether a mount covers the entry
     (`findmnt -n -o SOURCE,TARGET,FSTYPE {state_dir}/watermark`). A printed line: a raise refused a path that
     names another file than the one the service holds, a link count read by that path is the covering file's, and
-    the branch below for exit 4 with `the file watermark stands on another mount than its directory` applies,
+    the branch below for exit 4 with
+    `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)` applies,
     with no start. No line: this does not show that no mount covered the entry, since `findmnt` reads the mount
     table of the shell that runs it, the unit has a mount namespace of its own (`ProtectSystem=strict` and
     `PrivateTmp=yes` in `kestrike-reconciler.service`), and a cover can be gone by the time an operator looks.
@@ -1067,8 +1068,12 @@
     (`sudo cp -p {state_dir}/watermark <name>`), which is a file of its own. A name inside another service's state
     directory, a name whose use you cannot establish, a listing that shows fewer names than the count, or a count
     that stays above 1: keep the unit stopped and escalate to `{escalation_owner}` with the count and the listing.
-  - 4 with `the file watermark stands on another mount than its directory`: a mount covers the entry
-    `{state_dir}/watermark`, as a bind mount of another file at that name does. A line that names a kept staging
+  - 4 with `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)`: a
+    mount covers the entry `{state_dir}/watermark`, as a bind mount of another file at that name does. The
+    line's two numbers are the mount IDs of the file and of its directory, in that order, as the service read
+    them in the unit's own mount namespace: `/proc/self/mountinfo` names a mount by the first field of its
+    line, and in a shell's table the same numbers can name other mounts, so send the numbers with the
+    journal's line and look them up in no shell. A line that names a kept staging
     entry and holds that text as its cause arrives here as well, ahead of any move of the staging entry. The
     service refused the mounted
     file ahead of every read, write and sync of it
@@ -1088,7 +1093,8 @@
     A line that names a kept staging entry and holds that text as its cause arrives here as well, ahead of any
     move of the staging entry. The line shows neither a cover nor its absence. Restore nothing and run no `init`;
     keep the unit stopped and escalate to `{escalation_owner}` with the journal's line.
-  - 4 with `the file watermark.tmp stands on another mount than its directory` or
+  - 4 with
+    `the file watermark.tmp stands on another mount (mount ID <m>) than its directory (mount ID <n>)` or
     `the kernel reports no mount ID for the file watermark.tmp or for its directory` as the cause of a kept
     staging entry: the open's sweep holds each staging entry it pins to the state directory's mount ahead of
     every read of the entry's bytes, and it did not show this one to stand there, as where a mount covers

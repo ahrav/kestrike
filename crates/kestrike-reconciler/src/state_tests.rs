@@ -776,6 +776,23 @@ fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
     }
 }
 
+fn other_mount(directory: &Path, name: &str) -> String {
+    let id = |path: &Path| {
+        let mut pin = fs::OpenOptions::new();
+        std::os::unix::fs::OpenOptionsExt::custom_flags(pin.read(true), libc::O_PATH);
+        let held = pin.open(path).unwrap();
+        let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd())).unwrap();
+        let id = info.lines().find_map(|line| line.strip_prefix("mnt_id:"));
+        let id = id.expect("premise: the kernel lists the descriptor's mount ID");
+        id.trim().to_owned()
+    };
+    format!(
+        "the file {name} stands on another mount (mount ID {}) than its directory (mount ID {})",
+        id(&directory.join(name)),
+        id(directory)
+    )
+}
+
 /// Another state directory's watermark decodes and passes the log's owner, mode and link checks, so the mount ID
 /// alone distinguishes the bind-mounted file from the watermark it covers.
 #[test]
@@ -801,10 +818,10 @@ fn a_watermark_under_a_mount_is_refused_at_the_load_and_at_the_reload_and_keeps_
     let seen = [log.load().map_err(text), log.reload().map_err(text)];
     drop(log);
     let after = fs::read(&source).unwrap();
-    let refusal = "the file watermark stands on another mount than its directory";
+    let refusal = other_mount(&state, WATERMARK);
     assert_eq!(
         seen,
-        [Err(refusal.to_owned()), Err(refusal.to_owned())],
+        [Err(refusal.clone()), Err(refusal.clone())],
         "(the load, the reload) of a watermark name that a bind mount of another watermark covers"
     );
     assert!(before == after, "the mounted watermark keeps its bytes");
@@ -858,10 +875,9 @@ fn the_link_check_under_a_mount_of_a_file_with_two_names_answers_the_placement()
         return;
     }
     let covered = log.unshared().map_err(|error| error.to_string());
-    let refusal = "the file watermark stands on another mount than its directory";
     assert_eq!(
         (plain, covered),
-        (Ok(()), Err(refusal.to_owned())),
+        (Ok(()), Err(other_mount(&state, WATERMARK))),
         "(the link check ahead of the mount, the link check under a mount of a file with two names)"
     );
     println!("body ran {ID}");
@@ -887,9 +903,9 @@ fn a_marked_stage_beside_a_watermark_under_a_mount_is_kept_for_the_placement_wit
         .map(drop)
         .map_err(|error| error.to_string());
     let kept = format!(
-        "kept the staging entry \"watermark.tmp\" in {}: its read failed: the file watermark stands on \
-         another mount than its directory",
-        state.display()
+        "kept the staging entry \"watermark.tmp\" in {}: its read failed: {}",
+        state.display(),
+        other_mount(&state, WATERMARK)
     );
     assert_eq!(
         refused,
@@ -921,9 +937,9 @@ fn a_stage_under_a_mount_is_kept_for_its_placement_with_no_step_and_keeps_its_by
         .map(drop)
         .map_err(|error| error.to_string());
     let kept = format!(
-        "kept the staging entry \"watermark.tmp\" in {}: its open failed: the file watermark.tmp stands on \
-         another mount than its directory",
-        state.display()
+        "kept the staging entry \"watermark.tmp\" in {}: its open failed: {}",
+        state.display(),
+        other_mount(&state, "watermark.tmp")
     );
     assert_eq!(
         (refused, files()),

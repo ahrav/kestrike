@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 31 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -581,8 +581,10 @@ A `watermark` that the service refuses with exit 4 and
 is not shown lost or damaged by that line, which rests on the file's first 64 bytes alone, and it licenses no
 step W1: run the build that wrote the file, which reads it or names its damage, and restore nothing over it.
 A `watermark` that a mount covers is not shown lost by that alone: the service exits 4 with
-`the file watermark stands on another mount than its directory`, or 3 with `Log` where the cover lands during a
-run, and [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) holds both exits. A
+`the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)`, or 3 with `Log`
+where the cover lands during a
+run, and [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) holds both exits
+and the reading of the line's two numbers. A
 bind of the `watermark` at its own name keeps the file's device and inode, so it passes a raise that writes in
 place. A raise that writes the whole file is refused, since the rename of the new file over the bound name fails
 with `EBUSY` and the store client withdraws under `Log` (exit 3), and the next open of the file is refused with

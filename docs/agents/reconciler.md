@@ -1154,7 +1154,8 @@ on open descriptors. A `watermark` that a mount covers, as a bind mount of
 another file at that name does, is refused ahead of every read, write and
 sync of the mounted file. Where the cover stands at `run`'s load, `run`
 exits 4 with
-`state directory <path>: the file watermark stands on another mount than its directory`
+`state directory <path>: the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)`,
+where `<m>` is the file's mount ID and `<n>` its directory's,
 ahead of the store table's open. Where a `watermark.tmp` that holds marks
 in a layout the sweep proves stands beside the covered file, the open of the
 directory exits 4 with the line that names that kept entry; the line's cause
@@ -1167,7 +1168,7 @@ files in place. The sweep holds each staging entry it pins to the mount of
 the directory as well, ahead of every read of the entry's bytes: a
 `watermark.tmp` that a mount covers is kept, the open exits 4 with the line
 that names it, whose cause reads
-`its open failed: the file watermark.tmp stands on another mount than its directory`,
+`its open failed: the file watermark.tmp stands on another mount (mount ID <m>) than its directory (mount ID <n>)`,
 and the line gives no step.
 A cover placed behind the load fails the store client's reload or the next
 raise, whichever comes first. At the reload, once the table is open, the run
