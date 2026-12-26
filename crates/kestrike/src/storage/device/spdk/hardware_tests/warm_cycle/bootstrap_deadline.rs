@@ -28,7 +28,9 @@ use super::super::cell::owner::{
     self, CellRig, Cpus, Cut, OpenRecord, Opened, Refused, Shape, Storages, Tenure, clean_stop,
     cpus_of, open, variant,
 };
-use super::super::cell::shape::{Planner, Record, TABLE_DEPTH, Values, unbudgeted_arena};
+use super::super::cell::shape::{
+    Arena, Planner, Record, TABLE_DEPTH, Values, dry_checked, unbudgeted_arena,
+};
 use super::super::cell::sim::{Sim, SingleReach};
 use super::super::cell::timed::{self, Bounds, Ends, Mode, Row};
 use crate::bind::{DeviceKind, NvmeBinding, format_pci};
@@ -1171,6 +1173,10 @@ fn a_run_starts_with_its_commit_a_bounded_key_count_and_the_burst_balance_of_an_
         let given = Given::read(var, &nvme).map(|given| given.keys);
         let case = (kind, device, commit, keys, burst);
         assert_eq!(given.is_ok(), admitted, "{case:?}: {given:?}");
+        if let Ok(keys) = given {
+            let shape = shape(kind, (BYTES, keys), None);
+            assert_eq!(dry_checked(&shape, Arena::Cell), Ok(()), "{case:?}");
+        }
     }
 }
 
