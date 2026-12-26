@@ -87,6 +87,15 @@ cargo build --locked --release -p kestrike --features measure --bin kestrike-mea
 This command leaves the five programs of the second command as that command
 built them.
 
+None of the commands above gives `KESTRIKE_SOURCE_REVISION`, the variable a
+build records its source revision from. Each of the five programs of the
+second command, built so, answers `--version` with its name and the word
+`unrecorded` where the revision stands, prints its format lines, names the
+variable on standard error and exits 1. The help of `kestrike-bind`
+(`crates/kestrike/help/kestrike-bind.md`), where it states `--version`, gives
+the lines that read the revision from the checkout and set the variable on
+the build command; they set it the same way on the second command.
+
 ## A first result without a device
 
 `kestrike_version`, a call of the C library, returns the generation of the
