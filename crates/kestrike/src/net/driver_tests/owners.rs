@@ -3000,6 +3000,8 @@ fn the_hub_behind_its_turns() {
     assert_eq!(behind, (0, 0), "the hub kept a lease behind its turn");
     b.borrow_mut().inject(0, &[0xB2; 64]);
     assert_eq!(hub.borrow_mut().receive(), 1);
+    // Behind the hub's receive and ahead of either port's own, each port reads the three datagrams drawn so far: the place a turn reads the count.
+    assert_eq!(ports.each_ref().map(Datagrams::rx_drawn), [3, 3]);
     assert_eq!(polled(&mut ports[0], &receive), []);
     assert_eq!(polled(&mut ports[1], &receive), [(0xB2, Some(PeerId(0)))]);
     hub.borrow_mut().finish();
