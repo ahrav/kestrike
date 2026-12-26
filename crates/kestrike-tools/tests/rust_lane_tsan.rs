@@ -68,8 +68,11 @@ const TSAN_TREES: [&str; 3] = [
 ];
 const TSAN_TREES_RESULT: &str = "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.30s\n";
 
-const TSAN_FILTERS: [&str; 4] = [
+const TSAN_FILTERS: [&str; 7] = [
     "storage::",
+    "storage::device::spdk::hardware_tests::batch::",
+    "storage::device::spdk::hardware_tests::cell::",
+    "storage::device::spdk::hardware_tests::gated::",
     "index::",
     "net::client::route",
     "native::hosted::",
@@ -766,6 +769,9 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     let summary = ran.summary();
     let filters = [
         ("storage::", 7, 5),
+        ("storage::device::spdk::hardware_tests::batch::", 1, 1),
+        ("storage::device::spdk::hardware_tests::cell::", 1, 1),
+        ("storage::device::spdk::hardware_tests::gated::", 1, 1),
         ("index::", 1, 1),
         ("net::client::route", 1, 1),
         ("native::hosted::", 1, 1),
@@ -1143,6 +1149,19 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
     let unrun = "reported no passing test result of storage_unit".to_owned();
     let whole = section(&format!("{passed}{TSAN_RESULT}"), "@EXE@");
     let no_cell = format!("{whole}{}", moved_passed());
+    let tree_ignored = |at: usize| {
+        format!(
+            "{whole}{}{}",
+            trees_passed(&[TSAN_TREES[at]]),
+            moved_passed()
+        )
+    };
+    let unpassed = |at: usize| {
+        format!(
+            "passed no test that starts with the filter {}",
+            TSAN_FILTERS[at]
+        )
+    };
     let doc_tests = format!(
         "{all_skipped}   Doc-tests kestrike\n\nrunning 2 tests\ntest crates/kestrike/src/lib.rs - (line 12) ... ok\n\
          test crates/kestrike/src/lib.rs - (line 40) ... ok\n\n\
@@ -1313,6 +1332,30 @@ fn the_tsan_step_fails_each_unclean_run_before_the_control() {
                 ..Tsan::default()
             },
             "reported no passing test result of cell_unit".to_owned(),
+        ),
+        (
+            "a run that passed no test of the batch tree",
+            Tsan {
+                run: Some(tree_ignored(0)),
+                ..Tsan::default()
+            },
+            unpassed(1),
+        ),
+        (
+            "a run that passed no test of the cell tree",
+            Tsan {
+                run: Some(tree_ignored(1)),
+                ..Tsan::default()
+            },
+            unpassed(2),
+        ),
+        (
+            "a run that passed no test of the gated tree",
+            Tsan {
+                run: Some(tree_ignored(2)),
+                ..Tsan::default()
+            },
+            unpassed(3),
         ),
         (
             "a storage_unit that ran no test",

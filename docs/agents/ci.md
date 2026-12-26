@@ -2183,8 +2183,9 @@ does not record. The tests this step runs reach `fetch_max` in
 `crates/kestrike/src/storage/publish.rs`; the crate calls no `fetch_min`.
 The step holds two rules:
 
-- The selection, the tests of the three targets matched by `storage::`,
-  `index::`, `net::client::route` and `native::hosted::`, runs with the planted race skipped
+- The selection, the tests of the three targets matched by the step's
+  filters, `storage::`, `index::`, `net::client::route`, `native::hosted::`
+  and the three trees of `cell_unit`, runs with the planted race skipped
   and passes only
   with no failed test, a passed test for each filter, the production gate's
   contention test among them, a passing result of at least one test from
@@ -2198,7 +2199,14 @@ The step holds two rules:
   library's passed tests of `storage` do not stand in for a `storage_unit`
   or a `cell_unit`
   that ran none. The same scan holds the gate's passing line, the absent
-  control and each filter's passed test. An ignored test stays ignored and
+  control and each filter's passed test. The filters of the three trees,
+  `storage::device::spdk::hardware_tests::batch::`, `...::cell::` and
+  `...::gated::`, add no test to the run, since `storage::` selects them:
+  each has the scan require a passed test of its tree, so a `cell_unit`
+  that passed tests of two trees alone fails the step. The library's target
+  builds those trees' commands alone and ignores each, so its section
+  passes no test under them; the listing's count for the three filters
+  holds those ignored commands and requires less. An ignored test stays ignored and
   does not run.
 - The planted race, `storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter`,
   runs alone in the library's executable and must report `ThreadSanitizer: data race`

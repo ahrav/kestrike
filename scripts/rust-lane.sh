@@ -1550,7 +1550,9 @@ asan() {
 # test whose ID starts with it. The hosted client's filter ends in the path
 # separator, so it selects the cases of the modules below native::hosted and
 # none of the client program's, which run a served start in a fresh child.
-TSAN_FILTERS=(storage:: index:: net::client::route native::hosted::)
+TSAN_FILTERS=(storage:: storage::device::spdk::hardware_tests::batch::
+  storage::device::spdk::hardware_tests::cell:: storage::device::spdk::hardware_tests::gated::
+  index:: net::client::route native::hosted::)
 TSAN_CONTROL=storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter
 # The production gate under the control's contention workload; its passing
 # line ties the control's report to the control's Relaxed take.
