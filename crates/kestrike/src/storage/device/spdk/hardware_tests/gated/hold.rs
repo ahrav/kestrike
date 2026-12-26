@@ -1523,7 +1523,7 @@ impl Hold {
     /// that starts in the root area, one that crosses the area's end among them, is no slot's write,
     /// and leaves the first slot's still to come.
     /// [`Hold::takes`] tells the other slot's write by the first slot's recorded start and length.
-    fn passed(&mut self, range: (u64, u32)) {
+    fn passed(&mut self, number: u64, range: (u64, u32)) {
         let start = range.0;
         if shaped(Instant::RootSlotWrite, range) {
             self.first_root.get_or_insert(range);
@@ -1536,20 +1536,20 @@ impl Hold {
         if let Some(behind) = self.behind.as_mut() {
             behind.fed |= start >= self.payload;
             if block && behind.fed {
-                behind.blocks.push(range);
+                behind.blocks.push(number);
             }
             behind.fed &= !block;
         }
     }
 
-    fn landed(&mut self, range: (u64, u32), whole: bool) {
+    fn landed(&mut self, number: u64, range: (u64, u32), whole: bool) {
         let regions = (self.delta, self.payload);
         let Some(behind) = self.behind.as_mut() else {
             return;
         };
         let slot = Instant::CheckpointWrite;
         behind.slotted |= whole && shaped(slot, range) && placed(slot, regions, range);
-        let Some(at) = behind.blocks.iter().position(|block| *block == range) else {
+        let Some(at) = behind.blocks.iter().position(|block| *block == number) else {
             return;
         };
         behind.blocks.swap_remove(at);
@@ -1570,7 +1570,8 @@ pub(crate) const PUBLICATION: &str = "publication";
 struct Behind {
     /// A payload write sets `fed`; the next one-unit write within the delta region clears `fed`.
     fed: bool,
-    blocks: Vec<(u64, u32)>,
+    /// `landed` matches the `number` that `passed` stored in `blocks`.
+    blocks: Vec<u64>,
     published: u64,
     slotted: bool,
     captured: bool,
@@ -1624,18 +1625,21 @@ pub(crate) fn refuted(
         return first.is_some_and(|first| first == held.0 || starts.any(|start| start != first));
     }
     let mut hold = Hold::replaying(of, (delta, payload), None);
-    ahead.iter().any(|range| {
+    ahead.iter().enumerate().any(|(number, range)| {
         let named = hold.takes(*range);
-        hold.passed(*range);
+        hold.passed(number as u64, *range);
         named
     })
 }
 
+/// A write that a driver accepted.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Taken {
     pub(crate) range: (u64, u32),
     pub(crate) number: usize,
-    pub(crate) done: usize,
+    /// `done` counts `write` lines and `completed` lines, respectively, before this write's `completed`
+    /// line. `None` means the write has no `completed` line.
+    pub(crate) done: Option<(usize, usize)>,
     pub(crate) whole: bool,
 }
 
@@ -1645,29 +1649,27 @@ pub(crate) fn publications(
     taken: &[Taken],
     (held, bound): ((u64, u32), usize),
 ) -> Option<u64> {
-    if !placed(of.instant, regions, held) {
-        return None;
-    }
     let mut hold = Hold::replaying(of, regions, Some(Behind::default()));
     let mut events = Vec::with_capacity(taken.len().saturating_mul(2));
     for write in taken.iter().filter(|write| write.number < bound) {
-        events.push((write.number, true, write));
-        if write.done <= bound {
-            events.push((write.done, false, write));
+        events.push(((write.number, true, 0), write));
+        if let Some((place, order)) = write.done.filter(|(place, _)| *place <= bound) {
+            events.push(((place, false, order), write));
         }
     }
-    events.sort_by_key(|(place, submitted, _)| (*place, *submitted));
-    for (_, submitted, write) in events {
+    events.sort_by_key(|(at, _)| *at);
+    for ((_, submitted, _), write) in events {
+        let number = write.number as u64;
         if !submitted {
-            hold.landed(write.range, write.whole);
+            hold.landed(number, write.range, write.whole);
         } else if hold.takes(write.range) && !removes(of.instant) {
             return None;
         } else {
-            hold.passed(write.range);
+            hold.passed(number, write.range);
         }
     }
-    let published = hold.behind.map_or(0, |behind| behind.published);
-    (published > 0).then_some(published)
+    let published = hold.behind.as_ref().map_or(0, |behind| behind.published);
+    hold.takes(held).then_some(published)
 }
 
 /// The wrapper of one driver. Drivers of one tenure share the tenure's record, which numbers their writes in one
@@ -2280,7 +2282,7 @@ impl<D: Disk> HoldAt<D> {
         let flying = (writes.flying.iter()).find(|(flying, ..)| *flying == number);
         let range = flying.map(|&(_, start, len)| (start, len));
         if let (Some(range), Some(hold)) = (range, writes.hold.as_mut()) {
-            hold.landed(range, whole);
+            hold.landed(number, range, whole);
         }
     }
 
@@ -2432,7 +2434,7 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
             // The driver took the write: it counts among the writes ahead of a hold that is still armed.
             Ok(()) => {
                 if let Some(hold) = self.writes.borrow_mut().hold.as_mut() {
-                    hold.passed((device.start(), device.byte_len()));
+                    hold.passed(number, (device.start(), device.byte_len()));
                 }
             }
             Err(refusal) => {
