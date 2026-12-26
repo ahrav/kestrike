@@ -914,16 +914,18 @@ impl Recovery {
     }
 
     /// Whether this is the recovery part of the lineage arm's own hold: kind `lineage`, outcome `refused`, check
-    /// `recorded-holder` and next `hold`. A restart leaves it that refused at the arm's Register, its preempt or its
-    /// Report #2 behind the arm's acknowledged bump, or at a full registrant table ahead of that bump
-    /// ([`RecoveryStatus::refuse`]). A restart's plain recorded-holder hold reads kind `restart` and is none.
+    /// `recorded-holder`, next `hold` and no store class, which no refusal of that hold carries. A restart leaves it
+    /// that refused at the arm's Register, its preempt or its Report #2 behind the arm's acknowledged bump, or at a
+    /// full registrant table ahead of that bump ([`RecoveryStatus::refuse`]). A restart's plain recorded-holder hold
+    /// reads kind `restart` and is none.
     pub fn lineage_hold(&self) -> bool {
-        (self.kind, self.outcome, self.check, self.next)
+        (self.kind, self.outcome, self.check, self.next, self.store)
             == (
                 Some(RecoveryKind::Lineage),
                 Some(RecoveryOutcome::Refused),
                 Some(RecoveryCheck::RecordedHolder),
                 Some(RecoveryNext::Hold),
+                None,
             )
     }
 
