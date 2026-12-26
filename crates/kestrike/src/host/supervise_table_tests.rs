@@ -11,7 +11,7 @@ use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::host::link::{Incarnation, Status};
 use crate::host::supervise_rules::{self as rules, Judge, LABELS, PHASES};
-use crate::net::ownership::Shard;
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
 /// One second.
 pub(super) const S: u64 = 1_000_000;
@@ -286,7 +286,7 @@ pub(super) fn published(of: u64, accepted: bool) -> Event {
 fn serving(of: u64) -> Event {
     Event::Status {
         incarnation: inc(of),
-        phase: Phase::Serving,
+        served: true,
     }
 }
 
@@ -417,28 +417,22 @@ fn early_rows() -> Vec<Row> {
             None,
         ),
     ];
-    let quiet = || PHASES.into_iter().filter(|phase| *phase != Phase::Serving);
-    rows.extend(quiet().map(|phase| {
-        let incarnation = inc(7);
-        stay(
-            "a status of the running incarnation in a phase other than Serving changes nothing",
-            (CELL, Arm::Note),
-            (runs(), Event::Status { incarnation, phase }),
-            None,
-        )
-    }));
-    rows.extend(quiet().map(|phase| {
-        let incarnation = inc(7);
-        stay(
-            "a status in another phase behind a Serving one leaves the incarnation served",
-            (CELL, Arm::Note),
-            (
-                core(running(true), 7, 0, None),
-                Event::Status { incarnation, phase },
-            ),
-            None,
-        )
-    }));
+    let quiet = Event::Status {
+        incarnation: inc(7),
+        served: false,
+    };
+    rows.push(stay(
+        "a status of the running incarnation that shows no served tenure changes nothing",
+        (CELL, Arm::Note),
+        (runs(), quiet),
+        None,
+    ));
+    rows.push(stay(
+        "a status that shows no served tenure behind one that shows it leaves the incarnation served",
+        (CELL, Arm::Note),
+        (core(running(true), 7, 0, None), quiet),
+        None,
+    ));
     // The streak before the end, whether the incarnation served, the streak behind the end and its backoff in
     // seconds.
     let waits = [
@@ -1082,7 +1076,7 @@ fn control_a_publish_try_out_of_its_place_or_for_another_incarnation_fails_the_h
     assert_eq!(refused(&[begun, tried, (taken, wake(6 * S))]), Ok(()));
     let successor = Event::Status {
         incarnation: inc(6 * S),
-        phase: Phase::Starting,
+        served: false,
     };
     // An end that returned no status opens no hand-over, so the wake answers it.
     let quiet = (end(3 * S, 5 * S, held, None), wake(6 * S));
@@ -1396,14 +1390,72 @@ fn control_a_core_that_reads_the_working_terms_fails_under_another_policy() {
     assert_eq!(by_its_terms(None, two), Ok(()));
 }
 
-/// The event a caller builds from a status its child published carries what the core reads of it: the
-/// status's incarnation and its phase, for every phase.
+/// The caller converts its child's published `Status` into an `Event::Status` for the core.
 #[test]
-fn the_event_built_from_a_status_carries_its_incarnation_and_its_phase() {
-    for phase in PHASES {
+fn the_event_built_from_a_status_carries_its_incarnation_and_whether_it_shows_a_served_tenure() {
+    let tenure = (
+        ShardGeneration::new(3).unwrap(),
+        ActivatedEpoch::new(4).unwrap(),
+    );
+    for (phase, tenure) in PHASES
+        .into_iter()
+        .flat_map(|p| [(p, None), (p, Some(tenure))])
+    {
         let volume = VolumeId::new("vol-1").unwrap();
-        let status = Status::idle(Shard::new(1).unwrap(), volume, (1, inc(7)), phase);
-        let incarnation = inc(7);
-        assert_eq!(Event::status(&status), Event::Status { incarnation, phase });
+        let status = Status {
+            tenure,
+            ..Status::idle(Shard::new(1).unwrap(), volume, (1, inc(7)), phase)
+        };
+        let (incarnation, served) = (inc(7), phase == Phase::Serving && tenure.is_some());
+        let event = Event::Status {
+            incarnation,
+            served,
+        };
+        assert_eq!(Event::status(&status), event, "{phase:?} {tenure:?}");
     }
+}
+
+#[test]
+fn an_incarnation_whose_serving_status_names_no_tenure_counts_in_the_streak() {
+    let volume = VolumeId::new("vol-1").unwrap();
+    let waits = |tenure| {
+        let (mut core, mut now, mut waits) = (Core::new(policy(), None), S, Vec::new());
+        for _ in 0..3 {
+            let Some(Output::Start { incarnation, .. }) = core.step(tick(now)) else {
+                panic!("a tick with no child running starts one");
+            };
+            let shard = Shard::new(1).unwrap();
+            let status = Status {
+                tenure,
+                ..Status::idle(shard, volume, (1, incarnation), Phase::Serving)
+            };
+            assert_eq!(core.step(Event::status(&status)), None);
+            let ended = Event::End {
+                incarnation,
+                now_us: now,
+                label: Some(Ended::Fault),
+                unpublished: None,
+            };
+            let Some(Output::Wake { at_us }) = core.step(ended) else {
+                panic!("an end of the running child starts a backoff");
+            };
+            waits.push(at_us - now);
+            now = at_us;
+        }
+        waits
+    };
+    assert_eq!(
+        waits(None),
+        [BACKOFF_US, 2 * BACKOFF_US, 4 * BACKOFF_US],
+        "the backoff doubles behind each incarnation whose Serving status names no tenure"
+    );
+    let tenure = (
+        ShardGeneration::new(3).unwrap(),
+        ActivatedEpoch::new(4).unwrap(),
+    );
+    assert_eq!(
+        waits(Some(tenure)),
+        [BACKOFF_US; 3],
+        "a served tenure sets the streak back"
+    );
 }

@@ -708,6 +708,7 @@ fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&
         fault if fault.before() => &[],
         HandoffFault::TargetDies => &[
             "host-silent",
+            "moved-unserved",
             "owner-attach-ended",
             "shard-silent",
             "wave-halted",

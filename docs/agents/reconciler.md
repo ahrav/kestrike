@@ -2124,7 +2124,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 8`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 9`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -2159,14 +2159,19 @@ The files:
   host reports, and this service installs none, so every document it
   writes prints `null`),
   `unserved_past` (whether nobody serves the shard and that time is past
-  the bound of the alarm `shard-unserved`) and `class`
+  the bound of the alarm `shard-unserved`), `moved` and `class`
   (the serving class the tick's status builder counted for the shard:
   `Served`, `Recovering`, `Withdrawn`, `Blocked`, `Silent`, `Cold` or
   `Fresh`). The rows of one class number what the same tick's
   `status.sealed` holds for that class under `zones.classes`, whose labels
   are the same names in lower case; the service computes no class of its
   own. A document carries `class` from format 4 on, and `unserved_us` and
-  `unserved_past` from format 7 on. An `Unobserved` shard's
+  `unserved_past` from format 7 on. `moved` is `null`, or,
+  while the loop holds the shard as moved and unserved, an object of
+  `count`, the owner changes the loop counts for the shard, and `last_us`,
+  the loop time of the last one (MOVE-BOUND in
+  `crates/kestrike/src/failover/zone_loop/slot.rs`); a document carries
+  `moved` from format 9 on. An `Unobserved` shard's
   `error` is the store error for source `Store` (`Unavailable`, the error
   of a read that failed, reads `Unavailable(<fault>)` where every failed
   store read of the tick returned one fault, the word of that tick's
@@ -2427,7 +2432,7 @@ delay.
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 7` for schema 7. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 8` for schema 8. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status
@@ -2436,11 +2441,15 @@ the tag. The status line carries the same fields under every schema.
 `status.json` prints under `part` the members of the schema that the
 writing build seals: a build of schema 7 prints
 `part.owners_lost_unfenced` and `part.owners_lost_unfenced_replaced`, and
-a build of schema 6 prints neither. A document that lacks them was
+a build of schema 6 prints neither; a build of schema 8 prints
+`part.moved_unserved` as well, and a build of schema 7 does not. A
+document that lacks one of them was
 written by a build of an earlier schema, between an upgrade and the new
 run's first publish or behind a rollback, so a reader takes an absent
-member as unread and never as zero. Builds of both schemas wrote `format`
-7, and a build of schema 7 writes `format` 8: the `format` of `status.json`
+member as unread and never as zero. Builds of schemas 6 and 7 wrote
+`format` 7, a later build of schema 7 writes `format` 8, and a build of
+schema 8 writes `format` 9, which adds `moved` to each shard row: the
+`format` of `status.json`
 numbers the document's other members and does not step with the schema.
 
 Each run prints the schema it seals once, as the line `status_schema=<n>`
@@ -2615,6 +2624,7 @@ columns read this way:
 | `.part.gate.state` | is one of ["halted"] | 1 | - | - | - | `wave-halted` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | the zone's deploy gate: `.gate.state` and `.gate.reason` | decision table of RB-route-deploy: read gate, then RB-wave step 5 (a halted wave) |
 | `.part.hosts.self_suspect` | > 0 | 1 | - | - | - | `self-suspect-zone` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the document prints the count and no host | decision table of RB-route-network: record the count with the tick, then each host's report |
 | `.part.hosts.silent` | used / limit > 0 | 1 | `.part.flags["warm-up"]` true | - | - | `host-silent` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the document prints `used` and `limit` and no host | decision table of RB-route-telemetry: record the gauge with the tick; an observation |
+| `.part.moved_unserved` | > 0 | 1 | - | - | - | `moved-unserved` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.moved != null) \| {shard, moved, blocker, class}` | decision table of RB-route-standby-capacity: read the shard rows whose moved is an object, each row's blocker and class, then the shard record and the report of the owner's host; the owner's entry goes to RB-blocker |
 | `.part.needs.fresh` | > 0 | 3 | - | `.part.flags.store` false | - | `need-fresh` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | near: `.shards[] \| select(.state == "Enrolling" and .need == "Fresh")`; a row in another state prints no `need` | decision table of RB-route-standby-capacity: record .part.needs.fresh with the tick, then the shard rows' state and blocker |
 | `.part.needs.fresh` | > 0 | 3 | `.part.flags["warm-up"]` true | `.part.flags.store` false | `.part.flags["zone-host"]` true | `fresh-held-zone-host` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | near: `.shards[] \| select(.state == "Enrolling" and .need == "Fresh")`; a row in another state prints no `need` | decision table of RB-route-standby-capacity: read holds.zone_host, verdicts and complete.instances |
 | `.part.needs.fresh` | > 0 | 3 | `.part.flags["warm-up"]` true | `.part.flags.store` false | `.part.flags.operator` true | `fresh-held-operator` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | near: `.shards[] \| select(.state == "Enrolling" and .need == "Fresh")`; a row in another state prints no `need` | decision table of RB-route-standby-capacity: read holds.operator, then RB-zone-hold |

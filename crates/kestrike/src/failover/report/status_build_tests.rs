@@ -74,6 +74,7 @@ fn row(number: u32, state: ShardState, exposure_us: Option<u64>) -> ShardStatus 
         exposure_us,
         overdue: false,
         unserved: None,
+        moved: None,
     }
 }
 
@@ -2995,4 +2996,24 @@ fn several_shards_under_one_lost_owner_count_once_each_and_a_live_owner_s_shard_
         (2, 1),
         "the bumped shard with no reading of its page 0"
     );
+}
+
+#[test]
+fn the_part_counts_each_row_that_holds_moved_once() {
+    let moved = |count| Some(crate::failover::zone_loop::status::Moved { count, last_us: 7 });
+    let held = ShardStatus {
+        moved: moved(2),
+        ..row(1, ShardState::NoCandidate, Some(0))
+    };
+    let expired = ShardStatus {
+        moved: moved(0),
+        ..row(2, ShardState::Protected, None)
+    };
+    let rows = [
+        (held, None),
+        (expired, None),
+        (row(3, ShardState::Protected, None), None),
+    ];
+    let part = build(&[], &rows, &mut Memory::default(), &wide(), 5);
+    assert_eq!(part.moved_unserved, 2);
 }

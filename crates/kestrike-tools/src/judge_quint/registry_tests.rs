@@ -573,7 +573,7 @@ fn each_cited_control_entry_is_its_control_text() {
     }
 }
 
-const CITED: [(&str, &str, &str); 12] = [
+const CITED: [(&str, &str, &str); 16] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -633,6 +633,26 @@ const CITED: [(&str, &str, &str); 12] = [
         "tenure-ended-attach-slot-reuse-model",
         "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt",
         "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-retrack-keeps-declared",
+        "violation DeclaredCountFollowsWindows",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-reattempt-ends-declared",
+        "violation DeclaredCountFollowsWindows",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-reattempt-keeps-declared-on-healthy",
+        "violation DeclaredCountFollowsWindows",
+    ),
+    (
+        "detect-declared-finite-models",
+        "detect-mutant-empty-window-declares-behind-reattempt",
+        "violation DeclaredNeedsOnsetCount",
     ),
 ];
 

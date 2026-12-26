@@ -398,6 +398,8 @@ pub struct ZonePart {
     pub owners_lost_unfenced: u32,
     /// Among shards counted by `owners_lost_unfenced`, the tick counts those it classifies as replaced.
     pub owners_lost_unfenced_replaced: u32,
+    /// Shards whose survey status holds `moved` on the tick.
+    pub moved_unserved: u32,
     pub rows: Vec<ExceptionRow>,
 }
 
@@ -449,6 +451,7 @@ impl ZonePart {
             enrolling_past: 0,
             owners_lost_unfenced: 0,
             owners_lost_unfenced_replaced: 0,
+            moved_unserved: 0,
             rows: Vec::new(),
         }
     }
