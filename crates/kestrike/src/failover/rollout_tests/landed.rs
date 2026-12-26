@@ -115,7 +115,7 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 15] = [
+const BREAKS: [Break; 16] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -162,6 +162,14 @@ const BREAKS: [Break; 15] = [
         change: "status-alarm-beginnings-and-unserved-shards",
         migration: Migration::Telemetry {
             step: (5, 6),
+            reader: STATUS_ROAD,
+        },
+    },
+    Break {
+        family: "Status",
+        change: "status-owner-lost-unfenced-count",
+        migration: Migration::Telemetry {
+            step: (6, 7),
             reader: STATUS_ROAD,
         },
     },
@@ -492,8 +500,8 @@ fn a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no
         ["Status left the table at 3 with no telemetry break that ends there"]
     );
     assert_eq!(
-        unrecorded(&with_row("Status", 7), &BREAKS),
-        ["Status left the table at 7 with no telemetry break that ends there"]
+        unrecorded(&with_row("Status", 8), &BREAKS),
+        ["Status left the table at 8 with no telemetry break that ends there"]
     );
     let mut listed = BREAKS.to_vec();
     listed[1].family = "Report";
