@@ -497,6 +497,11 @@ fn same_poll(second: Second, seed: u64) -> Seen {
     let tape = Tape::default();
     let (mut soak, control) = taped(&storage, &arena, config, &tape);
     let token = hold_read(&mut soak, &control);
+    assert_eq!(
+        soak.failure(),
+        None,
+        "premise: no failure ahead of the release"
+    );
     control.fault(token, fault_of(second));
     control.release(token);
     let mut refused = None;
@@ -624,7 +629,7 @@ fn row(leg: &str, first: First, second: Second, seed: u64, seen: &Seen, alone: &
     let all_cancelled = seen.live > 0 && seen.cancels as usize >= seen.live;
     let cancelled = matches!(word.as_str(), "Bytes" | "Read") && all_cancelled;
     let lost_alone = word == "Untracked" && seen.live <= 1;
-    let apart = leg.starts_with('R') && (cancelled || lost_alone);
+    let apart = cancelled || (leg.starts_with('R') && lost_alone);
     let unseen = !ends_on_second && (uncut || apart);
     let judged = paired && seen.reached && !unseen && act(alone.named) != "again";
     let weaker = judged && !ends_on_second && act(seen.named) == "again";
