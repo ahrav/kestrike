@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 36 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 and 126 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -276,7 +276,7 @@
   the times and the read of the value passes that reading, and a change with a restart of the unit between
   the read of the value and a first reading of the start passes a start that is read behind the value alone.
   Read the resolution of the path behind the two change times each time: a parent directory put back between
-  the two readings shows in its own change alone. Where the two replies do not read `active` with one
+  the two readings shows in the changes of the directories alone. Where the two replies do not read `active` with one
   `InvocationID` and one start, where the readings on either side of the read do not show `{config}`
   unchanged since that start, where a step of the wall clock between the readings cannot be ruled out, as
   that comparison has it, or where a run of `verdict` refused `{config}`, hold `pages` as not read: compare
@@ -495,11 +495,18 @@
   at the name, or a parent directory that a rename or a mount replaced leads the same path to another file
   whose two changes read ahead of the start. So the comparison counts only where the resolution of the
   whole path is shown unchanged since the start: `sudo namei -l -- {config}` lists no symbolic link in a
-  component, the name included, and `sudo stat -c '%Z' --` on each parent directory of the path prints a
-  change below the start's seconds less 1. Read the resolution behind the two changes, and each parent
-  directory from the nearest outward: a directory's change shows what was done to its entries, so each is
-  read behind the entry it holds. A parent's change moves with every entry made or removed in it, so this
-  rule stops on an unrelated change as well. Neither reading shows a mount made over a component, or taken
+  component, the name included, and `sudo stat -c '%Z' --` on each directory above the one that holds the
+  name prints a change below the start's seconds less 1. The directory that holds the name is left out of
+  those readings: its change moves with every entry made or removed in it, as each edit of a directory file
+  that stands beside `{config}` makes and removes them, and the readings hold without it what it would
+  show. Another file at the name shows in the two changes of the name, since a create, a link and a rename
+  each stamp the change of the file they name on xfs and ext4; on a file system of another type, which
+  `sudo findmnt -n -o FSTYPE -T {config}` prints, read that directory's change as well. Another directory in
+  its
+  place shows in the change of the directory above it. Read the resolution behind the two changes, and each
+  of those directories from the nearest outward: a directory's change shows what was done to its entries,
+  so each is read behind the entry it holds. Such a change moves with every entry made or removed in its
+  directory, so this rule stops on an unrelated change there as well. Neither reading shows a mount made over a component, or taken
   off one, since the
   start: where the host's change record does not rule one out, or a reading fails, `{config}` is not shown
   unchanged, and each place that takes a value of `{config}` by this comparison takes its stop. Take the start
@@ -640,11 +647,11 @@
   component, leads the same path to another file whose two changes read old. So read the resolution of the
   path as well, behind the two change times, by that comparison's two commands and in its order,
   `sudo namei -l -- {config}`
-  and `sudo stat -c '%Z' --` on each parent directory of the path: read behind the change times, the
-  parents' changes also show a directory that was put back between the two readings. Hold `{config}` to
-  have changed after the
-  run as well where a component is a symbolic link, the name included, where a parent directory's change
-  reads at or above that reading less 1, where one of these readings fails, where a change is one that a
+  and `sudo stat -c '%Z' --` on each directory above the one that holds the name: read behind the change
+  times, those directories' changes also show a directory that was put back between the two readings. Hold
+  `{config}` to have changed after the
+  run as well where a component is a symbolic link, the name included, where one of those directories'
+  changes reads at or above that reading less 1, where one of these readings fails, where a change is one that a
   file server stamped and so no reading of the host's clock, and where the host's change record does
   not rule out a mount made over a component, or taken off one, since that reading. A file that its group
   or others could read was open to them: the report that step 3's case of a readable key file owes goes to
@@ -774,7 +781,17 @@
   unit in that run, shows a start only where that run left the unit stopped and the unit reads `active`,
   `activating`, `reloading` or `deactivating` then. A start that lands between the record and that later read
   and leaves the unit in none of those states at the read, and a start that lands behind the read, are caught
-  by no read of this step ahead of that start and by no read of that run's Action. For every
+  by no read of this step ahead of that start and by no read of that run's Action. Ahead of the branches
+  by exit status, read which file the next start runs: hold the SHA-256 of the file at
+  the path that `systemctl show -p ExecStart kestrike-reconciler` prints as `path=`, which `sha256sum` prints
+  for it, against the zone's latest running-file record
+  ([RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)).
+  Where the zone holds none, record the file's digest and that no record stands, and go on by exit status.
+  Where the two differ, record both digests with the run's line: the reading names the file of the next
+  start, the ended run's file stays unread, and a line that no run of the recorded file
+  printed can be another file's own refusal, as of an input that stands in the state directory.
+  `{escalation_owner}` rules whether the file that was kept ahead of that install goes back
+  ([the reconciler guide](../../agents/reconciler.md#deployment)), and this step installs no executable. For every
   unit not under the hold, by exit status:
   - The exit status is read by the unit's state (`systemctl status kestrike-reconciler`). Record with it, for
     the read ahead of a start, the ended run's `InvocationID`, `ExecMainCode` and `ExecMainStatus`, in one reply
@@ -894,7 +911,8 @@
     acts on the file that `{config}` names for that label, and only where `{config}` and that file are both
     shown unchanged since the start of the run that printed the line. The unit is stopped, so step 2's comparison
     has no `active` unit and no document to hold. Read, for `{config}` and for that file, both change times, the
-    resolution of the path and the change of each parent directory as that step does, and the start of the run
+    resolution of the path and the change of each directory above the one that holds the name, as that step
+    does, and the start of the run
     from one reply of
     `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp --timestamp=unix kestrike-reconciler`,
     which a failed unit keeps for its last run; `journalctl '_SYSTEMD_INVOCATION_ID=ID'` prints the line under that

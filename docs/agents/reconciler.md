@@ -945,7 +945,7 @@ shard.
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
 | 6 | `install` found the `flock` of the lock file, or of the directory that holds the configured file, held by another process; the line names which. The configured name holds what it held. |
 | 7 | `install` read candidate bytes whose SHA-256 is not the one `--sha256` names. The configured name holds what it held. |
-| 9 | `install` failed up to the placing of the new file: the read of the former file for its copy, the copy, the write or the sync of the new file, the sync of the directory, or the placing, which for a first file fails where an entry stands at the configured name. The line names the step and its error. The configured name holds what it held. A second run writes both files anew and keeps its copy under the next free name. |
+| 9 | `install` failed up to the placing of the new file: the read of the former file for its copy, the copy, the write or the sync of the new file, the sync of the directory, or the placing, which for a first file fails where an entry stands at the configured name. The line names the step and its error. The configured name holds what it held. A second run writes both files anew and keeps its copy under the next free name. The copy takes the first free of 64 names, `<directory>.kept.<digits>` and that name with `.1` to `.63` behind it, and where all 64 stand it fails with `<directory>.kept.<digits> and its 64 numbered names are taken`, until a person removes a kept copy that no repair needs. |
 | 10 | `install` put the new file in place and could not confirm it: the sync of the directory failed, another file than the one it wrote stands at the name, or the configured path's directory is another one than at the start. The line names the cause and the kept copy with its digest. Behind a failed sync the configured name holds the new file and a crash can still leave what stood there; a second run with the same candidate writes the file anew and syncs the directory, and its exit 0 shows that later sync's return and nothing of the failed one. |
 
 One more status ends a start of any command ahead of the command's own
@@ -2389,6 +2389,77 @@ stop it reads `inactive (dead)` with no exit status, no start time and an
 empty `InvocationID`, where an enabled unit, and a unit that ended
 `failed`, keep all three of their last run. The runbooks read those
 values of a stopped unit, so enable the unit on each host that runs it.
+
+An upgrade, or a way back, on a host whose unit runs goes in this order.
+Keep the file that runs at a path that no unit starts, under the digest of
+the status reader entry's running-file record: the install removes its
+name, and the process holds the file only until it ends. Copy it from
+`/proc/PID/exe`, with the unit's `MainPID` for `PID`, since behind an
+install that no restart followed the installed name holds another file;
+go on only where `sha256sum` of the copy prints that digest, and keep a
+copy of the installed unit file,
+`/etc/systemd/system/kestrike-reconciler.service`, beside it. Ahead of the
+install of a new executable, read where each input stands. A build that
+holds the rule of [State directory](#state-directory) refuses at its
+start, with exit 2, an input that an earlier build ran with in the state
+directory, and the unit does not start again behind exit 2. `verdict`
+opens no state directory, so the read is of the three paths, in a shell
+of the service's user or of root:
+
+```sh
+config=/etc/kestrike-reconciler/config.json
+state=$(realpath -e -- "$(jq -r .state -- "$config")") &&
+  for path in "$config" "$(jq -r .directory -- "$config")" "$(jq -r .status_key -- "$config")"; do
+    for form in "$path" "$(realpath -e -- "$path")"; do
+      case "$form" in "$state"/*) echo "inside $path" ;; /*) echo "outside $path" ;; *) echo "unread $path" ;; esac
+    done
+  done
+```
+
+It prints two lines for each input, one for the path as it is written
+and one for the path that `realpath` resolves it to, each held as text
+against the resolved path of `state`. Go on only where six lines read
+`outside`. An `inside` line names an input that the new build's start
+refuses: install nothing, and take that input to the escalation owner of
+step 3 of `docs/runbooks/failover/RB-control-plane.md` with the line. An
+`unread` line, and a run that prints fewer than six lines, is a read
+that failed and shows no place. Six `outside` lines do not show that the
+start passes: `init` and `run` compare by device and inode number every
+directory that the walk of a path passes, and the read walks no path. It
+reads `outside` for inputs that a start refuses, these among them: an
+input below a bind mount of the state directory or at a bind mount of a
+file the service writes there, a link outside the state directory whose
+target passes that directory by `..` or by a link in it, a file outside
+it that has a second name at a name the service writes there, and a link
+in it where the path that the configuration writes passes a link on its
+way to that directory. Run the new executable's `verdict` as well, from
+the path it is staged at, which no unit starts, as the paragraph on the
+unit's restarts below states: its exit 2 holds the install too. Place the
+new file with
+`install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler`,
+which replaces the name; `cp` over the name of a file that runs fails
+with `Text file busy`. Bring the new build's unit file where it differs,
+with the site's own settings carried over, and reload the service manager
+(`systemctl daemon-reload`). Restart the unit
+(`systemctl restart kestrike-reconciler`), since without a restart the
+former file runs until its next exit. Read the new run as step 3 of
+`docs/runbooks/failover/RB-control-plane.md` reads a start. Where the new
+run prints its `status_schema=` line, take its running-file record, also
+where a record of the status reader entry covers the file: that step
+holds the file of a later start against the zone's latest running-file
+record. Where that first run ends by exit 2 or 4 with a line that no run
+of the former file printed, the escalation owner that step names rules
+whether the kept file goes back, since the new line can name a true
+hazard; the kept file goes back only where `sha256sum` of it, read again
+at that time, prints the digest of its running-file record, which covers
+it under the status reader entry. It goes back by the same acts, also
+where the unit is stopped: `install -m 0755` from the kept path, the kept
+unit file, the reload, the restart and the running-file record of the
+run behind it. On a stopped unit that restart is a start of that step,
+behind its read of the hold of step R1 of
+`docs/runbooks/failover/RB-store-degraded.md`. An `inside` line of the
+read does not hold the return of a file that started with that input
+where it stands.
 
 The unit mounts the file system read-only for the service
 (`ProtectSystem=strict`) and opens `/var/lib/kestrike-reconciler` for
