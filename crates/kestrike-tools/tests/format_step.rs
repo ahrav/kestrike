@@ -21,8 +21,8 @@
 //! rustfmt, and the same command without the toolchain words starts the tree's own program. That case
 //! hands the guide's command to a shell, so it first holds the command's two halves, the list to a
 //! literal and the step to the words built from the writer's, and starts nothing for a guide that
-//! states another command. It and the first case need `rustup`, the pinned toolchain and its rustfmt
-//! on the host.
+//! states another command. It and the case that runs both guides' steps need `rustup`, the pinned
+//! toolchain and its rustfmt on the host.
 
 use std::fs;
 use std::path::Path;
