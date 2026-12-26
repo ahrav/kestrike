@@ -1628,7 +1628,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
      zone loop takes the shard's standby steps again where the target reads lost, its attach ended or the record
      names another standby (`held` in `failover/zone_loop/deploy.rs`), so a shard-record read can name another
      standby while the action waits for its `Abandon`, and that record with no `resumed-*` report is no proof.
-     The final entry of an incarnation that ended held is no such entry of the owner (`VolumeEntry::held_shape`): under a report that holds it in that entry's place the loop keeps the shard's standby steps held.
+     The final entry of an incarnation that ended held shows nothing of the action's exit (`VolumeEntry::held_shape`): under a report that holds it in that entry's place the loop keeps the shard's standby steps held.
   3. For an unreleased canary whose record moved, a shard-record read
      ([reading a store record](README.md#reading-a-store-record)) names another owner or another generation than
      the canary's, the two fields the canary check compares (`Gate::check`). An attempt counter that alone
