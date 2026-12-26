@@ -28,7 +28,7 @@ use super::dataplane::{
     DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, controls, current,
     stations, stop_functions, stop_port,
 };
-use super::dataplane_tests::{bound, host, mappings};
+use super::dataplane_tests::{COVERS, MOUNTS, bound, host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError, PortReading, Unclosed};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
@@ -283,6 +283,8 @@ pub(super) struct Script {
     pub(super) unwritable: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
     pub(super) physical: Cell<bool>,
+    /// The mount table the scripted claim writes over its own, where a case sets one: `Some(None)` removes the table.
+    pub(super) table: RefCell<Option<Option<String>>>,
     log: RefCell<Vec<Step>>,
     /// The stages the caller's stage was told are reached, in order.
     reached: RefCell<Vec<Stage>>,
@@ -318,7 +320,7 @@ impl Script {
         self.plants(Plant::Refuse(stage)) || self.plants(Plant::Late(stage))
     }
 
-    /// Brings the scripted clock to the teardown watchdog's deadline, and wakes no worker, where the script plants a refusal of `stage` behind its deadline.
+    /// When the script plants `Plant::Late(stage)`, `late_in` sets the scripted clock to the teardown watchdog's deadline.
     fn late_in(&self, stage: ReleaseStage) {
         if self.plants(Plant::Late(stage)) {
             let clock = self.deadline.borrow();
@@ -404,7 +406,6 @@ impl Scripted {
         self.expire(Plant::Expire(stage));
     }
 
-    /// Brings the scripted clock to the teardown watchdog's deadline, and wakes no worker, where the script plants a crossing ahead of `stage`.
     fn cross_ahead_of(&self, stage: ReleaseStage) {
         if self.script.plants(Plant::Cross(stage)) {
             let clock = self.script.deadline.borrow();
@@ -1040,6 +1041,13 @@ impl Stages<TestPlatform> for Scripted {
         if let Some(eni) = &mappings.eni {
             let driver = self.script.driver.get().unwrap_or(VFIO);
             bound(&self.host.0, &eni.eni.bdf, driver);
+        }
+        if let Some(table) = self.script.table.take() {
+            let mounts = self.host.1.join("proc/thread-self/mountinfo");
+            match table {
+                Some(table) => std::fs::write(mounts, table).unwrap(),
+                None => std::fs::remove_file(mounts).unwrap(),
+            }
         }
         // A removal that fails leaves the function as it stood, and the case then reads another end than the one it scripts.
         if self.script.unopenable.get() {
@@ -2224,12 +2232,31 @@ fn a_stale_inventory_refuses_the_start_ahead_of_every_stage() {
         current.body.expect("this boot's inventory starts");
         released(current.release);
     }
+    let unread = || StartError::Inventory(DataplaneError::Inventory("host"));
+    for (file, cover) in COVERS {
+        let mut process = Process::new();
+        let host = &process.stages.host;
+        let table = host.1.join("proc/thread-self/mountinfo");
+        std::fs::write(table, format!("{MOUNTS}{cover}")).unwrap();
+        let recorded = mappings(false);
+        assert_eq!(
+            host.0.instance_and_boot(),
+            Some((recorded.instance, recorded.boot)),
+            "premise: {file} reads the recorded value under the mount"
+        );
+        let (ended, log) = process.served(None, None);
+        assert_eq!(ended.body, Err(unread()), "a mount over {file}");
+        assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
+        assert_eq!(log, [], "a mount over {file}: no stage ran");
+        let memory = process.memory.as_ref().expect("the start ran");
+        assert!(memory.all().is_empty(), "{file}: nothing was mapped");
+        assert!(!process.latched(), "{file}: the start reserved nothing");
+    }
     let mut process = Process::new();
     let identity = process.stages.host.1.join("proc/sys/kernel/random/boot_id");
     std::fs::remove_file(identity).unwrap();
     let (ended, log) = process.served(None, None);
-    let unread = StartError::Inventory(DataplaneError::Inventory("host"));
-    assert_eq!(ended.body, Err(unread));
+    assert_eq!(ended.body, Err(unread()));
     assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
     assert_eq!(log, []);
     assert!(!process.latched(), "the start reserved nothing");

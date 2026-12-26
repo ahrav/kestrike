@@ -3,8 +3,8 @@
 use super::worded::Worded;
 use crate::net::driver::DriverError;
 use crate::net::{
-    ClientError, EndpointConfigError, FRAGMENT_LEN, FRAME_OVERHEAD, FetchCoreError, KeyError,
-    MAX_DATAGRAM, SourcesError,
+    ClientConfigField, ClientError, EndpointConfigError, FRAGMENT_LEN, FRAME_OVERHEAD,
+    FetchCoreError, KeyError, MAX_DATAGRAM, SourcesError,
 };
 use crate::storage::{BufferConfigError, EngineBudgetExceeded, IO_UNIT, PoolKind};
 
@@ -150,5 +150,24 @@ fn the_two_refusals_of_the_fetch_boxes_each_read_as_their_own_bound() {
     assert_eq!(
         Worded(&below).to_string(),
         "the engine client refused its build: the fetch boxes, `clients.fetch.boxes`, hold fewer than one fetch window, `clients.fetch.window` as the engine clamps it"
+    );
+}
+
+/// The engine client's refusal of a retry interval of zero reads by the interval's own field, under the request driver's build as a start's driver stage prints it.
+///
+/// The case rejects one sentence for both intervals, and a sentence that prints the kind and names no field.
+#[test]
+fn a_refused_retry_interval_reads_by_its_own_field() {
+    let read = [
+        ClientConfigField::FetchRetryUs,
+        ClientConfigField::UploadRetryUs,
+    ]
+    .map(|field| Worded(&DriverError::Client(ClientError::Config(field))).to_string());
+    assert_eq!(
+        read,
+        [
+            "the engine client refused its build: the fetch retry interval, `clients.fetch.retry_us`, is zero",
+            "the engine client refused its build: the upload retry interval, `clients.upload.retry_us`, is zero",
+        ]
     );
 }

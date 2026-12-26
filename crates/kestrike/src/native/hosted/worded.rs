@@ -13,9 +13,9 @@ use std::fmt::{self, Display, Formatter};
 
 use crate::net::driver::{DriverError, INVALIDATED_INBOX};
 use crate::net::{
-    ClientError, EndpointConfigError, EntropyError, FRAGMENT_LEN, FRAME_OVERHEAD, FetchCoreError,
-    KeyError, MAX_DATAGRAM, MAX_REQUEST_SLOTS, MAX_SLOT_CAP, MAX_WINDOW, PacketPoolError,
-    SourcesError,
+    ClientConfigField, ClientError, EndpointConfigError, EntropyError, FRAGMENT_LEN,
+    FRAME_OVERHEAD, FetchCoreError, KeyError, MAX_DATAGRAM, MAX_REQUEST_SLOTS, MAX_SLOT_CAP,
+    MAX_WINDOW, PacketPoolError, SourcesError,
 };
 use crate::storage::{BufferConfigError, EngineBudgetExceeded, IO_UNIT};
 
@@ -198,6 +198,9 @@ impl Display for Worded<'_, ClientError> {
             ClientError::Entropy(EntropyError::Refused { .. }) => {
                 f.write_str("a simulated entropy source refused the boot nonce's draw")
             }
+            ClientError::Entropy(EntropyError::Repeated) => {
+                f.write_str("the entropy source gave one value to two draws")
+            }
             ClientError::Keys(KeyError::Budget(exceeded)) => short_of(f, "the key ring", &exceeded),
             ClientError::Keys(
                 KeyError::Missing { .. }
@@ -222,6 +225,12 @@ impl Display for Worded<'_, ClientError> {
             ) => f.write_str("the engine refused the client's request structures"),
             ClientError::Budget(exceeded) => {
                 short_of(f, "the client's sessions and its turn's scratch", &exceeded)
+            }
+            ClientError::Config(ClientConfigField::FetchRetryUs) => {
+                f.write_str("the fetch retry interval, `clients.fetch.retry_us`, is zero")
+            }
+            ClientError::Config(ClientConfigField::UploadRetryUs) => {
+                f.write_str("the upload retry interval, `clients.upload.retry_us`, is zero")
             }
             ClientError::Batch => f.write_str("the batch, `clients.batch`, is zero"),
             ClientError::Caps => write!(

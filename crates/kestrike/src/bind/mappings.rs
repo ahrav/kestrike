@@ -14,7 +14,11 @@
 //! one whose bytes are a conversion of that file: it exchanges its file with the entry at the record's name in
 //! one call, looks at the entry the exchange displaced, and removes it only where it is the file read; where
 //! it is another file, the write swaps the two names back and refuses. The three forms share every step up to
-//! the look at the staging name (`Mappings::published_in`).
+//! the look at the staging name (`Mappings::published_in`). One of those steps sets the staging file's mode to
+//! 0600 through its unnamed descriptor, ahead of the first byte and of the link, so a record of any form is
+//! published at mode 0600 whatever the process's umask took from the mode its create asked for. The forms that
+//! write a record whose reader requires that mode ([`Mappings::write_private`], `Mappings::write_private_in`,
+//! the create-only and the exchanging form) read the mode back as well and refuse where it is not 0600.
 //!
 //! - REPLACES-READ: a write of the exchanging form returns with the record's name linking the file it wrote
 //!   only where the entry it took from that name is the file its caller read, and it removes that file alone,
@@ -48,7 +52,7 @@ use super::behind_open::Opened;
 use super::eni::{
     Eni, NetState, format_mac, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
 };
-use super::held_directory::HeldDirectory;
+use super::held_directory::{HeldDirectory, reopened_regular};
 use super::host::{STATUS_BYTES, serial_of};
 use super::identity::{format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
@@ -1050,6 +1054,10 @@ impl Mappings {
 
     /// Writes the file atomically, readable by its owner only.
     ///
+    /// The file's mode is 0600 whatever the process's umask: the write sets
+    /// it on the staging file ahead of its first byte. It does not read the
+    /// mode back, and holds it against no change behind the write.
+    ///
     /// # Errors
     ///
     /// The I/O error of the first failed step, or `InvalidInput` for a file
@@ -1141,7 +1149,7 @@ impl Mappings {
         Self::read_through(Opened::Named(path.as_os_str()), &file, bound, accept)
     }
 
-    /// Reads the opened regular `file` in full when `accept` admits its metadata.
+    /// When `accept` admits the metadata, the read starts at `file`'s current offset.
     ///
     /// # Errors
     ///
@@ -1197,15 +1205,15 @@ impl Mappings {
         Self::kept(path, bytes, false, None)
     }
 
-    /// `write_private` runs the steps of [`write_kept`](Self::write_kept) and, ahead of the write, sets the
-    /// unnamed staging file's mode to 0600 and reads it back on the same descriptor. The file it publishes read
+    /// `write_private` runs the steps of [`write_kept`](Self::write_kept), which set the unnamed staging file's
+    /// mode to 0600 ahead of the write, and reads the mode back on the same descriptor. The file it publishes read
     /// mode 0600 at that look, and the write holds the mode against no change behind it.
     ///
     /// # Errors
     ///
-    /// Beside the errors of [`write_kept`](Self::write_kept), the error of the change of mode or of the read
-    /// behind it, and `PermissionDenied` where the mode does not read back as 0600, as on a file system that
-    /// takes no mode. Each leaves the record's name as it stood, with nothing staged.
+    /// Beside the errors of [`write_kept`](Self::write_kept), the change of mode's among them, the error of the
+    /// read behind that change, and `PermissionDenied` where the mode does not read back as 0600, as on a file
+    /// system that takes no mode. Each leaves the record's name as it stood, with nothing staged.
     pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<File> {
         Self::kept(path, bytes, true, None)
     }
@@ -1377,10 +1385,10 @@ impl Mappings {
     /// even after a crash. If another entry takes the staging name after the identity check, the rename installs
     /// that entry at `name`.
     ///
-    /// With `private`, the staging file's mode is set to `0o600` on its unnamed descriptor and read back there,
-    /// ahead of the write and the link, whatever the process's umask took from the mode its create asked for. The
-    /// installed record read mode `0o600` at that look, and the write holds the mode against no change behind
-    /// it.
+    /// The staging file's mode is set to `0o600` on its unnamed descriptor, ahead of the write and the link,
+    /// whatever the process's umask took from the mode its create asked for, so the installed record's mode is
+    /// `0o600` under any umask. With `private`, the mode is read back on that descriptor as well: the installed
+    /// record read mode `0o600` at that look. The write holds the mode against no change behind it.
     ///
     /// With `read`, the file the caller read at `name`, the write is published by the exchange of
     /// [`write_kept_over`](Self::write_kept_over) and by no rename over the record's name: the look at `name`,
@@ -1390,8 +1398,8 @@ impl Mappings {
     /// # Errors
     ///
     /// `installed_in` returns `InvalidInput` ahead of its first step for a `name` that [`HeldDirectory::admits`] or
-    /// [`check_record_name`] refuses. With `private`, it returns the error of the change of mode or of the read
-    /// behind it, and `PermissionDenied` where the mode does not read back as `0o600`, each with nothing staged
+    /// [`check_record_name`] refuses. It returns the error of the change of mode, and with `private` that of the
+    /// read behind it and `PermissionDenied` where the mode does not read back as `0o600`, each with nothing staged
     /// and no rename made. With `read`, it returns the errors of [`write_kept_over`](Self::write_kept_over)'s
     /// publication: one that carries [`Unconfirmed::Displaced`] where `name` links another file than `read` or
     /// none, with `name` linking what it linked and nothing of the write left, and one that carries
@@ -1435,18 +1443,18 @@ impl Mappings {
         let mut staging = name.to_owned();
         staging.push(STAGING_SUFFIX);
         let file = step(RecordStep::Create, || directory.unnamed()).map_err(unnamed_refused)?;
-        // The create's mode passes through the process's umask. With `private`, `fchmod` sets 0600 under any umask,
-        // and the mode is read back from the same descriptor: a change that did not take refuses here, ahead of
-        // the write, with nothing linked.
+        // The create's mode passes through the process's umask, so `fchmod` sets 0600 under any umask, for every
+        // form, ahead of the write and with nothing linked. With `private`, the mode is read back from the same
+        // descriptor as well: a change that did not take refuses here.
+        #[cfg(not(test))]
+        let kept = false;
+        #[cfg(test)]
+        let kept = private && MODE_KEPT.take();
+        if !kept {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
         if private {
             use std::os::unix::fs::MetadataExt;
-            #[cfg(not(test))]
-            let kept = false;
-            #[cfg(test)]
-            let kept = MODE_KEPT.take();
-            if !kept {
-                file.set_permissions(fs::Permissions::from_mode(0o600))?;
-            }
             if file.metadata()?.mode() & 0o7777 != 0o600 {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -1820,7 +1828,18 @@ impl Mappings {
         name: &OsStr,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> Result<Self, MappingsError> {
-        Self::read_digested_in(directory, name, accept).map(|(record, _)| record)
+        let pin = directory.pinned(name).map_err(MappingsError::Io)?;
+        Self::read_pinned(name, &pin, accept)
+    }
+
+    pub(crate) fn read_pinned(
+        name: &OsStr,
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Self, MappingsError> {
+        let file = reopened_regular(name, pin, false).map_err(MappingsError::Io)?;
+        let bytes = Self::read_through(Opened::Named(name), &file, MAPPINGS_BYTES, accept);
+        Self::decoded(bytes.map_err(MappingsError::Io)?).map(|(record, _)| record)
     }
 
     /// [`read_in_where`](Self::read_in_where) with the SHA-256 of the bytes that read decoded, as
@@ -1842,7 +1861,6 @@ impl Mappings {
 
     /// [`read_bytes`](Self::read_bytes) for the entry `name` of `directory`, with the same open flags, checks,
     /// bound and errors.
-    /// Its open is [`HeldDirectory::entry`], which adds `Interrupted` once that open's retries are spent.
     pub(crate) fn read_bytes_in(
         directory: &HeldDirectory,
         name: &OsStr,
