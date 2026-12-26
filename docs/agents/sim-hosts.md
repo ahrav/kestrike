@@ -1035,8 +1035,9 @@ records, or, unless the current root is held on `backlog`, when an
 earlier `confirm` admitted jobs and ended before its dispatch queue was
 empty, or when its confirmation is `failed`. A list or cursor that cannot
 be read also starts one, so `campaign` names the fault. A symlink at the
-list's path starts none, since `campaign` reads it without a fault; the
-store pass names it under `upload_error` and keeps the root. Each poll made
+list's path gives no count of unread lines, so that count starts none:
+the store pass names it under `upload_error` and keeps the root. Queued
+jobs and a retry still start a `confirm`, which ends held at the link. Each poll made
 while no `confirm` runs
 considers the current root and one earlier root of this instance in
 order, and starts a `confirm` for the first that needs one. It counts the
@@ -2501,7 +2502,8 @@ visible in `systemctl status`. The shell line itself fails with 1 or 2
 when a cgroup write fails; such an exit leaves no new `runs/N/`, and
 `journalctl -u campaign-fuzz` holds its message. After an exit 1 of the
 command, `alarm` stays set in that root: explain the miss first, then
-start a new root with the old corpus, as for a full key table below.
+start a new root with the old corpus, as for a root that counts the key
+`other` below.
 Every later start on that root, a boot's included, exits 4 and leaves
 `control/`, which holds the missed control's files, as that run stored
 it.
@@ -2539,8 +2541,8 @@ largest pen peak over three one-hour runs was 718 MiB, so the unit
 keeps that count and the default limit. More workers add corpus files,
 and one worker with one CPU merges them within 1,800 seconds, so the
 first run at another count passes step 6's merge check before the
-count stays. A root keeps 16 run directories,
-and the command kills a worker or a merge whose output file it finds
+count stays. A root keeps 16 run directories, and more only where its
+`fuzz.json` was lost or is older than they are, and the command kills a worker or a merge whose output file it finds
 past 64 MiB. It reads the sizes every 100 ms, so a file can end larger
 than that. A run starts at most 15 replacement workers, each with an
 output file of its own, so budget `N + 16` GiB of run output for a root
@@ -2567,7 +2569,7 @@ other than true, and a unit that is not running each need a look. The
 newest `runs/N/` of a running unit holds no `run.json` yet. `runs` in
 `fuzz-status` gives each kept run's `ended`, `ending`, `merge` and the
 keys its workers failed under, so one read shows each run that ended
-since the last read and is among the 16 a root keeps: a key whose
+since the last read and is among the last 16 below `next`: a key whose
 `rerun` is set there is new in that run, and a run that reads
 `"record": "absent"` below the newest was killed or ended ahead of its
 record. A run in flight at a read is numbered one below that read's
@@ -2575,7 +2577,22 @@ record. A run in flight at a read is numbered one below that read's
 `next`, the run that was in flight at that read is no longer kept and
 its ending went unread. Where the oldest entry's `run` is above that
 `next`, the runs numbered from that `next` up to that entry went unread
-as well. For a merge
+as well.
+
+`runs_from_next` in the output, and a line with `unpruned` in
+`journalctl -u campaign-fuzz` from the start, tell that `runs/` holds
+directories numbered at or above `next`, as behind a lost or an older
+`fuzz.json`. A start can take `next` between the two reads of one
+command, so read again before you act on one. No start files what such a
+directory holds. Each start whose number one of them holds ends with exit
+4, which stops the unit. Once the number has passed them they take kept
+places, up to all 15 below a run, and the root's newest runs are pruned in
+their stead. So stop the unit, move those directories out of `runs/` and
+keep them as records of their own, and start the unit again. A run whose
+number `last.refused` names never ran: the entry of that number in `runs`
+is the older directory's.
+
+For a merge
 left unadopted, `merge.cause` in `run.json` and `runs/N/merge.stderr`
 give the cause. A run that 16 failed workers ended exits 0, so the unit
 keeps restarting through such runs and only the counts and the ending
@@ -2595,8 +2612,9 @@ no message of the command: `systemctl status` names the signal on its
 main process line, and the journal holds systemd's `Dependency failed`
 line. Save the status output before the next start replaces it.
 
-A root whose key table is full, or whose `alarm` is set, exits 4 at
-every start. As root, stop
+A root whose `fuzz.json` counts the key `other`, which the first failure
+past a full key table leaves, or whose `alarm` is set, exits 4 at every
+start. A root that holds 256 keys and no `other` still starts. As root, stop
 the unit with `systemctl disable --now campaign-fuzz.service`, so that
 a boot starts no run on a root without its corpus. After the move,
 start it with `systemctl start campaign-fuzz.service`, and enable it
@@ -2716,9 +2734,10 @@ archive until it is triaged. Triage each input from step 2 of
 in place of a failure directory: the input file for `input`,
 `first-failure.claim` and `first-failure.bundle` for the first input's
 `claim` and `bundle`, `log` for `stderr.tail`, and the digest alone,
-`BUILD=$(cut -d' ' -f1 "$M/build")`, for the one step 2 reads from
-`record.json`: `build` holds the digest followed by two spaces and `-`,
-as `sha256sum` prints it. A kept input has no key and no stored
+`BUILD=$(cut -d' ' -f1 "$M/build")`, and an empty `INPUT=` for the two
+values step 2 reads from `record.json`: `build` holds the digest followed
+by two spaces and `-`, as `sha256sum` prints it, and no record holds a
+digest of the input, so its copy is rerun unverified. A kept input has no key and no stored
 rerun result. Remove `$M` once `corpus-before` is done with and
 `artifacts` is empty or triaged.
 
