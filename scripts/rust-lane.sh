@@ -1128,7 +1128,6 @@ workspace() {
   # with no swap, `check` took 37 s and `clippy` on its one job 451 s. On such a host and in such a cgroup on
   # 2026-12-11 the seven build steps took 226 s, 444 s, 218 s, 281 s, 532 s, 534 s and 530 s, and their largest
   # processes read 5,939, 9,659, 7,292, 7,874, 10,394, 9,345 and 4,064 MiB.
-  # `lane-supervise` counts each step's deadline on the monotonic clock from the return of its command's start.
   # Each of `same_features`' six listings has 5 s; in the lane's frame each of the three over every edge took
   # at most a second. On such a host
   # and in such a cgroup on 2026-12-11, on four test threads and from built test binaries, the suite took
