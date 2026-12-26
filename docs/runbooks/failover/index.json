@@ -2163,6 +2163,7 @@
     "exit-restarting",
     "exit-stuck",
     "handoff-due",
+    "report-label",
     "report-schema",
     "wave-halted"
    ],

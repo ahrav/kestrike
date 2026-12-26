@@ -2823,6 +2823,7 @@
             "failover::zone_loop::tests::tick::a_loop_that_starts_without_its_directory_reads_no_source",
             "failover::zone_loop::tests::tick::a_named_standby_s_enrollment_past_the_stuck_bound_fires_its_row",
             "failover::zone_loop::tests::tick::a_predecessor_s_last_serving_report_ages_out_before_it_counts",
+            "failover::zone_loop::tests::tick::a_report_with_a_label_above_the_reader_s_table_counts_one_flag_refusal",
             "failover::zone_loop::tests::tick::a_schema_2_report_counts_one_schema_refusal",
             "failover::zone_loop::tests::tick::a_shard_enrolling_inside_the_stuck_bound_is_not_counted_beside_one_past_it",
             "failover::zone_loop::tests::tick::a_shard_without_a_standby_past_its_target_reads_past",
