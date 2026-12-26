@@ -7685,6 +7685,7 @@
       "job": "workspace",
       "tests": [
         "failover::zone_loop::tests::takeover_fence::a_handoff_is_refused_no_standby_while_the_owner_s_fence_has_no_row_for_its_mark",
+        "failover::zone_loop::tests::takeover_fence::a_handoff_is_refused_control_plane_on_a_survey_with_no_listing_of_the_owner_s_volume",
         "failover::rollout::tests::gate::a_wave_with_caps_of_one_admits_hosts_and_their_shards_one_at_a_time_and_colors_in_order",
         "failover::rollout::tests::gate::a_host_whose_partner_is_in_flight_is_never_admitted",
         "failover::rollout::tests::gate::room_refuses_each_cap_and_each_partner_in_flight",

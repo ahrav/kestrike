@@ -2132,6 +2132,7 @@
             "failover::zone_loop::tests::survey::a_start_reserves_the_host_whose_full_record_has_a_gone_entry_to_remove",
             "failover::zone_loop::tests::takeover_fence::a_protected_shard_whose_owner_cannot_be_fenced_reads_attach_closed_while_the_owner_lives",
             "failover::zone_loop::tests::takeover_fence::a_handoff_is_refused_no_standby_while_the_owner_s_fence_has_no_row_for_its_mark",
+            "failover::zone_loop::tests::takeover_fence::a_handoff_is_refused_control_plane_on_a_survey_with_no_listing_of_the_owner_s_volume",
             "failover::zone_loop::tests::takeover_fence::a_fence_with_no_row_for_its_mark_reads_attach_closed_ahead_of_the_owner_s_device_hold",
             "failover::zone_loop::tests::survey::a_full_volume_ends_no_attach_for_a_slot_whose_first_record_the_freed_record_parks",
             "failover::zone_loop::tests::survey::a_full_volume_ends_the_attach_whose_entry_alone_binds_the_slot_host_s_instance",
