@@ -1,0 +1,538 @@
+//! The closed form of what the binder reads of `ip`: the line of `ip -V`
+//! and the JSON of a listing.
+//!
+//! One check refuses every text outside the form ahead of any reading:
+//! [`admitted`] for the tool's version and [`arrays`] for a listing's
+//! output. A text the check refuses is read for nothing. A bind reads the
+//! version's line alone and fails closed on it; a release reads that line
+//! and its first listing, and fails its `network` step on either with the
+//! record kept. The form is narrower than JSON: it is what the JSON writer
+//! of iproute2 prints from 6.1.0 to 6.10.0, without `-pretty`, for a
+//! listing the binder decides from.
+//!
+//! | Text | Taken | Refused |
+//! |---|---|---|
+//! | The line of `ip -V` | `ip utility, iproute2-X.Y.Z` and a newline, alone or with `, libbpf A.B.C` ahead of the newline, each of the six a decimal number with no sign and no leading zero, at or above [`FLOOR`] as three numbers | every other text; a lower version |
+//! | A listing's output | one array for each command the process was fed, each closed by one newline; arrays, objects, strings, numbers in JSON's form, `true`, `false` and `null`, with no space between them, nested [`DEPTH`] deep at most | a raw control byte in a string; an escape other than the seven the tool prints (`\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`); a member name twice in one object; a number with a leading zero or a plus sign, and a word that is no number, as a bare hexadecimal word; text behind an array's close; deeper nesting; another count of arrays |
+//! | A link object | `ifindex` an unsigned whole number that fits 32 bits, `ifname` a string, `altnames` absent or an array of strings; every other member unread | one of the three of another type, or `ifindex` or `ifname` absent; an `ifindex` with a sign, a fraction or an exponent; an element that is no object; two objects with one `ifindex` |
+//! | The link object at a release's interface index | as every link object, and `link_type` and `address`, each a string | one of the two absent or of another type |
+//!
+//! A number the binder reads is an unsigned whole number. A member it does
+//! not read may hold any number of JSON's form: the tool prints a bridge's
+//! timers as fractions under `-details`, and the `link_netnsid` of a link
+//! whose peer's namespace has no id as `-1`, and a host with either binds
+//! and releases as it does without them.
+//!
+//! The tool runner judges the run itself ahead of this form: a listing run
+//! that ends with another status than 0, with a byte on its standard
+//! error or with an output that is no UTF-8 fails
+//! ([`Running::listing`](super::tool::Running::listing)), so the text read
+//! here is the tool's bytes as it wrote them.
+//!
+//! [`DEPTH`] is the depth of the deepest listing the form takes, which the
+//! tool prints under `-json -details` without `-statistics` at both ends of
+//! that range of releases: the array of devices, a device, its `xdp`
+//! object, that object's `attached` array, an element of it and the
+//! element's `prog` object. A VLAN's priority map, a CAN device's `tdc`
+//! block under `data_bittiming` and a virtual function's `vlan_list` reach
+//! the same depth. One listing reaches a seventh, and the form refuses it:
+//! for a CAN FD device whose driver gives TDC constants the tool prints,
+//! inside `linkinfo` and `info_data`, the object `data_bittiming_const`,
+//! its `tdc` object and inside that an object for each of `tdcv`, `tdco`
+//! and `tdcf`. A release on a host with such a device fails its `network`
+//! step at the first listing, with the record kept, while the device
+//! stands.
+//!
+//! One more text the tool prints for a valid host stands outside the form,
+//! and a release on a host that holds it fails its `network` step at the
+//! first listing while it stands: a control byte in a string of a device,
+//! as its name or its alias, other than the five the tool escapes, which
+//! the tool prints raw.
+
+use std::fmt;
+use std::io;
+
+use super::canonical_number;
+use super::eni::parse_mac;
+
+/// The lowest iproute2 whose `ip` the binder runs under. The three numbers
+/// compare in order, so 6.10.0 stands above 6.1.0: 6 = 6 and 10 > 1.
+pub(crate) const FLOOR: Version = Version(6, 1, 0);
+
+/// The most containers, arrays and objects, a listing nests, the array of
+/// its command included.
+pub(crate) const DEPTH: usize = 6;
+
+/// The version an `ip -V` line names, as its three numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Version(pub(crate) u32, pub(crate) u32, pub(crate) u32);
+
+/// Why a text of `ip` is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The output of `ip -V` is not the one line of its form.
+    VersionLine,
+    /// The tool is this version, below [`FLOOR`].
+    Below(Version),
+    /// The listing's output leaves the closed form at byte `at`.
+    Form { at: usize, what: &'static str },
+    /// An element of a link listing is no object.
+    Element,
+    /// A link object lacks this member or holds it in another type.
+    Member(&'static str),
+    /// Two link objects carry this interface index.
+    Twice(u32),
+    /// No link object carries this interface index.
+    Absent(u32),
+    /// The device at the interface index `by` holds the word `if<index>`
+    /// as its name or among its alternative names.
+    Held { index: u32, by: u32 },
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::VersionLine => f.write_str(
+                "`ip -V` printed another text than `ip utility, iproute2-X.Y.Z`, alone or with \
+                 `, libbpf A.B.C`",
+            ),
+            Self::Below(Version(major, minor, patch)) => {
+                let Version(x, y, z) = FLOOR;
+                write!(
+                    f,
+                    "the host's `ip` is iproute2 {major}.{minor}.{patch}, below {x}.{y}.{z}"
+                )
+            }
+            Self::Form { at, what } => {
+                write!(f, "the listing holds {what} at byte {at}")
+            }
+            Self::Element => f.write_str("an element of the link listing is no object"),
+            Self::Member(name) => write!(
+                f,
+                "a link of the listing lacks `{name}` or holds it in another type"
+            ),
+            Self::Twice(index) => {
+                write!(
+                    f,
+                    "two links of the listing carry the interface index {index}"
+                )
+            }
+            Self::Absent(index) => {
+                write!(
+                    f,
+                    "no link of the listing carries the interface index {index}"
+                )
+            }
+            Self::Held { index, by } => write!(
+                f,
+                "the link at the interface index {by} holds the word if{index}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+impl From<Refusal> for io::Error {
+    /// `NotFound` where the listing shows two devices at one index, none at
+    /// the release's, or another device that holds the index's word, and
+    /// `InvalidData` for a text outside the form.
+    fn from(refusal: Refusal) -> Self {
+        let kind = match refusal {
+            Refusal::Twice(_) | Refusal::Absent(_) | Refusal::Held { .. } => {
+                io::ErrorKind::NotFound
+            }
+            Refusal::VersionLine
+            | Refusal::Below(_)
+            | Refusal::Form { .. }
+            | Refusal::Element
+            | Refusal::Member(_) => io::ErrorKind::InvalidData,
+        };
+        io::Error::new(kind, refusal)
+    }
+}
+
+/// The three numbers of `text`, `X.Y.Z`, each with no sign and no leading
+/// zero and inside 32 bits.
+fn three(text: &str) -> Option<[u32; 3]> {
+    let mut parts = text.split('.').map(str::as_bytes);
+    let numbers = [
+        canonical_number(parts.next()?)?,
+        canonical_number(parts.next()?)?,
+        canonical_number(parts.next()?)?,
+    ];
+    parts.next().is_none().then_some(numbers)
+}
+
+/// The version `output` names, what `ip -V` printed, where it is at or
+/// above [`FLOOR`].
+///
+/// # Errors
+///
+/// [`Refusal::VersionLine`] for a text outside the line's one form, and
+/// [`Refusal::Below`] for a version below the floor.
+pub(crate) fn admitted(output: &str) -> Result<Version, Refusal> {
+    let line = output.strip_suffix('\n').ok_or(Refusal::VersionLine)?;
+    let named = line
+        .strip_prefix("ip utility, iproute2-")
+        .ok_or(Refusal::VersionLine)?;
+    let (version, libbpf) = match named.split_once(", libbpf ") {
+        Some((version, libbpf)) => (version, Some(libbpf)),
+        None => (named, None),
+    };
+    if libbpf.is_some_and(|libbpf| three(libbpf).is_none()) {
+        return Err(Refusal::VersionLine);
+    }
+    let [major, minor, patch] = three(version).ok_or(Refusal::VersionLine)?;
+    let version = Version(major, minor, patch);
+    if version < FLOOR {
+        return Err(Refusal::Below(version));
+    }
+    Ok(version)
+}
+
+/// A value of the closed form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Value {
+    Null,
+    Bool(bool),
+    /// An unsigned whole number that fits 64 bits.
+    Number(u64),
+    /// A number of another form: with a sign, a fraction or an exponent,
+    /// or past 64 bits. No member the binder reads takes one.
+    OtherNumber,
+    String(String),
+    Array(Vec<Value>),
+    /// The members in printed order; no name stands twice.
+    Object(Vec<(String, Value)>),
+}
+
+/// A listing's output and the place the check has reached in it.
+struct Text<'t> {
+    bytes: &'t [u8],
+    at: usize,
+}
+
+impl Text<'_> {
+    fn refuse(&self, what: &'static str) -> Refusal {
+        Refusal::Form { at: self.at, what }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.at).copied()
+    }
+
+    /// Passes `byte` where it stands next.
+    fn take(&mut self, byte: u8) -> bool {
+        let stands = self.peek() == Some(byte);
+        self.at += usize::from(stands);
+        stands
+    }
+
+    /// The value that stands next, inside `depth` containers. A container
+    /// that would be one past [`DEPTH`] is refused at its opening byte, so
+    /// the calls nest no deeper than the bound.
+    fn value(&mut self, depth: usize) -> Result<Value, Refusal> {
+        match self.peek() {
+            Some(b'[' | b'{') if depth == DEPTH => {
+                Err(self.refuse("a container nested deeper than the bound"))
+            }
+            Some(b'[') => self.array(depth + 1).map(Value::Array),
+            Some(b'{') => self.object(depth + 1).map(Value::Object),
+            Some(b'"') => self.string().map(Value::String),
+            Some(b'0'..=b'9' | b'-') => self.number(),
+            _ => self.word(),
+        }
+    }
+
+    /// One of the three words of the form.
+    fn word(&mut self) -> Result<Value, Refusal> {
+        let rest = &self.bytes[self.at..];
+        let words = [
+            ("true", Value::Bool(true)),
+            ("false", Value::Bool(false)),
+            ("null", Value::Null),
+        ];
+        for (word, value) in words {
+            if rest.starts_with(word.as_bytes()) {
+                self.at += word.len();
+                return Ok(value);
+            }
+        }
+        Err(self.refuse("a text that opens no value of the form"))
+    }
+
+    /// The array that opens here, as container number `depth`.
+    fn array(&mut self, depth: usize) -> Result<Vec<Value>, Refusal> {
+        self.at += 1;
+        let mut elements = Vec::new();
+        if self.take(b']') {
+            return Ok(elements);
+        }
+        loop {
+            elements.push(self.value(depth)?);
+            if self.take(b']') {
+                return Ok(elements);
+            }
+            if !self.take(b',') {
+                return Err(self.refuse("an element with no comma and no close behind it"));
+            }
+        }
+    }
+
+    /// The object that opens here, as container number `depth`.
+    fn object(&mut self, depth: usize) -> Result<Vec<(String, Value)>, Refusal> {
+        self.at += 1;
+        let mut members = Vec::new();
+        if self.take(b'}') {
+            return Ok(members);
+        }
+        loop {
+            if self.peek() != Some(b'"') {
+                return Err(self.refuse("a member with no name"));
+            }
+            let name = self.string()?;
+            if !self.take(b':') {
+                return Err(self.refuse("a member's name with no colon behind it"));
+            }
+            members.push((name, self.value(depth)?));
+            if self.take(b'}') {
+                break;
+            }
+            if !self.take(b',') {
+                return Err(self.refuse("a member with no comma and no close behind it"));
+            }
+        }
+        // One sort finds a name that stands twice, whatever the object's size.
+        let mut names: Vec<&str> = members.iter().map(|(name, _)| name.as_str()).collect();
+        names.sort_unstable();
+        if names.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(self.refuse("the close of an object that holds a member name twice"));
+        }
+        Ok(members)
+    }
+
+    /// The string that opens here, with each escape read as the byte it
+    /// stands for.
+    fn string(&mut self) -> Result<String, Refusal> {
+        self.at += 1;
+        let mut text = Vec::new();
+        loop {
+            let Some(byte) = self.peek() else {
+                return Err(self.refuse("the end of the output inside a string"));
+            };
+            match byte {
+                b'"' => break,
+                b'\\' => {
+                    self.at += 1;
+                    text.push(match self.peek() {
+                        Some(b'"') => b'"',
+                        Some(b'\\') => b'\\',
+                        Some(b'b') => 0x08,
+                        Some(b'f') => 0x0c,
+                        Some(b'n') => b'\n',
+                        Some(b'r') => b'\r',
+                        Some(b't') => b'\t',
+                        _ => return Err(self.refuse("an escape the tool does not print")),
+                    });
+                }
+                0x00..=0x1f => return Err(self.refuse("a raw control byte in a string")),
+                _ => text.push(byte),
+            }
+            self.at += 1;
+        }
+        self.at += 1;
+        // The output is UTF-8 and only its ASCII bytes were dropped or replaced, by ASCII bytes, so
+        // the bytes kept are UTF-8 as well; the check answers a refusal where they are not.
+        String::from_utf8(text).map_err(|_| self.refuse("the close of a string that is no UTF-8"))
+    }
+
+    /// The number that opens here with a digit or a minus, in JSON's form:
+    /// digits with no leading zero, then a fraction and an exponent where
+    /// they stand. [`Value::Number`] for an unsigned whole number that
+    /// fits 64 bits, and [`Value::OtherNumber`] for every other one.
+    fn number(&mut self) -> Result<Value, Refusal> {
+        let start = self.at;
+        let signed = self.take(b'-');
+        let whole = self.digits();
+        if whole == 0 {
+            return Err(self.refuse("a minus with no digit behind it"));
+        }
+        if whole > 1 && self.bytes[self.at - whole] == b'0' {
+            return Err(self.refuse("the end of a number with a leading zero"));
+        }
+        let mut plain = !signed;
+        if self.take(b'.') {
+            plain = false;
+            if self.digits() == 0 {
+                return Err(self.refuse("a fraction with no digit"));
+            }
+        }
+        if self.take(b'e') || self.take(b'E') {
+            plain = false;
+            let _sign = self.take(b'-') || self.take(b'+');
+            if self.digits() == 0 {
+                return Err(self.refuse("an exponent with no digit"));
+            }
+        }
+        let unsigned = plain
+            .then(|| canonical_number(&self.bytes[start..self.at]))
+            .flatten();
+        Ok(unsigned.map_or(Value::OtherNumber, Value::Number))
+    }
+
+    /// Passes the decimal digits that stand next and returns their count.
+    fn digits(&mut self) -> usize {
+        let start = self.at;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.at += 1;
+        }
+        self.at - start
+    }
+}
+
+/// The arrays of `output`, what one `ip -json` process printed for the `N`
+/// commands it was fed: one array for each command, in order, each closed
+/// by one newline.
+///
+/// # Errors
+///
+/// [`Refusal::Form`] for an output outside the closed form, with the byte
+/// at which it leaves the form.
+pub(crate) fn arrays<const N: usize>(output: &str) -> Result<[Vec<Value>; N], Refusal> {
+    let mut text = Text {
+        bytes: output.as_bytes(),
+        at: 0,
+    };
+    let mut arrays: [Vec<Value>; N] = std::array::from_fn(|_| Vec::new());
+    for array in &mut arrays {
+        if text.peek() != Some(b'[') {
+            return Err(text.refuse("no array where a command's array opens"));
+        }
+        *array = text.array(1)?;
+        if !text.take(b'\n') {
+            return Err(text.refuse("text behind an array's close"));
+        }
+    }
+    if text.at != output.len() {
+        return Err(text.refuse("text behind the last command's array"));
+    }
+    Ok(arrays)
+}
+
+/// The member `name` of an object's `members`.
+fn member<'v>(members: &'v [(String, Value)], name: &str) -> Option<&'v Value> {
+    (members.iter())
+        .find(|(held, _)| held == name)
+        .map(|(_, value)| value)
+}
+
+/// The string member `name` of an object's `members`.
+fn string<'v>(members: &'v [(String, Value)], name: &'static str) -> Result<&'v str, Refusal> {
+    match member(members, name) {
+        Some(Value::String(text)) => Ok(text),
+        _ => Err(Refusal::Member(name)),
+    }
+}
+
+/// One device of a link listing: the members the binder decides from.
+#[derive(Debug)]
+pub(crate) struct Link<'v> {
+    pub(crate) index: u32,
+    pub(crate) name: &'v str,
+    pub(crate) altnames: Vec<&'v str>,
+    /// Every member of the device's object, the unread ones among them.
+    members: &'v [(String, Value)],
+}
+
+impl<'v> Link<'v> {
+    /// The device `object` describes, an element of a link listing.
+    fn read(object: &'v Value) -> Result<Self, Refusal> {
+        let Value::Object(members) = object else {
+            return Err(Refusal::Element);
+        };
+        let index = match member(members, "ifindex") {
+            Some(Value::Number(index)) => u32::try_from(*index).ok(),
+            _ => None,
+        };
+        let altnames = match member(members, "altnames") {
+            None => Vec::new(),
+            Some(Value::Array(names)) => (names.iter())
+                .map(|name| match name {
+                    Value::String(name) => Ok(name.as_str()),
+                    _ => Err(Refusal::Member("altnames")),
+                })
+                .collect::<Result<_, _>>()?,
+            Some(_) => return Err(Refusal::Member("altnames")),
+        };
+        Ok(Self {
+            index: index.ok_or(Refusal::Member("ifindex"))?,
+            name: string(members, "ifname")?,
+            altnames,
+            members,
+        })
+    }
+
+    /// Whether the device holds `word` as its name or among its
+    /// alternative names, each compared whole.
+    fn holds(&self, word: &str) -> bool {
+        self.name == word || self.altnames.contains(&word)
+    }
+
+    /// Whether the device is an Ethernet device whose hardware address is
+    /// `mac`: its `link_type` reads `ether` and its `address` spells `mac`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Member`] where one of the two is absent or no string.
+    pub(crate) fn holds_mac(&self, mac: [u8; 6]) -> Result<bool, Refusal> {
+        let kind = string(self.members, "link_type")?;
+        let address = string(self.members, "address")?;
+        Ok(kind == "ether" && parse_mac(address) == Some(mac))
+    }
+}
+
+/// The devices of `listing`, the array `ip -json -details link show`
+/// printed.
+///
+/// # Errors
+///
+/// [`Refusal::Element`] and [`Refusal::Member`] for a link object outside
+/// its row of the form, and
+/// [`Refusal::Twice`] where two objects carry one interface index.
+pub(crate) fn links(listing: &[Value]) -> Result<Vec<Link<'_>>, Refusal> {
+    let links: Vec<Link<'_>> = (listing.iter()).map(Link::read).collect::<Result<_, _>>()?;
+    let mut indexes: Vec<u32> = links.iter().map(|link| link.index).collect();
+    indexes.sort_unstable();
+    match indexes.windows(2).find(|pair| pair[0] == pair[1]) {
+        Some(pair) => Err(Refusal::Twice(pair[0])),
+        None => Ok(links),
+    }
+}
+
+/// The one device of `links` at the interface index `index`, which `ip`
+/// reads the word `if<index>` as: `ip` reads a device word as a name or an
+/// alternative name ahead of reading it as an index, so the word names
+/// that device only where no other device holds it.
+///
+/// # Errors
+///
+/// [`Refusal::Held`] where another device holds the word as its name or
+/// among its alternative names, and [`Refusal::Absent`] where no device
+/// stands at the index.
+pub(crate) fn device_at<'l, 'v>(
+    links: &'l [Link<'v>],
+    index: u32,
+) -> Result<&'l Link<'v>, Refusal> {
+    let word = format!("if{index}");
+    let holder = (links.iter()).find(|link| link.index != index && link.holds(&word));
+    if let Some(holder) = holder {
+        return Err(Refusal::Held {
+            index,
+            by: holder.index,
+        });
+    }
+    (links.iter())
+        .find(|link| link.index == index)
+        .ok_or(Refusal::Absent(index))
+}

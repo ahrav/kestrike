@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 
 use super::fake;
 
+mod streams;
+
 pub const CASES: &[(&str, fn())] = &[
     (
         "stints_a_kill_and_a_restart_keep_one_root",
@@ -310,6 +312,10 @@ pub const CASES: &[(&str, fn())] = &[
     (
         "a_binary_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again",
         a_binary_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again,
+    ),
+    (
+        "a_binary_its_owner_cannot_execute_blocks_the_stint_by_its_path_and_is_fetched_again",
+        a_binary_its_owner_cannot_execute_blocks_the_stint_by_its_path_and_is_fetched_again,
     ),
     (
         "a_build_directory_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again",
@@ -720,6 +726,22 @@ pub const CASES: &[(&str, fn())] = &[
         retire_refuses_both_forms_when_the_instance_id_does_not_read,
     ),
     (
+        "a_line_that_standard_error_refuses_leaves_each_word_the_status_of_its_table",
+        streams::a_line_that_standard_error_refuses_leaves_each_word_the_status_of_its_table,
+    ),
+    (
+        "a_report_that_standard_output_refuses_ends_status_and_check_unsuccessfully",
+        streams::a_report_that_standard_output_refuses_ends_status_and_check_unsuccessfully,
+    ),
+    (
+        "a_watch_and_a_publisher_cycle_on_behind_a_line_that_standard_output_refuses",
+        streams::a_watch_and_a_publisher_cycle_on_behind_a_line_that_standard_output_refuses,
+    ),
+    (
+        "a_document_that_standard_output_refuses_ends_retire_at_2_and_report_at_3",
+        streams::a_document_that_standard_output_refuses_ends_retire_at_2_and_report_at_3,
+    ),
+    (
         "retire_exits_2_where_its_refusal_line_cannot_be_written",
         retire_exits_2_where_its_refusal_line_cannot_be_written,
     ),
@@ -730,6 +752,10 @@ pub const CASES: &[(&str, fn())] = &[
     (
         "retire_starts_no_child_behind_a_stop_request",
         retire_starts_no_child_behind_a_stop_request,
+    ),
+    (
+        "retire_starts_no_dispose_behind_a_stop_that_follows_its_listing",
+        retire_starts_no_dispose_behind_a_stop_that_follows_its_listing,
     ),
 ];
 
@@ -2460,16 +2486,24 @@ fn a_completed_sweep_resets_the_failure_count() {
     }
 }
 
+fn sweep_log_blocked(case: &Case) -> PathBuf {
+    let log = sim_host::runner::logs(&case.state()).join("sweep.out");
+    case.wait_for("a directory at the sweep's log", |_| {
+        let _ = fs::remove_file(&log);
+        fs::create_dir(&log).is_ok()
+    });
+    log
+}
+
 fn a_sweep_that_cannot_start_waits_before_its_retry() {
     let case = Case::new("no-start");
     let build = case.install("one");
     case.assign(&build, &["a"], 2);
-    let program = sim_host::build::campaign(&case.state(), &build);
     let runner = case.start();
     case.wait_for("the first stint", |case| {
         !case.events("sweep", "start").is_empty()
     });
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).expect("no execute bit");
+    let log = sweep_log_blocked(&case);
     case.wait_for("the failed start", |case| {
         let health = case.health_now();
         health["phase"] == "waiting"
@@ -2482,7 +2516,7 @@ fn a_sweep_that_cannot_start_waits_before_its_retry() {
         .expect("the failed start's stored deadline");
     let after = fake::boot_ms();
     let started = case.events("sweep", "start").len();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the execute bit");
+    fs::remove_dir(&log).expect("the directory leaves");
     case.wait_for("the retry", |case| {
         case.events("sweep", "start").len() > started
     });
@@ -2514,8 +2548,7 @@ fn a_sweep_that_cannot_start_publishes_no_stint_share() {
     case.wait_for("a measured stint", |case| {
         case.health_now()["share_stint"] == 1
     });
-    let program = sim_host::build::campaign(&case.state(), &build);
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).expect("no execute bit");
+    sweep_log_blocked(&case);
     case.wait_for("the failed start", |case| {
         let health = case.health_now();
         health["phase"] == "waiting"
@@ -4349,7 +4382,21 @@ fn linked_archive(case: &Case) -> Vec<u8> {
 
 fn each_refused_download_leaves_no_final_directory() {
     type Damage = fn(&mut Case, &str);
-    let variants: [(&str, Damage, &str); 8] = [
+    let variants: [(&str, Damage, &str); 9] = [
+        (
+            "archive-mode",
+            |case, build| {
+                let source = case.dir.join("sources/open");
+                fs::create_dir_all(source.join("archive")).expect("the archive directory");
+                fs::set_permissions(source.join("archive"), fs::Permissions::from_mode(0o755))
+                    .expect("its mode");
+                fs::write(source.join("archive/build"), "one").expect("the build record");
+                fs::write(source.join("archive/worker"), "worker").expect("the worker");
+                let tar = tar_of(&source, "archive");
+                case.put(&format!("builds/{build}/archive.tar"), &tar);
+            },
+            "and campaign takes an archive directory of mode 700 alone",
+        ),
         (
             "link",
             |case, build| {
@@ -4536,7 +4583,9 @@ fn fetch_calls(case: &Case, build: &str) -> Vec<u64> {
 
 fn a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tree() {
     let case = Case::new("same-id-behind-confirm");
-    let (runner, build, binary) = named_again_beside_a_confirm(&case, 3000);
+    let held = case.dir.join("confirm.hold");
+    fs::write(&held, "").expect("a held confirm");
+    let (runner, build, binary) = named_again_beside_a_confirm(&case, 0);
     case.wait_for("the wait behind the confirm in the health record", |case| {
         case.health_now()["fetch_error"]
             .as_str()
@@ -4545,6 +4594,7 @@ fn a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tr
                     && error.contains("a confirm")
             })
     });
+    fs::remove_file(&held).expect("the confirm is released");
     let program = sim_host::build::campaign(&case.state(), &build);
     case.wait_for("the named binary on disk", |_| {
         fs::read(&program).is_ok_and(|bytes| bytes == binary)
@@ -4661,6 +4711,22 @@ fn a_binary_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_ag
     assert_ne!(inode, installed, "the fetch left the refused file in place");
 }
 
+fn a_binary_its_owner_cannot_execute_blocks_the_stint_by_its_path_and_is_fetched_again() {
+    let mut installed = 0;
+    let (case, build) = refused_and_fetched_again("unexecutable-binary", |state, build| {
+        let program = sim_host::build::campaign(state, build);
+        installed = mode_and_inode(&program).1;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).expect("its mode");
+        format!(
+            "{} has mode 644, which gives its owner no execute permission",
+            program.display()
+        )
+    });
+    let (mode, inode) = mode_and_inode(&sim_host::build::campaign(&case.state(), &build));
+    assert_eq!(mode, 0o755, "the binary the fetch put in place");
+    assert_ne!(inode, installed, "the fetch left the refused file in place");
+}
+
 fn a_build_directory_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again() {
     let mut installed = 0;
     let (case, build) = refused_and_fetched_again("shared-build-directory", |state, build| {
@@ -4668,8 +4734,8 @@ fn a_build_directory_that_others_can_write_blocks_the_stint_by_its_path_and_is_f
         installed = mode_and_inode(&dir).1;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).expect("its mode");
         format!(
-            "{} is writable by its group or other users; chmod go-w cures a directory of this \
-             user; a link or another user's directory gives way to one",
+            "chmod 00700 cures this user's directory, another entry gives way to one: {} is \
+             writable by its group or other users",
             dir.display()
         )
     });
@@ -4688,8 +4754,8 @@ fn an_archive_directory_of_another_mode_blocks_the_stint_by_its_path_and_is_fetc
         installed = mode_and_inode(&archive).1;
         fs::set_permissions(&archive, fs::Permissions::from_mode(0o755)).expect("its mode");
         format!(
-            "{} has mode 755, and campaign takes an archive directory of mode 700 alone; chmod \
-             700 cures a directory of this user",
+            "chmod 00700 cures this user's directory, another entry gives way to one: {} has \
+             mode 755, and campaign takes an archive directory of mode 700 alone",
             archive.display()
         )
     });
@@ -10558,6 +10624,32 @@ fn retire_exits_2_where_the_listing_document_cannot_be_written() {
     assert!(
         printed.starts_with("sim-host retire: standard output: "),
         "the refusal names standard output: {printed}"
+    );
+}
+
+fn retire_starts_no_dispose_behind_a_stop_that_follows_its_listing() {
+    let case = Case::new("retire-stopped-behind-listing");
+    let (first, old, confirm) = moved_state(&case);
+    fs::write(case.dir.join("findings.stop"), "").expect("a stop behind the listing's exit");
+    let ended = retire(&case, &first, Some((old.as_str(), "f1")));
+    let printed = String::from_utf8_lossy(&ended.stderr);
+    assert_eq!(
+        (ended.status.code(), ended.stdout.as_slice()),
+        (Some(2), &[][..]),
+        "a dispose that starts behind a stop leaves its write unknown: {printed}"
+    );
+    assert_eq!(
+        printed,
+        "sim-host retire: a stop was requested, so no command of the build was started\n"
+    );
+    assert!(
+        case.events("dispose", "start").is_empty(),
+        "a dispose started behind the stop"
+    );
+    assert_eq!(
+        fs::read_dir(&confirm).expect("the confirm state").count(),
+        0,
+        "a disposition was written behind the stop"
     );
 }
 

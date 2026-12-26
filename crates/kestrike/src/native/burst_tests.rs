@@ -252,8 +252,21 @@ fn refuse<'a>(
     batch: usize,
     budget: &mut EngineBudget,
 ) -> BurstRefusal<'a, MockPort> {
-    let wire = Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap();
     let watch = mock::watch();
+    refuse_watched(arena, port, pools, registration, watch, batch, budget)
+}
+
+/// [`refuse`] with `watch` as the recovery watch the construction is handed.
+fn refuse_watched<'a>(
+    arena: &BufferArena<TestPlatform>,
+    port: MockPort,
+    pools: [&'a PacketMempool<'static>; 3],
+    registration: &'a ArenaRegistration<'_>,
+    watch: RecoveryWatch,
+    batch: usize,
+    budget: &mut EngineBudget,
+) -> BurstRefusal<'a, MockPort> {
+    let wire = Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap();
     let (before, unchanged) = (custody(arena), *budget);
     let allocations = crate::instrument::allocations();
     let outcome = Burst::over(port, wire, pools, registration, watch, batch, budget);
@@ -287,7 +300,7 @@ fn reclaim(mut port: MockPort, registration: &mut ArenaRegistration<'_>) {
     registration.device_stopped(lease.stopped()).unwrap();
 }
 
-/// A port leased for one device is refused over the pools of another, even when both leases are of the same registration, as is a port holding no lease; each refusal returns the port as it came, having allocated nothing and driven no device.
+/// A port leased for one device is refused over the pools of another, even when both leases are of the same registration, as is a port holding no lease; each refusal returns the port as it came, having allocated nothing and driven no device. A recovery watch whose worker did not start is refused the same way, ahead of the port's lease.
 #[test]
 fn burst_logic_refuses_a_port_leased_for_another_device() {
     let (env, arena) = (Environment::detached(), mock::arena());
@@ -329,6 +342,21 @@ fn burst_logic_refuses_a_port_leased_for_another_device() {
         refused.error,
         BurstError::Port,
         "a port with no lease is refused"
+    );
+    // The same unleased port with a watch whose worker did not start: the watch is read first, so its cause stands in place of the port's.
+    let refused = refuse_watched(
+        arena,
+        refused.port,
+        pools.each_ref(),
+        &registration,
+        mock::unarmed_watch(),
+        8,
+        &mut EngineBudget::unlimited(),
+    );
+    assert_eq!(
+        refused.error,
+        BurstError::Watch,
+        "a watch whose worker did not start is refused ahead of the port's lease"
     );
     drop(pools);
     registration.device_stopped(b.stopped()).unwrap();
