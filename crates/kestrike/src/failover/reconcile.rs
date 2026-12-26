@@ -4140,7 +4140,7 @@ fn standby_tenure(tenure: &ShardRecord, volume: VolumeId, host: Host) -> bool {
         && tenure.storable()
 }
 
-fn reclaims(record: &ShardRecord, volume: VolumeId) -> Result<(), ReconcileError> {
+pub(crate) fn reclaims(record: &ShardRecord, volume: VolumeId) -> Result<(), ReconcileError> {
     shared(record)?;
     if record.active != volume {
         return Err(ReconcileError::Conflict);
