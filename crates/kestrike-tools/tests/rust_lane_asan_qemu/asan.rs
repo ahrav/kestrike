@@ -322,7 +322,7 @@ fn the_asan_lane_credits_the_qualified_domain_from_its_envelope_and_controls() {
             format!("{{\"bind\":1,\"index\":1,\"native\":{native}}}"),
         ),
         ("net_unit", "{\"net\":1}".into()),
-        ("failover_unit", "{\"failover\":1}".into()),
+        ("failover_unit", "{\"failover\":1,\"host\":1}".into()),
         ("storage_unit", "{\"storage\":1}".into()),
         (
             "cell_unit",
@@ -344,7 +344,7 @@ fn the_asan_lane_credits_the_qualified_domain_from_its_envelope_and_controls() {
     assert_eq!(string(member(&receipt, "selection"), "cfg"), "asan");
     assert_eq!(
         number(&receipt, "executions"),
-        count.checked_add(12).unwrap()
+        count.checked_add(13).unwrap()
     );
     member(member(&receipt, "inputs"), "qualified.json");
     assert_commands_and_summary(&fx, &lane, targets, count);
@@ -445,10 +445,10 @@ fn assert_commands_and_summary(fx: &Fixture, lane: &Run, targets: &Value, count:
         ),
         "attributed per module: net 1".to_owned(),
         format!(
-            "- failover_unit: 1 executed, {} ignored",
+            "- failover_unit: 2 executed, {} ignored",
             number(member(targets, "failover_unit"), "observed_ignored")
         ),
-        "attributed per module: failover 1".to_owned(),
+        "attributed per module: failover 1, host 1".to_owned(),
         format!(
             "- storage_unit: 1 executed, {} ignored",
             number(member(targets, "storage_unit"), "observed_ignored")

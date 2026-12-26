@@ -7809,6 +7809,27 @@ fn name_cell_unit(inventory: &mut Value, modules: &[&str]) {
 }
 
 #[test]
+fn an_asan_entry_whose_witness_of_failover_unit_leaves_out_a_tree_of_the_target_is_a_problem() {
+    const REFUSAL: &str = "the asan entry's witnesses of failover_unit are other than \
+                           {'modules': ['failover', 'host'], 'tests': []}";
+    let held = ["asan", "required", "failover_unit", "modules"];
+    let scratch = Top::new();
+    assert_eq!(rule(&scratch, super::asan_entry), [""; 0]);
+    let rows: [&[&str]; 4] = [
+        &["failover"],
+        &["host"],
+        &["host", "failover"],
+        &["failover", "host", "storage"],
+    ];
+    for modules in rows {
+        scratch.edit("scripts/test-inventory.json", |inventory| {
+            *at_mut(inventory, &held) = super::strings_value(modules);
+        });
+        assert_eq!(rule(&scratch, super::asan_entry), [REFUSAL], "{modules:?}");
+    }
+}
+
+#[test]
 fn an_asan_entry_whose_targets_differ_from_the_sanitized_unit_test_targets_is_a_problem() {
     const PAST: &str =
         "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets";

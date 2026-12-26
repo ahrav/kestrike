@@ -11524,7 +11524,8 @@
       },
       "failover_unit": {
         "modules": [
-          "failover"
+          "failover",
+          "host"
         ],
         "tests": []
       },

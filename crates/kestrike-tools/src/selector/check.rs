@@ -1257,25 +1257,25 @@ fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         strings_value(&["bind", "native", "index"]),
         "modules of kestrike",
     );
-    let unit = |module: &str| {
+    let unit = |modules: &[&str]| {
         let mut object = crate::json::Object::new();
-        object.insert("modules", strings_value(&[module]));
+        object.insert("modules", strings_value(modules));
         object.insert("tests", Value::Array(Vec::new()));
         Value::Object(object)
     };
     expect(
         &["asan", "required", "net_unit"],
-        unit("net"),
+        unit(&["net"]),
         "witnesses of net_unit",
     );
     expect(
         &["asan", "required", "failover_unit"],
-        unit("failover"),
+        unit(&[FAILOVER.module, HOST.module]),
         "witnesses of failover_unit",
     );
     expect(
         &["asan", "required", "storage_unit"],
-        unit("storage"),
+        unit(&["storage"]),
         "witnesses of storage_unit",
     );
     if at(declared, &["asan", "required", "cell_unit"]).is_some() {
