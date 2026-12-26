@@ -4231,6 +4231,12 @@ fn held_cuts(swept: &Swept) -> usize {
     swept.rows.iter().filter(|row| row.marks == HELD).count()
 }
 
+fn marked_cuts(swept: &Swept) -> usize {
+    (swept.rows.iter())
+        .filter(|row| !row.marks.is_empty())
+        .count()
+}
+
 fn held_rounds(swept: &Swept) -> Vec<u64> {
     let held = swept.rows.iter().filter(|row| row.marks == HELD);
     held.map(|row| row.round).collect()
@@ -4297,7 +4303,7 @@ fn a_tenure_of_this_build_over_a_slot_that_states_no_pair_holds_only_ahead_of_th
     assert!(failure.contains("Some(Unloadable(Limits))"), "{failure}");
     assert_eq!(held_rounds(&adopted), [33, 34, 35, 36], "{failure}");
     assert_eq!(
-        (adopted.marked, warm_cuts(&adopted), adopted.cuts),
+        (marked_cuts(&adopted), warm_cuts(&adopted), adopted.cuts),
         (4, 27, 31),
         "{failure}"
     );
@@ -4325,7 +4331,7 @@ fn a_restart_over_a_slot_that_states_no_pair_under_another_index_key_pair_holds_
     assert!(failure.contains("Some(Unloadable(Limits))"), "{failure}");
     assert_eq!(held_rounds(&unstated), Vec::from_iter(33..=45), "{failure}");
     assert_eq!(
-        (holds, unstated.marked, warm_cuts(&unstated), unstated.cuts),
+        (holds, marked_cuts(&unstated), warm_cuts(&unstated), unstated.cuts),
         (13, 13, 18, 31),
         "{failure}"
     );
@@ -4354,7 +4360,7 @@ fn control_a_load_routed_under_the_restarting_process_s_pair_holds_where_a_shard
     assert_eq!(marks, HELD);
     assert!(failure.contains("Some(Unloadable(Limits))"), "{failure}");
     assert_eq!(
-        (held_cuts(&own), own.marked, warm_cuts(&own), own.cuts),
+        (held_cuts(&own), marked_cuts(&own), warm_cuts(&own), own.cuts),
         (13, 13, 18, 31),
         "{failure}"
     );
