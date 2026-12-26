@@ -45,6 +45,15 @@ impl Pacer {
         self.tokens >= SCALE
     }
 
+    /// Whether [`ready`](Self::ready) would report a token at `now_us`, read without refilling the bucket.
+    #[inline]
+    pub(super) fn admits(&self, now_us: u64) -> bool {
+        let gained = now_us
+            .saturating_sub(self.last_us)
+            .saturating_mul(self.rate);
+        self.tokens.saturating_add(gained).min(self.cap) >= SCALE
+    }
+
     /// Spends the token [`ready`](Self::ready) reported available at the same instant.
     #[inline]
     pub(super) fn spend(&mut self) {

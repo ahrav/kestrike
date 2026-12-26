@@ -392,6 +392,8 @@ mod serve_linger_tests;
 #[cfg(test)]
 mod serve_logical_end_tests;
 #[cfg(test)]
+mod serve_order_tests;
+#[cfg(test)]
 mod serve_search_tests;
 #[cfg(test)]
 mod serve_unsent_fragment_tests;
