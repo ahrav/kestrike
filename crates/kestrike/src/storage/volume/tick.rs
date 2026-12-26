@@ -98,7 +98,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.flush_runs();
         if spare(out) >= 2 {
             self.mark_waiting_at_full_share();
-            let _ = self.pick();
+            let picked = self.table.poll(&mut self.scratch);
+            self.report.stale += picked.stale as u64;
             self.observe_recorded_loss();
             // Collected terminals apply after a deadline pass that follows their collection.
             if !self.scratch.is_empty() {
