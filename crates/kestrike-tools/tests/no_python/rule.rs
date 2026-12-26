@@ -3138,23 +3138,25 @@ fn a_rust_source_is_read_by_no_whole_word_scan() {
 }
 
 /// A file whose name ends in `.rs` and whose first line is a shell's is a shell text. The rule
-/// reads it line by line, as it reads a file of any other name with that first line, and by
-/// neither reading of a Rust source, so each starting line of it is one finding beside the
-/// finding of a shell file. The findings are written by hand from the lines of each file.
+/// reads it line by line, as it reads a file of any other name with that first line, ahead of
+/// the two readings of a Rust source, and a line that the line scan takes is that one finding,
+/// so each starting line of it is one finding beside the finding of a shell file. The findings
+/// are written by hand from the lines of each file. The case below holds the lines that the
+/// two readings add, a comment line of the shell that holds a form of theirs among them.
 ///
 /// In the first file a comment line of the shell holds `/*`: a reading that cuts the file as a
-/// Rust source takes the lines below it for a block comment and passes the `exec` on the third
-/// line. In the second the name stands with neither `exec` nor `env` ahead of it, which no
-/// form of a Rust source takes. The start of the third is a form of a source's code as well,
-/// and the line of the fourth, a line of a here-document, is one that the class on a
-/// program's name takes in a Rust source: a rule that reads such a file line by line and by
-/// the two readings as well gives two findings for the one line of either.
+/// Rust source alone takes the lines below it for a block comment and passes the `exec` on the
+/// third line. In the second the name stands with neither `exec` nor `env` ahead of it, which
+/// no form of a Rust source takes. The start of the third is a form of a source's code as
+/// well, and the line of the fourth, a line of a here-document, is one that the class on a
+/// program's name takes in a Rust source: a rule that gives each line of the two readings
+/// beside the lines of the line scan gives two findings for the one line of either.
 ///
 /// A file whose name ends in `.rs` with no first line of a shell stays a Rust source, an entry
 /// of `scripts/` among them: the bare name on its one line is no form, and a rule that reads
 /// each such entry line by line refuses it.
 #[test]
-fn a_shell_text_in_a_file_whose_name_ends_rs_is_read_line_by_line_and_by_neither_reading() {
+fn a_shell_text_in_a_file_whose_name_ends_rs_is_read_line_by_line_and_a_line_is_one_finding() {
     for (path, held, line) in [
         (
             "scripts/run.rs",
@@ -3189,6 +3191,75 @@ fn a_shell_text_in_a_file_whose_name_ends_rs_is_read_line_by_line_and_by_neither
     assert_eq!(
         findings(b"scripts/plain.rs", Some(b"python3 tools/demo\n")),
         []
+    );
+}
+
+/// The compiler reads no token of an interpreter line, so a shell text in a file whose name
+/// ends in `.rs` can be a Rust source as well, and the line scan takes an attribute's line of
+/// it, which opens with `#`, for a comment. So the two readings of a Rust source read such a
+/// file behind the line scan, and each line of theirs that the line scan did not take is a
+/// finding of its reading's class. The findings of each file are those that the reading of a
+/// Rust source gave for it while the rule read no such file line by line, written by hand.
+///
+/// The first file holds a start through `Command::new` on an attribute's line. In the second
+/// the escape of a tab stands between `exec` and the name, where the line scan reads the
+/// source's bytes and finds no whole word. In the third a script line of a literal holds the
+/// letters inside a longer word. A rule that reads a shell text line by line alone passes the
+/// three. The fourth and the fifth hold the cost of the two readings there, a line that the
+/// shell reads as a comment and that holds a form: of the class on a program's name in the
+/// fourth, and of a starting line, an `exec` of the name in the file's code, in the fifth. The
+/// first line of the sixth is a shell's by the rule's test and opens an inner attribute for
+/// the compiler, which reads the start behind it on that line: the two readings are handed
+/// such a file whole, as they are handed each Rust source, and a rule that hands them the
+/// bytes behind the first line of every shell text passes the start. The line holds the
+/// letters as well, which is the fault of a file's first line. The seventh is the second in
+/// one of the rule's own two directories, where no form of a literal's text is read: a rule
+/// that reads the forms in every shell text gives its line.
+#[test]
+fn a_shell_text_in_a_file_whose_name_ends_rs_is_read_as_a_rust_source_as_well() {
+    let shell = |path: &str| Finding::Shell(path.as_bytes().to_vec());
+    let read = |path: &str, held: &str| findings(path.as_bytes(), Some(held.as_bytes()));
+    let attribute = r##"#[cfg(unix)] fn run() { std::process::Command::new("python3"); }"##;
+    let path = "tools/b.rs";
+    assert_eq!(
+        read(path, &format!("#!/bin/sh\n{attribute}\n")),
+        [launching(path, attribute), shell(path)]
+    );
+    let tabbed = r##"    plant("exec\tpython3 tool");"##;
+    let lettered = r##"    plant("#!/opt/mypython/bin/run\n");"##;
+    for (path, line) in [("tools/c.rs", tabbed), ("tools/d.rs", lettered)] {
+        assert_eq!(
+            read(path, &format!("#!/bin/sh\nfn run() {{\n{line}\n}}\n")),
+            [starting(path, line), shell(path)],
+            "{path}"
+        );
+    }
+    let named = r##"# Command::new("python3") is gone"##;
+    let path = "tools/e.rs";
+    assert_eq!(
+        read(path, &format!("#!/bin/sh\n{named}\necho done\n")),
+        [launching(path, named), shell(path)]
+    );
+    let formed = "# exec python3 tool";
+    let path = "tools/g.rs";
+    assert_eq!(
+        read(path, &format!("#!/bin/sh\n{formed}\necho done\n")),
+        [starting(path, formed), shell(path)]
+    );
+    let inner = r##"#! /*sh */ [allow(unused)] fn f() { std::process::Command::new("python3"); }"##;
+    let path = "tools/f.rs";
+    assert_eq!(
+        read(path, &format!("{inner}\n")),
+        [
+            Finding::Interpreter(path.as_bytes().to_vec()),
+            launching(path, inner),
+            shell(path)
+        ]
+    );
+    let path = "crates/kestrike-tools/tests/no_python/shapes.rs";
+    assert_eq!(
+        read(path, &format!("#!/bin/sh\nfn run() {{\n{tabbed}\n}}\n")),
+        [shell(path)]
     );
 }
 

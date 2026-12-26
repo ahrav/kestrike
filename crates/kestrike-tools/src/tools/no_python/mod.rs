@@ -96,7 +96,10 @@ fn help() -> String {
          a word, a .yml or .yaml file under .github/, a Makefile, and a file under scripts/ other\n\
          than a .json or .jsonl file, where the file's name does not end in .rs. A file whose\n\
          name ends in .rs and whose first line is a shell's, as a shell file's below, is a\n\
-         shell text: it is read line by line as well, and as no Rust source. Such a line is\n\
+         shell text: it is read line by line as well, and then as every file whose name ends\n\
+         in .rs is read, by the two paragraphs below, where a line that the reading by lines\n\
+         took counts once and a comment line of the shell that holds a form of theirs is a\n\
+         line of theirs. A line that starts a Python interpreter in the reading by lines is\n\
          no comment line and holds python as a\n\
          whole word, alone or followed by digits and dots, which one t may follow behind a\n\
          digit. The port list, the file\n\

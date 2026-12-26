@@ -1320,6 +1320,50 @@ fn a_row_for_a_starting_line_of_a_shell_text_whose_name_ends_rs_enters_once() {
     );
 }
 
+/// A shell text in a file whose name ends in `.rs` can be a Rust source to the compiler, which
+/// reads no token of its first line, and a start on an attribute's line of it fails the tree,
+/// though the line scan takes such a line for a comment. The file is committed alone on a
+/// passing tree, and the tool gives the commit one line for it, of the class on a program's
+/// name: the line that the tool gave such a file while it read every file of that name as a
+/// Rust source alone, written by hand. A tool that reads a shell text line by line alone
+/// passes the commit.
+#[test]
+fn a_start_on_an_attribute_s_line_of_a_shell_text_whose_name_ends_rs_fails_its_commit() {
+    let repo = passing("no-python-shell-text-source");
+    let path = "tools/b.rs";
+    let line = r##"#[cfg(unix)] fn run() { std::process::Command::new("python3"); }"##;
+    added(&repo, path, &format!("#!/bin/sh\n{line}\n"));
+    let tip = repo.commit(NOTHING);
+    let fault = format!(
+        "{path}: the line of Rust source names a Python interpreter as a program to start: {line}"
+    );
+    assert_eq!(
+        read(tool(&repo, &["--commit", &tip], "")),
+        (Some(1), String::new(), lines(&tip, &[&fault]))
+    );
+}
+
+/// A row enters for a line of a shell text in a file whose name ends in `.rs` that the line
+/// scan takes, also where the first parent's file holds a line of the class on a program's
+/// name beside it. The first parent holds such a file with a start on an attribute's line,
+/// which the class takes, and the bare name on the line below, which the line scan takes. The
+/// commit takes the attribute's line out, keeps the line below and lists it once: its own
+/// tree passes, and the hosted step passes it, since the parent held the line. A comparison
+/// whose second read of the parent's file gives no line for a shell text faults the row.
+#[test]
+fn a_row_for_a_line_of_a_shell_text_enters_beside_a_line_of_the_class_in_the_first_parent() {
+    let repo = passing("no-python-range-shell-text-classed");
+    let (path, line) = ("tools/demo.rs", "python3 tools/demo");
+    let attribute = r##"#[cfg(unix)] fn run() { std::process::Command::new("python3"); }"##;
+    added(&repo, path, &format!("#!/bin/sh\n{attribute}\n{line}\n"));
+    let parent = repo.commit(NOTHING);
+    added(&repo, path, &format!("#!/bin/sh\n{line}\n"));
+    added(&repo, LEFT_PATH, &with_row(path, line));
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(read(step(&repo, &parent)), passed(&tip));
+}
+
 /// The first parent holds the line once and lists it. The commit indents the line by one space
 /// more and rewrites its row to those bytes, so its own tree passes. The hosted step faults the
 /// rewritten row, whose bytes the parent neither lists nor holds: a comparison that keys a row

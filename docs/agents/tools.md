@@ -2062,10 +2062,11 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   followed by digits and dots, which one `t` may follow behind a digit: `python`, `python3`,
   `python3.12 -m venv`, `python3.13t`, `env python3` and `${PYTHON:-python3}` each hold one, and `setup-python`, `python_lines` and `python.org` hold none. A file whose name ends in `.rs` is none of these files: the word stands in a Rust source's module names, recorded arguments and comments, so the rule reads a Rust source by the two items below alone, also where it is an entry of `scripts/` or opens with another interpreter's line than a shell's.
   A file whose name ends in `.rs` and whose first line is a shell's, by the test of a shell file
-  that [Where the rule runs](#where-the-rule-runs) states, is a shell text and no Rust source:
-  the rule reads it line by line, as it reads a file of any other name with that first line,
-  and by neither of the two items below. Those cut a text by Rust's comments and quotes, where
-  a `/*`, a `//` or a quote mark of a shell line would hide a start behind it;
+  that [Where the rule runs](#where-the-rule-runs) states, is a shell text that the compiler can
+  read as a Rust source as well, so the rule reads it line by line, as it reads a file of any
+  other name with that first line, and by the two items below, which give no second fault for a
+  line that the reading by lines takes, and a comment line of the shell that holds a form of
+  either item is a line of theirs;
 - for each line of a regular file whose name ends in `.rs` that names a Python interpreter as a
   program to start, in one of three forms. The first is the one argument of a `Command::new`, behind
   any `&` and with or without a comma behind it: a string literal that spells the name, alone or as
@@ -2140,8 +2141,8 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   takes with the line on which the literal opens, is a line of that item alone and no starting
   line beside it.
 
-  Where a Rust source opens with an interpreter line as the compiler tells one, and that line
-  is no shell's, the rule reads
+  Where a Rust source opens with an interpreter line as the compiler tells one, a shell's
+  among them, the rule reads
   the bytes behind that line by the item above and by the two forms, since the compiler reads no
   token of the line: a quote or the opening of a comment on it takes no code below it. A source
   opens with one where, behind a byte order mark or none, it opens with `#!` and the first byte
