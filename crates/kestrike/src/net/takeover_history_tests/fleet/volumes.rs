@@ -30,6 +30,7 @@ use crate::failover::record::LocalRecord;
 use crate::failover::records::{Record, VolumeId, VolumeRecord};
 
 use crate::failover::report::{RecoveryKind, RecoveryRefusal};
+use crate::failover::retire::Target;
 use crate::failover::takeover::tests::Reservation;
 use crate::failover::zone_loop::actuate::Outcome;
 use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
@@ -193,6 +194,7 @@ pub(crate) struct Held {
     /// is the activation's retry, which brings the tenure up cold ([`Fleet::queue_held`]), and a crash of the
     /// member's host leaves the activation due and no tenure to restart ([`Fleet::lose_host`]).
     pub(crate) activation: bool,
+    pub(crate) target: Option<Target>,
 }
 
 impl Held {
@@ -205,6 +207,7 @@ impl Held {
             started_us: 0,
             attempts: 1,
             activation: false,
+            target: None,
         }
     }
 
@@ -514,7 +517,7 @@ impl Fleet<'_> {
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), flip);
                 if let crate::host::Exit::Held { .. } = exit {
                     let role = role.expect("the role an ended incarnation read");
-                    self.held_as_marked(at, member, Held::of_role(role, refusal));
+                    self.held_as_marked(at, member, Held::of_role(role, refusal), &exit);
                 }
                 self.queue_rerun(at, member, &exit, true);
             }
@@ -739,7 +742,8 @@ impl Fleet<'_> {
     /// Keeps the hold of a restart, takeover or fresh activation of cell `at` by `member` whose incarnation ended
     /// `Exit::Held`, with its refusal's class, or with no refusal for a sequence that succeeded while its fencer kept
     /// a command, as one more recovery attempt of the member on the cell, started at this round on the host agents'
-    /// clock. `member`'s next report carries the held entry, from which the loop's status names the shard's blocker.
+    /// clock. `member`'s next report carries the held entry `host::held_status` builds for the hold, if any, from
+    /// which the loop's status names the shard's blocker.
     /// A hold other than `RecordedHolder` joins the cell's device holds, which the survey's device-hold guard reads,
     /// while the volume is stalled or lost, and a hold with no refusal joins them on any device state, since its
     /// fencer keeps a command; any other hold ends the member's earlier device hold. A fleet with no reconciler keeps
@@ -769,12 +773,14 @@ impl Fleet<'_> {
         if recovery.activation {
             self.cells[at].fresh_from = self.cells[at].history(&self.store).len();
         }
+        let target = (recovery.target).unwrap_or_else(|| Target::of(&self.record_now(at)));
         let cell = &mut self.cells[at];
         let attempts = cell.attempt(member);
         cell.held.retain(|(of, _)| *of != member);
         let recovery = Held {
             started_us,
             attempts,
+            target: Some(target),
             ..recovery
         };
         cell.held.push((member, recovery));
@@ -792,7 +798,20 @@ impl Fleet<'_> {
     /// When the hold's own mapping and the composition disagree: the status `recovery` builds reads another kind,
     /// outcome, check, next step or store class than the status `host::recover` or `host::stand_by` marked for the
     /// incarnation ([`Cell::marked`](super::Cell::marked)).
-    pub(super) fn held_as_marked(&mut self, at: usize, member: usize, recovery: Held) {
+    pub(super) fn held_as_marked(
+        &mut self,
+        at: usize,
+        member: usize,
+        recovery: Held,
+        exit: &crate::host::Exit,
+    ) {
+        let crate::host::Exit::Held { recovery: target } = *exit else {
+            panic!("cell {at}: the incarnation of member {member} ended {exit:?} and holds nothing")
+        };
+        let recovery = Held {
+            target: Some(target),
+            ..recovery
+        };
         let host = self.topology.members[member].host;
         let marked = self.cells[at].marked(host).recovery(0);
         let built = recovery.status().recovery(0);
@@ -1198,7 +1217,7 @@ impl Fleet<'_> {
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), flip);
                 if let crate::host::Exit::Held { .. } = exit {
                     let role = role.expect("the role an ended incarnation read");
-                    self.held_as_marked(at, member, Held::of_role(role, refusal));
+                    self.held_as_marked(at, member, Held::of_role(role, refusal), &exit);
                 }
                 return Ok(Restarted::Held);
             }
@@ -1553,7 +1572,7 @@ impl Fleet<'_> {
                 slots.put_back(member, ground.0);
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), false);
                 let role = role.expect("the role an ended incarnation read");
-                self.held_as_marked(at, member, Held::of_activation(role, refusal));
+                self.held_as_marked(at, member, Held::of_activation(role, refusal), &exit);
                 return Ok(());
             }
             super::owners::Incarnation::Ended(exit @ crate::host::Exit::Rerun(_), refusal) => {
