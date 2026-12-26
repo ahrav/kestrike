@@ -1492,7 +1492,7 @@
    "in": ["fn an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports()"]},
   {"case": "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks",
    "hand": "marks",
-   "words": {"document": "docs/runbooks/failover/RB-activation.md", "mark": "TBD - BLOCKS EXECUTION", "head": "| What the mark waits for | Step | Line | The read, proof or condition |", "others": [["Global abort", 11], ["Global abort", 11], ["Ahead of step 1", 35], ["Step 5", 409], ["Step 5", 492], ["Step 8", 715], ["Step 11", 956], ["Step 11", 1261], ["Step 13", 1918]]}},
+   "words": {"document": "docs/runbooks/failover/RB-activation.md", "mark": "TBD - BLOCKS EXECUTION", "head": "| What the mark waits for | Step | Line | The read, proof or condition |", "others": [["Global abort", 11], ["Global abort", 11], ["Ahead of step 1", 35], ["Step 5", 448], ["Step 5", 531], ["Step 8", 754], ["Step 11", 995], ["Step 11", 1300], ["Step 13", 1957]]}},
   {"case": "a_committed_activation_counts_the_restart_grace_of_a_role_with_no_status_from_its_first_sync",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "1", "field": "Action"}],
