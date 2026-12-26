@@ -70,16 +70,16 @@ fn hosts() -> Vec<HostEntry> {
 }
 
 pub(super) struct Scene {
-    listing: Listing,
-    verdicts: BTreeMap<u64, HostEvidence>,
-    reports: BTreeMap<u64, HostReport>,
+    pub(super) listing: Listing,
+    pub(super) verdicts: BTreeMap<u64, HostEvidence>,
+    pub(super) reports: BTreeMap<u64, HostReport>,
     /// The loop time of a host's last report advance; a host absent from the map stamps its advance in the survey
     /// that plans.
     advanced: BTreeMap<u64, Option<u64>>,
     /// The loop time of a host's last answered report read ahead of that advance; a host absent from the map
     /// answered in the survey that plans.
     preceded: BTreeMap<u64, Option<u64>>,
-    shards: Vec<ShardRecords>,
+    pub(super) shards: Vec<ShardRecords>,
     census: Census,
     volumes: Vec<ListedVolume>,
 }
@@ -172,6 +172,7 @@ fn unattached(number: u32, owner: u64, standby: Option<u64>, active: VolumeRecor
     let record = shard_record(number, owner, standby);
     ShardRecords {
         record,
+        receipt_version: None,
         active,
         spare: None,
         receipt: None,
@@ -238,6 +239,7 @@ impl Scene {
                 .map(|records| shard_entry(records.record.shard.get()))
                 .collect(),
             hosts,
+            disks: Vec::new(),
         };
         let numbers = listing.hosts.iter().map(|entry| entry.host.get());
         Self {
@@ -268,7 +270,7 @@ impl Scene {
         )
     }
 
-    fn observation(&self) -> Observation {
+    pub(super) fn observation(&self) -> Observation {
         // `plan` reads each shard's `active` as the volume record of its record's active volume.
         for ShardRecords { record, active, .. } in &self.shards {
             assert_eq!(active.volume, record.active, "shard {}", record.shard.get());
@@ -313,6 +315,7 @@ impl Scene {
             zone: Ok(ZoneView {
                 directory,
                 hosts,
+                terminated: Vec::new(),
                 volumes: Ok(self.volumes.clone()),
                 sighted: Vec::new(),
                 census: Ok(self.census.clone()),
@@ -8729,6 +8732,71 @@ fn created_receipt(records: &mut ShardRecords) {
         phase: crate::failover::loss::Phase::Created(made),
         ..receipt()
     });
+    records.judgement.health = Some(Health::Lost);
+}
+
+#[test]
+fn a_shard_s_own_reservation_of_an_unattached_host_leaves_its_replacement_the_host_s_one_slot() {
+    let one_slot = |number: u64| report_of(host(number), Gauge::known(63, 64), Gauge::known(0, 2));
+    let full = |number: u64| report_of(host(number), Gauge::known(64, 64), Gauge::known(0, 2));
+    for (reserved, attached, chosen) in [
+        (1, false, Some(host(12))),
+        (1, true, None),
+        (2, false, None),
+    ] {
+        let mut scene = Scene::standby_needs(2);
+        created_receipt(&mut scene.shards[0]);
+        let numbers: Vec<u64> = scene.reports.keys().copied().collect();
+        for n in numbers {
+            let report = if n == 12 { one_slot(n) } else { full(n) };
+            scene.reports.insert(n, report);
+        }
+        let slot = scene.shards[reserved - 1].record;
+        scene.census = census_of(&[(slot, 12)]);
+        if attached {
+            let held = &mut scene.shards[0].active;
+            held.push(EventKind::Attach, host(12), ERA).unwrap();
+        }
+        let placed = replace_host(&scene.plan(), 1);
+        assert_eq!(placed, Some(chosen), "shard {reserved} {attached}");
+    }
+}
+
+#[test]
+fn a_recovered_shard_s_census_host_that_holds_its_replacement_attaches_only_with_a_slot_of_its_own()
+{
+    let report = |number: u64, held: u64| {
+        report_of(host(number), Gauge::known(held, 64), Gauge::known(0, 2))
+    };
+    for (held, recorded, reserved, waits) in [
+        (62, Some(12), vec![], None),
+        (64, None, vec![(1, 16)], None),
+        (62, None, vec![], Some(Blocker::Headroom)),
+    ] {
+        let owes = waits.is_some();
+        let mut scene = Scene::standby_needs(1);
+        created_receipt(&mut scene.shards[0]);
+        let own = &mut scene.shards[0];
+        own.judgement.health = Some(Health::Available);
+        let made = own.receipt.as_ref().unwrap().phase.volume().unwrap();
+        let mut replacement = volume_record();
+        replacement.volume = made;
+        replacement.events.clear();
+        replacement.push(EventKind::Attach, host(12), ERA).unwrap();
+        own.replacement = Some(replacement);
+        scene.reports.insert(12, report(12, held));
+        scene.census = census_of(&[(scene.shards[0].record, 12)]);
+        let debts = debts_on(12, 2 * u32::from(owes));
+        let plan = plan_owing(&scene, &bounds_with(|_| {}), &debts);
+        let attaches = plan.steps.iter().find_map(|step| match *step {
+            Step::RecordAttach { host, .. } => Some(host.get()),
+            _ => None,
+        });
+        let case = format!("{held} attached, {owes}: {:?}", plan.steps);
+        assert_eq!(attaches, recorded, "{case}");
+        assert_eq!(reserves(&plan), reserved, "{case}");
+        assert_eq!(plan.shards[0].blocker, waits, "{case}");
+    }
 }
 
 /// HOST-LOSS-KEEPS-VOLUME: a lost active volume whose owner raised a retirement request reads the
@@ -9162,6 +9230,7 @@ fn a_replacement_host_is_chosen_by_era_device_hold_roles_and_attachment_slots() 
     );
 
     scene.shards[0].receipt = None;
+    scene.shards[0].judgement.health = Some(Health::Available);
     let plan = scene.plan();
     assert_eq!(reserves(&plan), [(1, 12)]);
     assert_eq!(

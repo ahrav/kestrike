@@ -77,6 +77,7 @@ labels! {
     /// Why the block open rejects a root block.
     UNDECODABLE: Undecodable {
         Invalid => "root-invalid",
+        Blank => "root-invalid",
         Unsupported { .. } => "root-unsupported",
         Foreign { .. } => "root-foreign",
         ForeignLayout => "root-format",

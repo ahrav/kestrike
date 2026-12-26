@@ -8,6 +8,7 @@
 
 use crate::failover::retire::Target;
 use crate::failover::{fresh, restart, single_reach};
+use crate::storage::MetadataOutcome;
 
 /// How one incarnation ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,4 +171,8 @@ pub enum Refusal {
     /// `recover::single_exit` and `incarnation::begin` build `SingleReach` from the `SingleReachCheck` that refused.
     /// `incarnation::begin` refuses ahead of the sequence, `recover::single_exit` maps the sequence's refusal.
     SingleReach(single_reach::SingleReachCheck),
+    Device {
+        outcome: MetadataOutcome,
+        tenure: Target,
+    },
 }

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 54 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -263,8 +263,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   checks passed, when the bring-up ended short of `Live` (`short_of_live` in `host/serve.rs`), so no device step is
   named; read its `entries.metadata`, `entries.load_refusal`, `entries.readiness`, `entries.ended` and
   `entries.withdrawal`. A label `unsupported`, `format-mismatch`, `slot-unreadable`, `unloadable` or `fault`, a label `collided` or `metadata-failed` on an entry that matches the final held-load form in the Target proof, or `foreign-format` on an entry that requests no retirement, routes by RB-blocker step 3.
-  An `entries.metadata` label `other-device` or `blank-device`: a single-reach open found a root pair its record's
-  label does not admit; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) and
+  An `entries.metadata` label `other-device` or `blank-device` stands on a parked entry and is no hold: a single-reach
+  open found a root pair its record's label does not admit; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) and
   open no provider case by step D2 for it.
   An `entries.withdrawal` label names a withdrawal as the hold's cause, and the next incarnation's restart judges the
   holder: follow [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host), take that restart's check
@@ -692,8 +692,8 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), retain the volume, and stop this path
   before step V4.
   `entries.metadata` reads `other-device` or `blank-device` with
-  `entries.ended` `held`: a single-reach open found a root pair its record's label does not admit, and the
-  bring-up holds with no retirement request; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)
+  `entries.ended` `refused`: a single-reach open found a root pair its record's label does not admit, and the
+  owner parks with no retirement request; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)
   and stop this path before step V4.
   `entries.metadata` reads `unsupported`, `format-mismatch`, `slot-unreadable` or `unloadable`, or `collided` or
   `metadata-failed` on an entry that matches the final held-load form in step D1's Target proof, or

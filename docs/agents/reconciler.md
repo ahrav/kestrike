@@ -136,10 +136,11 @@ version word is answered ahead of the parse.
   place, as
   `tick 7: directory file <path>: No such file or directory (os error 2)`.
   The loop admits a reread directory when it repeats the
-  one it last admitted, with the same listing (hosts, shards, `zone_hold`
-  and `host_roles_max`) and the same report and request keys at the same
-  `version`, or its successor: a higher `version` that keeps every host it
-  listed, with its instance and zone, and every retired host retired. A
+  one it last admitted, with the same listing (hosts, shards, disks,
+  `zone_hold` and `host_roles_max`) and the same report and request keys at
+  the same `version`, or its successor: a higher `version` that keeps every
+  host it listed, with its instance and zone, and every retired host
+  retired. A
   report or request key edit at the same `version` is therefore refused like
   a listing edit; at a higher `version` it is admitted, and the loop forgets
   the report state of each host whose report key changed. A request key
@@ -200,7 +201,7 @@ version word is answered ahead of the parse.
   files ahead of that file's shape, the configuration's first, then the
   candidate's, then the compared file's: a file of another format reads
   `configuration file: format N, expected 1` behind the configuration's
-  path, and `format N, expected 2` for a directory file, behind
+  path, and `format N, expected 2 or 3` for a directory file, behind
   `failed a check of the directory file: ` for the candidate and at the end
   of the `uncompared` line for the compared file. A file with no `format`
   reads a parse error that names the missing field in the same places. It
@@ -214,7 +215,10 @@ version word is answered ahead of the parse.
   version first and the count of the candidate's hosts last, or that the
   candidate repeats the compared file. The second holds the SHA-256 of the
   candidate's bytes, the digest that `sha256sum` prints for the file and
-  that `install` takes:
+  that `install` takes. Where the candidate lists disks, their count stands
+  ahead of the first line's text, as
+  `disks listed: 2; a loop that last admitted directory file ...`; a
+  candidate that lists none prints no count:
 
   ```text
   kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active, instance i-0123456789abcdef0, zone 1, partition 3, color 0, report key SHA-256 of its 32 bytes deb0e38ced1e41de6f92e70e80c418d2d356afaaa99e26f5939dbc7d3ef4772a, request key SHA-256 of its 32 bytes bb391415c05e39d77ca17381d3be3f7d0cd5e5332e5a579311adaa0aa62106e9; host 11 report key replaced, SHA-256 of its 32 bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout changed, units 64 -> 128; shard 4 added, units 64, slots 3, slot_units 3, entries 64; shard 3 removed; 131 of at most 4096 hosts listed
@@ -225,7 +229,8 @@ version word is answered ahead of the parse.
   A phrase names the version, `zone_hold`, `host_roles_max`, a host added
   with its instance and placement, a host's state, partition, color and
   replaced keys, and a shard added, removed or given another layout, each by
-  number. A changed layout prints each value that moved with its old and
+  number, and a disk added with its host, reach and size, removed, or given
+  another of the three, by its volume ID. A changed layout prints each value that moved with its old and
   its new one, and an added shard prints its four values. A phrase holds
   no key: beside each added or replaced key it holds the SHA-256 of the
   key's 32 bytes, the bytes that the file's 64 digits spell, so
@@ -843,6 +848,26 @@ that seals the age always leaves that bound alone on an owner's end: an owner
 that is heard again can then be ended until the counted age passes the silent
 window.
 
+An End, a mark or a gone write whose reply never came can still commit. The
+loop writes that volume's record back unchanged ahead of the steps of its
+next actuation, and again until one write-back commits or finds the record
+moved, so the write in flight loses its condition (`ZoneLoop::settle_marks`
+in `crates/kestrike/src/failover/zone_loop/reclaim.rs`). A new run does this
+once for the last write that an ended run left in a takeover fence. It notes
+that debt at the shard's own first read of the shard record and of the
+active volume's record, for a shard the directory lists
+(`ZoneLoop::owe_mark`). A lookup that reads a volume's record for the count
+of impaired volumes notes no debt, and a new run owes none beside an owner
+whose attach is live.
+
+The write that completes a takeover fence waits `detach_settle_us` from the
+first survey behind the last listing that showed a host marked by then
+(LAST-MARK in the same file). A listing of a discarded survey counts as
+well, and so does one read before the loop knew of the mark.
+A gone write on a volume whose record names another shard than the one that
+asks waits so too, whoever owns the asking shard: the fence that it can
+complete is the named shard's.
+
 At ticks of 21.007 s the gap adds 1.007 s to the nomination's age. A gap of
 at most one report period and one tick period adds nothing. The loop reads
 the gap's length, the overrun and whether each read answered, and no cause
@@ -890,8 +915,8 @@ host reports while its waiting process is gone keeps its designation,
 and a shard with no other fault reads `Protected` and takes no
 successor for it.
 
-A dwell (`stopped_dwell_us`, `impaired_dwell_us`) grows by the time
-between two such listings, at most two tick periods a pair. Under ticks
+A dwell of an instance (`stopped_dwell_us`, `impaired_dwell_us`) grows by
+the time between two such listings, at most two tick periods a pair. Under ticks
 longer than two periods a dwell therefore takes longer than its configured
 time: a stopped dwell of 300 s at the default `tick_us` spans 15 pairs of
 listings, 315 s of ticks of 21 s. A count (`absent_ticks`, `loss_ticks`)
@@ -900,6 +925,15 @@ A listing's time on the loop's clock is its tick's start, whenever inside
 the tick the listing answered. A dwell can therefore read longer than the
 state stood, by at most the time the listing that began it took to answer,
 two listings' deadlines and one tick period at the most.
+
+`stopped_dwell_us` sets a second time as well: how long the loop has known a
+single-reach shard's owner at its attempt, under a committed label, before the
+owner's parked entry on another or a blank device counts as evidence that the
+tenure is lost (`ZoneLoop::evidence` in
+`crates/kestrike/src/failover/zone_loop/plan.rs`). That time is the loop's own
+clock since the first survey that read the tenure, a raised attempt and a new
+loop start it again, and it reads no listing. It is the time a person has to
+undo a wrong bind.
 
 The loop seals one status a tick, so ticks that run over stretch every
 alarm window that counts statuses: a window of six reports
@@ -1320,14 +1354,15 @@ store table.
 
 ## Directory file
 
-One JSON object, `"format": 2`, private to the service's user (owner-only
-permissions), since it holds keys. It lists `version`, `zone`, `zone_hold`,
-`host_roles_max`, `hosts` (`host`, `instance`, `zone`, `partition`,
-`color`, `state` as `active`, `draining` or `retired`), `shards` (`shard`,
+One JSON object, `"format": 2` or `"format": 3`, private to the service's
+user (owner-only permissions), since it holds keys. It lists `version`,
+`zone`, `zone_hold`, `host_roles_max`, `hosts` (`host`, `instance`,
+`zone`, `partition`, `color`, `state` as `active`, `draining` or `retired`), `shards` (`shard`,
 `layout`), `report_keys` and `request_keys` (each `host`, `key` as 64
 lowercase hexadecimal digits): the report key and the planned-request key of
-every listed host, and no other kind of key. A file of format 1, which holds
-report keys alone, is refused by its format. Its
+every listed host, and no other kind of key. A file of format 3 may also
+hold `disks` ([the zone's local disks](#the-zones-local-disks)). A file of
+format 1, which holds report keys alone, is refused by its format. Its
 `zone` must be the configuration's. The directory checks of
 `zone_loop::directory` apply. An error about the file quotes none of its
 text: a parse error names the line and column, and for a missing or repeated
@@ -1824,6 +1859,57 @@ outlasts a crash on a file system that honors the syncs
 ([the edit's commands](../runbooks/failover/README.md#editing-the-directory-file)).
 A zone's first file goes in place the same way, ahead of the first `init`.
 
+### The zone's local disks
+
+`disks` lists the devices that one host alone reaches: a disk of an instance
+itself, or a volume attached to one instance. No listing of the volume
+service shows an instance disk, so a person lists them. The loop checks the
+list with the file. The pick of a disk for a shard's next generation goes over
+the list (`pick` in `crates/kestrike/src/failover/zone_loop/disks.rs`), and no
+tick of the loop calls that pick. The list is optional, and an entry holds four
+fields:
+
+| Field | Meaning |
+| --- | --- |
+| `host` | The number of a host that `hosts` lists in the file's `zone`. |
+| `volume` | The volume ID that the disk was given at its bind on that host, `vol-` and 1 to 17 lowercase hexadecimal digits. |
+| `reach` | `instance` for a disk of the host's instance, `attached` for a volume attached to that instance alone. |
+| `units` | The whole disk's size in units of 4,096 bytes, the unit that a shard's `layout` counts in. |
+
+Each refusal has a name of its own: `TooManyDisks` for more than 4,096 disks,
+`UnlistedDisk` for a host that `hosts` does not list, `ForeignDisk` for one
+that it lists in another zone, `SharedDisk` for the reach `shared`,
+`EmptyDisk` for a size of 0, and `DuplicateDisk` for a volume listed twice.
+All but the first name the disk's host. `disks` in a file of format 2, an
+empty list included, reads
+`` `disks` in a file of format 2: raise `format` to 3 once every loop of the zone runs a build that reads format 3 ``.
+
+An earlier build reads format 2 alone and refuses a file of format 3 whole,
+whether or not it lists a disk. A running loop of that build prints
+`directory file <path>: format 3, expected 2` at each tick, reads no shard
+and takes no step. A start of it exits 2, and the unit is not started again
+(`RestartPreventExitStatus=2 3 4`). So every loop of the zone runs a build
+that reads format 3 ahead of the first edit that writes it:
+`kestrike-reconciler --version` prints `family=directory reads=2-3` for such
+a build and `reads=2-2` for an earlier one. A rollback to an earlier build
+takes the other order: first the file goes back to format 2 without `disks`,
+by [the edit rules](../runbooks/failover/README.md#editing-the-directory-file),
+and the running loop admits it, and then the earlier build starts
+([RB-rollback](../runbooks/failover/RB-rollback.md#what-the-code-does)).
+
+The checks read the file and no device. A disk's volume ID is a word that a
+person gave at its bind, and the list holds no serial number, so a disk
+listed under the wrong host passes every check of the file. What refuses it
+later is the owner's own open, which reads the format ID of the roots on the
+device: where a root carries another format ID than the shard record's label,
+the open ends `other-device` and writes nothing to the device
+([RB-blocker](../runbooks/failover/RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)).
+A blank device holds no root and so no format ID to compare. Ahead of the
+edit that lists a disk, a person therefore reads the disk blank on its host
+and binds it there under the volume ID that the entry names. Two more rules
+for that person, on a disk's size and on how long it stays listed, stand with
+[the edit rules](../runbooks/failover/README.md#editing-the-directory-file).
+
 ## Status key file
 
 64 lowercase hexadecimal digits, optionally followed by a newline: the
@@ -2318,7 +2404,7 @@ The files:
   read of its bytes failed, as `NotFound` or `PermissionDenied`. A `check`
   reads `Zone` for a file of another zone; `Relative`, `NotRegular`,
   `Owner`, `Writable`, `Shared` or `TooLarge(<bytes>)` for a check of the
-  file ([Commands](#commands)); `Syntax`, `Format` or `Value` for a check
+  file ([Commands](#commands)); `Syntax`, `Format`, `Disks` or `Value` for a check
   of its shape; the listing refusal in the journal's form, as
   `MissingKey(Host(12))`; and the zone loop's own name for its refusal, as
   `Directory`, where the loop refuses a directory that passed the
@@ -2488,7 +2574,9 @@ generation, a loss confirmed on an earlier tick reads `ReplacementHeld`
 still counts another impaired volume, and `LossUnconfirmed` on a tick
 that counts none. A retirement request reads `RetirementRequested` first,
 and a receipt of a later generation reads `ReplacementHeld` while it is
-held and `Replacing` while it is not, whatever the tick counts. A read the
+held and `Replacing` while it is not, whatever the tick counts; an unheld one
+over an active volume that reads available, with no named spare that awaits
+its flip, leaves the shard the state its own records give it. A read the
 store did not answer, a withdrawn store client and a census that does not
 decode count as no answer: they hold warm-up until a tick on which the
 store answers, and after such a tick they do not restore the hold.

@@ -33,7 +33,9 @@ unknown than the largest partition holds and more than `host_hold` (one quarter 
 The planner gives a shard one of sixteen states, and eight of them can stand beside a shard record that reads as it
 did before the outage (`assess`, `plan` and `survey` in `failover/zone_loop/plan.rs`). `assess` returns these, in
 this order and each before any other state: `RetirementRequested` for an owner entry that requests a flip;
-`ReplacementHeld` or `Replacing` for a receipt of a later generation than the record; `LossUnconfirmed` for an
+`ReplacementHeld` or `Replacing` for a receipt of a later generation than the record, but for an unheld one over an
+active volume that reads available with no named spare of the receipt, whose shard reads the state its own records
+give it (`resumes`, same file); `LossUnconfirmed` for an
 active volume that reads lost while the loss is unconfirmed; `Replacing`, `ReplacementHeld` or
 `ReplacementExhausted` for a confirmed loss; `VolumeImpaired`; and `Initial` for a record at `E = 0`. `plan` returns
 `Initial` for a shard with no record and no census slot, and `Unobserved` for a shard whose records, or the zone's

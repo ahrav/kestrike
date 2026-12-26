@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 69 |
+| Revision | 71 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -170,7 +170,9 @@ a parked fresh refusal of a shard of single reach. `owner-attach-ended`
 fires for its shard, and `need-fresh` fires beside it while `E` is above 0 and the record names no standby, or
 names one whose host reads lost, that holds no live attach of the active volume, or whose live attach of it holds
 no enrolled pair, since `need_of` (`failover/zone_loop/plan.rs`, which wraps `need_of` of `failover/standbys.rs`)
-counts an owner whose attach is not live as lost, and such a standby as lost too. A named standby with a live
+counts an owner whose attach is not live as lost, and such a standby as lost too. `need-fresh` stays quiet beside a
+loss attempt that can have detached the standby: an unheld receipt of a later generation that awaits its flip, or stands at a later attempt than its first, beside a named standby whose latest entry of the active volume reads ended (`attempt_serves` in `failover/zone_loop/plan.rs`).
+A named standby with a live
 attach and an enrolled pair gives no need whatever its host reads, `live`, `unknown` or `conflict` (`need` in
 `failover/standbys.rs`), and of the two rows only `owner-attach-ended` fires. At `E = 0` `need` returns no need
 either: a newly flipped record whose owner's attach ended before its fresh acquisition raised `E` counts in
@@ -184,18 +186,12 @@ with that alarm record.
 ## An owner entry that reads `entries.metadata` `other-device` or `blank-device`
 
 No row reads either label. A single-reach open compared the shard record's label with the device's roots and
-found a root pair the label does not admit (`other-device`), or two invalid root slots under a committed label
-(`blank-device`); it wrote nothing and the bring-up holds with no retirement request, cold or warm. A bring-up
-that holds at its root gate hands over a final status only over a root of an unsupported version, whose entry
-reads `entries.metadata` `unsupported`, and none under either of these labels: beside that hold the incarnation
-offers one for a hold on a warm load that ended refused (for a refusal the cold fallback covers, only where the
-fallback establishes that its clear did not commit: the `load-refused` row above), `collided` or
-`metadata-failed` (the last two only for a hold with a recorded retention account and an entry matching the
-held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1) and for a setup fault, and
-the serving loop builds its entries over a volume that opened. So no host report of
-this build carries an owner entry with either label, and `shard-blocked` counts no shard for it. Where a report
-carries such an entry, at `E > 0` the shard can count in `shard-blocked` while the owner's report is fresh and
-its entry at the record's tenure reads `entries.phase` held: where that ticket fires, open
+found a root pair the label does not admit (`other-device`), or two root slots of zeros under a committed label
+(`blank-device`); it wrote nothing and requests no retirement, cold or warm. Under an authority neither withdrawn
+nor closed the owner refuses the device and parks, and its park publishes the entry each status period: role `owner`
+at the record's `(g, 2E)`, `entries.phase` parked, `entries.ended` `refused` and the label under `entries.metadata`.
+A bring-up whose authority withdrew or closed holds and hands over no entry with either label. At `E > 0` the shard
+can count in `shard-blocked` while the owner's report is fresh and its parked entry stands: where that ticket fires, open
 RB-blocker at step 1 for the shard, whose step 3 sends the entry to
 [its single-reach section](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one). An entry read by
 hand with no ticket opens that section directly. Neither label alone shows which device stands behind the name:
@@ -256,14 +252,16 @@ layout: a root slot records another block length or prefix than the attach deriv
 two format IDs; on a sealed area the label also reads for a root of this version under a longer unit, in slot A
 or at a longer layout's slot B position, whose crc matched. On a shard of single reach whose metadata area is
 admitted as atomic the label also reads where a root at another layout's position in the root area, the device's
-first 32,768 bytes, verifies and carries the format ID of the record's pending or committed label: a cold attach
-that would format or reset, a warm attach over two invalid nominal slots and a warm attach under a committed
-label whose valid nominal root carries the label's format ID each check those positions first, as
+first 32,768 bytes, verifies and carries the format ID of the record's pending or committed label, or another
+format ID beside a nominal slot that holds a committed label's own valid root: a cold attach
+that would format or reset, a warm attach over two invalid nominal slots, a warm attach under a committed
+label whose valid nominal root carries the label's format ID and an attach under a committed label whose nominal
+pair reads as another device each check those positions first, as
 [RB-blocker's single-reach section](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states. On
 a shard of shared reach a warm attach's root gate
 does not refuse on it and goes on to its load. On a shard of single reach a warm attach refuses on it at the two
-nominal slots under no label or a pending label, and under a committed label where neither nominal slot holds a
-valid root; two valid roots of two format IDs under a committed label read `other-device`. Under a committed label,
+nominal slots under no label or a pending label, and under a committed label where no nominal slot holds a valid
+root of the label's ID or the two hold valid roots of two format IDs. Under a committed label,
 where a valid nominal root carries the label's format ID, the warm attach on a sealed area goes on to its load; on
 an atomic area it first checks the root area's other positions and goes on to its load only where no position
 ends the attach. Where its two nominal
@@ -275,21 +273,24 @@ counts in `shard-blocked` while the entry reads `entries.phase` held. Open RB-bl
 same way: its step 3 sends the entry of a shard whose record states single reach (`Reach::Instance` or
 `Reach::Attached`) to [its single-reach section](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one),
 which lists the label's three causes on such a shard (a root at another layout's position that carries the
-label's own ID, a nominal slot that records another layout than the area's, and two nominal slots that hold
-valid roots of two format IDs), retains both root slots (on an atomic area the whole root area,
+label's own ID, a nominal slot that records another layout than the area's, and valid roots of two format IDs,
+in the two nominal slots or, under a committed label, the label's own in a nominal slot beside another ID's at
+another layout's position), retains both root slots (on an atomic area the whole root area,
 the device's first 32,768 bytes) and the record, and ends at an escalation that carries the device's
 persistence unit where read and the last serving build's `build.digest`; it sends every other entry to step M1,
 which says what the label shows on each area and ends at an escalation.
 
 An entry that reads `entries.metadata` `slot-unreadable` holds a volume whose root slot could not be read: the
-slot's probe read failed, which shows nothing about what the slot holds. A cold attach ends so at the first slot
+slot's probe read failed, which shows nothing about what the slot holds. On a shard of single reach under a
+committed label it can also hold a volume with a damaged root slot: a slot that was read and holds neither a valid
+root nor zeros alone, beside no valid root of the label's ID, ends a cold and a warm attach so, slot A first, since
+its bytes can be the label's own root. Where a read fails, a cold attach ends so at the first slot
 whose read failed, slot A first, whatever the other slot holds. A warm attach on a shard of shared reach ends so
 only where the other slot holds a whole root of another root encoding version: the unread slot may hold a valid root
 of this build's version, so no read decided the pair (the root gate that section of RB-blocker describes, which names
 the code of both rules). On a shard of single reach a warm attach under no label or a pending label ends so at
 the first slot whose read failed, slot A first, whatever the other slot holds. Under a committed label it ends so
-where neither slot holds a valid root, goes on to its load beside a valid root that carries the label's format ID,
-and reads `other-device` beside a valid root of another ID. On such a shard under any label, where the two nominal
+beside no valid root that carries the label's format ID, and goes on to its load beside one. On such a shard under any label, where the two nominal
 slots read invalid on a sealed area, a read of slot A's longer root that fails, or that a present device refuses
 for good, ends so at slot A, and such a read at a longer layout's slot B position or of a slot B candidate ends so
 at slot B; a refusal that reports the device lost ends the attach as a lost device, with no slot's label. The entry's label carries no slot. The attach writes nothing, the

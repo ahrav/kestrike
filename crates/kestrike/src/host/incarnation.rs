@@ -137,8 +137,8 @@ use super::inputs::{self, Inputs};
 use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
-    Ended, Reached, Recovery, Role, Signals, Sources, Tenure, discarded, fresh_rerun_status,
-    hand_over, held_status, recover, retried, stand_by, survey, unheld_status,
+    Ended, Reached, Recovery, Role, Signals, Sources, Tenure, device_status, discarded,
+    fresh_rerun_status, hand_over, held_status, recover, retried, stand_by, survey, unheld_status,
 };
 use super::renewal::Renewal;
 use super::serve::{
@@ -564,7 +564,7 @@ where
     // shared record requires `single == None` and `C::TAKES_ADMITTED == false`.
     let lone = record.reach != Reach::Shared;
     let served = record.reach == reach && single.is_some() == lone && C::TAKES_ADMITTED == lone;
-    let fenced = matches!(role, Role::Restart | Role::Fresh | Role::Standby { .. });
+    let fenced = role != Role::Retired;
     let key = (&holder, shard, announce.run);
     // When `lone` is true, `recovery` counts a pre-sequence single-reach refusal as one refused attempt.
     let refused = |lent, check: SingleReachCheck, recovery: &mut RecoveryStatus| {
@@ -614,7 +614,7 @@ where
             clock: steps,
             single,
         };
-        let records = (&mut *sources.client, &*sources.local);
+        let records = (&mut *sources.client, sources.plane, &*sources.local);
         let published = (announce.link, announce.run);
         let selected = (inputs, instance);
         let gates = (gate, enrolling);
@@ -803,11 +803,11 @@ fn named_elsewhere(holder: &Holder, record: &ShardRecord, volume: &VolumeRecord)
     reason = "the branch takes both gates, the link and the run, the standby's inputs, its two record sources, \
               the device, the serving clock, the recovery status and the signals of the wait"
 )]
-pub fn standby<'a, P, D, C, S, L, R, W, T, F>(
+pub fn standby<'a, P, D, C, S, L, R, K, W, T, F>(
     (gate, enrolling): (&HostGate, &StandbyGate),
     (link, run): (&Link, Run),
     (inputs, instance): (&Inputs, &dyn Fn(Host) -> Option<InstanceId>),
-    (client, local): (&mut Client<S, L>, &R),
+    (client, plane, local): (&mut Client<S, L>, &mut K, &R),
     device: Device<'a, P, C>,
     clock: Box<dyn ServingClock>,
     recovery: &mut RecoveryStatus,
@@ -820,6 +820,7 @@ where
     S: Store,
     L: WatermarkLog,
     R: LocalSource,
+    K: ControlPlane,
     W: FnMut(u64) -> bool,
     T: FnMut() -> u64,
     F: FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>,
@@ -858,7 +859,7 @@ where
     stand_by(
         (gate, enrolling),
         (inputs, instance),
-        client,
+        (client, plane),
         local,
         (persist, attached),
         fencer,
@@ -1911,8 +1912,8 @@ where
                     (cell, announce.tries),
                     bounded,
                 );
-                // A bring-up short of `Live` served no tenure: its park publishes for a request to retire alone.
                 let retiring = matches!(settled.exit, Exit::Retire(_));
+                let refused = device_status((&holder, shard, run), &settled.exit);
                 break 'ended Unstopped {
                     exit: settled.exit,
                     open: Opening::Refused(settled.cause),
@@ -1920,7 +1921,7 @@ where
                     unpublished: settled.unpublished,
                     held: Ok(settled.held),
                     store: Kept::Client(Box::new(client)),
-                    parks_on: retiring.then_some(starting),
+                    parks_on: refused.or(retiring.then_some(starting)),
                     parks_named: None,
                     parking: Some(Parking::Restart),
                 };

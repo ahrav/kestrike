@@ -110,8 +110,12 @@ pub(crate) fn shard_now(store: &Shared) -> ShardRecord {
 }
 
 pub(crate) fn plane() -> Plane {
+    plane_of(&holder())
+}
+
+pub(crate) fn plane_of(holder: &Holder) -> Plane {
     Plane {
-        listed: BTreeMap::from([(volume_id(), vec![holder().instance.as_str().to_owned()])]),
+        listed: BTreeMap::from([(holder.volume, vec![holder.instance.as_str().to_owned()])]),
         down: 0,
     }
 }

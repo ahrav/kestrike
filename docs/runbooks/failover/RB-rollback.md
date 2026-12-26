@@ -248,6 +248,19 @@ reader does, and leaves the status row of an artifact built while the status was
 its comparison of a listed set with that artifact, so the format comparison record holds that row as left out
 and step 1 reads no mismatch in it.
 
+A build of this revision reads the zone's fleet directory file in formats 2 and 3, and format 3 alone admits the
+list `disks` ([the zone's local disks](../../agents/reconciler.md#the-zones-local-disks)). The file is no family
+of the gate's comparison and no row of a build's format set: a person writes it and the reconciler reads it, so an
+`Accepted` rollback shows nothing of it and step 1 compares no format of it. `kestrike-reconciler --version` prints
+the formats that an executable reads: `family=directory reads=2-3` for a build of this revision, and
+`family=directory reads=2-2` for an earlier one, which refuses a file of format 3 whole, whether or not it lists a
+disk. A running loop of the earlier build then prints `format 3, expected 2` at each tick, reads no shard and takes
+no step. A start of it ends with status 2, and the unit is not started again (`RestartPreventExitStatus=2 3 4`).
+So every loop of the zone runs a build that reads format 3 ahead of the first edit that writes it. A rollback of
+the reconciler to a build that reads format 2 alone first writes the file in format 2 without `disks`, by
+[the directory-file edit rules](README.md#editing-the-directory-file), and installs that build once the running
+loop has admitted the file.
+
 A zone that runs builds on both sides of the closed-end rule is unsupported, in either direction, while a shard
 record of the zone holds a suffix that another session's suffix follows with a certified end below its recorded
 end, or can come to hold one. A build with the rule reads a suffix that a later suffix of another session follows
@@ -543,7 +556,9 @@ free of a `0x8005` root.
   `Rollback` for that host's color until `{escalation_owner}` answers.
   An earlier artifact that reads volume format 4 and names no shard clears only the first list's volume-format
   stop. The stop on the root versions, the stop on a writer of a wide shard format and the comparison in both directions still apply. Where a shard's row of
-  `status.json` reads `Replacing` with `phase` `Issued`, record the row: a create of the present build can have
+  `status.json` reads `Replacing` with `phase` `Issued`, or whose receipt reads `Issued` and unheld at a later
+  generation than its record behind a row in another state (`replacement#<shard>`: an active volume that reads
+  available hides it, `resumes` in `failover/zone_loop/plan.rs`), record the row: a create of the present build can have
   stored that volume's record naming the shard with its receipt still `Issued`, and the earlier artifact's create
   refuses that record on every retry (What the code does). The rollback changes no record of it. Where a
   recorded row stays `Replacing` at `Issued` under the earlier artifact, that create is one cause, beside creates
@@ -559,7 +574,8 @@ free of a `0x8005` root.
   of the second list, the driver of a build from outside this repository, or that the kind reads unknown, the listing of the
   stored shard records, each record's format as read, each absence confirmed and each record whose format
   could not be read, the receipt read range that the set of each reconciler of the zone declares or that it
-  could not be read, each run of the earlier artifact's probe on an AArch64 host with its exit status, or the signal that ended it, and the lines it printed, the comparison where the
+  could not be read, each run of the earlier artifact's probe on an AArch64 host with its exit status, or the signal that ended it, and the lines it printed, the receipt read range that the set of each reconciler of the zone declares or that it
+  could not be read, the comparison where the
   step made it, each shard row that read `Replacing` at `Issued`, and each `nvme` or `hdd` device the deviation
   records. Keep the format comparison record with the release id, target digest and whole format list,
   or record why it did not pass the check. If a fresh digest has no verified set, keep that digest. Keep the
