@@ -92,6 +92,9 @@ mod unheld_park;
 #[path = "incarnation_drop_record_tests.rs"]
 mod drop_record;
 
+#[path = "incarnation_refused_connect_tests.rs"]
+mod refused_connect;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
@@ -539,6 +542,8 @@ enum Handed {
     Volume(Option<QuiesceProgress>, usize),
     Owner,
     Transport,
+    /// The transport alone, in the custody that says the connect ran and returned an attach error.
+    Refused,
     /// What a release that unwound left: whether the transport came with it, and the driver calls the device had
     /// counted at the stop.
     Unwound(bool, usize),

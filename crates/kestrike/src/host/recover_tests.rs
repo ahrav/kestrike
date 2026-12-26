@@ -31,7 +31,9 @@ use crate::net::ownership::session_of;
 use crate::storage::BufferArena;
 use crate::storage::device::connect::Connected;
 use crate::storage::device::sim::SimControl;
-use crate::storage::gate_fixture::{Control, Reserving, ZeroClock, arena_with, foreign};
+use crate::storage::gate_fixture::{
+    Control, GEOMETRY_UNWINDS, Reserving, ZeroClock, arena_with, foreign,
+};
 use crate::storage::gate_fixture::{Ticking, limits};
 use crate::storage::page_coverage::{FenceRefused, FencingRefusal, Withdraw};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Shared};
@@ -1303,6 +1305,53 @@ fn a_restart_whose_last_loss_query_unwinds_ends_unwound_with_no_tenure() {
         unwound,
         Some((Exit::Rerun(Rerun::Unwound), true, None)),
         "the unwound query ends the recovery with no tenure and no refusal, and the idle table gives its driver back"
+    );
+}
+
+/// A driver whose geometry unwinds at the read the command table's build makes, behind the connect that
+/// attached it, stays the fencer's: the ready step reads the driver through a borrow for all that the build
+/// needs of it and moves it out for an assembly that calls no method of it. The restart ends `Rerun(Unwound)`
+/// ahead of its bump with no refusal and no reservation command, and the fencer releases the driver, so the
+/// caller's stop still has the connect's controller to stop. Where the build reads a driver it took by value,
+/// the unwind drops the driver in the build's frame and the fencer releases as unconnected. The ready step
+/// makes no earlier read of the geometry, so the plant, set ahead of the recovery, meets the build's read; the
+/// same recovery with no plant acquires its tenure.
+#[test]
+fn a_restart_whose_driver_unwinds_inside_the_table_s_build_ends_unwound_with_the_driver_released() {
+    let run = |unwinds: bool| {
+        let store = store(shard_record(4), with_c());
+        let registry = own_holds();
+        let arena = arena_with(16, 9);
+        let clock = Ticking::default();
+        let (disk, _) = driver(&registry);
+        GEOMETRY_UNWINDS.set(unwinds);
+        let recovery = recovered(Role::Restart, &store, disk, &arena, &clock);
+        GEOMETRY_UNWINDS.set(false);
+        let ending = match recovery {
+            Recovery::Tenure(_) => None,
+            Recovery::Ended(ended) => Some((
+                ended.exit,
+                matches!(ended.device, Release::Driver(_)),
+                class_of(ended.refusal),
+            )),
+            Recovery::Waits => panic!("the role waits"),
+        };
+        (ending, commands(&registry), shard_now(&store).attempts)
+    };
+    let (acquired, issued, bumped) = run(false);
+    assert_eq!(
+        (acquired, issued.is_empty(), bumped),
+        (None, false, 5),
+        "premise: with no plant the restart bumps, issues its commands and acquires its tenure"
+    );
+    assert_eq!(
+        run(true),
+        (
+            Some((Exit::Rerun(Rerun::Unwound), true, None)),
+            Vec::new(),
+            4
+        ),
+        "the build's unwind ends the recovery ahead of its bump, and the fencer releases the driver"
     );
 }
 

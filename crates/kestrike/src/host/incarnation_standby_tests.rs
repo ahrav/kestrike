@@ -1534,16 +1534,20 @@ fn an_unused_clock_whose_drop_unwinds_beside_a_refused_holder_leaves_the_driver_
 /// A driver whose geometry unwinds inside the fencer's ready step, behind the connect that attached it, stays
 /// the fencer's: the step reads the driver through a borrow for all that the table's build needs of it, so the
 /// unwind leaves the state with the driver in it. The sequence ends `Rerun(Unwound)`, the fencer releases the
-/// driver, and the caller's stop runs once with it, under a standby's takeover and under a restart. Where the
+/// driver, and the caller's stop runs once with it, under a standby's takeover, under a restart and under a
+/// fresh first acquisition, whose host-ID step reaches the same ready step behind its bump. Where the
 /// build reads the driver it took by value, it drops the driver in its own frame, the fencer releases as
 /// unconnected, and no stop runs.
 #[test]
 fn a_driver_whose_geometry_unwinds_in_the_ready_step_still_reaches_the_caller_s_stop() {
-    for takeover in [true, false] {
-        let world = match takeover {
-            true => World::fenced(),
-            false => World::warm(false),
-        };
+    let warm: fn() -> World = || World::warm(false);
+    let sequences = [
+        ("takeover", World::fenced as fn() -> World),
+        ("restart", warm),
+        ("fresh", World::fresh),
+    ];
+    for (sequence, world) in sequences {
+        let (takeover, world) = (sequence == "takeover", world());
         let link = Link::default();
         let witness = witness_of(&world.store);
         let mut deliver = || {
@@ -1563,14 +1567,14 @@ fn a_driver_whose_geometry_unwinds_in_the_ready_step_still_reaches_the_caller_s_
         let ran = incarnation(&world, &link, drive);
         GEOMETRY_UNWINDS.set(false);
         let ending = ran.ending.expect("the sequence ended the incarnation");
-        assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound), "{takeover}");
+        assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound), "{sequence}");
         assert_eq!(
             (ending.stopped, ran.custody),
             (Stopped::Custody(Ok(())), Some(Handed::Driver)),
-            "{takeover}: the stop ran once, with the driver"
+            "{sequence}: the stop ran once, with the driver"
         );
         let stops = ran.events.iter().filter(|event| **event == "stop").count();
-        assert_eq!(stops, 1, "{takeover}: {:?}", ran.events);
+        assert_eq!(stops, 1, "{sequence}: {:?}", ran.events);
     }
 }
 
