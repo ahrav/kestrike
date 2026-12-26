@@ -8526,6 +8526,7 @@ type Row = (
 enum BindEnd {
     Bound,
     OverrideFailed,
+    BindFailed,
     Changed,
 }
 
@@ -8544,6 +8545,14 @@ fn bind_end(bound: Result<Mappings, BindError>) -> Result<BindEnd, String> {
             },
             BindError::Changed,
         ) if error.kind() == io::ErrorKind::NotFound => Ok(BindEnd::OverrideFailed),
+        (
+            BindError::Step {
+                step: "bind",
+                error: Some(_),
+                ..
+            },
+            BindError::Changed,
+        ) => Ok(BindEnd::BindFailed),
         (BindError::Changed, BindError::Changed) => Ok(BindEnd::Changed),
         (first, second) => Err(format!("Unrestored(({first}, {second}))")),
     }
@@ -8555,7 +8564,7 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
     const AT_THE_COUNT: Exchange = |binder, act| {
         binder.kernel.disk.before_call.replace(Some((0, act)));
     };
-    let rows: [Row; 9] = [
+    let rows: [Row; 11] = [
         (
             "the controller, no exchange",
             CONTROLLER,
@@ -8609,6 +8618,38 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
                 ("vfio-pci", "vfio-pci"),
             )),
             BindEnd::Changed,
+        ),
+        (
+            "the controller, between the override write and the unbind, by a function with no \
+             override, whose bind the kernel refuses",
+            CONTROLLER,
+            Some((
+                |binder, act| {
+                    binder
+                        .kernel
+                        .before_write
+                        .replace(Some(("nvme/unbind", act)));
+                    binder.kernel.fail.replace(Some("vfio-pci/bind"));
+                },
+                ("nvme", "(null)"),
+            )),
+            BindEnd::BindFailed,
+        ),
+        (
+            "the ENI, between the override write and the unbind, by a function with no override, \
+             whose bind the kernel refuses",
+            ENA,
+            Some((
+                |binder, act| {
+                    binder
+                        .kernel
+                        .before_write
+                        .replace(Some(("ena/unbind", act)));
+                    binder.kernel.fail.replace(Some("vfio-pci/bind"));
+                },
+                ("ena", "(null)"),
+            )),
+            BindEnd::BindFailed,
         ),
         ("the ENI, no exchange", ENA, None, BindEnd::Bound),
         (
@@ -8702,6 +8743,12 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
                 Some("(null)\n"),
                 (Some(driver.to_owned()), None),
             ),
+            (Some(_), BindEnd::BindFailed) => (
+                vec![kernel_unbind.as_str(), "vfio-pci/bind"],
+                true,
+                Some("vfio-pci\n"),
+                (None, None),
+            ),
             (Some(_), _) => (
                 vec![kernel_unbind.as_str(), "vfio-pci/bind"],
                 true,
@@ -8780,5 +8827,31 @@ fn a_controller_that_leaves_while_the_eni_s_second_check_runs_ends_the_bind_as_c
         ),
         "(the bind, the writes that name the controller's address, the function at that address, \
          the ENI, the record)"
+    );
+}
+
+#[test]
+fn an_eni_whose_function_left_ahead_of_its_second_check_refuses_as_not_found() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let function = fixture.host.pci(ENI_BDF);
+    let steps: [Step; 1] = [(
+        "publish",
+        Box::new(move || fs::remove_dir_all(&function).unwrap()),
+    )];
+    let bound = under(steps.into(), || {
+        bind_eni(&binder, None, &FakeMetadata::new())
+    });
+    assert!(
+        matches!(bound, Err(BindError::Eni(EniError::NotFound))),
+        "{bound:?}"
+    );
+    assert_eq!(
+        (
+            untouched(&binder),
+            mappings_path(&fixture.state_dir()).exists()
+        ),
+        (true, false),
+        "(no driver write, the record)"
     );
 }
