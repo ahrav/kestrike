@@ -583,7 +583,12 @@ nothing else; `main` states no return type, `-> ()` or
 parameters and its body. The exemption
 holds while the check, on each run, follows that declaration through
 every file it reaches and finds no load that returns into
-`crates/kestrike/src`. A
+`crates/kestrike/src`. No root is exempt where a file under
+`crates/kestrike/src` that the check reads holds the word `include`
+directly before `as`, directly behind `::` and not before `!`, or among
+the tokens of a `macro_rules!` definition: the library can then hand
+the macro to the binary under words no reached file spells. The word as
+a local, a field or an argument there counts for nothing. A
 reached file holds none of the constructs above that are read from a
 file's tokens, no `include!` at all and the word `include` in no other
 place, where a `use` can give the macro another name and another macro

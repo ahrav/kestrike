@@ -2169,7 +2169,9 @@ struct Survey {
 /// For a source directly in `bin` whose [`Held::shim`] is set and whose declaration [`walked`]
 /// follows to its end, the stop's line passes over the last construct and over the target
 /// outside the source directory. [`Survey::kept`] holds the line with those two counted, and
-/// [`Survey::reached`] the root and the files reached.
+/// [`Survey::reached`] the root and the files reached. Where a source that `surveyed` judges
+/// sets [`Held::lent`], no root is followed and each keeps its stop: the binary can take the
+/// macro `include!` from the library under words the walk does not read.
 ///
 /// # Errors
 ///
@@ -2247,6 +2249,7 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
         .zip(results.iter().map(|held| &**held))
         .collect();
     let mut lifted = Vec::new();
+    let lent = results.iter().any(|held| held.lent);
     for (path, held) in sources.iter().zip(&results) {
         let relative = path.strip_prefix(tree).unwrap_or(path).to_string_lossy();
         let module = relative.as_ref();
@@ -2306,7 +2309,7 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
             first = first.into_iter().chain([(line, BINARY)]).min();
         }
         let stop = first.map(|(line, construct)| (path.clone(), line, construct));
-        let exempt = if held.shim && parent(module) == format!("{CRATE}/bin") {
+        let exempt = if !lent && held.shim && parent(module) == format!("{CRATE}/bin") {
             walked(tree, read, module, held)?
         } else {
             None
@@ -2564,6 +2567,10 @@ struct Held {
     /// True where the name `include`, raw or not, stands elsewhere than directly before `!` and
     /// a group: a `use` can give the macro another name there, and a macro can be handed it.
     aliased: bool,
+    /// True where the name `include`, raw or not, can leave the file as a macro's name: it
+    /// stands directly before `as`, directly behind `::` and not before `!`, or among the
+    /// tokens of a `macro_rules!` definition.
+    lent: bool,
 }
 
 /// Whether the entries at the top of `text`, doc comments aside, are one attribute, `mod name;`
@@ -2620,6 +2627,7 @@ fn held(text: &str) -> Held {
                 flat: false,
                 shim: false,
                 aliased: false,
+                lent: false,
             };
         }
     };
@@ -2666,7 +2674,9 @@ fn held(text: &str) -> Held {
             .collect(),
         flat: bodiless().all(|item| item.scoped && item.prefix.is_empty()),
         aliased: false,
+        lent: false,
     };
+    let mut defined = 0;
     let mut stops: Vec<(usize, &'static str)> = made.chain(unjudged).collect();
     for (at, entry) in entries.iter().enumerate() {
         let start = entry.range().start;
@@ -2701,7 +2711,15 @@ fn held(text: &str) -> Held {
                     stops.push((entry.line(), UNJUDGED));
                 }
             }
+        } else if ident(text, entry) == Some("macro_rules") && banged() {
+            let body = beside(3).filter(|body| bracket(body).is_some());
+            defined = body.map_or(defined, |body| defined.max(body.range().end));
         } else if ident(text, entry) == Some("include") {
+            let before = at.checked_sub(1).map(|before| &entries[before]);
+            let pathed = before
+                .is_some_and(|before| before.group() == entry.group() && sign(text, before, "::"));
+            let renamed = beside(1).is_some_and(|next| keyword(text, next, "as"));
+            found.lent |= start < defined || renamed || pathed && !banged();
             if !(banged() && beside(2).is_some_and(|next| bracket(next).is_some())) {
                 found.aliased = true;
                 continue;
