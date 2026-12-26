@@ -7,8 +7,8 @@
 use std::collections::BTreeSet;
 
 use super::support_tests::{
-    Asked, Case, Change, POPULATION, Rig, differences, differences_with_no_metadata, drive,
-    stops_at,
+    Asked, Case, Change, POPULATION, Rig, WORKLOAD, differences, differences_with_no_metadata,
+    drive, stops_at,
 };
 use super::{Cause, Phase, Stop, planted_compare_tests};
 
@@ -89,11 +89,27 @@ fn a_wrong_byte_a_short_body_and_a_long_body_end_the_run_in_steady_and_in_satura
     }
 }
 
+/// [`WORKLOAD`] with a body of seven bytes in its first class: the fixture's wrong byte of the
+/// body, its tenth, stands past such a body's end and is planted at its last byte.
+fn short_bodied() -> String {
+    let found = WORKLOAD.split_once("\"object_bytes\": [64,");
+    let (ahead, behind) = found.expect("the first class holds a body of 64 bytes");
+    format!("{ahead}\"object_bytes\": [7,{behind}")
+}
+
 #[test]
 fn a_steady_hit_of_each_class_is_held_to_every_byte_and_to_both_lengths() {
-    let case = Case::new();
-    // The classes of the load: three with metadata, whose bodies end on a word of the content's
-    // stream and off one, the largest past a thousand bytes, and one with no metadata.
+    // The classes of the cases' workload: three with metadata, whose bodies end on a word of the
+    // content's stream and off one, the largest past a thousand bytes, and one with no metadata.
+    // A second workload holds a body of seven bytes in its first class.
+    for workload in [WORKLOAD.to_owned(), short_bodied()] {
+        each_difference_of_each_class_stops(&Case::of(&workload));
+    }
+}
+
+/// Runs `case` once for each way a steady hit of each of its classes differs from its content,
+/// and holds each run to its stop at the first differing offset.
+fn each_difference_of_each_class_stops(case: &Case) {
     let sizes = case.load.iter().map(|asked| (asked.metadata, asked.body));
     let sizes: BTreeSet<(usize, usize)> = sizes.collect();
     assert_eq!(sizes.len(), 4, "the load holds a key of each class");
