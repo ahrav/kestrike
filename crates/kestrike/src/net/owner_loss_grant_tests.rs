@@ -1859,6 +1859,11 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
     let put_error = [on(Kind::PutError)];
     let regained = [unencodable, on(Complete), other];
     let withdrawn = [Data, Complete, Error].map(on);
+    let holed = [on(Complete), on(Complete), other, other];
+    let dense = [on(Error); SEND_ROUND + 1];
+    let whole_round = (1..=SEND_ROUND as u64)
+        .map(|request| (request, FIRST + request - 1))
+        .collect();
     let late = Trial {
         specs: &errors,
         send: LAST,
@@ -2044,6 +2049,49 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
                 readings: 3,
                 next: Err(SessionReject::Exhausted),
                 other: Ok(OTHER + 1),
+                ..UNTOUCHED
+            },
+        ),
+        (
+            "no loss: a frame at the last sequence, a second frame of its peer and two of another peer, two \
+             failed datagrams and the third call's admission denied: the failures are charged to the first \
+             frame and the third, and the frames through the third are settled; the second, which found no \
+             sequence and was never offered, lies ahead of the last datagram charged and is settled with \
+             them, so its session ends, and the fourth stays with the caller under the sequence its offers took",
+            Trial {
+                specs: &holed,
+                script: &[Step::Fail, Step::Fail],
+                send: LAST,
+                within: 3,
+                ..QUIET
+            },
+            Settled {
+                consumed: 3,
+                offered: vec![
+                    vec![(1, LAST), (3, OTHER), (4, OTHER + 1)],
+                    vec![(3, OTHER), (4, OTHER + 1)],
+                ],
+                failed: 2,
+                readings: 4,
+                other: Ok(OTHER + 2),
+                ..ended()
+            },
+        ),
+        (
+            "no loss: one round's frames of one peer and one frame more, the first round taken whole and \
+             the next round's first admission denied: the frames of the round the transport took are \
+             settled and the frame behind them stays with the caller",
+            Trial {
+                specs: &dense,
+                within: 2,
+                ..QUIET
+            },
+            Settled {
+                consumed: SEND_ROUND,
+                offered: vec![whole_round],
+                taken: SEND_ROUND,
+                readings: 3,
+                next: Ok(FIRST + SEND_ROUND as u64),
                 ..UNTOUCHED
             },
         ),
