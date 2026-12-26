@@ -164,7 +164,7 @@ fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_ju
     executable(
         &ordered.join("cat"),
         &format!(
-            "#!/usr/bin/env bash\nuntil [ \"$(< \"$EVIDENCE/exit.txt\")\" = 124 ]; do {sleep} 0.05; done\n\
+            "#!/usr/bin/env bash\nuntil [ -e \"$EVIDENCE/exit.txt\" ] && [ \"$(< \"$EVIDENCE/exit.txt\")\" = 124 ]; do {sleep} 0.05; done\n\
              {sleep} 2\nexec {cat} \"$@\"\n"
         ),
     );
