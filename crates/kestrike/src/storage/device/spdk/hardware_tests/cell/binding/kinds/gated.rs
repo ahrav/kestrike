@@ -12,13 +12,15 @@ use super::super::super::super::gated::commands::{
     Cased, Cast, crash_alone, owner_of, start_with, usage, worded,
 };
 use super::super::super::super::gated::crash::{self, Signals, kill_by, released_into};
-use super::super::super::super::gated::instants::{line, recorded};
+use super::super::super::super::gated::instants::{Given, line, recorded};
 use super::super::super::commands::{self, Owner, Var, own_euid};
 use super::super::super::device::no_iommu_allowed;
-use super::super::super::exercise::{identity_serial, record_name};
+use super::super::super::exercise::{
+    end_status, identity_serial, last_start, opening, record_name,
+};
 use super::super::super::inputs::{Base, Reader};
 use super::super::super::measure::{Steps, clock_us, tagged};
-use super::super::super::owner::FORM;
+use super::super::super::owner::{FORM, Opened};
 use super::super::super::state;
 use super::super::super::tools::{Printed, children_awaited, limits_as_errors};
 use super::super::super::units::{Live, Stopped, Systemd, Units, prefix, shown_words};
@@ -169,6 +171,7 @@ pub(super) enum Unkilled {
     Unsignalled(String),
     Unended(String),
     Other(String, String),
+    Collected(String, String),
 }
 
 impl Process {
@@ -217,6 +220,7 @@ pub(super) struct Noted {
     pub(super) lines: Vec<u8>,
     pub(super) unsignalled: bool,
     pub(super) other: bool,
+    pub(super) collected: bool,
 }
 
 pub(super) struct ByRecord<'n, U> {
@@ -296,7 +300,8 @@ impl<U: Mained> ByRecord<'_, U> {
             "signal": "SIGKILL",
             "wait_status": status,
         });
-        match status.filter(|status| !by_kill(*status)) {
+        match status {
+            Some(status) if by_kill(status) => Ok(line.to_string()),
             Some(status) => Err(Unkilled::Other(
                 line.to_string(),
                 format!(
@@ -305,7 +310,14 @@ impl<U: Mained> ByRecord<'_, U> {
                     process.pid
                 ),
             )),
-            None => Ok(line.to_string()),
+            None => Err(Unkilled::Collected(
+                line.to_string(),
+                format!(
+                    "the process {} ended and its wait status was collected ahead of the read: no \
+                     status shows that this kill's signal ended it",
+                    process.pid
+                ),
+            )),
         }
     }
 }
@@ -324,6 +336,12 @@ impl<U: Units + Mained> Signals for ByRecord<'_, U> {
             Err(Unkilled::Unended(why)) => Err(why),
             Err(Unkilled::Other(line, why)) => {
                 noted.other = true;
+                tagged(&mut noted.lines, "PROCESS", &line)
+                    .map_err(|error| format!("the PROCESS line: {:?}", error.kind()))?;
+                Err(why)
+            }
+            Err(Unkilled::Collected(line, why)) => {
+                noted.collected = true;
                 tagged(&mut noted.lines, "PROCESS", &line)
                     .map_err(|error| format!("the PROCESS line: {:?}", error.kind()))?;
                 Err(why)
@@ -350,8 +368,14 @@ pub(super) fn prepare_command(var: Var<'_>) -> i32 {
     prepare_by(var, &Host::system(), lay)
 }
 
+pub(super) fn kind_stated(var: Var<'_>) -> Result<(), String> {
+    let unstated = |name: String| format!("{name}: nvme or hdd, stated at each step of the cycle");
+    let kind = Reader(var).set(KIND).map_err(unstated)?;
+    kind.map(drop).ok_or_else(|| unstated(Reader::name(KIND)))
+}
+
 pub(super) fn prepare_by(var: Var<'_>, host: &Host, lay: impl Fn(Var<'_>) -> i32) -> i32 {
-    let stated = match Stated::read(var, host) {
+    let stated = match kind_stated(var).and_then(|()| Stated::read(var, host)) {
         Ok(stated) => stated,
         Err(why) => return usage(&why),
     };
@@ -393,11 +417,19 @@ pub(super) fn owner_command(var: Var<'_>) -> i32 {
 }
 
 pub(super) fn start_command(var: Var<'_>) -> i32 {
-    start_with(var, &|var, binder, word, crash| {
-        crash_alone(var)?;
-        let word = word.ok_or("the workload's kind word")?;
-        worded(var, Cased(Local::worded(var, binder, word)?, crash))
-    })
+    start_with(var, &started)
+}
+
+pub(super) fn started(
+    var: Var<'_>,
+    binder: Binder,
+    word: Option<&str>,
+    crash: Given,
+) -> Result<Box<dyn Owner>, String> {
+    kind_stated(var)?;
+    crash_alone(var)?;
+    let word = word.ok_or("the workload's kind word")?;
+    worded(var, Cased(Local::worded(var, binder, word)?, crash))
 }
 
 pub(super) fn kill_command(var: Var<'_>) -> i32 {
@@ -451,17 +483,20 @@ pub(super) fn kill_command(var: Var<'_>) -> i32 {
         &mut out,
     );
     let noted = noted.into_inner();
-    match (noted.unsignalled, noted.other) {
-        (true, _) => 2,
-        (false, true) => OTHER_CAUSE,
-        (false, false) => exit,
+    exit_of(&noted, exit)
+}
+
+pub(super) fn exit_of(noted: &Noted, exit: i32) -> i32 {
+    match (noted.unsignalled, noted.other, noted.collected) {
+        (true, _, _) => 2,
+        (false, true, _) => OTHER_CAUSE,
+        (false, false, true) => UNREAD_STATUS,
+        (false, false, false) => exit,
     }
 }
 
 pub(super) fn held_to_cycle(var: Var<'_>, base: &Base, binder: Binder) -> Result<(), String> {
-    let unstated = |name: String| format!("{name}: nvme or hdd, the kind this cycle's start bound");
-    let kind = Reader(var).set(KIND).map_err(unstated)?;
-    kind.ok_or_else(|| unstated(Reader::name(KIND)))?;
+    kind_stated(var)?;
     let local = Local::of(var, binder)?;
     if identity_serial(local.state_dir(), base)? != local.stated.serial {
         return Err(
@@ -469,9 +504,21 @@ pub(super) fn held_to_cycle(var: Var<'_>, base: &Base, binder: Binder) -> Result
         );
     }
     let recorded = local.recorded()?;
-    recorded.map(drop).ok_or_else(|| {
-        "the state directory holds no mappings record, which this cycle's start writes".to_owned()
-    })
+    match recorded {
+        Some(_) => Ok(()),
+        None => handed_back(local.state_dir(), base),
+    }
+}
+
+fn handed_back(dir: &Path, base: &Base) -> Result<(), String> {
+    let last =
+        last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
+    let refused =
+        opening(dir, last, base)?.is_some_and(|(opening, _)| opening.open == Opened::Refused);
+    if refused || end_status(dir, last, base)?.is_some() {
+        return Ok(());
+    }
+    Err("the state directory holds no mappings record, which this cycle's start writes".to_owned())
 }
 
 fn held_first(var: Var<'_>, command: fn(Var<'_>) -> i32) -> i32 {
@@ -499,6 +546,8 @@ pub(super) fn check_command(var: Var<'_>) -> i32 {
 }
 
 pub(super) const OTHER_CAUSE: i32 = 3;
+
+pub(super) const UNREAD_STATUS: i32 = 4;
 
 pub(super) fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
     super::super::super::said::entered();

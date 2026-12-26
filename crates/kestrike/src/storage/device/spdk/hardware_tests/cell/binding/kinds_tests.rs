@@ -7176,6 +7176,40 @@ fn the_gated_fill_reuse_and_check_hold_the_stated_words_to_the_cycle_s_records()
             unrecorded.contains("holds no mappings record"),
             "{word}: {unrecorded}"
         );
+        {
+            use super::super::super::commands_tests::opened;
+            use super::super::super::exercise::{Ended, end_record, open_record, record_name};
+            use super::super::super::owner::Opened;
+            use super::super::super::state as files;
+            let var = |name: &str| cycle.vars.get(name).map(std::ffi::OsString::from);
+            let base = Reader(&var).base().unwrap();
+            let (open, end) = (record_name("open", 1), record_name("end", 1));
+            let put = |name: &str, text: String| {
+                files::publish(&cycle.held(), name, text.as_bytes()).unwrap();
+            };
+            put(&open, open_record(&base, 1, &opened(Opened::Warm)));
+            let serving = held(None).expect_err("an accepted open with no end record");
+            assert!(
+                serving.contains("holds no mappings record"),
+                "{word}: {serving}"
+            );
+            put(&end, end_record(&base, 1, Ended::Failed));
+            assert_eq!(held(None), Ok(()), "{word}: an end record stands");
+            std::fs::write(cycle.held().join(&end), "end\n").unwrap();
+            let unread = held(None).expect_err("an end record that does not read");
+            assert!(unread.contains(&end), "{word}: {unread}");
+            std::fs::remove_file(cycle.held().join(&end)).unwrap();
+            put(&open, open_record(&base, 1, &opened(Opened::Refused)));
+            assert_eq!(held(None), Ok(()), "{word}: a refused open");
+            for (change, why) in [refusals[0], refusals[3]] {
+                let refused = held(Some(change)).expect_err(why);
+                assert!(refused.contains(why), "{word}: {change:?}: {refused}");
+            }
+            std::fs::write(cycle.held().join(&open), "open\n").unwrap();
+            let unread = held(None).expect_err("an open record that does not read");
+            assert!(unread.contains(&open), "{word}: {unread}");
+            std::fs::remove_file(cycle.held().join(&open)).unwrap();
+        }
         own.write(&cycle.held());
         assert_eq!(held(None), Ok(()), "{word}");
         for (change, why) in refusals {

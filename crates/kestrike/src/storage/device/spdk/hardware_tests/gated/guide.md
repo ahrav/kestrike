@@ -1579,7 +1579,8 @@ the same variables and the three of the kind's own entries:
 | an `st1` volume | `KESTRIKE_CELL_KIND=hdd` and `KESTRIKE_CELL_VOLUME` with the volume's ID, and no `KESTRIKE_CELL_SERIAL` |
 
 `prepare` exits 2, ahead of any write, for kind `hdd` with a stated serial, a directly attached rotating
-disk: these cases run on the two kinds of the table alone.
+disk: these cases run on the two kinds of the table alone. `prepare` and `start` exit 2, ahead of any
+write, where `KESTRIKE_CELL_KIND` is unset, as `fill`, `reuse` and `check` do.
 
 `stop` is the kinds' own case of `storage::device::spdk::hardware_tests::cell::binding::kinds`.
 One cycle is `wipe`, `prepare`, `start`, `fill`, `kill`, the host's restart where `kill` printed `CUSTODY`,
@@ -1622,8 +1623,9 @@ signal to a unit, to a group or by a bare process ID. It then prints, in order:
 - `PROCESS` with the unit, the process ID, the start time, `"signal":"SIGKILL"` and `wait_status`: the
   status the kernel reports of the ended process while its parent has not collected it, 9 for SIGKILL, or
   `null` once the service manager collected it. A `null` status proves no signal: it says that the process
-  ended and that its status was collected ahead of the read. A cycle that counts a kill takes the status 9;
-- `KILL` and `RELEASE`, as the crash exercise's `kill` prints them;
+  ended and that its status was collected ahead of the read, as it is where the owner was ending by
+  itself as the signal went out. A cycle that counts a kill takes the status 9;
+- `KILL` and `RELEASE`, as the crash exercise's `kill` prints them, behind a status of 9 alone;
 - `CUSTODY` as its last line where the device stays bound under this boot's stop mark, with
   `"next_bind":"the host's next boot"`.
 
@@ -1634,7 +1636,8 @@ no process, for a process of another start time than the record's, and for a pro
 its `stat` file shows ended by itself, in state `Z` or `X`. It exits 1 where the process
 outlives the limit behind the signal. It exits 3, with `PROCESS` and no `KILL`, where the process took the
 signal while it was ending by itself: the low seven bits of its wait status then name another signal than 9,
-as 6 or 134 for an abort.
+as 6 or 134 for an abort. It exits 4, with `PROCESS` and no `KILL`, where the wait status reads `null`:
+no status shows which signal ended the process, and the cell runs the cycle again.
 
 `KESTRIKE_CELL_LIMIT_S` on `kill` bounds each of its two waits: the unit's end and the release. On a host
 with no IOMMU the device's kernel node does not return behind a kill, and the release waits one whole
@@ -1649,7 +1652,11 @@ the local record of the killed tenure are what the restart sequence reads.
 ahead of its first request, and exits 2 on a difference: `KESTRIKE_CELL_KIND` is stated, the stated
 serial is the identity record's, and the kind, the cache's name or volume ID, the serial and the PCI pair
 are those of the mappings record that the cycle's `start` wrote. An identity record or a mappings record
-that does not read refuses the command.
+that does not read refuses the command. Where no mappings record stands, the three hold the kind and the
+identity record's serial, and go on where the last start gave the device back: its open record reads
+refused, or its end record stands. The command then judges that start by its own rules, so `check`
+reads `check:open` behind a refused recovery and `reuse` exits 1. A cycle with no mappings record whose
+last start still holds the device, and an open or an end record that does not read, exit 2.
 
 A pass shows that a process was killed while the device kept its power. It shows no torn command, no lost
 device cache and no power cut.

@@ -242,7 +242,11 @@ pub(super) fn killed<'a, W: Inside<'a, Sim<'a>>>(
     });
     unhooked();
     crate::storage::page_coverage::SHRINKS.with(|plant| plant.set(false));
-    assert!(held.killed.get(), "the kill's request reached the owner");
+    assert!(
+        held.killed.get(),
+        "the kill's request did not reach the owner in flight: the tenure ended {tenured:?} and the client's \
+         fill {filled:?}"
+    );
     let shard = super::owner_tests::shard_record(setup);
     let (mut client, _) = crate::soak::gated_client(&setup.lock).unwrap();
     let key = crate::storage::store::Key::Page(shard.shard, 0);
