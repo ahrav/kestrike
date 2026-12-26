@@ -2591,8 +2591,8 @@ a build of schema 6 prints neither. A document that lacks them was
 written by a build of an earlier schema, between an upgrade and the new
 run's first publish or behind a rollback, so a reader takes an absent
 member as unread and never as zero. Builds of both schemas wrote `format`
-7, a build of schema 7 writes `format` 8 and a build of schema 8 writes
-`format` 9: the `format` of `status.json`
+7, a build of schema 7 writes `format` 8 or 9 and a build of schema 8
+writes `format` 10: the `format` of `status.json`
 numbers the document's other members and does not step with the schema.
 
 Each run prints the schema it seals once, as the line `status_schema=<n>`

@@ -5757,6 +5757,7 @@
             "net::takeover_history_tests::fleet::volume_tests::the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unrun",
             "net::takeover_history_tests::fleet::volume_tests::with_no_fault_the_reconciler_writes_no_receipt_and_calls_no_provider",
             "net::takeover_history_tests::fleet::wave_tests::a_deploy_wave_restarts_each_owner_in_place_by_color_and_zone_one_shard_at_a_time",
+            "net::takeover_history_tests::fleet::wave_tests::a_handoff_whose_exit_ended_while_no_loop_ran_halts_at_its_progress_bound_on_a_build_that_seals_no_ended_exit",
             "net::takeover_history_tests::fleet::wave_tests::a_successor_loop_of_a_served_zone_releases_the_handoff_whose_exit_its_predecessor_read",
             "net::takeover_history_tests::fleet::wave_tests::a_successor_loop_of_a_served_zone_restarts_no_shard_of_its_wave_again",
             "net::takeover_history_tests::fleet::wave_tests::a_successor_loop_of_a_zone_no_controller_serves_surveys_with_no_phase",
