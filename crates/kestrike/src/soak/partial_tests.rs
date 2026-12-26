@@ -487,6 +487,14 @@ fn a_receipt_s_name_or_partial_name_that_leads_elsewhere_at_the_concluded_line_i
     let removed = conclude(&mut receipt).map_err(|error| error.raw_os_error());
     ended(receipt);
     let behind_removed = both(&path);
+    const PLACED: &str = "a file another writer put at the partial receipt's name\n";
+    fs::write(&other, PLACED).unwrap();
+    let mut receipt = opened(&path, &lock);
+    put(&mut receipt, RUN).unwrap();
+    fs::rename(&other, partial(&path)).unwrap();
+    let displaced = conclude(&mut receipt).map_err(|error| error.raw_os_error());
+    ended(receipt);
+    let behind_displaced = both(&path);
     drop(lock);
     remove(&state);
     assert_eq!(
@@ -501,6 +509,14 @@ fn a_receipt_s_name_or_partial_name_that_leads_elsewhere_at_the_concluded_line_i
         (removed, behind_removed),
         (Err(Some(libc::ENOENT)), (Some(EARLIER.to_owned()), None)),
         "a partial file whose name was removed publishes nothing"
+    );
+    assert_eq!(
+        (displaced, behind_displaced),
+        (
+            Err(Some(libc::ESTALE)),
+            (Some(EARLIER.to_owned()), Some(PLACED.to_owned()))
+        ),
+        "another file at the partial receipt's name keeps its bytes, and the receipt keeps the earlier run's"
     );
 }
 
@@ -612,6 +628,40 @@ fn a_receipt_directory_that_another_replaces_behind_the_open_fails_the_first_lin
         left,
         (vec!["receipt".into()], Vec::new(), Some(EARLIER.to_owned())),
         "(the entries of the directory the run opened, the entries of the one at its path, the receipt)"
+    );
+}
+
+#[test]
+fn a_receipt_directory_that_another_replaces_behind_the_first_line_fails_the_concluded_line_and_renames_nothing()
+ {
+    let state = state("partial-directory-moved-late");
+    let (held, aside) = (state.join("receipts"), state.join("receipts-aside"));
+    fs::create_dir(&held).unwrap();
+    let path = held.join("receipt");
+    fs::write(&path, EARLIER).unwrap();
+    let lock = Held::acquire(&state).unwrap();
+    let mut receipt = opened(&path, &lock);
+    put(&mut receipt, RUN).unwrap();
+    fs::rename(&held, &aside).unwrap();
+    fs::create_dir(&held).unwrap();
+    let concluded = conclude(&mut receipt).map_err(|error| error.raw_os_error());
+    ended(receipt);
+    let moved = aside.join("receipt");
+    let left = (names(&aside), names(&held), both(&moved));
+    drop(lock);
+    fs::remove_dir_all(&aside).unwrap();
+    fs::remove_dir(&held).unwrap();
+    remove(&state);
+    assert_eq!(concluded, Err(Some(libc::ESTALE)), "the concluded line");
+    assert_eq!(
+        left,
+        (
+            vec!["receipt".into(), "receipt.partial".into()],
+            Vec::new(),
+            (Some(EARLIER.to_owned()), Some(lines(&[RUN, &passed()])))
+        ),
+        "(the entries of the directory the run opened, the entries of the one at its path, the receipt and \
+         the partial receipt of the directory the run opened)"
     );
 }
 

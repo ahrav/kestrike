@@ -605,6 +605,55 @@ fn a_sync_that_fails_behind_the_placing_reports_the_new_file_in_place_and_a_seco
     assert_eq!(sha256sum(&site.configured), digest);
 }
 
+struct Displaced {
+    other: PathBuf,
+    configured: PathBuf,
+}
+
+impl Placing for Displaced {
+    fn rename(&mut self, directory: &File, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        Real.rename(directory, from, to)?;
+        fs::rename(&self.other, &self.configured)
+    }
+}
+
+#[test]
+fn another_writer_s_file_at_the_name_behind_the_placing_is_not_reported_as_installed() {
+    const OTHER: &str = "a file another writer put at the configured name\n";
+    let site = Site::new("install-displaced");
+    let (candidate, digest) = site.candidate(raised);
+    let kept = site.kept(&site.configured, 0);
+    let was = sha256sum(&site.configured);
+    let former = fs::read(&site.configured).unwrap();
+    let mut placing = Displaced {
+        other: site.scratch.write("other-writer", OTHER),
+        configured: site.configured.clone(),
+    };
+    let stopped = site
+        .install(&candidate, &digest, &Words::default(), &mut placing)
+        .unwrap_err();
+    assert_eq!(stopped.code(), 10, "{stopped}");
+    assert_eq!(
+        stopped.to_string(),
+        format!(
+            "a file of its bytes was put at {} and another file than that one stands at the name now; the \
+             former file stands as {}, SHA-256 of its bytes {was}",
+            site.configured.display(),
+            kept.display()
+        )
+    );
+    assert_eq!(
+        fs::read(&site.configured).unwrap(),
+        OTHER.as_bytes(),
+        "the configured name holds the other writer's bytes"
+    );
+    assert_eq!(
+        fs::read(&kept).unwrap(),
+        former,
+        "the kept copy holds the former file's bytes"
+    );
+}
+
 #[test]
 fn a_first_file_goes_in_place_only_where_no_entry_stands_at_the_configured_name() {
     let site = Site::new("install-first");
