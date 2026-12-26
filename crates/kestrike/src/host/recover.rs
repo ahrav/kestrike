@@ -899,7 +899,7 @@ pub struct Signals<'w, W, N, T> {
 ///   pair.
 ///   An enrolled named standby reads `signals.nominations` each period and runs the takeover a witness starts.
 /// - `Role::Standby`, when `signals.nominations` returns a witness that `Takeover::nominated` accepts at
-///   `signals.now()`: [`Takeover::run`] in the same period through `fencer`, over the peers `instance` resolves in
+///   `signals.now()`: `Takeover::run` in the same period through `fencer`, over the peers `instance` resolves in
 ///   the period's volume record. The run judges its later volume reads against those peers: a host whose attach
 ///   is recorded during the run with an entry that binds no instance and is still unenrolled at such a read refuses `Volume(Events)` with no flip
 ///   request, which returns to the wait at step 1 and ends [`Rerun::Takeover`] after the acknowledged
@@ -959,7 +959,6 @@ pub struct Signals<'w, W, N, T> {
 /// their own, and the unwind goes on with its own payload, past the wait's other values, which LENT-DROPS in
 /// [`super`] holds to a drop that does not unwind.
 ///
-/// [`Takeover::run`]: crate::failover::takeover::Takeover::run
 /// [`Takeover::next`]: crate::failover::takeover::Takeover::next
 #[expect(
     clippy::too_many_arguments,
