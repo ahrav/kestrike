@@ -577,9 +577,11 @@ construct and from the construct of a target outside
 `crates/kestrike/src`: a file directly in `crates/kestrike/src/bin`
 whose top, doc comments aside, holds `#[path = "FILE"] mod name;` with
 no other attribute and no visibility, and `fn main` whose body is the
-one call `name::main()`, and nothing else. The exemption holds while
-the check, on each run, follows that declaration through every file it
-reaches and finds no load that returns into `crates/kestrike/src`. A
+one call `name::main()`, with empty parentheses, and nothing else; a
+return type of `main` holds no brace group of its own. The exemption
+holds while the check, on each run, follows that declaration through
+every file it reaches and finds no load that returns into
+`crates/kestrike/src`. A
 reached file holds none of the constructs above that are read from a
 file's tokens, no `include!` at all and the word `include` in no other
 place, where a `use` can give the macro another name and another macro

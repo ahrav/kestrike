@@ -2525,21 +2525,31 @@ struct Held {
 
 /// Whether the entries at the top of `text`, doc comments aside, are one attribute, `mod name;`
 /// and `fn main` whose body is the one call `name::main()` with no argument, and nothing else.
+/// Each delimiter is held to its kind: the attribute's square brackets, the parentheses of the
+/// parameters and of the call's empty argument list, and the braces of the body. Between the
+/// parameters and the body stands nothing, or `->` and a type that holds neither `;` nor a
+/// brace group among its own entries, so the last brace group is the body of `main`.
 fn forwards(text: &str, tokens: &Tokens) -> bool {
     let word = |entry: &Entry| match bracket(entry) {
-        Some(_) => "",
+        Some(Bracket::Parenthesis) => "()",
+        Some(Bracket::Square) => "[]",
+        Some(Bracket::Brace) => "{}",
         None => &text[entry.range()],
     };
     let mut top = direct_entries(tokens, None);
     top.retain(|(_, entry)| !matches!(entry.kind(), Token::DocComment));
     let words: Vec<&str> = top.iter().map(|(_, entry)| word(entry)).collect();
-    let ["#", "", "mod", name, ";", "fn", "main", "", result @ .., ""] = words.as_slice() else {
+    let [signature @ .., "{}"] = &words[..] else {
+        return false;
+    };
+    let ["#", "[]", "mod", name, ";", "fn", "main", "()", result @ ..] = signature else {
         return false;
     };
     let call = direct_entries(tokens, top.last().map(|(body, _)| *body));
     let called: Vec<&str> = call.iter().map(|(_, entry)| word(entry)).collect();
-    result.iter().all(|word| !word.is_empty() && *word != ";")
-        && matches!(called.as_slice(), [module, "::", "main", ""] if module == name)
+    matches!(result, [] | ["->", _, ..])
+        && !result.iter().any(|word| matches!(*word, ";" | "{}"))
+        && matches!(called.as_slice(), [module, "::", "main", "()"] if module == name)
         && call
             .last()
             .is_some_and(|(arguments, _)| direct_entries(tokens, Some(*arguments)).is_empty())
