@@ -30492,6 +30492,7 @@
         "failover::zone_loop::tests::units::no_history_of_four_events_over_two_shards_counts_more_units_than_the_limit",
         "failover::zone_loop::tests::units::a_survey_that_counts_a_second_unit_or_steps_a_waiting_slot_breaks_the_property",
         "failover::zone_loop::tests::units::a_named_standby_whose_listing_drops_its_instance_after_its_sighting_aged_on_its_slot",
+        "failover::zone_loop::tests::units::a_slot_host_with_no_entry_waits_under_a_listing_that_cannot_tell_and_holds_its_unit_again_behind_it",
         "failover::zone_loop::tests::units::a_named_standby_left_unjudged_after_its_sighting_aged_on_its_slot_waits_for_its_unit",
         "failover::zone_loop::tests::units::a_named_standby_whose_attach_opens_on_its_own_slot_beside_another_start_waits_for_its_unit",
         "failover::zone_loop::tests::units::a_named_standby_whose_attach_opens_with_an_aged_sighting_beside_another_start_waits_for_its_unit",

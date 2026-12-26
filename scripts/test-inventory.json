@@ -3043,6 +3043,7 @@
             "failover::zone_loop::tests::units::a_named_standby_whose_bare_slot_opens_beside_another_start_waits_for_its_unit",
             "failover::zone_loop::tests::units::a_named_standby_whose_binding_is_repaired_beside_another_start_waits_for_its_unit",
             "failover::zone_loop::tests::units::a_named_standby_whose_listing_drops_its_instance_after_its_sighting_aged_on_its_slot",
+            "failover::zone_loop::tests::units::a_slot_host_with_no_entry_waits_under_a_listing_that_cannot_tell_and_holds_its_unit_again_behind_it",
             "failover::zone_loop::tests::units::a_released_named_standby_on_its_own_slot_takes_its_unit_only_when_one_is_free",
             "failover::zone_loop::tests::units::a_relisted_shard_counts_at_most_the_limit_beside_a_standby_past_its_bound",
             "failover::zone_loop::tests::units::a_restarted_loop_counts_at_most_the_limit_beside_a_standby_past_its_bound",

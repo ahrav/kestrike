@@ -1286,3 +1286,30 @@ fn a_waiting_slot_whose_attach_the_operator_s_hold_stops_names_no_limit() {
     assert_eq!(under.plan().shards[0].unit, Unit::Waiting);
     assert_eq!(under.status().shards[0].limit, None);
 }
+
+#[test]
+fn a_slot_host_with_no_entry_waits_under_a_listing_that_cannot_tell_and_holds_its_unit_again_behind_it()
+ {
+    let mut scene = Scene::new();
+    for event in [Event::Shows, Event::Closes, Event::Ages] {
+        scene.apply(event).unwrap();
+    }
+    assert!(scene.cell.last.contains(&1));
+    let host = slot_host(&scene.cell, 1).unwrap();
+    assert_ne!(host, scene.standby);
+    assert!(scene.cell.volume(1).live(host).is_none());
+    row_of(&mut scene.cell).push("i-unreadable".to_owned());
+    let blocked = scene.tick().unwrap();
+    assert_eq!(slot_host(&scene.cell, 1), Some(host));
+    assert!(scene.cell.volume(1).live(host).is_none());
+    let row = blocked.plan().shards[0];
+    assert!(
+        matches!(row.state, ShardState::Enrolling { host: of, .. } if of == host),
+        "{row:?}"
+    );
+    assert_ne!(row.unit, Unit::Held);
+    row_of(&mut scene.cell).retain(|id| id != "i-unreadable");
+    let listed = scene.tick().unwrap();
+    assert_eq!(slot_host(&scene.cell, 1), Some(host));
+    assert_eq!(listed.plan().shards[0].unit, Unit::Held);
+}
