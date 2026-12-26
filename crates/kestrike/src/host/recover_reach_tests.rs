@@ -25,7 +25,7 @@ use crate::storage::volume_fixture::{BUFFER, MEDIA, config_for, facts};
 
 /// The mapped device of the mappings fixture, recorded as `kind` with the PCI identity of that kind's first
 /// single-reach row: `Instance` for `nvme` and `Attached` for `hdd`.
-fn mapped(kind: DeviceKind) -> crate::bind::NvmeBinding {
+pub(super) fn mapped(kind: DeviceKind) -> crate::bind::NvmeBinding {
     let nvme = crate::bind::mappings_tests::sample(None).nvme.unwrap();
     let pci = match kind {
         DeviceKind::Nvme => (0x1d0f, 0xcd01),
@@ -35,7 +35,7 @@ fn mapped(kind: DeviceKind) -> crate::bind::NvmeBinding {
 }
 
 /// The mapped device whose kind and PCI identity classify as `reach`.
-fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding {
+pub(super) fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding {
     match reach {
         crate::failover::records::Reach::Attached => mapped(DeviceKind::Hdd),
         _ => mapped(DeviceKind::Nvme),
@@ -43,7 +43,7 @@ fn mapped_at(reach: crate::failover::records::Reach) -> crate::bind::NvmeBinding
 }
 
 /// An admission that passes.
-fn compared() -> crate::storage::device::connect::Compared {
+pub(super) fn compared() -> crate::storage::device::connect::Compared {
     crate::storage::device::connect::Compared::assumed()
 }
 
@@ -174,7 +174,7 @@ where
     )
 }
 
-fn recovered_clocked<'a, C, R>(
+pub(super) fn recovered_clocked<'a, C, R>(
     store: &Shared,
     (role, record): (Role, ShardRecord),
     (inputs, local): (&super::Inputs, &mut R),
@@ -1258,8 +1258,11 @@ fn a_single_reach_restart_over_a_chain_past_the_last_lsn_parks_with_no_write_and
 {
     use crate::failover::records::{Label, LabelState, Reach};
     use crate::failover::restart::tests::{past_limit, writes};
-    use crate::storage::store_tests::{ending_at, plant_chain};
-    use crate::storage::{FormatId, LSN_LIMIT};
+    use crate::storage::FormatId;
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
+    let narrow = narrow_writer();
     let committed = Label {
         state: LabelState::Committed,
         id: FormatId([0x5a; 16]),
@@ -1304,6 +1307,23 @@ fn a_single_reach_restart_over_a_chain_past_the_last_lsn_parks_with_no_write_and
         ),
         (4, 4),
         "a chain that ends at the last LSN's successor bumps and acquires its tenure"
+    );
+
+    drop(narrow);
+    let store = restart_store(record);
+    plant_chain(&store, &past);
+    let (recovery, _control) = recovered(&store, (&device, true), &arena);
+    let taken = tenure(recovery);
+    let bumped = shard_now(&store);
+    assert_eq!(
+        (taken.authority.session().target().attempts, bumped.attempts),
+        (4, 4),
+        "this build bumps the same chain and acquires its tenure"
+    );
+    assert_eq!(
+        (bumped.version(), bumped.cut, bumped.ancestry),
+        (7, past.cut, past.ancestry),
+        "the bump stores the chain in the wide version of its length"
     );
 }
 
@@ -3024,7 +3044,10 @@ fn an_unwind_inside_a_wait_reaches_the_caller_behind_the_separate_drop_of_each_l
                 (&inputs(), &|_| None),
                 &mut client(&store),
                 &restart::tests::sample(),
-                |_| panic!("a wait whose first view period unwinds persists nothing"),
+                (
+                    |_| panic!("a wait whose first view period unwinds persists nothing"),
+                    &mut || panic!("a wait whose first view period unwinds asks for no device"),
+                ),
                 fencer,
                 serving,
                 Signals {

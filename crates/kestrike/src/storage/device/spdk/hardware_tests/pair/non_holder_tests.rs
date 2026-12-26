@@ -6,6 +6,8 @@
 //! run's bound claim holds the function to. The driver stands on the counting seam over the scripted layer, so a
 //! case reads both what the seam counted and what reached the layer below it.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -13,7 +15,7 @@ use spdk_sys as sys;
 
 use super::super::super::attach_tests::CONFIG;
 use super::super::super::checks::IdentityPart;
-use super::super::super::connect_tests::{bound, reservation_calls};
+use super::super::super::connect_tests::{bound, bound_as, reservation_calls};
 use super::super::super::disk::{BoundClaim, SpdkAttachError, attached};
 use super::super::super::disk_tests::{Call, SCRIPT, Scripted, calls};
 use super::super::super::native::Native;
@@ -27,7 +29,7 @@ use super::seam_tests::ignored;
 use super::station::{Station, limits, scripted};
 use crate::bind::authority_tests::{Placement, Setup};
 use crate::bind::fixture::data_opened;
-use crate::bind::{INSTANCE_MARK, InstanceMark, NvmeBinding};
+use crate::bind::{DeviceKind, INSTANCE_MARK, InstanceMark, NvmeBinding};
 use crate::failover::admission::AdmissionError;
 use crate::failover::restart::LocalSource;
 use crate::native::{Environment, registration_tests};
@@ -181,12 +183,12 @@ fn the_pending_form_says_every_line_in_its_form_and_hands_the_library_no_command
     let mut expected = opening("pending-stop", bdf).to_vec();
     expected.extend([
         "non-holder checked: at-ms 200".to_owned(),
-        zero_counts(300, 10),
+        zero_counts(300, 11),
         "non-holder unread: this form makes no driver, so it reads neither the witness nor the controller event"
             .to_owned(),
         "non-holder stop: at-ms 400 proven 1 cc 0x00000000 csts 0x00000000 reads 2".to_owned(),
         "non-holder detached: at-ms 500".to_owned(),
-        zero_counts(600, 17),
+        zero_counts(600, 18),
         "non-holder verdict: passed".to_owned(),
     ]);
     assert_eq!(lines, expected);
@@ -225,15 +227,15 @@ fn the_driver_form_adds_the_conversion_the_witness_and_the_event_to_the_pending_
     let mut expected = opening("driver-stop", bdf).to_vec();
     expected.extend([
         "non-holder checked: at-ms 200".to_owned(),
-        zero_counts(300, 10),
-        "non-holder driver: made by the test-only conversion, native calls before 10 after 10"
+        zero_counts(300, 11),
+        "non-holder driver: made by the test-only conversion, native calls before 11 after 11"
             .to_owned(),
         "non-holder witness: accepted 0 staged 0 certified 0 strays 0 leased 1 stop none"
             .to_owned(),
         "non-holder event: event none timeouts 0 last none gone 0".to_owned(),
         "non-holder stop: at-ms 400 proven 1 cc 0x00000000 csts 0x00000000 reads 2".to_owned(),
         "non-holder detached: at-ms 500".to_owned(),
-        zero_counts(600, 17),
+        zero_counts(600, 18),
         "non-holder verdict: passed".to_owned(),
     ]);
     assert_eq!(lines, expected);
@@ -445,7 +447,7 @@ fn a_barred_command_is_refused_at_the_seam_and_fails_the_run_behind_its_detach()
             "non-holder stop: at-ms 500 proven 1 cc 0x00000000 csts 0x00000000 reads 2",
             "non-holder detached: at-ms 600",
             "non-holder counts: at-ms 700 register 1 report 1 acquire 1 read 1 write 1 set-features 1 \
-             get-features 1 log-page 1 refused 8 calls 25",
+             get-features 1 log-page 1 refused 8 calls 26",
             &format!("non-holder verdict: failed: {why}"),
         ]
     );
@@ -502,7 +504,7 @@ fn a_stop_that_stays_unproven_says_its_cause_and_waits_with_its_custody() {
         tail,
         [
             "non-holder stop: at-ms 400 proven 0 unread cause: the controller's stop stayed unproven",
-            &zero_counts(500, 11),
+            &zero_counts(500, 12),
             &format!(
                 "non-holder held: at-ms 600 pid {} the stop stayed unproven; this process keeps the controller \
                  and its memory and waits; on a host with no IOMMU do not kill it: contain the host first",
@@ -582,10 +584,10 @@ fn the_registration_hands_the_library_one_get_features_and_one_register_of_its_k
     );
     expected.extend([
         "non-holder end: n 1 at-ms 300 op register block - status 0x0000 end success".to_owned(),
-        counts(400, 21),
+        counts(400, 22),
         "non-holder stop: at-ms 600 proven 1 cc 0x00000000 csts 0x00000000 reads 2".to_owned(),
         "non-holder detached: at-ms 700".to_owned(),
-        counts(800, 28),
+        counts(800, 29),
         format!(
             "non-holder left: {pair} as the Register's end shows; the run acquired nothing, read no Report and \
              wrote nothing to the medium"
@@ -907,18 +909,140 @@ fn a_record_of_no_reservation_device_leaves_the_function_unopened() {
     );
 }
 
-/// The mappings a case read ahead of its owner lock are held to the ones the lock reads: the environment's
-/// address, a claim and a read of the function come from the first, the records and the attach from the second.
+/// The mappings a case read ahead of its owner lock are held to the ones the lock reads: a claim and a read of
+/// the function come from the first, the environment's address, the records and the attach from the second.
 /// Mappings that name another address than the lock's refuse the case.
 #[test]
 fn mappings_read_ahead_of_the_lock_are_held_to_the_ones_the_lock_reads() {
     let rig = rig("0000:d1:1f.0", left_enabled);
     let locked = rig.setup.lock.mappings().unwrap();
-    assert_eq!(locked_as_read(&rig.setup.lock, &locked), Ok(()));
+    assert_eq!(locked_as_read(&rig.setup.lock, &locked, None), Ok(()));
     let mut other = locked.clone();
     other.nvme.as_mut().unwrap().bdf = "0000:d1:00.0".to_owned();
     assert_eq!(
-        locked_as_read(&rig.setup.lock, &other),
+        locked_as_read(&rig.setup.lock, &other, None),
+        Err(
+            "the mappings KESTRIKE_MAPPINGS names are not the ones the owner lock holds: the variable names the \
+             state directory's own mappings file, and nothing changes it between the two reads"
+                .to_owned()
+        )
+    );
+}
+
+/// The volume of the binder's sample record, which each rig's locked mappings hold.
+const VOLUME: &str = "vol-0123456789abcdef0";
+
+/// The reason a case that was handed a volume ends with, where its locked mappings do not record that volume on
+/// a row whose serial is the volume ID.
+const UNRECORDED: &str = "the mappings the owner lock holds do not record the volume KESTRIKE_FIS_EXPECTED_VOLUME \
+                          names on a kind and PCI pair whose serial is the volume ID: a fault case runs on the \
+                          volume its start handed it and on no other device";
+
+/// The identity row of an `ebs` volume on the EBS controller, whose serial is the volume ID.
+const EBS: (DeviceKind, (u16, u16)) = (DeviceKind::Ebs, (0x1d0f, 0x8061));
+
+/// The identity row of an `hdd` volume on the EBS controller, whose serial is the volume ID.
+const HDD: (DeviceKind, (u16, u16)) = (DeviceKind::Hdd, (0x1d0f, 0x8061));
+
+/// The identity row of a local NVMe device, whose serial the operator states.
+const LOCAL: (DeviceKind, (u16, u16)) = (DeviceKind::Nvme, (0x1d0f, 0xcd01));
+
+/// The identity row of a local `hdd` device, whose serial the operator states.
+const LOCAL_HDD: (DeviceKind, (u16, u16)) = (DeviceKind::Hdd, (0x1d0f, 0xcd02));
+
+/// A handed volume passes only where the mappings the owner lock holds record it on a row whose serial is the
+/// volume ID. Over the `ebs` record on the EBS controller the record's own volume passes; another volume, and
+/// the record's volume with a byte behind it that is no UTF-8, are refused with the reason of their own. The
+/// `hdd` record on the same controller stands on a volume-ID row as well and passes its own volume, which a
+/// check that admits the kind `ebs` alone refuses.
+#[test]
+fn a_handed_volume_passes_only_where_the_locked_mappings_record_it_on_a_volume_id_row() {
+    let rig = rig("0000:d3:00.0", left_enabled);
+    let read = rig.setup.lock.mappings().unwrap();
+    let entry = read.nvme.as_ref().unwrap();
+    assert_eq!(
+        (entry.volume.as_str(), (entry.kind, entry.pci)),
+        (VOLUME, EBS),
+        "premise: the rig's record is the sample volume on the EBS controller"
+    );
+    let undecodable = [VOLUME.as_bytes(), &[0xff]].concat();
+    let rows: [(&OsStr, Result<(), String>); 3] = [
+        (
+            OsStr::new("vol-0fedcba9876543210"),
+            Err(UNRECORDED.to_owned()),
+        ),
+        (OsStr::new(VOLUME), Ok(())),
+        (OsStr::from_bytes(&undecodable), Err(UNRECORDED.to_owned())),
+    ];
+    for (handed, answer) in rows {
+        assert_eq!(
+            locked_as_read(&rig.setup.lock, &read, Some(handed)),
+            answer,
+            "{handed:?}"
+        );
+    }
+    let volume = bound_as("0000:d3:05.0", Some(false), Some(HDD));
+    let read = volume.lock.mappings().unwrap();
+    let entry = read.nvme.as_ref().unwrap();
+    assert_eq!(
+        (entry.volume.as_str(), (entry.kind, entry.pci)),
+        (VOLUME, HDD),
+        "premise: the `hdd` record is the sample volume on the EBS controller"
+    );
+    assert_eq!(
+        locked_as_read(&volume.lock, &read, Some(OsStr::new(VOLUME))),
+        Ok(()),
+        "{HDD:?}"
+    );
+}
+
+/// A record that carries the handed volume as its name on a row whose serial the operator states is refused
+/// with the same reason, so the volume alone does not pass it: a local NVMe device's record and a local `hdd`
+/// device's record alike. A check that refuses the kind `nvme` alone passes the second.
+#[test]
+fn a_handed_volume_recorded_on_a_stated_serial_row_is_refused() {
+    for (bdf, row) in [("0000:d3:01.0", LOCAL), ("0000:d3:06.0", LOCAL_HDD)] {
+        let setup = bound_as(bdf, Some(false), Some(row));
+        let read = setup.lock.mappings().unwrap();
+        let entry = read.nvme.as_ref().unwrap();
+        assert_eq!(
+            (entry.volume.as_str(), (entry.kind, entry.pci)),
+            (VOLUME, row),
+            "premise: the local device's record names the handed volume"
+        );
+        assert_eq!(
+            locked_as_read(&setup.lock, &read, Some(OsStr::new(VOLUME))),
+            Err(UNRECORDED.to_owned()),
+            "{row:?}"
+        );
+    }
+}
+
+/// A case that is handed no volume holds its two reads equal and nothing more: it passes over the `ebs` record
+/// and over a local device's record alike.
+#[test]
+fn a_case_handed_no_volume_passes_over_a_volume_and_over_a_local_device() {
+    let rig = rig("0000:d3:02.0", left_enabled);
+    let local = bound_as("0000:d3:03.0", Some(false), Some(LOCAL));
+    for (lock, row) in [(&rig.setup.lock, EBS), (&local.lock, LOCAL)] {
+        let read = lock.mappings().unwrap();
+        let entry = read.nvme.as_ref().unwrap();
+        assert_eq!((entry.kind, entry.pci), row, "premise: the record's row");
+        assert_eq!(locked_as_read(lock, &read, None), Ok(()), "{row:?}");
+    }
+}
+
+/// Mappings that differ across the lock are refused with their own reason whatever volume was handed: here the
+/// locked record's volume is handed, and the read ahead of the lock names another volume.
+#[test]
+fn mappings_that_differ_across_the_lock_are_refused_ahead_of_the_handed_volume() {
+    let rig = rig("0000:d3:04.0", left_enabled);
+    let locked = rig.setup.lock.mappings().unwrap();
+    assert_eq!(locked.nvme.as_ref().unwrap().volume, VOLUME);
+    let mut other = locked.clone();
+    other.nvme.as_mut().unwrap().volume = "vol-0fedcba9876543210".to_owned();
+    assert_eq!(
+        locked_as_read(&rig.setup.lock, &other, Some(OsStr::new(VOLUME))),
         Err(
             "the mappings KESTRIKE_MAPPINGS names are not the ones the owner lock holds: the variable names the \
              state directory's own mappings file, and nothing changes it between the two reads"
