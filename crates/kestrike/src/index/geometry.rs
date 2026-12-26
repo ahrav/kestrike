@@ -14,8 +14,6 @@
 //! One enabled shard's room is `O`, and its limit is any value up to `O`.
 //! When two or more shards are enabled, each shard's visible limit equals the
 //! room, and the limits add up to more than `O`.
-//! Each pair names a slot the pool holds out of its free set, so the index
-//! holds at most `O` keys.
 //!
 //! For each shard with visible limit `N`, load `a/b`, overflow ratio `r/t`
 //! and depth `D`:
