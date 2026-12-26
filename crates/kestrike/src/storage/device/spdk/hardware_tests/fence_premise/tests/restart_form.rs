@@ -21,7 +21,7 @@ use super::super::reading::{Trial, Word};
 use super::super::reserve::Steps;
 use super::super::session::{Side, limits, pair, take};
 use super::super::stamp::Form;
-use super::{MS, PLAN, Rig, kept, record_in, status};
+use super::{MS, PLAN, Rig, kept, record_in, remove_made, status};
 use crate::bind::authority_tests::Setup;
 use crate::failover::assignment_tests::record;
 use crate::failover::evidence::{PREEMPT_ABORTED, Pair, RESERVATION_CONFLICT, Registrant};
@@ -446,15 +446,19 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
                 let unproven = std::iter::repeat_n((enabled, 0), 64);
                 script.registers.extend(unproven);
             });
-            let dir = rig.dir.clone();
+            let (dir, made) = (rig.dir.clone(), rig.made);
             connect::HELD.set(Some(Box::new(move |why: &str| {
                 let (_, lines) = record_in(&dir, "holder");
-                parking.send((why.to_owned(), lines)).unwrap();
+                // The rig stays with this thread, which never returns, so its drop never runs: the record is
+                // read whole here, behind its end, and the hook removes the directory the rig made.
+                remove_made(&dir, made);
+                parking.send((why.to_owned(), lines, dir)).unwrap();
             })));
             ended(&mut side, (registration, table), &arena, &mut trial, writer);
         });
         let parked = parked.recv_timeout(deadline / 4);
-        let (why, lines) = parked.expect("the end parks behind its record's end");
+        let (why, lines, dir) = parked.expect("the end parks behind its record's end");
+        assert!(!dir.exists(), "the parked run leaves no record directory");
         let unproven = "the earlier incarnation's stop stayed unproven: Unproven { ";
         assert!(why.starts_with(unproven), "{why}");
         let [_, line, end] = lines.as_slice() else {

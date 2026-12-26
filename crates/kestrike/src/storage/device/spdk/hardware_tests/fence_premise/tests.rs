@@ -110,19 +110,25 @@ fn identity(path: &Path) -> Option<(u64, u64)> {
 }
 
 impl Drop for Rig {
-    /// Removes the record directory only where its name names the directory the rig made, by device and inode,
-    /// on the device of the directory above it, so no mount point: a name that came to stand for another tree
-    /// ahead of the drop is left as it is, with a line on standard error. The check and the removal each read
-    /// the name, so a name that is swapped between the two is beyond this guard.
+    /// Removes the record directory the rig made, as [`remove_made`] does.
     fn drop(&mut self) {
-        let above = self.dir.parent().and_then(identity);
-        let mounted = above.is_none_or(|(device, _)| device != self.made.0);
-        if identity(&self.dir) == Some(self.made) && !mounted {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        } else {
-            let kept = "is not the directory this rig made: nothing is removed";
-            let _ = writeln!(std::io::stderr(), "{} {kept}", self.dir.display());
-        }
+        remove_made(&self.dir, self.made);
+    }
+}
+
+/// Removes the record directory `dir` only where its name names the directory a rig made, `made` by device and
+/// inode, on the device of the directory above it, so no mount point: a name that came to stand for another
+/// tree ahead of the call is left as it is, with a line on standard error. The check and the removal each read
+/// the name, so a name that is swapped between the two is beyond this guard. A rig's drop runs it, and so does
+/// a case whose rig stays with a thread that never returns.
+fn remove_made(dir: &Path, made: (u64, u64)) {
+    let above = dir.parent().and_then(identity);
+    let mounted = above.is_none_or(|(device, _)| device != made.0);
+    if identity(dir) == Some(made) && !mounted {
+        let _ = std::fs::remove_dir_all(dir);
+    } else {
+        let kept = "is not the directory this rig made: nothing is removed";
+        let _ = writeln!(std::io::stderr(), "{} {kept}", dir.display());
     }
 }
 
