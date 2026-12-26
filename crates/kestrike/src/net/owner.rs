@@ -6200,8 +6200,15 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                         report.failed += 1;
                         accepted += 1;
                     }
-                    // The transport took nothing and takes nothing until its recovery ran: the round ends with every frame from here on staged, none settled and none failed.
-                    Err(DatagramError::RecoveryDue) => break,
+                    // The transport refused the call ahead of any post and takes nothing until its recovery ran: the round ends with every frame from here on staged, none settled and none failed. At the round's first call that refusal is the one offer made of those frames, so their send sequences go back to their sessions, newest first, and the slots ahead of the first of them keep theirs. Behind a failed call the frames that call offered keep the sequences they took.
+                    Err(DatagramError::RecoveryDue) => {
+                        if accepted == 0 {
+                            let from = position[0];
+                            let spent = marks.spent >> from;
+                            restore(sessions, &headers[from..], &staged[from..], spent);
+                        }
+                        break;
+                    }
                 }
             }
             if withdrawn {
