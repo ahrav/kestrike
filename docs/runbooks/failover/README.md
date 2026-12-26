@@ -972,7 +972,10 @@ carries it, and the step removes the file behind the rename.
 The rules below state what each part shows and where the edit stops:
 
 - Hold the zone's directory lock `{directory_lock}` for the whole edit, so two
-  operators never edit one zone's file at once. Run the block in bash. Part
+  operators never edit one zone's file at once. The lock excludes only while its
+  name leads to one regular file that nobody removes or replaces, so it stands
+  in a directory in which only root and the operators can make or replace an
+  entry. Run the block in bash. Part
   1's first line is the reset of the names `kept` and `new`, which an earlier
   edit in this shell can have left set: it drops a name reference under
   either name, then the variable, and prints `reset` only where both names
