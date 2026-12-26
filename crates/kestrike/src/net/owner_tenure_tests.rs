@@ -429,7 +429,7 @@ fn ready_and_frames_need_current_token() {
         assert!(scene.owner.reply(ready_for(&scene, old)));
         scene.owner.volume.serve_later_tenure();
         let sent = scene.owner.report.sent;
-        assert!(scene.owner.send_replies(0).is_some());
+        assert!(matches!(scene.owner.send_replies(0), ReplyRound::Left(..)));
         assert_eq!(scene.owner.report.sent, sent);
         assert_eq!(scene.owner.waiting, 0, "the READY slot is released");
         assert!(scene.owner.replies.iter().all(Option::is_none));
@@ -439,7 +439,7 @@ fn ready_and_frames_need_current_token() {
         let token = token(&scene);
         let ready = ready_for(&scene, tenure_of(token));
         assert!(scene.owner.reply(ready));
-        assert!(scene.owner.send_replies(0).is_some());
+        assert!(matches!(scene.owner.send_replies(0), ReplyRound::Left(..)));
         scene.turns(2);
         let ready_bytes = controls(&mut scene);
         let frame = parse(scene.owner.crc, &ready_bytes[0], false).unwrap();
@@ -452,7 +452,7 @@ fn ready_and_frames_need_current_token() {
         assert!(scene.owner.reply(ready));
         (scene.owner.volume).authority_event(Event::Expire { now: 0 });
         let sent = scene.owner.report.sent;
-        assert_eq!(scene.owner.send_replies(0), None);
+        assert_eq!(scene.owner.send_replies(0), ReplyRound::Refused);
         assert_eq!(scene.owner.report.sent, sent);
         (scene.owner).authority_event(Event::Withdraw(Cause::Flipped), scene.turn * 100);
         assert!(scene.owner.sessions.active(peer).is_none());

@@ -19,7 +19,7 @@
 //! - After device loss, a CONFIRM leaves session state unchanged, the owner drops its READY, bootstrap and ownership replies, and a send round sends only ERROR and PUT ERROR frames.
 //! - An observed change of the serving authority's state or token retires every peer's buffered work, and one reply outlasts one such change: on the step from `Recovering` to `Serving` under one token, equal in every field, a waiting CHALLENGE that names its peer's pending handshake's epoch, nonces and caps stays in the peer's reply slot with its echo, and the waiting count equals the occupied slots behind the step. The reply round treats it as any waiting reply. It sends it only at a visit that a control credit pays for, behind its admission under that serving token. A spent control budget, a closed window, and a send of which the transport takes no frame each leave it in its slot for a later poll. A send that the transport ends with an error counts as a failed send and frees the slot unsent, and an admitted visit that finds the device lost drops it unsent. Under a closed window the round visits no slot, so the reply stays there unsent, behind a lost device too, until a retirement frees it or an admitted visit reaches it.
 //! - A turn runs in order: the PUT core's per-turn command and copy budgets; the transport's device returns, closed or not; receive, authenticate and control; GET then PUT deadlines; cancels of ended requests' reads; the wake and detach pass over parked GETs; device-returned chunks; read grants; one storage tick; its verified events; PUT progress, then the flush of the payload runs that wait, then PUT ACKs; replies, then a data round across requests that stages each visited request's frames in a bounded burst, and behind that send the offer of each kept INVALIDATED to its asker's reply ring, or the volume's close once the owner closed; drains; the egress control step when due; a released PUT or a PUT admitted as a run waiter under the cap ending the maintenance rest and a lost volume seen by the PUT core closing admission; then maintenance. Taking the returns first lets this turn's ACKs, reap, drains and grants see every return this turn's reclaim collected.
-//! - A turn's send round stays within `batch` whatever the transport takes: the ownership reply and the bootstrap replies share the control credits, at most half of `batch`, one datagram a call, in an order of precedence that alternates turn by turn, and the data round stages at most what they left of `batch`. A control reply of whose send the transport takes no frame does not end the batch: it stays whole where it waited, in its queue or its slot, and its visit is charged as a sent reply's, so it can spend a credit another peer's reply then waits a turn for. A serving window that refuses the round at its precheck, a bootstrap reply at its own admission or an ownership reply bound to the tenure at its own ends the batch there with no further send, and the next bootstrap round resumes at the reply it denied. A data round the window denies, at its grant or ahead of a transport call, settles the frames through the last datagram a failed call was charged to, which the round's failure rule consumes, and no frame behind it, so each reply behind it stays in its ring.
+//! - A turn's send round stays within `batch` whatever the transport takes: the ownership reply and the bootstrap replies share the control credits, at most half of `batch`, one datagram a call, in an order of precedence that alternates turn by turn, and the data round stages at most what they left of `batch`. A control reply of whose send the transport takes no frame does not end the batch: it stays whole where it waited, in its queue or its slot, and its visit is charged as a sent reply's, so it can spend a credit another peer's reply then waits a turn for. A serving window that refuses the bootstrap round at the sample its precheck reads ends the turn's bootstrap replies and its data; the turn's ownership reply is still visited where the owner does not serve, so a reply bound to no tenure answers there. A bootstrap reply's own denied admission, or that of an ownership reply bound to the tenure, ends the batch there with no further visit, and the next bootstrap round resumes at the reply it denied. A data round the window denies, at its grant or ahead of a transport call, settles the frames through the last datagram a failed call was charged to, which the round's failure rule consumes, and no frame behind it, so each reply behind it stays in its ring.
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
 //! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry. An INVALIDATED the owner keeps for a full reply ring is one that call offered.
 
@@ -824,7 +824,7 @@ mod authority_tests {
                 sequence: 1,
             };
             assert!(owner.reply(reply));
-            assert!(owner.send_replies(0).is_some());
+            assert!(matches!(owner.send_replies(0), ReplyRound::Left(..)));
             assert_eq!(owner.report.sent, 1);
             assert!(owner.reply(reply));
             assert_eq!(owner.waiting, 1);
@@ -841,7 +841,7 @@ mod authority_tests {
                     State::Serving
                 }
             );
-            assert_eq!(owner.send_replies(0), None);
+            assert_eq!(owner.send_replies(0), ReplyRound::Refused);
             assert_eq!(
                 owner.report.sent, 1,
                 "ResponseInIncarnation: the queued reply stays unsent"
@@ -1067,12 +1067,12 @@ mod authority_tests {
                     sequence: 1,
                 };
                 assert!(owner.reply(reply));
-                assert!(owner.send_replies(0).is_some());
+                assert!(matches!(owner.send_replies(0), ReplyRound::Left(..)));
                 assert_eq!(owner.report.sent, 1);
                 assert!(owner.reply(reply));
                 assert_eq!(owner.waiting, 1);
                 if late {
-                    assert!(owner.send_replies(0).is_some());
+                    assert!(matches!(owner.send_replies(0), ReplyRound::Left(..)));
                 }
                 owner.authority_event(Event::Withdraw(cause), 0);
                 let report = owner.authority_report();
@@ -1083,7 +1083,7 @@ mod authority_tests {
                 );
                 assert_eq!(owner.waiting, 0, "{cause:?}");
                 assert!(owner.replies.iter().all(Option::is_none), "{cause:?}");
-                assert_eq!(owner.send_replies(0), None);
+                assert_eq!(owner.send_replies(0), ReplyRound::Refused);
                 assert_eq!(
                     owner.report.sent,
                     if late { 2 } else { 1 },
@@ -4153,10 +4153,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
-    /// `send_replies` counts the `spent` ownership replies against both send limits and returns the remaining total and control-reply budgets, respectively, or `None` where the serving window refuses the round or one of its replies, behind which the turn sends no data. A reply whose send takes no frame stays in its slot and costs its visit as a sent one does.
-    fn send_replies(&mut self, spent: usize) -> Option<(usize, usize)> {
+    /// `send_replies` counts the `spent` ownership replies against both send limits and returns what the round left the batch. A reply whose send takes no frame stays in its slot and costs its visit as a sent one does.
+    fn send_replies(&mut self, spent: usize) -> ReplyRound {
         // A precheck at the latest deadline sample; each reply below and each send of the transfer core is admitted on its own reading.
-        let token = self.volume.serving_token().filter(|token| {
+        let Some(token) = self.volume.serving_token().filter(|token| {
             self.volume
                 .admit_authority_at_sample(
                     crate::failover::serving::Operation::Reply {
@@ -4165,7 +4165,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     Some(*token),
                 )
                 .is_ok()
-        })?;
+        }) else {
+            return ReplyRound::Refused;
+        };
         let Self {
             ring,
             config,
@@ -4181,7 +4183,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         // Control replies take at most half the turn's sends; a batch of at least two leaves the transfer core at least one.
         let mut control = (config.batch as usize / 2).saturating_sub(spent);
         if control == 0 {
-            return Some((budget, 0));
+            return ReplyRound::Left(budget, 0);
         }
         let peers = replies.len();
         let mut unvisited = *waiting;
@@ -4247,7 +4249,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             {
                 // The next batch resumes at the denied reply, behind every visit this one charged.
                 *reply_cursor = at as u16;
-                return None;
+                return ReplyRound::Denied;
             }
             if grant_lost(&self.volume, &mut self.admission) {
                 replies[at] = None;
@@ -4275,7 +4277,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             budget -= 1;
         }
         *reply_cursor = ((usize::from(*reply_cursor) + 1) % peers.max(1)) as u16;
-        Some((budget, control))
+        ReplyRound::Left(budget, control)
     }
 
     fn admits_reply(&self, token: crate::failover::serving::Token) -> bool {
@@ -4409,15 +4411,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 OwnershipSend::Denied => return,
             };
         }
-        let Some((mut budget, left)) = self.send_replies(control) else {
-            let admitted = self
-                .volume
-                .serving_token()
-                .is_some_and(|token| self.admits_reply(token));
-            if !self.ownership_leads && !admitted {
-                let _ = self.send_ownership(now_us);
+        let (mut budget, left) = match self.send_replies(control) {
+            ReplyRound::Left(budget, left) => (budget, left),
+            ReplyRound::Refused => {
+                let admitted = self
+                    .volume
+                    .serving_token()
+                    .is_some_and(|token| self.admits_reply(token));
+                if !self.ownership_leads && !admitted {
+                    let _ = self.send_ownership(now_us);
+                }
+                return;
             }
-            return;
+            ReplyRound::Denied => return,
         };
         if !self.ownership_leads && left > 0 {
             match self.send_ownership(now_us) {
@@ -5589,6 +5595,17 @@ enum OwnershipSend {
     /// The sends the reply spent, 0 or 1. A send of which the transport takes no frame spends 1, and its reply returns to the queue.
     Spent(usize),
     /// The serving authority denied a reply bound to the tenure its own admission, which ends the batch as a bootstrap reply's denial does. A reply bound to no tenure takes no such admission.
+    Denied,
+}
+
+/// What a turn's bootstrap round left the batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplyRound {
+    /// The sends and the control credits the round left, in that order.
+    Left(usize, usize),
+    /// The serving authority refused the round at the latest deadline sample, ahead of any visit: the turn sends no bootstrap reply and no data, and its ownership reply is still visited where the owner does not serve.
+    Refused,
+    /// The serving authority denied a visited reply its own admission, which ends the batch with no further visit.
     Denied,
 }
 

@@ -1,6 +1,6 @@
 //! The owner's send turn over two peers on two links while a send takes no frame.
 //!
-//! A turn's two control classes, its ownership reply and its bootstrap replies, share the control credits, half the owner's batch, and the class that goes first alternates turn by turn. The data round takes what they left of the batch. A control reply whose send takes no frame does not end the batch: it stays where it waited, whole, and costs its visit as a sent reply does, so a turn's sends stay within the batch whatever the transport takes. A serving window that refuses the round at its precheck, or a control reply at its own admission, ends the batch, and a data round the window denies settles no frame the transport did not settle.
+//! A turn's two control classes, its ownership reply and its bootstrap replies, share the control credits, half the owner's batch, and the class that goes first alternates turn by turn. The data round takes what they left of the batch. A control reply whose send takes no frame does not end the batch: it stays where it waited, whole, and costs its visit as a sent reply does, so a turn's sends stay within the batch whatever the transport takes. A serving window that refuses the bootstrap round at its precheck ends the turn's bootstrap replies and its data, a control reply's own denied admission ends the batch, and a data round the window denies settles no frame behind the last datagram a failed call was charged to.
 //!
 //! The cases run over the scene of the PUT cases, whose two clients hold active sessions over one link each. A link's count of sends of which it took no frame counts the owner's transport calls toward its peer, since the owner's transport offers the link one datagram a call and stops a batch at the first datagram a link refuses.
 
@@ -800,10 +800,10 @@ fn a_bootstrap_reply_s_denied_admission_ends_the_batch_ahead_of_the_ownership_re
     );
 }
 
-/// The control of the cases above: a HOLDER bound to no tenure takes no admission of its own, so it leaves under a clock that fails at its first reading, in either order. Its claim takes two readings. Behind it the batch goes on to its next admission, which is denied: the data round's grant where the CHALLENGE led, and the CHALLENGE's own where the HOLDER led, ahead of any send toward peer 0 and of the one reading by which a batch that a bootstrap reply's denial ends asks whether the owner serves.
+/// The control of the cases above: a HOLDER bound to no tenure takes no admission of its own, so it leaves under a clock that fails at its first reading, in either order. Its claim takes two readings. Behind it the batch goes on to its next admission, which is denied and ends it: the data round's grant where the CHALLENGE led, and the CHALLENGE's own where the HOLDER led, ahead of any send toward peer 0.
 #[test]
 fn an_unbound_ownership_reply_leaves_under_a_failed_clock() {
-    for (leads, stand, readings, refused) in [(false, 1, 1 + 2 + 1, 1), (true, 0, 2 + 1 + 1, 0)] {
+    for (leads, stand, readings, refused) in [(false, 1, 1 + 2 + 1, 1), (true, 0, 2 + 1, 0)] {
         assert_eq!(
             behind_an_ownership_reply(Kind::WhoHolds, leads, stand),
             BehindOwnership {

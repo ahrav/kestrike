@@ -171,7 +171,10 @@ fn ready(scene: &mut Scene<'_, '_>, second: Kind, latch: Latch) -> Result<Outcom
             [0, 1].map(|visit| Vec::from_iter((visit + 1 < at).then_some(kinds[visit])))
         }
     };
-    if sent != expected || left.is_none() || scene.owner.waiting_replies() != 0 {
+    if sent != expected
+        || !matches!(left, ReplyRound::Left(..))
+        || scene.owner.waiting_replies() != 0
+    {
         return Err(format!(
             "peer 0's reply is visited first and peer 1's second; each is sent to its own peer or dropped, its \
              slot released, and the batch goes on: sent {sent:?} toward peers 0 and 1, expected {expected:?}, \
@@ -1150,7 +1153,7 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
     assert!(departures.is_empty(), "{departures:#?}");
 }
 
-type Replied = (Option<(usize, usize)>, u32, usize);
+type Replied = (ReplyRound, u32, usize);
 
 fn replies_under_batch_two(latch: Latch) -> Result<Replied, String> {
     let mut ran = Err("premise: the scene ran".to_owned());
@@ -1180,12 +1183,12 @@ fn replies_under_batch_two(latch: Latch) -> Result<Replied, String> {
 fn a_reply_dropped_behind_a_loss_spends_the_control_half_and_leaves_the_send_budget() {
     assert_eq!(
         replies_under_batch_two(Latch::Unlatched),
-        Ok((Some((1, 0)), 1, 1)),
+        Ok((ReplyRound::Left(1, 0), 1, 1)),
         "control: a batch of two sends one control reply and leaves the other queued"
     );
     assert_eq!(
         replies_under_batch_two(Latch::BeforeTheCall),
-        Ok((Some((2, 0)), 1, 0)),
+        Ok((ReplyRound::Left(2, 0), 1, 0)),
         "witness: a batch of two visits one reply behind the loss, drops it unsent, leaves the other queued and \
          returns its whole send budget to the transfer core"
     );
