@@ -5,8 +5,8 @@ use std::rc::Rc;
 use super::super::budget::WorkBudget;
 use super::super::device::identify_fixture::{EBS, Fields, facts_sized};
 use super::super::device::sim::{
-    Captured, Fault, Media, Mode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm, media, sim,
-    sim_attached,
+    Capture, Captured, Fault, Media, Mode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm,
+    media, sim, sim_attached,
 };
 use super::super::device::{
     AttachFacts, BufferArena, BufferConfig, CommandToken, DeriveRefusal, DeviceStatus, IO_UNIT,
@@ -207,20 +207,23 @@ pub(super) fn read_starts(control: &SimControl) -> Vec<u64> {
 }
 
 pub(super) fn submitted(control: &SimControl, op: Operation) -> Vec<(CommandToken, u64)> {
-    control
-        .capture()
-        .events
-        .iter()
-        .filter_map(|event| match *event {
-            Captured::Submitted {
-                token,
-                operation,
-                device,
-                ..
-            } if operation == op => Some((token, device.start())),
-            _ => None,
-        })
-        .collect()
+    submitted_in(&control.capture(), op).collect()
+}
+
+/// The token and the device start of every `op` command `capture` holds, in acceptance order.
+pub(super) fn submitted_in(
+    capture: &Capture,
+    op: Operation,
+) -> impl Iterator<Item = (CommandToken, u64)> {
+    capture.events.iter().filter_map(move |event| match *event {
+        Captured::Submitted {
+            token,
+            operation,
+            device,
+            ..
+        } if operation == op => Some((token, device.start())),
+        _ => None,
+    })
 }
 
 /// The capture position of `token`'s submission and of its delivery.

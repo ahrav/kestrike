@@ -4,8 +4,8 @@
 use kestrike_tools::json::Value;
 
 use super::fixture::{
-    Fixture, Row, checkout, completes, killed, member, member_mut, put, refused_rows, removed,
-    text, texts,
+    BACK_TO_STATE, Fixture, Row, checkout, completes, killed, member, member_mut, put,
+    refused_rows, removed, text, texts,
 };
 
 fn logs<'f>(fixture: &'f mut Fixture, name: &str) -> &'f mut Value {
@@ -256,6 +256,49 @@ fn a_counterexample_steps_through_the_mutation_and_ends_as_declared() {
                 "{}'s tlc.log records a counterexample that does not end with a step of [",
                 ending.name
             ),
+        ),
+    ];
+    refused_rows(&rows);
+}
+
+/// A temporal control of the loss fence credits only from a lasso: its log must close the trace with TLC's
+/// back-to-state line, naming a state of that trace. The healthy run holds that line for the loss fence's
+/// controls alone and credits the temporal controls of the other models without it.
+#[test]
+fn a_loss_fence_temporal_control_credits_only_from_a_lasso() {
+    let edit = |name: &'static str, to: &'static str| {
+        move |fixture: &mut Fixture| {
+            assert!(
+                fixture.log(name, "tlc.log").contains(BACK_TO_STATE),
+                "{name}"
+            );
+            fixture.rewrite(name, "tlc.log", |held| held.replacen(BACK_TO_STATE, to, 1));
+        }
+    };
+    let (restage, stage) = ("wait-without-restage", "ahead-without-stage-alarm");
+    let (cut, second) = (edit(restage, ""), edit(stage, ""));
+    let stuttering = edit(restage, "State 2: Stuttering\n");
+    let absent = edit(
+        restage,
+        "Back to state 2: <Tick line 1, col 1 to line 1, col 2 of module M>\n",
+    );
+    let words = |name: &str| {
+        format!("{name}'s tlc.log records a temporal counterexample with no back-to-state line")
+    };
+    let rows: [Row<'_>; 4] = [
+        (
+            "a lasso cut ahead of its back edge",
+            &cut,
+            1,
+            words(restage),
+        ),
+        ("the second control's lasso cut", &second, 1, words(stage)),
+        ("a trace that stutters", &stuttering, 1, words(restage)),
+        (
+            "a back edge to no state of the trace",
+            &absent,
+            1,
+            words(restage),
         ),
     ];
     refused_rows(&rows);

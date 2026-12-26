@@ -183,12 +183,15 @@ const ROWS: &[Row] = &[
     row!(Wrapper, "device/spdk/hardware_tests/gated/relay.rs", "Sampled", "device/spdk/hardware_tests/gated/relay_tests.rs"),
     row!(Wrapper, "device/spdk/hardware_tests/gated/relay.rs", "Relayed", "device/spdk/hardware_tests/gated/relay_tests.rs"),
     row!(Wrapper, "device/spdk/hardware_tests/gated/hold.rs", "HoldAt", "device/spdk/hardware_tests/gated/hold_tests.rs"),
+    row!(Wrapper, "device/spdk/hardware_tests/gated/returned.rs", "Barred", "device/spdk/hardware_tests/gated/returned_tests.rs"),
+    row!(Wrapper, "device/spdk/hardware_tests/gated/returned_tests.rs", "Conflicting"),
     row!(Wrapper, "device/sim_tests.rs", "LateStore"),
     row!(Wrapper, "device/disk_contract_control_tests.rs", "Broken"),
     row!(Wrapper, "device/spdk/reach_tests.rs", "Recording<'_>"),
     row!(Wrapper, "device/table_tests.rs", "Recording"),
     row!(Wrapper, "device/table_tests.rs", "Silent"),
     row!(Wrapper, "device/spdk/hardware_tests/fence_premise/tests/fencing.rs", "Preparing<'_>"),
+    row!(Wrapper, "device/spdk/hardware_tests/fence_premise/tests/own_key.rs", "Ordered"),
     row!(NoLatch, "device/spdk/hardware_tests/cell/shape.rs", "Dry", "device/spdk/hardware_tests.rs"),
     row!(NoLatch, "device/spdk/hardware_tests/gated/hold_tests.rs", "Unwinding"),
     row!(NoLatch, "device/spdk/hardware_tests/raw_volume_tests.rs", "Factless"),
@@ -198,7 +201,6 @@ const ROWS: &[Row] = &[
     row!(NoLatch, "device/table_tests.rs", "Panics"),
     row!(NoLatch, "device/table_tests.rs", "Services"),
     row!(NoLatch, "device/table_tests.rs", "Reports"),
-    row!(NoLatch, "device/table_tests.rs", "Unwinds"),
     row!(NoLatch, "device/table_tests.rs", "Declares"),
 ];
 

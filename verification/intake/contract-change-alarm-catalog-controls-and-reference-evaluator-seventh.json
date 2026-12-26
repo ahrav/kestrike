@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-alarm-catalog-controls-and-reference-evaluator-seventh",
+  "kind": "contract-change",
+  "changed": "The invariant of alarm-catalog-controls-and-reference-evaluator names the 23 rows that page: the nineteen the O-6 decision lists, wave-halted, quorum-unreachable, fence-foreign and fence-overdue, where it named the first 21. The catalog, the severities and every other clause are as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "alarm-catalog-controls-and-reference-evaluator",
+    "reason": "The invariant states the change in the clause that begins \"the rows that page are the nineteen the O-6 decision lists\". The catalog ships fence-foreign and fence-overdue at the severity page, and the listed case that compares the catalog's paging rows with the written list PAGING holds the two in that list, with missing = quiet and no firing while their signal is unavailable."
+  }
+}

@@ -600,6 +600,7 @@ fn two_reconcilers_statuses_stand_apart_in_the_cap_warning_and_the_hold_count() 
         },
         unnamed: Some(0),
         gate: None,
+        owed: 0,
         tick: 1,
         started_us: 0,
     };
@@ -649,8 +650,14 @@ fn two_reconcilers_statuses_stand_apart_in_the_cap_warning_and_the_hold_count() 
 /// case on root 1, below the host loop's horizon. It is above the round at which the operator retires the lost hosts
 /// with reconciler 1 ticking alone. It is also above the round in which the last recovery's sweep of that run ends:
 /// a sweep's turns run inside one pass of the host loop, which reads its horizon once a pass, so the stall comes in
-/// the first round past this bound.
-const ALONE_HORIZON: u64 = 200;
+/// the first round past this bound. In that run the last sweep ends at round 224.
+const ALONE_HORIZON: u64 = 200 + FENCE_ROUNDS;
+
+/// The fence's bound in rounds on the fleet loop's clock: two detach settles (`detach_settle_us`, the settle floor
+/// plus one round) and one tick.
+const FENCE_ROUNDS: u64 = 2 * (reconcile::SETTLE_FLOOR_US + super::super::ROUND_US)
+    / super::super::ROUND_US
+    + reconcile::TICK_ROUNDS;
 
 /// `config` on two reconcilers of its zone with reconciler 0 down from the hosts' start, so that every tick of the
 /// run is reconciler 1's. The settle phase waits for every reconciler to run, so the run never settles: it stops
@@ -674,7 +681,12 @@ fn stalled_on_reconciler_1(mut config: Config) -> Report {
         }
     });
     let past = ("the host scenario's settle", ALONE_HORIZON + 1);
-    assert_eq!(stalled, Some(past), "the stall and its round");
+    assert_eq!(
+        stalled,
+        Some(past),
+        "the stall and its round: each of the three takeovers waits for the fence's mark of its shard, so the \
+         last sweep ends at round 224"
+    );
     report.expect("the stalled fleet's report")
 }
 
@@ -3193,7 +3205,7 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
             super::successive_tests::successive_controls_on(root)
         }),
         ("rerun-and-retake-controls", 1, |root| {
-            let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window";
+            let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window, other than the lost-write cell";
             assert_eq!(super::oracles::RESTART_RERUN, rerun);
             let retake = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the first reply to its read of the shard's record was other than the last version of that record at the attempt count it read or that version named another standby than its host or another generation than the target it returned, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or that agent addressed it none that names that target before the refused takeover's round, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
             assert_eq!(super::oracles::TAKEOVER_RETAKEN, retake);
@@ -3463,4 +3475,146 @@ fn a_fleet_with_no_zone_double_reads_no_zone_event_and_no_zone_request() {
     assert!(fleet.events(zone).is_empty());
     assert_eq!(fleet.zone_requests_of(zone), [0; 3]);
     assert_eq!(fleet.zone_provider_calls(zone), 0);
+}
+
+fn standby_step(step: &Step) -> Option<(u32, u64)> {
+    match *step {
+        Step::Reserve { shard, host, .. }
+        | Step::RecordAttach { shard, host, .. }
+        | Step::Attach { shard, host, .. }
+        | Step::Designate { shard, host, .. } => Some((shard.get(), host.get())),
+        _ => None,
+    }
+}
+
+/// The loop defers s0's standby steps until `ReleaseAttach` marks the deposed owner H0's ended entry gone, and s0's
+/// status reads `AttachClosed` in a blocker run whose start round falls in the inclusive range from the `End` of H0's
+/// attach to that `ReleaseAttach`. After the gone mark the loop returns H0 to s0 as standby through `Reserve`,
+/// `RecordAttach`, `Attach` and `Designate`, in that order.
+#[test]
+fn a_deposed_owner_that_is_its_shards_one_candidate_is_named_standby_once_its_ended_entry_is_gone()
+{
+    use super::degraded::Kind;
+    let report = run_shared(&Config::deposed_candidate(1)).expect("a run inside the limits");
+    let versions = hosts::history_at(&report, 0).expect("s0's record history");
+    let (first, last) = (versions[0], *versions.last().expect("a version"));
+    let (h0, h1) = (first.owner, first.standby.expect("s0's seeded standby"));
+    assert_eq!((h0.get(), h1.get()), (H0, H1));
+    assert_eq!((last.owner, last.standby), (h1, Some(h0)));
+    let shard = first.shard;
+    let outcomes = &report.recon.outcomes;
+    let first_at = |from: u64, wanted: Step| {
+        let rows = outcomes
+            .iter()
+            .filter(|row| row.advanced() && row.round >= from);
+        rows.filter(|row| row.step == wanted)
+            .map(|row| row.round)
+            .next()
+    };
+    let end = first_at(
+        0,
+        Step::End {
+            shard,
+            host: h0,
+            fenced: true,
+        },
+    )
+    .expect("the loop ends H0's attach");
+    let marked = first_at(end, Step::ReleaseAttach { shard, host: h0 }).expect("the fence's mark");
+    let gone =
+        first_at(marked + 1, Step::ReleaseAttach { shard, host: h0 }).expect("the gone mark");
+    assert!(
+        end < marked && marked < gone,
+        "the fence's End of H0's attach at round {end} opens the hold, the fence's mark at round {marked} lets \
+         H1's takeover commit, and the second ReleaseAttach of H0 at round {gone} marks its ended entry gone"
+    );
+    let of_s0 = |row: &&reconcile::Stepped| {
+        standby_step(&row.step).is_some_and(|(of, _)| of == shard.get())
+    };
+    let held: Vec<&reconcile::Stepped> = (outcomes.iter())
+        .filter(of_s0)
+        .filter(|row| (end..=gone).contains(&row.round))
+        .collect();
+    assert_eq!(
+        held,
+        Vec::<&reconcile::Stepped>::new(),
+        "steps of s0's standby from H0's end at round {end} to its gone mark at round {gone}"
+    );
+    let runs: Vec<(Blocker, u64, Option<u64>)> = (report.recon.runs.iter())
+        .filter(|run| run.0 == shard.get())
+        .map(|&(_, blocker, from, to)| (blocker, from, to))
+        .collect();
+    let closed = |&(blocker, from, _): &(Blocker, u64, Option<u64>)| {
+        blocker == Blocker::AttachClosed && (end..=gone).contains(&from)
+    };
+    assert!(runs.iter().any(closed), "{runs:?}");
+    let blockers = [Blocker::PerHostCap, Blocker::AttachClosed];
+    assert!(runs.iter().all(|run| blockers.contains(&run.0)), "{runs:?}");
+    let named: BTreeSet<u64> = (outcomes.iter())
+        .filter(of_s0)
+        .filter_map(|row| standby_step(&row.step))
+        .map(|(_, host)| host)
+        .collect();
+    assert_eq!(named, BTreeSet::from([H0]));
+    let back: Vec<(Kind, u64)> = (outcomes.iter())
+        .filter(|row| row.advanced())
+        .filter(of_s0)
+        .map(|row| (Kind::of(&row.step), row.round))
+        .collect();
+    let kinds: Vec<Kind> = back.iter().map(|(kind, _)| *kind).collect();
+    let order = [
+        Kind::Reserve,
+        Kind::RecordAttach,
+        Kind::Attach,
+        Kind::Designate,
+    ];
+    assert_eq!(kinds, order, "{back:?}");
+    assert!(back.iter().all(|&(_, round)| round > gone), "{back:?}");
+    let phases: Vec<Reclaim> = (report.recon.reclaims.iter())
+        .filter(|&&(of, _, host)| (of, host) == (shard.get(), H0))
+        .map(|&(_, phase, _)| phase)
+        .collect();
+    assert_eq!(phases, [Reclaim::End, Reclaim::Detach, Reclaim::Release]);
+    let volume = report.shards[0].placement.volume;
+    let records = oracles::versions_of(&report.evidence.volume_histories, volume);
+    assert!(
+        oracles::attach_ended(records, h0),
+        "H0's attach ends in place"
+    );
+    assert!(
+        oracles::ended_pair_dropped(records, h0),
+        "H1 drops H0's pair"
+    );
+    assert!(
+        oracles::ended_entry_gone(records, h0),
+        "H0's entry turns gone"
+    );
+    let ended = |record: &VolumeRecord| {
+        let kind = crate::failover::records::EventKind::Ended;
+        (record.events.iter()).any(|event| event.host == h0 && event.kind == kind)
+    };
+    let beside = (records.iter()).find(|(_, record)| record.live(h0).is_some() && ended(record));
+    assert_eq!(
+        beside, None,
+        "a version holds a live attach of H0 beside its ended entry"
+    );
+    let seeded = records[0].1.live(h0).expect("H0's seeded attach");
+    let (_, latest) = records.last().expect("a committed version");
+    let seq = latest.live(h0).expect("H0's new attach");
+    assert!(
+        seq > seeded,
+        "H0's new attach entry {seq}, its seeded one {seeded}"
+    );
+    let pair = latest.enrolled(h0).expect("H0's enrolled pair");
+    assert_eq!(
+        Some(pair.key),
+        crate::failover::records::attachment_key(seq)
+    );
+    assert_eq!(
+        report.credit(),
+        Verdict::Pass,
+        "{}",
+        report.lines().join("\n")
+    );
+    assert_eq!(report.alarms(), Verdict::Pass);
 }

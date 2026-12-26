@@ -550,6 +550,7 @@ fn staging_and_a_queued_publish_refuse_behind_a_latched_device_loss_and_proceed_
     assert!(departures.is_empty(), "{departures:#?}");
 }
 
+/// The simulated device's reset stop latches the queued Publish's `LossWord`, so the Publish returns `WriteRefused::Lost` and commits nothing.
 #[test]
 fn a_publish_queued_before_a_proven_reset_stop_of_the_simulated_device_refuses_lost() {
     assert_eq!(lane(Fault::ResetStop, Completion::Polled), Ok(false));

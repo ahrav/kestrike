@@ -116,7 +116,7 @@ fn stop_twice(function: Answer) -> Seen {
     let calls = Rc::new(RefCell::new(Vec::new()));
     let driver = Rc::clone(&calls);
     let mut port = EnaPort::detached(
-        Function::open(&dir.0).unwrap(),
+        Function::file_backed(&dir.0).unwrap(),
         None,
         registration.id(),
         false,

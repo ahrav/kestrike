@@ -103,3 +103,33 @@ fn an_entry_is_admitted_beside_twice_the_cache_reserve() {
         "twice a reserve past half the range stays at its end"
     );
 }
+
+#[test]
+fn the_stored_report_holds_the_watchs_interval_in_name_order() {
+    let (_, document) = Report::new(None, 10).finish(Vec::new());
+    let latest = Latest {
+        document: &document,
+        interval: 300,
+        previous_seconds: None,
+        seconds: 1.5,
+        written: 10,
+    };
+    let stored = serde_json::to_string(&latest).expect("the report serializes");
+    let value: Value = serde_json::from_str(&stored).expect("the stored report parses");
+    assert_eq!(value["interval"], 300);
+    assert_eq!(stored, value.to_string(), "the members print in name order");
+    let members: Vec<&String> = value.as_object().expect("an object").keys().collect();
+    assert_eq!(
+        members,
+        [
+            "document",
+            "interval",
+            "previous_seconds",
+            "seconds",
+            "written"
+        ]
+    );
+    assert_eq!(stale_after(300, 1.5), 601, "2 * 300 + 1");
+    assert_eq!(stale_after(1, 0.0), 2);
+    assert_eq!(stale_after(u64::MAX, 1e30), u64::MAX);
+}

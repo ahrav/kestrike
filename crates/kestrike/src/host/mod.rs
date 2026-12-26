@@ -9,7 +9,8 @@
 //! [`fencer`] adapts any reservation-capable driver to the device halves of the restart, the fresh first acquisition
 //! and the takeover before the volume attaches. [`recover::recover`] runs a restart or fresh role's sequence through
 //! it, and [`serve::bring_up`] takes the tenure that sequence acquired to a `Live` owner endpoint, or hands over the
-//! final status of a bring-up that holds on a refused warm load. [`serve::serve`]
+//! final status of a bring-up that holds on a refused warm load, that ends on a setup fault or that holds over a
+//! root of an unsupported version. [`serve::serve`]
 //! polls that owner until one exit ends the tenure and tears it down, and [`serve::wait`] holds a parked process,
 //! which leaves when its role changed. [`recover::stand_by`] is the wait of a standby or unnamed host: it publishes
 //! the wait's status to the host agent, enrolls an attached host's pair and runs the takeover a nomination starts.
@@ -20,6 +21,12 @@
 //! ended short of `Live`, and run one serving turn, and its driver
 //! runs them to the incarnation's one exit. A refused open keeps its [`cause`] as a typed value, and the driver
 //! offers each open's outcome once, as one line, to a writer its caller passes.
+//! [`cycle`] reads from a store client's tally whether a request ended unknown or failed as unavailable, which
+//! ends the cycle of an owner whose store ties a value to no cycle.
+//! [`plan`] builds, from an owner's configuration and ahead of any device, store or port, the values of a start
+//! that have a constructor of their own: the storage's sizing, the arena's pools, the endpoint's fixed memory,
+//! the wire's addressing and the serving values of the start's incarnation, with the capture policy's
+//! configuration and the roll cap.
 //! [`link`] is the owner-agent codec, the status cell an owner publishes to and the inbox that queues inbound
 //! `Nominate`, `Peer`, and `Request` messages for the owner.
 //! [`agent`] is the host agent's turn: it sends heartbeats and indirect probes, answers other hosts' probes, seals
@@ -64,7 +71,7 @@
 //!   role again.
 //! - LENT-DROPS: a value that a caller lends [`incarnation::incarnate`], [`recover::recover`],
 //!   [`recover::stand_by`] or [`serve::bring_up`] runs the caller's code as it drops, and a drop that unwinds
-//!   while another unwind passes it ends the process. The host contains the drop of four such values, each
+//!   while another unwind passes it ends the process. The host contains the drop of the values listed here, each
 //!   inside an unwind boundary apart from the others', on the paths named here. A contained drop that unwinds
 //!   changes the exit of the end that holds it to `Rerun::Unwound` and keeps what that end carries, as the
 //!   function that drops it states; behind an unwind that leaves, that unwind goes on with its own payload.
@@ -91,13 +98,19 @@
 //!     takes both closures with it in that caller's frame. A refused [`fencer::Fencer::single_reach`] built
 //!     no fencer, and its cleanup is the constructor's, at no release of the host's: it drops the two closures
 //!     it was given, each inside a boundary of its own, ahead of its check's return.
+//!   - The lane's start, the hook, the stop and the park that `incarnate` was lent, and behind them the report
+//!     of the open, for a role that waits, which calls none of the five: where `begin` returned that the role
+//!     waits, behind the drop of the uncalled step, and the report where the step and those four dropped
+//!     without unwinding. A report whose own drop unwinds is told of no open, and its end's line is not offered.
 //!
 //!   Every other value a caller lends drops outside those boundaries, in the frame that holds it, as that frame
 //!   returns or as an unwind passes it, and drops without unwinding: the driver, a fencer's table and the
 //!   transport, in a custody, in a result or in a frame that unwound; a connect closure that was called, which
 //!   drops what it holds as its call ends, while its frame still holds the driver it built; a serving clock
 //!   inside a volume, on every path but the one named above; the nonce fill of a start-up; the view period,
-//!   the nominations, the witness clock and the persist step of a standby's wait; and every other closure,
+//!   the nominations, the witness clock and the persist step of a standby's wait; those five closures of
+//!   `incarnate` wherever another end left one unused, the end of a role that waits whose unused serving clock
+//!   or connect unwound as `recover` dropped it among them; and every other closure,
 //!   writer and source these functions take. A caller whose value cannot hold to that lends a reference to it,
 //!   or a closure that owns nothing. The rule withdraws no guarded drop, stop, typed refusal or payload that the
 //!   text of one of these functions states.
@@ -113,6 +126,7 @@ macro_rules! unit_test {
 pub mod agent;
 pub mod cause;
 pub mod config;
+pub mod cycle;
 pub mod duties;
 pub mod exit;
 pub mod fallback;
@@ -125,6 +139,7 @@ pub mod keys;
 pub mod lab;
 pub mod lane;
 pub mod link;
+pub mod plan;
 #[cfg(any(test, kestrike_lab))]
 mod provision;
 pub mod recover;
@@ -159,9 +174,15 @@ pub use serve::{
 #[cfg(test)]
 mod agent_composed_tests;
 #[cfg(test)]
-mod exit_tests;
+mod agent_hosts_tests;
+#[cfg(test)]
+pub(crate) mod exit_tests;
 #[cfg(test)]
 pub(crate) mod fencer_tests;
+#[cfg(test)]
+mod first_end_tests;
+#[cfg(test)]
+mod held_shape_key_tests;
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]

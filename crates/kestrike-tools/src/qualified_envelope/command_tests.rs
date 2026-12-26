@@ -380,12 +380,34 @@ fn the_command_writes_json_or_reports_its_refusal() {
     let row = named_row("asan");
     plant(&scratch.0, row);
     let mut argv = argv(row, &scratch.0);
+    for (option, minutes) in [("--build-minutes", "83"), ("--run-minutes", "531")] {
+        let at = argv.iter().position(|a| a == option).unwrap();
+        argv[at + 1] = minutes.into();
+    }
     let (code, out, err) = captured(&argv, &top);
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(
         string(field(object(&json::parse(&out).unwrap()), "attempt")),
         "local"
     );
+    for option in [
+        ["--archive-rows", "rows.txt"],
+        ["--archive-rows-sha256", "rows"],
+    ] {
+        let mut alone = argv.clone();
+        alone.extend(option.map(OsString::from));
+        assert_eq!(
+            captured(&alone, &top),
+            (
+                1,
+                String::new(),
+                "qualified-envelope: a run names --archive-rows and --archive-rows-sha256 \
+                 together, and this run names one\n"
+                    .to_owned()
+            ),
+            "{option:?}"
+        );
+    }
     let at = argv.iter().position(|a| a == "--build-minutes").unwrap();
     argv[at + 1] = "1".into();
     let (code, out, err) = captured(&argv, &top);
@@ -408,6 +430,7 @@ fn the_minutes_command_prints_the_committed_record_s_figure_times_its_factor_or_
     for (step, field) in [
         ("build-failover", "build_failover_seconds"),
         ("build-storage", "build_storage_seconds"),
+        ("build-cell", "build_cell_seconds"),
     ] {
         let result = minutes("asan", step);
         if let Some(figure) = object(&measure).get(field) {

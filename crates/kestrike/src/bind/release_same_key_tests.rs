@@ -25,7 +25,8 @@ use std::collections::HashMap;
 use super::binder::{BindError, mappings_path};
 use super::binder_tests::{bind_eni, new_binder, observed, untouched, with_secondary};
 use super::eni::HostRoutes;
-use super::fixture::{ENI_BDF, ENS6_LOCAL, ROUTE_READ};
+use super::fake_links::{self, Link};
+use super::fixture::{ENI_BDF, ENI_MAC, ENS6_LOCAL, ROUTE_READ};
 use super::replay_control::lists;
 use super::tool::LIMITS;
 
@@ -58,6 +59,23 @@ const OWN_PREFIX: &str = "10.0.1.0/24 dev ens6 proto kernel scope link src 10.0.
 const LINK_LINES: &str = "5: ens5: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff\n\
                           6: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n\
                           7: ens7: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:77:77:77:77:77 brd ff:ff:ff:ff:ff:ff\\    altname enp0s7\n";
+
+/// The fixture's three interfaces as a release's first listing shows
+/// them: the devices of [`LINK_LINES`].
+fn first_links() -> Vec<Link> {
+    vec![
+        Link::ether(5, "ens5", "0a:00:00:00:00:01"),
+        Link::ether(6, "ens6", ENI_MAC),
+        Link::ether(7, "ens7", "0a:77:77:77:77:77").altname("enp0s7"),
+    ]
+}
+
+/// [`first_links`] with `own` in the place of the ENI.
+fn first_with(own: Link) -> Vec<Link> {
+    let mut links = first_links();
+    links[1] = own;
+    links
+}
 
 /// What one release showed: its answer, whether the record stayed, whether
 /// it then holds the bytes the bind wrote, the
@@ -260,7 +278,8 @@ fn a_recorded_route_absent_under_another_device_s_key_is_appended_and_never_repl
 
 /// With another device's route under the key of each recorded route and
 /// each recorded route on the ENI already, the release has no route to
-/// write: it runs the link listing, the batch of the MTU, the link state
+/// write: it runs the read of the tool's version, the link listing, the
+/// batch of the MTU, the link state
 /// and the address, and the route read, and starts no `ip` process behind
 /// the read. The kernel refuses a replace and an append of either route in
 /// that state, since each stands behind another route of its key, and the
@@ -288,7 +307,7 @@ fn a_release_whose_every_recorded_route_stands_starts_no_route_batch() {
             seen.route_commands(),
             seen.processes
         ),
-        (Ok(()), false, vec![], 3),
+        (Ok(()), false, vec![], 4),
         "{:?}",
         seen.runs
     );
@@ -915,8 +934,9 @@ fn a_release_beside_route_listings_with_no_table_word_fails_ahead_of_every_route
 /// local-table entry the release replaces the recorded route.
 ///
 /// A second line of the alias that is blank, or that an index leads, is a
-/// line the link listing could print. Both listings of the release read it
-/// as nothing, or as a link line of that index: it stops no release, and
+/// line the link listing could print. The route read reads it
+/// as nothing, or as a link line of that index, and the first listing
+/// reads the alias as one string: it stops no release, and
 /// no word of it is a route's. With such an alias in the first listing and
 /// in the read's link lines the release ends as it does without it, for
 /// its tables beside the named table's route alone and `Ok` beside a route
@@ -937,14 +957,16 @@ fn a_release_reads_no_route_and_no_table_witness_behind_an_alias_s_newline() {
         lines
     };
     let entry = "local 10.9.9.9 dev lo table local proto kernel scope host src 10.9.9.9";
-    let released = |links: Option<String>, first: bool, host: &str| {
+    let released = |links: Option<String>, first: Option<&str>, host: &str| {
         let seen = released_after("", |outputs| {
             outputs.insert(OWN_ROUTES.into(), Some(String::new()));
             outputs.insert(HOST_ROUTES.into(), Some(host.into()));
+            if let Some(alias) = first {
+                let mut listed = first_links();
+                listed[0] = listed[0].clone().alias(alias);
+                outputs.insert(fake_links::LINKS.into(), Some(fake_links::json(&listed)));
+            }
             if let Some(links) = links {
-                if first {
-                    outputs.insert("ip -o link show".into(), Some(links.clone()));
-                }
                 outputs.insert(LINKS.into(), Some(links));
             }
         });
@@ -966,10 +988,10 @@ fn a_release_reads_no_route_and_no_table_witness_behind_an_alias_s_newline() {
     let restored = (false, false, true, 1);
     assert_eq!(
         [
-            released(Some(aliased(entry)), false, NAMED_TABLE_ROUTE),
-            released(Some(aliased(entry)), false, &witnessed),
-            released(None, false, NAMED_TABLE_ROUTE),
-            released(None, false, &witnessed),
+            released(Some(aliased(entry)), None, NAMED_TABLE_ROUTE),
+            released(Some(aliased(entry)), None, &witnessed),
+            released(None, None, NAMED_TABLE_ROUTE),
+            released(None, None, &witnessed),
         ],
         [line, line, tables, restored],
         "(failed ahead of the routes for the line behind the alias's newline, failed ahead of the routes \
@@ -981,10 +1003,10 @@ fn a_release_reads_no_route_and_no_table_witness_behind_an_alias_s_newline() {
     let led = || Some(ending("8: y: table local"));
     assert_eq!(
         [
-            released(blank(), true, NAMED_TABLE_ROUTE),
-            released(led(), true, NAMED_TABLE_ROUTE),
-            released(blank(), true, &witnessed),
-            released(led(), true, &witnessed),
+            released(blank(), Some("x\n"), NAMED_TABLE_ROUTE),
+            released(led(), Some("x\n8: y: table local"), NAMED_TABLE_ROUTE),
+            released(blank(), Some("x\n"), &witnessed),
+            released(led(), Some("x\n8: y: table local"), &witnessed),
         ],
         [tables, tables, restored, restored],
         "(the same four) with an alias whose second line is blank and one whose second line an index \
@@ -1694,11 +1716,46 @@ fn a_route_read_out_of_its_three_sections_or_with_two_link_lines_of_the_eni_is_r
     }
 }
 
+/// The release's first listing shows `first`; the route read uses
+/// `read` for its link lines. The tuple reports, in order: a refusal of
+/// the device at the index with the bind record intact and only listing
+/// commands run, such a refusal ahead of the routes, `Ok` with the record
+/// removed, and the
+/// route command lines. The refusal is `NotFound` at the `network`
+/// step for another MAC or another link type than the record's, and
+/// `InvalidData` there for a first listing whose device at the index has
+/// no hardware address.
+fn released_over_links(first: &[Link], read: &str) -> (bool, bool, bool, Vec<String>) {
+    let seen = released_after("", |outputs| {
+        outputs.insert(
+            OWN_ROUTES.into(),
+            Some(format!("{PREFIX_ROUTE} \n{OWN_LOCAL}")),
+        );
+        outputs.insert(HOST_ROUTES.into(), Some(OTHER_LOCAL.into()));
+        outputs.insert(fake_links::LINKS.into(), Some(fake_links::json(first)));
+        outputs.insert(LINKS.into(), Some(read.into()));
+    });
+    let another = (seen.answer.as_ref()).is_err_and(|error| {
+        let mac = error.contains("NotFound") && error.contains("another MAC than the recorded one");
+        let unaddressed = error.contains("InvalidData") && error.contains("Member(\"address\")");
+        error.contains("step: \"network\"") && (mac || unaddressed)
+    });
+    let wrote = (seen.runs.iter()).any(|run| !lists(run));
+    (
+        another && seen.kept && seen.intact && !wrote,
+        another && seen.failed_ahead_of_the_routes(),
+        seen.answer.is_ok() && !seen.kept,
+        (seen.route_commands().into_iter())
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
 /// A release names the ENI by its interface index, which is the ENI's only
 /// while the ENI stays registered in its network namespace: the kernel
 /// gives a freed index to another device. Each link listing of a release
 /// shows the device at the index with its hardware address, and the
-/// release holds that line to the recorded MAC. Where the listing ahead
+/// release holds that device to the recorded MAC. Where the listing ahead
 /// of its first command shows another address at the index, the release
 /// fails at its `network` step as `NotFound` before any command; where
 /// the route read's link lines do, it fails there behind the addresses
@@ -1712,45 +1769,276 @@ fn a_release_holds_the_link_line_of_its_index_to_the_recorded_mac() {
     let swapped = LINK_LINES.replace(mac, "link/ether 0a:99:99:99:99:99");
     let renamed = LINK_LINES.replace("6: ens6:", "6: eth9:");
     assert!(swapped != LINK_LINES && renamed != LINK_LINES, "premise");
-    let released = |first: &str, read: &str| {
-        let seen = released_after("", |outputs| {
-            outputs.insert(
-                OWN_ROUTES.into(),
-                Some(format!("{PREFIX_ROUTE} \n{OWN_LOCAL}")),
-            );
-            outputs.insert(HOST_ROUTES.into(), Some(OTHER_LOCAL.into()));
-            outputs.insert("ip -o link show".into(), Some(first.into()));
-            outputs.insert(LINKS.into(), Some(read.into()));
-        });
-        let another = (seen.answer.as_ref()).is_err_and(|error| {
-            error.contains("step: \"network\"")
-                && error.contains("NotFound")
-                && error.contains("another MAC than the recorded one")
-        });
-        let wrote = (seen.runs.iter()).any(|run| !lists(run));
-        (
-            another && seen.kept && seen.intact && !wrote,
-            another && seen.failed_ahead_of_the_routes(),
-            seen.answer.is_ok() && !seen.kept,
-            seen.route_commands().len(),
-        )
-    };
+    let first_swapped = first_with(Link::ether(6, "ens6", "0a:99:99:99:99:99"));
+    let first_renamed = first_with(Link::ether(6, "eth9", ENI_MAC));
+    let replaced = vec![route("replace", PREFIX_ROUTE)];
     assert_eq!(
         [
-            released(&swapped, LINK_LINES),
-            released(LINK_LINES, &swapped),
-            released(LINK_LINES, LINK_LINES),
-            released(&renamed, &renamed),
+            released_over_links(&first_swapped, LINK_LINES),
+            released_over_links(&first_links(), &swapped),
+            released_over_links(&first_links(), LINK_LINES),
+            released_over_links(&first_renamed, &renamed),
         ],
         [
-            (true, false, false, 0),
-            (false, true, false, 0),
-            (false, false, true, 1),
-            (false, false, true, 1),
+            (true, false, false, vec![]),
+            (false, true, false, vec![]),
+            (false, false, true, replaced.clone()),
+            (false, false, true, replaced),
         ],
         "(failed before any command for the MAC, failed ahead of the routes for the MAC, ended Ok with \
          the record removed, the route commands) with another MAC at the index in the first listing, \
          in the route read's link lines, in neither, and with the ENI renamed in both"
+    );
+}
+
+/// Link lines in the `ip -o link show` format for an IP-in-IP tunnel and
+/// a TUN device at the ENI's index. Each alias reads
+/// `link/ether 0a:11:22:33:44:55`, the ENI's recorded MAC.
+const OTHER_TYPES: [&str; 2] = [
+    "6: t0@NONE: <POINTOPOINT,NOARP> mtu 1480 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ipip 10.0.0.1 peer 10.0.0.2\\    alias link/ether 0a:11:22:33:44:55\n",
+    "6: tun0: <POINTOPOINT,MULTICAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 500\\    link/none \\    alias link/ether 0a:11:22:33:44:55\n",
+];
+
+/// [`LINK_LINES`] with `line` replacing the ENI's link line.
+fn links_showing(line: &str) -> String {
+    LINK_LINES
+        .split_inclusive('\n')
+        .map(|own| if own.starts_with("6: ") { line } else { own })
+        .collect()
+}
+
+/// The devices of [`OTHER_TYPES`] as a first listing shows them: an
+/// IP-in-IP tunnel, whose address is its local IPv4 address, and a TUN
+/// device, which has no hardware address. Each alias reads
+/// `link/ether 0a:11:22:33:44:55`.
+fn other_types() -> [Link; 2] {
+    let alias = format!("link/ether {ENI_MAC}");
+    let tunnel = Link {
+        kind: "ipip".to_owned(),
+        ..Link::ether(6, "t0", "10.0.0.1")
+    };
+    let tun = Link {
+        kind: "none".to_owned(),
+        address: None,
+        ..Link::ether(6, "tun0", "")
+    };
+    [tunnel.alias(&alias), tun.alias(&alias)]
+}
+
+/// The MAC check requires `ether` as the link type of the device at the
+/// index and the recorded MAC as its address: in the first listing the
+/// members `link_type` and `address` of its object, and in the route
+/// read's lines `link/ether` in the line's link-type field and
+/// the recorded MAC in the next word.
+#[test]
+fn a_link_of_another_type_at_the_index_fails_a_release_whatever_its_alias_holds() {
+    let [tunnel, tun] = OTHER_TYPES.map(links_showing);
+    let [first_tunnel, first_tun] = other_types().map(first_with);
+    let aliased = format!("alias link/ether {ENI_MAC}\n");
+    assert!(
+        OTHER_TYPES.iter().all(|line| line.ends_with(&aliased))
+            && [&tunnel, &tun]
+                .iter()
+                .all(|links| links.lines().count() == 3 && **links != LINK_LINES),
+        "premise: each line stands in place of the ENI's, and its alias holds the recorded MAC"
+    );
+    assert_eq!(
+        [
+            released_over_links(&first_tunnel, LINK_LINES),
+            released_over_links(&first_tun, LINK_LINES),
+            released_over_links(&first_links(), &tun),
+        ],
+        [
+            (true, false, false, vec![]),
+            (true, false, false, vec![]),
+            (false, true, false, vec![]),
+        ],
+        "(failed for the MAC with the record intact and only listings run, failed for the MAC ahead of \
+         the routes, ended Ok with the record removed, the route commands) with the tunnel in the initial \
+         listing, the TUN device there, and the TUN device in the route read's link lines"
+    );
+}
+
+/// The MAC check reads the ENI's link type and address and
+/// passes over the alias text. With the alias
+/// `link/ether 0a:99:99:99:99:99` on the ENI in both listings,
+/// the release replaces the recorded route and removes the record.
+#[test]
+fn an_ethernet_link_at_the_index_passes_a_release_whatever_its_alias_holds() {
+    let own = format!("link/ether {ENI_MAC} brd ff:ff:ff:ff:ff:ff");
+    let aliased = LINK_LINES.replace(
+        &format!("{own}\n"),
+        &format!("{own}\\    alias link/ether 0a:99:99:99:99:99\n"),
+    );
+    assert_ne!(
+        aliased, LINK_LINES,
+        "premise: the alias stands on the ENI's line"
+    );
+    let first = first_with(Link::ether(6, "ens6", ENI_MAC).alias("link/ether 0a:99:99:99:99:99"));
+    assert_eq!(
+        released_over_links(&first, &aliased),
+        (false, false, true, vec![route("replace", PREFIX_ROUTE)]),
+        "(failed for the MAC with the record intact and only listings run, failed for the MAC ahead of \
+         the routes, ended Ok with the record removed, the route commands)"
+    );
+}
+
+/// `ip -o` prints a device group's name in the link header, ahead of the
+/// link-type field, and the first listing holds it as a member of its
+/// own: a group named as a link type names none.
+#[test]
+fn an_ethernet_link_at_the_index_passes_a_release_whatever_its_group_is_named() {
+    let grouped = LINK_LINES.replace(
+        "6: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default",
+        "6: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group link/uplink",
+    );
+    assert_eq!(
+        grouped
+            .matches("group link/uplink qlen 1000\\    link/ether 0a:11:22:33:44:55")
+            .count(),
+        1,
+        "premise: the group's name stands on the ENI's line"
+    );
+    let first_grouped = first_with(Link {
+        group: "link/uplink".to_owned(),
+        ..Link::ether(6, "ens6", ENI_MAC)
+    });
+    let replaced = vec![route("replace", PREFIX_ROUTE)];
+    assert_eq!(
+        [
+            released_over_links(&first_grouped, LINK_LINES),
+            released_over_links(&first_links(), &grouped),
+        ],
+        [
+            (false, false, true, replaced.clone()),
+            (false, false, true, replaced),
+        ],
+        "(failed for the MAC with the record intact and only listings run, failed for the MAC ahead of \
+         the routes, ended Ok with the record removed, the route commands) with the ENI in the group \
+         link/uplink in the initial listing, and in the route read's link lines"
+    );
+}
+
+#[test]
+fn a_release_whose_record_holds_no_route_fails_the_mac_check_of_its_route_read() {
+    let address = "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6";
+    let released = |read: String| {
+        let (fixture, metadata) = with_secondary();
+        let binder = new_binder(&fixture);
+        (binder.kernel.outputs.borrow_mut()).insert(CAPTURED_ROUTES.into(), Some(OWN_LOCAL.into()));
+        let bound = bind_eni(&binder, None, &metadata).expect("premise: the bind succeeds");
+        let record = mappings_path(&fixture.state_dir());
+        let written = std::fs::read(&record).expect("premise: the bind wrote its record");
+        let mut outputs = binder.kernel.outputs.borrow_mut();
+        outputs.insert(OWN_ROUTES.into(), Some(OWN_LOCAL.into()));
+        outputs.insert(HOST_ROUTES.into(), Some(OTHER_LOCAL.into()));
+        outputs.insert(
+            fake_links::LINKS.into(),
+            Some(fake_links::json(&first_links())),
+        );
+        outputs.insert(LINKS.into(), Some(read));
+        drop(outputs);
+        binder.kernel.runs.borrow_mut().clear();
+        let answer = binder.release(&[]).map_err(|error| format!("{error:?}"));
+        let runs = binder.kernel.runs.borrow();
+        let another = answer.as_ref().is_err_and(|error| {
+            error.contains("step: \"network\"")
+                && error.contains("NotFound")
+                && error.contains("another MAC than the recorded one")
+        });
+        (
+            bound.eni.map(|eni| eni.net.routes),
+            another,
+            answer.is_ok(),
+            std::fs::read(&record).ok().map(|kept| kept == written),
+            runs.iter().any(|run| run == address),
+            (runs.iter())
+                .filter(|run| run.starts_with("ip route ") && !lists(run))
+                .count(),
+        )
+    };
+    assert_eq!(
+        [
+            released(LINK_LINES.to_owned()),
+            released(links_showing(OTHER_TYPES[1])),
+        ],
+        [
+            (Some(vec![]), false, true, None, true, 0),
+            (Some(vec![]), true, false, Some(true), true, 0),
+        ],
+        "(the recorded routes, failed for the MAC at the network step, ended Ok, the record's bytes \
+         are the bind's or the record is gone, the address replayed, the route commands) with the ENI's \
+         own line and with the TUN device in the route read's link lines"
+    );
+}
+
+/// Bind rollback and release share the network restoration function.
+/// After unbinding the ENI from `ena`, the bind fails to write the ENI
+/// to `vfio-pci`. With the ENI itself at the index in the rollback's first
+/// listing, the rollback runs commands that name `if6` and removes the
+/// record, and the bind returns the driver-step error. With an IP-in-IP
+/// tunnel or a TUN device at the index whose alias reads
+/// `link/ether 0a:11:22:33:44:55`, the rollback returns the ENI to `ena`
+/// and fails the MAC check: the bind returns `Unrestored` with the
+/// driver-step error and the `network` step's refusal, `NotFound` for the
+/// tunnel and `InvalidData` for the TUN device, which has no hardware
+/// address, keeps the
+/// record, and only listings name `if6`.
+#[test]
+fn a_link_of_another_type_at_the_index_fails_a_bind_s_rollback_whatever_its_alias_holds() {
+    let rolled_back = |first: &[Link]| {
+        let (fixture, metadata) = with_secondary();
+        let binder = new_binder(&fixture);
+        (binder.kernel.outputs.borrow_mut())
+            .insert(fake_links::LINKS.into(), Some(fake_links::json(first)));
+        binder.kernel.fail.replace(Some("vfio-pci/bind"));
+        let answer = bind_eni(&binder, None, &metadata);
+        let refused = |error: &std::io::Error| {
+            let text = error.to_string();
+            let mac = error.kind() == std::io::ErrorKind::NotFound
+                && text.contains("another MAC than the recorded one");
+            let unaddressed =
+                error.kind() == std::io::ErrorKind::InvalidData && text.contains("lacks `address`");
+            mac || unaddressed
+        };
+        let unrestored = match &answer {
+            Err(BindError::Unrestored(failures)) => matches!(
+                &**failures,
+                (
+                    BindError::Step { step: "bind", .. },
+                    BindError::Step { step: "network", error: Some(error), .. },
+                ) if refused(error)
+            ),
+            _ => false,
+        };
+        let runs = binder.kernel.runs.borrow();
+        let wrote = (runs.iter())
+            .any(|run| run.split_whitespace().any(|word| word == "if6") && !lists(run));
+        (
+            unrestored,
+            matches!(&answer, Err(BindError::Step { step: "bind", .. })),
+            mappings_path(&fixture.state_dir()).exists(),
+            observed(&fixture, ENI_BDF).0,
+            wrote,
+        )
+    };
+    let [tunnel, tun] = other_types().map(first_with);
+    let ena = Some("ena".to_owned());
+    assert_eq!(
+        [
+            rolled_back(&first_links()),
+            rolled_back(&tunnel),
+            rolled_back(&tun)
+        ],
+        [
+            (false, true, false, ena.clone(), true),
+            (true, false, true, ena.clone(), false),
+            (true, false, true, ena, false),
+        ],
+        "(the bind answers Unrestored with its driver step and the network step's refusal of the device \
+         at the index, the bind answers its driver step alone, the record kept, the ENI's driver, a \
+         command ran on the index) with the ENI itself, the tunnel and the TUN device in the rollback's \
+         first listing"
     );
 }
 

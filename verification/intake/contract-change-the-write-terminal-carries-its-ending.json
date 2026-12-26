@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-the-write-terminal-carries-its-ending",
+  "kind": "contract-change",
+  "changed": "Items that rows of verification/models/links.json cite changed: write_at and flush_runs of crates/kestrike/src/storage/volume/write.rs bind a submitted command's token to its owner as before, a write set's own command with the units it writes; end_run hands end_member each member's units; Volume::apply of crates/kestrike/src/storage/volume/tick.rs hands apply_write and apply_run of crates/kestrike/src/storage/volume/write.rs the terminal's Ending in place of a written flag, and end_member takes the new Ending::Device for a Failed terminal whose failure is Device or Short, on which it fails the write set as for any failed terminal, records the units the failed command wrote and sets the slot word's WRITE_FAILED mark, both ahead of release_right. The token map binds a write set's own command to its slot and to the units it writes, in place of a unit count, and apply_write takes those units. The rows of tla/Lifecycle.tla's OSubmit, SBegin, SFail and DTerminal and of tla/Recovery.tla's Fill and Land keep their pairing; the notes of SFail, DTerminal and Land state the ending, the recorded units and the mark, and the digests are recorded again.",
+  "property_action": {
+    "action": "none",
+    "reason": "The actions OSubmit, SBegin and Fill read a command's submit and SFail, DTerminal and Land the write set's failure, each of which the code applies as before; the recorded units and the mark lead to the hold that the record failed-write-extent-held-for-the-tenure states."
+  }
+}

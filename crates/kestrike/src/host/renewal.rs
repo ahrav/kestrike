@@ -3,7 +3,7 @@
 //!
 //! RECORD-WINDOW: [`Renewal::read`] samples `sent_at` on the tenure's serving clock, then sends exactly one read of
 //! the shard record. A record that names the tenure's generation, owner, attempt and active volume steps
-//! `Event::Refresh` at `sent_at`, which opens or renews the window `[sent_at, sent_at + delta)`. Every other
+//! `Event::Refresh` at `sent_at`; an accepted step opens or renews the window `[sent_at, sent_at + delta)`. Every other
 //! returned record withdraws the machine by its `(generation, attempts)` pair against the tenure's: a lower pair
 //! with `Cause::Regression` and an equal or higher pair with `Cause::Flipped`, both causes that withdraw alone. An
 //! unavailable read steps `Event::ReadFailed` at `sent_at`, a client regression withdraws with
@@ -209,6 +209,7 @@ impl<'c> Renewal<'c> {
     /// A naming answer renews the window from the pre-read serving-clock sample `sent_at`; `now_us` is the caller's
     /// turn time. `read` requires `tenancy.basis() == Some(Basis::Record)` to issue a shard read and step
     /// `tenancy`.
+    /// `read` returns `Ok(())` for a naming answer even when `Volume::authority_renewal` detects a latched device loss and rejects the renewal.
     ///
     /// # Errors
     ///

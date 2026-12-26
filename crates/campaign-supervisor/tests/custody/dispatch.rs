@@ -24,6 +24,7 @@ pub(crate) fn dispatch_cli_runs_and_reports_held_reservations() {
             .unwrap();
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("names no directory"));
         assert!(!case.path.join("rejected-state/attempts").exists());
     }
     let invalid_state = case.path.join("invalid-root-state");
@@ -39,6 +40,7 @@ pub(crate) fn dispatch_cli_runs_and_reports_held_reservations() {
         .unwrap();
     assert_eq!(invalid.status.code(), Some(2));
     assert!(invalid.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&invalid.stderr).contains("names no directory"));
     assert!(!invalid_state.exists());
     let admitted = admission_command(&case)
         .args(["--attempts", "1", "--set", "bytes=18446744073709551615"])

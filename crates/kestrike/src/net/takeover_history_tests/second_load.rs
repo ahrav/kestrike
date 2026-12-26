@@ -165,9 +165,8 @@ use crate::storage::record::{
     ExpectedHeader, ExtentPosition, HeaderMismatch, RecordIdentity, verify_header,
 };
 use crate::storage::warm_sim::{
-    PREFIX, SuffixRecord, block_unit, invalidation_of, whole_block_records,
+    SuffixRecord, block_unit, invalidation_of, prefix, whole_block_records,
 };
-use crate::storage::{DELTA_REPLAY_PLANT, DeltaReplayPlant};
 
 /// The object C fills: no object of tenure A's cut.
 const FILLED: u8 = 51;
@@ -248,13 +247,6 @@ fn covers(ranges: &[(u64, u64)], (start, end): (u64, u64)) -> bool {
 /// C's takeover and C's tenure once its bootstrap ended, as [`attached_from`] runs them, with
 /// `Fault::CorruptSuccess` armed on the bootstrap's read of device unit `unit`: the device answers that read with
 /// success and with every byte changed, and the media keep the unit's bytes.
-///
-/// # Panics
-///
-/// When C's takeover is refused, when a read of the bootstrap that meets `unit` starts elsewhere or is not one
-/// unit long, when the device refuses the fault, when the bootstrap is still initializing after 2,000 rounds, when
-/// other than one read was armed with the fault, and when the unit's bytes on the media differ behind the bootstrap
-/// from those ahead of it.
 fn attached_under_a_corrupt_read<'w>(
     world: &mut World,
     ground: (&'w Grounds, &'w Pools<'w>),
@@ -283,8 +275,8 @@ fn attached_under_a_corrupt_read<'w>(
     let ended = !serving.owner.readiness().initializing();
     assert!(ended, "premise: C's bootstrap finished");
     assert_eq!(
-        armed, 1,
-        "premise: one read of C's bootstrap was armed with the fault"
+        armed, 2,
+        "premise: the read of C's bootstrap and its second read of the failed unit were armed with the fault"
     );
     let kept = world.unit(unit) == at_rest;
     assert!(kept, "premise: the media keep unit {unit}'s bytes");
@@ -432,17 +424,18 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
     // member carried over from the report.
     let mut accounted = crate::storage::RecoveryReport::default().warm;
     (accounted.failed_units, accounted.first_damage) = (1, Some(damage));
+    accounted.second_reads = 1;
     accounted.installed = (cut.len() - lost.len()) as u64;
     accounted.cold_root = report.cold_root;
     assert_eq!(
         report, accounted,
         "{arm:?}: C's loss record holds the one failed unit, as its damage the header mismatch at the magic word \
-         that the unit's bytes on the media give under the fault, one entry installed for each object the load \
-         did not lose, and no other count and no cause"
+         that the unit's bytes on the media give under the fault, the one second read of that unit, one entry \
+         installed for each object the load did not lose, and no other count and no cause"
     );
     // The allocator counts units from the pool's first, behind the volume's metadata prefix.
     let free: Vec<u8> = (world.objects.iter().map(|object| object.n))
-        .filter(|&n| units_free(serving.storage, (u64::from(world.units(n).1) - PREFIX, 1)))
+        .filter(|&n| units_free(serving.storage, (u64::from(world.units(n).1) - prefix(), 1)))
         .collect();
     assert_eq!(
         free, lost,
@@ -454,7 +447,7 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
         ..suffix_bounds()
     };
     assert!(
-        serving.open_suffix_under(&world.records, bounds),
+        serving.open_suffix_under_refused_bounds(&world.records, bounds),
         "premise: C's suffix opens"
     );
     let asked = if let Arm::NoFill(asked) = arm {
@@ -802,7 +795,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
     // the filled object's.
     let installed = cut.len() - gone.len() + usize::from(arm == Arm::Kept);
     world.designate_fresh();
-    serve_taken(&mut world, d_host(), |_, serving, load| {
+    serve_taken(&mut world, d_host(), |world, serving, load| {
         let report = serving.owner.recovery_report().warm;
         let loss = (
             report.failed_units,
@@ -841,7 +834,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         // entry ahead of that, so the count of omitted entries tells the two apart where the object's absent slot
         // and its free payload unit do not.
         if let Some((object, freed)) = excluded {
-            let free = |unit: u32| units_free(serving.storage, (u64::from(unit) - PREFIX, 1));
+            let free = |unit: u32| units_free(serving.storage, (u64::from(unit) - prefix(), 1));
             let filled = unit_of(serving, FILLED);
             // Each object that the insert supersedes, beside its payload unit, the unit D holds it on and whether
             // D's allocator lists that payload unit free. The insert's own unit is the filled object's to hold.
@@ -889,14 +882,21 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         (unlost.suffix_tails, unlost.installed) = (tails, installed as u64);
         unlost.slot_superseded = superseded.len() as u64;
         unlost.cold_root = report.cold_root;
+        let slot_from = crate::failover::records::FIRST_SLOT_UNIT * IO_UNIT as u64;
+        let loaded: Vec<&(u64, u64)> = (ranges.iter())
+            .filter(|range| range.0 >= slot_from)
+            .collect();
+        let distinct: std::collections::BTreeSet<&(u64, u64)> = loaded.iter().copied().collect();
+        unlost.second_reads = (loaded.len() - distinct.len()) as u32;
         assert_eq!(
             report, unlost,
-            "{arm:?}: beside the one unflushed tail, the entries that the insert of `Kept` supersedes and the \
-             {installed} entries installed D's loss record holds no count and no cause: no entry omitted, none \
+            "{arm:?}: beside the one unflushed tail, the entries that the insert of `Kept` supersedes, the \
+             {installed} entries installed and the reads of the slot and of the suffix that D's device \
+             delivered a second time, D's loss record holds no count and no cause: no entry omitted, none \
              withheld and no refusal's cause"
         );
         assert_eq!(
-            serving.owner.certified().unwrap_or_default(),
+            serving.raised(),
             certified,
             "{arm:?}: D's load raises the arm's certified ends, in `Removed` and in `Kept` C's suffix through the \
              block of the removal and in the other arms none"
@@ -911,7 +911,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         );
         let slot = Some((u64::from(held), 1));
         // The allocator counts units from the pool's first, behind the volume's metadata prefix.
-        let extent = (u64::from(held) - PREFIX, 1);
+        let extent = (u64::from(held) - prefix(), 1);
         assert_eq!(
             extent_of(serving, holder),
             slot,
@@ -923,15 +923,15 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
             !units_free(serving.storage, extent),
             "{arm:?}: D's allocator holds unit {held}, object {asked}'s payload unit, ahead of the GET"
         );
-        let id = serving.send(object_key(asked));
+        let mut get = serving.ask(asked, &[first(asked)]);
         // The owner's counts and the device's capture are sampled behind the client's admission of the GET, so what
         // they hold from here through `finish` falls between that admission and the end of the round in which the
         // client has its outcome.
         let foreign = serving.owner.report().false_positives;
         let looked = serving.owner.lookups();
         let admitted = serving.control.capture().events.len();
-        let (outcome, bytes, _) = serving.finish(id);
-        ends(asked, outcome, &bytes);
+        let ended = serving.finish(world, &mut get);
+        ends(asked, ended.outcome, &get.bytes);
         let foreign = serving.owner.report().false_positives - foreign;
         let looked = serving.owner.lookups() - looked;
         // The owner's registration enters one protected interval for each lookup that reaches its pin, and none for
@@ -988,28 +988,6 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         );
     });
     asked
-}
-
-/// The message of the failure that `run` ends in while the replay's planted defect `plant` is armed on this thread,
-/// where every warm load of this harness replays; a `run` that returns gives the message that it passed. The plant
-/// is cleared when `run` ends, by its failure as by its return.
-///
-/// # Panics
-///
-/// When the panic of `run` carries no message.
-fn failure_under(plant: DeltaReplayPlant, run: impl FnOnce()) -> String {
-    struct Cleared;
-    impl Drop for Cleared {
-        fn drop(&mut self) {
-            DELTA_REPLAY_PLANT.with(|cell| cell.set(None));
-        }
-    }
-    refusal(|| {
-        let _cleared = Cleared;
-        DELTA_REPLAY_PLANT.with(|cell| cell.set(Some(plant)));
-        run();
-        panic!("the history passes under the replay's plant {plant:?}");
-    })
 }
 
 /// A second load installs an entry that the first load of the same checkpoint lost, over a payload unit that the

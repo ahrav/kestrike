@@ -194,31 +194,27 @@ fn hex(digits: &str) -> Vec<u8> {
         .collect()
 }
 
-/// `launcher` writes the checkout's `scripts/tool.sh` and a workflow file of one `STABLE` pin under the
-/// row's top, and under `standin` a rustup that names [`HOST`] and the pinned toolchain, a rustc that
+/// `launcher` writes the checkout's `scripts/tool.sh` and a workflow file of one `STABLE` pin under
+/// `top` of `root`, and under `standin` a rustup that names [`HOST`] and the pinned toolchain, a rustc that
 /// exits 0, and a Cargo that links [`BINARY`] at `<target dir>/<host>/debug/kestrike-tools`, its last
 /// argument being the target directory.
-fn launcher(root: &Root) {
+pub(crate) fn launcher(root: &Path) {
     let tool = fs::read(checkout().join("scripts/tool.sh")).expect("the launcher reads");
-    write(&root.0.join("top/scripts/tool.sh"), &tool, 0o644);
+    write(&root.join("top/scripts/tool.sh"), &tool, 0o644);
     let workflow = b"env:\n  STABLE: \"1.99.0\"\n";
     write(
-        &root.0.join("top/.github/workflows/agent-checks.yml"),
+        &root.join("top/.github/workflows/agent-checks.yml"),
         workflow,
         0o644,
     );
-    let cargo = root.0.join("standin/toolchain/cargo");
+    let cargo = root.join("standin/toolchain/cargo");
     let rustup = format!(
         "#!/bin/sh\ncase \"$1\" in\nshow) echo 'Default host: {HOST}' ;;\n\
          toolchain) echo '1.99.0-{HOST}' ;;\nwhich) echo '{}' ;;\n*) exit 1 ;;\nesac\n",
         cargo.display()
     );
-    write(&root.0.join("standin/rustup"), rustup.as_bytes(), 0o755);
-    write(
-        &root.0.join("standin/toolchain/rustc"),
-        b"#!/bin/sh\n",
-        0o755,
-    );
+    write(&root.join("standin/rustup"), rustup.as_bytes(), 0o755);
+    write(&root.join("standin/toolchain/rustc"), b"#!/bin/sh\n", 0o755);
     let build = format!(
         "#!/bin/sh\nfor last; do :; done\n/usr/bin/mkdir -p \"$last/{HOST}/debug\" &&\n\
          exec /usr/bin/ln -sf '{BINARY}' \"$last/{HOST}/debug/kestrike-tools\"\n"
@@ -245,7 +241,11 @@ fn committed(root: &Root) {
         ],
     ] {
         let mut git = Command::new("/usr/bin/git");
-        git.arg("-C").arg(&top).args(args).env_clear();
+        crate::git_support::unmaintained(&mut git)
+            .arg("-C")
+            .arg(&top)
+            .args(args)
+            .env_clear();
         for (name, value) in members(at(head(), "git")).iter() {
             git.env(name.to_str().expect("UTF-8"), utf8(value));
         }
@@ -394,7 +394,7 @@ fn observed(row: &Object) -> Object {
     if *at(row, "git") == Value::Bool(true) {
         committed(&root);
     }
-    launcher(&root);
+    launcher(&root.0);
     let before = listed(&root);
     let ran = started(row, &root);
     let after = listed(&root);

@@ -13,7 +13,8 @@
 //! any workload in the zone, and any page failure make the view `Unlisted`, never a view with instances
 //! missing, so under LOST-NEEDS-TWO-CLASSES every host the directory has
 //! not retired reads `Unknown`. A zone other than the listing's is
-//! `Unlisted` before any request.
+//! `Unlisted` before any request. When a read returns `Unlisted`, the
+//! adapter holds its first failure as a `Refusal` (`Instances::refused`).
 //!
 use std::collections::BTreeMap;
 
@@ -24,7 +25,7 @@ use kestrike::failover::zone_loop::sources::InstanceSource;
 
 use crate::client::Client;
 use crate::clock::{Clock, SystemClock};
-use crate::ec2::pages::{Describe, ZoneListing};
+use crate::ec2::pages::{Describe, Refusal, ZoneListing};
 use crate::ec2::xml::Element;
 use crate::wire::Wire;
 
@@ -46,6 +47,8 @@ const ZONE_INSTANCES: Describe = Describe {
 pub struct Instances<W, C = SystemClock> {
     client: Client<W, C>,
     listing: ZoneListing,
+    /// When a read returns `Unlisted`, `refused` holds its first failure until the next read starts.
+    refused: Option<Refusal>,
 }
 
 impl<W: Wire, C: Clock> Instances<W, C> {
@@ -54,14 +57,20 @@ impl<W: Wire, C: Clock> Instances<W, C> {
     /// The check reads names only; it does not show that the account has
     /// the zone.
     pub fn new(client: Client<W, C>, listing: ZoneListing) -> Option<Self> {
-        listing
-            .served_by(&client)
-            .then_some(Self { client, listing })
+        listing.served_by(&client).then_some(Self {
+            client,
+            listing,
+            refused: None,
+        })
     }
-}
 
-impl<W: Wire, C: Clock> InstanceSource for Instances<W, C> {
-    fn instances(&mut self, zone: Zone) -> Result<Vec<Instance>, Unlisted> {
+    /// `refused()` returns the first failure from the last `InstanceSource::instances` call if that call returned
+    /// `Unlisted`, and `None` otherwise.
+    pub fn refused(&self) -> Option<&Refusal> {
+        self.refused.as_ref()
+    }
+
+    fn zone_listing(&mut self, zone: Zone) -> Result<Vec<Instance>, Refusal> {
         self.listing.check(zone)?;
         let deadline = self.client.deadline_from_now();
         let mut listed = Vec::new();
@@ -78,6 +87,16 @@ impl<W: Wire, C: Clock> InstanceSource for Instances<W, C> {
                 }
             })?;
         Ok(listed)
+    }
+}
+
+impl<W: Wire, C: Clock> InstanceSource for Instances<W, C> {
+    fn instances(&mut self, zone: Zone) -> Result<Vec<Instance>, Unlisted> {
+        self.refused = None;
+        self.zone_listing(zone).map_err(|refusal| {
+            self.refused = Some(refusal);
+            Unlisted
+        })
     }
 }
 

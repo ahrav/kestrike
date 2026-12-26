@@ -21,8 +21,12 @@ test = false
 bench = false
 
 # The cache crate is the whole dependency list. The tests start `cargo`,
-# `cc`, `c++`, `nm` and `readelf` as child processes and link no crate. They
-# load the library from a C and from a C++ program and read the source of
-# the crate's root.
+# `cc`, `c++`, `nm` and `readelf` as child processes, load the library from
+# a C and from a C++ program and read the source of the crate's root. The
+# `load` target links no crate. The `header` target links the cache crate,
+# and through it the native layer, for the four constants of the engine's
+# fetch ladder, which it holds the header's numbers to.
+# The `c_client` target links it for the validator of a buffer arena, which
+# it holds the C program's figure of the arena's backing pages to.
 [dependencies]
 kestrike = { path = "../kestrike" }

@@ -112,7 +112,6 @@ pub(super) enum Hiding {
     /// A statement macro of the block, whose expansion can declare or
     /// import a function of the name.
     MacroInput,
-    /// A block constant, which a `cfg` can remove.
     Gated,
     /// Rebinding the module can change which helper the path identifies.
     Rebound,
@@ -233,6 +232,7 @@ pub(super) struct File {
     /// The scan treats matching library macro names as potentially
     /// shadowed.
     pub(super) macros: BTreeSet<String>,
+    pub(super) type_params: BTreeSet<String>,
     /// The labels of the out-of-line modules a block declares where a macro
     /// of an enclosing block can declare constants: the expansion can
     /// declare constants of each such module.

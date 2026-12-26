@@ -3,7 +3,8 @@
 //! the device's `iommu_group` link still names the group the guard holds. A
 //! link retargeted to another group, removed or made non-numeric during the
 //! status request refuses the guard at the step `group`, with the group
-//! device named `<group>` or `noiommu-<group>`.
+//! device named `<group>` or `noiommu-<group>`. And what a host reads of
+//! a function's own protection by an IOMMU from that name.
 
 use std::cell::Cell;
 use std::fs::{self, File};
@@ -217,4 +218,119 @@ fn a_guard_whose_device_left_its_group_during_the_status_request_is_refused() {
             );
         }
     }
+}
+
+/// What a row's host shows of the fixture volume's controller: the driver
+/// its `driver` link names, `None` for no link; whether its IOMMU class
+/// lists a unit; whether the device's `iommu_group` link stands; and the
+/// prefixes of the group devices sysfs names.
+type Shown = (Option<&'static str>, bool, bool, &'static [&'static str]);
+
+/// What [`Host::under_iommu`] reads of the fixture volume's controller on a
+/// host that shows `driver` at its `driver` link, whose IOMMU class lists a
+/// unit where `unit` says so, with the device's `iommu_group` link standing
+/// where `linked` says so and a group device in sysfs for each prefix of
+/// `named`.
+///
+/// [`Host::under_iommu`]: super::super::host::Host::under_iommu
+fn protection(driver: Option<&str>, unit: bool, linked: bool, named: &[&str]) -> Option<bool> {
+    let fixture = Fixture::new(4096);
+    let pci = fixture.host.pci(BDF);
+    fs::remove_file(pci.join("driver")).unwrap();
+    if let Some(driver) = driver {
+        let drivers = fixture.host.sys.join("bus/pci/drivers");
+        symlink(drivers.join(driver), pci.join("driver")).unwrap();
+    }
+    assert_eq!(
+        fixture.host.driver_link(BDF),
+        Some(driver.map(str::to_owned)),
+        "the premise: the function's driver link reads as the row says"
+    );
+    if unit {
+        fs::create_dir(fixture.host.sys.join("class/iommu/dmar0")).unwrap();
+    }
+    let group = group_of(BDF);
+    for prefix in named {
+        fixture.file(&format!("sys/class/vfio/{prefix}{group}/dev"), "1:3\n");
+    }
+    if !linked {
+        fs::remove_file(pci.join("iommu_group")).unwrap();
+    }
+    fixture.host.under_iommu(BDF)
+}
+
+/// A function reads as under an IOMMU by its own driver and its own group
+/// alone: where it stands on `vfio-pci`, the kernel's IOMMU class lists a
+/// unit and sysfs names the function's group device `<group>`. A unit that
+/// stands for another device shows nothing of a function whose group
+/// device is `noiommu-<group>`, which reads as under none. A group that
+/// cannot be read, or whose device sysfs names in neither form or in both,
+/// reads as unknown. A class that lists no unit reads as under none,
+/// whatever the group device's name. A
+/// function on another driver than `vfio-pci`, or on none, reads as
+/// unknown beside a unit and a group device named `<group>`: another
+/// member of the group can give the group that device.
+///
+/// The case rejects a reading by the IOMMU class alone: it takes a
+/// function in a no-IOMMU group for one under an IOMMU wherever the kernel
+/// lists a unit for any device, and reads an unknown group the same way.
+/// The row with no unit and a group device named `<group>` rejects a
+/// reading by the group device's name alone.
+/// Its last two rows reject a reading by the class and the group alone,
+/// which takes a function that stands on no VFIO driver for one under an
+/// IOMMU.
+#[test]
+fn a_function_reads_as_under_an_iommu_by_its_own_group_alone() {
+    let vfio = Some("vfio-pci");
+    let rows: [(&str, Shown, Option<bool>); 9] = [
+        (
+            "a unit, and the function's group device named <group>",
+            (vfio, true, true, &[""]),
+            Some(true),
+        ),
+        (
+            "a unit for another device, and the function's group device named noiommu-<group>",
+            (vfio, true, true, &["noiommu-"]),
+            Some(false),
+        ),
+        (
+            "a unit, and no group device named",
+            (vfio, true, true, &[]),
+            None,
+        ),
+        (
+            "a unit, and the group device named in both forms",
+            (vfio, true, true, &["", "noiommu-"]),
+            None,
+        ),
+        (
+            "a unit, and no group link",
+            (vfio, true, false, &[""]),
+            None,
+        ),
+        (
+            "no unit, and the function's group device named noiommu-<group>",
+            (vfio, false, true, &["noiommu-"]),
+            Some(false),
+        ),
+        (
+            "no unit, and the function's group device named <group>",
+            (vfio, false, true, &[""]),
+            Some(false),
+        ),
+        (
+            "a unit and a group device named <group>, and the function on another driver",
+            (Some("nvme"), true, true, &[""]),
+            None,
+        ),
+        (
+            "a unit and a group device named <group>, and the function on no driver",
+            (None, true, true, &[""]),
+            None,
+        ),
+    ];
+    let read = rows.map(|(row, (driver, unit, linked, named), _)| {
+        (row, protection(driver, unit, linked, named))
+    });
+    assert_eq!(read, rows.map(|(row, _, protected)| (row, protected)));
 }

@@ -11,6 +11,10 @@
 //!   no link followed, sets a regular file there to 0600 through that descriptor and reads the mode back,
 //!   and renames only behind a mode that reads 0600; where it cannot, the write ends with that error ahead
 //!   of the rename, and nothing is published.
+//! - STAGED-PRIVATE: the staging file has mode 0600 before its first byte and before any name links it.
+//!   The shared body sets the mode through the descriptor that created the unnamed file and reads it back.
+//!   If the write stops after linking, the staging file retains mode 0600 so its owner can open it for
+//!   the sweep's proof.
 //!
 //! The module compiles where the form has a caller, which its declaration in the parent module states.
 
@@ -69,11 +73,14 @@ impl Mappings {
     /// leaves it where its look or its unlink fails. Where the directory's file system refuses the rename's flag (`EINVAL` on one
     /// without `RENAME_NOREPLACE`), the write ends with that error, the name linking nothing and the staging
     /// file unlinked by the same cleanup.
+    ///
+    /// Before writing, `create_bytes` propagates errors from setting or reading the staging file's mode. It
+    /// returns `PermissionDenied` if the mode differs from 0600.
     pub(crate) fn create_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
         let directory = HeldDirectory::open(parent)?;
-        let file = Self::published_in(&directory, name, bytes, false, None, left_standing)?;
+        let file = Self::published_in(&directory, name, bytes, true, None, left_standing)?;
         let installed = directory.links(name, &file);
         let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
             directory.readable()
@@ -89,7 +96,7 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
     ) -> io::Result<()> {
-        let file = Self::published_in(directory, name, bytes, false, None, left_standing)?;
+        let file = Self::published_in(directory, name, bytes, true, None, left_standing)?;
         let installed = directory.links(name, &file);
         Self::confirmed(installed, Self::sync_in(directory))
     }

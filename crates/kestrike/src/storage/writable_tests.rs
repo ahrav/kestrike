@@ -123,7 +123,22 @@ pub(crate) fn try_reserve_at<'s, 'a>(
     metadata: usize,
     body: usize,
 ) -> Option<WritableFill<'s, 'a, TestPlatform>> {
-    let version = crate::storage::CacheVersion(0);
+    try_reserve_version(
+        storage,
+        key,
+        crate::storage::CacheVersion(0),
+        metadata,
+        body,
+    )
+}
+
+pub(crate) fn try_reserve_version<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    key: &Key,
+    version: crate::storage::CacheVersion,
+    metadata: usize,
+    body: usize,
+) -> Option<WritableFill<'s, 'a, TestPlatform>> {
     let attempt = storage
         .begin_fill(key, version, TRIES, &mut budget())
         .ok()?;
@@ -1428,19 +1443,26 @@ pub(super) fn wide(fills: usize, object_rights: usize) -> Storage<TestPlatform> 
 
 /// [`wide`] over a volume of `units` payload units.
 pub(super) fn wide_over(fills: usize, object_rights: usize, units: usize) -> Storage<TestPlatform> {
-    let fill_records = [fills];
-    let index = IndexConfig {
-        fills: &fill_records,
-        ..index_config(&[8], (1, 1), 1)
-    };
-    let config = StorageConfig {
+    wide_from(fills, &wide_config(object_rights, units))
+}
+
+pub(super) fn wide_config(object_rights: usize, units: usize) -> StorageConfig {
+    StorageConfig {
         body_cap: 3 * BUFFER as usize,
         metadata_cap: Some(64),
         object_rights,
         volume: crate::storage::test_volume(units * IO_UNIT, 8),
         ..storage_config(8)
+    }
+}
+
+pub(super) fn wide_from(fills: usize, config: &StorageConfig) -> Storage<TestPlatform> {
+    let fill_records = [fills];
+    let index = IndexConfig {
+        fills: &fill_records,
+        ..index_config(&[8], (1, 1), 1)
     };
-    let storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    let storage = storage_from(config, &index, TestPlatform::heap(PAGE));
     storage.platform.ticks(&[Some(1)]);
     storage
 }

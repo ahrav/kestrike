@@ -3,7 +3,8 @@ use super::fencer_tests::{commands, connected, fencer_of, shared_table, stop};
 use super::inputs::peers;
 use super::inputs_tests::inputs_of;
 use super::recover::{
-    Reached, Recovery, Role, Sources, Tenure, fresh_exit, recover, restart_exit, role,
+    Reached, Recovery, Role, Sources, Tenure, fresh_exit, fresh_rerun_status, held_status, recover,
+    restart_exit, role,
 };
 use super::{Exit, HostGate, Inputs, Refusal, Rerun};
 use crate::failover::admission::AdmissionError;
@@ -383,6 +384,22 @@ pub(super) fn recovered_on<'a>(
     serving: Box<dyn crate::storage::ServingClock>,
     (attempts, now_us): (&mut RecoveryStatus, u64),
 ) -> Recovery<'a, TestPlatform, Reserving> {
+    let (device, marks) = ((disk, arena, clock), (attempts, now_us));
+    recovered_through(role, (store, &mut client(store)), device, serving, marks)
+}
+
+/// Recovery sends store requests through `client`; `store` supplies the role's pair and selector.
+fn recovered_through<'a, S: crate::storage::store::Store>(
+    role: Role,
+    (store, client): (&Shared, &mut Client<S, MemLog>),
+    (disk, arena, clock): (
+        Reserving,
+        &'a BufferArena<TestPlatform>,
+        &'a dyn crate::storage::ServingClock,
+    ),
+    serving: Box<dyn crate::storage::ServingClock>,
+    (attempts, now_us): (&mut RecoveryStatus, u64),
+) -> Recovery<'a, TestPlatform, Reserving> {
     let log = fresh_tests::Log::default();
     let pair = role_pair(role, store);
     let mut local = match role {
@@ -396,7 +413,7 @@ pub(super) fn recovered_on<'a>(
         (role, reached_over(store)),
         (&inputs(), &[]),
         Sources {
-            client: &mut client(store),
+            client,
             local: &mut local,
             plane: &mut fresh_tests::plane(),
             refusals: &mut Refusals::default(),
@@ -652,6 +669,88 @@ fn each_restart_refusal_class_ends_in_one_exit_with_no_later_device_command() {
         }
         assert_eq!(shard_now(&store), record, "{row}: no bump");
     }
+}
+
+#[test]
+fn a_restart_over_a_chain_past_the_last_lsn_parks_with_no_bump_and_no_device_command() {
+    use crate::failover::restart::tests::{past_limit, writes};
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
+    let narrow = narrow_writer();
+    let store = store(shard_record(4), with_c());
+    let past = ending_at(shard_record(4), LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    let unwritten = writes(&store);
+    let registry = shared_table(vec![registrant(own(), 1, true)]);
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let (exit, device, class) = ended_with_class(recovered(
+        Role::Restart,
+        &store,
+        driver(&registry).0,
+        &arena,
+        &clock,
+    ));
+    assert_eq!(
+        exit,
+        Exit::Refused(Refusal::Restart(Check::PastLimit(past_limit(4))))
+    );
+    assert!(exit.parks(), "the process parks");
+    assert_eq!(
+        class,
+        Some((RecoveryCheck::Records, RecoveryNext::Stop)),
+        "the refusal's class"
+    );
+    assert_eq!(commands(&registry), [""; 0], "no device command");
+    assert!(matches!(device, Release::Unconnected));
+    assert_eq!(
+        writes(&store),
+        unwritten,
+        "no bump and no page write is sent"
+    );
+    assert_eq!(shard_now(&store), past, "the record is unchanged");
+
+    plant_chain(&store, &ending_at(shard_record(4), LSN_LIMIT + 1));
+    let next = tenure(recovered(
+        Role::Restart,
+        &store,
+        driver(&registry).0,
+        &arena,
+        &clock,
+    ));
+    assert_eq!(
+        (
+            next.authority.session().target().attempts,
+            shard_now(&store).attempts
+        ),
+        (5, 5),
+        "a chain that ends at the last LSN's successor bumps and acquires its tenure"
+    );
+
+    drop(narrow);
+    let store = self::store(shard_record(4), with_c());
+    plant_chain(&store, &past);
+    let registry = shared_table(vec![registrant(own(), 1, true)]);
+    let next = tenure(recovered(
+        Role::Restart,
+        &store,
+        driver(&registry).0,
+        &arena,
+        &clock,
+    ));
+    let bumped = shard_now(&store);
+    assert_eq!(
+        (next.authority.session().target().attempts, bumped.attempts),
+        (5, 5),
+        "this build bumps the same chain and acquires its tenure"
+    );
+    assert_eq!(
+        (bumped.version(), bumped.cut, bumped.ancestry),
+        (past.version(), past.cut, past.ancestry),
+        "the bump stores the chain in its wide version"
+    );
+    assert!(past.version() > 4, "premise: the chain is wide");
 }
 
 /// The lineage arm through the host fencer: Report #1 shows C's recorded pair holding while the record names this
@@ -1296,7 +1395,7 @@ fn a_fresh_sequence_that_unwinds_returns_the_table_that_owns_its_register() {
 
 /// Each seeded coverage page ends both sequences through `recover` in one exit: entries past the interval bound, a
 /// record that does not decode and a fence that is no activated session park as `Refused`, and a later tenure's
-/// session deposes. The fresh path at `E = 0` refuses after its bump with the retention released, and the restart at
+/// session deposes. The fresh path at `E = 0` refuses after its bump with nothing retained, and the restart at
 /// `E = 1`, over the same host-local records, refuses after its bump; each leaves the page as it was, issues no
 /// medium command after the refusal, and returns its driver.
 #[test]
@@ -1403,7 +1502,7 @@ fn each_coverage_page_refusal_ends_both_sequences_in_its_one_exit() {
              as the restart role the record names"
         );
         assert!(matches!(device, Release::Driver(_)));
-        assert!(!local.refused, "{parked:?}: the retention released");
+        assert!(!local.refused, "{parked:?}: nothing is retained");
         assert_eq!(fresh_tests::shard_now(&store).attempts, 1);
 
         let medium = registry.borrow().medium;
@@ -1511,10 +1610,6 @@ impl LocalRecords for Unreadable {
     fn retain_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
         unreachable!("the restart retains no refusal")
     }
-
-    fn release_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        unreachable!("the restart releases no refusal")
-    }
 }
 
 impl HoldSource for Unreadable {
@@ -1619,7 +1714,7 @@ fn a_restart_admits_the_attach_of_each_peer_it_is_given() {
 /// or entries do not decode and a `C_page` below the encoded empty page park, the latter also where the fresh path's
 /// record checks refuse it ahead of the bump, a restart's named checkpoint that the layout cannot hold parks with no
 /// recovery target, an unresolved page and a failed page read hold or rerun, and a fresh refusal whose retention
-/// release failed takes the exit of the refusal it wraps.
+/// failed takes the exit of the refusal it wraps.
 #[test]
 fn each_refusal_maps_to_the_one_exit_its_class_names() {
     let at = Target::of(&shard_record(4));
@@ -1673,6 +1768,7 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
             Some(at),
             held.clone(),
         ),
+        (Check::Unfenced, None, Some(at), held.clone()),
         (
             Check::Coverage(FenceRefused::Unresolved { page: 0 }),
             None,
@@ -1707,9 +1803,11 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         Check::Coverage(FenceRefused::Fence(absent)),
         Check::Coverage(FenceRefused::Fencing(page_cap)),
         Check::Named,
+        Check::PastLimit(crate::failover::restart::tests::past_limit(4)),
     ];
     for check in restart_parks {
-        let recovery = (!matches!(check, Check::Local(_) | Check::Named)).then_some(at);
+        let unbumped = matches!(check, Check::Local(_) | Check::Named | Check::PastLimit(_));
+        let recovery = (!unbumped).then_some(at);
         let refused = restart_seq::Refused {
             check: check.clone(),
             flip: None,
@@ -1749,28 +1847,32 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
             check: check.clone(),
             flip: None,
         };
-        assert_eq!(fresh_exit(&refused, volume), expected, "{check:?}");
+        assert_eq!(fresh_exit(&refused, shard(), volume), expected, "{check:?}");
     }
     // A retirement request comes first, before any wrapper is followed, including a retention that failed after an
     // unknown bump.
     let own = Target { attempts: 1, ..at };
+    let late = [
+        fresh::Check::Write(crate::failover::restart::Failed(None)),
+        fresh::Check::Confirm(StoreError::Codec(CodecError::Length)),
+        fresh::Check::Named,
+    ];
     let retiring = [
         fresh::Check::Register(crate::failover::restart::Failed(None)),
         wrapped(fresh::Check::Bump(StoreError::Unknown)),
         wrapped(fresh::Check::Fence(malformed)),
-    ];
+    ]
+    .into_iter()
+    .chain(late.iter().cloned())
+    .chain(late.iter().cloned().map(wrapped));
     for check in retiring {
         let refused = fresh::Refused {
             check: check.clone(),
             flip: Some(own),
         };
-        let target = refused
-            .retirement(volume)
-            .expect("a retirement request")
-            .target;
         assert_eq!(
-            fresh_exit(&refused, volume),
-            Exit::Retire(target),
+            fresh_exit(&refused, shard(), volume),
+            Exit::Retire(own),
             "{check:?}"
         );
     }
@@ -1785,13 +1887,17 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         fresh::Check::PageCap,
         wrapped(fresh::Check::Fence(malformed)),
         wrapped(fresh::Check::Fencing(page_cap)),
+        fresh::Check::PastLimit(crate::failover::restart::tests::past_limit(0)),
+        wrapped(fresh::Check::PastLimit(
+            crate::failover::restart::tests::past_limit(0),
+        )),
     ];
     for check in fresh_parks {
         let refused = fresh::Refused {
             check: check.clone(),
             flip: None,
         };
-        let exit = fresh_exit(&refused, volume);
+        let exit = fresh_exit(&refused, shard(), volume);
         assert_eq!(
             exit,
             Exit::Refused(Refusal::Fresh(check.clone())),
@@ -1900,7 +2006,7 @@ fn a_reports_next_step_keeps_its_sequences_rule_where_the_host_parks_or_deposes(
             check: check.clone(),
             flip: None,
         };
-        let exit = fresh_exit(&refused, volume);
+        let exit = fresh_exit(&refused, shard(), volume);
         assert_eq!(
             next(RecoveryKind::Fresh, RecoveryRefusal::from(&refused)),
             Some(step),
@@ -2143,10 +2249,35 @@ fn marked(
     clock: &dyn crate::storage::ServingClock,
     status: &mut RecoveryStatus,
 ) -> (Ending, crate::failover::report::Recovery) {
+    let stores = (store, &mut client(store));
+    marked_through(role, stores, (disk, control), clock, status)
+}
+
+type Labels = (
+    Option<RecoveryKind>,
+    Option<crate::failover::report::RecoveryOutcome>,
+    Option<RecoveryCheck>,
+    Option<RecoveryNext>,
+    Option<crate::failover::report::StoreClass>,
+);
+
+fn recovery_labels(part: &crate::failover::report::Recovery) -> Labels {
+    (part.kind, part.outcome, part.check, part.next, part.store)
+}
+
+/// Recovery sends store requests through the client of `stores`.
+fn marked_through<S: crate::storage::store::Store>(
+    role: Role,
+    stores: (&Shared, &mut Client<S, MemLog>),
+    (disk, control): (Reserving, SimControl),
+    clock: &dyn crate::storage::ServingClock,
+    status: &mut RecoveryStatus,
+) -> (Ending, crate::failover::report::Recovery) {
     let arena = arena_with(16, 9);
     let serving = Box::new(ZeroClock);
     let marks = (&mut *status, STARTED_US);
-    let ending = match recovered_on(role, store, disk, &arena, clock, serving, marks) {
+    let device = (disk, &arena, clock);
+    let ending = match recovered_through(role, stores, device, serving, marks) {
         Recovery::Tenure(tenure) => Ending::Tenure(tenure.target()),
         Recovery::Ended(ended) => {
             if let Release::Outstanding(table) = ended.device {
@@ -2449,7 +2580,8 @@ fn a_volume_whose_record_names_another_shard_reads_retired_for_every_host() {
 /// control, `next` `stop`; one whose coverage fence refuses a malformed page behind its acknowledged bump parks with
 /// no request and reads the clean twin's, `next` `restart`. Each row fires once on the entry the report contract
 /// carries for its state, built here from those values, since no production code seals that entry: the request's
-/// park publishes its label with no entry, and a refusal that reruns publishes nothing behind `Starting`. The next
+/// park publishes its label with no entry, and a refusal that reruns hands its entry over in its final status
+/// (`fresh_rerun_status`), which no build takes into a host agent. The next
 /// incarnation behind a parked one carries the label `retire` on its own entry. The acquisitions here run over
 /// stores of their own, so two of them stand in for that incarnation and none continues the parked one's records:
 /// with the recovery part of one that acquired its tenure, which requests nothing, and with that of one whose
@@ -2465,7 +2597,7 @@ fn a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_ref
     use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
     use crate::failover::report::{Ended, Phase, RecordedRole, Recovery as Part, VolumeEntry};
     use crate::failover::report::{RecoveryOutcome, StoreClass};
-    let labels = |part: &Part| (part.kind, part.outcome, part.check, part.next, part.store);
+    let labels = recovery_labels;
     let plain = || fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
     let clock = Ticking::default();
     let mut status = RecoveryStatus::NO_ATTEMPT;
@@ -2601,6 +2733,149 @@ fn a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_ref
         0,
         "the narrow cap, one report short of the window"
     );
+}
+
+/// On shard write `at`, `Some(refusal)` yields `Outcome::NotCommitted(refusal)`; `None` enables watermark-log
+/// failure before `inner.write`.
+struct Unconfirmed {
+    inner: Shared,
+    at: usize,
+    refusal: Option<crate::storage::store::Refusal>,
+    fail: std::rc::Rc<std::cell::Cell<bool>>,
+    shard_writes: usize,
+}
+
+impl crate::storage::store::Store for Unconfirmed {
+    fn read(
+        &mut self,
+        key: &Key,
+    ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
+        self.inner.read(key)
+    }
+
+    fn write(
+        &mut self,
+        key: &Key,
+        write: &crate::storage::store::Write,
+    ) -> crate::storage::store::Outcome {
+        self.shard_writes += usize::from(matches!(key, Key::Shard(_)));
+        if matches!(key, Key::Shard(_)) && self.shard_writes == self.at {
+            match self.refusal {
+                Some(refusal) => return crate::storage::store::Outcome::NotCommitted(refusal),
+                None => self.fail.set(true),
+            }
+        }
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+}
+
+#[test]
+fn a_fresh_confirm_the_store_refuses_reruns_toward_the_restart_under_no_report_row_and_a_restart_held_on_that_refusal_hands_over_a_status_for_an_unsent_bump_alone()
+ {
+    use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries, report_rows_firing};
+    use crate::failover::report::{RecoveryOutcome, StoreClass};
+    use crate::storage::store::Refusal as Refused;
+    let fixed = inputs();
+    let key = (
+        fixed.holder(),
+        fixed.shard(),
+        crate::host::link::tests::run(2),
+    );
+    let read_us = STARTED_US + AGE_US;
+    let (counted, _) = entry_rows();
+    assert!(counted.iter().any(|id| id == "fresh-refused"));
+    let rows = [
+        (Some(Refused::Denied), StoreClass::Refused),
+        (Some(Refused::Rejected), StoreClass::Refused),
+        (Some(Refused::Unsent), StoreClass::Refused),
+        (None, StoreClass::Log),
+    ];
+    for (refusal, class) in rows {
+        let created = ShardRecord {
+            spare: None,
+            ..fresh_tests::shard_record(0)
+        };
+        let store = fresh_tests::store(created, fresh_tests::volume_record());
+        let registry = shared_table(Vec::new());
+        let incarnation = |role: Role, at: usize| {
+            let log = MemLog::default();
+            let wire = Unconfirmed {
+                inner: store.clone(),
+                at,
+                refusal,
+                fail: log.fail.clone(),
+                shard_writes: 0,
+            };
+            let mut client = Client::open(wire, log).unwrap();
+            let (disk, control) = fresh_driver(&registry);
+            let driving = super::fencer_tests::Driving::new(&control, []);
+            let mut status = RecoveryStatus::NO_ATTEMPT;
+            let stores = (&store, &mut client);
+            let (ending, _) = marked_through(role, stores, (disk, control), &driving, &mut status);
+            (ending, status)
+        };
+        let (ending, status) = incarnation(Role::Fresh, 2);
+        let rerun = Exit::Rerun(Rerun::Unactivated);
+        assert_eq!(ending, Ending::Exit(rerun.clone()), "{refusal:?}");
+        assert_eq!(
+            recovery_labels(&status.recovery(read_us)),
+            (
+                Some(RecoveryKind::Fresh),
+                Some(RecoveryOutcome::Refused),
+                Some(RecoveryCheck::Confirm),
+                Some(RecoveryNext::Restart),
+                Some(class),
+            ),
+            "{refusal:?}"
+        );
+        assert_eq!(shard_now(&store).attempts, 1, "{refusal:?}");
+        let handed = fresh_rerun_status(key, &rerun, &status, read_us);
+        let entry = handed.and_then(|status| status.entry);
+        let entry = entry.unwrap_or_else(|| panic!("{refusal:?}: the rerun's final status"));
+        let (firing, _) = report_rows_firing(entry);
+        let fired: Vec<_> = (firing.iter())
+            .filter(|(id, _)| counted.contains(id))
+            .collect();
+        assert!(
+            fired.is_empty(),
+            "{refusal:?}: the rows that fire on the final status's entry: {fired:?}"
+        );
+        let Some(refusal) = refusal else {
+            continue;
+        };
+        let (ending, status) = incarnation(Role::Restart, 1);
+        let held = Exit::Held {
+            recovery: Target::of(&fresh_tests::shard_record(1)),
+        };
+        assert_eq!(ending, Ending::Exit(held.clone()), "{refusal:?}");
+        assert_eq!(
+            recovery_labels(&status.recovery(read_us)),
+            (
+                Some(RecoveryKind::Restart),
+                Some(RecoveryOutcome::Refused),
+                Some(RecoveryCheck::Bump),
+                Some(RecoveryNext::Hold),
+                Some(StoreClass::Refused),
+            ),
+            "{refusal:?}"
+        );
+        let handed = held_status(key, &held, &status, read_us);
+        let entry = handed.and_then(|status| status.entry);
+        match refusal {
+            Refused::Unsent => {
+                let entry = entry.expect("the final status of a restart held on an unsent bump");
+                assert_eq!(fired_on_entries("hold-store", &[entry]), 1);
+            }
+            _ => assert_eq!(
+                entry, None,
+                "{refusal:?}: a restart held on a denied or rejected bump hands over no final status"
+            ),
+        }
+    }
 }
 
 /// A serving clock whose drop unwinds, as an end with no tenure drops the clock that no authority took and as the

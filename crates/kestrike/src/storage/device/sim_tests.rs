@@ -2531,6 +2531,13 @@ fn a_write_held_when_the_next_attach_starts_never_lands_on_the_media_it_reads() 
             stopped,
             "reset {reset}: the earlier device reports a stop only behind the reattach that dropped its queue"
         );
+        if !reset {
+            assert_eq!(
+                tokens(&pick(&mut disk, 1).0),
+                [1],
+                "control: the earlier device returns its write before the buffer is released"
+            );
+        }
         stop(&mut next, &next_control);
         drop(buffer);
         drop((disk, control, next, next_control));
@@ -2778,7 +2785,7 @@ fn a_substitute_withdraws_each_named_device_s_admission_of_the_medium() {
 }
 
 #[test]
-#[should_panic(expected = "every device over the substituted medium is named")]
+#[should_panic(expected = "one strong reference for the caller and one for each named device")]
 fn a_substitute_refuses_a_medium_with_a_device_it_does_not_name() {
     use super::sim::{media, sim_over, substitute};
     let config = config(1, Mode::Direct);
@@ -2929,6 +2936,22 @@ fn drained_reads_true_only_after_a_pick_that_took_every_open_posted_completion()
     assert!(
         disk.drained(),
         "behind a pick that read false, a pick that took the admitted completion reads true"
+    );
+    submit(&mut disk, Operation::Read, 5, block(5), &held[0]).unwrap();
+    control.tick(1);
+    control.unwind_next(Some(super::sim::Unwind::Pushed));
+    let mut out = Vec::with_capacity(2);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        disk.pick_completions(&mut CompletionSink::new(&mut out, 2));
+    }));
+    assert_eq!(
+        (unwound.is_err(), out.len(), out[0].token),
+        (true, 1, token(5)),
+        "premise: the pick took the one open completion and then unwound"
+    );
+    assert!(
+        !disk.drained(),
+        "behind a pick that read true, a pick that unwound behind its pushes reads false"
     );
     assert_eq!(control.outstanding(), 0);
     drop((buffers, held));

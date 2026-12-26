@@ -9,10 +9,10 @@ use std::time::Duration;
 use super::super::cases::tabled;
 use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::device::identify_tests::SERIAL;
-use crate::storage::device::spdk::attach_tests::{configure, script};
+use crate::storage::device::spdk::attach_tests::{CONFIG, configure, configure_with, script};
 use crate::storage::device::spdk::connect;
-use crate::storage::device::spdk::disk::{SpdkAttachError, SpdkDisk, attached};
-use crate::storage::device::spdk::disk_tests::{SCRIPT, Scripted};
+use crate::storage::device::spdk::disk::{SpdkAttachError, SpdkConfig, SpdkDisk, attached};
+use crate::storage::device::spdk::disk_tests::{Call, SCRIPT, Scripted, calls};
 use crate::storage::device::spdk::hardware_tests::{Refused, arena_on, masks, readied};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{Disk, PoolKind};
@@ -39,6 +39,8 @@ fn scripted(
     script(bdf, SERIAL, 9);
     move |registration| configure(bdf, registration)
 }
+
+type Attached = Result<SpdkDisk<'static, Scripted>, SpdkAttachError>;
 
 /// An attach that fails and leaves nothing attached.
 fn refuses<'l>(_: &mut ArenaRegistration<'_>) -> Result<SpdkDisk<'l, Scripted>, SpdkAttachError> {
@@ -155,9 +157,52 @@ fn an_attach_whose_rollback_detach_is_refused_parks_in_the_hold_with_its_lease_c
                 })));
                 drop(readied(attach, registration, Refused::Stops(WITHIN)));
             });
-            let kept =
-                format!("{failure}\nkestrike: the refused attach kept the controller attached");
+            let kept = format!(
+                "{failure}\nkestrike: the refused attach kept the controller attached behind a refused detach"
+            );
             assert_eq!(held.recv_timeout(DEADLINE / 4), Ok(kept));
+            assert!(attached().contains(KEPT));
+        },
+    );
+}
+
+#[test]
+fn an_attach_whose_rollback_leaves_its_stop_unproven_parks_in_the_hold_with_its_lease_counted() {
+    in_child(
+        "an_attach_whose_rollback_leaves_its_stop_unproven_parks_in_the_hold_with_its_lease_counted",
+        || {
+            const KEPT: &str = "0000:ab:12.0";
+            let failure = format!("attach: {}", SpdkAttachError::Capture);
+            let (holding, held) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let registration = registration_tests::registered(&env, &arena);
+                SCRIPT.take();
+                script(KEPT, SERIAL, 9);
+                SCRIPT.with_borrow_mut(|script| {
+                    script.namespace_data = None;
+                    script.registers.extend(std::iter::repeat_n(masks(), 4096));
+                });
+                let attach = |registration: &mut ArenaRegistration<'_>| -> Attached {
+                    let brief = SpdkConfig {
+                        timeout_admin_us: 1,
+                        ..CONFIG
+                    };
+                    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+                    configure_with(KEPT, registration, brief, limits)
+                };
+                let parking = holding.clone();
+                connect::HELD.set(Some(Box::new(move |why: &str| {
+                    let detached = calls().contains(&Call::Detach);
+                    parking.send(Some((why.to_owned(), detached))).unwrap();
+                })));
+                drop(readied(attach, registration, Refused::Stops(WITHIN)));
+                holding.send(None).unwrap();
+            });
+            let kept = format!(
+                "{failure}\nkestrike: the refused attach kept the controller attached with its stop unproven"
+            );
+            assert_eq!(held.recv_timeout(DEADLINE / 4), Ok(Some((kept, false))));
             assert!(attached().contains(KEPT));
         },
     );

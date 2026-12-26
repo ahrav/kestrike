@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-alarm-rows-no-judged-scenario-expects-second",
+  "kind": "contract-change",
+  "changed": "The invariant of fleet-alarm-rows-no-judged-scenario-expects in verification/obligations.json counts forty-one of the catalog's seventy-two rows where it counted forty of seventy-one, and its written list gains shard-recovering behind stale-serving, in catalog order. The list is UNJUDGED of fleet/alarm_tests.rs, which holds the row since the catalog gained it; no fleet scenario and no stated set changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-alarm-rows-no-judged-scenario-expects",
+    "reason": "The record's case compares the computed list with UNJUDGED name by name, so the invariant's count and list follow the catalog's new row. shard-recovering is on no stated expected set, and its positive control stands with the alarm catalog's own evaluator."
+  }
+}

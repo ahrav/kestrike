@@ -213,8 +213,9 @@ use crate::oracle::{
     CutId, Hypothesis, KeyId, MAX_KEYS, NEVER_SERVED, Outcome as Answer, Recorder, Script, Tenure,
     Verdict, check, preserved,
 };
+use crate::storage::checkpoint::tests::open_loaded;
 use crate::storage::checkpoint::{
-    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, open_suffix, publish,
+    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixLimits, publish,
 };
 use crate::storage::owner_fixture::{last_sample, units_free};
 use crate::storage::page_coverage::{Coverage, Entry, Fencing, Interval, page_of};
@@ -269,7 +270,7 @@ const BOUNDS: SuffixBounds = SuffixBounds {
         uncertified: 16,
     },
     step: 8,
-    margin: 1,
+    margin: 5,
 };
 
 /// The hypothesis the judgment's captured and activate rows cite: the warm
@@ -525,9 +526,14 @@ fn armed(world: &mut Mixed<'_, '_, '_>, layout: Layout) -> u64 {
     let records = restart_tests::store(
         ShardRecord {
             generation: target.generation,
+            active: tenure.active(),
             ..restart_tests::shard_record(target.attempts)
         },
-        VolumeRecord { layout, ..with_c() },
+        VolumeRecord {
+            volume: tenure.active(),
+            layout,
+            ..with_c()
+        },
     );
     let mut host = client(&records);
     let read = host
@@ -923,16 +929,17 @@ fn publish_attempted(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 
 pub(super) fn open_tenure_suffix(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let storage = world.storage();
+    let ends = (world.scene.owner.certified()).expect("the owner's attach committed");
     let warm = warm_state(world);
     let read = warm.read.take().expect("the shard record");
-    let ends: &[(u64, u64)] = &[];
-    let opened = open_suffix(
+    let opened = open_loaded(
         &mut warm.host,
         &mut warm.possible,
         (read, warm.own),
-        (storage, ends),
+        (storage, &ends),
         BOUNDS,
-    );
+    )
+    .0;
     let Ok((read, opened)) = opened else {
         return premised(world, false, SUFFIX_OPENED);
     };

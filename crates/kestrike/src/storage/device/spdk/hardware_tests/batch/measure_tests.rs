@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -703,7 +704,7 @@ fn the_custody_mark_goes_by_the_held_directory_where_another_took_the_state_path
     );
     if !exact_child::is_child(id) {
         for early in ["1", "0"] {
-            let child = ExactChild::spawn(id, &[("KESTRIKE_ALLOW_NO_IOMMU", early)]);
+            let child = ExactChild::spawn(id, &[("KESTRIKE_ALLOW_NO_IOMMU", OsStr::new(early))]);
             let outcome = child
                 .unwrap()
                 .finish(Instant::now() + Duration::from_secs(60));

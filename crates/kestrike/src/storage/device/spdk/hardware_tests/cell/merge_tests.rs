@@ -94,6 +94,7 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
         opens: Vec::new(),
         peaks: Vec::new(),
         drained: Vec::new(),
+        written: Vec::new(),
         restart_wait_us: None,
         busy: Vec::new(),
         cut: None,
@@ -178,7 +179,7 @@ struct Pair {
     units: [Scratch; 2],
     held: [std::path::PathBuf; 2],
     records: [Value; 2],
-    quiet: Option<std::sync::MutexGuard<'static, u32>>,
+    quiet: Option<super::binding::Quiet>,
 }
 
 impl Pair {
@@ -1987,8 +1988,8 @@ fn merge_started(
     units: [&Path; 2],
     said: &Path,
     (out, limited): (Option<std::fs::File>, bool),
-) -> (Option<i32>, String) {
-    use std::os::unix::process::CommandExt;
+) -> (Result<i32, Option<i32>>, String) {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::process::Command;
     let joined = units.map(|unit| unit.to_str().unwrap()).join(":");
     let words = [
@@ -2039,7 +2040,8 @@ fn merge_started(
     let ran = super::units_tests::ran_within("the merge", command, false, limit);
     drop(out);
     let (status, _) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
-    (status.code(), std::fs::read_to_string(said).unwrap())
+    let ending = status.code().ok_or(status.signal());
+    (ending, std::fs::read_to_string(said).unwrap())
 }
 
 #[test]
@@ -2079,7 +2081,7 @@ fn a_merge_started_with_an_unwritable_standard_output_is_refused_and_one_started
     let before = entries();
     let reading = std::fs::File::open("/dev/null").unwrap();
     let (exit, said) = merge_started(run, units, &at("refused"), (Some(reading), false));
-    assert_eq!(exit, Some(2), "{said}");
+    assert_eq!(exit, Ok(2), "{said}");
     let named = said.starts_with("merge: standard output is not open for writing\n");
     assert!(named, "{said}");
     assert_eq!(read(run, RECORD).as_ref(), Some(&earlier));
@@ -2088,12 +2090,17 @@ fn a_merge_started_with_an_unwritable_standard_output_is_refused_and_one_started
 
     let reading = std::fs::File::open("/dev/null").unwrap();
     let (exit, said) = merge_started(run, units, &at("limited"), (Some(reading), true));
-    assert_eq!((exit, said.as_str()), (Some(2), ""));
+    let limited = if cfg!(kestrike_tsan) {
+        Err(Some(libc::SIGXFSZ))
+    } else {
+        Ok(2)
+    };
+    assert_eq!((exit, said.as_str()), (limited, ""));
     assert_eq!(read(run, RECORD), Some(earlier));
     assert_eq!(entries(), before);
 
     let (exit, said) = merge_started(run, units, &at("closed"), (None, false));
-    assert_eq!(exit, Some(0), "{said}");
+    assert_eq!(exit, Ok(0), "{said}");
     let (_, exit, refusal) = stored().unwrap();
     assert_eq!((exit, refusal), (json!(0), Value::Null));
     assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(MERGED));
@@ -2106,7 +2113,7 @@ fn a_merge_started_with_an_unwritable_standard_output_is_refused_and_one_started
     let printed = at("printed");
     let writing = std::fs::File::create_new(&printed).unwrap();
     let (exit, said) = merge_started(run, units, &at("merged"), (Some(writing), false));
-    assert_eq!(exit, Some(0), "{said}");
+    assert_eq!(exit, Ok(0), "{said}");
     let printed = std::fs::read_to_string(&printed).unwrap();
     let mut lines = printed.lines();
     let line = lines.find_map(|line| line.strip_prefix("RECORD ")).unwrap();
@@ -2750,7 +2757,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 38] = [
+const RECORD_KEYS: [&str; 39] = [
     "form",
     "run",
     "cycle",
@@ -2776,6 +2783,7 @@ const RECORD_KEYS: [&str; 38] = [
     "hugepages",
     "opens",
     "gets_reported_from_draining",
+    "payload_writes",
     "restart_wait_us",
     "cut",
     "teardown",
@@ -2857,16 +2865,18 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         unit_refused(&pair, 1, named);
     }
     let counts = "gets_reported_from_draining";
-    let unwritten: [fn(&mut Value); 4] = [
+    let unwritten: [fn(&mut Value); 6] = [
         |record| record["other"] = 1.into(),
         |record| record["unsynced"] = Value::Null,
         |record| record["gets_reported_from_draining"]["open"] = json!({"hit": 0, "other": 0}),
         |record| record["gets_reported_from_draining"]["load"]["late"] = 0.into(),
+        |record| record["payload_writes"]["open"] = json!({"commands": 0, "members": 0}),
+        |record| record["payload_writes"]["load"]["late"] = 0.into(),
     ];
     for change in unwritten {
         unit_refused(&recorded(1, change), 1, other);
     }
-    let typed: [(&str, Value); 29] = [
+    let typed: [(&str, Value); 32] = [
         ("rustc", 1.into()),
         ("load_source", Value::Null),
         ("load_start", 1.into()),
@@ -2887,6 +2897,9 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         (counts, json!([])),
         (counts, json!({})),
         (counts, json!({"load": {"hit": 0}})),
+        ("payload_writes", json!([])),
+        ("payload_writes", json!({"load": {"commands": 0}})),
+        ("payload_writes", Value::Null),
         ("cut", 1.into()),
         ("limit", json!({})),
         ("restart_wait_us", "0".into()),

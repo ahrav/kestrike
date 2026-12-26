@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use super::inputs::{Base, Inputs};
-use super::ops::Drained;
+use super::ops::{Drained, Written};
 use super::owner::{Cpus, Cut, FORM};
 use super::phases::{Busy, PHASES, Ran};
 
@@ -81,6 +81,20 @@ pub(crate) fn identity(inputs: &Base, serial: &str, namespace: &str) -> String {
         "namespace": namespace,
     });
     format!("{value}\n")
+}
+
+pub(crate) fn same_volume(held: &[u8], line: &str) -> bool {
+    let parsed = |text: &str| serde_json::from_str::<Value>(text).ok();
+    let stood = std::str::from_utf8(held).ok().and_then(parsed);
+    let (Some(mut stood), Some(ours)) = (stood, parsed(line)) else {
+        return false;
+    };
+    let canonical = format!("{stood}\n").as_bytes() == held;
+    let Some(named) = stood.get_mut("namespace").filter(|name| name.is_string()) else {
+        return false;
+    };
+    *named = ours["namespace"].clone();
+    canonical && stood == ours
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,6 +228,13 @@ fn ended_with(
             (phase.to_owned(), counts)
         })
         .collect();
+    let written: serde_json::Map<String, Value> = (PHASES.iter())
+        .map(|&phase| {
+            let counts = ran.map_or(Written::default(), |ran| ran.written_in(phase));
+            let counts = json!({"commands": counts.commands, "members": counts.members});
+            (phase.to_owned(), counts)
+        })
+        .collect();
     let judged: Option<Unjudged> = verdict.and_then(Result::err);
     let limit_reached = provenance.limit_reached || judged.as_ref().is_some_and(|cut| cut.late);
     let record = json!({
@@ -245,6 +266,7 @@ fn ended_with(
         "hugepages": provenance.hugepages,
         "opens": opens,
         "gets_reported_from_draining": drained,
+        "payload_writes": written,
         "restart_wait_us": ran.and_then(|ran| ran.restart_wait_us),
         "cut": cut.as_deref().map(clipped),
         "teardown": provenance.teardown.as_deref().map(clipped),

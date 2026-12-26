@@ -55,7 +55,7 @@ use crate::storage::grace::{
     ERA_FIRST, INACTIVE, PassCursor, Sequential, Strength, bump, pin, releasable, unpin,
 };
 use crate::storage::word::{
-    self, ANCHORED, FLAGS, INCARNATION, MARKER, POLICY, REF, STATE, SlotState, VISITED,
+    self, ANCHORED, FLAGS, INCARNATION, MARKER, POLICY, REF, STATE, SlotState, VISITED, WRITE_MARKS,
 };
 
 const NONE: u64 = 0;
@@ -297,10 +297,10 @@ fn release_anchor_word(slot_word: &AtomicU64, sighted: u64) -> usize {
 /// `incarnation` over the free word the previous incarnation leaves.
 fn reuse_word(slot_word: &AtomicU64, incarnation: u32) {
     let previous = slot_word.fetch_and(
-        !(FLAGS | VISITED | STATE | POLICY | MARKER),
+        !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS),
         Ordering::Relaxed,
     );
-    let free = previous & !(FLAGS | VISITED | STATE | POLICY | MARKER);
+    let free = previous & !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS);
     check!(free & !INCARNATION == 0, c"a returned word carries a count");
     check!(
         slot_word

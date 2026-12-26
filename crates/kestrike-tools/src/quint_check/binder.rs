@@ -12,7 +12,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use super::dispatch::{Family, Module, read_model};
+use super::dispatch::{Family, Module};
 use super::{
     Case, CaseFields, Command, DISPATCH, Declaration, Expected, InputTexts, Refusal, Settings,
     Trace, Traces, forms,
@@ -629,7 +629,7 @@ pub(crate) fn trace_case(recipe: &[&str]) -> String {
 }
 
 fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
-    let model = forms::mutate(case, read_model(&forms::pure_joined(source, MODEL))?)?;
+    let model = forms::mutate(case, super::coverage::read(source, MODEL)?)?;
     Ok(vec![
         (MODEL.into(), model),
         ("case.qnt".into(), instance(case)?),

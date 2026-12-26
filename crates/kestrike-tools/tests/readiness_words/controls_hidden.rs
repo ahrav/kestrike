@@ -1,11 +1,12 @@
 //! The Markdown reader reports the offending line and form when a visibility or delimiter check
 //! fails.
 
-use super::controls::{NONE, Tree, VEILED, failed_on, row_on, within, without};
+use super::controls::{NONE, Tree, VEILED, VEILED_WHOLE, failed_on, row_on, within, without};
 use super::cuts::Cut;
 use super::markdown::{
-    ADDRESS, BEHIND, BOM, CARRIED, CELLS, DEEP, DEFINITION, DIAGRAM, DIVIDED, HTML, IMAGE, INDENT,
-    INFO, LEFT, LONG, MATH, OPENER, REOPENED, SEPARATOR, TICK, TITLE, UNPAIRED,
+    ADDRESS, BEHIND, BOM, CARRIED, CELLS, CODED, DEEP, DEFINITION, DIAGRAM, DIVIDED, HTML, IMAGE,
+    INDENT, INFO, LEFT, LONG, MATH, OPENER, REFERENCE, REOPENED, SEPARATOR, SWALLOWED, TICK, TITLE,
+    UNPAIRED,
 };
 use super::read::{Form, Row, read_file};
 use super::{table, top};
@@ -58,7 +59,7 @@ fn outcome_rows(rows: &[Row]) -> Vec<&Row> {
 /// offending line and form on each rewrite.
 #[test]
 fn a_committed_row_fails_on_a_runbook_that_keeps_its_sentence_in_an_attribute_or_a_link_s_title() {
-    let committed = read_file(&top().join(ACTIVATION)).expect("the runbook reads");
+    let committed = read_file(&top(), ACTIVATION.as_ref()).expect("the runbook reads");
     let table = table("RB-activation").unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
     let rows = outcome_rows(table.rows());
     for case in [
@@ -135,6 +136,12 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
             HTML,
         ),
         ("instruction.md", "Shown. <?x The gate holds. ?>\n", 1, HTML),
+        (
+            "anchor.md",
+            "<a id=\"the-gate\"></a> The gate holds.\n",
+            1,
+            HTML,
+        ),
         (
             "address.md",
             "See <https://a.example/The gate holds.>\n",
@@ -247,6 +254,75 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
             1,
             BOM,
         ),
+        ("entity.md", "The gate holds. &amp; more\n", 1, REFERENCE),
+        (
+            "entity-decimal.md",
+            "| a |\n| - |\n| The gate holds. &#38; |\n",
+            3,
+            REFERENCE,
+        ),
+        (
+            "entity-hex.md",
+            "See [The gate holds. &#x26;](#a)\n",
+            1,
+            REFERENCE,
+        ),
+        (
+            "geojson.md",
+            "```geojson\n{\"note\": \"The gate holds.\"}\n```\n",
+            1,
+            DIAGRAM,
+        ),
+        (
+            "topojson.md",
+            "~~~TopoJSON\nThe gate holds.\n~~~\n",
+            1,
+            DIAGRAM,
+        ),
+        ("stl.md", "```stl x\nThe gate holds.\n```\n", 1, DIAGRAM),
+        ("math.md", "``` math\nThe gate holds.\n```\n", 1, DIAGRAM),
+        (
+            "behind-fence.md",
+            "```text\ncode\n```\n<span title=\"The gate holds.\"></span>\n",
+            4,
+            HTML,
+        ),
+        (
+            "fed-row.md",
+            "| a | b |\n| - | - |\n\x0c| x | The gate holds. |\n",
+            3,
+            CELLS,
+        ),
+        (
+            "tabbed-row.md",
+            "| a | b |\n| - | - |\n \x0b| x | The gate holds. |\n",
+            3,
+            CELLS,
+        ),
+        (
+            "fed-rule.md",
+            "Outcome\n-\x0c\nThe gate opens. | The gate holds.\n",
+            3,
+            CELLS,
+        ),
+        (
+            "tabbed-rule.md",
+            "Outcome\n \x0b--\nThe gate opens. | The gate holds.\n",
+            3,
+            CELLS,
+        ),
+        (
+            "fed-quote.md",
+            "> Outcome\n> -\x0c\n> The gate opens. | The gate holds.\n",
+            3,
+            CELLS,
+        ),
+        (
+            "narrowed.md",
+            "| a | b |\n| - | - |\n| - |\n| x | The gate holds. |\n",
+            4,
+            CELLS,
+        ),
     ] {
         refused(&tree, name, text, MARK, line, form);
     }
@@ -308,6 +384,78 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
             "quoted-item.md",
             "Shown.\n2. > See [the\n   > end](needle) bad needle ok\n",
             3,
+            CARRIED,
+        ),
+        (
+            "autolinked.md",
+            "http://a.example/[x](needle) bad needle ok\n",
+            1,
+            SWALLOWED,
+        ),
+        (
+            "autolinked-www.md",
+            "See www.a.example/[the step](needle) bad needle ok\n",
+            1,
+            SWALLOWED,
+        ),
+        (
+            "autolinked-round.md",
+            "See (ftp://a.example/)[x](needle) bad needle ok\n",
+            1,
+            SWALLOWED,
+        ),
+        (
+            "nested-quote.md",
+            "- See [the\n    > step](needle) bad needle ok\n",
+            2,
+            CARRIED,
+        ),
+        (
+            "deep-quotes.md",
+            "    > See [the\n    > end](needle) bad needle ok\n",
+            2,
+            CARRIED,
+        ),
+        (
+            "ruled-quote-item.md",
+            "> =\n> 2. > See [the\n>    > end](needle) bad needle ok\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "ruled-item.md",
+            "=\n2. > See [the\n   > end](needle) bad needle ok\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "arrow.md",
+            "-> See [the\n > end](needle) bad needle ok\n",
+            2,
+            CARRIED,
+        ),
+        (
+            "bare-quote.md",
+            "> - >\nSee [the\n> end](needle) bad needle ok\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "bare-quotes.md",
+            "> 1. > >\nSee [the\n> end](needle) bad needle ok\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "inner-moved.md",
+            "> - item\n>\n>   > See [the\n> > end](needle) bad needle ok\n",
+            4,
+            CARRIED,
+        ),
+        (
+            "inner-third.md",
+            "> > - item\n> >\n> >   > See [the\n> > > end](needle) bad needle ok\n",
+            4,
             CARRIED,
         ),
         (
@@ -373,6 +521,30 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
         ),
         ("opened.md", "See [x](a\\\\[the-gate-holds) d.\n", 1, OPENER),
         (
+            "opened-plain.md",
+            "See [x](a[the-gate-holds) d.\n",
+            1,
+            OPENER,
+        ),
+        (
+            "reopened-next.md",
+            "See [a [b](c) [d]\ne](the-gate-holds)\n",
+            2,
+            REOPENED,
+        ),
+        (
+            "carried-twice.md",
+            "a [b [c\n===\nd] e](the-gate-holds)\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "body.md",
+            "| a | b |\n| - | - |\n| c | See [the\nstep](the-gate-holds) | d\n",
+            4,
+            CARRIED,
+        ),
+        (
             "underlined-lazy.md",
             "> See [the\nstep, which a quote's\n===\nparagraph keeps\n> to its end](the-gate-holds).\n",
             5,
@@ -427,6 +599,42 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
             CARRIED,
         ),
         (
+            "titled-in-item.md",
+            "> - > # Title\nSee [the\n> step](the-gate-holds).\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "hashtag-coded.md",
+            ">     #tag\nSee [the\n> end](the-gate-holds).\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "lone-hash.md",
+            "> #\nSee [the\n> step](the-gate-holds).\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "hash-tabbed.md",
+            "> #\tTitle [the\n> end](the-gate-holds).\n",
+            2,
+            CARRIED,
+        ),
+        (
+            "broken.md",
+            "> ***\nSee [the\n> end](the-gate-holds).\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "broken-spaced.md",
+            "> _ _ _\nSee [the\n> end](the-gate-holds).\n",
+            3,
+            CARRIED,
+        ),
+        (
             "header.md",
             "See [the\na](the-gate-holds) | b\n--- | ---\n",
             2,
@@ -451,6 +659,119 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
     ] {
         refused(&tree, name, text, COMMAND, line, MATH);
     }
+}
+
+#[test]
+fn a_link_on_a_line_that_a_page_can_read_as_indented_code_refuses_its_document() {
+    let tree = Tree::new();
+    for (name, text, line) in [
+        ("coded.md", "Intro.\n\n    See [x](the-gate-holds).\n", 3),
+        (
+            "coded-quote.md",
+            "> Intro.\n>\n>     See [x](the-gate-holds).\n",
+            3,
+        ),
+        (
+            "coded-item.md",
+            "- Item.\n\n      See [x](the-gate-holds).\n",
+            3,
+        ),
+        ("coded-mark.md", "-     See [x](the-gate-holds).\n", 1),
+        ("coded-tab.md", "Intro.\n\n\tSee [x](the-gate-holds).\n", 3),
+        (
+            "coded-second.md",
+            "Intro.\n2. item\n\n      See [x](the-gate-holds).\n",
+            4,
+        ),
+        (
+            "coded-chain.md",
+            "Intro.\n2. - item\n\n     See [x](the-gate-holds).\n",
+            4,
+        ),
+        (
+            "coded-break.md",
+            "- - -\n\n    See [x](the-gate-holds).\n",
+            3,
+        ),
+        ("coded-empty.md", "- \n\n     See [x](the-gate-holds).\n", 3),
+        ("coded-dash.md", "-foo\n\n    See [x](the-gate-holds).\n", 3),
+        (
+            "coded-second-line.md",
+            "Intro.\n\n    code\n    See [x](the-gate-holds).\n",
+            4,
+        ),
+        (
+            "coded-fenced.md",
+            "Intro.\n```text\ncode\n```\n    See [x](the-gate-holds).\n",
+            5,
+        ),
+        (
+            "coded-left.md",
+            "- Item.\n\nOut.\n\n     See [x](the-gate-holds).\n",
+            5,
+        ),
+        (
+            "coded-requote.md",
+            "> - Item.\n\n>     See [x](the-gate-holds).\n",
+            3,
+        ),
+        (
+            "coded-fence.md",
+            "- Item.\n\n```text\ncode\n```\n\n     See [x](the-gate-holds).\n",
+            7,
+        ),
+        (
+            "coded-table.md",
+            "| a | b |\n| - | - |\n| c | d |\n    See [x](the-gate-holds).\n",
+            4,
+        ),
+        (
+            "coded-break-item.md",
+            "- * **\n        See [x](the-gate-holds).\n",
+            2,
+        ),
+        (
+            "coded-break-nested.md",
+            "- a\n    - * **\n            See [x](the-gate-holds).\n",
+            3,
+        ),
+        (
+            "coded-heading.md",
+            "> # Title\n>     See [x](the-gate-holds).\n",
+            2,
+        ),
+        (
+            "coded-marked.md",
+            "Intro.\n>     See [x](the-gate-holds).\n",
+            2,
+        ),
+        (
+            "coded-inner.md",
+            "Intro.\n- >     See [x](the-gate-holds).\n",
+            2,
+        ),
+        (
+            "coded-inner-item.md",
+            "- > 2. item\n\n       See [x](the-gate-holds).\n",
+            3,
+        ),
+        (
+            "coded-lazy.md",
+            "10. Item.\nlazy\n    -     See [x](the-gate-holds).\n",
+            3,
+        ),
+        (
+            "coded-lazy-quote.md",
+            "10. Item.\nlazy\n    >     See [x](the-gate-holds).\n",
+            3,
+        ),
+    ] {
+        refused(&tree, name, text, ANCHORED, line, CODED);
+    }
+    let below = "Intro.\n\n    See [the\nstep](the-gate-holds).\n";
+    refused(&tree, "coded-below.md", below, ANCHORED, 4, CARRIED);
+    let span = "Intro.\n\n    `[x](the-gate-holds)` and [y] (z).\n";
+    read(&tree, "coded-span.md", span, ANCHORED);
 }
 
 /// A TeX command, which a page draws as a fraction between dollar signs and shows as written in
@@ -510,6 +831,34 @@ fn a_mark_that_a_page_shows_is_read_beside_the_forms_the_reader_refuses() {
             "| a | b |\n| - | - |\n| x \\\\| y | The gate holds. |\n",
         ),
         ("after.md", "See [a](#a) and `The gate holds.`\n"),
+        (
+            "entity-span.md",
+            "The gate holds. `&amp;` and `&#38;` and `&#x26;`\n",
+        ),
+        (
+            "ampersand.md",
+            "The gate holds. a & b, R&D and \\&amp; stay; &#; and &#x; too\n",
+        ),
+        (
+            "quoted-tables.md",
+            "> | a |\n> | - |\n> | x |\n>\n> | a | b |\n> | - | - |\n> | x | The gate holds. |\n",
+        ),
+        (
+            "quoted-fed-tables.md",
+            "> a\n> -\x0c\n> x\n>\n> | a | b |\n> | - | - |\n> | x | The gate holds. |\n",
+        ),
+        (
+            "fed-end.md",
+            "| a | b |\n| - | - |\n| x | The gate holds. |\x0c\n",
+        ),
+        (
+            "fed-cell.md",
+            "| a | b |\n| - | - |\n\x0cx | The gate holds.\n",
+        ),
+        (
+            "underline.md",
+            "Outcome\n-\nThe gate opens. | The gate holds.\n",
+        ),
     ] {
         read(&tree, name, text, MARK);
     }
@@ -558,6 +907,18 @@ fn a_span_or_a_fence_that_a_page_pairs_otherwise_than_the_reader_refuses_its_doc
         (
             "behind.md",
             format!("`a`ftp://a.example/` {hidden} `\n"),
+            1,
+            ADDRESS,
+        ),
+        (
+            "mailto.md",
+            format!("mailto:a@b.example` {hidden} `\n"),
+            1,
+            ADDRESS,
+        ),
+        (
+            "xmpp.md",
+            format!("xmpp:a@b.example/c` {hidden} `\n"),
             1,
             ADDRESS,
         ),
@@ -684,6 +1045,96 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
             "[]",
         ),
         (
+            "address-link.md",
+            "See [a](http://a.example/x)[the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "address-apart.md",
+            "See http://a.example/ [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "address-span.md",
+            "See `http://a.example/`[the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "ruled-second.md",
+            "***\n2. > See [the\n   > step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "underlined-second.md",
+            "Title\n---\n2. > See [the\n   > step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "quoted-in-item.md",
+            "> - > x\nSee [the\n> step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "hashtag.md",
+            "> - > #tag\nSee [the\n> step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "numbered-hash.md",
+            "1# Read [the\nstep](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "bare-closed.md",
+            "a [b\n===\nc] [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "pairs.md",
+            "See [a](x()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()()the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "hashtag-first.md",
+            "#tag See [the\nstep](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "hashtag-second.md",
+            "See [the\n#tag step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "hashtag-quoted.md",
+            "> #tag See [the\n> step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "seven.md",
+            "> ####### x\nSee [the\n> step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "starred.md",
+            "> **\nSee [the\n> end](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "scored.md",
+            "> _ _\nSee [the\n> end](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "inner.md",
+            "> - item\n>\n>   > See [the\n>   > step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "inner-lazy.md",
+            "> > See [the\n> lazy\n> > step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
             "formfeed.md",
             "> See [the\n>\x0c\n> step](RB-x.md#the-gate-holds).\n",
             "[]",
@@ -706,6 +1157,61 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
         (
             "piped.md",
             "| a | b |\n| - | - |\n| x | [the step](RB-x.md\\|the-gate-holds) |\n",
+            "[]",
+        ),
+        (
+            "item-below.md",
+            "- Outer item.\n  - Inner item.\n\n    See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "first-item.md",
+            "1. Item.\n\n    See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "tenth.md",
+            "10. Item.\n\n    See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "quoted-tenth.md",
+            "> 10. Item.\n>\n>     See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "padded.md",
+            "-   Item.\n\n    See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "popped.md",
+            "1. One.\n10. Ten.\n\n    See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "nested-line.md",
+            "Intro.\n- 10. Item.\n\n      See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "interrupting.md",
+            "Intro.\n   - Item.\n\n     See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "fenced-item.md",
+            "1. Item.\n\n   ```text\n   code\n   ```\n\n   - Sub.\n\n     See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "deep-line.md",
+            "Intro\n      see [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "after-code.md",
+            "Intro.\n\n    code\nSee [the step](RB-x.md#the-gate-holds).\n",
             "[]",
         ),
         ("bar.md", "See [the step](RB-x.md|the-gate-holds).\n", "[]"),
@@ -874,6 +1380,13 @@ fn a_mark_in_parentheses_that_close_no_link_holds_its_place() {
         tree.row(&row_on("level.md", "[]", &within("y"))),
         &[&format!("key in \"y\": {VEILED}")],
     );
+    let escaped = format!("See [a](x{}the-gate-holds).\n", "\\(".repeat(33));
+    tree.write("escaped-deep.md", escaped.as_bytes());
+    failed_on(
+        "escaped-deep.md",
+        tree.row(&row_on("escaped-deep.md", "[]", &within(ANCHORED))),
+        &[&format!("key in {ANCHORED:?}: {VEILED}")],
+    );
     let text = "See ](the-gate-holds). See \\[name](the-gate-holds). See [a](the-gate-holds).\n";
     tree.write("three.md", text.as_bytes());
     let counted = |places: usize| format!(r#", "count": {{"{ANCHORED}": {places}}}"#);
@@ -891,6 +1404,7 @@ const DECISIONS: &str = "| Id | A | B | C | D |
 | `one` | a \\| b | c | The gate holds. | e |
 | `two` | `a \\| b` | c | d | |
 | `short` | a \\| b | c | d |
+| `even` | a \\\\| b | c | d | e |
 ";
 
 /// A `cells` cut splits a decision row where the Markdown reader splits it: a `|` behind a
@@ -905,9 +1419,11 @@ fn a_cells_cut_keeps_an_escaped_pipe_inside_its_cell() {
     let cell = |id: &str, cell: usize| format!(r#"[{{"cells": "{id}", "cell": {cell}}}]"#);
     for (region, equal) in [
         (cell("one", 3), "The gate holds."),
-        (cell("one", 1), r"a \\| b"),
-        (cell("two", 1), r"`a \\| b`"),
+        (cell("one", 1), "a | b"),
+        (cell("two", 1), "`a | b`"),
         (cell("two", 3), "d"),
+        (cell("even", 1), r"a \\| b"),
+        (cell("even", 4), "e"),
     ] {
         let keys = format!(r#", "equals": "{equal}""#);
         assert_eq!(
@@ -916,6 +1432,19 @@ fn a_cells_cut_keeps_an_escaped_pipe_inside_its_cell() {
             "{region}"
         );
     }
+    for id in ["one", "two"] {
+        let read = tree.row(&row_on("doc.md", &cell(id, 1), &within("a | b")));
+        assert_eq!(read, NONE, "{id}");
+        failed_on(
+            "doc.md",
+            tree.row(&row_on("doc.md", &cell(id, 1), &without("a | b"))),
+            &["key out \"a | b\": present in the region"],
+        );
+    }
+    tree.write("doc.rs", format!("/*\n{DECISIONS}*/\n").as_bytes());
+    let written = r#"[{"written": true}, {"cells": "one", "cell": 1}]"#;
+    let keys = r#", "equals": "a \\| b""#;
+    assert_eq!(tree.row(&row_on("doc.rs", written, keys)), NONE);
     failed_on(
         "doc.md",
         tree.row(&row_on("doc.md", &cell("two", 4), &within("d"))),
@@ -930,6 +1459,8 @@ fn a_cells_cut_keeps_an_escaped_pipe_inside_its_cell() {
 
 const MASKED: &str = "the region holds a literal's content, a link's destination or a fence's info \
                       string, which a member cut reads as no JSON";
+const SPELLED: &str = "the region of a Markdown document holds a backslash, which a member cut reads \
+                       as no JSON: a page shows an escape as the document spells it";
 const RECORD: &str = r##"{"a": "[n](#the-gate-holds)", "list": [{"id": "x", "b": "[n](#the-gate-holds)"}]}
 "##;
 
@@ -964,5 +1495,124 @@ fn a_member_cut_refuses_a_region_that_holds_a_link_s_destination() {
         "record.md",
         tree.row(&entries),
         &[&format!("each cut member [\"list\"]: {MASKED}")],
+    );
+}
+
+const ESCAPE: &str = r#"{"a": "caf\u00e9", "list": [{"id": "x", "b": "caf\u00e9"}]}
+"#;
+
+/// A page shows the six characters of `\u00e9` in `escape.md`, where a JSON parse gives one
+/// character.
+#[test]
+fn a_member_cut_refuses_a_markdown_region_that_holds_a_backslash() {
+    let tree = Tree::new();
+    tree.write("escape.md", ESCAPE.as_bytes());
+    tree.write("escape.json", ESCAPE.as_bytes());
+    let entries = |name: &str| {
+        format!(
+            r#"{{"case": "c", "document": "{name}", "each": ["list"], "ids": ["x"], "in": ["café"], "region": [{{"member": ["b"]}}]}}"#
+        )
+    };
+    for region in [
+        r#"[{"member": ["a"]}]"#,
+        r#"[{"line": "{"}, {"member": ["a"]}]"#,
+    ] {
+        for keys in [within("café"), r#", "equals": "café""#.to_owned()] {
+            failed_on(
+                "escape.md",
+                tree.row(&row_on("escape.md", region, &keys)),
+                &[&format!("cut member [\"a\"]: {SPELLED}")],
+            );
+            let read = tree.row(&row_on("escape.json", region, &keys));
+            assert_eq!(read, NONE, "{region} {keys}");
+        }
+    }
+    failed_on(
+        "escape.md",
+        tree.row(&entries("escape.md")),
+        &[&format!("each cut member [\"list\"]: {SPELLED}")],
+    );
+    assert_eq!(tree.row(&entries("escape.json")), NONE);
+}
+
+#[test]
+fn an_equals_key_fails_on_a_text_region_that_stands_veiled_whole() {
+    let tree = Tree::new();
+    tree.write("link.md", b"See [x](the-gate-holds).\n");
+    tree.write("literal.rs", b"const A: &str = \"The gate holds.\";\n");
+    let equals = |equal: &str| format!(r#", "equals": "{equal}""#);
+    for (name, region, equal) in [
+        (
+            "link.md",
+            r#"[{"after": "]("}, {"before": ")"}]"#,
+            "the-gate-holds",
+        ),
+        (
+            "literal.rs",
+            r#"[{"after": "= \""}, {"before": "\";"}]"#,
+            "The gate holds.",
+        ),
+    ] {
+        failed_on(
+            name,
+            tree.row(&row_on(name, region, &equals(equal))),
+            &[&format!("key equals \"{equal}\": {VEILED_WHOLE}")],
+        );
+    }
+    for (name, region, equal) in [
+        (
+            "link.md",
+            r#"[{"after": "See "}, {"before": "."}]"#,
+            "[x](the-gate-holds)",
+        ),
+        (
+            "literal.rs",
+            r#"[{"after": "= "}, {"before": ";"}]"#,
+            r#"\"The gate holds.\""#,
+        ),
+        (
+            "literal.rs",
+            r#"[{"written": true}, {"after": "= \""}, {"before": "\";"}]"#,
+            "The gate holds.",
+        ),
+        ("link.md", r#"[{"after": "See"}, {"before": "["}]"#, " "),
+    ] {
+        let read = tree.row(&row_on(name, region, &equals(equal)));
+        assert_eq!(read, NONE, "{name} {region}");
+    }
+}
+
+#[test]
+fn a_mark_veiled_then_held_then_veiled_holds_at_its_middle_place_alone() {
+    let tree = Tree::new();
+    tree.write("thrice.md", b"See [a](k-z) w k-z y [b](k-z)\n");
+    for (region, keys) in [
+        ("[]", r#", "count": {"k-z": 1}"#),
+        ("[]", r#", "order": ["w", "k-z", "y"]"#),
+        (r#"[{"after_last": "k-z"}]"#, r#", "starts": " y""#),
+        (r#"[{"after": "k-z"}]"#, r#", "starts": " y""#),
+        (r#"[{"before": "k-z"}]"#, r#", "ends": " w ""#),
+        (r#"[{"before": " y"}]"#, r#", "ends": "k-z""#),
+    ] {
+        let read = tree.row(&row_on("thrice.md", region, keys));
+        assert_eq!(read, NONE, "{region} {keys}");
+    }
+    failed_on(
+        "thrice.md",
+        tree.row(&row_on(
+            "thrice.md",
+            r#"[{"before": ")\n"}]"#,
+            r#", "ends": "k-z""#,
+        )),
+        &["key ends \"k-z\": the region is \"See [a](k-z) w k-z y [b](k-z\""],
+    );
+    failed_on(
+        "thrice.md",
+        tree.row(&row_on(
+            "thrice.md",
+            r#"[{"after": "See [a]("}]"#,
+            r#", "starts": "k-z""#,
+        )),
+        &["key starts \"k-z\": the region is \"k-z) w k-z y [b](k-z)\\n\""],
     );
 }

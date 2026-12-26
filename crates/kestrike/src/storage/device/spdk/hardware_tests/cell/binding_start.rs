@@ -280,6 +280,10 @@ pub(crate) fn run_written(slot: u32, unit: u32, count: u32) -> crate::storage::U
     crate::storage::UnitDone::Written { slot, unit }
 }
 
+pub(crate) fn payload_written(report: &crate::storage::VolumeReport) -> (u64, u64) {
+    (report.writes_submitted, report.writes_submitted)
+}
+
 macro_rules! forward_single_reach {
     () => {};
 }
@@ -716,6 +720,16 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     recorded_serial(state)
 }
 
+/// `attached_volume` returns `Ok(None)` for every mappings record that `recorded_serial` accepts.
+///
+/// # Errors
+///
+/// `attached_volume` returns `Err` for a missing mappings record and for a record that `recorded_serial` refuses.
+pub(crate) fn attached_volume(state: &Path) -> Result<Option<String>, String> {
+    recorded_serial(state)?.ok_or("the mappings record: none stands")?;
+    Ok(None)
+}
+
 fn parsed(text: &str) -> Result<Mappings, MappingsError> {
     use std::io::Write;
     let mut image = super::tools::anonymous(libc::MFD_CLOEXEC).map_err(MappingsError::Io)?;
@@ -871,8 +885,108 @@ fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
     Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
 }
 
-pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
-    bind::fixture::spawn_quiet()
+pub(crate) fn state_admitted(lock: &OwnerLock) -> Result<(), String> {
+    (lock.0.check_authority_directory()).map_err(|error| format!("{error:?}"))?;
+    match state_type(lock.0.state_dir()) {
+        Ok(kind) if !matches!(kind, libc::TMPFS_MAGIC | RAMFS_MAGIC) => Ok(()),
+        Ok(_) | Err(_) => Err("StateDirectory".to_owned()),
+    }
+}
+
+/// The kernel defines `RAMFS_MAGIC` in `include/uapi/linux/magic.h`.
+const RAMFS_MAGIC: libc::c_long = 0x8584_58f6;
+
+fn state_type(dir: &Path) -> io::Result<libc::c_long> {
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let held = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(dir)?;
+    #[cfg(test)]
+    if let Some((at, answer)) = TYPED.get() {
+        let meta = held.metadata()?;
+        if at == (meta.dev(), meta.ino()) {
+            return answer.map_err(io::Error::from_raw_os_error);
+        }
+    }
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `held` keeps its descriptor open across the call, and `found` is writable for one `statfs` record.
+    if unsafe { libc::fstatfs(held.as_raw_fd(), found.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `statfs` holds integers alone, so the zeroed record is initialized whatever the call wrote.
+    Ok(unsafe { found.assume_init() }.f_type)
+}
+
+#[cfg(test)]
+type Answer = ((u64, u64), Result<libc::c_long, i32>);
+
+#[cfg(test)]
+thread_local! {
+    static TYPED: Cell<Option<Answer>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn scratch_base(base: PathBuf) -> PathBuf {
+    base
+}
+
+#[cfg(test)]
+pub(crate) struct Roots(());
+
+#[cfg(test)]
+pub(crate) fn volatile_at(_root: PathBuf) -> Roots {
+    Roots(())
+}
+
+#[cfg(test)]
+pub(crate) struct Typed(());
+
+#[cfg(test)]
+impl Drop for Typed {
+    fn drop(&mut self) {
+        TYPED.set(None);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn typed_as(dir: &Path, answer: Result<libc::c_long, i32>) -> Typed {
+    let meta = fs::metadata(dir).unwrap();
+    TYPED.set(Some(((meta.dev(), meta.ino()), answer)));
+    Typed(())
+}
+
+/// [`spawn_quiet`] is the one constructor of a `Quiet`, so a borrow of one shows that its lender holds the spawn guard.
+pub(crate) struct Quiet {
+    _spawn_guard: MutexGuard<'static, u32>,
+}
+
+/// The returned `Quiet` holds the spawn guard until drop. Drop it before calling another function that acquires the guard.
+#[must_use = "the spawn guard ends where this value drops"]
+pub(crate) fn spawn_quiet() -> Quiet {
+    Quiet {
+        _spawn_guard: bind::fixture::spawn_quiet(),
+    }
+}
+
+/// The `Quiet` borrow keeps the spawn guard live throughout `command.spawn()`.
+pub(crate) fn spawned(
+    _quiet: &mut Quiet,
+    command: &mut std::process::Command,
+) -> io::Result<std::process::Child> {
+    command.spawn()
+}
+
+/// The `Quiet` borrow keeps the spawn guard live throughout `libc::unshare(flags)`.
+///
+/// # Safety
+///
+/// On success with `CLONE_FILES`, the calling thread uses a private descriptor table. The same descriptor number can then identify different open files on different threads. Owners and borrowers must use each descriptor in the table containing its entry; owners must close it in that table. The caller is responsible for the effect of every other flag in `flags` on the calling thread.
+#[cfg(test)]
+#[must_use = "a result other than 0 is a refused call"]
+pub(crate) unsafe fn unshared(_quiet: &mut Quiet, flags: libc::c_int) -> libc::c_int {
+    // SAFETY: The caller's contract covers the effect of `flags` on this thread.
+    unsafe { libc::unshare(flags) }
 }
 
 /// `serial_admitted` is the volume ID rule: the start form's measure command has the EBS kind alone.
@@ -1541,6 +1655,10 @@ impl Record {
         None
     }
 
+    pub(crate) fn of_one_host(&self) -> Option<Self> {
+        None
+    }
+
     pub(crate) fn restated(&self, serial: &str) -> Option<Self> {
         let _ = serial;
         None
@@ -1672,6 +1790,10 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
     None
 }
 
+pub(crate) fn gated_returned(_code: &str) -> bool {
+    false
+}
+
 pub(crate) enum Reach {}
 
 pub(crate) enum Records {}
@@ -1760,3 +1882,126 @@ pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
 }
 
 pub(crate) use crate::storage::recovery::session_at;
+
+#[cfg(test)]
+type Stepped = Result<(super::replace::Held, super::replace::Held), super::replace::Unsuperseded>;
+
+#[cfg(test)]
+fn shard_stepped(
+    lock: &bind::OwnerLock,
+    step: Option<(&str, super::replace::Admit<'_>)>,
+) -> Stepped {
+    use super::replace::Unsuperseded;
+    let given = (lock, step);
+    let lacking = match given.1 {
+        Some((volume, _)) => format!("this tree's store holds no successor step for {volume}"),
+        None => "this tree's store holds no single-reach record".to_owned(),
+    };
+    let stepped: Cell<Stepped> = Cell::new(Err(Unsuperseded::Refused(lacking)));
+    head_form! {
+        fn stepped_over(
+            lock: &bind::OwnerLock,
+            step: Option<(&str, super::replace::Admit<'_>)>,
+        ) -> Stepped {
+            use super::replace::Held;
+            use crate::failover::loss::Evidence;
+            use crate::failover::reconcile::{Reconciler, Successor, Supersession};
+            use crate::failover::records::{LabelState, Layout, MIN_ERA, ShardRecord, VolumeId};
+            use crate::failover::retire::Target;
+            use crate::net::ownership::ShardGeneration;
+            use crate::storage::MetadataOutcome;
+            use crate::storage::store::Key;
+            let refused = Unsuperseded::Refused;
+            let (mut client, (shard, host, _)) = crate::soak::gated_client(lock).map_err(refused)?;
+            let held = |record: &ShardRecord| Held {
+                generation: record.generation.get(),
+                owner: record.owner.get(),
+                attempts: record.attempts,
+                active: record.active.as_str().to_owned(),
+                own: record.owner == host,
+                single: record.reach != Reach::Shared,
+                label: (record.label)
+                    .filter(|label| label.state == LabelState::Committed)
+                    .map(|label| label.id.bytes().iter().map(|byte| format!("{byte:02x}")).collect()),
+            };
+            let read = client
+                .read::<ShardRecord>(Key::Shard(shard))
+                .map_err(|error| refused(format!("soak store: {error:?}")))?;
+            let record = *read.value();
+            let before = held(&record);
+            let Some((volume, admit)) = step else {
+                return Ok((before.clone(), before));
+            };
+            let (generation, attempts, code) = admit(&before).map_err(refused)?;
+            let blank = MetadataOutcome::BlankDevice;
+            let outcome = (super::owner::label(&blank) == code).then_some(blank);
+            let reported = ShardGeneration::new(generation).map(|generation| Target {
+                generation,
+                owner: record.owner,
+                attempts,
+            });
+            let evidence = outcome
+                .zip(reported)
+                .and_then(|(outcome, tenure)| Evidence::opened(outcome, record.label, tenure))
+                .ok_or_else(|| refused(format!("the report {code} of generation {generation} is no loss")))?;
+            let next = record.generation.get().checked_add(1);
+            let successor = (next.and_then(ShardGeneration::new))
+                .zip(VolumeId::new(volume))
+                .map(|(generation, volume)| Successor {
+                    generation,
+                    volume,
+                    host: record.owner,
+                    layout: Layout {
+                        units: 24,
+                        slots: 3,
+                        slot_units: 2,
+                        entries: 1,
+                    },
+                    era: MIN_ERA,
+                })
+                .ok_or_else(|| refused("the successor's generation or volume name".to_owned()))?;
+            let mut step = Reconciler::new(client);
+            match step.supersede(shard, evidence, successor) {
+                Ok(Supersession::Started(_)) => {}
+                Ok(Supersession::Retained) => {
+                    let retained = "the store's step retains the tenure its shard record names (Retained)";
+                    return Err(refused(retained.to_owned()));
+                }
+                Err(error) => {
+                    let failed = format!("the store's step: {error:?}; its writes may stand");
+                    return Err(Unsuperseded::Failed(failed));
+                }
+            }
+            let after = step
+                .read::<ShardRecord>(Key::Shard(shard))
+                .map(|read| held(read.value()))
+                .map_err(|error| Unsuperseded::Failed(format!("soak store: {error:?}")))?;
+            match after.active == volume && Some(after.generation) == next && after.attempts == 0 {
+                true => Ok((before, after)),
+                false => Err(Unsuperseded::Failed(format!(
+                    "the shard record behind the store's step does not name the successor: {after:?}"
+                ))),
+            }
+        }
+        stepped.set(stepped_over(given.0, given.1));
+    }
+    stepped.into_inner()
+}
+
+#[cfg(test)]
+pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held, String> {
+    use super::replace::Unsuperseded;
+    match shard_stepped(lock, None) {
+        Ok((held, _)) => Ok(held),
+        Err(Unsuperseded::Refused(why) | Unsuperseded::Failed(why)) => Err(why),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn superseded(
+    lock: &bind::OwnerLock,
+    volume: &str,
+    admit: super::replace::Admit<'_>,
+) -> Stepped {
+    shard_stepped(lock, Some((volume, admit)))
+}

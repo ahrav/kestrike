@@ -6,6 +6,7 @@
   "machine": "aarch64",
   "libc": "glibc 2.34",
   "recorder_sha256": "33314735d37b4c6296e01bfecbc062895645dc9663ac68d17e90dcfb5f8ebf5c",
+  "reworked": "The rows were recorded from the older script at the commit named here. The rows that hold the sentence of a symbol that its source does not declare hold the script's words, `outside docstrings and test items`, under `script` and the tool's words, `outside test items`, under `library`, with the difference named under `differs`.",
   "commands": [
    "python3 -I -B build.py cases.json",
    "python3 -I -B record.py <checkout> cases.json input_recorded.json"
@@ -3032,6 +3033,10 @@
     ]
    ],
    "beside": "structural passes",
+   "library": {
+    "refused": "malformed sizing worksheet: structural input page: crate/src/lib.rs declares no 'pub const MISSING' outside test items"
+   },
+   "differs": "the library's sentence for a symbol its source does not declare, `outside test items`, where the script wrote `outside docstrings and test items`",
    "script": {
     "refused": "malformed sizing worksheet: structural input page: crate/src/lib.rs declares no 'pub const MISSING' outside docstrings and test items"
    }
@@ -3050,6 +3055,10 @@
     ]
    ],
    "beside": "structural passes",
+   "library": {
+    "refused": "malformed sizing worksheet: structural input page: crate/src/lib.rs declares no 'pub const GATED' outside test items"
+   },
+   "differs": "the library's sentence for a symbol its source does not declare, `outside test items`, where the script wrote `outside docstrings and test items`",
    "script": {
     "refused": "malformed sizing worksheet: structural input page: crate/src/lib.rs declares no 'pub const GATED' outside docstrings and test items"
    }
@@ -3068,6 +3077,10 @@
     ]
    ],
    "beside": "structural passes",
+   "library": {
+    "refused": "malformed sizing worksheet: structural input page: crate/src/lib.rs declares no 'PAGE' outside test items"
+   },
+   "differs": "the library's sentence for a symbol its source does not declare, `outside test items`, where the script wrote `outside docstrings and test items`",
    "script": {
     "refused": "malformed sizing worksheet: structural input page: crate/src/lib.rs declares no 'PAGE' outside docstrings and test items"
    }
@@ -3528,6 +3541,10 @@
      "pub const MISSING"
     ]
    ],
+   "library": {
+    "refused": "malformed sizing worksheet: structural input page: crate/src/lib.rs declares no 'pub const MISSING' outside test items"
+   },
+   "differs": "the library's sentence for a symbol its source does not declare, `outside test items`, where the script wrote `outside docstrings and test items`",
    "script": {
     "refused": "malformed sizing worksheet: structural input page: crate/src/lib.rs declares no 'pub const MISSING' outside docstrings and test items"
    }
@@ -6832,6 +6849,10 @@
     ]
    ],
    "link": "b.rs",
+   "library": {
+    "refused": "malformed sizing worksheet: structural input page: crate/src/now.rs declares no 'pub const SHIFT' outside test items"
+   },
+   "differs": "the library's sentence for a symbol its source does not declare, `outside test items`, where the script wrote `outside docstrings and test items`",
    "script": {
     "refused": "malformed sizing worksheet: structural input page: crate/src/now.rs declares no 'pub const SHIFT' outside docstrings and test items"
    }

@@ -1,22 +1,24 @@
 //! The cases of the command on fixture files: the lines of each form, the sealed rows, the
 //! members, the record and the inputs the command does not take.
 
+use std::cell::RefCell;
 use std::ffi::{CStr, OsString};
 use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
 
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, admitted, counted, driver, driver_for, ended, errored, flying, gate,
-    gate_of, held, latencies, member, noted, number, recorded, rows, stamp, text, with, workload,
+    Desk, SEED, SUSTAINED, WIDE, WORKLOAD, admitted, counted, driver, driver_for, ended, errored,
+    flying, gate, gate_of, held, latencies, member, noted, number, recorded, rows, stamp, text,
+    with, workload,
 };
 use super::super::rows::ROWS;
-use super::{Ended, created, linked, written};
+use super::{Behind, Ended, created as published, entered, linked, written};
 use crate::json::{self, Value};
 use crate::measure::workload::Workload;
 
@@ -141,6 +143,24 @@ fn the_driver_s_file_prints_the_seven_lines() {
          no measure"
     );
     assert_eq!(noted(&ended), [note]);
+}
+
+/// The lines of a driver's file take their kind from the workload file given. Under a workload
+/// file of the kind `io9`, with the driver's file that the fixture makes for that workload
+/// file, the command prints the seven lines, each a target of `io9`. The fixture writes its
+/// header's kind from the workload file it is made for: a header of the cases' own kind is
+/// refused here as another kind than the workload file's.
+#[test]
+fn a_driver_s_file_of_another_kind_prints_the_seven_lines_of_that_kind() {
+    let other = WORKLOAD.replace("\"kind\": \"io2-served\"", "\"kind\": \"io9\"");
+    assert_ne!(other, WORKLOAD);
+    let desk = Desk::new();
+    desk.put("workload.json", &other);
+    let other = Workload::read(other.as_bytes()).expect("the workload reads");
+    let ended = desk.lines(&driver_for(&other, SEED), &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let rows: Vec<String> = ROWS.iter().map(|row| format!("io9.{row}")).collect();
+    assert_eq!(targets(&ended.out), rows);
 }
 
 /// A driver's file that ends in a `failed` line prints no line and exits 1 with the line's phase,
@@ -702,6 +722,16 @@ fn a_get_outside_the_population_that_is_no_miss_ended_otherwise_for_the_fills_ro
         let sized = format!(",{body},\"hit\"");
         let stated = held(&record, &["sizes", &body.to_string(), "hits"]);
         assert_eq!(stated, table(&latencies(&kept, 2, &sized)));
+        // For the stray GET's size, the record's fills are the acknowledged fills on keys
+        // outside the population.
+        let outside = lines[rows(&lines, "steady")].iter();
+        let outside: Vec<String> = outside
+            .filter(|line| number(line, 4) >= population)
+            .cloned()
+            .collect();
+        let sized = format!(",{body},\"acked\"");
+        let stated = held(&record, &["sizes", &body.to_string(), "fills"]);
+        assert_eq!(stated, table(&latencies(&outside, 2, &sized)));
     }
 }
 
@@ -958,7 +988,9 @@ fn a_latency_row_at_exactly_one_in_a_thousand_gives_its_line() {
 
 /// The record counts in flight for each phase a driver's file opens: a saturation phase that
 /// opens and closes with no row reads 0 there, beside 0 rows a second, and the load phase
-/// keeps its count.
+/// keeps its count. The command prints the six other rows and reports zero saturation
+/// requests at each of the four positive-weight record sizes as the reason for omitting
+/// `hit-throughput`.
 #[test]
 fn the_record_counts_in_flight_for_each_phase_a_driver_s_file_opens() {
     let desk = Desk::new();
@@ -973,7 +1005,23 @@ fn the_record_counts_in_flight_for_each_phase_a_driver_s_file_opens() {
     let last = driver.len() - 1;
     let closing = counted(&driver[last], "hits", |all| all - hits);
     driver[last] = counted(&closing, "compared_bytes", |all| all - compared);
-    let (_, record) = recorded(&desk, &driver, "record.json");
+    let (ended, record) = recorded(&desk, &driver, "record.json");
+    let printed: Vec<&str> = ROWS.iter().copied().filter(|row| *row != ROWS[5]).collect();
+    assert_eq!(targets(&ended.out), kind_rows(&printed));
+    let misses = driver.iter().filter(|line| line.contains("\"miss\""));
+    let notes = [
+        format!(
+            "measure-pair: {} samples are neither a hit nor an acknowledged fill and count for \
+             no measure",
+            misses.count()
+        ),
+        "measure-pair: hit-throughput: of the requests the phase saturation started, by record \
+         size, 8076: 0 of 0, 8192: 0 of 0, 15743: 0 of 0, 241011: 0 of 0 ended with another \
+         outcome, above one in a thousand of a record size or with none started of a record \
+         size of positive weight"
+            .to_owned(),
+    ];
+    assert_eq!(noted(&ended), notes);
     for (path, expected) in [
         (&["rates"][..], r#"{"load": 95522, "saturation": 0}"#),
         (&["in_flight", "load"], "4"),
@@ -1468,6 +1516,33 @@ fn the_record_rounds_a_closed_loop_rate_down_to_whole_rows_a_second() {
     assert_eq!(held(&record, &["rates"]), rates);
 }
 
+/// The test requires each closed-loop phase rate to include every request row, regardless of
+/// outcome.
+#[test]
+fn the_record_s_rates_count_a_refused_fill_and_a_get_that_ended_in_an_error() {
+    let desk = Desk::new();
+    let driver = driver();
+    let (load, saturation) = (rows(&driver, "load"), rows(&driver, "saturation"));
+    assert_eq!((load.len(), saturation.len()), (64, 392));
+    let span = |phase: &std::ops::Range<usize>| {
+        stamp(&driver[phase.end]) - stamp(&driver[phase.start - 1])
+    };
+    assert_eq!((span(&load), span(&saturation)), (670, 1_000_000));
+    let mut lines = errored(&driver, saturation.start + 5);
+    let fill = load.start + 3;
+    lines[fill] = lines[fill].replace("\"acked\"", "\"refused\"");
+    let last = lines.len() - 1;
+    lines[last] = counted(&lines[last], "fills", |fills| fills - 1);
+    let (_, record) = recorded(&desk, &lines, "record.json");
+    let others = ["refused", "error"].map(|outcome| held(&record, &["outcomes", outcome]));
+    assert_eq!(others, ["1", "1"]);
+    // Phase rates use whole rows per second, rounded down.
+    let (filled, read) = (64 * 1_000_000 / 670, 392 * 1_000_000 / 1_000_000);
+    assert_eq!((filled, read), (95_522, 392));
+    let rates = format!(r#"{{"load": {filled}, "saturation": {read}}}"#);
+    assert_eq!(held(&record, &["rates"]), rates);
+}
+
 /// The hit gate's record gives its header's `started_unix_ms` times 1,000 exactly, also where
 /// the product passes 2^64 - 1: a start of 18,446,744,073,709,552 milliseconds reads
 /// 18,446,744,073,709,552,000 microseconds.
@@ -1839,6 +1914,17 @@ fn driver_s_files_that_differ_in_run_or_in_their_start_alone_give_records_that_d
     }
 }
 
+/// [`published`], the command's publication of its record, with the written file's own read
+/// of its status, as the command hands it.
+fn created(
+    path: &Path,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    synced: impl FnMut(&File) -> io::Result<()>,
+    link: impl FnOnce(&File, &File, &CStr) -> io::Result<()>,
+) -> Result<(), String> {
+    published(path, write, synced, link, File::metadata)
+}
+
 /// A record whose write fails leaves no entry and removes none: the record's bytes stand in a
 /// file that has no name until they are written whole, so the directory lists what it listed
 /// while the bytes stand and behind the failed call, and the same path is free for the next
@@ -1859,7 +1945,7 @@ fn a_record_that_is_not_written_whole_leaves_no_entry() {
         names
     };
     let before = entries();
-    let partial = |file: &mut File| {
+    let partial = |file: &mut dyn Write| {
         file.write_all(b"{\"form\"")?;
         assert_eq!(entries(), before, "the bytes stand under no name");
         Err(io::Error::other("no room"))
@@ -1871,9 +1957,9 @@ fn a_record_that_is_not_written_whole_leaves_no_entry() {
         "{reason}"
     );
     assert_eq!(entries(), before, "the directory holds what it held");
-    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
     created(&path, whole, File::sync_all, linked).expect("the path is free again");
-    let other = |file: &mut File| file.write_all(b"another");
+    let other = |file: &mut dyn Write| file.write_all(b"another");
     let stands = created(&path, other, File::sync_all, linked).expect_err("an entry stands");
     let refused = "the record is not written: File exists (os error 17)";
     assert!(stands.ends_with(refused), "{stands}");
@@ -1895,7 +1981,7 @@ fn a_record_that_is_not_written_whole_leaves_no_entry() {
 fn a_failed_record_write_leaves_another_file_that_stands_at_its_path() {
     let desk = Desk::new();
     let path = desk.path("record.json");
-    let failed = |file: &mut File| {
+    let failed = |file: &mut dyn Write| {
         file.write_all(b"{\"form\"")?;
         fs::write(&path, "another")?;
         Err(io::Error::other("no room"))
@@ -1909,7 +1995,7 @@ fn a_failed_record_write_leaves_another_file_that_stands_at_its_path() {
     assert_eq!(other(&path), "another");
 
     let free = desk.path("free.json");
-    let ended = |file: &mut File| {
+    let ended = |file: &mut dyn Write| {
         file.write_all(b"{}\n")?;
         fs::write(&free, "another")
     };
@@ -1935,7 +2021,7 @@ fn a_record_whose_sync_fails_leaves_no_entry() {
             .count()
     };
     let before = listed();
-    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
     let unsynced = |_: &File| Err(io::Error::other("no sync"));
     let reason = created(&path, whole, unsynced, linked).expect_err("the sync failed");
     assert!(
@@ -1957,8 +2043,10 @@ fn a_record_whose_sync_fails_leaves_no_entry() {
 /// output and no entry. Where the name does not
 /// read, here in a directory whose every permission bit the link's step took away, the
 /// publication says that whether the record is written is unknown, with both causes, and the
-/// record in fact stands; the superuser reads the name whatever its directory's mode, and is
-/// answered that the record is written.
+/// record in fact stands; a process that the system lets pass a directory's permission bits
+/// reads the name whatever its directory's mode, and is answered that the record is written:
+/// the case takes which of the two it is from a lookup of a control entry of that directory
+/// under the mode 000.
 ///
 /// The case rejects a publication that reads every error of the link as a record not written,
 /// one that takes any entry at the name for the record, one that reads a name it cannot
@@ -1966,7 +2054,7 @@ fn a_record_whose_sync_fails_leaves_no_entry() {
 #[test]
 fn a_link_that_returns_an_error_is_held_to_the_name_it_was_to_make() {
     let desk = Desk::new();
-    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
     let lost = || io::Error::other("the reply is lost");
     let read = |path: &Path| fs::read_to_string(path).expect("the file stands");
 
@@ -2001,9 +2089,9 @@ fn a_link_that_returns_an_error_is_held_to_the_name_it_was_to_make() {
         "the path is one the system takes"
     );
     let ended = desk.lines(&gate(), &["--record", long.to_str().expect("UTF-8")]);
-    let named = format!(
-        "measure-pair: {long:?}: the record is not written: File name too long (os error 36)"
-    );
+    // The system's words for a name too long, as the C library of the build spells them.
+    let too_long = io::Error::from_raw_os_error(libc::ENAMETOOLONG);
+    let named = format!("measure-pair: {long:?}: the record is not written: {too_long}");
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
     assert_eq!(ended.err, [named]);
     let listed = fs::read_dir(desk.path("")).expect("the directory lists");
@@ -2015,6 +2103,7 @@ fn a_link_that_returns_an_error_is_held_to_the_name_it_was_to_make() {
 
     let closed = desk.path("closed");
     fs::create_dir(&closed).expect("the directory is made");
+    let control = desk.put("closed/control", "");
     let mode = |bits| fs::set_permissions(&closed, Permissions::from_mode(bits));
     let unread = closed.join("record.json");
     let shut = |file: &File, held: &File, name: &CStr| {
@@ -2023,10 +2112,11 @@ fn a_link_that_returns_an_error_is_held_to_the_name_it_was_to_make() {
         Err(lost())
     };
     let unknown = created(&unread, whole, File::sync_all, shut);
+    // Whether this process reads a name of the directory under the mode 000, as one that
+    // the system lets pass a directory's permission bits does, is read on a control entry.
+    let passes = fs::symlink_metadata(&control).is_ok();
     mode(0o700).expect("the directory takes its mode again");
-    // SAFETY: `geteuid` takes no argument and always succeeds.
-    let root = unsafe { libc::geteuid() } == 0;
-    let expected = match root {
+    let expected = match passes {
         true => Ok(()),
         false => Err(format!(
             "{unread:?}: whether the record is written is unknown: its link returned an error \
@@ -2036,6 +2126,208 @@ fn a_link_that_returns_an_error_is_held_to_the_name_it_was_to_make() {
     };
     assert_eq!(unknown, expected);
     assert_eq!(read(&unread), "{}\n", "the record stands");
+}
+
+/// "Not written" is said only of a file that holds no link. A link that names the file
+/// otherwise than by the record's name and then returns an error leaves no entry at the
+/// record's name, and the file holds one link: the publication says that whether the record
+/// is written is unknown, with the link count, and the file stands under the other name.
+///
+/// The case rejects a publication that reads a missing entry at the record's name as a
+/// record not written whatever the file's link count.
+#[test]
+fn a_link_made_under_another_name_leaves_the_outcome_unknown() {
+    let desk = Desk::new();
+    let (path, other) = (desk.path("record.json"), desk.path("other.json"));
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
+    let elsewhere = |file: &File, held: &File, _: &CStr| {
+        linked(file, held, c"other.json")?;
+        Err(io::Error::other("the reply is lost"))
+    };
+    let unknown = created(&path, whole, File::sync_all, elsewhere);
+    let expected = format!(
+        "{path:?}: whether the record is written is unknown: its link returned an error (the \
+         reply is lost), and its name is not held to the file that was written (its link count \
+         is 1)"
+    );
+    assert_eq!(unknown, Err(expected));
+    let entry = fs::symlink_metadata(&path).expect_err("no entry stands at the record's name");
+    assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
+    let stands = fs::read_to_string(&other).expect("the file stands under the other name");
+    assert_eq!(stands, "{}\n");
+}
+
+/// Behind a link that returned no error the record's name is held to the file that was
+/// written as well. A link that sets another file at the record's name, as a link through a
+/// stand-in for the descriptors' directory can, and a link that sets no entry there, each
+/// return no error: the publication says that whether the record is written is unknown,
+/// with what the look found, and syncs nothing behind such a link. The other file stands as
+/// it was.
+///
+/// The case rejects a publication that takes a link's return alone for the record written,
+/// which syncs the file once more and returns no error.
+#[test]
+fn a_link_that_returns_no_error_is_held_to_the_file_that_was_written() {
+    let desk = Desk::new();
+    let path = desk.path("record.json");
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
+    let syncs = RefCell::new(0);
+    let synced = |file: &File| {
+        *syncs.borrow_mut() += 1;
+        file.sync_all()
+    };
+    let unknown = |found: &str| {
+        format!(
+            "{path:?}: whether the record is written is unknown: its link returned no error, \
+             and its name is not held to the file that was written ({found})"
+        )
+    };
+    let other = |_: &File, _: &File, _: &CStr| fs::write(&path, "another\n");
+    let held = created(&path, whole, synced, other);
+    assert_eq!(held, Err(unknown("another file stands at its name")));
+    let stands = fs::read_to_string(&path).expect("the other file reads");
+    assert_eq!(stands, "another\n", "the other file stands");
+    assert_eq!(*syncs.borrow(), 1, "no sync behind such a link");
+    fs::remove_file(&path).expect("the other file is removed");
+    let nothing = |_: &File, _: &File, _: &CStr| Ok(());
+    let held = created(&path, whole, synced, nothing);
+    let absent = io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(held, Err(unknown(&absent.to_string())));
+    let entry = fs::symlink_metadata(&path).expect_err("no entry stands at the record's name");
+    assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
+    assert_eq!(*syncs.borrow(), 2, "no sync behind such a link");
+}
+
+/// [`created`] uses the identity of the directory entry at `path` to verify publication.
+#[test]
+fn a_symbolic_link_at_the_record_s_name_is_another_file_than_the_record() {
+    let desk = Desk::new();
+    let (path, other) = (desk.path("record.json"), desk.path("other.json"));
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
+    let syncs = RefCell::new(0);
+    let synced = |file: &File| {
+        *syncs.borrow_mut() += 1;
+        file.sync_all()
+    };
+    let led = |file: &File, held: &File, _: &CStr| {
+        linked(file, held, c"other.json")?;
+        std::os::unix::fs::symlink("other.json", &path)
+    };
+    let unknown = created(&path, whole, synced, led);
+    let expected = format!(
+        "{path:?}: whether the record is written is unknown: its link returned no error, and \
+         its name is not held to the file that was written (another file stands at its name)"
+    );
+    assert_eq!(unknown, Err(expected));
+    assert_eq!(*syncs.borrow(), 1, "the one sync stands ahead of the link");
+    let entry = fs::symlink_metadata(&path).expect("the entry at the record's name reads");
+    assert!(entry.file_type().is_symlink(), "the symbolic link stays");
+    let leads = fs::read_link(&path).expect("the symbolic link reads");
+    assert_eq!(leads, Path::new("other.json"));
+    let stands = fs::read_to_string(&other).expect("the file stands under the other name");
+    assert_eq!(stands, "{}\n");
+}
+
+/// Behind a link's error, a name that was the file's own at the look beside a file that holds
+/// no link leaves the outcome unknown. The link sets the record's own file at its name and
+/// returns an error, and the read of the file's status hands back the status that the file
+/// had at its first sync, under no name: the publication says that whether the record is
+/// written is unknown, with the link count 0, syncs nothing more, and leaves the entry as the
+/// link made it. Behind the same link with the file's own read of its status the record is
+/// written, and the file is synced once more.
+///
+/// The case rejects a publication that takes a name of the file's own for the record written
+/// whatever the file's link count.
+#[test]
+fn a_name_of_the_file_s_own_beside_a_link_count_of_0_leaves_the_outcome_unknown() {
+    let desk = Desk::new();
+    let (path, control) = (desk.path("record.json"), desk.path("control.json"));
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
+    let lost = |file: &File, held: &File, name: &CStr| {
+        linked(file, held, name)?;
+        Err(io::Error::other("the reply is lost"))
+    };
+    let (syncs, unnamed) = (RefCell::new(0), RefCell::new(None));
+    let synced = |file: &File| {
+        *syncs.borrow_mut() += 1;
+        unnamed.borrow_mut().get_or_insert(file.metadata()?);
+        file.sync_all()
+    };
+    let earlier = |_: &File| {
+        let status: Option<fs::Metadata> = unnamed.borrow().clone();
+        Ok(status.expect("the first sync read the file's status"))
+    };
+    let unknown = published(&path, whole, synced, lost, earlier);
+    let expected = format!(
+        "{path:?}: whether the record is written is unknown: its link returned an error (the \
+         reply is lost), and its name is not held to the file that was written (its link count \
+         is 0)"
+    );
+    assert_eq!(unknown, Err(expected));
+    assert_eq!(*syncs.borrow(), 1, "no sync behind the look");
+    let stands = fs::read_to_string(&path).expect("the entry stands as the link made it");
+    assert_eq!(stands, "{}\n");
+    let written = published(&control, whole, synced, lost, File::metadata);
+    assert_eq!(written, Ok(()), "the file's own status is a record written");
+    assert_eq!(
+        *syncs.borrow(),
+        3,
+        "the record is synced once more behind its link"
+    );
+}
+
+/// Behind a link that is made the record's file is synced once more, under its name: the
+/// steps run in the order of the write, the sync, the link and the sync. At the first sync
+/// the file holds the record whole under no name of any directory, and the record's name
+/// holds no entry; at the second the file holds one name, and the record's name stands.
+/// Where that second
+/// sync fails, the entry stands whole and is not removed, and the publication says that the
+/// record is linked and its sync behind the link failed, with the sync's cause.
+///
+/// The case rejects a publication that syncs the file only while it has no name, one that
+/// syncs ahead of the write, and one that writes the record under a name of another
+/// directory and links that file.
+#[test]
+fn a_record_is_synced_once_more_behind_its_link() {
+    let desk = Desk::new();
+    let record = desk.path("record.json");
+    let (steps, seen) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let whole = |file: &mut dyn Write| {
+        steps.borrow_mut().push("write");
+        file.write_all(b"{}\n")
+    };
+    let synced = |file: &File| {
+        steps.borrow_mut().push("sync");
+        let held = file.metadata()?;
+        let named = fs::symlink_metadata(&record).is_ok();
+        seen.borrow_mut().push((held.len(), held.nlink(), named));
+        file.sync_all()
+    };
+    let link = |file: &File, held: &File, name: &CStr| {
+        steps.borrow_mut().push("link");
+        linked(file, held, name)
+    };
+    let published = created(&record, whole, synced, link);
+    assert_eq!(published, Ok(()));
+    assert_eq!(*steps.borrow(), ["write", "sync", "link", "sync"]);
+    // The record's three bytes, the file's count of names, and whether the record's name stands.
+    assert_eq!(*seen.borrow(), [(3, 0, false), (3, 1, true)]);
+
+    let path = desk.path("unsynced.json");
+    let mut syncs = 0;
+    let second = |file: &File| {
+        syncs += 1;
+        match syncs {
+            1 => file.sync_all(),
+            _ => Err(io::Error::other("no sync")),
+        }
+    };
+    let unsynced = created(&path, whole, second, linked);
+    let expected =
+        format!("{path:?}: the record is linked, and its sync behind the link failed: no sync");
+    assert_eq!(unsynced, Err(expected));
+    let stands = fs::read_to_string(&path).expect("the entry stands");
+    assert_eq!(stands, "{}\n");
 }
 
 /// The record's directory is held by an open that asks no permission of the directory itself:
@@ -2052,7 +2344,7 @@ fn a_record_is_published_in_a_directory_that_gives_no_read_permission() {
     fs::create_dir(&unread).expect("the directory is made");
     let mode = |bits| fs::set_permissions(&unread, Permissions::from_mode(bits));
     mode(0o300).expect("the directory takes its mode");
-    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
     let published = created(&unread.join("record.json"), whole, File::sync_all, linked);
     mode(0o700).expect("the directory takes its mode again");
     assert_eq!(published, Ok(()));
@@ -2062,18 +2354,23 @@ fn a_record_is_published_in_a_directory_that_gives_no_read_permission() {
 
 /// The record's directory is read from its path once: where the directory is moved aside
 /// inside the write and another is set at its name, the record stands in the directory that
-/// was opened, and the other holds nothing.
+/// was opened, and the other holds nothing. Each directory is given the mode 0700, whatever
+/// mask the test process was started under.
 ///
 /// The case rejects a link that reads the record's whole path again behind the write.
 #[test]
 fn a_record_stands_in_the_directory_that_was_opened_for_it() {
     let desk = Desk::new();
     let (run, aside) = (desk.path("run"), desk.path("aside"));
-    fs::create_dir(&run).expect("the run's directory is made");
-    let moved = |file: &mut File| {
+    let made = |directory: &Path| {
+        fs::create_dir(directory)?;
+        fs::set_permissions(directory, Permissions::from_mode(0o700))
+    };
+    made(&run).expect("the run's directory is made");
+    let moved = |file: &mut dyn Write| {
         file.write_all(b"{}\n")?;
         fs::rename(&run, &aside)?;
-        fs::create_dir(&run)
+        made(&run)
     };
     created(&run.join("record.json"), moved, File::sync_all, linked).expect("the record is linked");
     let record = fs::read_to_string(aside.join("record.json"));
@@ -2085,55 +2382,46 @@ fn a_record_stands_in_the_directory_that_was_opened_for_it() {
     assert_eq!(other.count(), 0, "the other directory holds nothing");
 }
 
-/// The link names the record's file through the descriptors of the calling thread: a thread
-/// that holds a descriptor table of its own, apart from the one its process's first thread
-/// holds, publishes the bytes it wrote.
+/// The publication names the held directory and the record's file through the descriptors of
+/// the calling thread: a thread that holds a descriptor table of its own, apart from the one
+/// its process's first thread holds, publishes the bytes it wrote.
 ///
-/// The test's thread, in the process's shared table, holds the record's directory at one
-/// number and a decoy file of that directory at a greater one. The thread apart takes a copy
-/// of the table, fills every free number below the decoy's and gives up its copies of the
-/// two, so the publication's directory and file take exactly those two numbers in its own
-/// table, where the shared table holds the directory and the decoy.
+/// The test's thread, in the process's shared table, holds two decoy files of the record's
+/// directory. The thread apart takes a copy of the table, gives up its copy of the decoy at
+/// the greater number, fills every free number below that one and then gives up its copy of
+/// the other, so the publication's directory and file take exactly those two numbers in its
+/// own table, where the shared table holds the two decoys. The fill ends at the open that
+/// returns the greater number itself, so it asks for no number above it and for no order of
+/// the two opens.
 ///
 /// The case rejects a link through the descriptors of the process's first thread, which
-/// links the decoy at the record's path: the record then holds the decoy's bytes, and the
-/// decoy two names.
+/// links a decoy at the record's path: the record then holds the decoy's bytes, and the
+/// decoy two names. It rejects as well an open of the file with no name through those
+/// descriptors, which names a decoy as the directory and is refused.
 #[test]
 fn a_thread_with_descriptors_of_its_own_publishes_the_record_it_wrote() {
     let desk = Desk::new();
     let path = desk.path("record.json");
-    let decoy = desk.put("decoy.json", "decoy");
-    // Other cases open and close files in the shared table meanwhile, so the order of two
-    // numbers is tried again where it comes out reversed.
-    let held = (0..64).find_map(|_| {
-        let directory = File::open(desk.path("")).expect("the directory opens");
-        let other = File::open(&decoy).expect("the decoy opens");
-        (directory.as_raw_fd() < other.as_raw_fd()).then_some((directory, other))
-    });
-    let (directory, other) = held.expect("the directory stands at the lesser number");
-    let numbers = [directory.as_raw_fd(), other.as_raw_fd()];
+    let decoys = ["decoy.json", "other.json"].map(|name| desk.put(name, "decoy"));
+    let held = decoys
+        .each_ref()
+        .map(|decoy| File::open(decoy).expect("a decoy opens"));
+    let numbers = held.each_ref().map(AsRawFd::as_raw_fd);
+    let (lesser, greater) = (numbers[0].min(numbers[1]), numbers[0].max(numbers[1]));
     let to = path.clone();
     let apart = std::thread::spawn(move || {
-        // SAFETY: `unshare` takes one flag word, and `CLONE_FILES` gives the calling thread a
-        // copy of the descriptor table, which ends with the thread.
-        let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
-        assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+        own_descriptors();
+        given_up(greater);
         let mut filled = Vec::new();
         loop {
             let null = File::open("/dev/null").expect("the null device opens");
-            if null.as_raw_fd() > numbers[1] {
+            if null.as_raw_fd() == greater {
                 break;
             }
             filled.push(null);
         }
-        for number in numbers {
-            // SAFETY: `close` takes a descriptor's number. This thread's table holds at
-            // `number` its copy of a descriptor of the test's thread, which no value of this
-            // thread owns, and the close leaves the shared table's descriptor open.
-            let closed = unsafe { libc::close(number) };
-            assert_eq!(closed, 0, "{}", io::Error::last_os_error());
-        }
-        let whole = |file: &mut File| file.write_all(b"{\"form\": 2}\n");
+        given_up(lesser);
+        let whole = |file: &mut dyn Write| file.write_all(b"{\"form\": 2}\n");
         let linked = created(&to, whole, File::sync_all, linked);
         drop(filled);
         linked
@@ -2142,19 +2430,288 @@ fn a_thread_with_descriptors_of_its_own_publishes_the_record_it_wrote() {
     assert_eq!(linked, Ok(()));
     let record = fs::read_to_string(&path).expect("the record stands");
     assert_eq!(record, "{\"form\": 2}\n");
-    let names = other.metadata().expect("the decoy's status reads").nlink();
-    let bytes = fs::read_to_string(&decoy).expect("the decoy reads");
-    assert_eq!(
-        (names, bytes.as_str()),
-        (1, "decoy"),
-        "the decoy is as it was"
-    );
-    drop(directory);
+    for (decoy, held) in decoys.iter().zip(&held) {
+        let names = held.metadata().expect("a decoy's status reads").nlink();
+        let bytes = fs::read_to_string(decoy).expect("a decoy reads");
+        assert_eq!(
+            (names, bytes.as_str()),
+            (1, "decoy"),
+            "the decoy is as it was"
+        );
+    }
 }
 
-/// A record's path whose directory holds no entry is refused with the system's text of the
-/// directory's open, as an empty path is; a path that names a directory, by a slash, a `.`
-/// or a `..` at its end, is refused as one. None leaves an entry. A name that ends in a dot
+/// Gives the calling thread a descriptor table of its own, a copy of the test process's, which
+/// ends with the thread.
+fn own_descriptors() {
+    // SAFETY: `unshare` takes one flag word, and `CLONE_FILES` gives the calling thread a copy
+    // of the descriptor table, which ends with the thread.
+    let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
+    assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+}
+
+/// Gives up the descriptor `number` in the calling thread's own descriptor table, which
+/// [`own_descriptors`] gave it.
+fn given_up(number: libc::c_int) {
+    // SAFETY: `close` takes a descriptor's number. The calling thread's own table holds at
+    // `number` its copy of a descriptor that no value of the thread owns, and the close
+    // leaves the test process's shared table as it is.
+    let closed = unsafe { libc::close(number) };
+    assert_eq!(closed, 0, "{}", io::Error::last_os_error());
+}
+
+/// A new empty file `name` of `desk` that its owner reads and writes whatever mask the test
+/// process was started under, for a case that opens one file for writing more than once.
+fn log(desk: &Desk, name: &str) -> PathBuf {
+    let log = desk.put(name, "");
+    fs::set_permissions(&log, Permissions::from_mode(0o600)).expect("the log takes its mode");
+    log
+}
+
+/// Sets the file of the descriptor `number` under the standard stream `stream` in the calling
+/// thread's own descriptor table, which [`own_descriptors`] gave it.
+fn set_under(stream: libc::c_int, number: libc::c_int) {
+    // SAFETY: `dup2` takes two descriptors' numbers and touches no memory of the caller; it
+    // sets the file at `stream` in the calling thread's own table.
+    let set = unsafe { libc::dup2(number, stream) };
+    assert_eq!(set, stream, "{}", io::Error::last_os_error());
+}
+
+/// What a write on standard error and a text for standard output each gave, as the error's
+/// text where one failed, behind the comparison of the calling thread's two streams, and
+/// whether the two were compared.
+fn noted_and_lined() -> (bool, Result<(), String>, Result<(), String>) {
+    let mut err = Behind::new(io::stderr());
+    let noted = err.write_all(b"a note\n");
+    let lined = err.output()("a line\n");
+    let said = |error: io::Error| error.to_string();
+    (err.compared(), noted.map_err(said), lined.map_err(said))
+}
+
+/// A standard output that is closed is an error of the streams' comparison: the two streams
+/// read as not compared, the state in which the command writes its notes and no
+/// observation, and a text for standard output behind that comparison is refused with that
+/// error, the system's error for a descriptor that is not open. The case's thread holds a
+/// descriptor table of its own, a copy of the test process's, and closes its copy of
+/// descriptor 1 there, so the test process's standard output stays open.
+///
+/// The case rejects a comparison that takes a stream whose status is not read for a stream
+/// of another file than standard error's, which reads the two as compared.
+#[test]
+fn a_closed_standard_output_is_an_error_of_the_streams_comparison() {
+    let apart = std::thread::spawn(|| {
+        own_descriptors();
+        given_up(libc::STDOUT_FILENO);
+        let err = Behind::new(io::stderr());
+        let written = err.output()("a line\n");
+        (err.compared(), written.map_err(|error| error.to_string()))
+    });
+    let (compared, written) = apart.join().expect("the thread ends");
+    assert!(!compared, "a closed stream is not compared");
+    let closed = io::Error::from_raw_os_error(libc::EBADF);
+    let unread = format!("standard output is not compared with standard error: {closed}");
+    assert_eq!(written, Err(unread));
+}
+
+/// A standard output that is closed behind the streams' comparison refuses the text for it:
+/// the text's write returns the system's error for a descriptor that is not open, and no
+/// byte counts as written. The case's thread holds a descriptor table of its own and sets
+/// one file there under both streams, each by an open of its own. Ahead of the close a note
+/// on standard error and a text for standard output stand in the file in turn, the text
+/// behind the note, which shows that the two streams were compared as one file; behind the
+/// close a second text and a second note are each refused, and the file holds what it held.
+///
+/// The case rejects a write that passes over an offset that is not read and counts a text
+/// as written on a stream that is closed.
+#[test]
+fn a_standard_output_closed_behind_the_comparison_refuses_the_text() {
+    let desk = Desk::new();
+    let log = log(&desk, "log");
+    let both = log.clone();
+    let apart = std::thread::spawn(move || {
+        own_descriptors();
+        for stream in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+            let opened = File::options().write(true).open(&both);
+            set_under(stream, opened.expect("the file opens").as_raw_fd());
+        }
+        let mut err = Behind::new(io::stderr());
+        let noted = err
+            .write_all(b"a note\n")
+            .map_err(|error| error.to_string());
+        let first = err.output()("a line\n").map_err(|error| error.to_string());
+        let held = fs::read_to_string(&both).ok();
+        given_up(libc::STDOUT_FILENO);
+        let second = err.output()("a second line\n").map_err(|error| error.to_string());
+        let late = err.write_all(b"a second note\n");
+        let late = late.map_err(|error| error.to_string());
+        (err.compared(), noted, first, held, [second, late])
+    });
+    let (compared, noted, first, held, refused) = apart.join().expect("the thread ends");
+    assert_eq!((compared, noted, first), (true, Ok(()), Ok(())));
+    assert_eq!(held.as_deref(), Some("a note\na line\n"));
+    let closed = io::Error::from_raw_os_error(libc::EBADF).to_string();
+    assert_eq!(refused, [Err(closed.clone()), Err(closed)]);
+    let kept = fs::read_to_string(&log).expect("the file reads");
+    assert_eq!(kept, "a note\na line\n", "no byte of the refused texts");
+}
+
+/// An offset that is not read refuses the write on either stream. One file stands under both
+/// streams in a thread's own descriptor table, under one of them by a descriptor that names
+/// the file and reads no offset of it (`O_PATH`) and under the other by an open for writing:
+/// the two are compared as one file, a note on standard error and a text for standard output
+/// are each refused with the system's error for such a descriptor, and the file holds no
+/// byte. Each stream stands once as the one whose offset is not read.
+///
+/// The case rejects a writer that passes over an offset that is not read: it writes the note
+/// where standard output's offset is not read, and the text where standard error's is not.
+#[test]
+fn an_offset_that_is_not_read_refuses_the_write_on_either_stream() {
+    for unread in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+        let desk = Desk::new();
+        let log = log(&desk, "log");
+        let both = log.clone();
+        let apart = std::thread::spawn(move || {
+            own_descriptors();
+            for stream in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+                let mut options = File::options();
+                match stream == unread {
+                    true => options.read(true).custom_flags(libc::O_PATH),
+                    false => options.write(true),
+                };
+                let opened = options.open(&both).expect("the file opens");
+                set_under(stream, opened.as_raw_fd());
+            }
+            noted_and_lined()
+        });
+        let found = apart.join().expect("the thread ends");
+        let refused = Err(io::Error::from_raw_os_error(libc::EBADF).to_string());
+        assert_eq!(found, (true, refused.clone(), refused), "{unread}");
+        let kept = fs::read_to_string(&log).expect("the file reads");
+        assert_eq!(kept, "", "no byte where the offset of {unread} is not read");
+    }
+}
+
+/// Where both offsets read and the text's write fails, the text's write returns the write's
+/// own error. One file stands under both streams in a thread's own descriptor table, under
+/// standard output by an open for reading alone and under standard error by an open for
+/// writing: the note stands in the file, the text is refused with the system's error for a
+/// descriptor that takes no write, and the file holds the note alone.
+///
+/// The case rejects a writer of the text that passes over its write's error and counts the
+/// text as written.
+#[test]
+fn a_text_s_write_that_fails_behind_offsets_that_read_returns_its_own_error() {
+    let desk = Desk::new();
+    let log = log(&desk, "log");
+    let both = log.clone();
+    let apart = std::thread::spawn(move || {
+        own_descriptors();
+        let read = File::open(&both).expect("the file opens for reading");
+        set_under(libc::STDOUT_FILENO, read.as_raw_fd());
+        let written = File::options().write(true).open(&both);
+        set_under(
+            libc::STDERR_FILENO,
+            written.expect("the file opens").as_raw_fd(),
+        );
+        noted_and_lined()
+    });
+    let found = apart.join().expect("the thread ends");
+    let refused = Err(io::Error::from_raw_os_error(libc::EBADF).to_string());
+    assert_eq!(found, (true, Ok(()), refused));
+    let kept = fs::read_to_string(&log).expect("the file reads");
+    assert_eq!(kept, "a note\n", "the note alone");
+}
+
+/// One pipe under both streams is two streams of no regular file: a note and a text arrive in
+/// the pipe in turn, as a run started with both streams on one pipe writes them, and no
+/// offset is asked of the pipe. The pipe's ends stay with the test's thread; the thread apart
+/// sets its copy of the write end under both streams in its own descriptor table.
+///
+/// The case rejects a comparison that takes one file under both streams for a regular file
+/// whatever it is, which asks the pipe for an offset and refuses both writes.
+#[test]
+fn one_pipe_under_both_streams_takes_the_note_and_the_text_in_turn() {
+    let (mut reader, writer) = io::pipe().expect("a pipe is made");
+    let end = writer.as_raw_fd();
+    let apart = std::thread::spawn(move || {
+        own_descriptors();
+        set_under(libc::STDOUT_FILENO, end);
+        set_under(libc::STDERR_FILENO, end);
+        given_up(end);
+        noted_and_lined()
+    });
+    let found = apart.join().expect("the thread ends");
+    assert_eq!(found, (true, Ok(()), Ok(())));
+    drop(writer);
+    let mut held = String::new();
+    io::Read::read_to_string(&mut reader, &mut held).expect("the pipe reads to its end");
+    assert_eq!(held, "a note\na line\n");
+}
+
+/// The entry writes no observation where the two streams were not compared. On a driver's
+/// file, in a thread with a descriptor table of its own, with a file under standard error and
+/// standard output closed, the run ends at 3, and the file holds the run's notes and the
+/// sentence that the lines are not written whole, with the system's error for a descriptor
+/// that is not open, and no line of the observation. With a second file under standard
+/// output the run ends at 0: that file holds the lines, and the first the notes with the
+/// observation behind them.
+///
+/// The case rejects an entry that writes the observation whatever the comparison gave.
+#[test]
+fn the_entry_writes_no_observation_where_the_streams_are_not_compared() {
+    let desk = Desk::new();
+    let (ended, observation) = desk.observed(&driver());
+    assert!(
+        ended.code == 0 && !observation.is_empty(),
+        "{:?}",
+        ended.err
+    );
+    let mut args: Vec<OsString> = vec!["lines".into(), "--workload".into()];
+    args.extend([
+        desk.path("workload.json").into(),
+        "--samples".into(),
+        desk.path("samples.jsonl").into(),
+        SUSTAINED.into(),
+        WIDE.into(),
+    ]);
+    let entry = |out: Option<PathBuf>, err: PathBuf| {
+        let args = args.clone();
+        let apart = std::thread::spawn(move || {
+            own_descriptors();
+            let opened = |path: &Path| File::options().write(true).open(path);
+            let under = opened(&err).expect("the file opens");
+            set_under(libc::STDERR_FILENO, under.as_raw_fd());
+            match &out {
+                Some(out) => {
+                    let under = opened(out).expect("the file opens");
+                    set_under(libc::STDOUT_FILENO, under.as_raw_fd());
+                }
+                None => given_up(libc::STDOUT_FILENO),
+            }
+            entered(&args, || Ok(()))
+        });
+        apart.join().expect("the thread ends")
+    };
+    let read = |path: &Path| fs::read_to_string(path).expect("the file reads");
+    let notes = text(&ended.err);
+
+    let alone = log(&desk, "alone");
+    let closed = io::Error::from_raw_os_error(libc::EBADF);
+    let unwritten = format!("measure-pair: the lines are not written whole: {closed}\n");
+    assert_eq!(entry(None, alone.clone()), 3);
+    assert_eq!(read(&alone), format!("{notes}{unwritten}"));
+
+    let (lines, beside) = (log(&desk, "lines"), log(&desk, "beside"));
+    assert_eq!(entry(Some(lines.clone()), beside.clone()), 0);
+    assert_eq!(read(&lines), ended.out);
+    assert_eq!(read(&beside), format!("{notes}{}", text(&observation)));
+}
+
+/// A record's path whose directory does not exist is refused with the system's text of the
+/// directory's open; an empty path is refused with the same words, which the publication
+/// gives it ahead of any open; a path that names a directory, one that ends in a slash or
+/// whose last name is `.` or `..`, is refused as one. None leaves an entry. A name that ends
+/// in a dot
 /// and a name that begins with one are names of files, and each is published.
 ///
 /// The case rejects a publication that takes the last name of a path behind a slash or a
@@ -2162,7 +2719,7 @@ fn a_thread_with_descriptors_of_its_own_publishes_the_record_it_wrote() {
 #[test]
 fn a_record_path_that_names_no_file_of_a_directory_that_opens_is_refused() {
     let desk = Desk::new();
-    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
     let unopened = "the record is not written: No such file or directory (os error 2)";
     for path in [desk.path("absent/record.json"), PathBuf::new()] {
         let absent = created(&path, whole, File::sync_all, linked);
@@ -2205,7 +2762,7 @@ fn a_record_path_that_names_no_file_of_a_directory_that_opens_is_refused() {
 #[test]
 fn a_record_path_of_the_system_s_bound_for_a_path_is_refused() {
     let desk = Desk::new();
-    let whole = |file: &mut File| file.write_all(b"{}\n");
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
     let bound = usize::try_from(libc::PATH_MAX).expect("the bound is a count");
     let sized = |bytes: usize, name: &str| {
         let mut path = desk.path(name).into_os_string().into_vec();
@@ -2223,8 +2780,9 @@ fn a_record_path_of_the_system_s_bound_for_a_path_is_refused() {
     let past = sized(bound, "past.json");
     let refused = created(&past, whole, File::sync_all, linked);
     let refused = refused.expect_err("the path passes the bound");
-    let long = "the record is not written: File name too long (os error 36)";
-    assert!(refused.ends_with(long), "{refused}");
+    let too_long = io::Error::from_raw_os_error(libc::ENAMETOOLONG);
+    let long = format!("the record is not written: {too_long}");
+    assert!(refused.ends_with(&long), "{refused}");
     let entry = fs::symlink_metadata(desk.path("past.json")).expect_err("no entry is made");
     assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
 }
@@ -2255,10 +2813,13 @@ impl Write for Shared {
 /// error holds the notes and behind them the observation's lines, each once, and standard
 /// output the lines. Where one file of a bounded size stands behind both streams and has room
 /// for the notes and the lines alone, the lines stand whole and the exit status is the
-/// run's: no byte of the observation takes their room.
+/// run's: no byte of the observation takes their room. An ending that holds no text for
+/// standard output, as a targets file that holds none of the run's rows gives, asks for no
+/// file, and standard error holds its notes and the observation behind them.
 ///
-/// The case rejects a command that writes the observation ahead of the lines, and one that
-/// writes no observation or writes it ahead of the notes.
+/// The case rejects a command that writes the observation ahead of the lines, one that
+/// writes no observation or writes it ahead of the notes, and one that writes it beside
+/// lines alone.
 #[test]
 fn the_observation_is_written_behind_the_notes_and_behind_the_lines() {
     let desk = Desk::new();
@@ -2282,6 +2843,16 @@ fn the_observation_is_written_behind_the_notes_and_behind_the_lines() {
         (code, text(err), text(out)),
         (0, format!("{notes}{reading}"), ended.out.clone())
     );
+
+    let bare = Ended {
+        code: 0,
+        out: String::new(),
+        err: ended.err.clone(),
+    };
+    let mut err = Vec::new();
+    let unasked = || -> io::Result<File> { panic!("no file is asked for") };
+    let code = written(&bare, &observed, &mut err, unasked, File::sync_data, close);
+    assert_eq!((code, text(err)), (0, format!("{notes}{reading}")));
 
     let room = (notes.len() + ended.out.len()) as u64;
     let both = desk.path("both");
@@ -2349,35 +2920,51 @@ fn a_plan_as_made_is_held_and_the_record_names_its_digest() {
 }
 
 /// The plan's two spans are the workload file's `steady_s` and `saturation_s` and no other
-/// member of it. On a workload file whose `restart_span_s`, `refill_cap_s` and `volume_gib`
+/// member of it. On a workload file that states 9 and 2 for them, values no other workload
+/// of these cases holds, and whose `restart_span_s`, `refill_cap_s` and `volume_gib`
 /// differ from both, the plan that states the file's `steady_s` and `saturation_s` is held,
 /// and a plan that states the restart span as `steady_s`, or the refill cap as
-/// `saturation_s`, is refused by that line.
+/// `saturation_s`, is refused by that line. Each edit of the workload file and of the plan
+/// is held to have changed its text.
 ///
 /// The case rejects a command that builds a span of the plan from another duration of the
-/// workload file.
+/// workload file, and one that states the two spans as the fixture's own.
 #[test]
 fn a_plan_s_spans_are_the_workload_file_s_steady_and_saturation_spans() {
     let desk = Desk::new();
-    let apart = WORKLOAD
-        .replace("\"restart_span_s\": 8", "\"restart_span_s\": 7")
-        .replace("\"refill_cap_s\": 1", "\"refill_cap_s\": 3")
-        .replace("\"volume_gib\": 1", "\"volume_gib\": 2");
+    let edited = |text: String, from: &str, to: &str| {
+        assert_eq!(text.matches(from).count(), 1, "{from} stands once");
+        text.replace(from, to)
+    };
+    let mut apart = WORKLOAD.to_owned();
+    for (from, to) in [
+        ("\"steady_s\": 8", "\"steady_s\": 9"),
+        ("\"saturation_s\": 1", "\"saturation_s\": 2"),
+        ("\"restart_span_s\": 8", "\"restart_span_s\": 7"),
+        ("\"refill_cap_s\": 1", "\"refill_cap_s\": 3"),
+        ("\"volume_gib\": 1", "\"volume_gib\": 5"),
+    ] {
+        apart = edited(apart, from, to);
+    }
     desk.put("workload.json", &apart);
     let workload = Workload::read(apart.as_bytes()).expect("the workload reads");
     let driver = driver_for(&workload, SEED);
-    let made = plan().replace(&sha256(WORKLOAD), &sha256(&apart));
-    assert_ne!(made, plan());
+    let mut made = edited(plan(), &sha256(WORKLOAD), &sha256(&apart));
+    for (from, to) in [
+        ("steady_s 8\n", "steady_s 9\n"),
+        ("saturation_s 1\n", "saturation_s 2\n"),
+    ] {
+        made = edited(made, from, to);
+    }
     let held = |text: &str| {
         let plan = desk.put("plan.txt", text);
         desk.lines(&driver, &["--plan", plan.to_str().expect("UTF-8")])
     };
     let ended = held(&made);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
-    for (name, from, to) in [("steady_s", "8", "7"), ("saturation_s", "1", "3")] {
-        let edited = made.replace(&format!("{name} {from}\n"), &format!("{name} {to}\n"));
-        assert_ne!(edited, made);
-        let ended = held(&edited);
+    for (name, from, to) in [("steady_s", "9", "7"), ("saturation_s", "2", "3")] {
+        let (stated, other) = (format!("{name} {from}\n"), format!("{name} {to}\n"));
+        let ended = held(&edited(made.clone(), &stated, &other));
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
         let refusal = format!(
             "the plan's line {name} is \"{name} {to}\", and the workload file yields \"{name} \
@@ -2394,7 +2981,8 @@ fn a_plan_s_spans_are_the_workload_file_s_steady_and_saturation_spans() {
 /// edited lines the first; a plan short of its last line; one whose last line ends with no
 /// line feed; and one with a line behind the seventh. A line of the file of 1,024 bytes is
 /// shown in the refusal, and one of 1,025 bytes is named as longer than 1,024 bytes and not
-/// shown. Each is refused alike with `--record` and without it, and a refused plan creates
+/// shown, alike where the line holds letters of one byte and of two.
+/// Each is refused alike with `--record` and without it, and a refused plan creates
 /// no record. A plan's path that holds no entry is refused by that path and creates no
 /// record. A
 /// header's run for which the workload file yields no plan is refused with the reason: a run
@@ -2440,11 +3028,19 @@ fn a_plan_that_differs_from_the_workload_file_s_is_refused_by_its_first_such_lin
     let unended = made.strip_suffix('\n').expect("a line feed");
     let (longest, longer) = ("f".repeat(1_020), "f".repeat(1_021));
     let longer = made.replace("run fixture\n", &format!("run {longer}\n"));
+    // The bound counts bytes: 510 letters of two bytes each fill the same 1,020 bytes.
+    let wide = "\u{e9}".repeat(510);
+    let wider = made.replace("run fixture\n", &format!("run {wide}f\n"));
     for (text, refusal) in [
         edited("run", "fixture", "other"),
         edited("run", "fixture", &longest),
         (
             longer,
+            differs("run", "is longer than 1024 bytes", "run fixture"),
+        ),
+        edited("run", "fixture", &wide),
+        (
+            wider,
             differs("run", "is longer than 1024 bytes", "run fixture"),
         ),
         edited("object_bytes", sizes, "8192 15743 241011 8077"),
@@ -2650,9 +3246,10 @@ fn a_first_line_of_neither_form_prints_no_line() {
         ),
         (driver[2].clone(), "line 1 is no JSON object"),
         (" ".repeat(65_537), "line 1 is longer than 65536 bytes"),
-        // Three spellings of the hit gate's header that the command's first reading refuses,
-        // two of which the hit gate judge's own parse takes: a byte order mark ahead of the
-        // object, a member that stands twice, and a whole number above 2^64 - 1.
+        // Three spellings of the hit gate's header that the command's first reading refuses
+        // and the hit gate judge's own parse takes: a byte order mark ahead of the object, a
+        // member that stands twice, and a whole number above 2^64 - 1. The judge's binder
+        // takes a header in the first two and refuses the third as a malformed field.
         (format!("\u{feff}{}", gate()[0]), "line 1 is no JSON object"),
         (
             gate()[0].replace("\"slots\":2", "\"slots\":2,\"slots\":2"),
@@ -2713,6 +3310,27 @@ fn a_padded_header_of_form_2_is_read_by_the_form_s_reader() {
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
     let refusal = "line 1: holds white space around its value";
     assert!(ended.err[0].ends_with(refusal), "{:?}", ended.err);
+}
+
+/// The 4,096-byte row limit counts all bytes before the line feed, including blanks between
+/// members.
+#[test]
+fn a_driver_s_row_at_its_bound_is_read_and_a_byte_past_it_is_refused() {
+    let desk = Desk::new();
+    let driver = driver();
+    let compact = desk.lines(&driver, &[]);
+    assert_eq!(compact.code, 0, "{:?}", compact.err);
+    let row = rows(&driver, "load").start;
+    let padded = |bytes: usize| {
+        let mut lines = driver.clone();
+        let blanks = " ".repeat(bytes - driver[row].len());
+        lines[row] = driver[row].replacen(',', &format!(",{blanks}"), 1);
+        assert_eq!(lines[row].len(), bytes);
+        lines
+    };
+    assert_eq!(desk.lines(&padded(4_096), &[]), compact);
+    let refusal = format!("line {}: is longer than 4096 bytes", row + 1);
+    refused(&desk, &padded(4_097), &refusal);
 }
 
 /// A load phase that spans no time gives the note of `fill-throughput` and the six other lines,

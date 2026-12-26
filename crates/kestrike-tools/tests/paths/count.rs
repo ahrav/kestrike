@@ -44,6 +44,7 @@ const EXCEPTIONS: &[&str] = &[
     "crates/kestrike/src/bind/changes_absent_tests.rs",
     "crates/kestrike/src/host/config_tests.rs",
     "crates/kestrike/src/host/exit_tests.rs",
+    "crates/kestrike/src/native/pci_tests.rs",
     "crates/kestrike/src/net/takeover_history_tests/gameday_export.rs",
     "crates/kestrike/src/net/world_tests.rs",
     "crates/kestrike/src/storage/device/spdk/connect_tests.rs",
