@@ -198,6 +198,9 @@ impl Zone {
         VolumeEntry {
             serving: Some(self.serving),
             served: Some(5),
+            read_defects: Some(0),
+            metadata: Some(crate::failover::report::Metadata::Open),
+            retention: crate::failover::rollout::tests::kept(),
             recovery: Recovery {
                 kind: Some(crate::failover::report::RecoveryKind::Restart),
                 outcome: Some(RecoveryOutcome::Completed),
@@ -1763,6 +1766,7 @@ fn a_designation_that_pairs_an_unreleased_host_with_an_owner_in_flight_by_report
         seen: Some(([1; 16], 1)),
         admitted_us: zone.now_us,
         retry: 0,
+        saved: record.checkpoint.is_some(),
     };
     zone.rebuild(vec![row]);
     let designate = Step::Designate {
@@ -2015,6 +2019,7 @@ fn a_rebuilt_gate_reads_its_latched_halt_ahead_of_the_warm_up_of_a_host_with_no_
         seen: Some(([1; 16], 1)),
         admitted_us: zone.now_us,
         retry: 0,
+        saved: record.checkpoint.is_some(),
     };
     zone.rebuild(vec![row]);
     let rebuilding = (State::Held, Some(Reason::Rebuilding));
@@ -2548,6 +2553,9 @@ pub(super) fn surveyed_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) 
                 let mut owned = VolumeEntry {
                     serving: Some(Serving::Serving),
                     served: Some(5),
+                    read_defects: Some(0),
+                    metadata: Some(crate::failover::report::Metadata::Open),
+                    retention: crate::failover::rollout::tests::kept(),
                     ..entry(
                         name.as_str(),
                         shard,
@@ -2608,6 +2616,7 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
         seen: Some(([1; 16], 1)),
         admitted_us: cell.now_us,
         retry: 0,
+        saved: record.checkpoint.is_some(),
     };
     assert_eq!(
         cell.zone
@@ -6756,6 +6765,7 @@ fn a_row_restored_over_a_latched_halt_or_a_reopen_s_carried_halt_is_sent_only_be
             seen: Some(([1; 16], 1)),
             admitted_us: zone.now_us,
             retry: 0,
+            saved: record.checkpoint.is_some(),
         };
         let sent = zone.requests().len();
         zone.rebuild(vec![row]);
