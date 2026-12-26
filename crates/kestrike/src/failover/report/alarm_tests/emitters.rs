@@ -1221,6 +1221,13 @@ fn the_status_builder_gives_the_status_rows() {
         ),
         controls::report_schema()
     );
+    assert_eq!(
+        twin(
+            refusals(Some(ReportError::Flag), Refused::Flag),
+            refusals(None, Refused::Flag)
+        ),
+        controls::report_label()
+    );
     let stale = |serving| {
         let mut entry = super::controls::owner();
         entry.serving = Some(serving);

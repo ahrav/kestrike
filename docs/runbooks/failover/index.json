@@ -1220,6 +1220,16 @@
      "path": "crates/kestrike/src/soak/acceptance.rs",
      "symbol": "pub fn exit_status",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/soak/output.rs",
+     "symbol": "pub(super) fn delivered",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/soak/bound.rs",
+     "symbol": "pub(super) fn started_within",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2213,6 +2223,7 @@
     "exit-restarting",
     "exit-stuck",
     "handoff-due",
+    "report-label",
     "report-schema",
     "wave-halted"
    ],

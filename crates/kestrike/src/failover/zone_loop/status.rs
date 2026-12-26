@@ -230,13 +230,14 @@ pub enum Blocker {
     /// successor, until the record names another standby.
     StandbySilent,
     ForeignVolume,
+    StandbyStalled,
     /// `MoveBound` applies when the shard needs a standby and `walk.count >= MOVES_MAX`.
     MoveBound,
 }
 
 impl Blocker {
     /// The number of blockers.
-    pub const COUNT: usize = 22;
+    pub const COUNT: usize = 23;
 
     /// Every blocker, at its [`Blocker::position`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -261,6 +262,7 @@ impl Blocker {
         Self::RestartHeld,
         Self::StandbySilent,
         Self::ForeignVolume,
+        Self::StandbyStalled,
         Self::MoveBound,
     ];
 
@@ -290,6 +292,7 @@ impl Blocker {
             restart_held,
             standby_silent,
             foreign_volume,
+            standby_stalled,
             move_bound,
         ] = positions::<{ Self::COUNT }>();
         match self {
@@ -314,6 +317,7 @@ impl Blocker {
             Self::RestartHeld => restart_held,
             Self::StandbySilent => standby_silent,
             Self::ForeignVolume => foreign_volume,
+            Self::StandbyStalled => standby_stalled,
             Self::MoveBound => move_bound,
         }
     }

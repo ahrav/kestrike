@@ -197,13 +197,19 @@ pub(crate) trait Inline {
 
 impl Inline for SlotReader {
     fn complete(&mut self, range: DeviceRange, bytes: &[u8]) {
-        let job = self.completed(range, bytes.to_vec());
+        let job = self.completed(range, bytes.to_vec()).job();
         settle(self.decode(), job);
+        while let Some(job) = self.resume() {
+            settle(self.decode(), Some(job));
+        }
     }
 
     fn fail_read(&mut self, range: DeviceRange) {
-        let job = self.failed(range);
+        let job = self.failed(range).job();
         settle(self.decode(), job);
+        while let Some(job) = self.resume() {
+            settle(self.decode(), Some(job));
+        }
     }
 
     fn load(self) -> SlotLoad {
@@ -518,9 +524,9 @@ fn a_read_copied_into_a_spare_buffer_decodes_the_same_slot() {
             lens.push(range.byte_len());
             let job = if copied {
                 spares += usize::from(!reader.decode().spares_is_empty());
-                reader.completed_copy(range, read)
+                reader.completed_copy(range, read).job()
             } else {
-                reader.completed(range, read.to_vec())
+                reader.completed(range, read.to_vec()).job()
             };
             if let Some(job) = job {
                 reader.decode().landed(run(job));
@@ -566,12 +572,17 @@ fn drive(
         if !flight.is_empty() {
             let range = flight.remove(pick(flight.len()));
             let start = range.start() as usize;
-            jobs.extend(reader.completed(
-                range,
-                bytes[start..start + range.byte_len() as usize].to_vec(),
-            ));
+            jobs.extend(
+                reader
+                    .completed(
+                        range,
+                        bytes[start..start + range.byte_len() as usize].to_vec(),
+                    )
+                    .job(),
+            );
         }
         loop {
+            jobs.extend(std::iter::from_fn(|| reader.resume()));
             jobs.extend(std::iter::from_fn(|| reader.decode().work()));
             let at = pick(jobs.len() + 1);
             if jobs.is_empty() || (at == jobs.len() && !flight.is_empty()) {
@@ -620,10 +631,12 @@ fn drive_to_the_cap(reader: &mut SlotReader, bytes: &[u8]) -> bool {
     while !reader.done() {
         while let Some(range) = reader.next_read() {
             let start = range.start() as usize;
-            let job = reader.completed(
-                range,
-                bytes[start..start + range.byte_len() as usize].to_vec(),
-            );
+            let job = reader
+                .completed(
+                    range,
+                    bytes[start..start + range.byte_len() as usize].to_vec(),
+                )
+                .job();
             if let Some(job) = job {
                 reader.decode().landed(run(job));
             }
@@ -648,7 +661,7 @@ fn drive_torn(reader: &mut SlotReader, bytes: &[u8], block: usize) -> usize {
                 issues += 1;
                 read[block - start + IO_UNIT - issues] ^= 1;
             }
-            if let Some(job) = reader.completed(range, read) {
+            if let Some(job) = reader.completed(range, read).job() {
                 reader.decode().landed(run(job));
             }
             moved = true;
@@ -1686,10 +1699,12 @@ fn a_reader_stops_reads_and_jobs_after_a_helper_failure() {
     let mut reader = slot_reader(&layout, ck, load_limits(entries.len()), 4);
     let range = reader.next_read().unwrap();
     let start = range.start() as usize;
-    let job = reader.completed(
-        range,
-        bytes[start..start + range.byte_len() as usize].to_vec(),
-    );
+    let job = reader
+        .completed(
+            range,
+            bytes[start..start + range.byte_len() as usize].to_vec(),
+        )
+        .job();
     reader.decode().landed(run(job.expect("a slot read")));
     let control = slot_reader(&layout, ck, load_limits(entries.len()), 4);
     assert!(!control.done(), "control: a fresh reader is not done");
@@ -4616,10 +4631,12 @@ fn a_reader_issues_no_read_while_it_holds_its_window_cap() {
     while let Some(range) = reader.next_read() {
         issued += 1;
         let start = range.start() as usize;
-        let job = reader.completed(
-            range,
-            bytes[start..start + range.byte_len() as usize].to_vec(),
-        );
+        let job = reader
+            .completed(
+                range,
+                bytes[start..start + range.byte_len() as usize].to_vec(),
+            )
+            .job();
         reader.decode().landed(run(job.expect("a slot read")));
     }
     assert_eq!(issued, WINDOWS, "the cap stops reads with none outstanding");
@@ -5612,7 +5629,7 @@ fn a_tail_s_later_reads_are_issued_twice_behind_the_region_s_wrap_and_one_that_d
                         read[at - start..][..IO_UNIT].fill(0x11);
                     }
                 }
-                if let Some(job) = reader.completed(range, read) {
+                if let Some(job) = reader.completed(range, read).job() {
                     reader.decode().landed(run(job));
                 }
             }
@@ -5814,10 +5831,13 @@ fn a_reader_holds_its_window_cap_across_suffix_and_slot_reads() {
     let (mut suffix_reads, mut slot_reads) = (0, 0);
     while let Some(range) = reader.next_read() {
         let start = range.start() as usize;
-        match reader.completed(
-            range,
-            bytes[start..start + range.byte_len() as usize].to_vec(),
-        ) {
+        match reader
+            .completed(
+                range,
+                bytes[start..start + range.byte_len() as usize].to_vec(),
+            )
+            .job()
+        {
             Some(job) => {
                 slot_reads += 1;
                 reader.decode().landed(run(job));
@@ -5864,12 +5884,18 @@ fn load_with_a_lagging_window_at_the_cap(replay_first: bool) -> Option<SlotLoad>
     let (suffix, mut flight): (Vec<_>, Vec<_>) =
         issued.into_iter().partition(|range| range.start() >= delta);
     for range in suffix {
-        assert!(reader.completed(range, read(range)).is_none());
+        assert!(reader.completed(range, read(range)).job().is_none());
     }
     let replay = reader.decode().work().expect("every suffix block landed");
     assert!(matches!(replay, Work::Replay(_)));
+    let head = flight.remove(0);
+    let job = reader
+        .completed(head, read(head))
+        .job()
+        .expect("a slot read");
+    reader.decode().landed(run(job));
     let lagging = flight[0];
-    let mut slot_reads = flight.len();
+    let mut slot_reads = flight.len() + 1;
     loop {
         while let Some(range) = reader.next_read() {
             assert!(range.start() < delta, "the replay requested no read");
@@ -5880,7 +5906,10 @@ fn load_with_a_lagging_window_at_the_cap(replay_first: bool) -> Option<SlotLoad>
             break;
         };
         let range = flight.swap_remove(at);
-        let job = reader.completed(range, read(range)).expect("a slot read");
+        let job = reader
+            .completed(range, read(range))
+            .job()
+            .expect("a slot read");
         reader.decode().landed(run(job));
     }
     assert_eq!(
@@ -5889,7 +5918,10 @@ fn load_with_a_lagging_window_at_the_cap(replay_first: bool) -> Option<SlotLoad>
     );
     let mut misread = read(lagging);
     *misread.last_mut().unwrap() ^= 1;
-    let window = reader.completed(lagging, misread).expect("a slot read");
+    let window = reader
+        .completed(lagging, misread)
+        .job()
+        .expect("a slot read");
     match replay_first {
         true => {
             reader.decode().landed(run(replay));
@@ -5907,7 +5939,7 @@ fn load_with_a_lagging_window_at_the_cap(replay_first: bool) -> Option<SlotLoad>
             break;
         }
         for range in reads {
-            if let Some(job) = reader.completed(range, read(range)) {
+            if let Some(job) = reader.completed(range, read(range)).job() {
                 reader.decode().landed(run(job));
             }
         }
@@ -8240,7 +8272,7 @@ fn a_second_read_below_a_closed_end_covers_the_blocks_of_its_first_read_alone() 
                 }
                 issued.push(range);
             }
-            if let Some(job) = reader.completed(range, read) {
+            if let Some(job) = reader.completed(range, read).job() {
                 reader.decode().landed(run(job));
             }
         }

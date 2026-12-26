@@ -11,10 +11,17 @@
 [[ -R POSIXLY_CORRECT || :$SHELLOPTS: == *:posix:* ]] || { POSIXLY_CORRECT=1; } 2> /dev/null
 [[ :$SHELLOPTS: == *:posix:* ]] ||
   POSIX_MODE=${SHELLOPTS[1]:?POSIXLY_CORRECT does not turn posix mode on, so a function can stand in for a builtin the lane runs}
-\unset -f unset exit set shopt unalias printf readonly && \unalias -a || {
+\unset -f unset exit set shopt unalias printf readonly disown && \unalias -a || {
   { \unset -f printf; } 2> /dev/null &&
     \printf 'rust-lane.sh: a function under the name of a builtin the lane runs does not unset\n' >&2 || :
   \exit 2
+}
+# The job table can hold jobs the startup file started, and `kill` rejects a job specification that matches two
+# jobs. `disown -a` clears the startup file's jobs before the lane starts its own, so the stop's job
+# specifications match the lane's jobs alone.
+disown -a || {
+  printf 'rust-lane.sh: `disown -a` fails, so a job the startup file left can match a job specification of the stop\n' >&2 || :
+  exit 2
 }
 # Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
 # Clearing `BASH_ENV` and `ENV` prevents those startup files from restoring variables the lane cleared.
@@ -352,6 +359,12 @@ MOUNT_CASE=(
   state::tests::the_link_check_under_a_mount_of_a_file_with_two_names_answers_the_placement
   state::tests::a_marked_stage_beside_a_watermark_under_a_mount_is_kept_for_the_placement_with_no_step
   state::tests::a_stage_under_a_mount_is_kept_for_its_placement_with_no_step_and_keeps_its_bytes
+  state::tests::an_open_under_a_covered_descriptor_directory_is_refused_for_a_path_that_reaches_another_directory
+  state::tests::a_recorded_watermark_is_found_in_the_held_directory_under_a_covered_descriptor_directory
+  state::tests::an_empty_state_directory_lists_no_entry_under_a_covered_descriptor_directory
+  state::tests::the_names_the_service_writes_are_compared_in_the_held_directory_under_a_covered_descriptor_directory
+  status::tests::a_publish_under_a_covered_descriptor_directory_stages_and_renames_in_the_held_directory
+  status::tests::a_publish_with_no_seal_under_a_covered_descriptor_directory_unlinks_in_the_held_directory
 )
 readonly MOUNT_CASE
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
@@ -476,6 +489,8 @@ on_signal() {
       said+="${said:+$'\n'}rust-lane.sh: the ID $held that the shell holds for its job $job names no child of this shell: the lane sends no signal there"
     elif kill "-$signal" "$job" 2>/dev/null; then
       wait "$held" 2>/dev/null || [ "$?" -ne 125 ] || [ "$signal" != TERM ] || code=125
+    else
+      said+="${said:+$'\n'}rust-lane.sh: the signal $signal to the job $job, which the shell holds under the ID $held, failed: the lane waits for no end of that job"
     fi
   done
   if [ -n "$said" ]; then
@@ -975,8 +990,11 @@ judge() {
   exec {ended}<&-
   if [ "$waited" -gt 128 ]; then
     echo "judge: a process holds the suite's output open 30 seconds after the suite ended; run.txt holds what the suite printed until now" >&2
-    kill -KILL '%?COPY' 2>/dev/null || true
-    wait "$copier" 2>/dev/null || true
+    if kill -KILL '%?COPY' 2>/dev/null; then
+      wait "$copier" 2>/dev/null || true
+    else
+      echo "judge: the signal KILL to the job %?COPY, which the shell holds under the ID $copier, failed: the lane waits for no end of that job" >&2
+    fi
   else
     wait "$copier" || fail "the copy of the suite's output ended $? ahead of the output's end; run.txt may lack lines the suite printed"
   fi

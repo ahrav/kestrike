@@ -414,7 +414,7 @@ fn seed_receipt(cell: &Cell, phase: Phase) -> crate::failover::loss::Receipt {
             shard: id(1),
             generation: crate::net::ownership::ShardGeneration::new(next).unwrap(),
         },
-        layout: cell.bounds.config().replacement,
+        layout: crate::failover::sim::layout(),
         attempt: 1,
         phase,
         held: false,
@@ -431,7 +431,7 @@ fn seed_receipt(cell: &Cell, phase: Phase) -> crate::failover::loss::Receipt {
 
 fn store_created(cell: &mut Cell, phase: Phase) {
     if let Phase::Created(made) = phase {
-        let layout = cell.bounds.config().replacement;
+        let layout = crate::failover::sim::layout();
         let mut reconciler = super::observe::reconciler(cell.store());
         reconciler.provision(made, layout).unwrap();
         cell.fixture.world.volume(made, in_use());
@@ -846,7 +846,7 @@ fn a_listed_impaired_active_volume_outside_an_error_run_is_no_unnamed_volume_at_
         cell.fixture.world.volume(volume(1), impaired);
         cell.fixture.world.volume(volume(7), impaired);
         let mut reconciler = super::observe::reconciler(cell.store());
-        let layout = cell.bounds.config().replacement;
+        let layout = crate::failover::sim::layout();
         reconciler.provision(volume(7), layout).unwrap();
         let (surveys, _) = run(&mut cell);
         for (tick, survey) in surveys.iter().enumerate() {

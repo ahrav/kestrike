@@ -639,9 +639,20 @@ fn a_standby_whose_process_never_starts_beside_an_owner_that_is_gone_or_seals_no
             true => cell.lose(record.owner.get()),
             false => cell.silent.push(record.owner.get()),
         }
+        let stalled = (ShardState::Protected, Some(Blocker::StandbyStalled));
+        let mut named_at = None;
         for at in 0..70 {
             let (survey, named, slot) = tick(&mut cell);
-            assert_eq!(state_of(survey.plan(), 1), PROTECTED, "{gone}: tick {at}");
+            let row = state_of(survey.plan(), 1);
+            if row == stalled {
+                named_at.get_or_insert(at);
+            }
+            let expected = if named_at.is_some() {
+                stalled
+            } else {
+                PROTECTED
+            };
+            assert_eq!(row, expected, "{gone}: tick {at}");
             assert_eq!(
                 (kinds(&survey), named, slot),
                 (vec![], Some(standby), Some(standby)),
@@ -650,6 +661,11 @@ fn a_standby_whose_process_never_starts_beside_an_owner_that_is_gone_or_seals_no
             let row = &survey.status().shards[0];
             assert_eq!((row.overdue, cell.shard(1).owner), (false, record.owner));
         }
+        assert_eq!(
+            named_at.is_some_and(|at| at < 30),
+            gone,
+            "{gone}: {named_at:?}"
+        );
     }
 }
 
@@ -728,12 +744,27 @@ fn a_standby_that_states_its_refusal_behind_a_lost_owner_keeps_its_role_and_the_
     let refusing = record.standby.unwrap();
     cell.fixture.refusing.insert((refusing.get(), 1));
     cell.lose(record.owner.get());
+    let stalled = (ShardState::Protected, Some(Blocker::StandbyStalled));
+    let mut named_at = None;
     for at in 0..30 {
         let (survey, named, slot) = tick(&mut cell);
-        assert_eq!(state_of(survey.plan(), 1), PROTECTED, "tick {at}");
+        let row = state_of(survey.plan(), 1);
+        if row == stalled {
+            named_at.get_or_insert(at);
+        }
+        let expected = if named_at.is_some() {
+            stalled
+        } else {
+            PROTECTED
+        };
+        assert_eq!(row, expected, "tick {at}");
         let held = (kinds(&survey), named, slot);
         assert_eq!(held, (vec![], Some(refusing), Some(refusing)), "tick {at}");
     }
+    assert!(
+        named_at.is_some(),
+        "the row names the standby that does not act"
+    );
 }
 
 #[test]

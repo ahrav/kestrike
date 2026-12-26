@@ -163,9 +163,9 @@ use crate::failover::detect::host::{
 use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey};
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
-    BuildIdentity, Detector, Ended, Gauge, Headroom, Health, HeldShape, HostState, MAX_ENTRIES,
-    Members, Phase, RecordedRole, RecoveryOutcome, SealError, VolumeEntry, Writer, held_tenure,
-    producer_missing,
+    BuildIdentity, ClockTrust, Detector, Ended, Gauge, Headroom, Health, HeldShape, HostState,
+    MAX_ENTRIES, Members, Phase, RecordedRole, RecoveryOutcome, SealError,
+    VolumeEntry, Writer, held_tenure, producer_missing,
 };
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::directory::{Directory, HostEntry, HostProjection, Projection};
@@ -287,6 +287,9 @@ pub struct Outputs {
     pub probes_refused: Vec<ProbeError>,
     /// Why the writer sealed no report at a turn that reached its due time.
     pub seal_refused: Option<SealError>,
+    /// The number of status entries the turn's seal left out of the report: each one [`Agent::own_entry`] or
+    /// `VolumeEntry::encode` refused.
+    pub entries_refused: u64,
     /// The earliest later time the agent has work at, when one exists.
     pub deadline: Option<u64>,
 }
@@ -773,7 +776,7 @@ impl Agent {
         };
         // A volume gives a report one candidate, since the report's codec refuses a second entry of one volume, and
         // a latched volume's candidate is its latch. The first `MAX_ENTRIES` candidates that seal are the report's.
-        let entries: Vec<VolumeEntry> = {
+        let (entries, refused): (Vec<VolumeEntry>, u64) = {
             // What a candidate seals: its status's own entry with the status's phase and exit label, where that
             // entry encodes.
             let seals = |status: &Status| {
@@ -830,12 +833,18 @@ impl Agent {
                     })
                     .chain(placeless(first, true))
             };
-            (pass(true).chain(pass(false)))
+            let entries = (pass(true).chain(pass(false)))
                 .chain(placeless(true, false).chain(placeless(false, false)))
                 .filter_map(seals)
                 .take(MAX_ENTRIES)
-                .collect()
+                .collect();
+            // The count runs over every fresh row and every standing latch, whatever place the passes give it.
+            let read = (self.fresh(now).filter(|row| !Self::final_held(row)))
+                .chain(self.latched.iter().filter(standing));
+            let left_out = read.filter(|status| status.entry.is_some() && seals(status).is_none());
+            (entries, left_out.count() as u64)
         };
+        out.entries_refused = refused;
         // A waiting process's entry and a final held entry, a held restart's or a held load's, whose process has ended,
         // produce no owned role's entry. Neither does the final entry of an incarnation that ended ahead of serving
         // (EARLY-END in `recover`), whose process has ended too: an entry with no tenure whose phase is none of
@@ -869,6 +878,10 @@ impl Agent {
                 })
             }))
         });
+        let clock = match self.watch.trusts(now, inputs.clock) {
+            true => ClockTrust::Trusted,
+            false => ClockTrust::Untrusted,
+        };
         let host = HostState {
             build: self.build,
             headroom: inputs.host.headroom,
@@ -877,10 +890,14 @@ impl Agent {
             } else {
                 Health::Unhealthy
             }),
-            detector: Detector::of(&self.watch.census()),
+            detector: Detector {
+                clock: Some(clock),
+                ..Detector::of(&self.watch.census())
+            },
             producer_missing: produced.unwrap_or(Members::Unavailable),
             recovery_io: inputs.host.recovery_io,
             instance: self.instance,
+            entries_refused: Some(refused),
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
             Ok(report) => out.report = Some(report),

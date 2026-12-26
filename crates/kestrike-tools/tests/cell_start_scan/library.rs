@@ -148,6 +148,7 @@ const LEFT: &[Row] = &[
     ("native/env.rs", "__fpending", 1, DECLARED),
     ("native/env.rs", "flockfile", 1, DECLARED),
     ("native/env.rs", "funlockfile", 1, DECLARED),
+    ("native/env_init_tests.rs", "spdk_log", 1, DECLARED),
     ("native/env_tests.rs", "flockfile", 1, DECLARED),
     ("native/env_tests.rs", "ftrylockfile", 1, DECLARED),
     ("native/env_tests.rs", "funlockfile", 1, DECLARED),
