@@ -44,6 +44,7 @@ use crate::net::{
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
+mod boot_mark;
 mod further_counts;
 mod port_counts;
 
@@ -1201,6 +1202,8 @@ fn a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_
         assert_eq!((steps.read(), steps.clears()), (released, 1));
         assert_eq!(steps.function(), Some(QUIET), "the clear read back");
         assert!(!stopped.held(), "a stopped function gives the lock back");
+        let lifted = boot_mark::mark(&stopped);
+        assert_eq!(lifted, None, "a stopped function's start lifts its mark");
 
         let unshown = Bound::new("in-reach-unshown");
         let scene = Arc::new(Scripted {
@@ -1240,6 +1243,8 @@ fn a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_
             unshown.held(),
             "the parked thread keeps the lock behind a release that ran to its end"
         );
+        let kept = boot_mark::mark(&unshown);
+        assert_eq!(kept, boot_mark::laid(), "and the mark of the boot");
         // The start's thread waits on the parked polling thread for the life of this process.
         std::mem::forget(start);
 

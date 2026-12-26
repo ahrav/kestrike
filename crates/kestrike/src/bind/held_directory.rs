@@ -213,6 +213,11 @@ impl HeldDirectory {
         }
     }
 
+    /// A second handle of the held directory, which names it by no path and outlives `self`.
+    pub(crate) fn shared(&self) -> io::Result<Self> {
+        Self::duplicate(self.0.as_fd())
+    }
+
     /// The descriptor ties the file system check to the held directory even if its path changes. A failed read
     /// answers `false`.
     pub(crate) fn is_local(&self) -> bool {

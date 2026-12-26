@@ -1854,6 +1854,7 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// release that ran to its end.
 pub(crate) fn started<P: Platform, S: Stages<P>>(
     given: Given<'_>,
+    lock: OwnerLock,
     reserve: impl FnOnce() -> Option<Reservation<'static>>,
     bench: impl FnOnce() -> Bench<S, P> + Send + 'static,
     counts: &Counts,
@@ -1875,7 +1876,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         counts: Arc::clone(counts),
         seen: Arc::clone(&seen),
     };
-    // RECORDS: the program holds its locks itself, to its process's exit, so the rig gets the mappings read under them and no lock.
+    // RECORDS: the rig gets the mappings read under the lock of their directory and that lock, which the starter gave up for it.
     let mappings = mappings.clone();
     // THE HOLD OUTLIVES AN UNWIND: this thread pays the hold of a start that ends with its network function in reach, and its half of that hold stands ahead of the runtime's start, so it drops behind the runtime on every way out of this call, an unwind among them. The runtime's stop, and its drop in an unwind, join the polling thread, which arms the hold.
     let (owed, pays) = runtime::starter_hold();
@@ -1887,7 +1888,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
             platform: bench.platform,
             supervisor: bench.supervisor,
             mappings,
-            guard: None,
+            guard: Some(lock),
             wire: bench.wire,
             observer: Box::new(probe),
             hold: Some(owed),
@@ -2110,16 +2111,28 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         credential,
         run,
         mappings,
-        locks,
+        locks: (lock, own),
     } = locked;
-    let locks = std::mem::ManuallyDrop::new(locks);
-    let (lock, own) = &*locks;
+    // RECORDS: the lock of the mappings' directory goes to the start's polling thread, the one thread that holds it from here on. A share of that lock stays with the starter, so the process keeps the lock to its exit whatever the polling thread gives back, and so does a handle of its own of the state directory, whose records the starter writes.
+    let kept = lock.share().and_then(|share| {
+        let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
+        Ok((share, state.shared()?))
+    });
+    let (share, state) = match kept {
+        Ok(kept) => kept,
+        Err(error) => {
+            // The refused start's locks are given back ahead of its line.
+            drop((lock, own));
+            return failed(format_args!("the start's locks: {error}"));
+        }
+    };
+    let _kept = std::mem::ManuallyDrop::new((share, own));
     let given = Given {
         kind,
         words,
         credential,
         run,
-        state: own.as_ref().map_or(lock.directory(), OwnerLock::directory),
+        state: &state,
         mappings,
     };
     let Streams { out, err } = streams;
@@ -2153,7 +2166,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         ok,
         unsaid,
         native,
-    } = started(given, reserve, bench, counts, at_ready);
+    } = started(given, lock, reserve, bench, counts, at_ready);
     // A LOADED STOP REPLIES BEHIND THE END RECORD: the release ran and the record is published, or `ok` is false; the reply's write is bounded.
     if let Some((loaded, asker)) = loaded {
         let _ = words::told(&asker, &loaded.reply(&end, ok));
@@ -2258,7 +2271,9 @@ fn stoppable() -> std::io::Result<()> {
 /// the line of mappings that are no client's inventory, which record a
 /// storage controller, as an owner's do, or no network interface. The
 /// locks the refused start took are given back as this returns, ahead of
-/// that line.
+/// that line. The cases call this form; the program's start passes its
+/// host to [`admitted_on`] itself.
+#[cfg(test)]
 pub(crate) fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), String> {
     admitted_on(&Host::system(), words, wait)
 }
@@ -2374,12 +2389,40 @@ pub(crate) fn native(
     counts: &Counts,
     streams: Streams,
 ) -> u8 {
+    let bench = || native_bench(spdk_sys::RTE_MAX_LCORE);
+    let stages = (Environment::reserve, bench);
+    native_on(
+        &Host::system(),
+        (kind, words),
+        wait,
+        stages,
+        counts,
+        notify,
+        streams,
+    )
+}
+
+/// [`native`] on `host`, the host of [`admitted_on`], over `stages`: the
+/// start's reservation of the process's one environment and the bench its
+/// polling thread builds, as [`guarded`] takes them.
+pub(crate) fn native_on<P: Platform, S: Stages<P>>(
+    host: &Host,
+    (kind, words): (Kind, &Start),
+    wait: Duration,
+    (reserve, bench): (
+        impl FnOnce() -> Option<Reservation<'static>>,
+        impl FnOnce() -> Bench<S, P> + Send + 'static,
+    ),
+    counts: &Counts,
+    notify: Option<&OsStr>,
+    streams: Streams,
+) -> u8 {
     // WORDS: the credential is read first, so a key file the loader refuses costs no lock, no record and no count.
     let credential = match credential(words) {
         Ok(credential) => credential,
         Err(refused) => return failed(refused),
     };
-    let (locks, mappings, run) = match admitted(words, wait) {
+    let (locks, mappings, run) = match admitted_on(host, words, wait) {
         Ok(admitted) => admitted,
         Err(refused) => return failed(refused),
     };
@@ -2391,14 +2434,7 @@ pub(crate) fn native(
         mappings: &mappings,
         locks,
     };
-    guarded(
-        locked,
-        Environment::reserve,
-        || native_bench(spdk_sys::RTE_MAX_LCORE),
-        counts,
-        notify,
-        streams,
-    )
+    guarded(locked, reserve, bench, counts, notify, streams)
 }
 
 /// What the polling thread of a start over the process's native stages

@@ -41,6 +41,8 @@ use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
 use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
 
+mod boot_mark;
+
 /// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.
 const SERVED: &str =
     "native::hosted_tests::the_service_manager_s_ready_and_stop_reach_a_served_start";
@@ -137,6 +139,26 @@ const NINE_PAGES: [&str; 3] = [
 ];
 /// The budget of the unit's words, which covers a backing of nine pages.
 const UNIT_BUDGET: (&str, &str) = ("--engine-bytes", "67108864");
+
+/// A mappings' directory of a case's own: a fresh entry of the checked
+/// scratch base, which goes when this value drops.
+struct Bound(PathBuf);
+
+impl Bound {
+    /// The directory with its lock, which a scripted start is given and
+    /// lays and lifts its mark of the boot under.
+    fn locked() -> (Self, OwnerLock) {
+        let directory = scratch("bound");
+        let lock = OwnerLock::acquire(&directory).unwrap();
+        (Self(directory), lock)
+    }
+}
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// The words of `step` for the client `state` addresses and `peer`, with
 /// the size words of the bring-up cases' configuration.
@@ -482,7 +504,8 @@ fn run_scene(
         state,
         mappings: inventory,
     };
-    let ran = hosted_started(given, prepare, &read, |_, _| {
+    let (_bound, lock) = Bound::locked();
+    let ran = hosted_started(given, lock, prepare, &read, |_, _| {
         ready_at = Some(scene.steps());
         scene.readied.store(true, Ordering::SeqCst);
         assert!(!scene.ready_panics, "the case's ready step panics");
@@ -1212,7 +1235,8 @@ fn a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it() 
                 mappings: &inventory,
             };
             // A RETURN IS WITNESSED AS A RETURN: the start's result is bound, its return told, and only then dropped.
-            let ran = hosted_started(given, prepare, &read, |_, _| Ok(()));
+            let (_bound, lock) = Bound::locked();
+            let ran = hosted_started(given, lock, prepare, &read, |_, _| Ok(()));
             let _ = returns.send(None);
             drop(ran);
         });
@@ -4815,7 +4839,8 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
         mappings: &mappings(false),
     };
     let read = reader(scripted(&served_counts()));
-    let ran = hosted_started(given, prepare, &read, |_, _| {
+    let (_bound, lock) = Bound::locked();
+    let ran = hosted_started(given, lock, prepare, &read, |_, _| {
         let began = Instant::now();
         while turns.load(Ordering::SeqCst) < 2 {
             assert!(began.elapsed() < DEADLINE, "the polling thread turns");
@@ -4983,7 +5008,9 @@ fn failed_under(budget: usize) -> String {
         mappings: &mappings(false),
     };
     let read = reader(|| free(10));
-    let _ran = hosted_started(given, |_: &Process| Hooks::default(), &read, |_, _| Ok(()));
+    let (_bound, lock) = Bound::locked();
+    let prepare = |_: &Process| Hooks::default();
+    let _ran = hosted_started(given, lock, prepare, &read, |_, _| Ok(()));
     let failed = value(&record(&state, "end"), "failed");
     let _ = std::fs::remove_dir_all(&state);
     failed
