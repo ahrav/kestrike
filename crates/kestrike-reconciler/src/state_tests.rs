@@ -11,7 +11,7 @@ use std::thread;
 
 use kestrike::storage::store::{Watermark, WatermarkLog};
 
-use super::{State, StateError, WATERMARK};
+use super::{State, StateError, WATERMARK, linked};
 use crate::fixture::Scratch as Fixture;
 
 static SPAWNING: Mutex<()> = Mutex::new(());
@@ -312,6 +312,14 @@ fn a_thread_with_its_own_descriptor_table_creates_and_initializes_a_state_direct
     });
     opener.join().unwrap().unwrap();
     assert!(path.join(WATERMARK).is_file());
+}
+
+#[test]
+fn a_look_admits_a_watermark_file_with_one_link_alone() {
+    let told = [0, 1, 2].map(|links| linked(links).map_err(|error| error.to_string()));
+    let lost = "the watermark file lost its last name while the start read it";
+    let second = "the watermark file has more than one hard link";
+    assert_eq!(told, [Err(lost.to_owned()), Ok(()), Err(second.to_owned())]);
 }
 
 #[test]

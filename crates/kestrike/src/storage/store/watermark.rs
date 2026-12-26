@@ -1158,7 +1158,7 @@ impl FileLog {
     ///
     /// `seed` propagates errors from [`owner`] and [`written`], including `AlreadyExists` if publication finds an
     /// entry at the log's name.
-    pub(crate) fn seed(&mut self) -> io::Result<()> {
+    pub fn seed(&mut self) -> io::Result<()> {
         self.table = None;
         let (owner, mark) = (owner()?, Watermark::default());
         let (slots, create) = (mark.doubled(), Published::Create);

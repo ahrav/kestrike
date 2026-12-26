@@ -314,7 +314,7 @@ impl State {
             return Err(StateError::Used);
         }
         let mut log = self.file_log()?;
-        log.record(&Watermark::default()).map_err(StateError::Io)
+        log.seed().map_err(StateError::Io)
     }
 
     /// The log of the recorded watermark, for `storage::store::Client::open`, which reloads and checks it. The
@@ -347,10 +347,17 @@ pub struct Watermarks {
 impl Watermarks {
     pub fn looked(&self) -> Result<Watermark, StateError> {
         let (mark, links) = self.log.looked().map_err(StateError::log)?;
-        match links > 1 {
-            true => Err(StateError::Linked),
-            false => Ok(mark),
-        }
+        linked(links).map(|()| mark)
+    }
+}
+
+fn linked(links: u64) -> Result<(), StateError> {
+    match links {
+        0 => Err(StateError::Io(io::Error::other(
+            "the watermark file lost its last name while the start read it",
+        ))),
+        1 => Ok(()),
+        _ => Err(StateError::Linked),
     }
 }
 
