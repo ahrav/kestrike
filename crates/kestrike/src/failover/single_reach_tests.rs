@@ -2365,10 +2365,10 @@ fn single_reach_check_persist_on_a_failed_local_write() {
 /// `EnrollRefused(Altered)` behind the local record and its hold, with no device call and no write to the store.
 /// [`Script`] logs no admission, so the case reads one through the double's hook: the refusal precedes the attach's
 /// admission as it precedes every device command.
-/// The pinned pair is another host's: another host ID under a key the attach's number does not derive. The double
-/// holds a local record under that key and the own host ID, the record a writer that checks the key returns, so
-/// the two pairs differ by host ID alone and the enrollment key the sequence hands `persist` is the pinned pair's.
-/// [`Locals`] checks no key and keeps the one it was handed, so the case reads it there.
+/// The pinned pair carries another host ID under the attach key's incarnation at another epoch, a key the attach's
+/// number does not derive, and the enrollment key the sequence hands `persist` is that key. The double holds a
+/// local record under it and the own host ID, the record a writer that checks the key returns, so the two pairs
+/// differ by host ID alone. [`Locals`] checks no key and keeps the one it was handed, so the case reads it there.
 #[test]
 fn single_reach_check_enroll_refused_for_an_altered_pair() {
     let record = single(fresh_fixture::shard_record(0), instance());
@@ -2387,10 +2387,11 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
         Some(pinned.key),
         "premise: the enrollment key is the pinned pair's"
     );
-    assert_ne!(
-        volume.attach_key(host),
-        Some(pinned.key),
-        "premise: the attach's number derives another key"
+    let derived = volume.attach_key(host);
+    assert_eq!(
+        derived.map(|key| (key.incarnation(), key.epoch() == pinned.key.epoch())),
+        Some((pinned.key.incarnation(), false)),
+        "premise: the attach's number derives the pinned key's incarnation at another epoch"
     );
     let fixture = fresh_fixture::local_record();
     let exhid = fixture.pair().exhid.bytes();

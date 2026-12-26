@@ -347,13 +347,12 @@ fn under_mdts(fields: Fields, mdts: u8) -> Fields {
 /// command. The pages are the reserving EBS fixture's. An owner's attach of a reserving volume refuses pages
 /// without CTRATT bit 0, extended host IDs, ahead of the derivation, so the premise reads that bit on the facts
 /// each arm derives from. ONCS bit 5 is the fixture's own: the attach records it and refuses nothing by it. The
-/// derivation reads neither bit, nor NN and RESCAP, which the fixture leaves zero. Every arm's fixture carries no
-/// boundary, which the MDTS helper keeps, and the derivation reads the limits' boundary and no NOIOB, which the
-/// fixture's pages do not state. MDTS 1 admits 8,192 bytes, below the
-/// fixture's unit of 32 blocks of 512 bytes. Under MDTS 9 the command is the driver's 256 KiB, below a unit of
-/// 1,024 blocks that both sources report. The bound is the unit's bytes against the command's: MDTS 2 admits
-/// 16,384 bytes, so a unit of 33 blocks refuses by its one block above them, and the fixture's unit, equal to the
-/// command, derives.
+/// derivation reads neither bit, nor NN and RESCAP, which the fixture leaves zero. Every arm's limits carry no
+/// boundary, which the MDTS helper keeps, and the derivation reads that boundary and no NOIOB, which the
+/// fixture's pages do not state. MDTS 1 admits 8,192 bytes, below the fixture's unit of 32 blocks of 512 bytes.
+/// Under MDTS 9 the command is the driver's 256 KiB, below a unit of 1,024 blocks that both sources report. The
+/// bound is the unit's bytes against the command's: MDTS 2 admits 16,384 bytes, so a unit of 33 blocks refuses by
+/// its one block above them, and the fixture's unit, equal to the command, derives.
 #[test]
 fn a_unit_above_the_command_the_driver_forms_from_mdts_refuses_unit_exceeds_command() {
     let wide = Fields {

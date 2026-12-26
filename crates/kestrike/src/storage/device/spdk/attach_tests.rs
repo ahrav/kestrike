@@ -3304,9 +3304,9 @@ fn a_restart_attach_over_a_removed_mappings_file_refuses_mappings_before_any_nat
 /// admission, so the authority read admitted the file, and the connect's reread compares it with the host's
 /// current IDs. The first round holds the address's device lock across the run, so a comparison behind the device
 /// claim would refuse `DeviceLock`. The second leaves the lock free and reads its entry absent ahead of the run and
-/// behind it: the refused restart makes no entry, so it takes no device lock. The first round reads the same entry
-/// standing, so the path is the one the lock makes. The first round takes its lock, and each round reads its
-/// mappings, ahead of setting the step, so neither stands between the step's setting and the run. A file that is
+/// behind it: the refused restart makes no entry, so it takes no device lock. The first round reads its own entry
+/// standing, so the path each round reads is the one the lock makes. The first round takes its lock, and each
+/// round reads its mappings, ahead of setting the step, so a panic of either leaves no step set. A file that is
 /// stale at the authority read refuses there, as `Authority(Binding)`.
 #[test]
 fn a_restart_attach_over_mappings_of_another_boot_behind_its_admission_refuses_stale() {
