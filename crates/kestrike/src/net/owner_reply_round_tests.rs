@@ -563,3 +563,102 @@ fn a_window_that_ends_at_the_grant_behind_a_refused_challenge_settles_no_unsent_
 fn a_window_that_ends_at_the_recheck_behind_a_refused_challenge_settles_no_unsent_frame() {
     a_window_ends_inside_the_data_round(true, Denied::Recheck);
 }
+
+/// A CHALLENGE for each peer, taken by the receive step alone, with the round's start at peer 0, whose link takes no frame. Returns what each CHALLENGE names, from its peer's HELLO, and the slots as they wait.
+fn two_challenges_behind_a_refusing_link(
+    scene: &mut Scene<'_, '_>,
+) -> ([(Kind, u64, u64); 2], Slots) {
+    let challenges = [0, 1].map(|peer| {
+        let issued = scene.owner.sessions.view(PeerId(peer as u16)).issued;
+        (Kind::Challenge, issued + 1, hello(scene, peer).sequence)
+    });
+    receive(scene);
+    let waited = slots(scene);
+    assert_eq!(
+        ([0, 1].map(|peer| waited.of(peer)), waited.held()),
+        (challenges.map(|challenge| vec![challenge]), 2),
+        "premise: a CHALLENGE waits for each peer"
+    );
+    scene.owner.reply_cursor = 0;
+    set_refusing(scene, 0, true);
+    (challenges, waited)
+}
+
+/// The slots of [`two_challenges_behind_a_refusing_link`] once peer 1's CHALLENGE left: peer 0's waits whole.
+fn first_alone(waited: Slots) -> Slots {
+    Slots {
+        replies: [waited.replies[0], None],
+        waiting: 1,
+        ..waited
+    }
+}
+
+/// The round resumes at the reply whose own admission was denied. The window holds one admission: peer 0's CHALLENGE takes it and its link refuses the send, and peer 1's CHALLENGE is denied. The window closes, is renewed under the same token and again holds one admission. It goes to peer 1, whose CHALLENGE leaves, and peer 0's is not offered ahead of it.
+#[test]
+fn a_round_resumes_at_the_reply_whose_admission_was_denied() {
+    scene_with(OWNER, &PRINCIPALS, |mut scene| {
+        let (challenges, waited) = two_challenges_behind_a_refusing_link(&mut scene);
+        let (readings, within) = failing_clock(&mut scene);
+        let now = scene.turn * 100;
+        within.set(readings.get() + 1);
+        let offered = refused(&scene, 0);
+        scene.owner.send_batch(now);
+        assert_eq!(
+            (
+                refused(&scene, 0) - offered,
+                left_toward(&mut scene, 1),
+                slots(&scene)
+            ),
+            (1, Vec::new(), waited),
+            "premise: the window's one admission goes to peer 0's CHALLENGE, which its link refuses, and peer 1's is denied"
+        );
+        within.set(usize::MAX);
+        renew(&mut scene);
+        within.set(readings.get() + 1);
+        let offered = refused(&scene, 0);
+        scene.owner.send_batch(now);
+        let toward = left_toward(&mut scene, 1);
+        assert_eq!(
+            (
+                of_kind(&toward, Kind::Challenge),
+                toward.len(),
+                refused(&scene, 0) - offered,
+                slots(&scene)
+            ),
+            (vec![challenges[1]], 1, 0, first_alone(waited)),
+            "behind the renewal the window's one admission goes to peer 1, whose CHALLENGE leaves"
+        );
+    });
+}
+
+/// Two turns in an open window at a batch of two, which gives a turn one control credit. The first turn's credit goes to peer 0's CHALLENGE, whose link refuses the send, and nothing leaves. The round's start advances by one peer, so the second turn's credit goes to peer 1, whose CHALLENGE leaves, and peer 0's is not offered in that turn.
+#[test]
+fn a_refused_reply_at_the_round_s_start_yields_the_next_turn_to_the_next_peer() {
+    let config = OwnerConfig { batch: 2, ..OWNER };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        let (challenges, waited) = two_challenges_behind_a_refusing_link(&mut scene);
+        let offered = refused(&scene, 0);
+        scene.turns(1);
+        assert_eq!(
+            (
+                refused(&scene, 0) - offered,
+                left_toward(&mut scene, 1),
+                slots(&scene)
+            ),
+            (1, Vec::new(), waited),
+            "the first turn's one credit goes to peer 0's refused send"
+        );
+        scene.turns(1);
+        let toward = left_toward(&mut scene, 1);
+        assert_eq!(
+            (
+                of_kind(&toward, Kind::Challenge),
+                toward.len(),
+                refused(&scene, 0) - offered,
+                slots(&scene)
+            ),
+            (vec![challenges[1]], 1, 1, first_alone(waited)),
+            "the second turn's one credit goes to peer 1, whose CHALLENGE leaves"
+        );
+    });
+}
