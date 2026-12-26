@@ -126,8 +126,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                     .transpose()?;
                 let review = abort
                     .map(|abort| {
-                        let dir = Path::new(evidence);
-                        check_reviewed_loaded(reviewed, abort, dir, steps, now, &stop, limit)
+                        check_reviewed_loaded(reviewed, abort, &root, steps, now, &stop, limit)
                     })
                     .transpose()?;
                 (stopped_at, review)
@@ -141,8 +140,8 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                     .transpose()?;
                 let review = aborted
                     .then(|| {
-                        let (path, dir) = (beside(&injection, "abort.json"), Path::new(evidence));
-                        check_reviewed(reviewed, &path, dir, steps, now, &stop, limit)
+                        let path = beside(&injection, "abort.json");
+                        check_reviewed(reviewed, &path, &root, steps, now, &stop, limit)
                     })
                     .transpose()?;
                 (stopped_at, review)

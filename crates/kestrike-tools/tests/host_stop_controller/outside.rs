@@ -242,6 +242,25 @@ fn a_snapshot_path_longer_than_the_system_opens_is_refused_with_no_call() {
     );
 }
 
+#[test]
+fn an_evidence_directory_written_in_more_bytes_than_the_system_opens_restores() {
+    let mut case = Case::new("evidence-long");
+    let (path, review) = case.aborted_run();
+    super::restoring::write_json(&path, &review);
+    let name = case.evidence.to_str().expect("a case's path is UTF-8");
+    let filler = 4096 - name.len();
+    let steps = "./".repeat(filler / 2) + &"/".repeat(filler % 2);
+    let long = format!("/{steps}{}", &name[1..]);
+    assert_eq!(long.len(), 4096);
+    assert_eq!(
+        case.restore_at(Path::new(&long), Some(&path)),
+        0,
+        "{}",
+        case.output()
+    );
+    assert!(case.marks().contains_key("restoration"));
+}
+
 const BELOW: &str = "outside::a_relative_input_named_from_a_working_directory_below_the_evidence_directory_is_refused";
 
 #[test]

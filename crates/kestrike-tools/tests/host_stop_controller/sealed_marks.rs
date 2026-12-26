@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::after_stop::flip;
+use super::plane::CHANGES;
 use super::restoring::{digest, dumps};
 use super::sealing::{marks_in, parse, window_end};
 use super::steps::Step;
@@ -56,6 +57,7 @@ fn a_restore_after_the_seal_opens_the_stopped_report_and_the_abort_once_each() {
     let (Some(mut stopped), Some(mut abort)) = (watch("stopped.json"), watch("abort.json")) else {
         return;
     };
+    let calls = case.log().len();
     assert_eq!(
         case.restore_at(&root, Some(&reviewed)),
         0,
@@ -67,6 +69,11 @@ fn a_restore_after_the_seal_opens_the_stopped_report_and_the_abort_once_each() {
         (2, 2),
         "{}",
         case.output()
+    );
+    let ops = &case.ops()[calls..];
+    assert!(
+        !ops.is_empty() && !ops.iter().any(|op| CHANGES.contains(&op.as_str())),
+        "{ops:?}"
     );
     let restoration = parse(&root.join("injection/restoration.json"));
     assert_eq!(text_of(&restoration, "reviewed_sha256"), digest(&reviewed));

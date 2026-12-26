@@ -116,6 +116,8 @@ pub fn check_reviewed(
     reviewed_abort(reviewed, abort, evidence, steps, now, stop, limit)
 }
 
+/// `check_reviewed_loaded` applies the checks of [`check_reviewed`] using the `abort.json` bytes
+/// supplied in `abort`.
 pub fn check_reviewed_loaded(
     reviewed: Option<&Path>,
     abort: &[u8],
@@ -302,6 +304,13 @@ pub fn check_stopped(
     check_stopped_loaded(&read_bytes(stopped_path, &name, limit)?, stop, now)
 }
 
+/// `check_stopped_loaded` applies the checks of [`check_stopped`] to `stopped`, the bytes of a
+/// `stopped.json`.
+///
+/// # Errors
+///
+/// `check_stopped_loaded` can return any error that [`check_stopped`] can return after reading
+/// `stopped.json`.
 pub fn check_stopped_loaded(
     stopped: &[u8],
     stop: &Request,
