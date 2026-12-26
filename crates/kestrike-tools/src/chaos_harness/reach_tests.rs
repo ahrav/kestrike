@@ -904,6 +904,11 @@ fn the_probe_and_the_stopper_keep_their_pipes_files_and_children_beside_concurre
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
     const ROUNDS: usize = 4;
+    let name =
+        "the_probe_and_the_stopper_keep_their_pipes_files_and_children_beside_concurrent_forks";
+    if !crate::chaos_harness::tests::alone(module_path!(), name) {
+        return;
+    }
     let stand = Stand::new();
     let recorded = |name: &str| tabled("$STAND", name);
     stand.program("id", &format!("{}\n{GATE}\necho tsw", recorded("id")));

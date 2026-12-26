@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -69,6 +69,9 @@ pub fn accept(_: &Object, _: &Trace) -> Result<(), String> {
 /// On Linux, where the jobs have a limit, `write_pooled` installs the handlers of
 /// `process::install_handlers` for the whole process and leaves them installed at its return,
 /// with the signal they recorded. A process calls it once, as each writer's tool does.
+///
+/// The caller is the only waiter of the jobs' children until `write_pooled` returns. It keeps
+/// SIGCHLD at its default disposition or at a handler, with `SA_NOCLDWAIT` clear.
 pub fn write_pooled(
     pool: &Pooled<'_>,
     top: &Path,
@@ -737,7 +740,7 @@ fn check_size(size: usize) -> Result<(), String> {
 }
 
 fn bounded_file(path: &Path) -> Result<(Vec<u8>, u32), String> {
-    let mut opened = OpenOptions::new()
+    let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY)
         .open(path)
@@ -750,12 +753,7 @@ fn bounded_file(path: &Path) -> Result<(Vec<u8>, u32), String> {
         if status.len() > FIXTURE_LIMIT {
             return Err(oversize());
         }
-        let mut bytes = Vec::new();
-        (&mut opened)
-            .take(FIXTURE_LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|error| error.to_string())?;
-        check_size(bytes.len())?;
+        let bytes = write::sized(&opened, status.len()).map_err(|error| error.to_string())?;
         Ok((bytes, status.permissions().mode() & 0o777))
     })();
     let closed = close(opened).map_err(|error| error.to_string());
@@ -824,6 +822,12 @@ fn publish(
     staged: Vec<Staged>,
     recorded: &dyn Fn() -> Option<i32>,
 ) -> Result<(), Fault> {
+    if traces.len() != staged.len() {
+        let (held, declared) = (staged.len(), traces.len());
+        return Err(
+            format!("the writer holds {held} staged traces for {declared} declared").into(),
+        );
+    }
     let mut seen = BTreeMap::new();
     for (trace, job) in traces.iter().zip(&staged) {
         if let Some(earlier) = seen.insert(&job.states, trace.name()) {

@@ -471,8 +471,15 @@ pub(crate) fn generate_closing(
         }
         meta.insert(key, Value::Object(record(model.style, &digest, trace)));
         data.insert("#meta", Value::Object(meta));
+        let text = json::dump(&Value::Object(data));
+        if !u64::try_from(text.len()).is_ok_and(|held| held <= LIMIT) {
+            return Err(format!(
+                "{}: the rewritten trace holds more than {LIMIT} bytes",
+                file.display()
+            ));
+        }
         let staged = directory.join(format!("{leaf}.new"));
-        replace(&file, &staged, mode, &json::dump(&Value::Object(data)))?;
+        replace(&file, &staged, mode, &text)?;
     }
     Ok(())
 }
@@ -780,9 +787,17 @@ pub(crate) fn read_trace(
         }
     };
     let (bytes, mode) = bounded(file, close).map_err(io_failure)?;
-    let parsed = String::from_utf8(bytes)
-        .map_err(|error| error.to_string())
-        .and_then(|text| json::parse(&text).map_err(|error| error.to_string()));
+    let parsed = match String::from_utf8(bytes) {
+        Ok(text) => json::try_parse(&text)
+            .map_err(|_| {
+                format!(
+                    "{}: the parsed trace does not fit in memory",
+                    file.display()
+                )
+            })?
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    };
     match parsed {
         Ok(Value::Object(data)) => Ok((data, mode)),
         Ok(_) => Err(format!(

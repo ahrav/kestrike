@@ -1710,6 +1710,30 @@ The files:
     writes the part that tick built: the flags of the sources it left
     unread read false, and the gauges it could not form read `null`.
 
+  `Protected` has two meanings, by the reach that the shard's record
+  states. On a `Shared` shard it says that the record names a standby
+  whose host reads live, with a live attach of the active volume and its
+  pair enrolled. On a shard of single reach (`Instance` or `Attached`),
+  whose device one host alone reaches, it says that the shard takes no
+  standby: no other host can take it over. The shard's entry in
+  `part.rows` tells the two apart: beside the state `Protected`, `standby`
+  reads `unneeded` on a shard of single reach alone. For a shard that
+  `part.omitted` counts, read `reach` in the shard's record.
+
+  While this service has no source of host reports, no host reads live.
+  No `Shared` shard then reads `Protected`: one with a healthy, enrolled
+  standby reads `StandbyUnknown` with the blocker `LossUnconfirmed`. No
+  row reads the class `Served`, so the document names no shard as served.
+
+  A row names its shard by number and carries no reach. The shard's record
+  names the shard's volume in `active` and its hosts in `owner` and
+  `standby`
+  ([reading a store record](../runbooks/failover/README.md#reading-a-store-record));
+  `target` gives the census slot's owner, and `null` where the shard has no
+  slot. A host stands in a record and in a row as a number: the entry of
+  that `host` under `hosts` in the directory file gives its `instance`
+  ([Directory file](#directory-file)).
+
   The count `owed`: an abandon is the retirement of a created replacement
   volume that the loop decided, followed by the write that moves the
   shard's replacement receipt to its next attempt. The loop keeps one

@@ -107,7 +107,7 @@ const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\
 /// `xdg-trace` a directory of configuration files, below which the fixture writes a Git
 /// configuration that names a file of the receipts' directory as the target of the event
 /// trace.
-const CALLER: [(&str, &str, &str); 27] = [
+const CALLER: [(&str, &str, &str); 30] = [
     ("caller-pins", "STABLE", "0.0.0"),
     ("caller-pins", "SPDK_VERSION", "0.0.0"),
     ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
@@ -151,6 +151,9 @@ const CALLER: [(&str, &str, &str); 27] = [
     ("git-events", "GIT_TRACE2_EVENT", "{out}/events.json"),
     ("git-trace-stderr", "GIT_TRACE", "true"),
     ("xdg-trace", "XDG_CONFIG_HOME", "{work}/xdg"),
+    ("absent-evidence", "EVIDENCE", "{work}/none"),
+    ("file-evidence", "EVIDENCE", "{work}/bin/git"),
+    ("bare-evidence", "EVIDENCE", "{work}/bin"),
 ];
 /// The start-up file of the caller's shell: a shell that runs it leaves a file in the
 /// receipts' directory and exports the caller's step summary, which no child of the command
@@ -2039,6 +2042,11 @@ const NO_TESTS: &[Edit] = &[(
 const OTHER_REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 /// The stand-in lane without its copy of the evidence, so the clean-tree run leaves none.
 const NO_EVIDENCE: &[Edit] = &[("scripts/rust-lane.sh", "cp fixture/e/* \"$EVIDENCE\"/", ":")];
+const NO_REPORT: &[Edit] = &[(
+    "scripts/rust-lane.sh",
+    "cp fixture/e/* \"$EVIDENCE\"/",
+    "echo 'the lane starts' >&2\n    echo 'scripts/rust-lane.sh: line 594: SPDK_PKG_CONFIG_PATH: unbound variable' >&2\n    echo >&2\n    exit 1",
+)];
 /// The inventory with the package's integration test among its targets, and the lane's
 /// listings and run with that target behind the library: it lists and passes one test of its
 /// own, and none of the library's.
@@ -2330,7 +2338,7 @@ const CASES: &[Case] = &[
         said: "row takes --module by the job: the job \"loom\" takes --module with a value, the module that keys its records, and the command's words name none", ..REFUSED },
     Case { name: "a statement file that no commit holds",
         shows: "one full commit: a row's file that the checkout holds and the judged commit lacks gives no receipt",
-        row: UNTRACKED, said: "verification/e/later.md is no regular file of the judged commit", ..REFUSED },
+        row: UNTRACKED, said: "the row's statement.path verification/e/later.md is no regular file of the judged commit", ..REFUSED },
     Case { name: "a judge that is none of the form",
         shows: "exit 2 for a row whose judge the pointer rule refuses, told apart from other words",
         words: &["row", "--ledger", LEDGER, "--row", FORMLESS, "--job", "workspace", "--record", "unit-one"],
@@ -2355,15 +2363,18 @@ const CASES: &[Case] = &[
     Case { name: "a project file that no commit holds",
         shows: "exit 2 in the live mode for a judge whose project file the judged commit lacks",
         row: NO_PROJECT, said: "the project file verification/none.yaml is no file of the judged commit", ..REFUSED },
+    Case { name: "a project file that no commit holds, over a catalog the admission refuses",
+        shows: "the project file is read ahead of the admission in every run: a run with no mutant on a judge whose project file the judged commit lacks answers with that refusal, and not behind the admission's whole run with the admission's",
+        committed: BASELINE, row: NO_PROJECT, said: "the project file verification/none.yaml is no file of the judged commit", ..REFUSED },
     Case { name: "assumptions that are no list",
         shows: "an assumed record: assumptions of another form are refused, not read as none",
         row: ASSUMES_TEXT, said: "the assumptions of the row e-assumes-in-a-text are no list of texts", ..REFUSED },
     Case { name: "a mutant of two lines",
         shows: "the mutant: one line; exit 2 for an old text that holds a line feed",
-        mutant: ["fetch_add(1, Ordering::Relaxed)\\n", NEW], said: "a mutant is one line", ..REFUSED },
+        mutant: ["fetch_add(1, Ordering::Relaxed)\\n", NEW], said: "holds a mutant whose mutant.old holds a line feed: a mutant is one line", ..REFUSED },
     Case { name: "a mutant whose new text is two lines",
         shows: "the mutant: one line; exit 2 for a new text that holds a line feed",
-        mutant: [OLD, "fetch_add(2, Ordering::Relaxed)\\n"], said: "a mutant is one line", ..REFUSED },
+        mutant: [OLD, "fetch_add(2, Ordering::Relaxed)\\n"], said: "holds a mutant whose mutant.new holds a line feed: a mutant is one line", ..REFUSED },
     Case { name: "a lane no arm serves",
         shows: "exit 2 for a job with no arm: no fallback judge",
         row: OTHER_ARM, said: "no arm of row serves the job genmc", ..REFUSED },
@@ -2410,6 +2421,26 @@ const CASES: &[Case] = &[
     Case { name: "a catalog the admission refuses",
         shows: "exit 2 for a catalog the admission refuses",
         committed: BASELINE, said: "the admission refuses the catalog: baseline-mismatch", ..REFUSED },
+    Case { name: "a mutant target no frozen path covers, over a catalog the admission refuses",
+        shows: "the mutant's request is read ahead of the admission: a request that the row and the judged commit alone refuse answers with its own refusal, and not behind the admission's whole run with the admission's",
+        committed: BASELINE, row: UNFROZEN,
+        said: "no item of frozen_paths of the project file verification/unfrozen.yaml covers the mutant's target crates/replay/src/lib.rs", ..UNJUDGED },
+    Case { name: "an unapplied mutant over a catalog the admission refuses",
+        shows: "the mutant's request is read ahead of the admission: an old text that does not stand once is refused by the judged commit's own file",
+        committed: BASELINE, mutant: ["fetch_add(9, Ordering::Relaxed)", NEW],
+        said: "the mutant's old text stands 0 times in crates/replay/src/lib.rs, not once", ..UNJUDGED },
+    Case { name: "an evidence directory that does not stand, over a catalog the admission refuses",
+        shows: "the evidence directory is read ahead of the admission: a path at which nothing stands is the caller's slip, and the refusal names the variable in place of a crash on a receipt.json behind the admission's whole run",
+        committed: BASELINE, stored: false, standin: "absent-evidence",
+        said: "/none, which cannot be read as a directory: No such file or directory (os error 2); name the evidence directory of a stored lane run, or unset EVIDENCE to run the lane's recipe", ..REFUSED },
+    Case { name: "an evidence path that names a file",
+        shows: "the evidence directory is read ahead of the admission: a file at the path is no evidence directory, where a check that the path stands would pass it",
+        committed: BASELINE, stored: false, standin: "file-evidence",
+        said: "/bin/git, which is no directory; name the evidence directory of a stored lane run, or unset EVIDENCE to run the lane's recipe", ..REFUSED },
+    Case { name: "an evidence directory that holds no receipt of the lane",
+        shows: "the evidence directory is read ahead of the admission: a lane run whose receipt step did not run holds no receipt.json, and the refusal names the step that saves one",
+        committed: BASELINE, stored: false, standin: "bare-evidence",
+        said: "/bin, which holds no receipt.json: a stored lane run holds the receipt that the lane's receipt step, verify-receipts credit, saved in its evidence directory", ..REFUSED },
     Case { name: "a sampled row that assumes a record",
         shows: "an assumed record: resolved in the catalog and named at the detail's end",
         row: ASSUMES, said: "control unit::negative_control ... ok; assumes ledger-one", ..GOOD },
@@ -2594,6 +2625,10 @@ const SCRATCH: &[Case] = &[
     Case { name: "a clean-tree run whose lane leaves no evidence",
         shows: "no credit without a judgment: exit 0 on a lane run that judged nothing",
         committed: NO_EVIDENCE, stored: false, said: "unit-one: workspace skipped: ", ..REFUSED },
+    Case { name: "a clean-tree run whose lane ends at an error ahead of its report",
+        shows: "a first live judgment names its failure: the lane's own line stands in a file that goes with the scratch copy, so a refusal that says no more than that the lane wrote no report leaves the caller nothing to act on",
+        committed: NO_REPORT, stored: false,
+        said: "unit-one: workspace skipped: the lane wrote no report.json; the lane's first step ended its error stream with: \"scripts/rust-lane.sh: line 594: SPDK_PKG_CONFIG_PATH: unbound variable\"", ..REFUSED },
     Case { name: "a clean-tree run that a signal interrupts",
         shows: "an interrupted run: exit 3 behind the lane's stop and the copy's removal",
         stored: false, standin: "interrupt", exit: 3,
@@ -2728,7 +2763,7 @@ const SCRATCH: &[Case] = &[
         stored: false, standin: "spoil-copy", said: "no scratch copy: it differs from {head} at stray.txt", ..REFUSED },
     Case { name: "a mutant that changes nothing",
         shows: "the rejection is the row's own check's: a mutant receipt from a line that was never applied: the new text is the old",
-        mutant: [OLD, OLD], said: "the mutant changes nothing of crates/replay/src/lib.rs", ..UNJUDGED },
+        mutant: [OLD, OLD], said: "holds a mutant whose mutant.new is its mutant.old, so it changes nothing", ..UNJUDGED },
     Case { name: "a signal while the copy that reads a record's targets under --mutant is added",
         shows: "the receipt is the one write: a mutant run on a stored lane run holds its handlers ahead of its first copy, in which it reads the targets of a record's tests from Cargo; exit 3 behind the copy's removal, ahead of the live judgment, and no receipt of a mutant that was never applied",
         standin: "interrupt-copy", mutated: true, exit: 3,
