@@ -448,12 +448,16 @@ fn a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release
         assert_eq!(facts, ["PortAttach", "none"], "the release ran to its end");
         assert!(!start.is_finished(), "the start ended behind its park");
         std::mem::forget(start);
+        // The parked thread keeps the case's site to the end of its process, so the site's directories are removed here.
+        for kept in [&site.client.root, &site.root] {
+            let _ = std::fs::remove_dir_all(kept);
+        }
     });
 }
 
 /// A lift that fails can leave the mark, and the start ends at 1 with a line that names the reboot, behind an end record that reads a release that ran to its end: the polling thread's rename of the mark's entry fails, the mark stands at its name, and the next start in this boot reads it.
 ///
-/// The case rejects a start that ends at 0 beside a mark it could not lift, and one that says nothing of it.
+/// The case rejects a start that ends at 0 beside a mark it could not lift, one that says nothing of it, and one that writes the failed lift into its end record's verdict, which `stop` and `check` read.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -467,6 +471,7 @@ fn a_start_whose_mark_is_not_lifted_ends_at_one_and_names_the_reboot() {
         assert_eq!(ran.status, 1, "{:?} {:?}", ran.heard, ran.said);
         let end = record(&site.client.state, "end");
         assert_eq!(value(&end, "held"), "none", "the release ran to its end");
+        assert_eq!(value(&end, "ok"), "true", "no word of the mark");
         let named = |line: &String| {
             line.contains(MARK) && line.contains("reboot the host before the next start")
         };

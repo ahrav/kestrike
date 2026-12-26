@@ -406,7 +406,8 @@
 //!   of the stop, the second count is lower than the first, the
 //!   third stands between the first less the `end` record's own share and
 //!   the first at each of the first count's page sizes,
-//!   and the `end` record stands with its verdict of `ok`; the code names
+//!   and the `end` record stands with its verdict of `ok` and the start's
+//!   mark of the boot was lifted; the code names
 //!   the first that fails,
 //!   `prepared`, `put`, `get`, `sent`, `held`, `freed` or `end`. The
 //!   environment keeps up to its share of pages to the process's exit, so
