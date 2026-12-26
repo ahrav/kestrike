@@ -347,7 +347,7 @@ fn the_checkout_lists_every_model_under_quint_the_manifests_and_the_tracked_file
     quint.sort_by_cached_key(|path| Text::from_os(path.as_os_str()));
     let born = crate::quint_check::names_tests::born();
     let born: Vec<String> = born.into_iter().flat_map(|family| family.models).collect();
-    assert_eq!(quint.len(), 47 + born.len());
+    assert_eq!(quint.len(), 49 + born.len());
     for model in &born {
         assert!(quint.contains(&Path::new(MODELS).join(model)), "{model}");
     }
