@@ -584,7 +584,10 @@ impl OwnerLock {
     /// canonical path the acquisition saved ([`state_dir`](Self::state_dir)) and requires that walk to end at
     /// the directory the lock holds, by device and inode. The walk holds the directory it ends at, so the owner
     /// and mode it judged there are the held directory's, and the comparison is of that descriptor with the
-    /// lock's: it resolves no name. Ahead of it the check judges the path the lock was given by
+    /// lock's: it resolves no name. The walk follows a link the saved path ends at, so behind the comparison the
+    /// saved path's own entry, read as `lstat` reads it, must be that directory as well: the locked directory
+    /// moved aside with a link to it at its saved path is refused. That reading compares an identity, judges
+    /// nothing and can only refuse. Ahead of the walk the check judges the path the lock was given by
     /// ([`named`](Self::named)) by the same walk, each entry on the way and each link's target, so a lock given
     /// through a directory or a link another user can change is refused. Where that walk ends is not compared:
     /// the path's owner and root may lead their own link elsewhere behind the acquisition, and the lock's
@@ -624,6 +627,10 @@ impl OwnerLock {
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryIdentity");
         if !walked.is(&held).map_err(refused)? {
+            return Err(AdmissionError::StateDirectory);
+        }
+        let saved = fs::symlink_metadata(self.state_dir()).map_err(refused)?;
+        if !walked.is(&saved).map_err(refused)? {
             return Err(AdmissionError::StateDirectory);
         }
         durable_type(Ok(kind))?;
