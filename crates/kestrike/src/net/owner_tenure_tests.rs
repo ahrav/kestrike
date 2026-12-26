@@ -4,13 +4,13 @@ use crate::failover::records::{
     CreationSource, Layout, Lineage, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::serving::{Cause, Event, State, Token};
-use crate::net::owner_tests::PRINCIPALS;
+use crate::net::owner_tests::{ONE_REPLY_RING, PRINCIPALS};
 use crate::net::owner_view::tenure_of;
 use crate::net::ownership::{
     ActivatedEpoch, OwnershipBody, Shard, ShardGeneration, Tenure, Validity,
     VolumeState as WireState,
 };
-use crate::net::put_tests::{Scene, request, scene};
+use crate::net::put_tests::{Scene, keep_answers, request, scene, scene_with};
 use crate::storage::store::{Key as StoreKey, Read, sim::Shared};
 
 impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'_, 'a, '_, P, D, T> {
@@ -1908,6 +1908,96 @@ fn wrong_owner_sequence_exhaustion_retires_the_peer() {
         );
         assert_eq!(pending(&scene.owner), 0);
     });
+}
+
+/// What the receive step that took a HELLO of peer 1 left at the owner: the INVALIDATED answers the owner keeps, whether the peer's session is active, and how far the step raised the peers the session table retired, the frames it refused as stale, and the datagrams the owner dropped for the session.
+#[derive(Debug, PartialEq, Eq)]
+struct BehindAHello {
+    kept: usize,
+    active: bool,
+    retired: u64,
+    stale: u64,
+    dropped: u64,
+}
+
+/// At reply rings of one, peer 1 holds one INVALIDATED in its ring and two with the owner, and the owner has issued the peer its last epoch. Peer 1's client then opens anew and the owner's receive step alone takes its HELLO, so no send stands between the HELLO and the reading: the HELLO as the client sent it, above its nonce's floor, or with `stale` under the sequence that floor already holds, which the session table refuses ahead of the epoch.
+fn behind_a_hello_at_a_spent_epoch(stale: bool) -> BehindAHello {
+    let mut left = None;
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        let peer = PeerId(1);
+        let _covered = keep_answers(&mut scene, 3);
+        let (now, crc) = (scene.turn * 100, scene.owner.crc);
+        scene.clients[1].session(now);
+        let _ = scene.clients[1].poll(now);
+        // The client's HELLO, taken off the link with whatever else its poll sent.
+        let mut hello = None;
+        scene.nets[1].borrow_mut().retain(1, |bytes| {
+            let frame = parse(crc, bytes, false).expect("a frame of the client");
+            if frame.header().kind == Kind::Hello {
+                hello = Some((frame.header(), frame.raw_body().to_vec()));
+            }
+            false
+        });
+        let (hello, body) = hello.expect("premise: the opening sends a HELLO");
+        let (_, floor) = (scene.owner.sessions.view(peer).active_floor)
+            .expect("premise: the active session's nonce holds a floor");
+        assert!(
+            hello.sequence > floor,
+            "premise: the client's HELLO stands above the floor"
+        );
+        let header = Header {
+            sequence: if stale { floor } else { hello.sequence },
+            ..hello
+        };
+        scene.owner.sessions.set_counters(peer, u64::MAX, 0);
+        let session = DropReason::Session as usize;
+        let before = (
+            scene.owner.session_report(),
+            scene.owner.report().dropped_by[session],
+        );
+        scene.inject_edited(1, &header, &body, |_| {});
+        scene.nets[1].borrow_mut().advance(scene.turn);
+        scene.owner.receive_batch(now);
+        let after = scene.owner.session_report();
+        left = Some(BehindAHello {
+            kept: scene.owner.kept_invalidated().len(),
+            active: scene.owner.sessions.active(peer).is_some(),
+            retired: after.retired_peers - before.0.retired_peers,
+            stale: after.stale - before.0.stale,
+            dropped: scene.owner.report().dropped_by[session] - before.1,
+        });
+    });
+    left.expect("the scene ran")
+}
+
+/// A HELLO the session table refuses at an exhausted epoch retires its peer at the owner as a spent send sequence does. The session table retired the peer and ended its session, so nothing the owner holds for it can be sent: the INVALIDATED answers the owner kept for the peer's full ring leave with it, and the frame counts as dropped for the session.
+#[test]
+fn a_hello_refused_at_an_exhausted_epoch_retires_its_peer_at_the_owner() {
+    assert_eq!(
+        behind_a_hello_at_a_spent_epoch(false),
+        BehindAHello {
+            kept: 0,
+            active: false,
+            retired: 1,
+            stale: 0,
+            dropped: 1,
+        }
+    );
+}
+
+/// The control of the case above: at the same spent epoch a HELLO the session table refuses as stale is a dropped frame alone. The table checks the sequence ahead of the epoch and retires no peer, the session stays active, and the two answers the owner keeps stand.
+#[test]
+fn a_hello_refused_as_stale_at_a_spent_epoch_retires_nothing() {
+    assert_eq!(
+        behind_a_hello_at_a_spent_epoch(true),
+        BehindAHello {
+            kept: 2,
+            active: true,
+            retired: 0,
+            stale: 1,
+            dropped: 1,
+        }
+    );
 }
 
 #[test]
