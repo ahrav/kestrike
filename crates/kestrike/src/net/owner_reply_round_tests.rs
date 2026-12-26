@@ -422,3 +422,144 @@ fn a_reply_s_denied_admission_behind_a_refused_send_ends_the_batch_with_no_data_
         });
     }
 }
+
+/// A serving clock that reads 0 through its reading number `within` and fails from the next reading on, as a clock does that detected a suspend. An admission on a failed reading is refused as one past the window's end is.
+struct Failing {
+    readings: Rc<Cell<usize>>,
+    within: Rc<Cell<usize>>,
+}
+
+impl crate::storage::ServingClock for Failing {
+    fn now_us(&self) -> Option<u64> {
+        let reading = self.readings.get() + 1;
+        self.readings.set(reading);
+        (reading <= self.within.get()).then_some(0)
+    }
+}
+
+/// Installs a [`Failing`] clock whose every reading stands, and returns its count of readings and the number of the last reading that stands.
+fn failing_clock(scene: &mut Scene<'_, '_>) -> (Rc<Cell<usize>>, Rc<Cell<usize>>) {
+    let (readings, within) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(usize::MAX)));
+    scene.owner.set_serving_clock(Box::new(Failing {
+        readings: Rc::clone(&readings),
+        within: Rc::clone(&within),
+    }));
+    (readings, within)
+}
+
+/// Closes the serving window, then has a machine of the same session serve in the old one's place, under a token equal in every field and a window that stands. It is the cases' stand-in for a renewal, which a volume on the Report basis takes from its own judged Report alone.
+fn renew(scene: &mut Scene<'_, '_>) {
+    use crate::failover::serving::{Denial, Event, Operation};
+    let token = scene.owner.volume.serving_token().expect("a token");
+    let reply = Operation::Reply {
+        lineage: token.lineage,
+    };
+    let _ = scene.owner.volume.authority_event(Event::Expire { now: 0 });
+    assert_eq!(
+        scene.owner.volume.admit_authority(reply, Some(token)),
+        Err(Denial::WindowExpired),
+        "premise: the window stands closed"
+    );
+    // An activated epoch is `2E + 2` for the attempt count `E` its session was bumped from.
+    let attempts = token.epoch.get() / 2 - 1;
+    let session = crate::storage::session_on(token.shard, token.generation.get(), attempts);
+    scene.owner.volume.serve_tenure(session);
+    assert_eq!(
+        (
+            scene.owner.volume.serving_token(),
+            scene.owner.volume.admit_authority(reply, Some(token))
+        ),
+        (Some(token), Ok(token)),
+        "premise: the window stands again under the same token"
+    );
+}
+
+/// The reading of the data round at which a row's window ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Denied {
+    /// The round's grant, ahead of its staging.
+    Grant,
+    /// The round's recheck ahead of its transport call.
+    Recheck,
+}
+
+/// The serving window ends inside the data round, at its grant or at its recheck ahead of the transport, on a batch with no control reply or, with `blocked`, on a batch whose one CHALLENGE took no frame. Peer 1 holds the INVALIDATED X in its ring of one and Y with the owner. The clock fails at the row's reading, so the batch's last reading is the denied one. The denied round sends nothing and settles nothing: X stays in the ring, Y stays with the owner, and a CHALLENGE that took no frame waits whole. The window then closes and is renewed under the same token, and two batches send X and then Y, with no frame of a client between.
+fn a_window_ends_inside_the_data_round(blocked: bool, denied: Denied) {
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        let row = format!("a blocked CHALLENGE {blocked}, {denied:?}");
+        let (_covered, asked) = keep_answers(&mut scene, 2);
+        let asked: Vec<u64> = asked.iter().map(|(_, frame)| frame.request).collect();
+        if blocked {
+            hello(&mut scene, 0);
+            receive(&mut scene);
+            set_refusing(&scene, 0, true);
+        }
+        let waited = slots(&scene);
+        assert_eq!(
+            waited.held(),
+            u32::from(blocked),
+            "{row}, premise: the control replies that wait"
+        );
+        let (readings, within) = failing_clock(&mut scene);
+        // Each admission of the batch takes one reading: the CHALLENGE's own where one waits, then the data round's grant, then its recheck ahead of the transport. The readings ahead of the row's stand.
+        let stand = usize::from(blocked) + usize::from(denied == Denied::Recheck);
+        let before = readings.get();
+        within.set(before + stand);
+        let now = scene.turn * 100;
+        let (offered, sent) = (refused(&scene, 0), scene.owner.report.sent);
+        scene.owner.send_batch(now);
+        scene.owner.offer_kept();
+        assert_eq!(
+            (readings.get() - before, refused(&scene, 0) - offered),
+            (stand + 1, u64::from(blocked)),
+            "{row}, premise: the batch's last reading is the denied one, behind the CHALLENGE's one refused send"
+        );
+        assert_eq!(
+            (
+                left_toward(&mut scene, 1),
+                scene.owner.report.sent - sent,
+                scene.owner.kept_invalidated().len(),
+                slots(&scene)
+            ),
+            (Vec::new(), 0, 1, waited),
+            "{row}: the denied round sends nothing and settles nothing: X stays in the ring and Y with the owner"
+        );
+        within.set(usize::MAX);
+        renew(&mut scene);
+        let mut toward = Vec::new();
+        for _ in 0..2 {
+            scene.owner.send_batch(now);
+            scene.owner.offer_kept();
+            toward.extend(left_toward(&mut scene, 1));
+        }
+        assert_eq!(
+            (
+                invalidated(&toward),
+                scene.owner.kept_invalidated().len(),
+                slots(&scene)
+            ),
+            (asked, 0, waited),
+            "{row}: behind the renewal X leaves and then Y, and the CHALLENGE waits whole"
+        );
+    });
+}
+
+#[test]
+fn a_window_that_ends_at_the_data_round_s_grant_settles_no_unsent_frame() {
+    a_window_ends_inside_the_data_round(false, Denied::Grant);
+}
+
+#[test]
+fn a_window_that_ends_at_the_data_round_s_recheck_settles_no_unsent_frame() {
+    a_window_ends_inside_the_data_round(false, Denied::Recheck);
+}
+
+#[test]
+fn a_window_that_ends_at_the_grant_behind_a_refused_challenge_settles_no_unsent_frame() {
+    a_window_ends_inside_the_data_round(true, Denied::Grant);
+}
+
+#[test]
+fn a_window_that_ends_at_the_recheck_behind_a_refused_challenge_settles_no_unsent_frame() {
+    a_window_ends_inside_the_data_round(true, Denied::Recheck);
+}
