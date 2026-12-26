@@ -74,14 +74,15 @@
 //! slot in the hold that makes the slot resident, and a restore lane lowers
 //! its own zones' bounds and leaves its groups' to the fold. A removal never
 //! raises a bound. The cursor's exit from a zone it scanned stores the least
-//! deadline it visited or `bind` folded there since the cursor arrived at
-//! the zone's first slot, a candidate's included, since its removal can
-//! still be refused; its exit from a group it entered stores the least of
-//! the group's zone bounds, kept or stored, and of the deadlines bound there
-//! meanwhile. Every resident of that zone or group was visited, lies under a
-//! bound the walk kept, or was bound during the walk, so the stored value
-//! holds ZONE-BOUND, and the wrap's value, the least of what the pass
-//! stored or kept, holds the volume's.
+//! deadline it visited there, or that `bind` or a restore's fold lowered the
+//! zone's running least to, since the cursor arrived at the zone's first
+//! slot, a candidate's included, since its removal can still be refused; its
+//! exit from a group it entered stores the least of the group's zone bounds,
+//! kept or stored, and of the deadlines bound or restored there meanwhile.
+//! Every resident of that zone or group was visited, lies under a bound the
+//! walk kept, or became resident during the walk, so the stored value holds
+//! ZONE-BOUND, and the wrap's value, the least of what the pass stored or
+//! kept, holds the volume's.
 //!
 //! At a group's first slot the cursor passes the whole group when the
 //! sample lies below the group's bound, and at a zone's first slot the
