@@ -252,9 +252,7 @@ trait EnvSteps {
     /// call, and the reservation that set [`latch`](Self::latch) admitted
     /// this init.
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String);
-    /// Writes `log`, the native log an init returned, to the process's
-    /// error stream. The write waits on that stream's reader without
-    /// bound.
+    /// Writes `log`, the native log an init returned, with [`echo`]. Before the shim opens its stream, the write waits on standard error's reader without bound.
     fn replay(&mut self, log: &str);
     /// Runs DPDK's timer subsystem init and returns its result.
     ///
@@ -486,6 +484,16 @@ pub(crate) fn echo(log: &str) {
         unsafe { funlockfile(stderr) };
         return;
     }
+    // SAFETY: The shim keeps `stream` open through `echoed`'s call to `funlockfile`.
+    unsafe { echoed(stream, log.split_inclusive('\n')) };
+}
+
+/// `echoed` writes `lines` to `stream` under the stream's lock.
+///
+/// # Safety
+///
+/// `stream` is an open C stream and stays open through the call.
+pub(super) unsafe fn echoed<'a>(stream: *mut libc::FILE, lines: impl Iterator<Item = &'a str>) {
     // SAFETY: The shim must keep `stream` open through `funlockfile`. Each `line` provides `line.len()` readable bytes to `fwrite`. Holding the stream lock through `fflush` prevents other writers using that lock from interleaving output with the echo.
     unsafe {
         flockfile(stream);
@@ -493,7 +501,7 @@ pub(crate) fn echo(log: &str) {
         if __fpending(stream) != 0 {
             libc::fputc(libc::c_int::from(b'\n'), stream);
         }
-        for line in log.split_inclusive('\n') {
+        for line in lines {
             libc::fwrite(line.as_ptr().cast(), 1, line.len(), stream);
         }
         libc::fflush(stream);
