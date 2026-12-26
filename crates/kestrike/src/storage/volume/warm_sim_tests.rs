@@ -1263,11 +1263,11 @@ pub(super) fn takeover<R>(
     ),
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
 ) -> R {
-    takeover_with(1, records, store, successor, body)
+    takeover_with((1, TICK), records, store, successor, body)
 }
 
 pub(crate) fn takeover_with<R>(
-    commands: u32,
+    (commands, tick): (u32, super::super::TickConfig),
     records: &Shared,
     store: &Media,
     (host, card, local): (
@@ -1299,7 +1299,9 @@ pub(crate) fn takeover_with<R>(
         (commands, 4096),
         2,
     );
-    let (mut volume, control, _) = attach_successor(&storage, &buffers, store, authority, own);
+    let clock = (ScriptedClock::trusted(), tick);
+    let (mut volume, control, _) =
+        attach_successor_with(&storage, &buffers, store, (authority, own), clock);
     PARK.with(|park| park.set(true));
     let result = body(&storage, &mut volume, &control);
     PARK.with(|park| park.set(false));
@@ -1320,7 +1322,7 @@ pub(crate) fn attach_successor<'s, 'a>(
     SimControl,
     super::super::gate_fixture::Control,
 ) {
-    let clock = ScriptedClock::trusted();
+    let clock = (ScriptedClock::trusted(), TICK);
     attach_successor_with(storage, buffers, store, (authority, own), clock)
 }
 
@@ -1333,7 +1335,7 @@ pub(crate) fn attach_successor_with<'s, 'a>(
         crate::storage::ServingAuthority,
         crate::failover::evidence::Pair,
     ),
-    clock: Box<dyn PhysicalClock>,
+    (clock, tick): (Box<dyn PhysicalClock>, super::super::TickConfig),
 ) -> (
     Successor<'s, 'a>,
     SimControl,
@@ -1354,7 +1356,7 @@ pub(crate) fn attach_successor_with<'s, 'a>(
         clock,
         authority,
         DEPTH,
-        TICK,
+        tick,
         &mut EngineBudget::new(1 << 25),
     )
     .map_err(|(error, _)| error)
@@ -2176,7 +2178,7 @@ fn restarted<R>(
     storage.platform.ticks(&[Some(mono)]);
     let buffers = gate_fixture::arena_with(4, 9);
     let (mut volume, control, _) =
-        attach_successor_with(&storage, &buffers, store, (authority, own), clock);
+        attach_successor_with(&storage, &buffers, store, (authority, own), (clock, TICK));
     crate::storage::volume::helpers::PARK.with(|park| park.set(true));
     load(&mut volume, &control);
     let result = match volume.metadata_outcome() {

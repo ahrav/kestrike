@@ -5295,11 +5295,6 @@ fn an_observation_moves_an_exit_by_its_authority_and_record() {
     }
 }
 
-/// HELD-RESTART-SHAPE: an entry of phase held whose recovery part is the unknown-bump hold and that carries a tenure
-/// decodes only as the held restart's diagnostic entry ([`VolumeEntry::held_restart`]), so a reader that keys on the
-/// tenure tells that entry apart by phase and recovery. The diagnostic entry with one more field present, a present
-/// zero count or an exit request among them, is refused as a field; the same field beside another recovery part or
-/// another phase decodes, as does such an entry with no tenure.
 #[test]
 fn a_held_unknown_bump_entry_decodes_only_in_the_held_restart_s_shape() {
     let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
@@ -5309,6 +5304,13 @@ fn a_held_unknown_bump_entry_decodes_only_in_the_held_restart_s_shape() {
     assert!(held.held_restart());
     assert_eq!(VolumeEntry::decode(&entry_bytes(&held)), Ok(held));
     let operation = ExitOperation::new([7; 16]).unwrap();
+    let of_kind = |kind| VolumeEntry {
+        recovery: Recovery {
+            kind: Some(kind),
+            ..held.recovery
+        },
+        ..held
+    };
     let departures = [
         (
             "served",
@@ -5348,6 +5350,9 @@ fn a_held_unknown_bump_entry_decodes_only_in_the_held_restart_s_shape() {
                 ..held
             },
         ),
+        ("kind takeover", of_kind(RecoveryKind::Takeover)),
+        ("kind fresh", of_kind(RecoveryKind::Fresh)),
+        ("kind lineage at check bump", of_kind(RecoveryKind::Lineage)),
     ];
     let untenured = VolumeEntry {
         tenure: None,
@@ -5377,7 +5382,7 @@ fn a_held_unknown_bump_entry_decodes_only_in_the_held_restart_s_shape() {
             Ok(other_phase),
             "{name} under phase parked"
         );
-        let other_recovery = VolumeEntry {
+        let other_class = VolumeEntry {
             recovery: Recovery {
                 store: Some(StoreClass::Unavailable),
                 ..departed.recovery
@@ -5385,9 +5390,21 @@ fn a_held_unknown_bump_entry_decodes_only_in_the_held_restart_s_shape() {
             ..departed
         };
         assert_eq!(
+            VolumeEntry::decode(&entry_bytes(&other_class)),
+            Err(ReportError::Field),
+            "{name} under store class unavailable"
+        );
+        let other_recovery = VolumeEntry {
+            recovery: Recovery {
+                next: Some(RecoveryNext::Restart),
+                ..departed.recovery
+            },
+            ..departed
+        };
+        assert_eq!(
             VolumeEntry::decode(&entry_bytes(&other_recovery)),
             Ok(other_recovery),
-            "{name} under store class unavailable"
+            "{name} beside the next step restart"
         );
     }
 }
@@ -5728,7 +5745,8 @@ pub(crate) fn held_unloadable(at: &VolumeEntry) -> VolumeEntry {
 
 /// [`held_unrefused`]'s entry beside a recovery part of `outcome`, `refused` or `running`, which the hand-over
 /// never writes and the report's codec carries: kind `restart`, and beside a refusal the check `ready` and the
-/// next step `hold`.
+/// next step `restart`. The codec keeps an entry of phase held beside a tenure and a refusal whose next step is
+/// `hold` for the held shapes (HELD-SHAPE), so the helper's refusal names the next step `restart`.
 pub(crate) fn held_beside(
     at: &VolumeEntry,
     ending: Metadata,
@@ -5741,7 +5759,7 @@ pub(crate) fn held_beside(
             kind: Some(RecoveryKind::Restart),
             outcome: Some(outcome),
             check: refused.then_some(RecoveryCheck::Ready),
-            next: refused.then_some(RecoveryNext::Hold),
+            next: refused.then_some(RecoveryNext::Restart),
             ..held.recovery
         },
         ..held

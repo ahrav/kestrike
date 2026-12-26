@@ -395,10 +395,10 @@ fn a_start_renews_a_lapsed_wave_on_a_successor_s_clock_three_days_behind_and_a_r
     let start: fn(Release, Authorization) -> Command = under;
     let rows = [
         (
-            "an exact copy of the held start",
+            "the held start again, decided as new: its end lies beyond the longest life on this clock",
             start,
             held,
-            accepted,
+            refused,
             held,
             lapsed,
         ),

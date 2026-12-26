@@ -2,7 +2,8 @@
 //! SHA-256 of `abort.json`'s bytes and by the steps digest that ends the abort's detail, and a
 //! `stopped.json` tied to its request by holding `stop.json`'s value whole.
 
-use std::ffi::OsString;
+use std::borrow::Cow;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
@@ -27,6 +28,26 @@ const REVIEWED: Schema = Schema::Object(&[
     ("reviewer", Schema::scalar(Scalar::Name)),
     ("time", Schema::scalar(Scalar::Time)),
 ]);
+
+const REVIEWER_OPEN: &str = "<the reviewer's name>";
+
+/// Linux counts the terminating NUL byte in `PATH_MAX`.
+const PATH_BYTES: usize = libc::PATH_MAX as usize - 1;
+
+#[derive(Clone, Copy)]
+enum Mark<'a> {
+    Named(&'a Path),
+    Loaded(&'a [u8]),
+}
+
+impl Mark<'_> {
+    fn bytes(&self, what: &str, limit: u64) -> Result<Cow<'_, [u8]>, Refusal> {
+        match self {
+            Self::Named(path) => read_bytes(path, &Text::from(what), limit).map(Cow::Owned),
+            Self::Loaded(bytes) => Ok(Cow::Borrowed(bytes)),
+        }
+    }
+}
 
 /// A stop request as `stop.json` holds it, checked against the judge's request schema.
 #[derive(Clone, Debug)]
@@ -78,6 +99,7 @@ impl Request {
 ///
 /// The first refusal in this order: no `reviewed`; a path with a NUL byte or one that cannot be resolved; a record inside
 /// the evidence directory; each read of the record, then of `abort.json`; the record off its schema;
+/// a reviewer equal to the form's placeholder;
 /// the abort off the judge's layout; a guardrail named without cause `guardrail` or none with it;
 /// another abort's digest; a detail that does not end with a steps digest; other steps; an abort dated
 /// before the stop; a record dated before the abort or after `now`.
@@ -90,18 +112,56 @@ pub fn check_reviewed(
     stop: &Request,
     limit: u64,
 ) -> Result<(String, Number, Departure), Refusal> {
+    let abort = Mark::Named(abort_path);
+    reviewed_abort(reviewed, abort, evidence, steps, now, stop, limit)
+}
+
+/// `check_reviewed_loaded` applies the checks of [`check_reviewed`] using the `abort.json` bytes
+/// supplied in `abort`.
+pub fn check_reviewed_loaded(
+    reviewed: Option<&Path>,
+    abort: &[u8],
+    evidence: &Path,
+    steps: &str,
+    now: Number,
+    stop: &Request,
+    limit: u64,
+) -> Result<(String, Number, Departure), Refusal> {
+    let abort = Mark::Loaded(abort);
+    reviewed_abort(reviewed, abort, evidence, steps, now, stop, limit)
+}
+
+fn reviewed_abort(
+    reviewed: Option<&Path>,
+    abort: Mark<'_>,
+    evidence: &Path,
+    steps: &str,
+    now: Number,
+    stop: &Request,
+    limit: u64,
+) -> Result<(String, Number, Departure), Refusal> {
     let Some(reviewed) = reviewed else {
-        return Err(Refusal::new(unreviewed(abort_path, steps, stop, limit)));
+        return Err(Refusal::new(unreviewed(abort, steps, stop, limit)));
     };
     kept_outside(evidence, &[(reviewed, "the reviewed record")])?;
     let raw = read_bytes(reviewed, &Text::from("the reviewed record"), limit)?;
-    let abort_raw = read_bytes(abort_path, &Text::from("abort.json"), limit)?;
+    let abort_raw = abort.bytes("abort.json", limit)?;
     let record = parsed(&raw, &Text::from("the reviewed record"))?;
     conform(
         &record,
         &REVIEWED,
         &Text::from("the reviewed record"),
         &Names::new(),
+    )?;
+    need(
+        text_at(object(&record), "reviewer").strip() != REVIEWER_OPEN,
+        || {
+            sentence!(
+                "the reviewed record's reviewer is the form's placeholder ",
+                REVIEWER_OPEN,
+                ": fill in the reviewer's name"
+            )
+        },
     )?;
     let abort = abort_mark(&abort_raw)?;
     let (record, abort) = (object(&record), object(&abort));
@@ -180,10 +240,10 @@ fn closes(abort: &Object, stop: &Request) -> Result<Number, Refusal> {
     Ok(aborted)
 }
 
-fn unreviewed(abort_path: &Path, steps: &str, stop: &Request, limit: u64) -> Text {
+fn unreviewed(abort: Mark<'_>, steps: &str, stop: &Request, limit: u64) -> Text {
     const NEEDS: &str = "an abort stands: restore needs --reviewed, the operator's record that GD-2's \
                          restoration steps were done";
-    let read = read_bytes(abort_path, &Text::from("abort.json"), limit).and_then(|raw| {
+    let read = abort.bytes("abort.json", limit).and_then(|raw| {
         let abort = abort_mark(&raw)?;
         let abort = object(&abort);
         let tail = steps_end(abort)?;
@@ -217,7 +277,9 @@ fn unreviewed(abort_path: &Path, steps: &str, stop: &Request, limit: u64) -> Tex
         digest,
         "\", \"steps\": ",
         steps,
-        ", \"reviewer\": \"<the reviewer's name>\", \"time\": <the POSIX second the steps were \
+        ", \"reviewer\": \"",
+        REVIEWER_OPEN,
+        "\", \"time\": <the POSIX second the steps were \
          done, from the abort's time ",
         aborted,
         " to the start of the restore that reads this record>}"
@@ -239,7 +301,23 @@ pub fn check_stopped(
     limit: u64,
 ) -> Result<Number, Refusal> {
     let name = Text::from("injection/stopped.json");
-    let stopped = parsed(&read_bytes(stopped_path, &name, limit)?, &name)?;
+    check_stopped_loaded(&read_bytes(stopped_path, &name, limit)?, stop, now)
+}
+
+/// `check_stopped_loaded` applies the checks of [`check_stopped`] to `stopped`, the bytes of a
+/// `stopped.json`.
+///
+/// # Errors
+///
+/// `check_stopped_loaded` can return any error that [`check_stopped`] can return after reading
+/// `stopped.json`.
+pub fn check_stopped_loaded(
+    stopped: &[u8],
+    stop: &Request,
+    now: Number,
+) -> Result<Number, Refusal> {
+    let name = Text::from("injection/stopped.json");
+    let stopped = parsed(stopped, &name)?;
     let (schema, _) = layout("injection/stopped.json").expect("the layout holds stopped.json");
     conform(&stopped, schema, &name, &Names::new())?;
     let stopped = object(&stopped);
@@ -287,13 +365,39 @@ pub fn kept_outside(evidence: &Path, files: &[(&Path, &str)]) -> Result<(), Refu
                  layout; keep it outside"
             )
         })?;
+        need(!leads_through(path, [&root, &named])?, || {
+            sentence!(
+                *what,
+                " is named by a path that leads through an entry of the evidence directory, \
+                 where the judge admits no entry outside its layout; name it by a path that \
+                 stays outside, and remove that entry where the judge's layout does not hold it"
+            )
+        })?;
     }
     Ok(())
 }
 
+/// `leads_through` returns `Ok(true)` when a proper prefix of `path`, cut at a slash and made
+/// absolute and normalized by its text, names an entry below one of `tops`.
+fn leads_through(path: &Path, tops: [&Path; 2]) -> Result<bool, Refusal> {
+    let bytes = path.as_os_str().as_bytes();
+    let working = (!bytes.starts_with(b"/")).then_some(0);
+    let slashes = (1..bytes.len()).filter(|at| bytes[*at] == b'/');
+    for at in working.into_iter().chain(slashes) {
+        let prefix = spelled(Path::new(OsStr::from_bytes(&bytes[..at])))?;
+        if tops
+            .iter()
+            .any(|top| prefix != *top && prefix.starts_with(top))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `package_placed` returns `Ok(())` for a `package` whose path as written names `package.json`
 /// directly under `evidence`, and for one written outside `evidence` whose links lead to that
-/// file. Every other `package` passes through [`kept_outside`].
+/// file. Both cases require `leads_through` to return `Ok(false)` for the path as written.
 ///
 /// # Errors
 ///
@@ -310,7 +414,8 @@ pub fn package_placed(evidence: &Path, package: &Path) -> Result<(), Refusal> {
             .any(|top| path == top.join("package.json"))
     };
     let within = written.starts_with(&root) || written.starts_with(&named);
-    if copy(&written) || (!within && copy(&reached)) {
+    let through = leads_through(package, [&root, &named])?;
+    if !through && (copy(&written) || (!within && copy(&reached))) {
         return Ok(());
     }
     kept_outside(evidence, &[(package, what)])
@@ -324,11 +429,22 @@ fn spelled(path: &Path) -> Result<PathBuf, Refusal> {
 /// `resolved` follows the links of `path` and returns it absolute. For a path with a NUL byte it
 /// returns `<what> has a path no file can have: <reason>` before any lookup.
 fn resolved(path: &Path, what: &str) -> Result<PathBuf, Refusal> {
-    if path.as_os_str().as_bytes().contains(&0) {
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.contains(&0) {
         return Err(Refusal::new(sentence!(
             what,
             " has a path no file can have: ",
             NUL
+        )));
+    }
+    if bytes.len() > PATH_BYTES {
+        return Err(Refusal::new(sentence!(
+            what,
+            " has a path of ",
+            bytes.len().to_string(),
+            " bytes, and the system opens a path of at most ",
+            PATH_BYTES.to_string(),
+            " bytes"
         )));
     }
     resolve(path)

@@ -864,6 +864,7 @@ fn a_resume_and_a_reopen_end_a_length_refusal_for_the_recorded_owners_of_a_halte
         seen: Some(([1; 16], 1)),
         admitted_us: world.now_us,
         retry: 0,
+        saved: sixth.checkpoint.is_some(),
     };
     let full = Err(RebuildError::Length);
     assert_eq!(
@@ -1370,8 +1371,9 @@ fn a_halted_gate_past_both_bounds_keeps_them_on_a_reopen_and_a_gate_in_a_new_pro
     let row = logged(&world, 9, 2);
     let handed: Vec<Kept> = (100..=100 + MAX_SLOTS as u32).map(baseline).collect();
     let mut replaced = Gate::new(bounds());
-    let seeded = replaced.rebuild([row], [], Handover::owning(handed), world.now_us);
-    assert_eq!(seeded, Ok(()));
+    let seeded = replaced.rebuild([], [], Handover::owning(handed), world.now_us);
+    let restored = replaced.rebuild([row], [], None, world.now_us);
+    assert_eq!((seeded, restored), (Ok(()), Ok(())));
     world.inputs.store_alarm = true;
     let halted = tick(&mut replaced, &mut world, Vec::new());
     assert_eq!(
@@ -1898,6 +1900,46 @@ fn a_halted_gate_fits_no_lower_host_cap_beside_a_finished_host_s_abandoned_resta
         replaced.fits(&bounds()),
         Err(Reason::HostCap),
         "two hosts stand in the flight, so the state fits no host cap of one"
+    );
+}
+
+#[test]
+fn the_first_rebuild_of_a_reopen_reads_its_log_ahead_to_one_row_past_the_bound() {
+    let (mut world, action, retry) = retried();
+    let other = world.records[&shard(5)];
+    let row = Action {
+        shard: (other.shard, other.generation, other.attempts),
+        ..retry
+    };
+    let mut replaced = Gate::new(bounds());
+    let both = replaced.rebuild([action, row], [], None, world.now_us);
+    assert_eq!(both, Ok(()));
+    alarmed(&mut replaced, &mut world);
+
+    let bound = 4 * MAX_HOSTS;
+    let last = std::iter::repeat_n(action, bound - 1).chain([row]);
+    let mut gate = Gate::succeeding(bounds(), &replaced);
+    let taken = gate.rebuild(last, [], None, world.now_us);
+    assert_eq!(
+        (taken, unreleased_rows(&gate)),
+        (Ok(()), vec![action, row]),
+        "a row at the log's last place within the bound supplies the row the gate holds"
+    );
+
+    let mut read = 0;
+    let past = std::iter::repeat_n(action, 2 * bound).inspect(|_| read += 1);
+    let mut gate = Gate::succeeding(bounds(), &replaced);
+    let refused = gate.rebuild(past, [], None, world.now_us);
+    assert_eq!(
+        (refused, read, unreleased_rows(&gate)),
+        (Err(RebuildError::Length), bound + 1, vec![action, row]),
+        "a log past the bound is read to its first row past the bound, and the refusal ends no row"
+    );
+    let taken = gate.rebuild([action], [], None, world.now_us);
+    assert_eq!(
+        (taken, unreleased_rows(&gate)),
+        (Ok(()), vec![action]),
+        "the rebuild behind the refusal is still the first, and ends the row its log leaves out"
     );
 }
 

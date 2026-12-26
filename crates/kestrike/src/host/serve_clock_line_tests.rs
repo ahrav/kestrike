@@ -126,6 +126,7 @@ fn incarnation_on(
         holder: holder_of(a_host()),
         shard: shard(),
         run,
+        ended: None,
         status: &link.status,
         recovery: attempts,
         tries: 8,
