@@ -148,12 +148,13 @@
 //!   rule's `Ancestry`. The standby is set aside, since the
 //!   reconciler's designation names one at this tenure behind the compare-and-swap (STANDBY-WRITERS), and the
 //!   rule reads no spare. Each refusal names the own tenure as the recovery hint, with no page fenced and no warm
-//!   source; a record with several defects refuses by the first check in that order. Neither the refusal nor the
-//!   same-host restart that follows issues a device command that releases the reservation Report #2 showed this
-//!   host's pair holding. That restart refuses a single-reach record, a record past the bound and a suffix-only
+//!   source; a record with several defects refuses by the first check in that order. The refusal issues no further
+//!   device command, so it does not release the reservation Report #2 showed this host's pair holding. The
+//!   same-host restart that follows refuses a single-reach record, a record past the bound and a suffix-only
 //!   record in its step 1, and, where it passes its step 1 and the local record's step, a checkpoint the layout
 //!   cannot hold and a page cap below the empty page at its step 2, each ahead of its device and its bump, as
-//!   `restart::Check` states for each. The hold lasts for the run that makes it: a restart reads the record it
+//!   `restart::Check` states for each: a restart refused there issues no device command either, and one that
+//!   passes both steps issues its own. The hold lasts for the run that makes it: a restart reads the record it
 //!   finds as its first, so over a record whose page count alone was lowered it completes at that count. The
 //!   sequence drops the record that the shard read ahead of the preempt returns and checks that read's tenure and
 //!   active volume alone.
