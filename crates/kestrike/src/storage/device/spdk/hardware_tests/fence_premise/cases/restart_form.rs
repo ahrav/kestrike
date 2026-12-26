@@ -106,8 +106,8 @@ impl<'a, 'l> Incarnations<'a, 'l, Spdk> for OnVolume<'a, 'l> {
 /// same way.
 ///
 /// Returns the error of the shared proven stop where it failed, as [`ended`] does. A bring-up that failed is
-/// returned the same way, as the trial's fault, with no write attempted: the stop behind it may have failed
-/// behind its proven disable.
+/// returned the same way, as the trial's fault, with no write attempted, whatever it kept: the case ends
+/// every failed bring-up of an earlier incarnation by its abort behind its record's end.
 fn earlier<'a, N: Native>(
     side: &mut Side<'_>,
     written: Result<Written<'a, '_, N>, Unready>,
@@ -118,7 +118,10 @@ fn earlier<'a, N: Native>(
     let (registration, mut table, in_flight) = match written {
         Ok(written) => written,
         Err(unready) => {
-            let fault = format!("the earlier incarnation's bring-up failed: {unready}");
+            let fault = format!(
+                "the earlier incarnation's bring-up failed: {}",
+                unready.words
+            );
             trial.fault = Some(fault.clone());
             return Some(fault);
         }
@@ -154,10 +157,11 @@ const LOST: &str =
 /// outstanding ends through the shared proven stop of its table, and one whose writes were outstanding ends
 /// its driver through the shared proven stop behind that disable: every write ended ahead of the stop's call
 /// among them, where the stop's first poll returned each one and the shared stop writes the disable. A stop
-/// that stays unproven leaves the controller able to write every outstanding buffer, so nothing unwinds and
-/// nothing returns: the trial's line and the record's end are written with the stop's failure leading the
-/// trial's fault, and the case then parks with its table, its registration and every buffer held, as the
-/// shared proven stop does.
+/// with writes still outstanding that stays unproven leaves the controller able to write every outstanding
+/// buffer, so nothing unwinds and nothing returns: the trial's line and the record's end are written with the
+/// stop's failure leading the trial's fault, and the case then parks with its table, its registration and
+/// every buffer held, as the shared proven stop does. The two other ends go through the shared proven stop
+/// alone, which parks by itself where its disable stays unproven, ahead of the trial's line.
 ///
 /// A trial whose table read a loss of its device behind the proven stop takes a fault where its meeting would
 /// else count it and its veto names no write, so it reads `failure` and never `counted`. The table reads the
@@ -340,8 +344,9 @@ pub(in super::super) fn restart() {
     let refused = side.record.refused().map(str::to_owned);
     let watchdog = last_stop(successor, failed);
     say_refused(refused);
-    // A failed step that left the arena registered or the controller attached: behind the record's end the
-    // case ends by its abort, so the arena is never unmapped under a registration that may still stand.
+    // The reason to end by the abort behind the record's end: a step that kept the arena registered or the
+    // controller attached, or any failed bring-up of an earlier incarnation, whatever it kept. Nothing of the
+    // case's finish then runs over what the step may have left.
     if let Some(fault) = retained {
         panic!("{fault}");
     }
@@ -350,9 +355,9 @@ pub(in super::super) fn restart() {
 
 /// What the trials of the restart's form leave for the case's end, in this order: the driver a restart
 /// released with its scans taken, the release of a restart that failed, each trial's scans for the closing
-/// scans, and the step that left the arena registered or the controller attached, which is a successor's
-/// registration that failed and kept the arena held, or a shared proven stop that failed behind its proven
-/// disable.
+/// scans, and the reason to end the case by its abort. That reason is a successor's registration that failed
+/// and kept the arena held, a shared proven stop that failed behind its proven disable, or any failed
+/// bring-up of an earlier incarnation: it is no proof that a registration or a controller remains.
 pub(in super::super) type Left<'a, 'l, N> = (
     Option<(SpdkDisk<'l, N>, ArenaRegistration<'a>)>,
     Option<(Release<'a, SpdkDisk<'l, N>>, ArenaRegistration<'a>)>,
@@ -361,9 +366,10 @@ pub(in super::super) type Left<'a, 'l, N> = (
 );
 
 /// The trials of the restart's form, one behind the other, over the device steps of `devices`. Each trial's
-/// line is written at its end, with the step that failed where one did: an earlier incarnation's bring-up, its
-/// stop, or the successor's registration, behind which the trial takes no further step. `wall` is the clock
-/// the restart's tap reads.
+/// line is written at its end, with the step that failed where one did: an earlier incarnation's bring-up, a
+/// stop of it that returned its failure, or the successor's registration, behind which the trial takes no
+/// further step. A stop that parks writes its line only as [`ended`] states. `wall` is the clock the
+/// restart's tap reads.
 ///
 /// # Safety
 ///

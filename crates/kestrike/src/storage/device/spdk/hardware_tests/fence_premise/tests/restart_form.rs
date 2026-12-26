@@ -21,6 +21,7 @@ use super::super::reading::{Trial, Word};
 use super::super::reserve::Steps;
 use super::super::session::{Side, limits, pair, take};
 use super::super::stamp::Form;
+use super::own_key::inputs;
 use super::{MS, PLAN, Rig, kept, record_in, remove_made, status};
 use crate::bind::authority_tests::Setup;
 use crate::failover::assignment_tests::record;
@@ -61,6 +62,27 @@ impl Pace for Leaping {
     }
 
     fn turn(&self) {}
+}
+
+/// A side of the restart's form, named `restart`, for `trials` trials on `clock`, under the scripted driver's
+/// own pair and limits, which its check of a Report holds the Report to.
+fn restart_side<'p>(rig: &Rig, clock: &'p Leaping, trials: u32) -> Side<'p> {
+    let own = Pair {
+        exhid: crate::failover::identity::Exhid::new([1; 16]).unwrap(),
+        key: Key::decode((1 << 32) | 1).unwrap(),
+    };
+    let driver = ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let (steps, about) = (
+        Steps::new(own, driver, clock),
+        ("boot", &[("own", own)][..]),
+    );
+    let (names, lines) = ((Form::Restart, "restart"), Box::new(rig.lines.clone()));
+    Side::open(names, inputs(rig, 9, trials), steps, about, lines)
+}
+
+/// The header's form and the form of the side's `TRIAL` line, of a record a side of the restart's form wrote.
+fn restart_named(header: &Value, said: &str) -> bool {
+    header["form"] == json!("restart") && said.contains("TRIAL restart 0 failure")
 }
 
 /// The restart's form counts as in flight the writes its disable ended. Of two kept writes, the one whose
@@ -435,8 +457,7 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
             let address = "scripted:restart-unproven";
             let (registration, mut table) = scripted_table(&arena, registration, address);
             let ((rig, _), clock) = (Rig::new(), Leaping(Cell::new(0)));
-            let mut side = rig.side(1, 9, PLAN);
-            (side.form, side.steps.pace) = (Form::Restart, &clock);
+            let mut side = restart_side(&rig, &clock, 1);
             let mut trial = Trial::new(0, side.inputs.region_of(0));
             let mut writer = side.writer(0, 2);
             writer.start(&mut table, &arena, &clock);
@@ -446,24 +467,26 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
                 let unproven = std::iter::repeat_n((enabled, 0), 64);
                 script.registers.extend(unproven);
             });
-            let (dir, made) = (rig.dir.clone(), rig.made);
+            let (dir, made, said) = (rig.dir.clone(), rig.made, rig.lines.clone());
             connect::HELD.set(Some(Box::new(move |why: &str| {
-                let (_, lines) = record_in(&dir, "holder");
+                let (_, lines) = record_in(&dir, "restart");
+                let said = String::from_utf8(said.0.borrow().clone()).unwrap();
                 // The rig stays with this thread, which never returns, so its drop never runs: the record is
                 // read whole here, behind its end, and the hook removes the directory the rig made.
                 remove_made(&dir, made);
-                parking.send((why.to_owned(), lines, dir)).unwrap();
+                parking.send((why.to_owned(), lines, dir, said)).unwrap();
             })));
             ended(&mut side, (registration, table), &arena, &mut trial, writer);
         });
         let parked = parked.recv_timeout(deadline / 4);
-        let (why, lines, dir) = parked.expect("the end parks behind its record's end");
+        let (why, lines, dir, said) = parked.expect("the end parks behind its record's end");
         assert!(!dir.exists(), "the parked run leaves no record directory");
         let unproven = "the earlier incarnation's stop stayed unproven: Unproven { ";
         assert!(why.starts_with(unproven), "{why}");
-        let [_, line, end] = lines.as_slice() else {
+        let [header, line, end] = lines.as_slice() else {
             panic!("a header, the trial's line and the end: {lines:?}");
         };
+        assert!(restart_named(header, &said), "{header}: {said}");
         assert_eq!(
             (&line["word"], &line["fault"]),
             (&json!("failure"), &json!(why))
@@ -471,6 +494,12 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
         let rows = line["writes"]["rows"].as_array().expect("the writes' rows");
         let classes: Vec<&Value> = rows.iter().map(|row| &row[4]).collect();
         assert_eq!(classes, [&json!("in-flight"), &json!("in-flight")]);
+        let met = &line["writes"]["fence_met"];
+        assert_eq!(
+            (&met["in_flight"], &met["endings"]["none"]),
+            (&json!(2), &json!(2)),
+            "the stop's record of the two writes with no terminal: {met}"
+        );
         let counts = json!(["counted=0", "apart=0", "landing=0", "failure=1"]);
         assert_eq!(end["counts"], counts);
     });
@@ -479,7 +508,7 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
 /// The restart form's device steps, scripted. The earlier incarnation's bring-up fails with `unready` where the
 /// history holds one; else its driver comes up in a scripted table, under a Report that shows the own pair as
 /// the one holder. The successor's registration fails, with the arena kept where `retained`, and is kept in
-/// `refused` as it failed. No history reaches a restart.
+/// `refused` as it failed. No history reaches a restart. `asked` counts the bring-ups the trials asked.
 struct Histories<'a> {
     env: &'a Environment,
     arena: &'a BufferArena<TestPlatform>,
@@ -487,6 +516,7 @@ struct Histories<'a> {
     unready: Option<Unready>,
     retained: bool,
     refused: Option<RegistrationError>,
+    asked: usize,
 }
 
 impl<'a> Incarnations<'a, 'a, Scripted> for Histories<'a> {
@@ -495,6 +525,7 @@ impl<'a> Incarnations<'a, 'a, Scripted> for Histories<'a> {
         own: Pair,
         _: ReservationLimits,
     ) -> Result<Written<'a, 'a, Scripted>, Unready> {
+        self.asked += 1;
         if let Some(unready) = self.unready.take() {
             return Err(unready);
         }
@@ -521,12 +552,14 @@ impl<'a> Incarnations<'a, 'a, Scripted> for Histories<'a> {
 }
 
 /// A trial of the restart's form whose earlier incarnation's bring-up fails, or whose successor's registration
-/// fails, is written into the record with the failed step, and the trials end there. Each history runs the
+/// fails, is written into the record with the failed step, and the trials end there: each history plans two
+/// trials, its record holds one trial's line, and its devices are asked one bring-up. Each history runs the
 /// form's trials over scripted device steps, on a clock that reads a second later at each reading.
 ///
-/// In the first the bring-up fails: the trial takes no step, its line holds the bring-up's failure as its
-/// fault and no write, no registration is asked, and the failure is handed on as the step that may have kept
-/// the controller, for the case's abort behind its record's end. In the second and the third the earlier
+/// In the first two the bring-up fails, once behind a stop that failed behind its proven disable and once with
+/// nothing kept: the trial takes no step, its line holds the bring-up's failure as its fault and no write, no
+/// registration is asked, and the failure is handed on in both, as the step that may have kept the
+/// controller, for the case's abort behind its record's end. In the third and the fourth the earlier
 /// incarnation comes up, writes, and ends at its proven stop and its detach, and the successor's registration
 /// then fails: the trial's line holds the incarnation's writes and the registration's failure as its fault,
 /// and the failure is handed on only where it kept the arena held. Each trial reads `failure`, no driver is
@@ -535,7 +568,8 @@ impl<'a> Incarnations<'a, 'a, Scripted> for Histories<'a> {
 fn a_trial_whose_bring_up_or_successors_registration_fails_is_recorded_with_the_failed_step() {
     let unready = "the table: refused; behind the proven disable, the controller stayed attached";
     let histories = [
-        ("bring-up", Some(unready), false),
+        ("bring-up", Some((unready, true)), false),
+        ("bring-up-ended", Some(("the table: refused", false)), false),
         ("registration", None, false),
         ("registration-kept", None, true),
     ];
@@ -548,22 +582,16 @@ fn a_trial_whose_bring_up_or_successors_registration_fails_is_recorded_with_the_
             env: &env,
             arena: &arena,
             address: format!("scripted:restart-trials-{history}"),
-            unready: unready.map(|words| Unready {
+            unready: unready.map(|(words, kept)| Unready {
                 words: words.to_owned(),
-                kept: true,
+                kept,
             }),
             retained,
             refused: None,
+            asked: 0,
         };
         let ((rig, _), clock) = (Rig::new(), Leaping(Cell::new(0)));
-        let mut side = rig.side(1, 9, PLAN);
-        // The scripted driver's own pair and limits, which its check of a Report holds the Report to.
-        let own = Pair {
-            exhid: crate::failover::identity::Exhid::new([1; 16]).unwrap(),
-            key: Key::decode((1 << 32) | 1).unwrap(),
-        };
-        let driver = ReservationLimits::new(2, 2, 10, 10).unwrap();
-        (side.form, side.steps) = (Form::Restart, Steps::new(own, driver, &clock));
+        let mut side = restart_side(&rig, &clock, 2);
         let wall = Wall(Instant::now());
         // SAFETY: no history's restart releases a driver, so the trials take no scan.
         let left = unsafe { trials(&mut side, (&arena, &wall), &mut devices) };
@@ -573,12 +601,17 @@ fn a_trial_whose_bring_up_or_successors_registration_fails_is_recorded_with_the_
             "{history}: the trials leave no driver and no scan"
         );
         assert!(!side.end(), "{history}: a failure ends the side unclean");
-        let (_, lines) = rig.record("holder");
-        let [_, line, end] = lines.as_slice() else {
+        assert_eq!(
+            devices.asked, 1,
+            "{history}: no trial follows the failed one"
+        );
+        let (_, lines) = rig.record("restart");
+        let [header, line, end] = lines.as_slice() else {
             panic!("{history}: a header, the trial's line and the end: {lines:?}");
         };
+        assert!(restart_named(header, &rig.said()), "{history}: {header}");
         let fault = match (unready, devices.refused) {
-            (Some(unready), None) => {
+            (Some((unready, _)), None) => {
                 assert_eq!(line["writes"], json!(null), "{history}");
                 format!("the earlier incarnation's bring-up failed: {unready}")
             }

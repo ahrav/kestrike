@@ -64,7 +64,7 @@ fn held_by_own(rig: &Rig) {
 
 /// The inputs of a side of `trials` trials, each of which owns four units from the volume's second unit on,
 /// with its scans on [`PLAN`].
-fn inputs(rig: &Rig, seed: u64, trials: u32) -> Inputs {
+pub(super) fn inputs(rig: &Rig, seed: u64, trials: u32) -> Inputs {
     Inputs {
         record: rig.dir.clone(),
         region: u64::from(UNIT),
