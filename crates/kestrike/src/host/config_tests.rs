@@ -1236,3 +1236,44 @@ fn the_file_rules_admit_a_private_bounded_file_of_root_or_of_the_process() {
         Err(FileError::Size)
     );
 }
+
+#[test]
+fn outside_the_largest_key_count_the_plan_admits() {
+    let scratch = Scratch::new("outside-plan");
+    let (cpus, _) = crate::host::plan::recovery_cpus().unwrap();
+    let mut files = 0;
+    let mut planned = |keys: u64, object: u64, volume: u64| {
+        let mut text = VALID.to_owned();
+        for (key, value) in [
+            ("keys_max", keys),
+            ("object_bytes", object),
+            ("volume_bytes", volume),
+        ] {
+            let line = format!("{key}={value}\n");
+            if !text.contains(&line) {
+                text = edited(&text, key, Some(&value.to_string()));
+            }
+        }
+        files += 1;
+        let path = scratch.file(&format!("owner-{files}.conf"), text.as_bytes(), 0o600);
+        let config = Config::load(&path).expect("the file loads");
+        crate::host::plan::Plan::of(&config, cpus).map(|_| ())
+    };
+    for volume in [1_u64 << 40, 16 << 40] {
+        for object in [4096_u64, 65_536, 1 << 20] {
+            let (mut low, mut high) = (16_u64, 40_000_000_u64);
+            while high - low > 1 {
+                let middle = low + (high - low) / 2;
+                match planned(middle, object, volume) {
+                    Ok(()) => low = middle,
+                    Err(_) => high = middle,
+                }
+            }
+            println!(
+                "PLAN volume_bytes={volume} object_bytes={object} largest_keys_max={low} at_one_more={:?} at_ten_million={:?}",
+                planned(low + 1, object, volume).map_err(|refused| refused.to_string()),
+                planned(10_000_000, object, volume).map_err(|refused| refused.keys),
+            );
+        }
+    }
+}
