@@ -6412,7 +6412,7 @@ fn each_sign_of_a_living_owner_takes_the_age_from_the_next_sealed_refusal() {
         _ => [SILENT; 2],
     };
     let lapsed: Reads = |now| match now {
-        ..=60 => [SILENT; 2],
+        ..=80 => [SILENT; 2],
         _ => [Reading::Unknown; 2],
     };
     let healthy: Beats = |now| (now >= 50).then(|| header(11, 1, now / H));
@@ -6426,7 +6426,7 @@ fn each_sign_of_a_living_owner_takes_the_age_from_the_next_sealed_refusal() {
     };
     let returned: Beats = |now| {
         let beat = header(11, 1, now / H);
-        [10, 60, 70].contains(&now).then_some(Header {
+        [10, 20, 30, 80, 90].contains(&now).then_some(Header {
             io: 1,
             completions: 1,
             ..beat
@@ -6434,22 +6434,28 @@ fn each_sign_of_a_living_owner_takes_the_age_from_the_next_sealed_refusal() {
     };
     let silent: Reads = |_| [SILENT; 2];
     let stood = Some(ATTEMPT_US);
-    let rows: [(&str, Reads, Beats, [Option<u64>; 2]); 5] = [
-        ("silence", silent, |_| None, [stood; 2]),
-        ("a vote ALIVE at 50", vetoed, |_| None, [None, stood]),
-        ("heartbeats with progress", silent, healthy, [None; 2]),
-        ("heartbeats with none", silent, stalled, [None; 2]),
+    let rows: [(&str, Reads, Beats, [Option<u64>; 4]); 5] = [
+        ("silence", silent, |_| None, [stood; 4]),
         (
-            "a gray suspicion with no quorum, last heard at 70",
+            "a vote ALIVE at 50",
+            vetoed,
+            |_| None,
+            [None, stood, stood, stood],
+        ),
+        ("heartbeats with progress", silent, healthy, [None; 4]),
+        ("heartbeats with none", silent, stalled, [None; 4]),
+        (
+            "no quorum and two empty windows, gray at 120 and silent from 130",
             lapsed,
             returned,
-            [None; 2],
+            [None, None, None, stood],
         ),
     ];
-    for (row, reads, beats, [next, later]) in rows {
-        let seals = refused_seals(90, reads, beats, sound);
-        let ages: Vec<_> = seals.iter().map(|&(at, age, _)| (at, age)).collect();
-        assert_eq!(ages, [(60, next), (90, later)], "{row}: {seals:?}");
+    for (row, reads, beats, ages) in rows {
+        let seals = refused_seals(150, reads, beats, sound);
+        let read: Vec<_> = seals.iter().map(|&(at, age, _)| (at, age)).collect();
+        let expected: Vec<_> = [60, 90, 120, 150].into_iter().zip(ages).collect();
+        assert_eq!(read, expected, "{row}: {seals:?}");
     }
 }
 
