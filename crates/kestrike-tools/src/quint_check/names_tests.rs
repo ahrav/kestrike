@@ -1,6 +1,6 @@
-//! Recorded identities determine family ownership before the pin's prefix rule applies.
+//! The registry `verification/quint/expected.json` names each case with its outcome, and a case's name
+//! names its family. The cases hold the runner's declarations to both.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 use std::sync::LazyLock;
@@ -9,24 +9,6 @@ use super::case_tests::{array, count, object, text, texts};
 use super::dispatch::{ORDER, family_names};
 use super::*;
 use crate::json::{self, Object, Value};
-
-/// The digest covers the whole text of the names recording, its JSON whitespace included.
-const NAMES_SHA256: &str = "300730b0502c8b0510520fb27e2d70b7fffcc2c5208a5b18d5e85dac0fc59824";
-
-fn pinned(text: &str) -> Result<&str, String> {
-    let whole = crate::python::hexdigest(text.as_bytes());
-    if whole == NAMES_SHA256 {
-        Ok(text)
-    } else {
-        Err(format!("the names recording changed: {whole}"))
-    }
-}
-
-/// `rows` panics on a digest mismatch before parsing the recording.
-pub(super) fn rows(member: &str) -> Vec<Value> {
-    let text = pinned(include_str!("names_recorded.json")).unwrap();
-    recorded_tests::rows(text, member).unwrap()
-}
 
 /// `Born` represents one `families` entry in `tests/quint_starts/born_in_rust.json`, the list of the
 /// families with no row recorded from the Python runner. `cases` is the count the entry states, which
@@ -52,13 +34,6 @@ pub(crate) fn born() -> Vec<Born> {
     };
     let families = object(&list).get("families").unwrap();
     array(families).iter().map(row).collect()
-}
-
-/// `recorded` preserves input order for items from families outside `born`.
-pub(super) fn recorded<T>(items: Vec<T>, family: impl Fn(&T) -> &str) -> Vec<T> {
-    let born = born();
-    let listed = |item: &T| born.iter().any(|b| b.family == family(item));
-    items.into_iter().filter(|item| !listed(item)).collect()
 }
 
 pub(super) struct Added {
@@ -88,81 +63,40 @@ pub(super) fn added(name: &str) -> bool {
     ADDED.iter().any(|case| case.name == name)
 }
 
-static NAMES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
-    let rows = rows("names");
-    assert_eq!(
-        rows.len(),
-        2741,
-        "recorded name count differs from the reviewed count"
-    );
-    let mut seen = BTreeSet::new();
-    let mut names: Vec<(String, String)> = rows
-        .iter()
-        .map(|v| {
-            let [family, name] = array(v) else {
-                panic!("expected family and name")
-            };
-            let name = text(name);
-            assert!(seen.insert(name), "duplicate recorded name {name}");
-            (text(family).into(), name.into())
-        })
-        .collect();
-    for case in &*ADDED {
-        let name = case.name.as_str();
-        assert!(
-            seen.insert(name),
-            "a recording or an earlier row holds {name}"
-        );
-        let at = names
-            .iter()
-            .position(|(_, recorded)| *recorded == case.after)
-            .unwrap_or_else(|| panic!("{name} stands behind no listed case {}", case.after));
-        assert_eq!(names[at].0, case.family, "{name}");
-        names.insert(at + 1, (case.family.clone(), case.name.clone()));
-    }
-    names
-});
+const REGISTRY: &str = include_str!("../../../../verification/quint/expected.json");
+
+/// `owner` returns the family that a case's name names: the family whose name and a hyphen start
+/// it, `capture` for the two cases of that family's counterexample, and otherwise `session`,
+/// whose cases stand without a prefix.
+fn owner(name: &str) -> &'static str {
+    let prefixed = |family: &&str| {
+        name.strip_prefix(family)
+            .is_some_and(|s| s.starts_with('-'))
+    };
+    let mut owners = family_names().filter(prefixed);
+    let owner = owners.next();
+    assert!(owners.next().is_none(), "ambiguous family for {name}");
+    let bare = match name {
+        "cxT1" | "cxT1-reachable" => "capture",
+        _ => "session",
+    };
+    owner.unwrap_or(bare)
+}
 
 fn source() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
 }
 
-/// Appending a newline preserves the parsed rows but changes the digest.
+/// The families of the registry's case names are the families of each table, the listing holds
+/// each case under the family its name names, and the modules generate their cases in the order
+/// of [`ORDER`], each module's cases together.
 #[test]
-fn a_changed_names_recording_is_refused_ahead_of_its_rows() {
-    let text = include_str!("names_recorded.json");
-    assert_eq!(pinned(text), Ok(text));
-    let changed = format!("{text}\n");
-    let same = recorded_tests::rows(&changed, "names").unwrap();
-    assert_eq!(same, recorded_tests::rows(text, "names").unwrap());
-    let refusal = pinned(&changed).unwrap_err();
-    assert!(
-        refusal.starts_with("the names recording changed: "),
-        "{refusal}"
-    );
-}
-
-#[test]
-fn module_order_and_registered_cases_follow_recorded_names() {
-    let mut modules = Vec::new();
-    for (family, _) in &*NAMES {
-        let module = if family == "route" { "detect" } else { family };
-        modules.push(module);
-    }
-    modules.dedup();
-    let born = born();
-    let listed = |family: &str| born.iter().any(|b| b.family == family);
-    let order = ORDER.iter().map(|g| g[0]).filter(|module| !listed(module));
-    assert_eq!(modules, order.collect::<Vec<_>>());
-    let recorded: BTreeSet<_> = NAMES.iter().map(|(f, _)| f.as_str()).collect();
-    assert_eq!(recorded.len(), 45);
-    let mut wanted: Vec<_> = recorded.iter().copied().collect();
-    wanted.extend(born.iter().map(|b| b.family.as_str()));
-    wanted.sort_unstable();
-    assert!(
-        wanted.windows(2).all(|pair| pair[0] < pair[1]),
-        "{wanted:?}"
-    );
+fn each_table_holds_the_families_that_the_registry_s_case_names_name() {
+    let pin = json::parse_unique(REGISTRY).unwrap();
+    let pinned = object(object(&pin).get("cases").unwrap()).iter();
+    let wanted: BTreeSet<_> = pinned
+        .map(|(name, _)| owner(name.to_str().unwrap()))
+        .collect();
     let tables = [
         ("DISPATCH", DISPATCH.0.iter().map(|r| r.0).collect()),
         ("ORDER", family_names().collect()),
@@ -170,34 +104,36 @@ fn module_order_and_registered_cases_follow_recorded_names() {
     ];
     for (table, mut names) in tables as [(&str, Vec<&str>); 3] {
         names.sort_unstable();
-        assert_eq!(names, wanted, "{table}");
+        assert!(names.iter().eq(&wanted), "{table}: {names:?}");
     }
     assert!(DISPATCH.0.windows(2).all(|pair| pair[0].0 < pair[1].0));
+
     let generated = DISPATCH.cases(&source()).unwrap();
-    for family in &born {
+    let mut modules = Vec::new();
+    for f in generated.iter().map(Case::fields) {
+        assert_eq!(f.family, owner(&f.name), "{}", f.name);
+        let group = ORDER.iter().find(|g| g.contains(&f.family.as_str()));
+        modules.push(group.unwrap()[0]);
+    }
+    modules.dedup();
+    assert_eq!(modules, ORDER.iter().map(|g| g[0]).collect::<Vec<_>>());
+    for family in &born() {
         let own = generated.iter().map(Case::fields);
         let own = own.filter(|f| f.family == family.family).count();
         assert!(own > 0 && own == family.cases, "{}: {own}", family.family);
     }
-    let generated = self::recorded(generated, |case| &case.fields().family);
-    assert_eq!(
-        generated
-            .iter()
-            .map(|c| (c.fields().family.clone(), c.fields().name.clone()))
-            .collect::<Vec<_>>(),
-        *NAMES
-    );
     for case in &*ADDED {
-        let at = NAMES.iter().position(|(_, name)| *name == case.name);
-        let ahead = at.and_then(|at| at.checked_sub(1)).map(|at| &NAMES[at].1);
-        assert_eq!(ahead, Some(&case.after), "{}", case.name);
+        let at = generated.iter().position(|c| c.fields().name == case.name);
+        let at = at.unwrap_or_else(|| panic!("no case is named {}", case.name));
+        let ahead = generated[..at].last().map(|c| c.fields().name.as_str());
+        assert_eq!(ahead, Some(case.after.as_str()), "{}", case.name);
+        assert_eq!(generated[at].fields().family, case.family, "{}", case.name);
     }
 }
 
 #[test]
 fn the_registry_and_the_models_on_disk_hold_each_listed_count_and_file() {
-    let pin =
-        json::parse_unique(include_str!("../../../../verification/quint/expected.json")).unwrap();
+    let pin = json::parse_unique(REGISTRY).unwrap();
     let member = |key| object(&pin).get(key).unwrap();
     let mut tests: Vec<&str> = array(member("tests")).iter().map(text).collect();
     let cases = object(member("cases")).iter();
@@ -327,29 +263,11 @@ fn outcome(case: &Case) -> String {
     }
 }
 
-fn compare(
-    pin: &Object,
-    cases: &[Case],
-    registered: &[&str],
-    say: &dyn Fn(&str),
-) -> Result<(), String> {
-    let owners: BTreeMap<_, _> = NAMES
-        .iter()
-        .map(|(f, n)| (n.as_str(), f.as_str()))
-        .collect();
+fn compare(pin: &Object, cases: &[Case], registered: &[&str]) -> Result<(), String> {
     let mut pinned = BTreeMap::new();
     for (key, v) in pin.iter() {
         let name = key.to_str().unwrap();
-        let family = if let Some(&family) = owners.get(name) {
-            family
-        } else {
-            let mut prefixes =
-                family_names().filter(|f| name.strip_prefix(f).is_some_and(|s| s.starts_with('-')));
-            let family = prefixes.next().unwrap_or("session");
-            assert!(prefixes.next().is_none(), "ambiguous family for {name}");
-            say(&format!("{name}: {family}"));
-            family
-        };
+        let family = owner(name);
         if registered.contains(&family) {
             pinned.insert(
                 (family, name),
@@ -377,20 +295,18 @@ fn compare(
 
 #[test]
 fn registered_names_and_outcomes_match_the_tree_pin() {
-    let pin =
-        json::parse_unique(include_str!("../../../../verification/quint/expected.json")).unwrap();
+    let pin = json::parse_unique(REGISTRY).unwrap();
     let registered: Vec<_> = DISPATCH.0.iter().map(|r| r.0).collect();
     compare(
         object(object(&pin).get("cases").unwrap()),
         &DISPATCH.cases(&source()).unwrap(),
         &registered,
-        &recorded_tests::noticed,
     )
     .unwrap();
 }
 
 #[test]
-fn the_pin_rejects_a_changed_outcome_and_reports_inferred_owners() {
+fn the_pin_rejects_a_changed_outcome_a_missing_case_and_a_case_of_a_named_owner() {
     let mut f = CaseFields::new("cxT1");
     f.family = "capture".into();
     f.invariant = Some(String::new());
@@ -401,36 +317,19 @@ fn the_pin_rejects_a_changed_outcome_and_reports_inferred_owners() {
         forms::safety("capture").unwrap(),
         forms::typecheck("join").unwrap(),
     ];
+    let names = ["cxT1-reachable", "capturex-new", "route-new", "typecheck"];
+    assert_eq!(names.map(owner), ["capture", "session", "route", "session"]);
     let pin = r#"{"cxT1":{"outcome":"violation live"},"capture-safety":{"outcome":"ok safety"},"join-typecheck":{"outcome":"ok"},"capturex-new":{"outcome":"ok"},"route-new":{"outcome":"ok"}}"#;
     let check = |pin: &str, families: &[&str]| {
-        let log = RefCell::new(Vec::new());
-        let result = compare(
-            object(&json::parse_unique(pin).unwrap()),
-            &cases,
-            families,
-            &|line| log.borrow_mut().push(line.to_owned()),
-        );
-        assert_eq!(
-            log.into_inner(),
-            ["capturex-new: session", "route-new: route"]
-        );
-        result
+        let pin = json::parse_unique(pin).unwrap();
+        compare(object(&pin), &cases, families)
     };
-    check(pin, &["capture", "join"]).unwrap();
-    assert!(
-        check(
-            &pin.replace("violation live", "ok live"),
-            &["capture", "join"]
-        )
-        .is_err()
-    );
-    assert!(
-        check(
-            &pin.replace(r#""join-typecheck":{"outcome":"ok"},"#, ""),
-            &["capture", "join"]
-        )
-        .is_err()
-    );
-    assert!(check(pin, &["capture", "join", "route"]).is_err());
-    assert!(check(pin, &["capture", "join", "session"]).is_err());
+    let own = ["capture", "join"];
+    check(pin, &own).unwrap();
+    let outcome = pin.replace("violation live", "ok live");
+    check(&outcome, &own).unwrap_err();
+    let missing = pin.replace(r#""join-typecheck":{"outcome":"ok"},"#, "");
+    check(&missing, &own).unwrap_err();
+    check(pin, &["capture", "join", "route"]).unwrap_err();
+    check(pin, &["capture", "join", "session"]).unwrap_err();
 }

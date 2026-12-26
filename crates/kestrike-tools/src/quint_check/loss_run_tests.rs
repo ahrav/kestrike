@@ -247,7 +247,7 @@ fn isolated_native(
     if string(row, "label") == Some("self-test-119-loss-replay") {
         fs::create_dir(root.0.join("_apalache-out")).unwrap();
     }
-    super::native(document, row, case, loaded, &model_source, || ())
+    super::native(document, row, case, loaded, &model_source)
 }
 
 fn isolated(name: &str) -> bool {

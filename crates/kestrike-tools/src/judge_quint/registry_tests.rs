@@ -1,12 +1,9 @@
-//! The cases hold the registry rules to `registry_recorded.json`, whose member `recorded` names the
-//! commit, the interpreter's release, the recorder's command and the blob of each file the recorder
-//! loaded. Each row names its function, its input's source, its edits of the recorded registry or
-//! case list, and what the function returned or raised.
+//! The cases hold the registry rules to a small registry and its edits, and the committed registry to
+//! the controls the obligation catalog cites.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 use super::{
     Pinned, blocked_cases, check_entries, counted, declared_cases, entry, mark_blocked, outcome,
@@ -15,54 +12,6 @@ use super::{
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{self, Object, Value};
 use crate::quint_check::{Case, CaseFields, Command, Expected};
-use crate::text::Text;
-
-static RECORDED: LazyLock<Value> =
-    LazyLock::new(|| recorded_document(include_str!("registry_recorded.json")));
-
-/// A recorded document names each member once at every level.
-fn recorded_document(content: &str) -> Value {
-    json::parse_unique(content).unwrap_or_else(|error| panic!("a recorded document: {error}"))
-}
-
-macro_rules! replayed {
-    (@source $test:ident) => { stringify!($test) };
-    (@source $test:ident $source:literal) => { $source };
-    ($($(#[$meta:meta])* $test:ident $(= $source:literal)?,)*) => {
-        /// `SOURCES` lists the `from` values that select rows for each replay test.
-        const SOURCES: &[&str] = &[$(replayed!(@source $test $($source)?)),*];
-        $(
-            $(#[$meta])*
-            #[test]
-            fn $test() {
-                replay(replayed!(@source $test $($source)?));
-            }
-        )*
-    };
-}
-
-replayed! {
-    the_registry_restates_every_runner_case_with_its_outcome_and_count,
-    the_declaration_lists_every_runner_case,
-    a_name_the_declaration_repeats_is_drift,
-    a_name_the_runner_declares_twice_is_drift,
-    a_declaration_other_than_the_runners_cases_is_a_tool_failure,
-    a_registry_without_an_entry_or_with_a_stray_entry_is_drift,
-    the_judge_applies_the_registry_checks_to_a_run,
-    an_outcome_other_than_the_runners_is_drift,
-    a_missing_count_or_a_count_beside_another_outcome_is_drift,
-    a_fixture_without_a_usable_registry_count_reaches_the_named_drift,
-    a_count_other_than_a_positive_integer_or_another_field_is_drift,
-    a_blocked_name_absent_from_declared_cases_is_refused,
-    a_passing_blocked_case_reports_its_gate_and_receives_no_credit,
-    unblocked_cases_keep_their_outcomes_and_credit,
-    an_empty_gate_is_refused = "pins_refuses_what_the_judge_refuses_apart_from_the_cases_map",
-    the_shards_of_the_recorded_cases_are_the_scripts =
-        "the_partition_covers_the_committed_declaration_including_blocked_cases",
-    /// The composed rows include `tests` objects, whose keys [`declared_cases`] and [`blocked_cases`]
-    /// read as the declared names and whose counts above 1 [`declared_cases`] refuses as repeats.
-    each_composed_row_holds = "composed",
-}
 
 fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -96,483 +45,530 @@ fn object(value: &Value) -> &Object {
     }
 }
 
-fn optional(value: &Value) -> Option<String> {
-    match value {
-        Value::Null => None,
-        other => Some(text(other).to_owned()),
-    }
+fn parsed(content: &str) -> Value {
+    json::parse_unique(content).unwrap_or_else(|error| panic!("{content}: {error}"))
 }
 
-fn expected(value: &Value) -> Expected {
-    match text(value) {
-        "ok" => Expected::Ok,
-        "violation" => Expected::Violation,
-        other => panic!("an outcome, not {other}"),
-    }
-}
+/// The runner's five cases, one of each form a registry entry takes: a typecheck, a simulation of an
+/// invariant, a passing check of an invariant, a violated temporal property and a passing one.
+const NAMES: [&str; 5] = [
+    "typecheck",
+    "simulation",
+    "safety",
+    "broken-progress",
+    "detect-progress",
+];
+const TESTS: &str =
+    r#"["typecheck", "simulation", "safety", "broken-progress", "detect-progress"]"#;
+const BLOCKED: &str = r#"{"detect-progress": "AQ-15"}"#;
+const PINS: &str = r#"{"typecheck": {"outcome": "ok"}, "simulation": {"outcome": "ok"}, "safety": {"outcome": "ok safety", "distinct": 7}, "broken-progress": {"outcome": "violation progress"}, "detect-progress": {"outcome": "ok progress", "distinct": 1}}"#;
 
-fn case(fields: &Value) -> Case {
-    let mut built = CaseFields::new(text(get(fields, "name")));
-    built.command = match text(get(fields, "command")) {
-        "tlc" => Command::Tlc,
-        "typecheck" => Command::Typecheck,
-        "replay" => Command::Replay,
-        "simulate" => Command::Simulate,
-        other => panic!("a command, not {other}"),
-    };
-    built.expected = expected(get(fields, "expected"));
-    built.invariant = optional(get(fields, "invariant"));
-    built.temporal = optional(get(fields, "temporal"));
-    text(get(fields, "family")).clone_into(&mut built.family);
-    Case::try_from(built).expect("a recorded case validates")
-}
-
-fn recorded_case(name: &str) -> Case {
-    let fields = array(get(&RECORDED, "cases"))
-        .iter()
-        .find(|fields| text(get(fields, "name")) == name)
-        .unwrap_or_else(|| panic!("a recorded case {name}"));
-    case(fields)
-}
-
-/// Where `row` has no member `cases`, `cases` returns the recorded cases. Otherwise each text of the
-/// member names a recorded case, and each object names one, `like`, under the name `name` and with
-/// the members `expected` and `invariant` the object gives in place of the recorded ones; an object
-/// accepts only `like`, `name`, `expected` and `invariant`.
-fn cases(row: &Value) -> Vec<Case> {
-    match object(row).get("cases") {
-        None => array(get(&RECORDED, "cases"))
-            .iter()
-            .map(|fields| recorded_case(text(get(fields, "name"))))
-            .collect(),
-        Some(specs) => array(specs)
-            .iter()
-            .map(|spec| match spec {
-                Value::String(_) => recorded_case(text(spec)),
-                _ => {
-                    for (member, _) in object(spec).iter() {
-                        assert!(
-                            ["like", "name", "expected", "invariant"]
-                                .contains(&member.to_str().expect("a UTF-8 member")),
-                            "a case spec member {member:?}"
-                        );
-                    }
-                    let like = recorded_case(text(get(spec, "like")));
-                    let mut fields = like.fields().clone();
-                    text(get(spec, "name")).clone_into(&mut fields.name);
-                    if let Some(value) = object(spec).get("expected") {
-                        fields.expected = expected(value);
-                    }
-                    if let Some(invariant) = object(spec).get("invariant") {
-                        fields.invariant = optional(invariant);
-                    }
-                    Case::try_from(fields).expect("a renamed case validates")
-                }
-            })
-            .collect(),
-    }
-}
-
-/// `registry` applies the row's edits to a copy of the recorded registry, each
-/// `["set", path, value]` or `["delete", path]`.
-fn registry(row: &Value) -> Object {
-    let mut registry = get(&RECORDED, "registry").clone();
-    let edits = object(row).get("registry").map_or(&[][..], array);
-    for edit in edits {
-        let edit = array(edit);
-        let path: Vec<&str> = array(&edit[1]).iter().map(text).collect();
-        let (last, parents) = path.split_last().expect("a path of one key or more");
-        let mut target = &mut registry;
-        for key in parents {
-            let Value::Object(members) = target else {
-                panic!("an object at {key}");
-            };
-            target = members.get_mut(key).expect("the edited member");
+fn case(name: &str) -> Case {
+    let mut fields = CaseFields::new(name);
+    let (invariant, temporal) = (Some("safety".to_owned()), Some("progress".to_owned()));
+    match name {
+        "typecheck" => fields.command = Command::Typecheck,
+        "simulation" => (fields.command, fields.invariant) = (Command::Simulate, invariant),
+        "safety" => fields.invariant = invariant,
+        "broken-progress" => {
+            (fields.temporal, fields.expected) = (temporal, Expected::Violation);
         }
-        let Value::Object(members) = target else {
-            panic!("an object at {last}");
+        _ => fields.temporal = temporal,
+    }
+    Case::try_from(fields).expect("the case validates")
+}
+
+fn cases(names: &[&str]) -> Vec<Case> {
+    names.iter().map(|name| case(name)).collect()
+}
+
+/// A registry with a member for each JSON text given.
+fn registry(tests: Option<&str>, blocked: Option<&str>, pins: Option<&str>) -> Object {
+    let mut registry = Object::new();
+    for (member, value) in [("tests", tests), ("blocked", blocked), ("cases", pins)] {
+        if let Some(value) = value {
+            registry.insert(member, parsed(value));
+        }
+    }
+    registry
+}
+
+fn named<'c>(cases: impl IntoIterator<Item = &'c Case>) -> Vec<&'c str> {
+    cases
+        .into_iter()
+        .map(|case| case.fields().name.as_str())
+        .collect()
+}
+
+/// How a rule ended: the reason of a tool failure, or the text of a missing member or of a member of
+/// another type.
+#[derive(Debug, PartialEq)]
+enum End {
+    Refused(String),
+    Key(String),
+    Type(String),
+}
+
+fn ended<T: std::fmt::Debug>(found: Result<T, Error>) -> End {
+    match found.expect_err("an error") {
+        Error::Refusal(refusal) => {
+            assert_eq!(refusal.code(), Code::ToolFailure, "{refusal:?}");
+            End::Refused(refusal.reason().to_owned())
+        }
+        Error::Key(text) => End::Key(text),
+        Error::Type(text) => End::Type(text),
+        other => panic!("another class: {other:?}"),
+    }
+}
+
+fn refused(reason: &str) -> End {
+    End::Refused(reason.to_owned())
+}
+
+fn declared(registry: &Object, pinned: Pinned) -> Result<Vec<String>, Error> {
+    let cases = cases(&NAMES);
+    let declared = declared_cases(registry, &cases, pinned)?;
+    let names = named(declared.as_slice());
+    Ok(names.into_iter().map(str::to_owned).collect())
+}
+
+/// `outcome` writes the property of a TLC case alone, and `entry` copies any count it is given but a
+/// null.
+#[test]
+fn an_entry_restates_its_case_s_outcome_and_a_passing_check_s_count() {
+    for (name, wanted, counts) in [
+        ("typecheck", "ok", false),
+        ("simulation", "ok", false),
+        ("safety", "ok safety", true),
+        ("broken-progress", "violation progress", false),
+        ("detect-progress", "ok progress", true),
+    ] {
+        let case = case(name);
+        assert_eq!(
+            (outcome(&case).as_str(), counted(&case)),
+            (wanted, counts),
+            "{name}"
+        );
+        let written = |distinct: Option<&str>| {
+            let distinct = distinct.map(parsed);
+            json::line(&Value::Object(entry(&case, distinct.as_ref())))
         };
-        match text(&edit[0]) {
-            "set" => members.insert(*last, edit[2].clone()),
-            "delete" => {
-                members.remove(last).expect("the deleted member");
-            }
-            other => panic!("an edit, not {other}"),
+        let bare = format!(r#"{{"outcome": "{wanted}"}}"#);
+        assert_eq!((written(None), written(Some("null"))), (bare.clone(), bare));
+        for count in ["7", "0", "false"] {
+            let pinned = format!(r#"{{"outcome": "{wanted}", "distinct": {count}}}"#);
+            assert_eq!(written(Some(count)), pinned);
         }
     }
-    match registry {
-        Value::Object(registry) => registry,
-        other => panic!("an object, not {other:?}"),
-    }
-}
-
-fn names<'c>(cases: impl IntoIterator<Item = &'c Case>) -> Value {
-    Value::Array(
-        cases
-            .into_iter()
-            .map(|case| Value::String(Text::from(case.fields().name.as_str())))
-            .collect(),
-    )
-}
-
-fn index(row: &Value) -> u64 {
-    match get(row, "index") {
-        Value::Integer(index) => index.to_string().parse().expect("an index of u64"),
-        other => panic!("an index, not {other:?}"),
-    }
-}
-
-/// `call` runs the row's function on the row's inputs and gives a list of cases as their names and
-/// the success of `check_entries` as `null`. A function of one case reads the last case of its name,
-/// the one a mapping keyed by name holds.
-fn call(row: &Value) -> Result<Value, Error> {
-    let registry = registry(row);
-    let cases = cases(row);
-    let named = |key| {
-        let wanted = text(get(row, key));
-        cases
-            .iter()
-            .rev()
-            .find(|case| case.fields().name == wanted)
-            .unwrap_or_else(|| panic!("a case {wanted}"))
-    };
-    Ok(match text(get(row, "function")) {
-        "outcome" => Value::String(Text::from(outcome(named("case")))),
-        "counted" => Value::Bool(counted(named("case"))),
-        "entry" => Value::Object(entry(named("case"), object(row).get("distinct"))),
-        "runner_cases" => names(runner_cases(&cases)?.as_slice()),
-        "declared_cases" => {
-            let pinned = match get(row, "pinned") {
-                Value::Bool(true) => Pinned::Checked,
-                Value::Bool(false) => Pinned::Unchecked,
-                other => panic!("a flag, not {other:?}"),
-            };
-            names(declared_cases(&registry, &cases, pinned)?.as_slice())
-        }
-        "check_entries" => {
-            check_entries(registry.get("cases"), &runner_cases(&cases)?)?;
-            Value::Null
-        }
-        "blocked_cases" => Value::Object(blocked_cases(&registry)?),
-        "shard_cases" => names(shard_cases(&runner_cases(&cases)?, index(row))?),
-        "mark_blocked" => {
-            let outcomes = object(get(row, "outcomes")).clone();
-            Value::Object(mark_blocked(outcomes, &registry)?)
-        }
-        other => panic!("a function, not {other}"),
-    })
-}
-
-/// `held` asserts that `found` is the row's `returned` value in its member order, or the row's
-/// `raised` class with its `reason`; a refusal also carries `Code::ToolFailure`, whose exit is the
-/// row's `code`. The class `AttributeError` matches `Error::Type`.
-fn held(row: &Value, found: &Result<Value, Error>) {
-    let shown = json::line(row);
-    if let Some(returned) = object(row).get("returned") {
-        match found {
-            Ok(value) => assert_eq!(json::line(value), json::line(returned), "{shown}"),
-            Err(error) => panic!("{shown}: {error:?}"),
-        }
-        return;
-    }
-    let reason = text(get(row, "reason"));
-    match (text(get(row, "raised")), found) {
-        ("Refusal", Err(Error::Refusal(refusal))) => {
-            assert_eq!(refusal.code(), Code::ToolFailure, "{shown}");
-            let exit = Value::Integer(u64::from(refusal.code().exit()).into());
-            assert_eq!(&exit, get(row, "code"), "{shown}");
-            assert_eq!(refusal.reason(), reason, "{shown}");
-        }
-        ("KeyError", Err(Error::Key(found))) => assert_eq!(found, reason, "{shown}"),
-        ("TypeError" | "AttributeError", Err(Error::Type(found))) => {
-            assert_eq!(found, reason, "{shown}");
-        }
-        (raised, found) => panic!("{shown}: the script raised {raised}, the library {found:?}"),
-    }
-}
-
-fn rows() -> &'static [Value] {
-    array(get(&RECORDED, "rows"))
-}
-
-/// `replay` holds every row from `source` that names no `difference` to its recorded result.
-fn replay(source: &str) {
-    let chosen: Vec<&Value> = rows()
-        .iter()
-        .filter(|row| text(get(row, "from")) == source)
-        .filter(|row| object(row).get("difference").is_none())
-        .collect();
-    assert!(!chosen.is_empty(), "{source} has rows");
-    for row in chosen {
-        held(row, &call(row));
-    }
+    let mut fields = case("detect-progress").fields().clone();
+    fields.invariant = Some(String::new());
+    let empty = Case::try_from(fields).expect("an empty invariant is unset");
+    assert_eq!(outcome(&empty), "ok progress");
+    let mut fields = case("typecheck").fields().clone();
+    fields.expected = Expected::Violation;
+    let failing = Case::try_from(fields).expect("the case validates");
+    assert_eq!(
+        (outcome(&failing).as_str(), counted(&failing)),
+        ("violation", false)
+    );
 }
 
 #[test]
-fn every_row_names_a_replayed_source() {
-    let unique: BTreeSet<&str> = SOURCES.iter().copied().collect();
-    assert_eq!(unique.len(), SOURCES.len(), "{SOURCES:?}");
-    for row in rows() {
-        let source = text(get(row, "from"));
-        assert!(SOURCES.contains(&source), "{}", json::line(row));
-        if let Some(difference) = object(row).get("difference") {
-            assert!(
-                ["tests-type", "words"].contains(&text(difference)),
-                "{}",
-                json::line(row)
+fn a_name_the_runner_declares_twice_is_a_tool_failure_ahead_of_the_registry() {
+    let once = cases(&NAMES);
+    assert_eq!(named(runner_cases(&once).unwrap().as_slice()), NAMES);
+    assert!(runner_cases(&[]).unwrap().as_slice().is_empty());
+    let twice = cases(&[
+        "typecheck",
+        "safety",
+        "simulation",
+        "typecheck",
+        "safety",
+        "safety",
+    ]);
+    let reason = refused("the runner declares ['safety', 'typecheck'] more than once");
+    assert_eq!(ended(runner_cases(&twice)), reason);
+    let empty = Object::new();
+    assert_eq!(
+        ended(declared_cases(&empty, &twice, Pinned::Checked)),
+        reason
+    );
+}
+
+/// `tests` lists the names in any order, or holds them as the keys of an object whose values count
+/// them.
+#[test]
+fn a_declaration_of_the_runner_s_names_gives_its_cases_in_the_runner_s_order() {
+    let counts = |count: &str| {
+        let members = NAMES.map(|name| format!("\"{name}\": {count}"));
+        format!("{{{}}}", members.join(", "))
+    };
+    let reversed = r#"["detect-progress", "broken-progress", "safety", "simulation", "typecheck"]"#;
+    for tests in [TESTS, reversed, &counts("1"), &counts("0"), &counts("true")] {
+        for blocked in [Some(BLOCKED), Some("{}"), None] {
+            let registry = registry(Some(tests), blocked, Some(PINS));
+            assert_eq!(
+                declared(&registry, Pinned::Checked).unwrap(),
+                NAMES,
+                "{tests}"
             );
         }
     }
-}
-
-/// Each tuple holds the function name, the `difference` kind, the edited registry's `tests` value
-/// and the expected reason of `Error::Type` (`tests-type`) or of the refusal (`words`).
-fn differences() -> Vec<(&'static str, &'static str, Value, String)> {
-    let declared = array(get(get(&RECORDED, "registry"), "tests"));
-    let with = |extra: Vec<Value>| Value::Array(declared.iter().cloned().chain(extra).collect());
-    let string = |value: &str| Value::String(Text::from(value));
-    let int = |value: u64| Value::Integer(value.into());
-    let of_type =
-        |name: &str| format!("the declaration's tests are of type {name}, not a list of names");
-    let holding = |shown: &str| format!("the declaration's tests hold {shown}, which is no name");
-    let mut rows = vec![
-        (
-            "declared_cases",
-            "tests-type",
-            string("safety"),
-            of_type("str"),
-        ),
-        (
-            "declared_cases",
-            "tests-type",
-            string("aab"),
-            of_type("str"),
-        ),
-        ("declared_cases", "tests-type", int(7), of_type("int")),
-        (
-            "declared_cases",
-            "tests-type",
-            Value::Float(7.5),
-            of_type("float"),
-        ),
-        (
-            "declared_cases",
-            "tests-type",
-            Value::Bool(true),
-            of_type("bool"),
-        ),
-        (
-            "declared_cases",
-            "tests-type",
-            Value::Null,
-            of_type("NoneType"),
-        ),
-        (
-            "declared_cases",
-            "tests-type",
-            with(vec![int(1)]),
-            holding("1"),
-        ),
-        (
-            "declared_cases",
-            "tests-type",
-            with(vec![Value::Null]),
-            holding("None"),
-        ),
-        (
-            "declared_cases",
-            "tests-type",
-            with(vec![Value::Object(Object::new())]),
-            holding("{}"),
-        ),
-        (
-            "declared_cases",
-            "tests-type",
-            with(vec![Value::Array(vec![string("safety")])]),
-            holding("['safety']"),
-        ),
-        (
-            "declared_cases",
-            "tests-type",
-            with(vec![int(1), Value::Null]),
-            holding("1"),
-        ),
-        ("declared_cases", "tests-type", string("ab"), of_type("str")),
-        (
-            "declared_cases",
-            "words",
-            with(vec![string("\u{378}")]),
-            "the declaration names ['\u{378}'] the runner lacks and omits []".to_owned(),
-        ),
-    ];
-    for (tests, reason) in [
-        (string("detect-progress"), of_type("str")),
-        (string("xdetect-progressx"), of_type("str")),
-        (string("detect"), of_type("str")),
-        (int(7), of_type("int")),
-        (Value::Null, of_type("NoneType")),
-        (with(vec![int(1)]), holding("1")),
-        (with(vec![int(1), Value::Null]), holding("1")),
-    ] {
-        rows.push(("blocked_cases", "tests-type", tests, reason));
+    let large = PINS.replace(
+        r#""distinct": 7"#,
+        &format!(r#""distinct": 1{}"#, "0".repeat(30)),
+    );
+    let large = registry(Some(TESTS), None, Some(&large));
+    assert_eq!(declared(&large, Pinned::Checked).unwrap(), NAMES);
+    for pins in [None, Some("null"), Some("{}")] {
+        let unpinned = registry(Some(TESTS), Some(BLOCKED), pins);
+        assert_eq!(declared(&unpinned, Pinned::Unchecked).unwrap(), NAMES);
     }
-    rows
+    let nothing = registry(Some("[]"), None, Some("{}"));
+    let none = declared_cases(&nothing, &[], Pinned::Checked).unwrap();
+    assert!(none.as_slice().is_empty());
 }
 
-/// Each row that names a `difference` matches one tuple of [`differences`] by its function and its
-/// edited `tests`, each tuple matches one row, and the library returns the tuple's reason on the
-/// row's inputs. The `words` row's recorded reason holds the escape `\u0378` in the code point's place.
+/// Of two breaches the first in this order ends the check: a repeated name, a name that one side
+/// alone holds, the blocked mapping, the pins.
 #[test]
-fn each_stated_difference_is_its_listed_error() {
-    let listed = differences();
-    let mut matched = vec![0usize; listed.len()];
-    for row in rows()
-        .iter()
-        .filter(|row| object(row).get("difference").is_some())
-    {
-        let shown = json::line(row);
-        let tests = registry(row)
-            .get("tests")
-            .cloned()
-            .expect("the row sets tests");
-        let function = text(get(row, "function"));
-        let at = listed
-            .iter()
-            .position(|(listed, _, value, _)| *listed == function && *value == tests)
-            .unwrap_or_else(|| panic!("a listed difference for {shown}"));
-        matched[at] += 1;
-        let (_, kind, _, reason) = &listed[at];
-        assert_eq!(text(get(row, "difference")), *kind, "{shown}");
-        match (call(row), *kind) {
-            (Err(Error::Type(found)), "tests-type") => assert_eq!(&found, reason, "{shown}"),
-            (Err(Error::Refusal(refusal)), "words") => {
-                assert_eq!(refusal.code(), Code::ToolFailure, "{shown}");
-                assert_eq!(refusal.reason(), reason, "{shown}");
-                let script = text(get(row, "reason"));
-                assert_ne!(script, reason.as_str(), "{shown}");
-                assert_eq!(script.replace("\\u0378", "\u{378}"), *reason, "{shown}");
-            }
-            (found, _) => panic!("{shown}: {found:?}"),
-        }
+fn a_declaration_that_repeats_adds_or_omits_a_name_is_a_tool_failure() {
+    let repeats = "the declaration names ['safety', 'typecheck'] more than once";
+    let differs =
+        "the declaration names ['another', 'extra'] the runner lacks and omits ['safety']";
+    for (tests, blocked, pins, reason) in [
+        (
+            r#"["typecheck", "simulation", "safety", "broken-progress", "detect-progress", "safety", "typecheck", "extra"]"#,
+            "null",
+            "null",
+            repeats,
+        ),
+        (
+            r#"{"typecheck": 2, "simulation": 1, "safety": 1.5, "broken-progress": 1, "detect-progress": 1}"#,
+            BLOCKED,
+            PINS,
+            repeats,
+        ),
+        (
+            r#"["typecheck", "simulation", "broken-progress", "detect-progress", "extra", "another"]"#,
+            "null",
+            "null",
+            differs,
+        ),
+        (
+            r#"["typecheck", "simulation", "safety", "broken-progress", "detect-progress", "\u0378"]"#,
+            BLOCKED,
+            PINS,
+            "the declaration names ['\u{378}'] the runner lacks and omits []",
+        ),
+        (
+            TESTS,
+            r#"{"absent": "AQ-15"}"#,
+            "null",
+            "the blocked mapping names an undeclared case or empty gate",
+        ),
+    ] {
+        let registry = registry(Some(tests), Some(blocked), Some(pins));
+        assert_eq!(ended(declared(&registry, Pinned::Checked)), refused(reason));
+        assert_eq!(
+            ended(declared(&registry, Pinned::Unchecked)),
+            refused(reason)
+        );
     }
-    assert!(matched.iter().all(|count| *count == 1), "{matched:?}");
+}
+
+#[test]
+fn a_declaration_of_another_type_is_a_key_or_a_type_error() {
+    let absent = End::Key("'tests'".into());
+    let missing = registry(None, Some(BLOCKED), Some(PINS));
+    assert_eq!(ended(declared(&missing, Pinned::Checked)), absent);
+    assert_eq!(ended(blocked_cases(&missing)), absent);
+    let typed =
+        |name: &str| format!("the declaration's tests are of type {name}, not a list of names");
+    let holds = |shown: &str| format!("the declaration's tests hold {shown}, which is no name");
+    for (tests, reason) in [
+        (r#""detect-progress""#, typed("str")),
+        ("7", typed("int")),
+        ("7.5", typed("float")),
+        ("true", typed("bool")),
+        ("null", typed("NoneType")),
+        (r#"["safety", 1, null]"#, holds("1")),
+        (r#"["safety", null]"#, holds("None")),
+        (r#"["safety", {}]"#, holds("{}")),
+        (r#"["safety", ["safety"]]"#, holds("['safety']")),
+    ] {
+        let registry = registry(Some(tests), Some(BLOCKED), Some(PINS));
+        let reason = End::Type(reason);
+        assert_eq!(ended(declared(&registry, Pinned::Checked)), reason);
+        assert_eq!(ended(blocked_cases(&registry)), reason);
+    }
+    for (count, class) in [
+        ("\"1\"", "str"),
+        ("null", "NoneType"),
+        ("[]", "list"),
+        ("{}", "dict"),
+    ] {
+        let tests = format!(r#"{{"typecheck": 2, "safety": {count}, "simulation": null}}"#);
+        let registry = registry(Some(&tests), None, Some(PINS));
+        let reason = format!("'>' not supported between instances of '{class}' and 'int'");
+        assert_eq!(
+            ended(declared(&registry, Pinned::Checked)),
+            End::Type(reason)
+        );
+    }
+}
+
+/// Each pair replaces the first text of the pins with the second. An entry is held to its form, its
+/// outcome, the presence of its count, its members and its count, in that order.
+#[test]
+fn a_cases_map_off_the_runner_s_names_outcomes_or_counts_is_a_tool_failure() {
+    let own = cases(&NAMES);
+    let own = runner_cases(&own).unwrap();
+    assert_eq!(check_entries(Some(&parsed(PINS)), &own).unwrap(), ());
+    let safety = r#""safety": {"outcome": "ok safety", "distinct": 7}"#;
+    let typecheck = r#""typecheck": {"outcome": "ok"}"#;
+    let broken = r#""outcome": "violation progress""#;
+    let count = r#""distinct": 7"#;
+    for (from, to, reason) in [
+        (
+            safety,
+            r#""extra": {"outcome": "ok"}, "another": {}"#,
+            "the registry's cases omit ['safety'] and add ['another', 'extra']",
+        ),
+        (
+            typecheck,
+            r#""typecheck": ["ok"]"#,
+            "typecheck: the registry entry ['ok'] is not a mapping",
+        ),
+        (
+            typecheck,
+            r#""typecheck": {"distinct": 7}"#,
+            "typecheck: the registry declares outcome None, the runner 'ok'",
+        ),
+        (
+            typecheck,
+            r#""typecheck": {"outcome": 1}"#,
+            "typecheck: the registry declares outcome 1, the runner 'ok'",
+        ),
+        (
+            broken,
+            r#""outcome": "ok progress""#,
+            "broken-progress: the registry declares outcome 'ok progress', the runner 'violation progress'",
+        ),
+        (
+            broken,
+            r#""outcome": "violation progress ""#,
+            "broken-progress: the registry declares outcome 'violation progress ', the runner 'violation progress'",
+        ),
+        (
+            broken,
+            r#""outcome": "violation progress", "distinct": 7"#,
+            "broken-progress: the registry pins a count on a case other than a passing TLC check",
+        ),
+        (
+            r#""simulation": {"outcome": "ok"}"#,
+            r#""simulation": {"outcome": "ok", "distinct": 7, "note": 1}"#,
+            "simulation: the registry pins a count on a case other than a passing TLC check",
+        ),
+        (
+            count,
+            r#""states": 7"#,
+            "safety: the registry pins no count on a passing TLC check",
+        ),
+        (
+            count,
+            r#""distinct": 0, "states": 7"#,
+            "safety: the registry entry {'outcome': 'ok safety', 'distinct': 0, 'states': 7} holds \
+             fields other than its outcome and count",
+        ),
+        (
+            count,
+            r#""distinct": 0"#,
+            "safety: the registry count 0 is not a positive integer",
+        ),
+        (
+            count,
+            r#""distinct": -1"#,
+            "safety: the registry count -1 is not a positive integer",
+        ),
+        (
+            count,
+            r#""distinct": 5.0"#,
+            "safety: the registry count 5.0 is not a positive integer",
+        ),
+        (
+            count,
+            r#""distinct": true"#,
+            "safety: the registry count True is not a positive integer",
+        ),
+        (
+            count,
+            r#""distinct": null"#,
+            "safety: the registry count None is not a positive integer",
+        ),
+        (
+            count,
+            r#""distinct": "7""#,
+            "safety: the registry count '7' is not a positive integer",
+        ),
+    ] {
+        let pins = PINS.replacen(from, to, 1);
+        assert_ne!(pins, PINS, "{from}");
+        assert_eq!(
+            ended(check_entries(Some(&parsed(&pins)), &own)),
+            refused(reason)
+        );
+        let registry = registry(Some(TESTS), Some(BLOCKED), Some(&pins));
+        assert_eq!(ended(declared(&registry, Pinned::Checked)), refused(reason));
+    }
+    let nothing = refused("the registry declares no cases map");
+    for pins in [None, Some(Value::Null), Some(Value::Array(Vec::new()))] {
+        assert_eq!(
+            ended(check_entries(pins.as_ref(), &own)),
+            nothing,
+            "{pins:?}"
+        );
+    }
+}
+
+/// `blocked_cases` reads `tests` where `blocked` holds a name, so an empty or absent mapping passes
+/// beside any declaration.
+#[test]
+fn the_blocked_mapping_gives_a_gate_to_declared_cases_alone() {
+    let gates = |tests: Option<&str>, blocked: Option<&str>| {
+        blocked_cases(&registry(tests, blocked, None))
+            .map(|gates| json::line(&Value::Object(gates)))
+    };
+    let two = r#"{"safety": "gate", "detect-progress": " "}"#;
+    let counted = r#"{"detect-progress": null, "safety": 1}"#;
+    for (tests, blocked, wanted) in [
+        (Some(TESTS), Some(BLOCKED), BLOCKED),
+        (Some(TESTS), Some(two), two),
+        (Some(counted), Some(two), two),
+        (None, Some("{}"), "{}"),
+        (Some("7"), None, "{}"),
+    ] {
+        assert_eq!(gates(tests, blocked).unwrap(), wanted);
+    }
+    let reason = refused("the blocked mapping names an undeclared case or empty gate");
+    for (tests, blocked) in [
+        (
+            Some(TESTS),
+            r#"{"detect-progress": "AQ-15", "absent": "gate"}"#,
+        ),
+        (Some(TESTS), r#"{"detect-progress": ""}"#),
+        (Some(TESTS), r#"{"detect-progress": 15}"#),
+        (Some(r#"{"safety": 1}"#), BLOCKED),
+        (None, r#"["detect-progress"]"#),
+        (None, "null"),
+    ] {
+        assert_eq!(ended(gates(tests, Some(blocked))), reason, "{blocked}");
+    }
+}
+
+#[test]
+fn a_blocked_case_reports_its_gate_without_credit_and_every_other_outcome_stays() {
+    let marked = |outcomes: &str, blocked: Option<&str>| {
+        let Value::Object(outcomes) = parsed(outcomes) else {
+            panic!("the outcomes are an object: {outcomes}");
+        };
+        let registry = registry(Some(TESTS), blocked, None);
+        mark_blocked(outcomes, &registry).map(|marked| json::line(&Value::Object(marked)))
+    };
+    let outcomes = r#"{"safety": {"credited": true, "states": 3}, "detect-progress": {"outcome": "ok progress", "credited": true}}"#;
+    for blocked in [None, Some("{}")] {
+        assert_eq!(marked(outcomes, blocked).unwrap(), outcomes);
+    }
+    assert_eq!(
+        marked(outcomes, Some(BLOCKED)).unwrap(),
+        r#"{"safety": {"credited": true, "states": 3}, "detect-progress": {"outcome": "ok progress", "credited": false, "blocked": "AQ-15"}}"#
+    );
+    let absent = marked(outcomes, Some(r#"{"safety": "gate", "absent": "gate"}"#));
+    assert_eq!(ended(absent), End::Key("'absent'".into()));
+    for (outcomes, blocked, reason) in [
+        (outcomes, "[]", "'list' object has no attribute 'items'"),
+        (
+            outcomes,
+            "null",
+            "'NoneType' object has no attribute 'items'",
+        ),
+        (
+            r#"{"detect-progress": 7}"#,
+            BLOCKED,
+            "'int' object has no attribute 'update'",
+        ),
+    ] {
+        assert_eq!(
+            ended(marked(outcomes, Some(blocked))),
+            End::Type(reason.into())
+        );
+    }
+}
+
+/// The last byte of the SHA-256 of `simulation` is odd, and that of each of the four other names is
+/// even.
+#[test]
+fn a_shard_selects_by_the_parity_of_a_name_s_digest_in_name_order() {
+    let own = cases(&NAMES);
+    let own = runner_cases(&own).unwrap();
+    let selected = |index| shard_cases(&own, index).map(named);
+    let even = ["broken-progress", "detect-progress", "safety", "typecheck"];
+    assert_eq!(selected(0).unwrap(), even);
+    assert_eq!(selected(1).unwrap(), ["simulation"]);
+    let none = |index: u64| refused(&format!("Quint shard {index} selects no cases"));
+    assert_eq!(ended(selected(2)), none(2));
+    assert_eq!(ended(shard_cases(&runner_cases(&[]).unwrap(), 0)), none(0));
 }
 
 fn tree_json(path: &str) -> Value {
     let content =
         fs::read_to_string(top().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
-    json::parse_unique(&content).unwrap_or_else(|error| panic!("{path}: {error:?}"))
+    parsed(&content)
 }
 
-fn unequal<'c>(entries: &Value, controls: &'c [Value]) -> Vec<&'c str> {
+/// `disagreeing` lists each control of a Quint record in `obligations` whose violation differs from
+/// the outcome that `pins`, the registry's `cases` map, or the runner states for its case.
+fn disagreeing<'o>(obligations: &'o Value, pins: &Value, runner: &[Case]) -> Vec<&'o str> {
+    let records = array(get(obligations, "records")).iter();
+    let quint = records.filter(|record| text(get(record, "job")) == "quint");
+    let controls = quint.flat_map(|record| array(get(record, "controls")));
     controls
-        .iter()
         .filter(|control| {
-            get(get(entries, text(get(control, "test"))), "outcome") != get(control, "control_text")
+            let (name, violation) = (text(get(control, "test")), text(get(control, "violation")));
+            let mut own = runner.iter().filter(|case| case.fields().name == name);
+            let stated = own.next().map(outcome);
+            text(get(get(pins, name), "outcome")) != violation
+                || stated.as_deref() != Some(violation)
         })
         .map(|control| text(get(control, "test")))
         .collect()
 }
 
-fn sharded(name: &str, built: &super::RunnerCases<'_>, shard: &Value) {
-    let shard = match shard {
-        Value::Integer(shard) => shard.to_string().parse().expect("a shard of u64"),
-        other => panic!("a shard, not {other:?}"),
-    };
-    let selected = shard_cases(built, shard).expect("the stated shard selects the case");
-    assert_eq!(selected.len(), 1, "{name}");
-    assert!(shard_cases(built, 1 - shard).is_err(), "{name}");
-}
-
-/// Each cited Quint control of a recorded family appears in exactly one source: the recorded
-/// controls or `added_cases.json`. For recorded controls, the registry outcome matches both the
-/// row's `control_text` and [`outcome`] for the case built from the row's `case` field. The
-/// rows that the recorded document's member `written` lists were written by hand: for each of
-/// them this test holds the row's `control_text` to [`outcome`] for the row's case and to the
-/// registry's entry, and the row's `shard` to the shard in which [`shard_cases`] selects the case.
-/// For each row of `added_cases.json`, the registry outcome matches both the row's `outcome` and
-/// [`outcome`] for the runner's case of that name, and [`shard_cases`] selects the case in the row's
-/// `shard`.
-///
-/// The comparison covers cited controls of recorded families. For each family listed in
-/// `tests/quint_starts/born_in_rust.json`, `tests/quint_<family>_cli.rs` checks registry entries against
-/// the tool's listing, and the receipt verifier checks each control's violation text at admission.
 #[test]
-fn each_cited_control_entry_is_its_control_text() {
+fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry_entry() {
     let obligations = tree_json("verification/obligations.json");
-    let born = crate::quint_check::names_tests::born();
+    let registry = tree_json("verification/quint/expected.json");
     let runner = crate::quint_check::DISPATCH.cases(&top().join("quint"));
     let runner = runner.expect("the runner lists its cases");
-    let listed = |name: &str| {
-        let mut own = runner.iter().map(Case::fields);
-        own.any(|f| f.name == name && born.iter().any(|b| b.family == f.family))
-    };
-    let cited: BTreeSet<&str> = array(get(&obligations, "records"))
-        .iter()
-        .filter(|record| text(get(record, "job")) == "quint")
-        .flat_map(|record| array(get(record, "controls")))
-        .map(|control| text(get(control, "test")))
-        .filter(|name| !listed(name))
-        .collect();
-    assert!(!cited.is_empty());
-    let controls = array(get(&RECORDED, "controls"));
-    let recorded: BTreeSet<&str> = controls
-        .iter()
-        .map(|control| text(get(control, "test")))
-        .collect();
-    assert_eq!(controls.len(), recorded.len());
-    let added = json::parse_unique(include_str!("../quint_check/added_cases.json"))
-        .expect("the added cases are JSON");
-    let added = array(get(&added, "cases"));
-    let stated = added.iter().map(|case| text(get(case, "name")));
-    let stated: BTreeSet<&str> = stated.filter(|name| cited.contains(name)).collect();
-    assert!(recorded.is_disjoint(&stated), "{stated:?}");
-    assert_eq!(
-        cited,
-        recorded.union(&stated).copied().collect::<BTreeSet<_>>()
-    );
-    let registry = tree_json("verification/quint/expected.json");
-    let entries = get(&registry, "cases");
-    assert_eq!(unequal(entries, controls), Vec::<&str>::new());
-    let first = text(get(&controls[0], "test"));
-    let mut planted = entries.clone();
-    let Value::Object(pins) = &mut planted else {
+    let pins = get(&registry, "cases");
+    assert_eq!(disagreeing(&obligations, pins, &runner), Vec::<&str>::new());
+    let cited = "mint-mutant-write-skips-a-version-at-the-write";
+    let mut planted = pins.clone();
+    let Value::Object(entries) = &mut planted else {
         panic!("a cases map");
     };
-    let Some(Value::Object(pin)) = pins.get_mut(first) else {
-        panic!("an entry for {first}");
-    };
-    let spaced = format!("{} ", text(pin.get("outcome").expect("an outcome")));
-    pin.insert("outcome", Value::String(Text::from(spaced)));
-    assert_eq!(unequal(&planted, controls), [first]);
-    for control in controls {
-        let name = text(get(control, "test"));
-        let stated = get(control, "control_text");
-        let built = [case(get(control, "case"))];
-        let built = runner_cases(&built).expect("one case has a unique name");
-        let built_case = &built.as_slice()[0];
-        assert_eq!(built_case.fields().name, name);
-        assert_eq!(outcome(built_case), text(get(control, "outcome")), "{name}");
-        assert_eq!(outcome(built_case), text(stated), "{name}");
-        sharded(name, &built, get(control, "shard"));
-    }
-    let runner = super::roster(&top()).expect("the runner lists its cases");
-    for control in added {
-        let name = text(get(control, "name"));
-        let stated = get(control, "outcome");
-        assert_eq!(get(get(entries, name), "outcome"), stated, "{name}");
-        let declared: Vec<Case> = runner
-            .iter()
-            .filter(|case| case.fields().name == name)
-            .cloned()
-            .collect();
-        assert_eq!(declared.len(), 1, "{name}");
-        let built = runner_cases(&declared).expect("one case has a unique name");
-        assert_eq!(outcome(&built.as_slice()[0]), text(stated), "{name}");
-        sharded(name, &built, get(control, "shard"));
-    }
+    let entry = parsed(r#"{"outcome": "violation InDomain "}"#);
+    entries.insert(cited, entry);
+    assert_eq!(disagreeing(&obligations, &planted, &runner), [cited]);
+    let others: Vec<Case> = runner
+        .into_iter()
+        .filter(|case| case.fields().name != cited)
+        .collect();
+    assert_eq!(disagreeing(&obligations, pins, &others), [cited]);
 }
 
+/// The controls that name a case of `added_cases.json` or of a family that
+/// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
 const CITED: [(&str, &str, &str); 12] = [
     (
         "a-final-status-never-replaces-a-successors",
@@ -636,7 +632,7 @@ const CITED: [(&str, &str, &str); 12] = [
     ),
 ];
 
-fn unrecorded_citations(obligations: &Value) -> Vec<(&str, &str, &str)> {
+fn later_citations(obligations: &Value) -> Vec<(&str, &str, &str)> {
     let born = crate::quint_check::names_tests::born();
     let runner = crate::quint_check::DISPATCH.cases(&top().join("quint"));
     let runner = runner.expect("the runner lists its cases");
@@ -646,7 +642,7 @@ fn unrecorded_citations(obligations: &Value) -> Vec<(&str, &str, &str)> {
         .iter()
         .map(|case| text(get(case, "name")))
         .collect();
-    let unrecorded = |name: &str| {
+    let later = |name: &str| {
         let mut own = runner.iter().map(Case::fields);
         let listed = own.any(|f| f.name == name && born.iter().any(|b| b.family == f.family));
         listed || added.contains(name)
@@ -658,7 +654,7 @@ fn unrecorded_citations(obligations: &Value) -> Vec<(&str, &str, &str)> {
         }
         for control in array(get(record, "controls")) {
             let name = text(get(control, "test"));
-            if unrecorded(name) {
+            if later(name) {
                 let violation = text(get(control, "violation"));
                 cited.push((text(get(record, "id")), name, violation));
             }
@@ -668,14 +664,14 @@ fn unrecorded_citations(obligations: &Value) -> Vec<(&str, &str, &str)> {
 }
 
 #[test]
-fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_its_violation() {
+fn each_control_of_an_added_case_or_a_listed_family_is_cited_once_by_its_record() {
     let obligations = tree_json("verification/obligations.json");
     fn sorted<T: Ord>(mut cited: Vec<T>) -> Vec<T> {
         cited.sort_unstable();
         cited
     }
     let stated = sorted(CITED.to_vec());
-    assert_eq!(sorted(unrecorded_citations(&obligations)), stated);
+    assert_eq!(sorted(later_citations(&obligations)), stated);
     let edited = |edit: &dyn Fn(&mut Vec<Value>, usize, usize)| {
         let mut planted = obligations.clone();
         let Value::Object(document) = &mut planted else {
@@ -714,14 +710,14 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         placed(&mut records[mint], held);
     });
     let fewer = sorted([&CITED[..5], &CITED[6..]].concat());
-    assert_eq!(sorted(unrecorded_citations(&lost)), fewer);
+    assert_eq!(sorted(later_citations(&lost)), fewer);
     let repeated = edited(&|records, _, mint| {
         let mut held = controls(&mut records[mint]);
         let again = held.iter().find(|control| cites(control)).cloned();
         held.extend(again);
         placed(&mut records[mint], held);
     });
-    assert_eq!(unrecorded_citations(&repeated).len(), CITED.len() + 1);
+    assert_eq!(later_citations(&repeated).len(), CITED.len() + 1);
     let exchanged = edited(&|records, starting, mint| {
         let mut held = controls(&mut records[mint]);
         let at = held.iter().position(cites).expect("the mint's citation");
@@ -731,7 +727,7 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         held.push(moved);
         placed(&mut records[starting], held);
     });
-    let moved = sorted(unrecorded_citations(&exchanged));
+    let moved = sorted(later_citations(&exchanged));
     assert_eq!(moved.len(), CITED.len());
     assert_ne!(moved, stated);
     let swapped = edited(&|records, starting, _| {
@@ -739,21 +735,8 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         held.reverse();
         placed(&mut records[starting], held);
     });
-    assert_ne!(unrecorded_citations(&swapped), CITED);
-    assert_eq!(sorted(unrecorded_citations(&swapped)), stated);
-}
-
-const COMMIT: &str = "5ee15d89641a60ba4d06359939ff56cf217aa71d";
-
-/// The blob ID that `git rev-parse <commit>:verification/quint/expected.json` prints for [`COMMIT`].
-const REGISTRY_BLOB: &str = "5d56e023f22b525c5c9aa3431396ff7d945d72cd";
-
-#[test]
-fn the_head_names_its_commit_and_that_commit_s_blob_of_the_registry() {
-    let head = get(&RECORDED, "recorded");
-    assert_eq!(text(get(head, "commit")), COMMIT);
-    let registry = get(get(head, "blobs"), "verification/quint/expected.json");
-    assert_eq!(text(registry), REGISTRY_BLOB);
+    assert_ne!(later_citations(&swapped), CITED);
+    assert_eq!(sorted(later_citations(&swapped)), stated);
 }
 
 #[test]

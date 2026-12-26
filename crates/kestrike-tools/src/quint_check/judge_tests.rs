@@ -4,6 +4,7 @@
 //! `every_row_has_one_rule` checks that each row belongs to exactly one rule.
 
 use super::*;
+use crate::json;
 use crate::quint_check::case_tests::{array, fields, object, text};
 use crate::quint_check::{
     CaseFields, DISPATCH, Declaration, Depth, Family, Trace, Traces, recorded_tests,
@@ -2830,6 +2831,24 @@ fn a_line_of_the_run_s_end_between_two_states_of_a_trace_is_refused() {
     assert_eq!(traced(&stray(false), &above), cut(&long, "2"));
     let below = format!("{FIRST}{counts}\nState {nines}: <step>\n/\\ x = 1\n\n{COUNTS}");
     assert_eq!(traced(&stray(false), &below), cut("1", &long));
+}
+
+/// The displaced pending handshake may stand ahead of the loop or in the loop itself.
+#[test]
+fn a_lasso_s_displaced_handshake_may_stand_inside_its_loop() {
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let ahead = text(get(row, "log"));
+    let repeated = "peer |-> \"c1\", verdict |-> \"confirm\" ]\n";
+    let displaced = "pendingDisplaced |-> TRUE ]\n";
+    for held in [repeated, displaced] {
+        assert_eq!(ahead.matches(held).count(), 1, "{held}");
+    }
+    let nowhere = ahead.replace(displaced, "pendingDisplaced |-> FALSE ]\n");
+    assert!(rejudged(row, &nowhere).is_err());
+    let both = repeated.replace(" ]\n", &format!(", {displaced}"));
+    let inside = nowhere.replace(repeated, &both);
+    let facts = rejudged(row, &inside).unwrap();
+    assert_eq!(json::line(facts.get("lasso").unwrap()), "[2, 3]");
 }
 
 #[test]

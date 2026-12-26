@@ -1,25 +1,24 @@
-//! Frozen cases supplement the family recordings at the run table boundary.
+//! The readers of a checkout's sources that the cases of this library share, and the Git blobs that the
+//! family recordings' heads name for the models and the check programs they were taken from.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CString, OsStr, OsString};
+use std::collections::BTreeMap;
+use std::ffi::{CString, OsStr};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{LazyLock, mpsc};
 use std::time::{Duration, Instant};
 
-use super::case_tests::{array, fields, object, pairs, text};
+use super::case_tests::{array, object, text};
 use super::traces::{LIMIT, whole};
-use super::{Case, DISPATCH, RUN_TABLE, names_tests, recorded_tests};
 use crate::json::{self, Value};
 use crate::ownership::{Opened, PathError, open_regular};
 use crate::paths::tests::Scratch;
-use crate::python::hexdigest;
 use crate::red_green::tree::blob_id;
 
-const DOCUMENT: &str = include_str!("sweep_recorded.json");
+const DOCUMENT: &str = include_str!("frozen_sources.json");
 const PROGRAM: &str = include_str!("watermark_check_recorded.json");
 const FROZEN_COMMIT: &str = "89124748728a9a149164b043544583082d89f2f3";
 const OVER_COMMIT: &str = "0bfaba22bc25f1423b80b7ae1a0d2228402707c0";
@@ -62,29 +61,28 @@ const OVER_OTHERS: [(&str, &str); 6] = [
         "470c4c1ec6b82bcc86154e779538364ed708b53b",
     ),
 ];
-static BLOBS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
-    recorded_tests::blobs(DOCUMENT)
-        .unwrap()
-        .into_iter()
-        .collect()
-});
+/// The document of the frozen sources: the commit, the blob of each source, and under `over` the
+/// second commit with its paths and their blobs.
+static FROZEN: LazyLock<Value> = LazyLock::new(|| json::parse_unique(DOCUMENT).unwrap());
+static BLOBS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| blobs_of(&FROZEN));
 static OVER: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
-    let doc = json::parse_unique(DOCUMENT).unwrap();
-    let over = object(get(get(&doc, "recorded"), "over"));
-    assert_eq!(text(over.get("commit").unwrap()), OVER_COMMIT);
-    let paths: Vec<_> = array(over.get("paths").unwrap()).iter().map(text).collect();
-    let blobs: BTreeMap<_, _> = object(over.get("blobs").unwrap())
-        .iter()
-        .map(|(path, id)| (path.to_str().unwrap().to_owned(), text(id).to_owned()))
-        .collect();
-    assert!(blobs.keys().map(String::as_str).eq(paths.iter().copied()));
+    let over = get(&FROZEN, "over");
+    let blobs = blobs_of(over);
+    let paths = array(get(over, "paths")).iter().map(text);
+    assert!(paths.eq(blobs.keys().map(String::as_str)));
     assert!(blobs.iter().all(|(path, id)| BLOBS[path] != *id));
     blobs
 });
 
-/// For a path in `recorded.over.changed`, the sweep recording holds the blob ID of that path's changed text.
-/// For the other paths in `recorded.over.paths` it holds the blob ID from `OVER_COMMIT`, and for every other
-/// path the blob ID from `FROZEN_COMMIT`.
+fn blobs_of(holder: &Value) -> BTreeMap<String, String> {
+    let blobs = object(get(holder, "blobs")).iter();
+    let owned = blobs.map(|(path, id)| (path.to_str().unwrap().to_owned(), text(id).to_owned()));
+    owned.collect()
+}
+
+/// For a path in `over.changed`, the document holds the blob ID of that path's changed text. For the other
+/// paths in `over.paths` it holds the blob ID from `OVER_COMMIT`, and for every other path the blob ID from
+/// `FROZEN_COMMIT`.
 pub(super) fn frozen_blob(path: &str) -> &'static str {
     OVER.get(path).unwrap_or_else(|| &BLOBS[path])
 }
@@ -655,18 +653,15 @@ fn a_refused_source_leaves_the_earlier_copy_as_it_stood() {
 }
 
 #[test]
-fn the_recording_binds_every_frozen_script() {
-    let doc = json::parse_unique(DOCUMENT).unwrap();
-    let head = get(&doc, "recorded");
-    assert_eq!(text(get(head, "commit")), FROZEN_COMMIT);
-    assert_eq!(text(get(head, "blob")), RUNNER_BLOB);
-    assert_eq!(text(get(head, "python")), "3.9.25");
+fn the_frozen_sources_bind_every_script_to_its_commit_s_blob() {
+    assert_eq!(text(get(&FROZEN, "commit")), FROZEN_COMMIT);
     assert_eq!(frozen_blob("quint/check.py"), RUNNER_BLOB);
-    let over = get(head, "over");
+    let over = get(&FROZEN, "over");
+    assert_eq!(text(get(over, "commit")), OVER_COMMIT);
     let changed: Vec<_> = array(get(over, "changed")).iter().map(text).collect();
     assert!(changed.iter().all(|path| OVER.contains_key(*path)));
     assert!(changed.windows(2).all(|pair| pair[0] < pair[1]));
-    assert!(OVER.values().all(|id| {
+    assert!(BLOBS.values().chain(OVER.values()).all(|id| {
         id.len() == 40 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
     }));
     let second: Vec<_> = OVER_WATERMARK.into_iter().chain(OVER_OTHERS).collect();
@@ -695,124 +690,6 @@ fn the_recording_binds_every_frozen_script() {
     }
 }
 
-fn source() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint")
-}
-
 fn get<'a>(row: &'a Value, key: &str) -> &'a Value {
     object(row).get(key).unwrap()
-}
-
-fn identity(row: &Value) -> (&str, &str) {
-    let fields = get(row, "fields");
-    (text(get(fields, "family")), text(get(fields, "name")))
-}
-
-#[test]
-fn the_supplement_follows_the_frozen_order_and_replays_each_native_case() {
-    let rows = recorded_tests::rows(DOCUMENT, "cases").unwrap();
-    assert_eq!(rows.len(), 1541);
-    let ids: BTreeSet<_> = rows.iter().map(identity).collect();
-    assert_eq!(ids.len(), rows.len());
-    let names = names_tests::rows("names");
-    let order = names.iter().map(|row| {
-        let [family, name] = array(row) else {
-            panic!("expected a family and case name: {row:?}");
-        };
-        (text(family), text(name))
-    });
-    assert!(
-        rows.iter()
-            .map(identity)
-            .eq(order.filter(|id| ids.contains(id)))
-    );
-
-    for row in &rows {
-        let declaration = get(row, "fields");
-        assert_eq!(object(declaration).len(), 16);
-        let case = Case::try_from(fields(declaration)).unwrap();
-        let f = case.fields();
-        assert!(!array(get(row, "argv")).is_empty(), "{}", f.name);
-        assert!(!array(get(row, "texts")).is_empty(), "{}", f.name);
-        if f.family == "join" && f.command != super::Command::Typecheck {
-            assert!(!text(get(row, "module")).is_empty(), "{}", f.name);
-        } else {
-            assert_eq!(get(row, "module"), &Value::Null, "{}", f.name);
-        }
-    }
-
-    let source = source();
-    let loaded = DISPATCH.load_cases(&source).unwrap();
-    let active = |family| RUN_TABLE.contains(&family);
-    let expected = rows.iter().filter(|row| active(identity(row).0));
-    let actual = loaded.cases().iter().filter(|case| {
-        let f = case.fields();
-        active(f.family.as_str()) && ids.contains(&(f.family.as_str(), f.name.as_str()))
-    });
-    assert_eq!(expected.clone().count(), actual.clone().count());
-    let mut departed = 0;
-    for (row, case) in expected.zip(actual) {
-        let name = &case.fields().name;
-        let declaration = get(row, "fields");
-        assert_eq!(object(declaration).len(), 16, "{name}");
-        let expected = fields(declaration);
-        if recorded_tests::departs(case.fields(), &expected).unwrap() {
-            departed += 1;
-        }
-        assert_eq!(
-            case.fields().settings.entries(),
-            expected.settings.entries(),
-            "{name}"
-        );
-        let argv: Vec<OsString> = array(get(row, "argv"))
-            .iter()
-            .map(|v| text(v).into())
-            .collect();
-        assert_eq!(
-            loaded
-                .command(
-                    case,
-                    OsStr::new("quint"),
-                    Path::new("/evidence"),
-                    Some(9999)
-                )
-                .unwrap(),
-            argv,
-            "{name}"
-        );
-        let inputs: Vec<_> = DISPATCH
-            .inputs(case, &source)
-            .unwrap()
-            .into_iter()
-            .map(|(path, body)| (path, hexdigest(body.as_bytes())))
-            .collect();
-        assert_eq!(inputs, pairs(get(row, "texts")), "{name}");
-    }
-    assert_eq!(departed, 54);
-}
-
-#[test]
-fn each_declared_family_refuses_the_recorded_settings() {
-    let rows = recorded_tests::rows(DOCUMENT, "refusals").unwrap();
-    assert_eq!(rows.len(), 180);
-    let source = source();
-    let mut exercised = 0;
-    for (index, row) in rows.iter().enumerate() {
-        assert!(!rows[..index].contains(row), "duplicate refusal: {row:?}");
-        let case = Case::try_from(fields(get(row, "case"))).unwrap();
-        if DISPATCH
-            .0
-            .iter()
-            .any(|(name, _)| *name == case.fields().family)
-        {
-            let refusal = DISPATCH.inputs(&case, &source).unwrap_err();
-            assert_eq!(
-                refusal.to_string(),
-                text(get(row, "refusal")),
-                "probe {index}"
-            );
-            exercised += 1;
-        }
-    }
-    assert!(exercised > 0);
 }
