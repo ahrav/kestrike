@@ -67,7 +67,10 @@
 # Ahead of the clone `build` reads the version of the compiler, of each
 # program of HOST_PROGRAMS and, on x86-64, of each of HOST_PROGRAMS_X86_64.
 # A version read that fails or prints an empty first line stops `build` with
-# a line that names the program.
+# a line that names the program. There `build` also tells, by rows M1 and M2
+# of the table below and with no Python started, whether the host holds the
+# module `elftools` where a Python reads it, and stops with a line that
+# names the module where a means answers and none tells it present.
 #
 # `build` runs `configure`, `make` and `make install` as one job in a process
 # group of its own and records the group's id. On HUP, INT or TERM, `build`
@@ -122,7 +125,101 @@
 # `-Inative` replaced by `-I<includedir>`, one per line.
 # crates/spdk-sys/native/select.rs uses this normalized form to select a
 # record; `record` and the lanes use it to compare target lines.
+#
+# Of the inputs this script reads and does not write, three take a form the
+# script must hold them to: what a start-up file left in its shell, the
+# entries of native/patches, and where the build host holds a Python module.
+# This table states the one form of each that the script accepts and what it
+# does with every other form.
+#
+# A noninteractive Bash runs the file BASH_ENV names in the script's own
+# shell, ahead of the script's first command. Of what that file can leave:
+#
+#   S1  A value, an attribute or a reference on a name this script assigns
+#       by that name as a variable of the whole shell, outside a function
+#       or in one without `local` (`declare -i`, `-l`, `-u`, `-n`, `-A`,
+#       `-r`). The script accepts none: its first command behind `set`
+#       unsets each such name with `unset -n` and `unset -v`, so each starts
+#       as a plain variable, and the script ends there with a line that
+#       names a name that does not unset, as a read-only one.
+#   S2  CDPATH, GLOBIGNORE, GLOBSORT. Any value: the script unsets each
+#       ahead of its first `cd` and its first glob, and ends with a line
+#       that names one that does not unset.
+#   S3  The option `nocasematch`. On or off: the script turns it off ahead
+#       of its first match.
+#   S4  Another checkout at the path the script was started by, with the
+#       started one renamed. The script enters the crate's directory by a
+#       physical `cd` on the path it was started by and takes the crate's
+#       path, and the directory a relative TMPDIR, RUSTUP_HOME or CARGO_HOME
+#       stands in, from its process, so a script started by a relative path
+#       reads and writes the checkout it was started in.
+#   S5  BASH_ENV itself, which stays set. Each start of the tool
+#       `native-install` runs without it.
+#   S6  Everything else: a function or an alias under a name the script
+#       calls, a trap, another option, another variable of the shell, a name
+#       a function declares `local` under the option `localvar_inherit`, and
+#       an attribute on a name of the caller's that the script reads or
+#       exports, as TMPDIR, RUSTUP_HOME and CARGO_HOME. The script checks
+#       none of it and, beyond the options it sets by `set` and `shopt`, the
+#       mask of `build` and the traps of its stop, resets none of it. The
+#       file is its caller's own text and runs as the caller does: what it
+#       changes is the caller's to answer for, as a program ahead on PATH
+#       is.
+#
+# Of the entries of native/patches, which `measure` and `build` read through
+# the words `patches` and `apply` of the tool `native-install`:
+#
+#   P1  A name that opens with a dot or does not end in `.patch` is no patch
+#       of the set and is passed over, whatever its kind and its bytes.
+#   P2  A regular file, reached through any links, is a patch: hashed, and
+#       by `build` copied and applied, in the byte order of the names. One
+#       that cannot be opened or read is refused by its name.
+#   P3  An entry of another kind (a FIFO, a directory, a device, a link to
+#       one of them or to no entry) is refused by its name ahead of any read
+#       of its bytes: the tool opens it without waiting for a writer and
+#       reads the kind from the descriptor it holds.
+#   P4  A name that P1 keeps and that is not UTF-8 or holds a carriage
+#       return is refused by that name, and a directory that cannot be
+#       listed by its path.
+#
+# Of the build host, ahead of the clone: the module `elftools` of the package
+# pyelftools, which DPDK's build imports for its driver information files.
+# `configure` and `make` start under the fixed list of variables, so the
+# build's Python finds the module only where it reads with no variable set.
+#
+#   M1  A file test. `elftools/__init__.py` stands in a directory
+#       `<root>/*/site-packages` or `<root>/*/dist-packages`, where <root>
+#       is `.local/lib` of HOME or one of MODULE_ROOTS: the per-user
+#       directory, the system's directories of a Python's packages, and the
+#       environment into which `scripts/pkgdep.sh` of the pinned SPDK
+#       installs the module on a host whose system Python takes no package
+#       from `pip`.
+#   M2  A package query, started as `configure` is. `rpm -q` or
+#       `dpkg-query -W` answers that MODULE_PACKAGE is installed.
+#
+#   Either means tells the module present, and the build goes on. Where a
+#   means answers and neither tells it present, `build` exits 1 with one
+#   line that names the module, its package and the directories of M1. M1
+#   answers where such a directory stands, and a query where its program
+#   starts. Where no means answers, the build goes on. The means read the
+#   host and ask no Python: a module that only a path file (`.pth`) adds, or
+#   one under the prefix of a Python that stands elsewhere, is told as
+#   absent, and the line names where a host may hold it; a module that
+#   stands for another Python than the build starts is told as present, and
+#   the build then ends inside DPDK as it did.
 set -euo pipefail
+# Row S1. `plain` holds each name in a positional parameter, which carries no attribute: `unset -n` clears a
+# reference itself, and `unset -v` a variable with its value and its attributes.
+plain() {
+  while [ $# -gt 0 ]; do
+    { unset -n "$1" && unset -v "$1"; } 2>/dev/null \
+      || { echo "install.sh: the name $1 does not unset, so the script cannot hold it as a plain variable" >&2; exit 1; }
+    shift
+  done
+}
+plain variable line CRATE SPDK_COMMIT DPDK_COMMIT NEOVERSE_V3 NEOVERSE_V3_PLATFORM LISTED RECORD_BYTES_MAX CONFIGURE \
+  MAKE_VARIABLES MIDR_EL1 HOST_PROGRAMS HOST_PROGRAMS_X86_64 MODULE MODULE_PACKAGE MODULE_ROOTS TOOL lock group stopped \
+  starting earlier tree work probes
 # A shell that inherits BASHOPTS can start with `nocasematch` on, and each `[[ ]]` match below would then be blind
 # to case where select.rs compares bytes: `normalize` would take the `-include` of a target line for an include
 # root. With the option off, every match of this script reads the bytes it names.
@@ -133,18 +230,20 @@ unset CDPATH || { echo "install.sh: CDPATH does not unset, so a relative cd can 
 unset GLOBIGNORE || { echo "install.sh: GLOBIGNORE does not unset, so a glob can drop an entry" >&2; exit 1; }
 # In Bash 5.3 and later, `GLOBSORT` controls glob ordering. The caller's `BASH_ENV` can set `GLOBSORT`.
 unset GLOBSORT || { echo "install.sh: GLOBSORT does not unset, so a glob can leave the order of the names" >&2; exit 1; }
-# The stop assigns and reads these names as plain text. A caller's startup file can give one an attribute or make it
-# a reference to another name: `unset -n` clears a reference itself, and `unset -v` a variable with its attributes.
-{ unset -n group stopped starting earlier tree work probes && unset -v group stopped starting earlier tree work probes; } \
-  || { echo "install.sh: a name of the stop does not unset, so the stop cannot hold its job's process group" >&2; exit 1; }
-# A relative TMPDIR, RUSTUP_HOME or CARGO_HOME resolves against the caller's working directory. The script
-# changes directory before it starts the launcher and `mktemp`.
+# Row S4. A relative TMPDIR, RUSTUP_HOME or CARGO_HOME resolves against the caller's working directory, which the
+# script leaves before it starts the launcher and `mktemp`. Bash keeps the path of that directory as it read it at
+# its start, the text PWD shows, and that path names another checkout once the started one was renamed: the
+# program `pwd` reads the directory the process stands in. A plain assignment ends the script where `pwd` fails,
+# which an `export` of the same words passes over.
 for variable in TMPDIR RUSTUP_HOME CARGO_HOME; do
-  [[ ${!variable:-/} == /* ]] || export "$variable=$PWD/${!variable}"
+  [[ ${!variable:-/} == /* ]] || { variable+="=$(env pwd -P)/${!variable}"; export "$variable"; }
 done
 unset variable
-cd "$(dirname "$0")/.."
-CRATE=$(pwd -P)
+# Bash forms a logical `cd` from that kept path as well. A physical `cd` hands the relative operand to the kernel,
+# which resolves it from the directory the process stands in. The builtin `pwd -P` still prints the kept path, so
+# the program `pwd` reads the crate's path from the process.
+cd -P -- "$(dirname -- "$0")/.."
+CRATE=$(env pwd -P)
 
 SPDK_COMMIT=44b23be7c35469bc0aba4b942c08c935125e2315
 DPDK_COMMIT=cf36799c473a686fa14fde9af97f917a2125d3d5
@@ -167,6 +266,12 @@ MAKE_VARIABLES=(DPDKBUILD_FLAGS=-Denable_driver_sdk=true
 MIDR_EL1=/sys/devices/system/cpu/cpu0/regs/identification/midr_el1
 HOST_PROGRAMS=(meson ninja autoreconf)
 HOST_PROGRAMS_X86_64=(nasm)
+# Rows M1 and M2. The module DPDK's build imports, the package that holds it under `rpm` and under `dpkg`, and the
+# directories below which a Python keeps its packages: the system's, and the environment of the pinned SPDK's
+# `scripts/pkgdep.sh`.
+MODULE=elftools
+MODULE_PACKAGE=python3-pyelftools
+MODULE_ROOTS=(/usr/lib /usr/lib64 /usr/local/lib /usr/local/lib64 /var/spdk/dependencies/pip/lib)
 # Noninteractive Bash sources the file named by BASH_ENV before running scripts/tool.sh. Callers capture the
 # sourced file's stdout along with the tool's stdout.
 TOOL=(command env -u BASH_ENV bash "$CRATE/../../scripts/tool.sh" native-install)
@@ -333,7 +438,7 @@ record() (
   measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
   measured=$(cat "$scratch/measured" && echo .) || die "reading the measurement of $prefix"
   measured=${measured%.}
-  cmp -s <(printf '%s\n%s' "$source" "$measured") "$text" \
+  printf '%s\n%s' "$source" "$measured" | cmp -s - "$text" \
     || die "$prefix measures other than its controlled build recorded in $build"
   [[ $measured =~ ^(Patches:\ [0-9a-f]{64})$'\n'Build\ inputs:\ ([0-9a-f]{64}|unrecorded|stale)$'\n' ]] \
     || die "the measurement of $prefix opens with other lines than its Patches and Build inputs digests"
@@ -418,6 +523,27 @@ record_job() {
   exit "$status"
 }
 
+# Rows M1 and M2. `module_absent` returns 0 where a means answers and neither tells MODULE present. A pattern
+# that matches no directory stays as written and names none. The word `cleared` exits 126 or 127 for a program it
+# cannot start, and such a query answers nothing.
+module_absent() {
+  local root site answer status told=
+  for root in ${HOME:+"$HOME/.local/lib"} "${MODULE_ROOTS[@]}"; do
+    for site in "$root"/*/site-packages "$root"/*/dist-packages; do
+      [ -d "$site" ] || continue
+      [ ! -f "$site/$MODULE/__init__.py" ] || return 1
+      told=1
+    done
+  done
+  status=0
+  "${TOOL[@]}" cleared -- rpm -q "$MODULE_PACKAGE" > /dev/null 2>&1 || status=$?
+  case $status in 0) return 1 ;; 126 | 127) ;; *) told=1 ;; esac
+  status=0
+  answer=$("${TOOL[@]}" cleared -- dpkg-query -W -f '${db:Status-Status}' "$MODULE_PACKAGE" 2> /dev/null) || status=$?
+  case $status in 126 | 127) ;; *) [ "$answer" != installed ] || return 1; told=1 ;; esac
+  [ -n "$told" ]
+}
+
 build() {
   local spelled=$1 answer resolved of judged prefix part stage spdk dpdk option variable variables=() name here
   local applied entry new compiler shared held machine program programs version status=0
@@ -459,6 +585,8 @@ build() {
     version=$("${TOOL[@]}" cleared -- "$program" --version) && [ -n "${version%%$'\n'*}" ] \
       || die "the program $program prints no version, and this build starts it"
   done
+  ! module_absent \
+    || die "the Python module $MODULE, which DPDK's build imports, is absent: no package $MODULE_PACKAGE is installed, and no $MODULE/__init__.py stands in a directory <root>/*/site-packages or <root>/*/dist-packages for <root> among ${HOME:+$HOME/.local/lib, }${MODULE_ROOTS[*]}, where a Python reads it with no variable set"
   for variable in "${MAKE_VARIABLES[@]}"; do
     if [ "$part" = "$NEOVERSE_V3" ] && [[ $variable == DPDKBUILD_FLAGS=* ]]; then
       variable+=" $NEOVERSE_V3_PLATFORM"

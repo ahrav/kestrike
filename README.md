@@ -56,8 +56,10 @@ SPDK and builds it, and it starts through `scripts/tool.sh`, which needs Bash
 4.4 or later. Before the command, the host needs the programs and libraries
 SPDK's own build needs, which `scripts/pkgdep.sh` of an SPDK tree at the pinned
 tag installs. One of them is the Python module `elftools` (the package
-`pyelftools`): without it the command ends in a Python traceback that names the
-module. Run the command as the user who owns the checkout. `PREFIX` is an
+`pyelftools`): `build` reads ahead of its clone whether the host holds it where
+a Python reads it with no variable set, and where it tells the module absent
+the command ends there with a line that names the module. Run the command as
+the user who owns the checkout. `PREFIX` is an
 absolute path to an empty directory that this user owns, or to an absent name
 in a directory that this user owns;
 [docs/agents/tools.md](docs/agents/tools.md#the-tool-native-install) states

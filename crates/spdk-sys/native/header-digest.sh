@@ -24,20 +24,26 @@ export LC_ALL=C
 # For a relative `cd` operand whose first component is neither `.` nor `..`, CDPATH can direct Bash to another
 # directory, and Bash prints that path before the digest.
 unset CDPATH
-# A relative TMPDIR resolves against the caller's working directory.
-[[ ${TMPDIR:-/} == /* ]] || export TMPDIR=$PWD/$TMPDIR
+# A relative TMPDIR resolves against the caller's working directory. Bash keeps the path of that directory as it
+# read it at its start, the text PWD shows, and that path names another directory once the caller's was renamed:
+# the program `pwd` reads the directory the process stands in. A plain assignment ends the script where `pwd`
+# fails, which an `export` of the same words passes over.
+[[ ${TMPDIR:-/} == /* ]] || { TMPDIR=$(env pwd -P)/$TMPDIR; export TMPDIR; }
 # A relative entry of PATH, the empty one included, names a directory under the caller's working directory,
 # where the caller's own `cc` starts are looked up.
 if [ -n "${PATH+set}" ]; then
   rest=$PATH: path=
   while [ -n "$rest" ]; do
     entry=${rest%%:*} rest=${rest#*:}
-    [[ $entry == /* ]] || entry=$PWD${entry:+/$entry}
+    [[ $entry == /* ]] || entry=$(env pwd -P)${entry:+/$entry}
     path+=${path:+:}$entry
   done
   export PATH=$path
 fi
-cd "$(dirname "$0")"
+# Bash forms a logical `cd` from that kept path as well. A physical `cd` hands the relative operand to the kernel,
+# which resolves it from the directory the process stands in, so a script started by a relative path reads the
+# bindings of the checkout it was started in.
+cd -P -- "$(dirname -- "$0")"
 from='' to=''
 if [ "${1:-}" = --prefixes ]; then
   [ $# -ge 4 ] && [[ $2$3 != *$'\n'* ]] \
