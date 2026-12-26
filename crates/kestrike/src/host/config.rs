@@ -48,8 +48,8 @@ pub const FILE_BYTES: u64 = 64 << 10;
 /// and each lengthens a line: a carriage return ahead of the line feed, and a sign or leading zeros on a
 /// principal. With the carriage return a line of a ten-digit principal is 77 bytes, and 65,536 bytes hold 851
 /// such lines, 851 × 77 = 65,527, and not 852: a key file of 852 ten-digit principals in that spelling is
-/// refused as [`FileError::Size`], though a configuration of as many clients loads. The ceiling is not derived
-/// from the longest line the key loader takes, which has no bound but the file's.
+/// refused as [`FileError::Size`], though a configuration of as many clients loads. The longest line the key
+/// loader takes is bounded by the file alone, and the ceiling counts lines of the assumed spelling.
 pub const CLIENTS_MAX: u16 = 862;
 
 /// The format this reader understands, the value of the file's `format` line.
@@ -67,7 +67,8 @@ pub enum FileError {
     /// [`private_state_dir`] refused the file's parent, and this is the path that rule refused: the parent, a
     /// directory above it, or an entry the resolution of the parent's path reads. The causes are that rule's:
     /// another user than root and the caller's can write or retarget the path; the path cannot be read, as
-    /// that of a parent that does not exist; or it stands on a file system outside the rule's list.
+    /// that of a parent that does not exist; it stands on a file system outside the rule's list; or the rule's
+    /// own read of the overflow user ID fails.
     Above(PathBuf),
     /// The path's last component is a symbolic link, which the loader does not follow.
     Link,
@@ -76,8 +77,9 @@ pub enum FileError {
     /// The path names no regular file.
     Kind,
     /// The file belongs to neither root nor the caller's user, or the loader's rule on the caller's own user
-    /// refused the caller: the calling thread's user or the kernel's overflow user ID cannot be read, or that
-    /// user cannot be told from one its namespace leaves unmapped.
+    /// refused the caller: the calling thread's user or the kernel's overflow user ID cannot be read, or one
+    /// of the two owners the rules trust, that user or root, cannot be told from a user the caller's namespace
+    /// leaves unmapped.
     Owner,
     /// The file's mode grants access to its group or to others.
     Mode,
@@ -178,8 +180,8 @@ fn read_named(named: &fs::File, user: u32) -> Result<Vec<u8>, FileError> {
 /// overflow user ID cannot be read, and where [`mapped`] refuses the two. The overflow user ID is the setting
 /// `kernel.overflowuid`, which [`overflow_uid`] reads from `/proc/sys/kernel/overflowuid` at each call. A
 /// process file system that hides the setting, as one mounted with `subset=pid` does, leaves it unread, and
-/// every caller is then refused as `Owner`. That read is an open and a read of a file under `/proc`, and no
-/// bound in time holds it.
+/// every caller is then refused as `Owner`. The read of the setting goes through `/proc` as the loader's own
+/// reads do, and no bound in time holds it.
 pub(super) fn user() -> Result<u32, FileError> {
     let user = fs::metadata("/proc/thread-self")
         .map_err(|_| FileError::Owner)?

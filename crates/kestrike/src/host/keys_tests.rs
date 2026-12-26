@@ -301,10 +301,11 @@ fn own_line(principal: u32, end: &str) -> String {
 /// load, and one more such line passes the bound of 65,536, with its line feed and without.
 #[test]
 fn a_key_file_of_the_most_clients_a_configuration_names_loads() {
-    let line = |principal: &u32| own_line(*principal, "\n");
     let mut principals: Vec<u32> = (0..862).map(|at| u32::MAX - at).collect();
     assert_eq!(principals.len(), usize::from(CLIENTS_MAX));
-    let text: String = principals.iter().map(line).collect();
+    let text: String = (principals.iter())
+        .map(|principal| own_line(*principal, "\n"))
+        .collect();
     assert_eq!(text.len(), 862 * 76);
     let scratch = Scratch::new("owner-keys");
     let path = scratch.file("owner.keys", text.as_bytes(), 0o600);
@@ -316,7 +317,7 @@ fn a_key_file_of_the_most_clients_a_configuration_names_loads() {
         assert_eq!(last.key[..4], last.principal.to_be_bytes());
     });
     principals.push(u32::MAX - 862);
-    let more = text + &line(&principals[862]);
+    let more = text + &own_line(principals[862], "\n");
     assert_eq!(FILE_BYTES, 65_536);
     for (name, bytes) in [("more.keys", &more[..]), ("cut.keys", more.trim_end())] {
         assert!(bytes.len() > 65_536, "{name}");
