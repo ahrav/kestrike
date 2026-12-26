@@ -604,6 +604,48 @@ fn an_end_actuated_past_the_nomination_s_remaining_budget_keeps_the_owner_live()
     }
 }
 
+#[test]
+fn an_end_whose_clock_passes_the_nomination_s_budget_behind_the_entry_reading_keeps_the_owner_live()
+{
+    let silent_us = super::config::bounds().silent_us();
+    let tick_us = super::config::bounds().config().tick_us;
+    for (past_us, wanted) in [
+        (0, None),
+        (1, Some(Reason::Moved)),
+        (tick_us, Some(Reason::Overrun)),
+    ] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let seq = cell.volume(1).live(owner).unwrap();
+        let age_us = silent_us - tick_us / 2;
+        let entry = nomination(&cell, Some(age_us));
+        let survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        assert!(plans_end(&survey, owner), "{past_us}");
+        let budget_us = silent_us - held_of(&survey, standby) - age_us;
+        assert!(budget_us + 1 < tick_us, "{budget_us}");
+        cell.stall_us = Some(match past_us {
+            past_us if past_us < tick_us => budget_us + past_us,
+            past_us => past_us,
+        });
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        let ended = outcomes.iter().any(advanced_end(owner));
+        assert_eq!(ended, wanted.is_none(), "{past_us}: {outcomes:?}");
+        if let Some(reason) = wanted {
+            let waits = |outcome: &Outcome| {
+                matches!(outcome.step, Step::End { host, .. } if host == owner)
+                    && outcome.verdict == Verdict::Wait(reason)
+            };
+            assert!(outcomes.iter().any(waits), "{past_us}: {outcomes:?}");
+            assert_eq!(cell.volume(1).live(owner), Some(seq), "{past_us}");
+            assert_eq!(detach_calls(&cell, owner), 0, "{past_us}");
+        }
+    }
+}
+
 fn held_of(survey: &Survey, host: Host) -> u64 {
     let zone = survey.observation().zone.as_ref().ok().unwrap();
     let view = zone.hosts.iter().find(|view| view.entry.host == host);
@@ -2981,6 +3023,53 @@ fn a_marked_owner_whose_instance_another_entry_binds_takes_no_repeat_detach() {
     };
     assert!(!outcomes.iter().any(moved), "{outcomes:?}");
     assert_eq!(detach_calls(&cell, owner), 1, "no repeat detach");
+    cell.clean();
+}
+
+#[test]
+fn a_host_with_two_marks_in_the_record_alarms_fence_once_on_a_tick_that_lists_it() {
+    use crate::failover::records::{ERA, attachment_key};
+    use crate::failover::report::alarm_tests::controls::slot;
+    use crate::failover::report::status::{ALARMS, Alarmed};
+    let (mut cell, deposed) = fenced_cell();
+    let standby = cell.shard(1).standby;
+    cell.lose(deposed.get());
+    run(&mut cell, standby, TICKS, |cell| {
+        marked(&cell.volume(1), deposed)
+    });
+    assert!(marked(&cell.volume(1), deposed));
+    cell.drops = false;
+    take_over(&cell, 1);
+    plant_volume(&cell, 1, |held| {
+        let (first, _) = held.latest_entry(deposed).unwrap();
+        let second = held.push(EventKind::Attach, deposed, ERA).unwrap();
+        for entry in &mut held.events {
+            if entry.seq == first {
+                entry.kind = EventKind::Gone;
+            } else if entry.seq == second {
+                entry.kind = EventKind::Ended;
+                entry.instance = Some(instance(deposed.get()));
+            }
+        }
+        held.push(EventKind::Detach, deposed, ERA).unwrap();
+        let pair = held.pairs.iter_mut().find(|pair| pair.host == deposed);
+        let pair = pair.unwrap();
+        pair.attach = second;
+        pair.pair.key = attachment_key(second).unwrap();
+    });
+    let held = cell.volume(1);
+    let mark = |kind: EventKind, bound: bool| kind == EventKind::Detach && !bound;
+    let marks = held.events.iter().filter(|entry| entry.host == deposed);
+    let marks = marks.filter(|entry| mark(entry.kind, entry.instance.is_some()));
+    assert_eq!(marks.count(), 2);
+    assert!(marked(&held, deposed));
+    attachments(&mut cell).push(instance(deposed.get()).as_str().to_owned());
+    let counted = |cell: &Cell| cell.zone.telemetry.events.alarms[slot(ALARMS, Alarmed::Fence)];
+    let before = counted(&cell);
+    let (_, outcomes) = cell.tick();
+    let alarms = (outcomes.iter()).filter(|outcome| alarmed(deposed, Reason::Fence)(outcome));
+    assert_eq!(alarms.count(), 1, "{outcomes:?}");
+    assert_eq!(counted(&cell), before + 1);
     cell.clean();
 }
 

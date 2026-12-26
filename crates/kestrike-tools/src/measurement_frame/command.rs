@@ -400,7 +400,7 @@ fn derived(
     shared: &Shared<'_>,
 ) -> Result<(Value, String), Refusal> {
     let data = hit_gate::read_file(path, Form::Text, &Text::from("campaign"), None)?;
-    let campaign = hit_gate::parse(&data, &text!("campaign ", path))?;
+    let campaign = hit_gate::parse_unique(&data, &text!("campaign ", path))?;
     let campaign_sha256 = Text::from(python::hexdigest(&data));
     drop(data);
     let digest = |judge: &str| {
