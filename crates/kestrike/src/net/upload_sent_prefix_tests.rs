@@ -229,6 +229,17 @@ fn a_receipt_that_crosses_a_give_up_s_cancel_leaves_its_ladder() {
         assert_eq!(run.retry(give_up), (vec![Kind::PutCancel], None, 0));
         let crossing_us = RETRY_AT_US + give_up * RETRY_US + RETRY_US / 2;
         assert!(run.takes_receipt(1, crossing_us), "fragment 0 was sent");
+        assert_eq!(
+            (
+                UploadCore::sends(run.requests, run.id),
+                run.core.wake(run.requests)
+            ),
+            (
+                Some(1),
+                (false, Some(RETRY_AT_US + (give_up + 1) * RETRY_US))
+            ),
+            "the CANCEL's count of sends, and no frame due ahead of its next retry"
+        );
         let ladder: Vec<_> = (1..=ATTEMPTS + 1)
             .map(|behind| run.retry(give_up + behind))
             .collect();
@@ -238,18 +249,19 @@ fn a_receipt_that_crosses_a_give_up_s_cancel_leaves_its_ladder() {
     });
 }
 
-/// An upload that waits has no fragment due. Each retry of the one-fragment upload marks its PREPARE and its fragment due, and the case's polls take the PREPARE alone, as a send batch with room for one frame does, so the fragment is still due at the retry that finds the resends spent. There the upload waits: the core names no frame due and its deadline as its next time, a send with room for DATA takes nothing, and the fragment's slot stays held.
+/// An upload that waits has no fragment due, and a later receipt marks what it names. Both fragments of the upload are sent and held. Each retry marks the PREPARE and both fragments due, and the case's polls take the PREPARE alone, as a send batch with room for one frame does, so the fragments are still due at the retry that finds the resends spent. There the upload waits: the core names no frame due and its deadline as its next time, a send with room for DATA takes nothing, and both slots stay held. A receipt at base 0 whose mask names fragment 1 as received then makes fragment 0 due, and the next send takes that fragment alone.
 #[test]
 fn an_upload_that_waits_has_no_fragment_due() {
-    run(8, 1, |run| {
+    run(8, 2, |run| {
         run.supply(0);
-        assert_eq!(run.send().len(), 1, "the one fragment is sent");
+        run.supply(1);
+        assert_eq!(run.send().len(), 2, "both fragments are sent");
         for retry in 0..=ATTEMPTS {
-            assert_eq!(run.retry(retry), (vec![Kind::PutPrepare], None, 1));
+            assert_eq!(run.retry(retry), (vec![Kind::PutPrepare], None, 2));
         }
         assert_eq!(
             run.retry(ATTEMPTS + 1),
-            (vec![], None, 1),
+            (vec![], None, 2),
             "the upload waits behind its spent resends"
         );
         assert_eq!(
@@ -259,7 +271,14 @@ fn an_upload_that_waits_has_no_fragment_due() {
         );
         assert!(run.send().is_empty(), "a send with room for DATA");
         let slots = run.core.slots().iter();
-        assert_eq!(slots.filter(|slot| slot.piece().is_some()).count(), 1);
+        assert_eq!(slots.filter(|slot| slot.piece().is_some()).count(), 2);
+        let holed = reply(run.id, run.requests, Kind::PutAck, |ack| {
+            (ack.index, ack.grant, ack.offset) = (0, 2, 1);
+        });
+        let late_us = RETRY_AT_US + (ATTEMPTS + 2) * RETRY_US;
+        assert!(run.core.receive(run.requests, SESSION, &holed, late_us));
+        let resent: Vec<u32> = run.send().iter().map(|sent| sent.0).collect();
+        assert_eq!(resent, [0], "the hole at the base, and nothing else");
     });
 }
 
