@@ -979,7 +979,7 @@
   {"case": "a_committed_handoff_names_the_two_causes_of_a_refusal_digest_or_incompatible",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "fn command("}, {"before": "\n    }\n"}],
-   "count": {"Command::Resume => {\n                if self.seeded.is_none() && self.halt.is_some() {\n                    return (Decision::Refused(Reason::Rebuilding), None);\n                }\n                self.halt = None;\n                Decision::Accepted": 1}},
+   "count": {"Command::Resume => {\n                if self.unsurveyed() {\n                    return (Decision::Refused(Reason::Rebuilding), None);\n                }\n                self.halt = None;\n                Decision::Accepted": 1}},
   {"case": "a_committed_handoff_names_the_two_causes_of_a_refusal_digest_or_incompatible",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "fn check_in_place("}, {"before": "\n    }\n"}],
