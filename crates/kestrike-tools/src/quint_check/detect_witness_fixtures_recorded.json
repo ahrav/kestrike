@@ -1,8 +1,9 @@
 {
  "recorded": {
+  "note": "The model of the detect family changed since this record: quint/detect.qnt stands at blob 3e04656f9e3253f27fb446925b7eff059831b16f, whose nomination evidence holds the observer's own health bit and the declared peers, and its 34 traces were written again for it. Each detect row holds the digest of its detect.qnt copy, of its listing row and of each trace as the tool's `quint-check cases` listing and the files of the commit that holds this document give them, and every other part of each row stands as recorded.",
   "commit": "7592e8ab22ec6810fe3fce64e2ad1d23224842c1",
   "blobs": {
-   "quint/detect.qnt": "87096e5f6ec9f79d4bf68e8a94b140530f4d0e62",
+   "quint/detect.qnt": "3e04656f9e3253f27fb446925b7eff059831b16f",
    "quint/detect_witness_fixtures.py": "001ea763e15441107e6c1e4b1f620d97e8dcaee2"
   },
   "python": "3.9.25",
@@ -14,131 +15,131 @@
  "traces": [
   [
    "Heartbeat",
-   "d45bdef3e5ff0bcb17154d1ea563096c7f409ed2cf8cefdd74ff7e4d3a428067"
+   "78de2b7e1794597bf07d6424b50c2fedd260b11f02d2ec5e19cbf2896e68471c"
   ],
   [
    "Duplicate",
-   "10edf079d8336158dc7de2c3a02647d1fb6e59d253c75b5b5f33c803d68c9c0c"
+   "482cf57517c3393bcd2bb59e3af31b180f609f6372c4c0956a1bbd7bb3fccf3d"
   ],
   [
    "Silent",
-   "e54bee0c99d4601696e3448cb42f7b261b429b2aaf1b554f494f5496e7a86d13"
+   "77f2d78e256e424b7e2a19394543a733f08584939b097ebf7a4a564d44c8760c"
   ],
   [
    "Gray",
-   "cc5122ab79b6074877de75a08244b54fbbff1c1712d37b83aec7553acbbb0e83"
+   "f27c31e99f49d66573bde54bc802549a5132ec7f224ab8f17bf094e0fac59988"
   ],
   [
    "UnknownWindow",
-   "8488ff3dbfee315d3488384d9bdbd2c6fb4b1685a87a11e319454fa9ca679630"
+   "e83b32d6ef8f79a447c5f911dd606e9b0e12c30d0957624d583f32a9bbd36d9d"
   ],
   [
    "AliveWindow",
-   "e87fceb0d6d7bcbac18a44188d0b16a0f800e99311d2fadd3b8625b592d54138"
+   "8539011c2d92144afe78e35b53d31b5eaba02e116d4919875c7d37ef013e65e7"
   ],
   [
    "Gap",
-   "29f0f442fcb6a3c58fca43f7f7d85163153122b97c1bb87df00d7036fd062e0d"
+   "3874491ea51eb46bf0c4655f186c335341302c5a30c71f188fb164cacdb61a7d"
   ],
   [
    "Probe",
-   "ab2eab04cd6ea7b29e00d243f04f5027752c327580373093312c9b20007e5597"
+   "c62c024b4d52efcadde8a553859991d63e8b76cf3c4a5e086645216aaf589c58"
   ],
   [
    "Nominate",
-   "10ac79568917371232f7e379b85d94bed4d03718781e5e023c6c59b9f0d05882"
+   "f22eb54d87d125654959c0525337b7e918b616d9076d4e08f7c12fdbf096a9ac"
   ],
   [
    "Retracked",
-   "e90798ed58c90a72408310eb6ce81bad7e285644a03e9ba6983f9e8a041111c8"
+   "5e61ee13014c6a491cc08c407fd474df64bd6cc05862640300266ddc864ee7ea"
   ],
   [
    "Declared",
-   "c51661c7ec674736671cc9ce9d717db6792e69172c77c75789e028b13897506f"
+   "b7b5b7b5350fd5f142c8390a1999b0e4fd427692659a34c68b5e40694bc3bfa6"
   ],
   [
    "DeclaredAged",
-   "9536916e9b250dded5c7d5e7fe4db44ad3956ea176f036a6bda25cc9780cb8a6"
+   "d81a813887c1d1ed1fa198043496fb1985e5579f9f9907290fcf768973982af1"
   ],
   [
    "DeclaredDemoted",
-   "8c7de1895181631953666d0909cc31a78ec09cd6611dd4aa5fea974b6d3d0ef7"
+   "98370131e03fd55784a5cff2bcf3bcdb4b157cdecc1737580e0cf831ff5111dc"
   ],
   [
    "GrayPromoted",
-   "d6de7ee6fce1ff0a1787752f0b5e0c9c809319f8299b704133dc5bebe93e7d0c"
+   "d59fd9060c58dbceeac4079b76abe9a577739fe827b85e69d56e33e7067f1752"
   ],
   [
    "DeclaredNominate",
-   "49249ea08fab3d926242ca203a77ed75b8c0b33d6327f156749a0866eb3c770a"
+   "dd07407caef9fcef4ce4517ebc8b3291f2f701c82e1558bc17fa98ddc9bf1e9e"
   ],
   [
    "GrayKindDeclaredVotes",
-   "6592cd20b57a50f7c1f4edfd367e025acd0c684c40c0ee53ae7bcd9f12e6768d"
+   "2a326861170869e26f68ce4a4436370aebede49fef051434732e61f61909c5ea"
   ],
   [
    "DeclaredKindGrayVotes",
-   "387e85f1c32b83d02594b1b03a3f4e1727231e74d9007177bebf689bc2e8e7e5"
+   "0829ed91b7256890245e2e3efd8082b8320bffcae69426814471e6c4178449ef"
   ],
   [
    "SilentExitAcrossUnhealthy",
-   "43d9152b880294df5dcac1f940a1d9bb671d9cd37dd5a196f9db7fb5422f73b6"
+   "06f61f6a990c2145a4007dcccdc5410080f4cfddbbaecf753d5a04ab6a4a7af1"
   ],
   [
    "Bounds",
-   "6d444587041023df739b5a07378d3aa03c37242399496afe734c1f0431110a7d"
+   "f581cc3d062c67f939ac226e3d0eb3c1009352d3482a0d13b6ca11bf645cd2fd"
   ],
   [
    "Dwell",
-   "3fdb8f949b09ada71448d3462a1c04f4087dbd5e156f2aa5e98e9481c4f9143d"
+   "e2b437552f9644621b7706342b2314bd72d7b9b09613b4124e77b6112e9052c8"
   ],
   [
    "StaleSuspicion",
-   "b84f9706bd6eca131a3eaac85c85a2eeee1c8294694421592654bf0ef4bfd5b5"
+   "a1d5b28abe3d4a41ff301b02a8b03f9608b951f7185c9d8466a90c3367e941cb"
   ],
   [
    "Time",
-   "22ea63324c2580e2476a96c562efa283a09c5dee6f3b915253837976bf69026b"
+   "73f22feb82d4d3f7123860e85ce02307845cda4b4f1dc788de411d21fdde4d2c"
   ],
   [
    "ProbeBound",
-   "afbbdc66472cad65b200eb5a744d80529ebb6ddae98c4a9d60ca72897582c81c"
+   "770f9ab69aec7a7fbd4f0a0286f664a5b155019ac498c58a704b10a98932bd35"
   ],
   [
    "ObserverUnhealthy",
-   "175406fa41ea828640084e119b4df4fa1568c8ef77b0cedcfe0f4860e3e4c2eb"
+   "b1cbe745e048932a87372da3eb054a1114350a8690bd6c88f0679ff7d01ad1ff"
   ],
   [
    "HolderGrace",
-   "98177b15f5de1fd4aae498ae11c59f9e98069957870215ae1924e8be468879d9"
+   "49ff9514fc2d2948b7bb7abaf5ebeab57a8ba0cad19f91e24c91ccabda51d312"
   ],
   [
    "SelfSuspect",
-   "3835517ae395e5bd287d96367d96a6580fc96e9f5153570a6d9f45d3a4e6b585"
+   "9274389e192f45d34a391c9eb60ec5183001d1405cdcbed185b1430e8a2f0a3b"
   ],
   [
    "Alive",
-   "580ceb9cc571ef6a541306efe41c1e8eee6bcd123fe341e2ac2c8da72812511a"
+   "b3f58865d2b4dc64e30a1ad1e835390e9ba607bc8a5757bdffe8a5599efe9216"
   ],
   [
    "Unknown",
-   "4e3d2ded4f83c12f37007a96a4723b7cc827bc2161cef242b69c18af106533b0"
+   "3d080152770bec10646cbd11e34df0552cad0244545168f5edc31eb255f0b40d"
   ],
   [
    "Quorum",
-   "ff64efcfa2944f5945ad351b793b523c44b4df7f26d58a40b8921776ecf4afe0"
+   "ddc21b250b3a2c347e91dcbe9099dbe898d0eada59b39befdb55cef2cd4edfe0"
   ],
   [
    "GrayNeedsSecondClass",
-   "b06e24a4e7d5f5e6d1eb579adbf65179aeaca313ff62f66cfe7d92f7541ed540"
+   "43d3c08137014eb0ed94de72de3273578dab6afea5751dd801da04f714b120c3"
   ],
   [
    "ClockUntrusted",
-   "e09012a8be876a7870bcbf638c1f21ea1c5b422391e92fdfa0ffa1cf8e0255e6"
+   "9674df10d781572402b9ace11d6b0cb937fad8e48106bada3e8173f9479fcb1a"
   ],
   [
    "ExhaustedThenSilent",
-   "df6beccf5acb9f9fd3a2c1f482205696206049141d72f74d375ea7aaa7c9573e"
+   "1dc22ccef181e7f5cbaa0a6f577c4deab2627bcbb0493c37cdeea871e93c85ea"
   ]
  ]
 }

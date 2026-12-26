@@ -1,5 +1,6 @@
 {
  "recorded": {
+  "note": "The model of the detect family changed since this record: quint/detect.qnt stands at blob 3e04656f9e3253f27fb446925b7eff059831b16f, whose nomination evidence holds the observer's own health bit and the declared peers, and its 34 traces were written again for it. Each detect row holds the digest of its detect.qnt copy, of its listing row and of each trace as the tool's `quint-check cases` listing and the files of the commit that holds this document give them, and every other part of each row stands as recorded.",
   "commit": "b7e41a32a2464e0fe4ceb5e133ccc86c342166c1",
   "python": "3.9.25",
   "command": "python3 -I -B record.py > crates/kestrike-tools/src/judge_quint/result_recorded.json",
@@ -7,8 +8,8 @@
    "scripts/judge-quint.py": "e3587bee08aafa337d0784ca114dd9bfb4770ab1",
    "crates/kestrike/src/failover/detect_route_fixtures/conflict_ab.itf.json": "9c83ec07b773354c16ef2400451f057bbe251772",
    "crates/kestrike/src/failover/detect_route_fixtures/conflict_ba.itf.json": "b85a32f775a524f483a0c72f8a80c819637d84a2",
-   "crates/kestrike/src/failover/detect_route_fixtures/gray.itf.json": "218222744b3ed4c13a8636614a05ff8bb5385423",
-   "crates/kestrike/src/failover/detect_route_fixtures/incident.itf.json": "84c8744ec14334292809d6101cc8417b3e6bef1f",
+   "crates/kestrike/src/failover/detect_route_fixtures/gray.itf.json": "e005d5d3865a461dd05d5493fe3c07090c8b5973",
+   "crates/kestrike/src/failover/detect_route_fixtures/incident.itf.json": "caa490ac0b793e280b5d56de291291c94ad3fcfd",
    "quint/allowance_check.py": "dd9a3540d0bef8e49551de2fcd8eaf997df8cbd0",
    "quint/binder_check.py": "08d539a2bc7956ad3e1081e8104bef0be07fcdbb",
    "quint/board_check.py": "ccff54aecb396e423ba15cb54db620395ae6a9ad",
@@ -20,7 +21,7 @@
    "quint/creation_check.py": "80b1ce6fd22361cacf76cb06313262620ff9d3c9",
    "quint/creation_fixtures.py": "6065753fef520ebdcdb62800fa447c7e67889092",
    "quint/custody_check.py": "ef26dbf54343b1038f769933d89d88b35936eb8b",
-   "quint/detect.qnt": "87096e5f6ec9f79d4bf68e8a94b140530f4d0e62",
+   "quint/detect.qnt": "3e04656f9e3253f27fb446925b7eff059831b16f",
    "quint/detect_route_check.py": "4571b4ef941722c12c9a1c50514ec695976b6dd0",
    "quint/detect_witness_fixtures.py": "a613c3304348b533af08cbedb88526e14965f080",
    "quint/episode_check.py": "86452727a1b3b3050a7693f8a48bd89a6dbde364",

@@ -134,7 +134,7 @@
       "inputs": [
         [
           "detect.qnt",
-          "1c4745ee5eb60487e5c50e1e0fe5114f6ea1d98732180f4e2840279d8b2c5089"
+          "e576310b181ee84eeeed49f761d091d5cfcbd5168d4367d7b083c87be56a06a4"
         ],
         [
           "case.qnt",
@@ -440,6 +440,7 @@
     },
     "detect.qnt": {
       "properties": [
+        "BrakedDeclarationNeedsSecondClass",
         "DeclaredCountFollowsWindows",
         "DeclaredNeedsOnsetCount",
         "DeclaredReadingIsFresh",
@@ -449,12 +450,15 @@
         "GrayNominationHasSecondClass",
         "GrayPreserved",
         "HealthyWindowNeverDeclares",
+        "NominationNeedsHearing",
+        "NominationNeedsQuorum",
+        "NominationNeedsTrustedClock",
         "UnhealthyWindowKeepsSilentExit",
         "declaredProgress",
         "progress",
         "safety"
       ],
-      "sha256": "1c4745ee5eb60487e5c50e1e0fe5114f6ea1d98732180f4e2840279d8b2c5089"
+      "sha256": "e576310b181ee84eeeed49f761d091d5cfcbd5168d4367d7b083c87be56a06a4"
     },
     "endbind.qnt": {
       "properties": [],
@@ -928,7 +932,7 @@
     ],
     "command": "python3 -I -B $VIEW $RUNNER",
     "commit": "89124748728a9a149164b043544583082d89f2f3",
-    "note": "The rows are the record of this commit, or of the overlay for the models over.properties names. The model of the loss family changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe. Its row holds the SHA-256 of that file, taken at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, and its properties as this commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the new model as well. The model of the watchdog family changed twice since as well: quint/watchdog.qnt stands at blob f37f1bb62e01a939a4a500fe212829c9b12ec727. Its row holds the SHA-256 of that file and its properties as this commit recorded them, which the same reader gives for the new model as well.",
+    "note": "The model of the detect family changed since this record: quint/detect.qnt stands at blob 3e04656f9e3253f27fb446925b7eff059831b16f, whose nomination evidence holds the observer's own health bit and the declared peers, and its 34 traces were written again for it. Each detect row holds the digest of its detect.qnt copy, of its listing row and of each trace as the tool's `quint-check cases` listing and the files of the commit that holds this document give them, and every other part of each row stands as recorded. The properties of quint/detect.qnt hold the four that text adds: BrakedDeclarationNeedsSecondClass, NominationNeedsHearing, NominationNeedsQuorum and NominationNeedsTrustedClock. The rows are the record of this commit, or of the overlay for the models over.properties names. The model of the loss family changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe. Its row holds the SHA-256 of that file, taken at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, and its properties as this commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the new model as well. The model of the watchdog family changed twice since as well: quint/watchdog.qnt stands at blob f37f1bb62e01a939a4a500fe212829c9b12ec727. Its row holds the SHA-256 of that file and its properties as this commit recorded them, which the same reader gives for the new model as well.",
     "over": {
       "changed": [
         "quint/watermark.qnt"

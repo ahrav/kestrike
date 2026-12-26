@@ -98,6 +98,7 @@ const MODELS: [(&str, &[&str]); 48] = [
     (
         "detect.qnt",
         &[
+            "BrakedDeclarationNeedsSecondClass",
             "DeclaredCountFollowsWindows",
             "DeclaredNeedsOnsetCount",
             "DeclaredReadingIsFresh",
@@ -107,6 +108,9 @@ const MODELS: [(&str, &[&str]); 48] = [
             "GrayNominationHasSecondClass",
             "GrayPreserved",
             "HealthyWindowNeverDeclares",
+            "NominationNeedsHearing",
+            "NominationNeedsQuorum",
+            "NominationNeedsTrustedClock",
             "UnhealthyWindowKeepsSilentExit",
             "declaredProgress",
             "progress",
