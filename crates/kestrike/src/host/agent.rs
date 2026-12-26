@@ -106,6 +106,7 @@ use std::collections::BTreeMap;
 use super::duties::STATUS_US;
 use super::gate::HostGate;
 use super::link::{Inbound, Incarnation, Status};
+use super::time_namespace;
 use crate::failover::arbiter::{Clock, ObserverClass, Partition};
 use crate::failover::attachments::InstanceId;
 use crate::failover::detect::Liveness;
@@ -403,6 +404,23 @@ pub struct Agent {
 /// One synced record as [`Agent::stands`] reads it.
 type Listed = (Shard, ShardGeneration, u32, Option<VolumeId>);
 
+/// Reasons [`Agent::new`] refuses construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unbuilt {
+    /// [`time_namespace::check`] rejected the agent process's time namespace.
+    TimeNamespace(time_namespace::Refused),
+    Watch(WatchRefusal),
+}
+
+impl std::fmt::Display for Unbuilt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TimeNamespace(refused) => write!(f, "{refused}"),
+            Self::Watch(refused) => write!(f, "WatchRefusal::{refused:?}"),
+        }
+    }
+}
+
 impl Agent {
     /// `new` builds the detector with the self-suspicion threshold [`SELF_SUSPECT`] in place of `watch`'s. `boot` is a
     /// nonce drawn fresh at each agent start, and `booted_at_us` the host's wall clock at that start in microseconds
@@ -411,21 +429,23 @@ impl Agent {
     ///
     /// # Errors
     ///
+    /// [`Agent::new`] checks `time` before validating the watch.
     /// `new` returns [`WatchRefusal::Duplicate`] for a key list that names a host twice, then the refusal of
     /// [`Watch::new`].
     pub fn new(
-        _gate: &HostGate,
+        (_gate, time): (&HostGate, &time_namespace::Source<'_>),
         (own, boot, booted_at_us): (Host, [u8; 16], u64),
         watch: WatchBounds,
         mut keys: Keys,
         (writer, build, instance): (Writer, BuildIdentity, Option<InstanceId>),
-    ) -> Result<Self, WatchRefusal> {
+    ) -> Result<Self, Unbuilt> {
+        time_namespace::check(time).map_err(Unbuilt::TimeNamespace)?;
         keys.peers.sort_unstable_by_key(|(host, _)| *host);
         keys.probers.sort_unstable_by_key(|(host, _)| *host);
         let peers_twice = keys.peers.windows(2).any(|pair| pair[0].0 == pair[1].0);
         let probers_twice = keys.probers.windows(2).any(|pair| pair[0].0 == pair[1].0);
         if peers_twice || probers_twice {
-            return Err(WatchRefusal::Duplicate);
+            return Err(Unbuilt::Watch(WatchRefusal::Duplicate));
         }
         let bounds = WatchBounds {
             self_suspect: SELF_SUSPECT,
@@ -436,7 +456,7 @@ impl Agent {
             boot,
             booted_at_us,
             h: bounds.detect.h,
-            watch: Watch::new(own, boot, bounds)?,
+            watch: Watch::new(own, boot, bounds).map_err(Unbuilt::Watch)?,
             keys: Prepared {
                 own: keys.own,
                 peers: keys.peers,

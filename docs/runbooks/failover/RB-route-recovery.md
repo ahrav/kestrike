@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 69 |
+| Revision | 72 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -263,7 +263,12 @@ label whose valid nominal root carries the label's format ID each check those po
 a shard of shared reach a warm attach's root gate
 does not refuse on it and goes on to its load. On a shard of single reach a warm attach refuses on it at the two
 nominal slots under no label or a pending label, and under a committed label where neither nominal slot holds a
-valid root; two valid roots of two format IDs under a committed label read `other-device`. Under a committed label,
+valid root; two valid roots of two format IDs under a committed label read `other-device`, apart from the pair
+in which the root of the label's ID stands strictly above the other: the label takes that pair, a warm attach
+goes on to its load over it and a cold attach whose session stands above the generation of the label's root
+resets over it, the lower root's slot first
+([RB-blocker's single-reach section](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states the
+pair and the holds that remain). Under a committed label,
 where a valid nominal root carries the label's format ID, the warm attach on a sealed area goes on to its load; on
 an atomic area it first checks the root area's other positions and goes on to its load only where no position
 ends the attach. Where its two nominal
@@ -276,7 +281,7 @@ same way: its step 3 sends the entry of a shard whose record states single reach
 `Reach::Attached`) to [its single-reach section](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one),
 which lists the label's three causes on such a shard (a root at another layout's position that carries the
 label's own ID, a nominal slot that records another layout than the area's, and two nominal slots that hold
-valid roots of two format IDs), retains both root slots (on an atomic area the whole root area,
+valid roots of two format IDs, apart from the pair a committed label opens over), retains both root slots (on an atomic area the whole root area,
 the device's first 32,768 bytes) and the record, and ends at an escalation that carries the device's
 persistence unit where read and the last serving build's `build.digest`; it sends every other entry to step M1,
 which says what the label shows on each area and ends at an escalation.
@@ -613,7 +618,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   the `ns/time` of the probe's own process and no link of a shell, compared with the `ns/time` of the clock
   daemon and, where the cache's
   process runs, with that process's own `ns/time`, read under its process directory; the `ns/time_for_children` of
-  the process that starts the cache is the compared link only where the cache's process does not run yet; a link
+  the process that starts the cache, read as RB-activation step 1 reads a starter's link, is the compared link only where the cache's process does not run yet; a link
   that cannot be read, the probe's `time-ns=unreadable` among them, and a run that is not shown to share the
   namespace, reads each read blocked; an absent `ns/time` entry counts as one time namespace only where the
   process's `ns` directory lists another namespace entry and no `time`, as RB-activation step 12 has it, and

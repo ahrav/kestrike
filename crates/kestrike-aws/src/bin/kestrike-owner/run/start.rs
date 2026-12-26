@@ -20,6 +20,9 @@
 //!   storage, its first budgeted allocation. A failed reading, or a reading below `plan::budgets`, ends the
 //!   run with `End::Failed` before storage initialization. For a low reading, the diagnostic reports the
 //!   available and required byte counts. The check covers this owner alone.
+//! - NAMESPACE-BEFORE-STORAGE: After accepting the plan, the run checks the host time namespace before calling
+//!   `plan.storage`. On refusal, the run ends with `End::Failed` and the line
+//!   `the time namespace is refused: {refused}`.
 //! - ONE-CPU: the owner's CPU is sampled once, beside the recovery CPUs that leave it out
 //!   (`plan::recovery_cpus`), and the start binds its thread to it behind the two handoffs and ahead of
 //!   every step below. The dataplane's start pins the owner's thread to the CPU it reads the thread on, so it
@@ -83,6 +86,7 @@ use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabStop, lab_client, lab_provision};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
+use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, Inputs, LabQualification};
 use kestrike::native::{Ended, bring_up};
 use kestrike::net::OwnerConfig;
@@ -415,6 +419,10 @@ impl Start<'_> {
                 return self.ended(End::Refused, line);
             }
         };
+        if let Err(refused) = time_namespace::check(&Source::host()) {
+            let line = format!("the time namespace is refused: {refused}");
+            return self.ended(End::Failed, line);
+        }
         // BUDGETS-HELD: storage initialization makes the first budgeted allocation.
         if let Err(unheld) = held((self.memory)()) {
             return self.ended(End::Failed, unheld);
@@ -438,7 +446,9 @@ impl Start<'_> {
         // The guard stands ahead of the first custody of a device and until the run's last line is drained.
         let stop = match LabStop::install() {
             Ok(stop) => stop,
-            Err(error) => return finished(End::Failed, format!("SIGTERM: {error}"), lines),
+            Err(error) => {
+                return finished(End::Failed, format!("the stop signals: {error}"), lines);
+            }
         };
         let planned = Planned {
             words: &words,

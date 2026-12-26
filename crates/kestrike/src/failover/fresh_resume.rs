@@ -272,7 +272,9 @@ impl Fresh {
         match contradiction(Role::Active, None, None, &self.holder, shard, &volume) {
             None => {}
             Some(Contradiction::Retire(trigger)) => return Err(quiet(Check::Volume(trigger))),
-            Some(Contradiction::Unnamed) => return Err(quiet(Check::Deposed)),
+            Some(Contradiction::Unnamed) => {
+                return Err(quiet(Check::Volume(Trigger::VolumeState)));
+            }
             Some(Contradiction::Ended) => return Err(quiet(Check::Local(Local::Ended))),
         }
         enrolled(&self.holder, &volume, record.pair())

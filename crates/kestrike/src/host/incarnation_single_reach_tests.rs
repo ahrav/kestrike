@@ -38,7 +38,8 @@ use crate::host::link::{Link, Status};
 use crate::host::recover::{Role, Sources, survey};
 use crate::host::recover_reach_tests::{admission_of, admitted, compared, lent, mapped_at};
 use crate::host::recover_tests::{Watch, WatchedClock, inputs, role_pair};
-use crate::host::serve::tests::{content, endpoint_on, warm_volume_holding};
+use crate::host::serve::tests::{content, endpoint_on, warm_volume, warm_volume_holding};
+use crate::host::time_namespace::Source;
 use crate::host::{Duties, Exit, HostGate, Refusal, Rerun};
 use crate::net::link::{Faults, network};
 use crate::net::owner_tests::{Mux, collect, sourced_client};
@@ -294,6 +295,7 @@ fn incarnation_over<C: Connect<SimDisk>>(
             single,
         },
         clock,
+        time: &Source::INITIAL,
         recovery: &mut status,
         attachment: attachment(&volume),
         endpoint: endpoint_on(&wire, &receive, owner_end),
@@ -1226,7 +1228,11 @@ fn begun_early(
     let mut client = Client::open(store, MemLog::default()).expect("a client");
     let (link, unbound) = (Link::default(), |_| None);
     let begun: Begun<'_, TestPlatform, SimDisk> = begin(
-        (&HostGate::qualified(), &StandbyGate::qualified()),
+        (
+            &HostGate::qualified(),
+            &StandbyGate::qualified(),
+            &Source::INITIAL,
+        ),
         &Announce {
             link: &link,
             run: run(2),
@@ -1476,7 +1482,11 @@ fn standby_alone<C: Connect<SimDisk>>(
         single,
     };
     let stood = standby(
-        (&HostGate::qualified(), &StandbyGate::qualified()),
+        (
+            &HostGate::qualified(),
+            &StandbyGate::qualified(),
+            &Source::INITIAL,
+        ),
         (&link, run(2)),
         (&fixed, &unbound),
         (&mut client, &local),

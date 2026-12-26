@@ -7138,8 +7138,7 @@ fn a_stored_volume_of_five_delta_blocks_is_read_and_its_loss_starts_and_creates_
     let store = Shared::new();
     provisioner(&store).create_shard_witnessed(empty()).unwrap();
     let mut step = reconciler(&store);
-    step.provision(record().shard, record().active, narrow)
-        .unwrap();
+    step.provision(sid(), record().active, narrow).unwrap();
     step.record_attach(record().active, host(OWNER), ERA)
         .unwrap();
     let active = Key::Volume(record().active);

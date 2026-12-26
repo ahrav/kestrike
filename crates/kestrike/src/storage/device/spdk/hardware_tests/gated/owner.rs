@@ -21,6 +21,8 @@
 //!   to read `Bound` before submitting the open record.
 //! - FALLBACK: The gated tenure runs through [`incarnate`], which settles a bring-up that ended short of `Live`
 //!   with one call of the cold fallback.
+//! - NAMESPACE-FIRST: A tenure calls [`time_namespace::check`] on its source ahead of its preflight, its clock
+//!   readings and its store requests. A refusal ends the tenure with the refusal's text as its code.
 //! - LINE-BEHIND-CHANNEL: Where the start's words arm the endings record, a serving turn appends and syncs the
 //!   line of each fill and invalidation it settled at its end, behind the channel's turn; a turn that returns
 //!   the operations' fault writes the line of an end its poll had decided, with no reply. Each such line holds
@@ -84,7 +86,7 @@ use crate::host::incarnation::{
 use crate::host::link::Status;
 use crate::host::recover::Role;
 use crate::host::serve::{Attachment, Endpoint};
-use crate::host::{Exit, HostGate, Inputs, Lane, Refusal};
+use crate::host::{Exit, HostGate, Inputs, Lane, Refusal, Rerun, time_namespace};
 use crate::net::link::Faults;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::net::{Keys, OwnerConfig, PacketPool};
@@ -153,6 +155,8 @@ thread_local! {
     pub(super) static UNBROUGHT: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// A tenure runs the hook after `prepared` returns `Ok`.
     pub(super) static PREPARED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// A tenure runs the hook at the start of its vetting step.
+    pub(super) static VETTING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// A tenure runs the hook at each call of its park, ahead of the park's store of the halt flag.
     pub(super) static PARKING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// `HANDED` holds the final status the gated owner last took from its link's cell behind a completed hand-over on
@@ -396,6 +400,7 @@ pub(crate) struct Gated<'g> {
     pub(crate) ticks_ns: &'g dyn Fn() -> Option<u64>,
     pub(crate) clock_us: &'g dyn Fn() -> Option<u64>,
     pub(crate) timed: &'g dyn Fn() -> bool,
+    pub(crate) time: &'g time_namespace::Source<'g>,
     pub(crate) publish: &'g Publisher<'g>,
     pub(crate) launch: Option<String>,
     /// The creator of the file of the tenure's endings record, where the start's words arm that record.
@@ -824,6 +829,11 @@ fn exit_reason(exit: &Exit) -> Option<String> {
     }
 }
 
+fn time_refused(refused: &time_namespace::Refused, exit: &Exit) -> Ending {
+    let why = exit_reason(exit).unwrap_or_else(|| format!("Exit::{exit:?}"));
+    Ending::named(&refused.to_string())(why)
+}
+
 pub(super) fn records(
     (shard, holder, namespace): (Shard, &Holder, Namespace),
     sized: &Sized,
@@ -1059,6 +1069,10 @@ fn refused(
         Cause::Open(reason) if fallen.is_some() && !matches!(exit, Exit::Fault(_)) => {
             let why = exit_reason(exit).or_else(|| Some(exit_code(exit)));
             (reason.to_string(), why)
+        }
+        Cause::TimeNamespace(namespace) => {
+            let Ending { code, reason, .. } = time_refused(&namespace, exit);
+            (code, reason)
         }
         _ => {
             let why = exit_reason(exit).or_else(|| refusal.map(|refusal| format!("{refusal:?}")));
@@ -1474,6 +1488,9 @@ where
     W: Inside<'a, R>,
     K: Reaching,
 {
+    if let Err(refused) = time_namespace::check(gated.time) {
+        return Err(time_refused(&refused, &Exit::Rerun(Rerun::TimeNamespace)));
+    }
     let gate = HostGate::qualified();
     let Checked {
         limits,
@@ -1573,6 +1590,11 @@ where
     let restarting = Cell::new(None::<Reach>);
     let vet =
         |client: &mut Client<_, _>, read: Role, volume: &VolumeRecord, record: &ShardRecord| {
+            VETTING.with(|hook| {
+                if let Some(hook) = hook.borrow_mut().as_mut() {
+                    hook();
+                }
+            });
             restarting.set(matches!(read, Role::Restart).then_some(record.reach));
             let outdated = match sized_as_owner {
                 false => {
@@ -1678,7 +1700,7 @@ where
     let mut client = client;
     if let Some(taking) = gated.successor {
         let held = (&mut client, &gated.local);
-        let waited = taking.enrolled((lock, pair), &inputs, held, (arena, &turns));
+        let waited = taking.enrolled((lock, pair), &inputs, held, (arena, &turns, gated.time));
         waited.map_err(|(code, why)| clocked(Ending::named(code)(why)))?;
     }
     let mut status = RecoveryStatus::NO_ATTEMPT;
@@ -1800,6 +1822,7 @@ where
         sink: &mut discarded,
         opens: &mut unprinted,
         patience_us: gated.patience_us,
+        time: gated.time,
     };
     // The tests' hooks at the points inside the incarnation, and what the tenure reads of three of them. Like the
     // agent's caller, the gated owner takes a handed final status from its link's cell, at the hand-over: only a
