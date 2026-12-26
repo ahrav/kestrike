@@ -5,8 +5,8 @@ use std::rc::Rc;
 use super::super::budget::WorkBudget;
 use super::super::device::identify_fixture::{EBS, Fields, facts_sized};
 use super::super::device::sim::{
-    Capture, Captured, Fault, Media, Mode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm,
-    media, sim, sim_attached,
+    Capture, Captured, Fault, Media, Mode, SCRIPT, ScriptReason, SimConfig, SimControl, SimDisk,
+    StatusForm, media, sim, sim_attached,
 };
 use super::super::device::{
     AttachFacts, BufferArena, BufferConfig, CommandToken, DeriveRefusal, DeviceStatus, IO_UNIT,
@@ -1114,6 +1114,104 @@ fn a_reset_write_that_fails_once_retries_at_its_slot_and_the_volume_opens() {
         failed.as_deref(),
         "the retry wrote the failed write's bytes"
     );
+    let [x, y] = roots(&store).map(|root| root.map(|(_, root)| root));
+    assert_eq!(x.as_ref().map(|root| root.generation), Some(volume.session));
+    assert_eq!(x, y);
+}
+
+/// A RESET write of a root whose first terminal is `Failed` over all new bytes: the device's profile qualifies the root's range, the device moves every byte of the root and posts an error, and the landing rule allows that state behind an error status.
+/// The premise holds first: when the error is posted, slot A's range holds the root's bytes whole.
+/// The failed root then counts one failure and is written again at its own slot with the same bytes, slot B's write is submitted only behind the retry's success, and the volume opens with both slots holding the tenure's RESET root.
+#[test]
+fn a_reset_write_that_fails_over_all_new_bytes_retries_at_its_slot_and_the_volume_opens() {
+    let storage = owner_fixture::storage(8);
+    let arena = owner_fixture::arena(4);
+    let store = media(MEDIA);
+    let (disk, control) = over(&store);
+    let mut volume = attach(&storage, &arena, disk);
+    assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
+    volume.format().unwrap();
+    let (a, b) = (Slot::A.block() * 4096, Slot::B.block() * 4096);
+    let at = a as usize;
+    let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+    let pending = submitted(&control, Operation::Write);
+    assert_eq!(
+        pending.iter().map(|&(_, start)| start).collect::<Vec<_>>(),
+        [a],
+        "premise: the RESET's first write is slot A's"
+    );
+    let first = pending[0].0;
+    let root = control.submitted(first).expect("pending");
+    assert_ne!(
+        store.borrow()[at..at + 4096],
+        root[..],
+        "premise: slot A holds other bytes than the root before its write"
+    );
+    assert_eq!(
+        control
+            .try_fault(first, Fault::TornWrite { sectors: 1 })
+            .map_err(|refusal| refusal.reason),
+        Err(ScriptReason::Qualified(first)),
+        "premise: the device's profile qualifies the root's range"
+    );
+    let failure = DeviceStatus::Kernel(-5);
+    control.fault(first, Fault::LandedStatus(failure));
+    control.tick(64);
+    assert_eq!(
+        (control.deliverable(), &store.borrow()[at..at + 4096]),
+        (1, &root[..]),
+        "premise: the error is posted over a slot that holds all new bytes"
+    );
+    assert_eq!(volume.report().metadata_failed, 0);
+    let mut retried = None;
+    for _ in 0..32 {
+        let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+        if retried.is_none()
+            && let Some(&(token, start)) = submitted(&control, Operation::Write).get(1)
+        {
+            assert_eq!(volume.report().metadata_failed, 1);
+            retried = Some((start, control.submitted(token).expect("pending")));
+        }
+        control.tick(64);
+        if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
+            break;
+        }
+    }
+    assert_eq!(
+        retried,
+        Some((a, root.clone())),
+        "the retry writes the failed root's bytes at its slot"
+    );
+    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+    assert_eq!(volume.report().metadata_failed, 1);
+    let written = submitted(&control, Operation::Write);
+    let seen: Vec<(u64, Option<DeviceStatus>)> = (control.capture().events.iter())
+        .filter_map(|event| match *event {
+            Captured::Submitted {
+                operation: Operation::Write,
+                device,
+                ..
+            } => Some((device.start(), None)),
+            Captured::Delivered { token, status } => (written.iter())
+                .find(|&&(write, _)| write == token)
+                .map(|&(_, start)| (start, Some(status))),
+            Captured::Submitted { .. } => None,
+        })
+        .collect();
+    let persisted = DeviceStatus::Kernel(4096);
+    assert_eq!(
+        seen,
+        [
+            (a, None),
+            (a, Some(failure)),
+            (a, None),
+            (a, Some(persisted)),
+            (b, None),
+            (b, Some(persisted)),
+        ],
+        "slot B's write goes out only behind the retry's success"
+    );
+    assert_eq!(&store.borrow()[at..at + 4096], &root[..]);
     let [x, y] = roots(&store).map(|root| root.map(|(_, root)| root));
     assert_eq!(x.as_ref().map(|root| root.generation), Some(volume.session));
     assert_eq!(x, y);

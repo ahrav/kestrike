@@ -553,6 +553,10 @@ tagged_faults! {
         Fault::Status(DeviceStatus::Nvme(0x0004)),
     ];
     Short => [Read, Write], [Fault::Short { units: 1 }, WHOLE_SHORT];
+    LandedStatus => [Write], [
+        Fault::LandedStatus(DeviceStatus::Kernel(-libc::EIO)),
+        Fault::LandedStatus(DeviceStatus::Nvme(0x0004)),
+    ];
     CorruptSuccess => [Read, Write], [Fault::CorruptSuccess];
     TornWrite => [Read, Write], [Fault::TornWrite { sectors: 3 }];
     PartialReadFailure => [Read, Write], [Fault::PartialReadFailure { sectors: 5 }];

@@ -95,6 +95,9 @@ const FAULT_TABLE: &str = "the fault table of the `storage::device::sim` module 
 /// The fault table row of a status fault that moves no byte.
 const ERROR_STATUS: &str = "Error status, no bytes";
 
+/// The fault table row of a failure status over a write that moved every byte.
+const LANDED_STATUS: &str = "Error status, all new bytes";
+
 /// The fault table row of the corrupt success and the misdirections.
 const CORRUPT: &str = "Corrupt success; misdirected read or write";
 
@@ -130,6 +133,7 @@ fn named(op: Operation, fault: Fault) -> (&'static str, &'static str) {
             Operation::Read => ("read error", ERROR_STATUS),
         },
         Fault::Short { .. } => ("short count", "Short count"),
+        Fault::LandedStatus(_) => ("write error over all new bytes", LANDED_STATUS),
         Fault::CorruptSuccess => ("corrupt success", CORRUPT),
         Fault::TornWrite { .. } => ("torn write", "Torn write"),
         Fault::PartialReadFailure { .. } => ("partial read", "Partial read failure"),
@@ -174,7 +178,7 @@ const fn undrawn(
 
 /// The committed table: the drawn kinds, then the kinds no generated
 /// profile draws.
-pub(crate) const CAUSES: [Cause; 34] = [
+pub(crate) const CAUSES: [Cause; 35] = [
     drawn_row(
         "loss",
         Device::Link,
@@ -270,6 +274,12 @@ pub(crate) const CAUSES: [Cause; 34] = [
         Device::Table(ERROR_STATUS),
         LYING,
         LYING_SOURCE,
+    ),
+    undrawn(
+        "write error over all new bytes",
+        Device::Table(LANDED_STATUS),
+        "the cluster's device faults carry no rate for it, so no cluster shape draws one: a drawn write error attaches the no-byte status, the other outcome the landing rule allows behind an error status on a qualified range, and the device's and the bootstrap's cases script this one",
+        "`net::world_tests::cluster::DeviceFaults`; the `storage::device::profile` module documentation (landing rule); the fault table of the `storage::device::sim` module documentation, row `Error status, all new bytes`",
     ),
     undrawn(
         "short count",

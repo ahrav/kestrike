@@ -23,7 +23,7 @@
 //! a misdirected write writes ordinarily, copies the produced bytes to a distinct target, restores the intended preimage and keeps the target damage attributed;
 //! sector damage changes whole covered 512-byte sectors through the raw media and keeps the damage attributed;
 //! an omission moves every byte and never reports, keeping the command pending until a reset, classed as an ordinary episode or as hostile.
-//! A torn write lands a 512-byte sector prefix ([`Fault::TornWrite`]); an unqualified landing leaves each 512-byte sector of a write old, new or seeded garbage ([`Fault::UnqualifiedLanding`]).
+//! A torn write lands a 512-byte sector prefix ([`Fault::TornWrite`]); an unqualified landing leaves each 512-byte sector of a write old, new or seeded garbage ([`Fault::UnqualifiedLanding`]); a landed status moves every byte of a write and reports a failure ([`Fault::LandedStatus`]).
 //! [`SimControl::cut`] preserves flush-covered writes. For writes still in the journal, a cut leaves each profile-qualified write wholly old or wholly new and applies unqualified landing to each remaining write.
 //! Each fault acts on media, a command, or its completion.
 //!
@@ -36,6 +36,7 @@
 //! | Kind | Symbol | Tag |
 //! | --- | --- | --- |
 //! | Error status, no bytes | [`Fault::Status`] | Honest; lying for a status that classifies as success |
+//! | Error status, all new bytes | [`Fault::LandedStatus`] | Honest |
 //! | Short count | [`Fault::Short`] | Honest |
 //! | Torn write | [`Fault::TornWrite`] | Honest |
 //! | Partial read failure | [`Fault::PartialReadFailure`] | Honest |
@@ -52,7 +53,7 @@
 //! | Stop answers | [`QuiesceMode`] | Honest; [`QuiesceMode::FalseStopped`] lying |
 //! | Unproduced completion; replayed write | [`SimControl::try_inject`]; [`Attempt::land`] | Lying |
 //!
-//! A device built by [`sim_attached`] carries scripted [`AttachFacts`] and the [`PersistenceProfile`] derived from them at construction; `attach_facts` returns those facts for the device's life. On a profile-bearing device a write whose range the profile qualifies lands whole or not at all: it moves every byte by an ordinary execution, a `DropCompletion` or an `Omit`, or none by a `DropCommand`, a failure status or a reset of a waiting command, and admission refuses every fault that would land part of it or report success over bytes other than the write's. An injected completion carries no range, so a success injected for a lost token is a containment control outside the profile; a misdirected write's target damage, like control-half sector damage, is a media control outside the profile too.
+//! A device built by [`sim_attached`] carries scripted [`AttachFacts`] and the [`PersistenceProfile`] derived from them at construction; `attach_facts` returns those facts for the device's life. On a profile-bearing device a write whose range the profile qualifies lands whole or not at all: it moves every byte by an ordinary execution, a `DropCompletion`, an `Omit` or a `LandedStatus`, or none by a `DropCommand`, a failure status or a reset of a waiting command, and admission refuses every fault that would land part of it or report success over bytes other than the write's. An injected completion carries no range, so a success injected for a lost token is a containment control outside the profile; a misdirected write's target damage, like control-half sector damage, is a media control outside the profile too.
 //! A misdirection snapshots the intended media into scratch reserved at construction, and damage and omission records ride on capacity reserved at construction, so faults allocate nothing.
 //! These bounds hold for a device that records no write attempts: after [`SimControl::record_attempts`] the device also copies the lasting bytes of every write it executes into an unbounded record, faulted writes included, which [`SimControl::footprint`] does not count.
 //!
@@ -102,6 +103,8 @@ pub(crate) enum StatusForm {
 pub(crate) enum Fault {
     /// Moves nothing and reports `status`.
     Status(DeviceStatus),
+    /// A write that moves every byte and reports `status`, which classifies as other than success: the error a qualified write may post over all new bytes.
+    LandedStatus(DeviceStatus),
     /// Moves the first `units` 4 KiB units, capped at the command's length, and reports that count as a kernel result.
     Short { units: u32 },
     /// Moves every byte XORed with `0x5A`, and reports success.
@@ -136,7 +139,8 @@ impl Fault {
             | Self::MisdirectedWrite { .. }
             | Self::UnqualifiedLanding { .. } => true,
             Self::Status(status) => status.classify(len) == Classification::Success,
-            Self::DropCommand
+            Self::LandedStatus(_)
+            | Self::DropCommand
             | Self::DropCompletion
             | Self::MisdirectedRead { .. }
             | Self::Omit(_) => false,
@@ -146,6 +150,7 @@ impl Fault {
     /// The tag of this fault's kind on a command of `len` bytes, by the module's definitions: [`Report::Lying`] for a kind under which the device reports success over bytes other than the command's, [`Report::Honest`] otherwise.
     /// The fault variant, the status a `Status` carries and `len` determine the tag: a misdirection stays lying when its two ranges hold equal bytes.
     /// A `Status` moves no byte, so it lies exactly when its status classifies as success for `len`.
+    /// A `LandedStatus` moves every byte of its write, so no status it reports claims success over other bytes.
     pub(crate) fn report(self, len: u32) -> Report {
         match self {
             Self::Status(status) => match status.classify(len) {
@@ -156,6 +161,7 @@ impl Fault {
                 Report::Lying
             }
             Self::Short { .. }
+            | Self::LandedStatus(_)
             | Self::TornWrite { .. }
             | Self::PartialReadFailure { .. }
             | Self::DropCommand
@@ -356,6 +362,8 @@ pub(crate) enum ScriptReason {
     Operation(CommandToken),
     /// The device's persistence profile qualifies the write's range, and the fault would land part of it or report success over changed media.
     Qualified(CommandToken),
+    /// The fault reports a failure over a write's moved bytes, and its status classifies as success for the command's length.
+    Success(CommandToken),
 }
 
 /// The simulator's refusal of the test's own scripted input or selection; the device's state is unchanged.
@@ -1176,7 +1184,7 @@ impl Core {
     }
 
     /// Admits `fault` on the pending command at `at`: it must be the command's first fault, before its bytes move, and a misdirection must name its own operation and another range of the intended range's length, inside the device and apart from the intended range.
-    /// An unqualified landing names a write; on a write the device's profile qualifies, a fault that [`breaks_whole_landing`](Fault::breaks_whole_landing) is refused `Qualified`.
+    /// An unqualified landing and a landed status name a write, and a landed status carries a status that classifies as other than success; on a write the device's profile qualifies, a fault that [`breaks_whole_landing`](Fault::breaks_whole_landing) is refused `Qualified`.
     /// The scratch holds the maximum transfer, so it fits every intended range; a misdirected write also needs a free damage record.
     fn admit_fault(&self, at: usize, fault: Fault) -> Result<(), ScriptReason> {
         let command = &self.pending[at];
@@ -1186,8 +1194,17 @@ impl Core {
         if command.fault.is_some() {
             return Err(ScriptReason::Faulted(command.token));
         }
-        if matches!(fault, Fault::UnqualifiedLanding { .. }) && command.op != Operation::Write {
+        if matches!(
+            fault,
+            Fault::UnqualifiedLanding { .. } | Fault::LandedStatus(_)
+        ) && command.op != Operation::Write
+        {
             return Err(ScriptReason::Operation(command.token));
+        }
+        if let Fault::LandedStatus(status) = fault
+            && status.classify(command.device.byte_len()) == Classification::Success
+        {
+            return Err(ScriptReason::Success(command.token));
         }
         if command.op == Operation::Write
             && fault.breaks_whole_landing(command.device.byte_len())
@@ -1770,6 +1787,10 @@ impl Core {
                 (status, self.unmoved(op))
             }
             Some(Fault::Status(status)) => (status, None),
+            Some(Fault::LandedStatus(status)) => {
+                let number = self.transfer(at, full, false);
+                (status, number)
+            }
             Some(Fault::Short { units }) => {
                 let moved = (units as usize * UNIT).min(full);
                 let number = self.transfer(at, moved, false);
@@ -2515,7 +2536,7 @@ impl SimControl {
     ///
     /// # Errors
     ///
-    /// `try_fault` returns `NotPending` when `token` identifies no pending command, `Executed` when the command's bytes have moved, or `Faulted` when the command already carries a fault. For misdirection, it returns `Operation` when the fault targets a different operation, `OutOfBounds` when the redirected range exceeds the device bounds, or `Overlap` when that range overlaps the intended range. For a misdirected write, it returns `Full` when existing damage records plus reservations for pending misdirected writes reach or exceed `config.script.damage`. It returns `Operation` for an unqualified landing on a read, and `Qualified` when the device's profile qualifies the write's range and the fault [`breaks_whole_landing`](Fault::breaks_whole_landing).
+    /// `try_fault` returns `NotPending` when `token` identifies no pending command, `Executed` when the command's bytes have moved, or `Faulted` when the command already carries a fault. For misdirection, it returns `Operation` when the fault targets a different operation, `OutOfBounds` when the redirected range exceeds the device bounds, or `Overlap` when that range overlaps the intended range. For a misdirected write, it returns `Full` when existing damage records plus reservations for pending misdirected writes reach or exceed `config.script.damage`. It returns `Operation` for an unqualified landing or a landed status on a read, `Success` for a landed status whose status classifies as success for the write's length, and `Qualified` when the device's profile qualifies the write's range and the fault [`breaks_whole_landing`](Fault::breaks_whole_landing).
     pub(crate) fn try_fault(&self, token: CommandToken, fault: Fault) -> Result<(), ScriptRefusal> {
         let mut core = self.0.borrow_mut();
         let at = core.pending_at(ScriptKind::Fault, token)?;

@@ -24,8 +24,9 @@ use super::sim::{
 };
 use super::sim_tests::{arena, pick, submit, token};
 use super::{
-    BufferArena, BufferConfig, CommandTable, DeriveRefusal, DeviceRange, DeviceStatus, Disk,
-    Operation, PoolKind, PoolSpec, ProfileRefusal, QuiesceProgress, QuiesceStatus, SECTOR,
+    BufferArena, BufferConfig, Classification, CommandTable, Completion, DeriveRefusal,
+    DeviceRange, DeviceStatus, Disk, Operation, PoolKind, PoolSpec, ProfileRefusal,
+    QuiesceProgress, QuiesceStatus, SECTOR,
 };
 
 const CAPACITY: u64 = 1 << 20;
@@ -465,6 +466,142 @@ fn a_qualified_write_lands_whole_or_not_at_all() {
         (none.clone(), 1)
     );
     assert_eq!(qualified_write(None, true), (none, 0));
+}
+
+/// A landed status on a write the profile qualifies moves every byte of the write, no byte past it, and posts its
+/// own status, in either status form: the error the landing rule allows over all new bytes.
+#[test]
+fn a_landed_status_leaves_a_qualified_write_all_new_and_posts_its_failure() {
+    for status in [DeviceStatus::Nvme(0x0004), DeviceStatus::Kernel(-libc::EIO)] {
+        assert_eq!(status.classify(UNIT), Classification::Failed, "{status:?}");
+        let arena = arena();
+        let (mut disk, control) = attached(&media(CAPACITY), ebs_facts(EBS));
+        let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        buffer.bytes_mut().fill(0xE7);
+        let unit = DeviceRange::new(0, UNIT).unwrap();
+        submit(&mut disk, Operation::Write, 1, unit, &buffer).unwrap();
+        assert_eq!(
+            control.try_fault(token(1), Fault::LandedStatus(status)),
+            Ok(()),
+            "{status:?}"
+        );
+        control.tick(u32::MAX);
+        assert_eq!(
+            control.device(0, 2 * UNIT as usize),
+            [vec![0xE7; UNIT as usize], vec![0; UNIT as usize]].concat(),
+            "{status:?}: the write's range holds all new bytes and the next unit its preimage"
+        );
+        assert_eq!(
+            pick(&mut disk, 1).0,
+            [Completion {
+                token: token(1),
+                status
+            }],
+            "the write posts the fault's status"
+        );
+        control.set_quiesce(QuiesceMode::Reset);
+        assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    }
+}
+
+/// Admission refuses a landed status whose status classifies as success for the write's length, `Success`, in
+/// either status form, on a range the profile qualifies and on a factless device alike, and refuses the fault
+/// `Operation` on a read. A refusal leaves the device as it was, and each refused command completes ordinarily.
+#[test]
+fn a_landed_status_is_refused_with_a_status_that_classifies_as_success_and_on_a_read() {
+    let arena = arena();
+    let successes = [DeviceStatus::Nvme(0), DeviceStatus::Kernel(UNIT as i32)];
+    let unit = DeviceRange::new(0, UNIT).unwrap();
+    for facts in [Some(ebs_facts(EBS)), None] {
+        let (mut disk, control) = match facts {
+            Some(facts) => attached(&media(CAPACITY), facts),
+            None => sim(config(Mode::Direct)),
+        };
+        let (write, read) = (
+            arena.acquire(PoolKind::ReceiveWrite).unwrap(),
+            arena.acquire(PoolKind::ReadResponse).unwrap(),
+        );
+        submit(&mut disk, Operation::Write, 1, unit, &write).unwrap();
+        submit(&mut disk, Operation::Read, 2, unit, &read).unwrap();
+        let (draw, events) = (control.peek_rng(), control.events());
+        for status in successes {
+            assert_eq!(status.classify(UNIT), Classification::Success);
+            assert_eq!(
+                control.try_fault(token(1), Fault::LandedStatus(status)),
+                refused(ScriptReason::Success(token(1))),
+                "{status:?}"
+            );
+        }
+        assert_eq!(
+            control.try_fault(token(2), Fault::LandedStatus(DeviceStatus::Nvme(0x0004))),
+            refused(ScriptReason::Operation(token(2)))
+        );
+        assert_eq!(
+            control.peek_rng(),
+            draw,
+            "a refusal leaves the device's generator"
+        );
+        assert_eq!(control.events(), events, "a refusal logs nothing");
+        assert_eq!(control.device(0, UNIT as usize), vec![0; UNIT as usize]);
+        control.tick(u32::MAX);
+        let mut picked = pick(&mut disk, 2).0;
+        picked.sort_by_key(|completion| completion.token.raw());
+        assert_eq!(
+            picked
+                .iter()
+                .map(|completion| (completion.token, completion.status.classify(UNIT)))
+                .collect::<Vec<_>>(),
+            [1, 2].map(|raw| (token(raw), Classification::Success)),
+            "each refused command carries no fault and completes with success"
+        );
+        assert!(
+            control.device(0, UNIT as usize) == write.bytes()[..UNIT as usize],
+            "the refused write executes whole"
+        );
+        drop((write, read));
+    }
+}
+
+/// Beside the landed status a qualified write refuses a torn and a short landing by name, as it did: the landing
+/// rule allows all old or all new bytes behind an error status and no part of the write. The same command then
+/// admits the landed status, which is its one fault and lands the write whole behind its failure.
+#[test]
+fn a_torn_or_short_landing_on_a_qualified_write_stays_refused_beside_the_landed_status() {
+    let arena = arena();
+    let (mut disk, control) = attached(&media(CAPACITY), ebs_facts(EBS));
+    let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    buffer.bytes_mut().fill(0xE7);
+    let unit = DeviceRange::new(0, UNIT).unwrap();
+    submit(&mut disk, Operation::Write, 1, unit, &buffer).unwrap();
+    for fault in [Fault::TornWrite { sectors: 8 }, Fault::Short { units: 1 }] {
+        assert_eq!(
+            control.try_fault(token(1), fault),
+            refused(ScriptReason::Qualified(token(1))),
+            "{fault:?}"
+        );
+    }
+    let failure = DeviceStatus::Nvme(0x0004);
+    assert_eq!(
+        control.try_fault(token(1), Fault::LandedStatus(failure)),
+        Ok(())
+    );
+    assert_eq!(
+        control.try_fault(token(1), Fault::TornWrite { sectors: 8 }),
+        refused(ScriptReason::Faulted(token(1))),
+        "the landed status is the command's one fault"
+    );
+    assert_eq!(control.device(0, UNIT as usize), vec![0; UNIT as usize]);
+    control.tick(u32::MAX);
+    assert_eq!(control.device(0, UNIT as usize), vec![0xE7; UNIT as usize]);
+    assert_eq!(
+        pick(&mut disk, 1).0,
+        [Completion {
+            token: token(1),
+            status: failure
+        }]
+    );
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
 }
 
 /// How the predecessor's device moves while the contract's first half runs.
