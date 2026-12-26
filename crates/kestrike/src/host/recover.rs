@@ -579,7 +579,7 @@ where
                     bumped = refused.flip.map_or(restarts, |flip| flip.attempts > 0);
                     let class = RecoveryRefusal::from(&refused);
                     let cause = Cause::Fresh(refused.check.clone());
-                    let exit = fresh_exit(&refused, inputs.holder().volume);
+                    let exit = fresh_exit(&refused, inputs.shard(), inputs.holder().volume);
                     (exit, Some((class, cause)))
                 })
         }),
@@ -1643,8 +1643,8 @@ fn split(refused: &restart::Refused) -> Exit {
 /// - a failed record read and a step-1 record of the restart rerun as `Rerun(Records)`;
 /// - the coverage refusals that recur on every rerun park as `Refused`. A `PageCap` refusal in the pre-bump record
 ///   checks parks as `Refused`.
-pub(super) fn fresh_exit(refused: &fresh::Refused, volume: VolumeId) -> Exit {
-    if let Some(retirement) = refused.retirement(volume) {
+pub(super) fn fresh_exit(refused: &fresh::Refused, shard: Shard, volume: VolumeId) -> Exit {
+    if let Some(retirement) = refused.retirement(shard, volume) {
         return Exit::Retire(retirement.target);
     }
     fresh_class(&refused.check, &refused.check)

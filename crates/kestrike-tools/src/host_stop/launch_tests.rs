@@ -1325,22 +1325,25 @@ fn the_pause_between_turns_stays_within_a_slice() {
     assert!(gone(child));
 }
 
-/// The child sleeps one second with both pipes open, and the thread that calls `output` uses under
-/// 100 ms of processor time over the whole call; a wait that blocks between its turns uses about
-/// 1 ms. The reading is the calling thread's processor time, which excludes its waits for a
+/// The child sleeps ten seconds with both pipes open, and the thread that calls `output` uses under
+/// one second of processor time over the whole call; a wait that blocks between its turns uses
+/// about 1 ms. The reading is the calling thread's processor time, which excludes its waits for a
 /// processor. A wait whose block returns at once runs whenever the host gives its thread a processor
-/// in that second, and the assertion fails once that comes to 100 ms. The cut of 60 s ends a wait
-/// that misses the reply, and the case then fails at its result.
+/// in those ten seconds, and the assertion fails once that comes to a tenth of them. The call also
+/// starts the child and two reader threads, and beside other cases a call whose wait blocks has
+/// cost its thread 113 ms, so the child sleeps ten seconds and the tenth is a second: it stands
+/// clear of such a start, where the tenth of a one-second sleep did not. The cut of 60 s ends a
+/// wait that misses the reply, and the case then fails at its result.
 #[test]
 fn output_blocks_between_the_turns_of_its_wait() {
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
     let mut command = Command::new("/bin/sleep");
-    command.arg("1").stdin(Stdio::null());
+    command.arg("10").stdin(Stdio::null());
     let cut = Duration::from_secs(60);
-    let (ended, spent) = with_cpu_time(|| output(&mut record, command, &["sleep", "1"], cut));
+    let (ended, spent) = with_cpu_time(|| output(&mut record, command, &["sleep", "10"], cut));
     assert_eq!(ended, Ok(String::new()));
-    assert!(spent < Duration::from_millis(100), "{spent:?}");
+    assert!(spent < Duration::from_secs(1), "{spent:?}");
 }
 
 #[test]

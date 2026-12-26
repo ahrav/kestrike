@@ -1422,15 +1422,24 @@ when the step's test selection or the nightly pin changes.
   this measurement and on the declaration's review. A heavy harness left at
   weight 1 shows as a memory-high event or a kill in its batch when the
   changed profile runs under the runner's limits. A profile of one batch
-  writes `kani.argv`, `kani.txt`, `kani.exit` and `kani.end`; a profile of
-  several writes `kani-N.argv`, `kani-N.txt`, `kani-N.exit` and `kani-N.end`
-  for batch N. The tool `lane-supervise` writes the end file, which states
+  writes `kani.argv`, `kani.txt`, `kani.exit`, `kani.end` and `kani.d`; a
+  profile of several writes `kani-N.argv`, `kani-N.txt`, `kani-N.exit`,
+  `kani-N.end` and `kani-N.d` for batch N. The `.d` file is the dependency
+  record Cargo wrote beside the library of the batch's build, and
+  `kani-list.d` is that record of the listing's build
+  ([The Kani judge](tools.md#the-kani-judge)). Under an exclusive lock on
+  its target directory, which `kani-compare` takes as well, the lane removes
+  the builds of earlier runs from that directory ahead of provisioning, and
+  it removes the
+  record ahead of each batch, so a batch whose build does
+  not finish writes no `.d` file. The tool `lane-supervise`
+  writes the end file, which states
   the batch's end apart from the exit the lane's wait returned. Behind an
   exit of 137 the lane starts `lane-read killed` on that file, which prints
   what the file states: a file that holds `exit 137` or `signal 9` states
   the batch's end, and an empty or cut file states none
   ([The tool lane-supervise](tools.md#the-tool-lane-supervise)). The judge
-  reads the other three files. The
+  reads the other four files. The
   lane writes `kani-run.json` as the batches run, and
   the tool `judge-kani` credits the profile only when every batch credits
   on its own against that record. A change that adds a Kani harness
@@ -1443,11 +1452,15 @@ when the step's test selection or the nightly pin changes.
   starts, and then runs `bash scripts/tool.sh judge-kani compare`. The judge
   checks the run without the argument first, and compares the two runs'
   exports only where both records pass. The
-  harness meets the comparison when every check reported under the argument
+  harness meets the comparison when both exports give it the status
+  `Success`, every check reported under the argument
   appears without it with the same function, category, description, place
   and status, the only checks missing under the argument are unwinding
   assertions that succeeded without it, and the covers, their statuses and
-  the unreachable count are the same. The change then lists the harness in
+  the unreachable count are the same. Checks that are equal in function,
+  category, description, place and status are compared by their count in
+  each export, so a check reported twice under the argument and once
+  without it counts as one check added. The change then lists the harness in
   `compared` of `verification/kani/expected.json`, or in `argument_only`
   with the figures of a run without the argument that ran out of memory or
   time. The judge refuses a declared harness that is in neither list or in
@@ -1708,7 +1721,17 @@ when the step's test selection or the nightly pin changes.
   envelope writer takes that copy, so a reference replaced during a run
   changes no field of that run's `pins.txt` or envelope. The evidence
   directory holds no copy of the reference, and a refusal names the
-  provisioned path. Its member
+  provisioned path. The lane removes thirteen files of an earlier attempt
+  from the evidence directory at its start, `envelope.txt` among them. An
+  inputs file or a reference at one of those files, by its name or through
+  a symbolic link on the way to its target, ends the lane ahead of that
+  removal (the word `provisioned-apart` of the tool `lane-read`), and the
+  file stays in place; the script's own start has by then removed
+  `report.json` and `failure.txt`, so a file at either name reads as
+  missing. Where a start of `provisioned-apart` ends with another status
+  than 0 or 1, the lane removes the thirteen files and then fails with a
+  sentence that names the status. A start of `artifact-rows` that ends so
+  fails the lane with such a sentence, in place of a refusal's. Its member
   `archives_sha256` is a JSON string of 64 lowercase hexadecimal digits: the
   SHA-256 of the bytes of the `native-archive-rows.txt` that a successful
   `crates/spdk-sys/native/install.sh measure` wrote into its DIR. The file
@@ -1739,7 +1762,13 @@ when the step's test selection or the nightly pin changes.
   together and, ahead of every other read, refuses a file whose SHA-256
   differs from that digest or that holds a line off the form of an
   `Archive: ` row. For the ASan lane the writer writes the file's SHA-256; a
-  run without the options writes an envelope without the member. For the
+  run without the options writes an envelope without the member. Ahead of
+  its envelope the ASan lane starts the word `measured-rows` of the tool
+  `lane-read` on the `native-archive-rows.txt` it measured and the SHA-256
+  it took of the rows that `measure` printed, ends before any build where
+  the word refuses the file, and appends the word's line,
+  `- measured archives_sha256 <digest>: the SHA-256 of the install's archive rows`,
+  to its `pins.txt`. For the
   QEMU lane the writer requires the options where the reference holds
   `archives_sha256` and writes the reference's
   member once it equals the file's SHA-256. For a reference without the
@@ -1761,7 +1790,17 @@ when the step's test selection or the nightly pin changes.
   refused as `unqualified`, a QEMU receipt with two such lines among them.
   An envelope without the member is named unprotected in the second and
   third states: the credit's report carries the member `unprotected` and
-  its summary a line of the same words. The provisioned initrd holds the guest's init as
+  its summary a line of the same words. For the ASan lane the verifier
+  reads the lines of `tool.provenance` that start with
+  `- measured archives_sha256 `. An ASan receipt with one such line is
+  credited only where its envelope holds the member and the line is the
+  lane's line of that digest, so a rows file and an envelope's digest that
+  are replaced together behind the lane's line are refused as `unqualified`;
+  a receipt with two such lines is refused as well. An ASan receipt without
+  such a line, as each one written before the lane wrote the line, keeps
+  the reading of the first and third states. The envelope writer and the
+  word `artifact-rows` each read the artifact reference as a regular file
+  of at most 2^30 bytes. The provisioned initrd holds the guest's init as
   `/init`, and the lane appends the library test executable at
   `usr/lib/kestrike/kestrike-tests`. The guest's init receives the
   `KESTRIKE_GUEST_*` inputs and the case's exact ID
@@ -2924,8 +2963,30 @@ of other keys than the five it takes. Like `check`, it needs the
 pinned Rust toolchain. It reads the record, the pinned files and the committed
 evidence from the tree it runs in, so it runs in
 a git checkout of the inputs' `revision` and refuses a checkout at another
-commit or with a tracked file that differs from that commit. Untracked files,
-such as the inputs, the evidence and the receipt, are admitted. It runs by
+commit or with a tracked file that differs from that commit; it asks Git for
+that comparison with the clone's file monitor (`core.fsmonitor`) and its
+replace refs off. It also holds
+the bytes it reads to the revision's stored objects, whatever Git reports of
+the checkout. For each file that its own readers and the registry check's
+reader read below the checkout's top, it takes Git's blob ID of the bytes
+that read returned and compares it with the ID the revision's tree names at
+that path, listed with replace refs off. A read counts as below the top by
+the file's resolved name where its path holds a `..` component or reaches
+the checkout through a link above it. It refuses, with exit 2, a path
+whose ID differs, a path the revision stores as a link or a submodule, a
+path the index holds and the revision does not, and an optional pinned file
+or the runbook README that its read found absent and the revision stores;
+the line names the path, the ID read and what the revision stores. It makes
+the comparison once behind the checkout's check, ahead of the lanes and the
+rerun, and once more behind the judgment. A filter of the clone's
+`.git/info/attributes`, a line-end conversion of the clone and a file that
+holds other bytes only while it is read each end the run so.
+Untracked files,
+such as the inputs, the evidence and the receipt, are admitted, and so is an
+untracked Rust source below a crate that the sizing worksheet's scan reads. The programs
+`judge` starts read their files themselves, outside this comparison: Git, the
+source lister, `verify-receipts` and the rerun of the game-day judge with its
+build. It runs by
 hand in the readiness review, outside CI,
 because its inputs are the release's receipts, which the review collects and
 the repository does not hold. The receipt is a recommendation, and its reader
@@ -7273,17 +7334,25 @@ a disk-backed `target/`. The run builds for the host target. The result line
 names the host's architecture and checks neither the CPU features nor the
 build target.
 
-On 2026-11-20, on an `aarch64-r8gb-4xlarge-ebs` host (r8gb.4xlarge, 16 vCPUs)
-with light concurrent use, the run over merge `63b9da21b` took 16 minutes for
-11 mutants of one function: a 163-second baseline build and an 11-second test
-pass, then 53 to 66 seconds of rebuild and 11 seconds of tests per mutant. One
-of the 11 ran to the 55-second test timeout the tool derived from the
-baseline, so each timeout costs about 44 seconds more than a mutant whose
-tests finished in 11 seconds.
+On 2026-12-26, on an r8gb.8xlarge host (32 vCPUs, Graviton4) with nothing
+beside the run, one run of `--shard 0/16` over the range from `7c218666b8b9`
+to `05235c6d71c8` took 57 minutes for 6 mutants of one file,
+`failover/zone_loop/actuate.rs`: a 303-second baseline build and a 687-second
+test pass, then 76 to 149 seconds of rebuild and 246 to 320 seconds of tests
+per mutant. All six were caught in `failover_unit`, behind the passes of the
+library's target (122 seconds) and of `cell_unit` (123 seconds). A missed
+mutant runs the whole pass, of which `net_unit` took 360 seconds. The tool
+derived a test timeout of 3,435 seconds from the baseline, five times its
+test pass, so a mutant that hangs costs 57 minutes.
 Rebuild time depends on the file a mutant changes. As a planning figure from
-that run, the default limit of 40 mutants takes 46 to 54 minutes, plus the
-cost of each timeout. The build directory held 6.6 to 6.9 GB on disk after
-such runs; plan for about 7 GB.
+this run, a caught mutant takes 5 to 8 minutes and a missed one 13 to 14, so
+the default limit of 40 mutants takes 4 to 10 hours behind the baseline's 17
+minutes, plus the cost of each timeout. The build directory held 37 GB on
+disk after the run; plan for 40 GB. These figures grow with the crate's unit
+tests: the run of 2026-11-20 on a 16-vCPU host of the same family read an
+11-second test pass and 7 GB. A first run with `--tests=ARGS` on the changed
+module's cases is a triage run, and the run a pull request cites is the
+default one.
 
 The run is optional. A reviewer asks for one when a change claims new test
 coverage or edits a guard. No check enforces the rules below, and the report
@@ -7295,9 +7364,31 @@ A pull request that cites a report gives its `report.json` path and its result
 line, which reads `on aarch64` and ends `complete`. A report that lists no
 mutant prints `mutants: 0 listed` in place of the result line; the pull
 request cites that line and the report's `base` and `head` commit ids,
-`machine` (`aarch64`), `shard` (K and N, or `null` for an unsharded run) and
-`complete` (`true`). Such a report holds no survivor and
-shows that no test ran. The pull request gives each survivor exactly one
+`machine` (`aarch64`), `shard` (K and N, or `null` for an unsharded run),
+`diff_files` and `complete` (`true`). Such a report holds no survivor and
+shows that no test ran. `diff_files` is the count of files that the range's
+patch names under `crates/kestrike/src`, and the run states that count on
+standard error behind the line. Five cases print the line:
+
+1. the range changes no file under `crates/kestrike/src`: the count is 0;
+2. the base and the head are one commit: the count is 0;
+3. the change stands in the working tree and in no commit: the run judges
+   the head commit, so the count is that of the committed range. Where the
+   head is the checkout's `HEAD` and the working tree differs from it under
+   `crates/kestrike/src`, the run says so on standard error at its start;
+4. every changed file is one that `.cargo/mutants.toml` leaves out: the count
+   is above 0. Its `exclude_globs` name the test, oracle and simulation
+   files, the modules `bind`, `native`, `soak`, `storage/device/spdk` and
+   `bin`, and the files compiled only under a gate, each with its reason
+   there;
+5. the changed lines hold no code the tool mutates: the count is above 0.
+
+A count of 0 is case 1, 2 or 3, and the line at the start names case 3. The
+tool does not tell case 4 from case 5, or either from a shard whose slice is
+empty: for a count above 0, read the changed files against `exclude_globs`.
+A report of case 4 shows that the run's scope leaves the change out and
+nothing about the change's tests, so a pull request that cites one names the
+excluded module. The pull request gives each survivor exactly one
 class, with what the class cites, and lists each timeout, which `report.json`
 records with `"outcome": "timeout"`, without a class:
 
