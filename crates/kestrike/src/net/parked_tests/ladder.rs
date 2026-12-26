@@ -106,10 +106,16 @@ fn run(wait_us: u64, until_us: u64, frames: Frames, watch_second: bool) -> Run {
         }
         client.tick(now);
         client.check_timers();
+        let started = frames.iter().any(|(at, session, header)| {
+            let named = (header.kind, header.request) == (Kind::Start, wire);
+            *at <= now && *session == SESSION && named
+        });
+        let resent = if started { Kind::Ack } else { Kind::Get };
         client.poll(now, 8, |ask| {
             // The watched GET's first frame leaves at 0, so each later GET or ACK is sent again.
             let again = matches!(ask.header.kind, Kind::Get | Kind::Ack) && now > 0;
             if again && ask.header.request == wire {
+                assert_eq!(ask.header.kind, resent, "the frame sent again at {now}");
                 sent.push(now);
             }
             true
