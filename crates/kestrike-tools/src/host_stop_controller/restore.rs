@@ -15,10 +15,10 @@ use super::context::{Stream, beside, seconds};
 use super::controller::{Controller, window};
 use super::fault::Halt;
 use super::run::TOOL;
-use crate::gameday::{Evidence, must_be_sealed, read_evidence};
+use crate::gameday::{Evidence, must_be_sealed, parsed, read_evidence};
 use crate::host_stop::{
     Files, Number, Request, SKEW_SECONDS, Seam, check_reviewed, check_reviewed_loaded,
-    check_stopped, check_stopped_loaded, instance_id, launch_time, read_json,
+    check_stopped, check_stopped_loaded, instance_id, launch_time, read_bytes, read_json,
 };
 use crate::json::{Object, Value};
 use crate::python::{repr, repr_float};
@@ -68,8 +68,8 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let (root, injection) = self.evidence_dirs(evidence, "no stop to restore from")?;
         let limit = self.cx.file_limit;
         let what = Text::from("injection/stop.json");
-        let stop = read_json(&beside(&injection, "stop.json"), &what, limit)?;
-        let stop = Request::checked(&stop, &what)?;
+        let stop_read = read_bytes(&beside(&injection, "stop.json"), &what, limit)?;
+        let stop = Request::checked(&parsed(&stop_read, &what)?, &what)?;
         if self.stands_in(&injection, "restoration.json")? {
             return Err(refused(
                 "injection/restoration.json exists: the restoration is written once",
@@ -109,6 +109,13 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let steps = self.gd2.steps();
         let (stopped_at, review) = match &sealed {
             Some(loaded) => {
+                if loaded.mark("injection/stop.json") != Some(stop_read.as_slice()) {
+                    return Err(refused(
+                        "the sealed evidence holds other bytes for injection/stop.json than \
+                         restore read before it took the lock, or holds none, so the request \
+                         restore checked is not the sealed one; run restore again",
+                    ));
+                }
                 let stopped = loaded.mark("injection/stopped.json");
                 let abort = loaded.mark("injection/abort.json");
                 if stopped.is_none() && abort.is_none() {
