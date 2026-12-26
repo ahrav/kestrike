@@ -166,11 +166,18 @@ impl Moved {
         ])
     }
 
-    fn history(&self, campaign: &str, finding: &str) -> Result<u64, String> {
-        let (key, _) = self.retirable(campaign)?;
+    /// Both forms of `retire` list a root through `listing`, so each
+    /// listing follows the cursor check of [`snapshot::confirmed`].
+    fn listing(&self, key: &str) -> Result<(Vec<u8>, Value), String> {
         let dir = state::roots(&self.dir).join(key);
         let program = build::campaign(&self.dir, &self.build);
-        let (_, listing) = snapshot::listing(&program, &dir, 0, Halt::OnStop)?;
+        let confirmed = snapshot::confirmed(&dir)?;
+        snapshot::listing(&program, &dir, confirmed, Halt::OnStop)
+    }
+
+    fn history(&self, campaign: &str, finding: &str) -> Result<u64, String> {
+        let (key, _) = self.retirable(campaign)?;
+        let (_, listing) = self.listing(key)?;
         let (rows, _) = snapshot::arrays(&listing)
             .ok_or("campaign findings printed no findings and release_blockers arrays")?;
         let mut held = rows.iter().filter(|row| row["id"] == finding);
@@ -191,14 +198,12 @@ impl Moved {
 /// including a root whose confirmed count or listing fails: that row
 /// carries the error in the listing's place and clears the flag.
 fn listed(moved: &Moved, bound: u64) -> (Value, bool) {
-    let program = build::campaign(&moved.dir, &moved.build);
     let mut complete = true;
     let mut held: u64 = 0;
     let roots: Vec<Value> = moved
         .roots()
         .into_iter()
         .map(|(campaign, root)| {
-            let dir = state::roots(&moved.dir).join(campaign);
             let past = |held: u64, phrase: &str| {
                 format!(
                     "the listings of this call hold {held} bytes {phrase}, past their total of \
@@ -213,8 +218,7 @@ fn listed(moved: &Moved, bound: u64) -> (Value, bool) {
                         Ok(())
                     }
                 })
-                .and_then(|()| snapshot::confirmed(&dir))
-                .and_then(|confirmed| snapshot::listing(&program, &dir, confirmed, Halt::OnStop))
+                .and_then(|()| moved.listing(campaign))
                 .and_then(|(bytes, listing)| {
                     held = held.saturating_add(bytes.len() as u64);
                     if held > bound {

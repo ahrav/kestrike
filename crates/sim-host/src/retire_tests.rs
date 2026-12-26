@@ -1240,6 +1240,40 @@ fn the_second_form_refuses_a_confirm_state_behind_a_link_or_open_to_other_writer
 }
 
 #[test]
+fn a_cursor_that_its_group_can_write_is_refused_by_both_forms_and_starts_no_child() {
+    let fixture = Fixture::new("retire-cursor", "echo 'the disposition'");
+    let campaign = key('1', INSTANCE);
+    fixture.record(
+        Some(&fixture.copy),
+        None,
+        &[root('1', INSTANCE, &fixture.build)],
+    );
+    let state = fixture.confirm_state(&campaign);
+    let cursor = state.parent().expect("confirm").join("confirmed");
+    crate::file::replace(&cursor, b"1").expect("the cursor");
+    shared(&cursor, 0o620);
+    let refusal = format!(
+        "{} is writable by its group or other users",
+        cursor.display()
+    );
+    let (ended, out, _) = fixture.run(None);
+    assert_eq!(ended, Ok(EXIT_UNLISTED));
+    let document: Value = serde_json::from_str(&out).expect("the document parses");
+    assert_eq!(document["roots"][0]["error"], json!(refusal));
+    let (ended, out, err) = fixture.run(Some((&campaign, "f1")));
+    assert_eq!(
+        (ended, out.as_str(), err.as_str()),
+        (Err(refusal), "", ""),
+        "the second form disposes a finding of a root that the first form refuses"
+    );
+    assert_eq!(fixture.started(), Vec::<String>::new());
+    shared(&cursor, 0o600);
+    let (ended, out, _) = fixture.run(Some((&campaign, "f1")));
+    assert_eq!((ended, out.as_str()), (Ok(0), "the disposition\n"));
+    fixture.remove();
+}
+
+#[test]
 fn a_binary_that_fails_its_digest_is_named_ahead_of_a_missing_state_json() {
     let fixture = Fixture::new("retire-order-digest", NO_FINDINGS);
     let program = build::campaign(&fixture.state, &fixture.build);
