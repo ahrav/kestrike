@@ -1081,7 +1081,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (Verdict::Wait(Reason::Unlisted), None)
             }
             Err(ReconcileError::RowMismatch) => {
-                self.clean.remove(&(shard, volume, seq));
+                budget.return_write();
                 (self.mismatched(), None)
             }
             Err(error) => (self.failed(error), None),

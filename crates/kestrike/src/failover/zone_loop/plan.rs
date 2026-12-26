@@ -2717,10 +2717,15 @@ impl<'a> Zone<'a> {
         let volume = &records.active;
         let shard = record.shard;
         let peers = &self.peers;
-        let (mut steps, mut held) = (Vec::new(), Vec::new());
+        let (mut steps, mut held, mut doubted) = (Vec::new(), Vec::new(), Vec::new());
         if foreign(volume, shard) {
             return steps;
         }
+        let misstated = |host: Host, stated: &[Peer]| {
+            let listing = self.view.listing(record.active);
+            reconcile::fence_waits(volume, record.owner, host)
+                && listing.is_some_and(|ids| reconcile::fence_misstated(volume, peers, ids, stated))
+        };
         let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
         for host in hosts.into_iter().filter(|&host| reclaimable(record, host)) {
             let (stated, last) = (self.stated.rows(), self.stated.last());
@@ -2742,11 +2747,15 @@ impl<'a> Zone<'a> {
             match self.shows(records, instance) {
                 Some(true) if stated_hold => held.push(Step::Detach { shard, host }),
                 Some(true) => steps.push(Step::Detach { shard, host }),
+                Some(false) if misstated(host, stated) => {
+                    doubted.push(Step::ReleaseAttach { shard, host });
+                }
                 Some(false) => steps.push(Step::ReleaseAttach { shard, host }),
                 None => {}
             }
         }
         self.refused.extend(held);
+        self.mismatched.extend(doubted);
         steps
     }
 

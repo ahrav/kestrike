@@ -1857,7 +1857,17 @@ fn a_gone_mark_the_fence_waits_for_counts_no_listed_instance_by_a_row_that_a_fre
         ),
     ];
     let gate = StandbyGate::qualified();
-    for (what, stated, expected) in cases {
+    let shown = [
+        [true, true, true],
+        [true, false, false],
+        [false, true, false],
+        [false, false, true],
+    ];
+    let pairs = cases
+        .iter()
+        .flat_map(|case| shown.map(|shown| (*case, shown)));
+    for ((what, stated, expected), shown) in pairs {
+        let what = format!("{what}, shown in {shown:?}");
         let store = world_with_b();
         rewrite_volume(&store, |volume| {
             for entry in &mut volume.events {
@@ -1880,8 +1890,13 @@ fn a_gone_mark_the_fence_waits_for_counts_no_listed_instance_by_a_row_that_a_fre
         let ended = steps.detachable(&record, record.active, b, &rows, &[]);
         let ended = ended.unwrap();
         let before = volume_now(&store);
-        let listings = settled.map(|(at, instances)| Listing { at, instances });
-        let newest = || Ok(listed.clone());
+        let rows_at = |at: usize| match shown[at] {
+            true => &listed[..],
+            false => &[][..],
+        };
+        let listings = [(15, rows_at(0)), (20, rows_at(1))];
+        let listings = listings.map(|(at, instances)| Listing { at, instances });
+        let newest = || Ok(rows_at(2).to_vec());
         let released = steps.release_attach(
             &gate, &record, &ended, &listings, SETTLE, &rows, stated, newest,
         );

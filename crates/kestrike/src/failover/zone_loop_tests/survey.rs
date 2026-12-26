@@ -4658,6 +4658,49 @@ fn a_full_volume_ends_the_unbound_attach_of_a_successor_that_failed_its_slot() {
 }
 
 #[test]
+fn a_gone_mark_the_fence_waits_for_is_held_out_of_the_steps_under_a_contradicting_statement() {
+    let mut active = volume_record();
+    live_attach(&mut active, 13, true);
+    live_attach(&mut active, 12, false);
+    for event in &mut active.events {
+        match event.host.get() {
+            13 => event.instance = None,
+            12 => event.kind = EventKind::Ended,
+            _ => (event.kind, event.instance) = (EventKind::Ended, Some(instance(OWNER))),
+        }
+    }
+    active.push(EventKind::Detach, host(OWNER), ERA).unwrap();
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(13), active)]);
+    scene.volumes = vec![listed(volume(1), &[13])];
+    let volume = &scene.shards[0].active;
+    assert!(volume.deposed(host(OWNER)).is_some());
+    assert!(crate::failover::reconcile::fence_waits(
+        volume,
+        host(OWNER),
+        host(12)
+    ));
+    let release = Step::ReleaseAttach {
+        shard: shard(1),
+        host: host(12),
+    };
+    let (bounds, none) = (bounds_with(|_| {}), BTreeSet::new());
+    let plain = plan_silent_under(&scene, &bounds, &none, &[]);
+    assert!(plain.steps.contains(&release), "{:?}", plain.steps);
+    assert_eq!(plain.mismatched, []);
+
+    let mut restated = scene.observation();
+    let view = restated.zone.as_mut().ok().unwrap();
+    let standby = view
+        .hosts
+        .iter_mut()
+        .find(|view| view.entry.host == host(13));
+    standby.unwrap().stated = Some(instance(99));
+    let held = plan_silent_of(&scene, &restated, &bounds, &none, &[], &Moves::NONE);
+    assert!(!held.steps.contains(&release), "{:?}", held.steps);
+    assert!(held.mismatched.contains(&release), "{:?}", held.mismatched);
+}
+
+#[test]
 fn a_slot_whose_host_waits_stands_through_a_withheld_designation_and_fails_a_bound_behind_its_entry()
  {
     let displaced = lineage(&[(host(12), c_pair())]);
