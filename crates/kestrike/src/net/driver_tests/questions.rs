@@ -5,7 +5,7 @@
 use crate::failover::route::HighWater;
 use crate::net::RETRY_DOUBLINGS;
 use crate::net::driver::{Outcome, Request, SessionPolicy, Taken};
-use crate::net::frame::Kind;
+use crate::net::frame::{Kind, Status};
 use crate::net::owner_tests::{client_config, key, payload};
 use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 
@@ -458,15 +458,23 @@ fn a_client_whose_owner_stays_away_asks_once_an_interval_through_one_ladder_and_
         let admitted = scene.turn;
         let mut waits = get(&mut scene);
         let (mut asked_at, mut ended_at) = (Vec::new(), None);
+        let (mut named, mut returned, mut own_time_at) = (Vec::new(), None, Vec::new());
+        let mut ends = Vec::new();
         for _ in 0..20_000 {
-            let asked = scene.driver.questions();
-            scene.round();
+            let (asked, now) = (scene.driver.questions(), scene.now());
+            let next = scene.round();
             if scene.driver.questions() > asked {
                 asked_at.push(scene.turn - 1 - admitted);
+                named.push(returned == Some(now));
             }
+            if ended_at.is_some() && next.is_some_and(|next| next <= now) {
+                own_time_at.push(now);
+            }
+            returned = next;
             if let Taken::Done(terminal) = scene.take(waits) {
                 assert_eq!(terminal.endpoint, None);
                 ended_at.get_or_insert(scene.turn - 1 - admitted);
+                ends.push(now);
                 waits = get(&mut scene);
             }
         }
@@ -479,6 +487,19 @@ fn a_client_whose_owner_stays_away_asks_once_an_interval_through_one_ladder_and_
             (asked_at.len(), asked_at),
             (29, spaced),
             "one question an interval while the first get waits, and none behind its silence"
+        );
+        assert_eq!(
+            named, [true; 29],
+            "the turn ahead of each question returns that question's time"
+        );
+        let worked = |at: &u64| {
+            let opened = scene.hellos.contains(at) || scene.hellos.contains(&(at + ROUND_US));
+            opened || ends.contains(&(at - ROUND_US))
+        };
+        assert!(
+            !own_time_at.is_empty() && own_time_at.iter().all(worked),
+            "behind the silence a turn returns its own time only where it opens or admits the next get: {own_time_at:?} beside the HELLOs at {:?} and the endings at {ends:?}",
+            scene.hellos
         );
     });
 }
@@ -521,5 +542,126 @@ fn a_get_that_waits_on_a_read_held_300_ms_asks_until_the_owner_s_first_answer_an
             "the get completes under the one session behind its five questions, at 9, 33, 57, 81 and 105 ms"
         );
         scene.drain();
+    });
+}
+
+fn a_get_at_an_owner_that_read_its_volume_retired() {
+    scene_of(0x0A64, slot_zero, &[], SHIPPED, 0, |mut scene| {
+        scene.open(1);
+        scene.observe();
+        serve(&mut scene, 1, false);
+        let row = scene.driver.peers().next().expect("one endpoint");
+        let session = row.session.active.expect("an active session");
+        scene.retire();
+        let hellos = scene.hellos.len();
+        let waits = get(&mut scene);
+        let ended = scene.end(waits, ask_after() + 2);
+        let waited = (ended.decided_us - ended.admitted_us.expect("admitted")) / ROUND_US;
+        let dark = HighWater::Dark {
+            generation: session.tenure.generation,
+            epoch: session.tenure.epoch,
+        };
+        assert_eq!(
+            (
+                ended.outcome,
+                ended.status,
+                ended.endpoint,
+                waited,
+                scene.driver.questions(),
+                scene.routes.route(session.shard),
+            ),
+            (
+                Outcome::Failed,
+                Some(Status::SessionMismatch),
+                None,
+                ask_after() + 1,
+                1,
+                Some(dark),
+            ),
+            "the first question's HOLDER names the volume retired, the route's generation darkens and the get ends by its session"
+        );
+        scene.round();
+        assert_eq!(
+            (scene.hellos.len(), scene.hellos.last()),
+            (hellos + 1, Some(&(ended.decided_us + ROUND_US))),
+            "the policy opens in the turn that ends the get"
+        );
+        rounds(&mut scene, 3_000);
+        assert_eq!(
+            (
+                scene.driver.session_generation(0),
+                scene.driver.questions(),
+                scene.routes.route(session.shard),
+            ),
+            (1, 1, Some(dark)),
+            "the deposed owner's READY binds no session under the dark route, and no request waits to ask"
+        );
+    });
+}
+
+#[test]
+fn a_holder_that_names_its_volume_retired_ends_the_session_s_get_and_the_policy_opens() {
+    a_get_at_an_owner_that_read_its_volume_retired();
+}
+
+#[test]
+#[should_panic(expected = "the operation ends within")]
+fn negative_control_with_no_question_a_get_at_an_owner_that_read_its_volume_retired_waits_on() {
+    let _planted = plant(Plant::NoQuestion);
+    a_get_at_an_owner_that_read_its_volume_retired();
+}
+
+#[test]
+fn gets_given_up_at_5_ms_one_behind_the_other_behind_a_power_cut_ask_nothing() {
+    scene_of(0x0A66, slot_zero, &[], SHIPPED, 0, |mut scene| {
+        scene.open(1);
+        scene.cut();
+        let hellos = scene.hellos.len();
+        for _ in 0..28 {
+            let waits = scene.submit(key(9), Request::Get, &[], 5_000);
+            assert_eq!(scene.end(waits, 52).outcome, Outcome::Expired);
+        }
+        assert_eq!(
+            (scene.driver.questions(), scene.hellos.len() - hellos),
+            (0, 0),
+            "28 gets of 5 ms each, 140 ms inside the silence floor, send no question and no HELLO"
+        );
+    });
+}
+
+#[test]
+fn a_put_alone_at_the_holder_opens_one_silence_floor_behind_its_admission() {
+    scene_of(0x0A65, slot_zero, &[], SHIPPED, 1, |mut scene| {
+        scene.open(1);
+        serve(&mut scene, 1, false);
+        let (put, bytes) = put_of(200_000, 7);
+        let out = scene.submit(key(8), put, &bytes, 2_000_000);
+        scene.cut();
+        let hellos = scene.hellos.len();
+        rounds(&mut scene, CUT.bring_up_rounds);
+        scene.launch();
+        rounds(&mut scene, VIEW);
+        scene.observe();
+        let unknown = scene.end(out, 2 * ask_every());
+        assert_eq!(
+            (unknown.outcome, unknown.endpoint, scene.driver.questions()),
+            (Outcome::Unknown, None, 2),
+            "the put ends at the HOLDER of the higher tenure"
+        );
+        let opens = unknown.admitted_us.expect("admitted") + SHIPPED.policy.silence_floor_us;
+        assert!(unknown.decided_us < opens, "the put ends inside the floor");
+        super::sessions::rounds_until(&mut scene, 2_000, |scene| scene.hellos.len() > hellos);
+        assert_eq!(
+            scene.hellos.last(),
+            Some(&(opens + ROUND_US)),
+            "with no further request the policy opens one silence floor behind the put's admission"
+        );
+        scene.open(2);
+        serve(&mut scene, 2, false);
+        assert_eq!(
+            scene.driver.questions(),
+            2,
+            "the HOLDER ended the questions"
+        );
     });
 }

@@ -30,7 +30,7 @@ use super::frame::{Kind, Status};
 use super::geometry::FRAGMENT_LEN;
 use super::link::{Delivery, Landed, LinkEnd, Net, TxRelease, network};
 use super::memory::{EndpointConfig, sources};
-use super::owner_tenure_tests::{drop_session_of, install_view_of};
+use super::owner_tenure_tests::{drop_session_of, install_retired_view_of, install_view_of};
 use super::owner_tests::{
     OWNER, PRINCIPALS, TestOwner, WIDE_OWNER, client_config, entries, key, payload, pool,
     sourced_client,
@@ -990,6 +990,11 @@ impl<'m> Scene<'_, 'm> {
     fn drop_session(&mut self) {
         let now = self.now();
         drop_session_of(self.owner.as_mut().expect("an owner stands"), now);
+    }
+
+    fn retire(&mut self) {
+        let now = self.now();
+        install_retired_view_of(self.owner.as_mut().expect("an owner stands"), now);
     }
 
     /// Drops every datagram toward the driver but the handshake's CHALLENGE and READY, so a request stays in flight while a session can still open.

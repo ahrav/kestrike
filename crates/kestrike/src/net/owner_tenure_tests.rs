@@ -325,6 +325,23 @@ pub(crate) fn install_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     );
 }
 
+pub(crate) fn install_retired_view_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    now_us: u64,
+) {
+    let token = owner.volume.serving_token().unwrap();
+    let record = shard_at(token, token.generation.get(), token.epoch.get() / 2);
+    let volume = volume_record("vol-0a", VolumeState::Retired);
+    let (shard_read, volume_read) = reads(Some(record), Some(volume));
+    owner.observe_shard_view(
+        VolumeId::new("vol-0a").unwrap(),
+        shard_read.as_ref(),
+        volume_read.as_ref(),
+        None,
+        now_us,
+    );
+}
+
 /// The owner clears every peer's active and pending sessions, then retires peer 0's requests at `now_us`.
 pub(crate) fn drop_session_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
