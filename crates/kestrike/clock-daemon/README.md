@@ -203,8 +203,8 @@ file's last change. At 50 ppm half of a contract of 10 ms is filled in less than
 chronyd polls more seldom reads trusted and too wide for a part of each interval: its fills store no
 deadline, and a start waits. Each source that chronyd can select therefore has `maxpoll` 6 or less; the
 network's own source at 169.254.169.123 polls at 4. A stock Amazon Linux 2023 host takes
-`pool time.aws.com iburst` beside it, with no `maxpoll`, and does not meet this until step 5 below has
-changed its sources.
+`pool time.aws.com iburst` beside it, with no `maxpoll`, and does not meet this until its sources are
+changed, as step 5 below states.
 
 This unit serves hosts whose chronyd follows the network. chronyd takes the hardware clock of the network
 card as free of error, and the daemon adds that clock's own error only where it is started with
