@@ -3777,9 +3777,9 @@ fn a_successor_whose_wait_runs_ahead_of_its_attachment_enrolls_behind_it_and_tak
 }
 
 #[test]
-fn control_a_successor_that_enrolls_with_no_device_reading_is_named_with_no_attachment_and_takes_nothing_over()
+fn a_successor_that_enrolls_with_no_device_reading_is_attached_ahead_of_its_designation_and_takes_its_shard_over()
  {
-    let [(first, h0), _] = hosts::RING;
+    let [(first, _), _] = hosts::RING;
     let ahead = owners::Ahead::unread(first as usize - 1);
     let report = run(&Config::held_ring(1));
     let enrolled = owners::Ahead::enrolled();
@@ -3795,36 +3795,35 @@ fn control_a_successor_that_enrolls_with_no_device_reading_is_named_with_no_atta
             "host {successor}'s pair commits while the double lists no attachment: {enrolled:?}"
         );
     };
-    assert!(round < named.round, "{round} {}", named.round);
-    let requested = report.recon.outcomes.iter().any(|outcome| {
-        matches!(outcome.step, Step::Attach { shard, host, .. }
-            if shard.get() == first && host.get() == successor)
-    });
-    assert!(!requested, "host {successor}'s attach is requested");
-    let last = last_records(&report)[first as usize - 1];
-    assert_eq!(
-        (last.owner.get(), last.standby.map(Host::get)),
-        (h0, Some(successor)),
-        "the record names the unattached host standby to the end of the run"
-    );
-    let attempts = (report.hosts.takeovers.iter()).filter(|attempt| attempt.shard == first);
-    let attempts: Vec<_> = attempts.collect();
-    let wrote =
-        |attempt: &&hosts::Attempt| attempt.consumed.is_some_and(|read| read.wrote.is_some());
+    let attach = |outcome: &&reconcile::Stepped| {
+        outcome.verdict == StepVerdict::Advance
+            && matches!(outcome.step, Step::Attach { shard, host, .. }
+                if shard.get() == first && host.get() == successor)
+    };
+    let requested = report.recon.outcomes.iter().find(attach);
+    let requested = requested.expect("the successor's attach request").round;
     assert!(
-        !attempts.is_empty()
-            && attempts
-                .iter()
-                .all(|attempt| attempt.host == successor && attempt.refused.is_some())
-            && !attempts.iter().any(wrote),
-        "{attempts:?}"
+        round < requested && requested < named.round,
+        "host {successor} enrolls in round {round} with no attachment listed, its attach is requested in round \
+         {requested} and it is named in round {}",
+        named.round
     );
-    assert_eq!(hosts::expected(&report), Verdict::Unrun(hosts::RING_MOVED));
-    assert_eq!(report.credit().rule(), Some(oracles::UNSETTLED));
-    let extra = "missing [] extra [\"fence-overdue\"]";
     assert_eq!(
-        report.alarms(),
-        Verdict::Fail(alarms::ALARM_SET, extra.to_owned())
+        report.credit(),
+        Verdict::Pass,
+        "{}",
+        report.lines().join("\n")
+    );
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    assert_eq!(report.alarms(), Verdict::Pass);
+    let mut acquired = (report.hosts.takeovers.iter())
+        .filter(|attempt| attempt.shard == first && attempt.refused.is_none());
+    let taken = acquired.next().expect("the shard's takeover");
+    assert!(
+        taken.host == successor && named.round < taken.round && taken.round <= hosts::RING_ROUNDS,
+        "host {} takes shard {first} over in round {}",
+        taken.host,
+        taken.round
     );
 }
 

@@ -1474,7 +1474,7 @@ mod runs {
         let failed = |tick: usize| {
             let shard = 2 - tick % 2;
             format!(
-                "kestrike-reconciler: tick {tick}: store: GetItem of shard#{shard} returned Unsent; 2 reads of this \
+                "kestrike-reconciler: tick {tick}: store: GetItem of shard#{shard} returned Unsent; 4 reads of this \
                  source failed in the tick"
             )
         };
