@@ -3,6 +3,7 @@
 //! resolve outside it.
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::plane::string;
@@ -249,6 +250,76 @@ fn written_in(directory: &Path, bytes: usize) -> String {
     let long = format!("/{steps}{}", &name[1..]);
     assert_eq!(long.len(), bytes);
     long
+}
+
+fn nested_to(top: &Path, bytes: usize) -> PathBuf {
+    let mut path = top.to_path_buf();
+    fs::create_dir(&path).expect("the top directory is made");
+    loop {
+        let left = bytes - path.as_os_str().len();
+        if left == 0 {
+            return path;
+        }
+        let name = if left == 202 {
+            100
+        } else {
+            (left - 1).min(200)
+        };
+        path.push("d".repeat(name));
+        fs::create_dir(&path).expect("the directory is made");
+    }
+}
+
+fn hops_to(from: &Path, deep: &Path) -> Option<PathBuf> {
+    let (mut at, mut short) = (from.to_path_buf(), from.to_path_buf());
+    while at != deep {
+        let mut hop = PathBuf::new();
+        for name in deep.strip_prefix(&at).expect("a directory below").iter() {
+            if hop.as_os_str().len() + name.len() >= 1000 {
+                break;
+            }
+            hop.push(name);
+        }
+        if !linked(&hop, &at.join("hop")) {
+            return None;
+        }
+        at.push(&hop);
+        short.push("hop");
+    }
+    Some(short)
+}
+
+#[test]
+fn an_operator_file_behind_a_link_whose_lookup_fails_for_its_length_is_refused_with_no_call() {
+    let mut case = Case::new("operator-long-link");
+    let deep = nested_to(&case.scratch.0.join("deep"), 4094);
+    let Some(short) = hops_to(&case.scratch.0, &deep) else {
+        return;
+    };
+    let kept = case.evidence.join("kept");
+    fs::create_dir(&kept).expect("the entry is made");
+    assert!(linked(&kept, &short.join("in")));
+    let error = fs::symlink_metadata(deep.join("in")).expect_err("a path of 4097 bytes");
+    assert_eq!(
+        error.raw_os_error(),
+        Some(libc::ENAMETOOLONG),
+        "premise: the lookup of the link by its resolved path fails for its length"
+    );
+    let snapshot = case.scratch.0.join("snapshot");
+    snapshot_at(&mut case, &snapshot);
+    let named = short.join("in/operator.json");
+    case.operator_at = Some(named.clone());
+    case.write_operator();
+    let entry = |path: &Path| {
+        let status = fs::metadata(path).expect("the system opens the path");
+        (status.dev(), status.ino())
+    };
+    assert_eq!(
+        entry(&named),
+        entry(&kept.join("operator.json")),
+        "premise: the system opens a file inside the evidence directory"
+    );
+    refused_with_no_call(&mut case, "the operator file cannot be resolved: ", "");
 }
 
 #[test]

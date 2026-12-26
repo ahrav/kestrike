@@ -16,7 +16,7 @@ use super::operator::abspath;
 use super::words::sentence;
 use crate::gameday::{Names, REQUEST, Refusal, Scalar, Schema, conform, layout, need, parsed};
 use crate::json::{Object, Value, line};
-use crate::paths::resolve;
+use crate::paths::{resolve, within};
 use crate::plants::files::strerror;
 use crate::python::hexdigest;
 use crate::text::Text;
@@ -445,6 +445,16 @@ fn resolved(path: &Path, what: &str) -> Result<PathBuf, Refusal> {
             " bytes, and the system opens a path of at most ",
             PATH_BYTES.to_string(),
             " bytes"
+        )));
+    }
+    // With `/` as its root, `within` refuses only a path it cannot follow.
+    if within(Path::new("/"), path).is_err() {
+        return Err(Refusal::new(sentence!(
+            what,
+            " cannot be resolved: the lookup of a component on its way fails otherwise than for \
+             a missing entry, as where its links lead past the ",
+            PATH_BYTES.to_string(),
+            " bytes of one lookup, so where the path leads is unknown"
         )));
     }
     resolve(path)
