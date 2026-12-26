@@ -986,8 +986,8 @@ fn the_limit_stops_the_process_group_of_a_pooled_job() {
     );
 }
 
-/// The pool gives a job's limit to the wait behind the job's start: a stand-in that sleeps a
-/// minute is stopped two seconds behind the return of its start, with the limit as the cause.
+/// The pool gives a job's limit to the wait behind the job's start: a stand-in that sleeps an
+/// hour is stopped two seconds behind the return of its start, with the limit as the cause.
 /// The cut's clock runs three hundred times slower than the host's, so the start has ten minutes
 /// on it where the run has its two seconds: a start through `fork` beside other cases can take
 /// longer than the limit, and the case holds the run to the limit and the start to none.
@@ -998,7 +998,7 @@ fn a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took() {
 
     let scratch = Scratch::new("pool-limit-run");
     let quint = scratch.0.join("quint");
-    super::super::tests::script(&quint, "#!/bin/sh\nexec sleep 60\n");
+    super::super::tests::script(&quint, "#!/bin/sh\nexec sleep 3600\n");
     let directory = scratch.0.clone();
     let set = move |command: &mut std::process::Command| {
         command.current_dir(&directory).stdout(Stdio::null());
