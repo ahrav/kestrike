@@ -2026,12 +2026,6 @@ fn unguarded(
     }
 
     let stopped = "a reset that stopped behind its removal would leave a store the next open takes for a first run beside the volume's local records, so nothing is removed";
-    let label = VolumeLabel::read(&store.dir, store.owner);
-    if !matches!(label, Ok(None | Some(StoreLabel::Nothing))) {
-        return Err(format!(
-            "soak store: with no shard record the next open refuses this store for its label record, which names a format or does not read; {stopped}: {RESTORE}"
-        ));
-    }
     let unplaced = |error: &io::Error| {
         format!(
             "soak store: the watermark's file cannot be held to the store directory's mount, and nothing is removed: {error}"
@@ -2074,6 +2068,20 @@ fn unguarded(
         return Err(format!(
             "soak store: with no shard record the next open refuses this store for {second}, a second name of the watermark's file; {stopped}: remove the watermark's other names, which `find -samefile` lists on its mount, and run the reset again"
         ));
+    }
+    match VolumeLabel::read(&store.dir, store.owner) {
+        Ok(None | Some(StoreLabel::Nothing)) => {}
+        Ok(Some(_)) => {
+            return Err(format!(
+                "soak store: with no shard record the next open refuses this store for its label record, which names a format; {stopped}: {RESTORE}"
+            ));
+        }
+        Err(error) => {
+            return Err(format!(
+                "soak store: the label record cannot be read, and nothing is removed: {}",
+                worded(&error)
+            ));
+        }
     }
     let shard = Shard::new(SHARD).expect("nonzero shard");
     // What the log's own load makes of the watermark's file, with no sweep of the staging entries beside it:
