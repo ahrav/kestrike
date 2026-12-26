@@ -1031,8 +1031,8 @@ fn an_altered_prefix_trace_fails_at_the_state_and_the_variable_it_changes() {
 }
 
 /// A recorded state of another shape than ITF gives the model's variables is refused under its index: one that is no
-/// object, a variable it lacks, a set that is a bare list, has a member beside its tag, repeats a member or holds no
-/// write, and a `content` that gives one slot two captures.
+/// object, a `pending` that is null, a set that is a bare list, has a member beside its tag, repeats a member or holds
+/// no write, and a `content` that gives one slot two captures. No row takes a variable out of a state.
 #[test]
 fn a_state_of_another_shape_is_refused_under_its_index() {
     fn variable<'a>(state: &'a mut Value, name: &str) -> &'a mut Value {
