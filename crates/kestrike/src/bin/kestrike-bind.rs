@@ -1009,27 +1009,30 @@ fn shown(value: &str) -> String {
 fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
     let record = arguments.record();
     let release = matches!(arguments.action, Action::Release);
-    let named = match error {
-        MappingsError::Version => None,
+    match error {
+        MappingsError::Version => format_slip(None, arguments),
         MappingsError::OtherVersion {
             record: format,
             build,
-        } => Some((*format, *build)),
-        MappingsError::Instance if release => {
-            return Slip::of(
-                format!(
-                    "the record {record} holds another instance ID than \
-                     /sys/devices/virtual/dmi/id/board_asset_tag reads on this host, as a record \
-                     written on another instance does"
-                ),
-                left_in_place(&record),
-            );
-        }
+        } => format_slip(Some((*format, *build)), arguments),
+        MappingsError::Instance if release => Slip::of(
+            format!(
+                "the record {record} holds another instance ID than \
+                 /sys/devices/virtual/dmi/id/board_asset_tag reads on this host, as a record \
+                 written on another instance does"
+            ),
+            left_in_place(&record),
+        ),
         MappingsError::Instance
         | MappingsError::Boot
         | MappingsError::Io(_)
-        | MappingsError::Format(_) => return None,
-    };
+        | MappingsError::Format(_) => None,
+    }
+}
+
+fn format_slip(named: Option<(u32, u32)>, arguments: &Arguments) -> Option<Slip> {
+    let record = arguments.record();
+    let release = matches!(arguments.action, Action::Release);
     let others = arguments.others_named();
     let holds = match named {
         Some((format, build)) => MappingsError::formats(format, build),

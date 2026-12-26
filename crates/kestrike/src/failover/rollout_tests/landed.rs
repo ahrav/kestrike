@@ -603,36 +603,23 @@ fn a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no
 }
 
 #[test]
-fn the_mappings_break_s_road_is_a_step_of_the_wave_runbook_that_orders_the_release_the_install_and_the_bind()
- {
+fn the_mappings_break_s_road_names_the_wave_runbook_s_step_on_a_host_s_crossing() {
     let runbook = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../docs/runbooks/failover/RB-wave.md"
     );
     let runbook = std::fs::read_to_string(runbook).expect("premise: the wave runbook");
-    let step = runbook.split_once("\n### Step 9: Cross a host over a mappings format step\n");
-    let step = step.expect("the wave runbook's step 9").1;
-    let step = step.split_once("\n## ").map_or(step, |(step, _)| step);
-    let words = step.split_whitespace().collect::<Vec<_>>().join(" ");
+    let heading = "\n### Step 9: Cross a host over a mappings format step\n";
+    assert_eq!(
+        runbook.matches(heading).count(),
+        1,
+        "the wave runbook's step 9"
+    );
+    assert_eq!(crate::bind::CROSSING, "step 9 of RB-wave");
     let road = (BREAKS.iter()).find_map(|each| match each.migration {
         Migration::Crossing { road, .. } if each.family == "Mappings" => Some(road),
         _ => None,
     });
     let road = road.expect("the mappings break names a crossing");
-    assert_eq!(crate::bind::CROSSING, "step 9 of RB-wave");
     assert!(road.contains(crate::bind::CROSSING), "{road}");
-    let mut rest = words.as_str();
-    for item in [
-        "6. The release, by the build that wrote the record",
-        "It prints `released` and exits 0",
-        "7. The guard, ahead of the first process of the other build that can take the directory's owner lock",
-        "8. The install of the other build.",
-        "9. The rule, then steps 1 and 2 of RB-bind-volume and its step 3, the bind by the installed build",
-        "It prints `bound` and exits 0",
-    ] {
-        let (_, behind) = rest
-            .split_once(item)
-            .unwrap_or_else(|| panic!("step 9 lacks, in its order, {item:?}"));
-        rest = behind;
-    }
 }

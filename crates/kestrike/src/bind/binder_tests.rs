@@ -7784,7 +7784,10 @@ fn a_release_keeps_the_record_of_an_earlier_boot_byte_for_byte_where_a_condition
                 let text = fs::read_to_string(&path).unwrap();
                 fs::write(&path, text.replacen("format=", "format=9", 1)).unwrap();
             },
-            Ended::OtherVersion(90 + super::MAPPINGS_VERSION, super::MAPPINGS_VERSION),
+            Ended::OtherVersion(
+                format!("9{}", super::MAPPINGS_VERSION).parse().unwrap(),
+                super::MAPPINGS_VERSION,
+            ),
         ),
         (
             "a format line that names no number",
