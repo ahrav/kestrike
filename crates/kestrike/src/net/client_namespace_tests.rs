@@ -589,13 +589,13 @@ fn an_upload_s_identity_is_due_once_for_an_accepted_datagram_and_for_each_refuse
         (Some(get), Some(put), None),
         "the slot's GET and its upload are due together"
     );
+    requests.answer(peer, &start(get.wire));
     requests.settle(peer, &header(Kind::PutError, put.wire, put.key));
     requests.refused(PeerId(1));
-    requests.answer(peer, &start(get.wire));
     assert_eq!(
         (requests.take_left(), requests.take_left()),
         (Some(get), None),
-        "the owner's answer settles the upload and leaves the GET"
+        "the owner's answer settles the upload and leaves the GET's due CANCEL"
     );
     let later = left(1, 1 << 48 | 9, Operation::Put);
     requests.leave(later);
