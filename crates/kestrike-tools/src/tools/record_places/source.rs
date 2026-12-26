@@ -102,7 +102,7 @@ pub(super) fn standing(text: &[u8], words: &str, most: usize) -> Option<Vec<usiz
     Some(found)
 }
 
-const SHORT: u64 = 128;
+const ONE_LINE: u64 = 128;
 
 /// `commit` succeeds when `id` is the full id of a commit in the object store.
 ///
@@ -112,7 +112,7 @@ const SHORT: u64 = 128;
 pub(super) fn commit(start: Start<'_>, id: &str) -> Result<(), String> {
     let peeled = format!("{id}^{{commit}}");
     let args = ["rev-parse", "--verify", "--end-of-options", &peeled];
-    let reply = output_of(start, &args, SHORT)
+    let reply = output_of(start, &args, ONE_LINE)
         .map_err(|said| format!("the object store holds no commit {id}: {said}"))?;
     match reply.strip_suffix(b"\n") {
         Some(found) if found == id.as_bytes() => Ok(()),
@@ -130,7 +130,7 @@ pub(super) fn commit(start: Start<'_>, id: &str) -> Result<(), String> {
 pub(crate) fn resolved(start: Start<'_>, commit: &str, path: &str, id: &str) -> Result<(), String> {
     let place = format!("{commit}:{path}");
     let args = ["rev-parse", "--verify", "--default", &place];
-    let reply = output_of(start, &args, SHORT)?;
+    let reply = output_of(start, &args, ONE_LINE)?;
     match reply.strip_suffix(b"\n") {
         Some(found) if found == id.as_bytes() => Ok(()),
         _ => {
@@ -157,7 +157,7 @@ pub(super) fn committed(
     path: &str,
     most: u64,
 ) -> Result<Option<Body>, String> {
-    let kind = output_of(start, &["cat-file", "-t", id], SHORT)?;
+    let kind = output_of(start, &["cat-file", "-t", id], ONE_LINE)?;
     match kind.as_slice() {
         b"blob\n" => {}
         b"tag\n" | b"tree\n" | b"commit\n" => return Ok(None),
@@ -166,7 +166,7 @@ pub(super) fn committed(
             return Err(format!("{path}: git cat-file -t states the type {kind:?}"));
         }
     }
-    let stated = output_of(start, &["cat-file", "-s", id], SHORT)?;
+    let stated = output_of(start, &["cat-file", "-s", id], ONE_LINE)?;
     let size = stated
         .strip_suffix(b"\n")
         .filter(|size| size.iter().all(u8::is_ascii_digit))
