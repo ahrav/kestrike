@@ -1047,11 +1047,14 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
         StatusReader::default().accept(&retagged(edited), key_of)
     };
     type Edit<'a> = (&'a str, &'a [(usize, u8)], usize, ReportError);
-    let states = crate::failover::rollout::State::COUNT as u8;
-    let reasons = crate::failover::rollout::Reason::COUNT as u8;
+    use crate::failover::rollout::{Reason, State};
+    let states = State::COUNT as u8;
+    let reasons = Reason::COUNT as u8;
+    let code = |reason: Reason| reason.position() as u8 + 1;
+    let verifying = State::Verifying.position() as u8 + 1;
     let ended = alarms - 8;
     let enrolling = alarms - 4;
-    let cases: [Edit<'_>; 30] = [
+    let cases: [Edit<'_>; 32] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
         (
             "one more shard enrolling past the stuck bound than shards that read enrolling",
@@ -1079,19 +1082,31 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
         ),
         (
             "the gate reason host-move, a command's decision",
-            &[(gate + 1, reasons - 2)],
+            &[(gate + 1, code(Reason::HostMove))],
             0,
             ReportError::Field,
         ),
         (
             "the gate reason owns, a command's decision",
-            &[(gate + 1, reasons - 1)],
+            &[(gate + 1, code(Reason::Owns))],
             0,
             ReportError::Field,
         ),
         (
             "the gate reason inventory beside halted",
-            &[(gate + 1, reasons)],
+            &[(gate + 1, code(Reason::Inventory))],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "the gate reason operator-hold beside halted",
+            &[(gate + 1, code(Reason::OperatorHold))],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "the gate reason operator-hold beside verifying",
+            &[(gate, verifying), (gate + 1, code(Reason::OperatorHold))],
             0,
             ReportError::Field,
         ),
@@ -1464,6 +1479,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         (Some(State::Held), Some(Reason::Store)),
         (Some(State::Held), Some(Reason::Rebuilding)),
         (Some(State::Held), Some(Reason::Inventory)),
+        (Some(State::Held), Some(Reason::OperatorHold)),
         (Some(State::Halted), Some(Reason::ProgressUnverified)),
         (Some(State::Done), None),
     ];
@@ -1497,6 +1513,12 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         (Some(State::Done), Some(Reason::Inventory)),
         (Some(State::Idle), Some(Reason::Inventory)),
         (None, Some(Reason::Inventory)),
+        (Some(State::Halted), Some(Reason::OperatorHold)),
+        (Some(State::Verifying), Some(Reason::OperatorHold)),
+        (Some(State::Admitting), Some(Reason::OperatorHold)),
+        (Some(State::Done), Some(Reason::OperatorHold)),
+        (Some(State::Idle), Some(Reason::OperatorHold)),
+        (None, Some(Reason::OperatorHold)),
     ];
     for (state, reason) in refused {
         assert_eq!(
