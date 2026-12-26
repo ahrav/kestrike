@@ -4,15 +4,16 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::compiled::{executable, one_unit};
+use super::compiled::{compiled, executable, one_unit};
 use super::environment::children;
-use super::executor::{Run, built};
+use super::executor::{Run, built, configured};
 use super::kind::{IO2, Kind, named};
 use super::overlay::{checked, overlaid};
 use super::published::published;
 use crate::environ::{Environ, set};
 use crate::paths::tests::{Scratch, names_in};
 use crate::python::hexdigest;
+use crate::restart::{Start, case_id, exempt, started_again};
 use crate::stand_in::executable as installed;
 
 const PROBE: &str = "cell::measure::built_at_the_shipped_tick";
@@ -136,6 +137,8 @@ impl Fixture {
         fixture.stand(&Stand::default());
         let rustc = format!("#!/bin/sh\necho '{VERSION}'\n");
         installed(&fixture.root.join("bin/rustc"), &rustc);
+        let tools = "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$0.args\"\nshift 4\nexec \"$@\"\n";
+        installed(&fixture.root.join("bin/tools"), tools);
         fixture
     }
 
@@ -180,18 +183,27 @@ impl Fixture {
 
     fn run_in(&self, caller: &Environ) -> (Result<String, String>, String) {
         let kind = self.kind();
+        let image = self.root.join("bin/tools");
         let run = Run {
             kind: &kind,
             top: &self.top,
             tree: self.tree.as_os_str(),
             into: self.into.as_os_str(),
             caller,
+            image: image.as_os_str(),
         };
         let mut said = Vec::new();
         let result = built(&run, &mut said);
-        (
-            result,
-            String::from_utf8(said).expect("the tool writes text"),
+        let said = String::from_utf8(said).expect("the tool writes text");
+        let rest = said.strip_prefix(&self.building()).map(str::to_owned);
+        (result, rest.unwrap_or(said))
+    }
+
+    fn building(&self) -> String {
+        format!(
+            "baseline-executor: the build's lines go to {}/target/measure-build.log; it writes \
+             nothing here for tens of minutes\n",
+            self.tree.display()
         )
     }
 
@@ -318,12 +330,14 @@ fn a_pass_publishes_the_built_executable_and_prints_its_path_digest_unit_count_a
 }
 
 #[test]
-fn the_build_starts_in_the_start_tree_with_the_tick_at_shipped_and_three_variables_of_the_caller() {
+fn the_build_starts_under_the_supervisor_with_the_tick_at_shipped_and_six_variables_of_the_caller()
+{
     let fixture = Fixture::new();
     let mut caller = fixture.caller.clone();
     for name in [
         "CARGO_HOME",
         "RUSTUP_HOME",
+        "SPDK_PKG_CONFIG_PATH",
         "CC",
         "LC_ALL",
         "LANG",
@@ -335,6 +349,15 @@ fn the_build_starts_in_the_start_tree_with_the_tick_at_shipped_and_three_variabl
     assert!(result.is_ok(), "{result:?}");
     let words = "test --locked --release -p pkg --lib --no-run -v\n";
     assert_eq!(fixture.recorded("args"), words);
+    let supervised = fs::read_to_string(fixture.root.join("bin/tools.args")).unwrap();
+    let supervisor = format!(
+        "{} lane-supervise --drain 6h cargo {words}",
+        fixture.top.display()
+    );
+    assert_eq!(
+        supervised, supervisor,
+        "the words the tools binary is given"
+    );
     assert_eq!(
         fixture.recorded("cwd"),
         format!("{}\n", fixture.tree.display())
@@ -366,10 +389,13 @@ fn the_build_starts_in_the_start_tree_with_the_tick_at_shipped_and_three_variabl
         "GIT_CONFIG_VALUE_2=/dev/null".to_owned(),
         "GIT_NO_REPLACE_OBJECTS=1".to_owned(),
         "GIT_OPTIONAL_LOCKS=0".to_owned(),
+        kept("CARGO_HOME"),
         kept("HOME"),
         "KESTRIKE_MEASURE_INSTALL_RUN=shipped".to_owned(),
         "LANG=C.UTF-8".to_owned(),
         kept("PATH"),
+        kept("RUSTUP_HOME"),
+        kept("SPDK_PKG_CONFIG_PATH"),
         kept("TMPDIR"),
     ];
     expected.sort_unstable();
@@ -1922,5 +1948,222 @@ fn the_constants_of_io2_are_the_names_the_checkout_and_the_kind_s_recipe_state()
     assert!(
         rules.contains(IO2.start),
         "the rule file names the start commit"
+    );
+}
+
+#[test]
+fn a_cargo_configuration_file_outside_the_start_tree_is_refused_ahead_of_any_write() {
+    let mut fixture = Fixture::new();
+    let refusal = |file: &Path| {
+        format!(
+            "{} is a Cargo configuration file outside the start tree",
+            file.display()
+        )
+    };
+    let (above, home) = (
+        fixture.root.join(".cargo"),
+        fixture.root.join("home/.cargo"),
+    );
+    for directory in [&above, &home] {
+        fs::create_dir(directory).unwrap();
+        for name in ["config.toml", "config"] {
+            let file = directory.join(name);
+            fs::write(&file, "[profile.release]\nopt-level = 1\n").unwrap();
+            fixture.unwritten(&refusal(&file));
+            fs::remove_file(&file).unwrap();
+            symlink("nowhere", &file).unwrap();
+            fixture.unwritten(&refusal(&file));
+            fs::remove_file(&file).unwrap();
+        }
+        fs::remove_dir(directory).unwrap();
+    }
+
+    let tree = fixture.tree.clone();
+    fixture.tree = fixture.root.join("absent/deeper/tree");
+    fs::create_dir(&above).unwrap();
+    let file = above.join("config.toml");
+    fs::write(&file, "").unwrap();
+    fixture.unwritten(&refusal(&file));
+    fs::remove_dir_all(&above).unwrap();
+
+    let led = fixture.root.join("led/to");
+    fs::create_dir_all(&led).unwrap();
+    symlink(&led, fixture.root.join("link")).unwrap();
+    fixture.tree = fixture.root.join("link/tree");
+    let file = fixture.root.join("led/.cargo/config.toml");
+    fs::create_dir(file.parent().unwrap()).unwrap();
+    fs::write(&file, "").unwrap();
+    fixture.unwritten(&refusal(&file));
+    fs::remove_dir_all(fixture.root.join("led/.cargo")).unwrap();
+    fixture.tree = tree;
+
+    let named = fixture.root.join("named-home");
+    fs::create_dir(&named).unwrap();
+    let file = named.join("config.toml");
+    fs::write(&file, "").unwrap();
+    let mut caller = fixture.caller.clone();
+    set(&mut caller, "CARGO_HOME", named.clone().into());
+    let (result, said) = fixture.run_in(&caller);
+    assert_eq!((result, said.as_str()), (Err(refusal(&file)), ""));
+    assert!(
+        fs::symlink_metadata(&fixture.tree).is_err(),
+        "no start tree"
+    );
+    fs::remove_file(&file).unwrap();
+
+    let homeless: Environ = (fixture.caller.iter())
+        .filter(|(name, _)| name != "HOME")
+        .cloned()
+        .collect();
+    let unknown = "the environment holds neither CARGO_HOME nor HOME, so Cargo's home is unknown";
+    let (result, said) = fixture.run_in(&homeless);
+    assert_eq!((result, said.as_str()), (Err(unknown.to_owned()), ""));
+    assert!(
+        fs::symlink_metadata(&fixture.tree).is_err(),
+        "no start tree"
+    );
+
+    let own = fixture.root.join("own-tree");
+    fs::create_dir_all(own.join(".cargo")).unwrap();
+    fs::write(own.join(".cargo/config.toml"), "").unwrap();
+    assert_eq!(configured(&own, &children(&fixture.caller)), Ok(None));
+    fs::remove_dir_all(&own).unwrap();
+
+    fs::write(&above, "a file under the directory's name\n").unwrap();
+    let beside = fixture.root.join("beside/.cargo");
+    fs::create_dir_all(&beside).unwrap();
+    fs::write(
+        beside.join("config.toml"),
+        "[profile.release]\nopt-level = 1\n",
+    )
+    .unwrap();
+    let (result, _) = fixture.run();
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn a_start_tree_below_a_checkout_that_holds_a_cargo_configuration_is_refused() {
+    let mut fixture = Fixture::new();
+    fixture.write(".cargo/config.toml", "[build]\njobs = 1\n");
+    fixture.head = fixture.committed();
+    fixture.tree = fixture.top.join("target/tree");
+    let file = fixture.top.join(".cargo/config.toml");
+    fixture.unwritten(&format!(
+        "{} is a Cargo configuration file outside the start tree",
+        file.display()
+    ));
+}
+
+#[test]
+fn a_run_names_the_build_s_log_on_its_caller_s_standard_error_once_it_starts_the_build() {
+    let fixture = Fixture::new();
+    let kind = fixture.kind();
+    let image = fixture.root.join("bin/tools");
+    let mut run = Run {
+        kind: &kind,
+        top: &fixture.top,
+        tree: fixture.tree.as_os_str(),
+        into: fixture.into.as_os_str(),
+        caller: &fixture.caller,
+        image: image.as_os_str(),
+    };
+    let mut said = Vec::new();
+    assert!(built(&run, &mut said).is_ok());
+    let log = fixture.tree.join("target/measure-build.log");
+    let line = format!(
+        "baseline-executor: the build's lines go to {}; it writes nothing here for tens of minutes\n",
+        log.display()
+    );
+    assert_eq!(String::from_utf8(said).unwrap(), line);
+    assert!(log.is_file(), "the line names the build's log");
+    let absent = fixture.root.join("absent");
+    run.into = absent.as_os_str();
+    let mut said = Vec::new();
+    assert!(built(&run, &mut said).is_err());
+    assert_eq!(said, b"");
+}
+
+const BUILD_START: &str = "KESTRIKE_BASELINE_BUILD_START";
+const BUILD_ROOT: &str = "KESTRIKE_BASELINE_BUILD_ROOT";
+const SIGNALLED: &str = "#!/bin/sh\n\
+    trap 'echo TERM > \"$0.signal\"; exit 0' TERM\n\
+    echo $$ > \"$0.pid\"\n\
+    while :; do sleep 0.05; done\n";
+
+fn build_role() {
+    let root = PathBuf::from(std::env::var_os(BUILD_ROOT).expect("the role is given its root"));
+    let caller: Environ = vec![
+        ("PATH".into(), "/usr/bin:/bin".into()),
+        ("HOME".into(), root.clone().into()),
+    ];
+    let kind = Kind {
+        package: "pkg",
+        ..IO2
+    };
+    let image = root.join("bin/tools");
+    let places = [root.as_path(), &root.join("tree")];
+    let ended = exempt(|| {
+        compiled(
+            &kind,
+            places,
+            &children(&caller),
+            image.as_os_str(),
+            &mut Vec::new(),
+        )
+    });
+    panic!("the build's supervisor ended: {:?}", ended.err());
+}
+
+fn stands_within(path: &Path, limit: std::time::Duration) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < limit {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    path.exists()
+}
+
+#[test]
+fn the_build_s_supervisor_takes_sigterm_when_the_process_that_started_it_is_killed() {
+    const NAME: &str =
+        "the_build_s_supervisor_takes_sigterm_when_the_process_that_started_it_is_killed";
+    if started_again(BUILD_START).is_some() {
+        return build_role();
+    }
+    let scratch = Scratch::new("baseline-parent");
+    let root = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
+    for name in ["bin", "tree"] {
+        fs::create_dir(root.join(name)).expect("a directory of the case is made");
+    }
+    installed(&root.join("bin/tools"), SIGNALLED);
+    let mut role = Command::new(std::env::current_exe().expect("the test executable is named"));
+    role.args([
+        "--exact",
+        &case_id(module_path!(), NAME),
+        "--test-threads=1",
+    ])
+    .env(BUILD_ROOT, &root)
+    .env("LLVM_PROFILE_FILE", "/dev/null")
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
+    let start = Start::of(&mut role, BUILD_START);
+    let mut role = role.spawn().expect("the role starts");
+    let limit = std::time::Duration::from_secs(60);
+    let started = stands_within(&root.join("bin/tools.pid"), limit);
+    role.kill().expect("the role is killed");
+    role.wait().expect("the role is reaped");
+    assert!(started, "the role started the supervisor");
+    start.expect_taken();
+    let signalled = stands_within(&root.join("bin/tools.signal"), limit);
+    let pid = fs::read_to_string(root.join("bin/tools.pid")).expect("the supervisor's id reads");
+    if !signalled {
+        let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
+    }
+    assert!(
+        signalled,
+        "the supervisor took SIGTERM at its starter's end"
     );
 }

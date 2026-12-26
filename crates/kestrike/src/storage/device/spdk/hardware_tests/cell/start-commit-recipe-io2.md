@@ -74,7 +74,10 @@ One tool of the tools crate builds the executor, `baseline-executor`, whose sour
 `bash scripts/tool.sh baseline-executor io2 <tree> <into>`
 
 The first word names the kind, and `io2` is the one kind the tool holds. `tree` is where the tool makes the
-start tree, as a worktree of the checkout that holds the launcher, and names no entry. `into` is the
+start tree, as a worktree of the checkout that holds the launcher, and names no entry. It stands below
+no directory that holds a Cargo configuration file, `.cargo/config.toml` or `.cargo/config`: the
+checkout holds one, so a `tree` inside the checkout, under its `target` directory among them, is refused.
+`into` is the
 directory that receives the copy, one directory for each build. Both are absolute paths, and `into` holds
 no character but the letters `A` to `Z` and `a` to `z`, the digits, `/`, `.`, `_` and `-`, so the copy's
 path stands in the printed line as it is, with no quoting. The launcher builds the tools' binary under the
@@ -176,12 +179,18 @@ in this file or beside it.
   which the checks read through the same filter, and an exclude rule that covers a file of the overlay
   makes the status check refuse.
 - Each child of the tool, Git, Cargo with the compiler it starts, `cp`, `rustc --version` and the staged
-  executable, starts with these variables and no other: `PATH` and `HOME` as the caller holds them, `TMPDIR`
+  executable, starts with these variables and no other: `PATH` and `HOME` as the caller holds them,
+  `CARGO_HOME`, `RUSTUP_HOME` and `SPDK_PKG_CONFIG_PATH` where the caller holds them, `TMPDIR`
   as the caller holds it, or `/tmp` where the caller holds none or an empty one, `LANG=C.UTF-8`,
   `GIT_NO_REPLACE_OBJECTS=1`, `GIT_OPTIONAL_LOCKS=0` and the ten variables of the bullet above that
   keep a Git from the files outside the checkout and from the hooks of a hooks' directory. The build's
   Cargo also starts with `KESTRIKE_MEASURE_INSTALL_RUN=shipped`.
-  So no variable of the caller's environment reaches a build but those three, and the command line needs
+  The three that a caller may hold are places of a host: the homes that Cargo and rustup use in the
+  place of `.cargo` and `.rustup` under `HOME`, and the directory of the native install's metadata that
+  the build script of `spdk-sys` reads in the place of `/usr/local/lib/pkgconfig`. A host whose
+  toolchain or native install stands elsewhere than those defaults names the place by its variable, and
+  a caller that holds none of the three starts the same children as before.
+  So no variable of the caller's environment reaches a build but those six, and the command line needs
   no `env -i`: the launcher starts the tool in the caller's environment and sets no variable of its own
   for it, and the environment the tool gives its children is what holds every other variable out. The
   launcher builds the tools' binary with its pinned toolchain in an environment of its own, as
@@ -214,7 +223,13 @@ in this file or beside it.
   the first release that reads every setting the tool keeps its Git children apart by`) or prints no
   version the tool can read (`git's version cannot be read`), where the launcher's top level is no checkout's root, where `HEAD` names no commit,
   where the copy's name stands in `into`, a link included, or its lookup fails otherwise than as absent,
-  where the checkout is not clean or Git warns beside its status of it, where Git
+  where the checkout is not clean or Git warns beside its status of it, where an entry stands at a name
+  of a Cargo configuration file outside the start tree (`<file> is a Cargo configuration file outside
+  the start tree`): `.cargo/config.toml` or `.cargo/config` in a directory above `tree`, read from the
+  nearest directory above `tree` that stands with its links resolved, or `config.toml` or `config` in
+  Cargo's home, which is the caller's nonempty `CARGO_HOME` or else `.cargo` under the caller's nonempty
+  `HOME`, where the caller holds neither of those two (`the environment holds neither CARGO_HOME nor
+  HOME, so Cargo's home is unknown`), where Git
   makes no start tree, where the start tree's root is a link or no directory, where the start tree holds
   an entry at the module's path, a link among the directories above that path, a directory there that
   cannot be read, or a file of test modules that is no regular file or has a second name, each read with
@@ -238,12 +253,27 @@ in this file or beside it.
 - The build's and the probe's output stand in the start tree's `target` directory, `measure-build.log` and
   `measure-probe.log`, which the start commit's ignore rules cover with the build's own output. A build
   that fails writes the last 40 lines of its log on the tool's standard error ahead of the refusal, and a
-  probe that fails its output.
+  probe that fails its output. When the build starts, the tool writes one line on its standard error,
+  `baseline-executor: the build's lines go to <tree>/target/measure-build.log; it writes nothing here
+  for tens of minutes`, and then no byte on either standard stream until its pass line or its refusal.
+  The log stands still for most of the build: Cargo writes its lines for the packages the library needs
+  early, and the compiler's one process of the library's test target then runs to the build's end with
+  no line added.
+- The tool starts Cargo under the tools binary's own supervisor, its image as
+  `lane-supervise --drain 6h cargo test ...`, which runs Cargo at the head of a process group of its
+  own and receives SIGTERM from the kernel when the tool's process ends. A signal that ends the tool,
+  SIGINT, SIGHUP, SIGTERM or SIGKILL, sent to its process alone or to its process group, therefore ends
+  the build too: the supervisor sends the build's group SIGTERM, waits up to 30 seconds and sends
+  SIGKILL. The tool prints no line for such an end and publishes nothing. The supervisor stops a build
+  that passes 6 hours the same way, and the tool then refuses with `the measure build failed` behind
+  the log's last lines, the supervisor's `deadline:` line among them. A signal that ends the supervisor
+  alone leaves Cargo running.
 - What the tool does not hold: it reads the start tree once, ahead of the build, so a change made in it
   while the build runs is not seen; it authenticates neither Cargo nor the compiler, which it takes from
-  the caller's `PATH`; it reads no Cargo configuration file outside the tree, in a directory above it or
-  in Cargo's home, which is the operator's to keep empty; it holds `into` against no other writer; it
-  bounds no child by a time limit; and it does not sync the copy. The caller runs it in a checkout made
+  the caller's `PATH`; it reads the names of a Cargo configuration file outside the tree once, ahead of
+  the start tree's making, so a file made there behind that read reaches the build, and it reads no
+  key of the start tree's own `.cargo/config.toml`; it holds `into` against no other writer; it
+  bounds the build by the supervisor's 6 hours and no other child by a time limit; and it does not sync the copy. The caller runs it in a checkout made
   for that run that no other process writes, with an `into` that no other process writes, and with a
   `tree` under a directory that only the caller writes: from before the tool starts until it returns no
   other process changes that path or a directory above it, or writes into the tree, since the tool makes
