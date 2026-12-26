@@ -949,3 +949,12 @@ impl Faults {
         }
     }
 }
+
+impl Faults {
+    /// `push` appends `episode` to the script.
+    pub(crate) fn push(&mut self, episode: Episode) {
+        self.episodes.push(episode);
+        self.fired.push(None);
+        self.armed.push(Vec::new());
+    }
+}

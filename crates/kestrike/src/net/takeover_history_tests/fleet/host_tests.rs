@@ -19372,3 +19372,60 @@ fn a_stray_attachment_at_a_crashed_owner_s_loss_fires_fence_foreign_and_a_crash_
     let silent = super::alarms::rows(&fired_over(&clean));
     assert!(!silent.contains("fence-foreign"), "{silent:?}");
 }
+
+/// `config`'s fleet with each host of `holds` crashed at round `at` for two rounds and that many of its next
+/// shard-record writes timed out uncommitted.
+fn held(config: &Config, at: u64, holds: &[(usize, usize)]) -> Report {
+    let _guards = guards(config);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    for &(host, writes) in holds {
+        fleet.faults.push(Episode {
+            trigger: Trigger::AtTime(at),
+            scope: vec![host],
+            action: Action::Crash,
+            heal: Some(2),
+        });
+        for _ in 0..writes {
+            fleet.faults.push(Episode {
+                trigger: Trigger::AtTime(at),
+                scope: vec![host],
+                action: Action::StoreWrite(Arm::Timeout { commit: false }),
+                heal: None,
+            });
+        }
+    }
+    fleet.play_script(draws).expect("a run inside the limits")
+}
+
+fn held_shards(report: &Report) -> Vec<(u32, u64)> {
+    (report.hosts.held.iter())
+        .map(|&(_, host, shard)| (shard, host))
+        .collect()
+}
+
+/// On `small`, H3 stands by for shards 1 and 2, H5 for shard 3 and H0 for shard 4.
+#[test]
+fn two_hosts_held_on_an_unknown_bump_that_stand_by_for_each_other_are_each_taken_over() {
+    let config = Config::unknown_bump(1);
+    let alone = held(&config, 0, &[]);
+    assert_eq!(taken(&alone), [(4, H0)]);
+    let fired = alone.hosts.fired[0].expect("H3's crash fired");
+    let both = held(&config, fired, &[(0, 3)]);
+    assert_eq!(held_shards(&both), [(1, H0), (2, H0), (3, H0), (4, H3)]);
+    assert_eq!(taken(&both), [(1, H3), (2, H3), (3, H5), (4, H0)]);
+}
+
+/// `Config::settle` runs `small` under one reconciler with no fault of its own.
+#[test]
+fn two_hosts_held_on_an_unknown_bump_that_stand_by_for_each_other_settle_under_a_reconciler() {
+    let config = Config::settle(1);
+    let alone = held(&config, 30, &[(3, 1)]);
+    assert_eq!(held_shards(&alone), [(4, H3)]);
+    assert_eq!(taken(&alone), [(4, H0)]);
+    assert_eq!(alone.credit(), Verdict::Pass, "H3 alone holds");
+    let both = held(&config, 30, &[(3, 1), (0, 3)]);
+    assert_eq!(held_shards(&both), [(1, H0), (2, H0), (3, H0), (4, H3)]);
+    assert_eq!(both.credit(), Verdict::Pass, "H0 and H3 hold");
+    assert_eq!(taken(&both), [(1, H3), (2, H3), (3, H5), (4, H0)]);
+}

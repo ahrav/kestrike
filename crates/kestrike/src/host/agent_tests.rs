@@ -6387,3 +6387,6 @@ fn the_agent_tells_an_unheld_park_s_entry_from_an_early_end_s_and_a_waiting_stan
     );
     assert!(header.healthy);
 }
+
+#[path = "agent_outside_tests.rs"]
+mod outside;
