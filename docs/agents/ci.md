@@ -4367,6 +4367,8 @@ with every directory from `/` down to it reading as yours.
   `Untrusted(Overflow(65534))`. Name a home directory of your own on the command, and Cargo's and
   rustup's homes as they were, since each defaults to a directory below `HOME`:
   `HOME=<directory> CARGO_HOME=<Cargo's home> RUSTUP_HOME=<rustup's home> cargo test ...`.
+  The gated cases of `cell_unit` also bound the length of the home directory's path, and their
+  panic names the bound under a longer one.
   A `TMPDIR` of your own without that `HOME` gives the scratch base and leaves the state
   directories refused.
 - **A case of the `tools` test executable of `kestrike-tools`** that takes the scratch root works
