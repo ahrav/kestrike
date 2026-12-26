@@ -723,7 +723,7 @@
   {"case": "a_committed_wave_and_rollback_stop_on_a_retained_shard_record_of_format_4",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"row": "Outcome"}],
-   "in": ["or a retained shard record is stored in a format that lies outside the earlier artifact's declared shard record read range, or in a format that lies outside its declared shard record write range while `{approver}` has accepted no park list that holds the record's shard, or a shard record's format cannot be read, or step 1's comparison fails, and the procedure ends there"]},
+   "in": ["or a retained shard record is stored in a format that lies outside the earlier artifact's declared shard record read range, or in a format that lies outside its declared shard record write range while `{approver}` has accepted no park list that holds the record's shard, or a shard record's format cannot be read, or the earlier artifact, a build of either of step 1's lists or a fresh reported digest is not shown to carry the closed-end rule, or step 1's comparison fails, and the procedure ends there"]},
   {"case": "a_committed_wave_and_rollback_stop_on_a_retained_shard_record_of_format_4",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"section": "## What the code does"}],
