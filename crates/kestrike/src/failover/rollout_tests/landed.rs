@@ -83,6 +83,12 @@ enum Migration {
         after: Versions,
         work: &'static str,
     },
+    /// `road` names the operator's procedure that carries a host from the row `before` to the row `after`.
+    Crossing {
+        before: Versions,
+        after: Versions,
+        road: &'static str,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -99,10 +105,27 @@ impl Break {
     fn step(&self) -> (u32, u32) {
         match self.migration {
             Migration::Telemetry { step, .. } => step,
-            Migration::Owed { before, after, .. } => (before.writes.1, after.writes.1),
+            Migration::Owed { before, after, .. } | Migration::Crossing { before, after, .. } => {
+                (before.writes.1, after.writes.1)
+            }
+        }
+    }
+
+    fn rows(&self) -> Option<(Versions, Versions)> {
+        match self.migration {
+            Migration::Telemetry { .. } => None,
+            Migration::Owed { before, after, .. } | Migration::Crossing { before, after, .. } => {
+                Some((before, after))
+            }
         }
     }
 }
+
+const MAPPINGS_ROAD: &str = "\
+a host crosses the step by step 9 of RB-wave: the build that wrote the host's mappings record releases the \
+binding, the other build is installed and binds again, and the host is withheld where that step says so; the \
+deploy gate refuses a Start and a Rollback between the two builds, and a release of an earlier boot's record \
+or of a record that names a network interface is the escalation's to rule";
 
 const STATUS_ROAD: &str = "\
 ahead of the first start of a reconciler executable in a zone, the operator's evaluator takes a reader for the \
@@ -119,10 +142,10 @@ const BREAKS: [Break; 16] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
-        migration: Migration::Owed {
+        migration: Migration::Crossing {
             before: Versions::one(3),
             after: Versions::one(4),
-            work: "format-step-migrations",
+            road: MAPPINGS_ROAD,
         },
     },
     Break {
@@ -326,10 +349,7 @@ fn unrecorded(landed: &[Row], breaks: &[Break]) -> Vec<String> {
         let refused = compatible(&landed_set, &current).is_err()
             || compatible(&current, &landed_set).is_err();
         let pair = (versions(row), current.versions(family));
-        let recorded = (breaks.iter()).any(|each| {
-            each.family == name
-                && matches!(each.migration, Migration::Owed { before, after, .. } if (before, after) == pair)
-        });
+        let recorded = (breaks.iter()).any(|each| each.family == name && each.rows() == Some(pair));
         if refused && !recorded {
             failures.push(format!(
                 "{name} {last} to {} is refused with no break that holds its two rows",
@@ -347,14 +367,17 @@ fn unrecorded(landed: &[Row], breaks: &[Break]) -> Vec<String> {
                  operator telemetry alone",
                 step.0, step.1
             )),
-            Migration::Owed { .. } if !listed => failures.push(format!(
-                "{family} names no family of the table in its break {} to {} ({change})",
-                step.0, step.1
-            )),
+            Migration::Owed { .. } | Migration::Crossing { .. } if !listed => {
+                failures.push(format!(
+                    "{family} names no family of the table in its break {} to {} ({change})",
+                    step.0, step.1
+                ));
+            }
             _ => {}
         }
-        let (Migration::Telemetry { reader: text, .. } | Migration::Owed { work: text, .. }) =
-            each.migration;
+        let (Migration::Telemetry { reader: text, .. }
+        | Migration::Owed { work: text, .. }
+        | Migration::Crossing { road: text, .. }) = each.migration;
         if text.trim().is_empty() {
             failures.push(format!(
                 "{family} {} to {} ({change}) names no migration",
@@ -437,12 +460,11 @@ fn a_family_of_the_table_holds_one_landed_row_or_enters_with_the_table_s_row() {
 }
 
 #[test]
-fn an_owed_break_excuses_a_refusal_between_its_two_rows_alone() {
+fn a_break_of_a_family_of_the_table_excuses_a_refusal_between_its_two_rows_alone() {
     let (three, four) = (Versions::one(3), Versions::one(4));
-    assert!(BREAKS.iter().any(|each| {
-        each.family == "Mappings"
-            && matches!(each.migration, Migration::Owed { before, after, .. } if (before, after) == (three, four))
-    }));
+    assert!(
+        (BREAKS.iter()).any(|each| each.family == "Mappings" && each.rows() == Some((three, four)))
+    );
     assert_eq!(FormatSet::current().versions(Family::Mappings), four);
     assert_eq!(unrecorded(&with_row("Mappings", 3), &BREAKS), [""; 0]);
     assert_eq!(
@@ -471,7 +493,9 @@ fn a_break_that_names_no_migration_is_reported() {
     let mut blank = BREAKS.to_vec();
     for at in [0, 2] {
         match &mut blank[at].migration {
-            Migration::Owed { work, .. } => *work = " ",
+            Migration::Owed { work: text, .. } | Migration::Crossing { road: text, .. } => {
+                *text = " ";
+            }
             Migration::Telemetry { reader, .. } => *reader = "",
         }
     }
@@ -534,4 +558,40 @@ fn a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no
         unrecorded(&sealed, &owed),
         ["Mapping names no family of the table in its break 3 to 4 (bind-by-kind)"]
     );
+}
+
+#[test]
+fn the_mappings_break_s_road_is_a_step_of_the_wave_runbook_that_orders_the_release_the_install_and_the_bind()
+ {
+    let runbook = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/runbooks/failover/RB-wave.md"
+    );
+    let runbook = std::fs::read_to_string(runbook).expect("premise: the wave runbook");
+    let step = runbook.split_once("\n### Step 9: Cross a host over a mappings format step\n");
+    let step = step.expect("the wave runbook's step 9").1;
+    let step = step.split_once("\n## ").map_or(step, |(step, _)| step);
+    let words = step.split_whitespace().collect::<Vec<_>>().join(" ");
+    let road = (BREAKS.iter()).find_map(|each| match each.migration {
+        Migration::Crossing { road, .. } if each.family == "Mappings" => Some(road),
+        _ => None,
+    });
+    let road = road.expect("the mappings break names a crossing");
+    for text in [road, crate::bind::WRITER_RELEASE] {
+        assert!(text.contains("step 9 of RB-wave"), "{text}");
+    }
+    let mut rest = words.as_str();
+    for item in [
+        "6. The release, by the build that wrote the record",
+        "It prints `released` and exits 0",
+        "7. The guard, ahead of the first process of the other build that can take the directory's owner lock",
+        "8. The install of the other build.",
+        "9. The rule, then steps 1 and 2 of RB-bind-volume and its step 3, the bind by the installed build",
+        "It prints `bound` and exits 0",
+    ] {
+        let (_, behind) = rest
+            .split_once(item)
+            .unwrap_or_else(|| panic!("step 9 lacks, in its order, {item:?}"));
+        rest = behind;
+    }
 }
