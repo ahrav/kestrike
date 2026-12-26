@@ -1277,7 +1277,10 @@ fn a_failed_read_of_a_record_s_chunk_table_exits_2_behind_the_lines_of_the_recor
     let (ended, stdout, stderr) = held.drained();
     assert_eq!(
         stderr,
-        format!("kestrike-inspect: reading {image:?}: failed to fill whole buffer\n"),
+        format!(
+            "kestrike-inspect: reading 8 bytes at {} of {image:?}: failed to fill whole buffer\n",
+            400 * UNIT + 108
+        ),
         "the record at unit 400 keeps its 108 fixed bytes and loses its chunk table"
     );
     assert_eq!(ended, Some(2));
