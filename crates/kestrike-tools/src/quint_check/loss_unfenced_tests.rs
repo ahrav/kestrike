@@ -254,9 +254,10 @@ fn each_case_reads_the_loss_model_the_pinned_model_and_the_pinned_frame() {
 fn the_family_lists_the_cases_behind_the_loss_model_s_own() {
     let family = (super::super::LOSS.module.cases)(None).unwrap();
     let own = cases().unwrap();
-    let at = family.len() - own.len();
-    assert_eq!(family[at..], own[..]);
-    assert!(family[..at].iter().all(|case| !owns(case)));
+    let at = family.iter().position(owns).unwrap();
+    let (ours, behind) = family[at..].split_at(own.len());
+    assert_eq!(ours, own);
+    assert!(behind.iter().all(|case| !owns(case)));
     assert!(own.iter().all(|case| case.fields().family == "loss"));
 }
 

@@ -220,7 +220,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,830 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,889 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -7995,6 +7995,237 @@ a step that does not exist are outside them. The cases of
 `crates/kestrike/src/failover/unfenced_exit_tests.rs` run the same orders
 over the simulated store with `Fresh::run`, the restart sequence and the
 coverage fence.
+
+## Succession model
+
+[succession.qnt](succession.qnt) models the claim of the next generation of
+a shard whose device one host reaches, and the change to it. Such a shard
+has one copy. When its tenure is lost, a zone's reconciler loop moves the
+shard to the next generation on an empty listed disk. No code makes these
+steps: the model and its cases decide whether the order they need exists.
+
+Three store records carry the change:
+
+- S, the shard record: the generation, the active volume, the attempt `E`
+  and whether the label reads committed.
+- R, the shard's replacement receipt: the generation it is for, the create
+  attempt, the phase (`open`, `issued` or `created` with its volume) and
+  the mark, which holds the `E` and the label of the tenure that was judged
+  lost.
+- V, one record for each volume: its state (absent, provisioning, fresh or
+  retired), the shard it names and whether it holds an attach event.
+
+Each write names the version of its record that the writer read, or the
+absence of the record, and commits only where that still stands. The model
+holds no version numbers. A loop holds the set of records whose last read
+or write of its own still stands, and a commit to a record takes that
+record out of every other loop's set.
+
+A loop holds nothing across a stop. It reads S, then R, then what the row
+asks for, and takes the first row that fits. "Marked" means that S, as the
+loop read it, is at the generation ahead of R's and at the attempt and the
+label of R's mark.
+
+| Row | Taken where | Write, and the version it names |
+|---|---|---|
+| W0 | R names S's active volume, evidence of this tick | S back unchanged, at the version read |
+| W1 | R is absent or for a generation at or below S's own, evidence of this tick | R opened for the next generation at attempt 1 with S's attempt and label as its mark (R absent, or as read) |
+| W1b | R is for the next generation, S is past the mark, evidence of this tick | R with S's attempt and label as its mark (R) |
+| W2 | marked, `open` | R `issued` (R) |
+| W3 | marked, `issued`, and the pick took a disk with no record | V provisioning, naming the shard (V absent) |
+| W4 | behind the pick | R `created` with the disk (R) |
+| W5 | marked, `created`, V provisioning, V's host live | V fresh, with the attach event (V) |
+| W6 | marked, `created`, V fresh, V's host live, S read and compared ahead of this write | V back unchanged (V) |
+| W7 | behind W6 | S at the next generation on V with `E = 0`, at the version read ahead of W6 |
+| W8 | behind W7, or by the sweep | the displaced volume retired, by A1 and A2 |
+| A1 | marked, `created`, V's host lost, V read ahead of S | S back unchanged, at the version read |
+| A2 | behind A1 | V retired, at the version read ahead of A1 |
+| A3 | `created`, and V reads retired | R open at the next attempt with the same mark (R) |
+
+The pick takes an adoptable disk first: one whose record names the shard,
+reads provisioning and holds no attach event. The sweep runs on a loop's
+first survey. It reads V, then S, then R, leaves V alone where S names V,
+where R is for S's next generation and records V, and where that receipt is
+open or issued and V is adoptable, and writes A1 and A2 for V otherwise.
+
+Beside the loops, the owner of S's generation parks, which loses its
+tenure, or returns and raises `E`, which starts a tenure that is not lost.
+The host of any disk can be lost for good. Evidence is true for a lost
+tenure alone and can be out of reach at any tick. A write can leave with no
+reply, and it lands behind any steps of any process, or never. A label
+write of the owner can do the same behind the end of its tenure.
+
+### Statements
+
+`safety` conjoins eight statements:
+
+| Statement | Guarantee | Broken by |
+|---|---|---|
+| `activeNotRetired` | No shard record names a retired volume. | `retire-reads-volume-behind-fence`, `move-reads-shard-behind-fence`, `claim-retires-unfenced`, `move-skips-volume-fence`, `sweep-retires-unfenced` |
+| `moveNeedsLoss` | Each committed W7 replaced a tenure that was lost when the write landed. | `finish-ignores-mark` |
+| `moveReadsMark` | Each committed W7 replaced S at the attempt and the label of the mark, where R is still for the generation W7 writes. | `finish-ignores-label` |
+| `markStays` | A mark of the tenure that S holds never goes away while that tenure stands. | `claim-overwrites-later-receipt` |
+| `namesOwnUsed` | The volume a shard names holds an attach event, and its record names that shard. | `refused-claim-takes-foreign-disk` |
+| `diskServesOnce` | No disk is active in two generations or for two shards. | `pick-takes-used-disk`, `refused-claim-shares-disk` |
+| `sweepSparesAdoptable` | The sweep retires a volume only where the receipt it read neither records it nor could adopt it. | `sweep-takes-adoptable` |
+| `finishOwed` | Where the tenure is lost, R marks it, an attempt is left and a disk that a loop lists is adoptable, free or recorded on a live host, that loop has a write to make with empty memory and no evidence. | `next-attempt-needs-memory` |
+
+Each mutation is one edit of the module:
+
+- `retire-reads-volume-behind-fence`: A2 names the version V has when the
+  write lands, as a read of V behind A1 gives it.
+- `move-reads-shard-behind-fence`: the loop reads S again behind W6 in
+  place of ahead of it.
+- `claim-retires-unfenced` and `sweep-retires-unfenced`: A2 with no A1, in
+  a claim and in the sweep.
+- `move-skips-volume-fence`: W7 with no W6.
+- `sweep-takes-adoptable`: the sweep retires a disk that an issued receipt
+  can adopt. No other statement sees it: it costs a disk and an attempt.
+- `finish-ignores-mark` and `finish-ignores-label`: the finish compares the
+  generation alone, and the generation and the attempt alone.
+- `claim-overwrites-later-receipt`: W1 wherever R is not for the next
+  generation. A loop whose read of S is a generation old then writes over
+  the receipt for a later one. The mark of the tenure S holds is gone, and
+  with the evidence out of reach no loop has a write to make.
+- `pick-takes-used-disk`: the pick takes a disk that holds an attach event.
+- `refused-claim-takes-foreign-disk` and `refused-claim-shares-disk`: one
+  edit, checked against two statements. A refused W3 goes on to W4 with the
+  record that names the other shard.
+- `next-attempt-needs-memory`: A3 runs only in the tick that wrote A2.
+
+### Cases
+
+[The loss family](../crates/kestrike-tools/src/quint_check/loss_succession.rs)
+lists the module's 59 cases behind those of `unfenced.qnt`. The module
+imports nothing, so a case carries its text and a frame. The frame's import
+binds the instance: the shards that move, the last generation, the disks
+each loop lists and the writes that can be in flight at once, whichever
+loop sent them. Disks 1 to 3 are listed. The wide lists are `{1, 2}` for
+loop 0 and `{2, 3}` for loop 1, and the narrow ones `{1, 2}` and `{2}`.
+
+Twelve roots search `safety`, each a fixed prefix and every free action
+behind it, with the root's stand checked at the prefix's last turn. A root
+with `all` free turns runs until it finds no new state:
+
+| Root | The prefix ends with | Shards | Last generation | Lists | In flight | Prefix | Free | Distinct states |
+|---|---|---|---|---|---|---|---|---|
+| `generations` | generation 1, nothing lost | 1 | 3 | narrow | 0 | 0 | all | 12,506,119 |
+| `flights` | the same | 1 | 2 | narrow | 2 | 0 | all | 29,502,120 |
+| `labeled` | generation 1 lost behind its owner's return, a label write in flight | 1 | 2 | wide | 0 | 3 | all | 6,760,586 |
+| `second` | generation 2 on disk 1 lost, its owner returned in each generation | 1 | 3 | wide | 2 | 19 | all | 2,676,871 |
+| `stale` | the same, and loop 1 holds a read of S at generation 1 | 1 | 3 | wide | 2 | 20 | all | 4,218,761 |
+| `stray` | the sweep of a disk the claim can still adopt | 1 | 2 | wide | 2 | 21 | all | 2,494,316 |
+| `shards` | both shards lost with the hosts of their first disks | 2 | 2 | narrow | 0 | 2 | all | 6,112,609 |
+| `whole` | generation 1, nothing lost | 2 | 3 | wide | 2 | 0 | 12 | 2,371,941 |
+| `moved` | the stand of `second` | 2 | 3 | wide | 2 | 19 | 14 | 1,332,906 |
+| `contended` | each loop at its W3 for disk 2, for another shard | 2 | 3 | wide | 2 | 12 | 14 | 905,092 |
+| `crossed` | a W7 of loop 0 and an A1 of loop 1 in flight for one volume | 2 | 3 | wide | 2 | 18 | 14 | 2,882,282 |
+| `claimed` | R records disk 2, still provisioning, both loops idle | 1 | 3 | narrow | 2 | 9 | 18 | 2,258,168 |
+
+In `stray`, R records disk 3, disk 2 reads provisioning for the same shard,
+and loop 0's sweep of disk 2 stands at its A2.
+
+Twenty-seven witnesses are reached, each as the inverted invariant under
+the root the family names for it: one for each row, with W8 behind W7 and
+by the sweep; the pick of an adoptable disk; the refusals of W3, W5, W6, W7
+and A2; a late W7 that lands and one that is refused; two writes in flight
+at once; a finish by a loop whose tick found no evidence; the label write
+of a lost tenure that lands behind the mark, with the W1b that judges it;
+and a cost that no statement refuses. In `witnessSweepCostsDisk`, R comes
+to record a disk behind the sweep's read of it, and the sweep's A2 retires
+that disk. The claim goes on at its next attempt. That attempt lists again
+and takes a disk that is blank or its own, so a swept disk costs a pick and
+no data.
+
+Three directed runs are checked with their reach twins.
+`loss-succession-run-late-label-is-judged-anew`: the label write of a lost
+tenure lands behind W1, W7 is refused, a tick with no evidence finds no
+row, and a tick with evidence raises the mark and moves the shard.
+`loss-succession-run-owner-returns-in-each-generation`: the owner returns
+once at generation 1 and once at generation 2, and the shard moves to
+generation 3. `loss-succession-run-two-late-writes-of-one-loop`: a loop
+leaves its W7 in flight, starts again and leaves an A1 in flight as well;
+A1 lands first and W7 is refused.
+
+A committed label that lands behind the mark leaves the claim waiting for
+evidence. It is one of the ways into a known gap: the row left the listing
+before a loop acted.
+
+### Bounds
+
+The instance bounds seven counts: two loops, three listed disks, two
+shards, three generations, two attempts of a receipt, one return of the
+owner in each generation, and two writes in flight. Two shards that move
+together with three disks and two writes in flight are searched to the
+free turns above and not to the end. What follows is an argument from the
+version each write names, not a proof, for why a larger count adds no new
+kind of step:
+
+- Writes in flight, and loops. Of the writes that name one version of a
+  record, one commits at most, and it refuses every other, whoever sent
+  them. Take a W7 onto V and an A2 of V that both commit. W7 names the
+  version of S read ahead of its W6. A2 names the version of V read ahead
+  of its A1. If W6 commits behind that read of V, then W6 refuses A2, or A2
+  came first and refuses W6. If it commits ahead of it, A1 commits behind
+  W7's read of S, so W7 commits ahead of A1. A1 then names a version of S
+  that W7 wrote or a later one, whose read showed S on V or past it, and the
+  loop leaves V alone unless S has moved on. The argument counts neither
+  loops nor writes in flight.
+- Returns of the owner. Each return raises `E`, and `E` falls only where
+  the generation rises. A mark that S has left never fits it again, and W7
+  behind a return names a version that is gone.
+- Attempts and generations. A volume record stays for good. A disk is
+  picked where it has no record, or where its record names the shard and
+  holds no attach event, and W5 writes that event ahead of W7. So a disk
+  that served or was retired is never picked again.
+- Shards. Two shards meet at the volume records alone, and W3 names the
+  absence of the record. The second W3 is refused.
+
+### Abstractions
+
+- The evidence of a tick is read with S. Evidence that arrives between the
+  loop's reads of S and R gives the row that a later read of S gives.
+- A loop's survey of its disks for the pick is one step, since W3 and W4
+  name one disk and are refused where its record or R moved.
+- A loop can see a lost host live for as long as it likes. It sees a live
+  host lost at no time.
+- A loop goes on behind a write with the reads it holds, or stops and reads
+  again, and it may read S once more directly ahead of W6.
+- A label is written at `E > 0` alone, as the shard record requires, first
+  pending and then committed. The mark holds whether it reads committed, so
+  a pending label moves S's version and leaves the mark's comparison.
+- A receipt that records another disk does not count as one that could
+  adopt the swept disk, though its next attempt could.
+
+The model leaves out the layout of a disk, which the code compares ahead of
+an adoption; the units of the zone's loop; and the wait of the new owner,
+which [overlap.qnt](#former-owner-overlap-model) holds. The label stands in
+the mark, where the model compares it.
+
+### Checks
+
+The 59 cases took 1,181 case-seconds, the sum of the cases' own times, in
+one run at eight workers, one case at a time, on a 32-vCPU Graviton4
+(Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with that host's
+aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1;
+`loss-succession-safety-flights` took 350 seconds of them.
+
+No statement needs W0 on the instances tried. With that write taken out of
+the module, the instance of `generations` ends with no violation at
+12,071,174 distinct states.
+
+A second implementation of the table, a search written apart from the
+model, is a check of it and no evidence of a lane. Once the prefix's own
+states are counted, it finds the same distinct states on every root. These
+larger instances end in it with no violation, and so does the first of them
+without W0:
+
+| Shards | Generations | Lists | In flight | Distinct states |
+|---|---|---|---|---|
+| 1 | 3 | narrow | 2 | 133,890,537 |
+| 1 | 2 | wide | 2 | 520,410,252 |
+| 1 | 3 | wide | 1 | 1,349,166,564 |
+| 2 | 2 | `{2}` and `{2}` | 2 | 407,926,706 |
 
 ## Lookup model
 
