@@ -36,8 +36,10 @@ pub(super) fn volume_on(cpus: CpuSet, payload: usize, units: u64, slots: usize) 
     crate::storage::test_volume_on(cpus, payload, units, slots)
 }
 
-/// The hand-over of a bring-up's final status, in one try. `sink` takes the line of a load held on a clock refusal,
-/// which the start commit's [`Handover`] has no member for. The bring-up writes it on the owner's thread, so a call of
+/// The hand-over of a bring-up's final status, in one try. The start commit's [`Handover`] lacks two of the members set
+/// here, `ended` and `sink`. The first labels the exit of the incarnation before this one, for the statuses that a
+/// bring-up publishes on its way. A tenure runs one incarnation and none before it, so there is no exit to label.
+/// `sink` takes the line of a load held on a clock refusal. The bring-up writes it on the owner's thread, so a call of
 /// `sink` and the drop of what it answers never block, as [`Handover::sink`] asks.
 pub(super) fn handover<'w>(
     (holder, shard, run): (Holder, Shard, Run),
@@ -48,6 +50,7 @@ pub(super) fn handover<'w>(
         holder,
         shard,
         run,
+        ended: None,
         status,
         recovery,
         tries: 1,
