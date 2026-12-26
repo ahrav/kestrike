@@ -92,6 +92,9 @@ mod unheld_park;
 #[path = "incarnation_drop_record_tests.rs"]
 mod drop_record;
 
+#[path = "incarnation_held_sequence_tests.rs"]
+mod held_sequence;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
@@ -1392,7 +1395,7 @@ fn suffix_bounds_that_the_volume_s_delta_region_refuses_leave_a_restart_role_to_
     }
 }
 
-fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 9] {
+fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 10] {
     let plain: Stored = || storage(1);
     let captured = |change: fn(&mut CaptureConfig, &mut EngineBudget)| {
         let mut serving = capturing();
@@ -1438,6 +1441,11 @@ fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 9] {
             "capture SequenceArena",
             (capturing(), crate::storage::warm_sim::sequence_storage),
             capturing(),
+        ),
+        (
+            "capture SequenceArena",
+            (linked(), crate::storage::warm_sim::sequence_storage),
+            linked(),
         ),
         (
             "capture SideList",
@@ -2569,6 +2577,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
             holder: *inputs.holder(),
             shard: inputs.shard(),
             run: run(2),
+            ended: None,
             status: &link.status,
             recovery: status,
             tries: 1,
@@ -5705,7 +5714,11 @@ fn an_end_with_no_held_status_reads_the_turn_clock_at_its_start_alone() {
         SpdkAttachError::Connect,
     );
     assert!(matches!(held.exit, Exit::Held { .. }), "{:?}", held.exit);
-    assert_eq!((held.reads, held.connects), (1, 1));
+    assert_eq!(
+        (held.reads, held.connects),
+        (2, 1),
+        "a held restart reads the clock once more, for the status it hands over"
+    );
 }
 
 /// A role read that unwinds, in the store or in its watermark log, ends the incarnation through its one exit,

@@ -180,6 +180,8 @@ pub(crate) mod fencer_tests;
 #[cfg(test)]
 mod first_end_tests;
 #[cfg(test)]
+mod held_shape_key_tests;
+#[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]
 mod recover_reach_tests;

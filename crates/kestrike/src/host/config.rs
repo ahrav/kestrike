@@ -18,6 +18,7 @@
 //!   value's type.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::net::SocketAddrV4;
@@ -27,7 +28,7 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use super::duties::{PeriodRefusal, Periods};
-use crate::bind::{Mappings, named_volatile, overflow_uid, private_state_dir};
+use crate::bind::{HeldDirectory, Mappings, named_volatile, overflow_uid, private_state_dir};
 use crate::failover::attachments::InstanceId;
 #[cfg(kestrike_lab)]
 use crate::failover::attachments::{ControlPlane, Unlisted};
@@ -103,6 +104,20 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
         .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
         .open(path)
         .map_err(|_| FileError::Open)?;
+    read_named(&named, user)
+}
+
+/// `read_in` reads the entry `name` of `directory` under the file rules of [`read`]. The caller has already
+/// checked `directory` and its ancestors, so `read_in` resolves `name` relative to the checked `directory`.
+pub(crate) fn read_in(directory: &HeldDirectory, name: &OsStr) -> Result<Vec<u8>, FileError> {
+    let user = user()?;
+    let named = directory
+        .entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)
+        .map_err(|_| FileError::Open)?;
+    read_named(&named, user)
+}
+
+fn read_named(named: &fs::File, user: u32) -> Result<Vec<u8>, FileError> {
     let look = named.metadata().map_err(|_| FileError::Open)?;
     let kind = look.file_type();
     if kind.is_symlink() {

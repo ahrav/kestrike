@@ -28,6 +28,13 @@ another boot. Its line for another boot clears no release and no bind: the
 Entry conditions of `docs/runbooks/failover/RB-bind-volume.md` say when this
 host may take either.
 
+A start reads this instance's ID and the boot's ID as `kestrike-bind` stamps
+them: from `/sys/devices/virtual/dmi/id/board_asset_tag` and
+`/proc/sys/kernel/random/boot_id`, each only where no mount covers the file
+by the mount table of the unit's mount namespace. A unit whose mount
+namespace puts a mount over either file, or whose start cannot read that
+table, is refused ahead of its first stage.
+
 `--no-iommu` reads `refused` unless this host is on the deployment's
 no-IOMMU allowlist. `allowed` states that approval: on a host with no guest
 IOMMU the device then runs with no DMA isolation, and on a host with one
@@ -76,6 +83,9 @@ end. The parked process is that custody and does not exit by itself. The
 service manager ends it with no operator act where the park stands inside a
 stop that the service manager started, at the stop timeout, and where it
 stands ahead of `READY=1`, at the unit's start timeout and then its stop
+timeout. The unit above states no start timeout and takes the service
+manager's default; under a start timeout of `infinity` the service manager
+ends a park ahead of `READY=1` only behind a stop of the unit, at the stop
 timeout. A served client also stops by itself, behind the word `loaded-stop`
 and behind a listener that failed: the service manager runs no stop job for
 that stop, so no stop timeout ends a park inside it. A stop or a restart of
@@ -121,6 +131,18 @@ or the `f_type` the step read. The table is that check alone: the records
 are also staged in a file with no name, so the state directory's file system
 takes `O_TMPFILE`, with procfs mounted at `/proc`.
 
+A step works in the directory that check judged and holds it open from the
+check on. `serve`, `start-fail` and `check` take their lock in that
+directory, and refuse a path that leads to another directory once they hold
+the lock, as after a rename of the directory, a change of a link on its
+path or a mount placed on the path. The line names the path and the device
+and inode of both directories, or both mounts where the path leads to the
+same directory through another mount.
+The step removes and reads none of its records and gives the lock back. A
+start that already held the mappings' lock has run that lock's sweep of the
+bind's staging names in the mappings' directory, as every start does. `stop`
+takes no lock: it reads the records of the directory it checked.
+
 ## The day's lines
 
 `READY`, `END` and `RESULT` go to standard output. Lines that open with
@@ -144,9 +166,12 @@ ran.
 | `check: ok: the end record names run=<id> word=<word> ok=<bool> ...` | `check` judged the record that stands, with the host's count in the third count's place, and exits 0 for either answer once `RESULT` went out. Hold `run` against the `READY` or `END` line of the start you ran. With another `run`, or with no such line to hold it against, the answer says nothing of your start: read the lines that start printed. `ok=false (<fact>)` is the record's own verdict, which the start's exit status keeps. The answer is about pages and does not show the device contained. |
 | `check:record: no end record stands, and the ready record names run=<id>` | No `end` record stands for that run, and the records do not say why. Read the unit's journal. The stop is unresolved unless the journal holds that run's `END` line with no held stage. |
 | `check:record: no end record and no ready record stand` | No record stands, and that does not say why: a start refused under its locks removes an earlier start's records. Read the lines of the start you ran. Where its process is gone with neither an `END` line nor a refusal, its stop is unresolved. |
-| `check:record: the end record ...`, `check:record: no end record stands, and the ready record is ...` | The entry is no record the program wrote, and the line names the rule it fails. Leave the entry for whoever reads the fault, and read the journal of the start you ran. |
+| `check:record: the end record ...`, `check:record: no end record stands, and the ready record is ...` | The entry is no record the program wrote, or it could not be read, and the line names the rule it fails or the read's error. Leave the entry for whoever reads the fault, and read the journal of the start you ran. |
 | `check:running ...` | Another process holds the state directory's lock, and the line does not say which: a start that has not exited holds it, a parked one among them, and so does another `check` at that moment. Run one `check` at a time. Stop no unit to free the lock (see "The stop timeout"). |
 | `check:state: --state: <path> <check>` | Correct what the line names: the entry's owner, its mode, its file system or the path itself. |
+| `the state directory <state> and the mappings' directory <directory> are one directory on two mounts ...` | `--state` and the directory of `--mappings` reach one directory through two mounts, as a bind mount of the directory gives. The start took no lock and removed no record. Give both words paths that reach the directory through one mount: `findmnt -T <path>` prints the mount each path leads through. |
+| `... <path> came to lead to another directory between this step's walk of the path and its lock ...`, from a start or behind `check:state: --state:` | The directory was renamed, or a link on its path changed its target, while the step ran. The step locked the directory it had checked, found another at the path, removed and read none of its records and gave the lock back. The line names both directories by device and inode. Where a mount came to stand on the path and shows the same directory, the line names the inode once with both mount IDs, and `findmnt -T <path>` prints the mount the path leads through now. Before the step runs again, read which directory the path leads to (`stat -L <path>` prints its device and inode) and hold it against the directory this client's records stand in: a step that runs again works in the directory the path names then. |
+| ``the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them ...`` | The start could not read the two IDs the way the bind stamps them: one of the two files named under "The unit" is unreadable or stands under a mount, or the mount table is unreadable. Read the unit's mount namespace. The mappings and the state directory are not at fault. |
 | ``check:state: --state: taking the lock `bind.lock`: <error>`` | Do not remove, replace or give away the lock file. Step 3's Deviation of the bind runbook has the reads of a lock. |
 | `check:state: --state: this thread's user: ...`, `... the rule of owner: ...`, `... the mount table: ...` | The step could not read the host. No entry of the state directory is at fault. |
 | `check:count ...` | The host's counts could not be read. The line's tail says what was read of the records. Where the tail begins `the end record names run=`, read `held` in that record as well. |
@@ -154,6 +179,6 @@ ran.
 | `check:release ... the release held at <stage>` | The release did not run to its end: the stop is unresolved (see "The stop timeout"). |
 | `check:start ...` | The start did not meet its rule with the host's count as its third count. Read the fact the line names. |
 | `the start failed: the mappings: <file>: the file was written on another instance ...` | The file records another instance than this host. Check that `--mappings` names the file this host's bind wrote. |
-| `the start failed: the mappings: <file>: the record names another boot of this host than the present one ...` | The file records another boot than the present one, as a reboot behind the bind leaves it. The line clears no release and no bind. Read the Entry conditions of `docs/runbooks/failover/RB-bind-volume.md`: they say when this host may take either, and they count a start refused for its mappings among the boot's hosted client starts. |
-| Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Words the program refuses are the exception: that `stop` ends at 2 with the usage and attempted no stop. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
+| `the start failed: the mappings: <file>: the boot identity the record names differs from the one this host reads now ...` | The boot identity in the file is another text than the one this host reads now, as a reboot behind the bind leaves it. The start compares the two texts and does not tell which boot came first. The line clears no release and no bind. Read the Entry conditions of `docs/runbooks/failover/RB-bind-volume.md`: they say when this host may take either, and they count a start refused for its mappings among the boot's hosted client starts. |
+| Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Two calls attempt no stop. Words the program refuses end at 2 with the usage. `--version` or `-V` ahead of `--` prints the build's revision and formats and ends at that answer's status: 0 where the text went out and the build recorded its revision, 1 otherwise. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
 | `kestrike: ... custody stays held until the host is contained` | The client parked and keeps custody. Neither of its two lines shows that the device failed to prove its stop. See "The stop timeout". |
