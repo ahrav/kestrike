@@ -51,6 +51,15 @@ pub const HOLE_GUARD_DOUBLINGS: u8 = 8;
 /// The maximum number of frames a data-round visit sends for its request before the round advances to the next ready request.
 pub const DATA_BURST: usize = 8;
 
+pub const SHORT_AHEAD: u8 = 8;
+
+const _: () = {
+    let bytes = SHORT_AHEAD as u64 * (FRAME_OVERHEAD + HEADER_LEN + FRAGMENT_LEN as usize) as u64;
+    assert!(bytes == 67_408 && bytes.div_ceil(Shaper::FLOOR / 1_000_000) == 135);
+};
+
+const AHEAD: u8 = u8::MAX;
+
 const ANSWERED: u8 = 1;
 const OWED: u8 = 2;
 
@@ -623,6 +632,10 @@ pub struct ServeCore {
     holding: Box<[u64]>,
     /// Set bits in `holding`, which bound a reap's scan: a reap stops after visiting this many, and returns at once at zero.
     holders: u32,
+    /// One bit per table slot, set exactly while the slot's request has a manifest of two fragments or more.
+    long: Box<[u64]>,
+    /// `ahead.0` is the first request slot the next short-request pass visits. `ahead.1` counts the frames the pass may stage before a data round next stages a frame for a longer read.
+    ahead: (u32, u8),
     /// The current poll's batch; its capacity, the batch size, caps a poll's budget.
     staged: Vec<Staged>,
     report: ServeReport,
@@ -675,7 +688,7 @@ impl ServeCore {
             .checked_add(usize::from(peers) * size_of::<(u32, u32)>())?
             .checked_add(usize::from(peers) * size_of::<u8>())?
             .checked_add(Self::ready_words(u32::from(peers)) * size_of::<u64>())?
-            .checked_add(4 * Self::ready_words(request_slots) * size_of::<u64>())?
+            .checked_add(5 * Self::ready_words(request_slots) * size_of::<u64>())?
             .checked_add((request_slots as usize) * size_of::<u64>())?
             .checked_add((batch as usize).checked_mul(size_of::<Staged>())?)
     }
@@ -784,6 +797,8 @@ impl ServeCore {
             ended: vec![0; words].into_boxed_slice(),
             holding: vec![0; words].into_boxed_slice(),
             holders: 0,
+            long: vec![0; words].into_boxed_slice(),
+            ahead: (0, 0),
             staged: Vec::with_capacity(batch as usize),
             report: ServeReport::default(),
             commands: 1 + read_ahead.min(MAX_READ_AHEAD),
@@ -1506,6 +1521,10 @@ impl ServeCore {
                 }
                 serve.manifest = Some(manifest);
                 serve.start_due = true;
+                if manifest.count() > 1 {
+                    let slot = usize::from(id.slot());
+                    self.long[slot / 64] |= 1 << (slot % 64);
+                }
                 // The request now waits on the START receipt; a disarmed request arms its retry from its last progress.
                 if std::mem::take(&mut serve.disarmed) {
                     let retry_at = serve.retry_from_progress(self.config.retry_us);
@@ -1999,6 +2018,7 @@ impl ServeCore {
                 self.unmark(slot);
                 let at = slot as usize;
                 self.ended[at / 64] &= !(1 << (at % 64));
+                self.long[at / 64] &= !(1 << (at % 64));
                 released += 1;
             }
         }
@@ -2133,6 +2153,9 @@ impl ServeCore {
         now_us: u64,
         budget: usize,
     ) -> bool {
+        if self.ahead.1 > 0 && self.ready_count > 0 {
+            self.visit_short(requests, now_us, budget);
+        }
         if !self.shaper.ready(now_us, self.egress_need) {
             return true;
         }
@@ -2141,6 +2164,58 @@ impl ServeCore {
             return false;
         }
         self.visit_ready(requests, now_us, budget)
+    }
+
+    /// When a ready request has its `long` bit set, the short-request pass stages frames from ready requests with `long` clear in table-slot order starting at `ahead.0`. Each staged frame decrements `ahead.1` by one. The pass stops when `ahead.1` reaches zero or `staged.len()` reaches `budget`.
+    fn visit_short<C: Chunk, F>(
+        &mut self,
+        requests: &mut Requests<C, F>,
+        now_us: u64,
+        budget: usize,
+    ) {
+        let waits = |(ready, long): (&u64, &u64)| ready & long != 0;
+        if !self.ready.iter().zip(&self.long).any(waits) {
+            return;
+        }
+        let slots = requests.table().slots();
+        let start = self.ahead.0;
+        let (mut from, mut wrapped) = (start, false);
+        while self.ahead.1 > 0 && self.staged.len() < budget {
+            let slot = match next_clear_of(&self.ready, &self.long, from) {
+                Some(slot) if !wrapped || slot < start => slot,
+                None if !wrapped => {
+                    (from, wrapped) = (0, true);
+                    continue;
+                }
+                _ => break,
+            };
+            from = slot + 1;
+            let mut passed = false;
+            while self.ahead.1 > 0 && self.staged.len() < budget {
+                let need = self.egress_need;
+                match self.stage_one(requests, slot, AHEAD, now_us) {
+                    Step::Sent => self.ahead.1 -= 1,
+                    Step::Idle | Step::Passed => {
+                        self.unmark(slot);
+                        passed = true;
+                        break;
+                    }
+                    Step::Paced => {
+                        passed = true;
+                        break;
+                    }
+                    Step::Throttled => {
+                        self.egress_need = need;
+                        break;
+                    }
+                }
+            }
+            if !passed {
+                self.ahead.0 = slot;
+                break;
+            }
+            self.ahead.0 = if slot + 1 == slots { 0 } else { slot + 1 };
+        }
     }
 
     /// Each visit stages up to [`DATA_BURST`] frames for a ready request, starting at the cursor. The round ends when `budget` frames are staged, when every ready request has staged its last frame or waits on its peer's pacer for this round, or when the shaper throttles a frame. Throttling saves the visit's staged-frame count in `open_burst` and positions the next poll at the throttled slot. The round's first visit continues `open_burst` if the visit reaches that burst's slot.
@@ -2167,10 +2242,16 @@ impl ServeCore {
             };
             let found = self.cursor;
             self.cursor = if slot + 1 == slots { 0 } else { slot + 1 };
+            let long = self.long[slot as usize / 64] & (1 << (slot % 64)) != 0;
             let mut burst = resumed;
             while usize::from(burst) < DATA_BURST && self.staged.len() < budget {
                 match self.stage_one(requests, slot, burst, now_us) {
-                    Step::Sent => burst += 1,
+                    Step::Sent => {
+                        burst += 1;
+                        if long {
+                            self.ahead.1 = SHORT_AHEAD;
+                        }
+                    }
                     Step::Throttled => {
                         // Throttling preserves the request's turn and accumulated burst count across polls.
                         self.cursor = slot;
@@ -2205,6 +2286,9 @@ impl ServeCore {
         }
         if open.is_some() {
             self.open_burst = open;
+        }
+        if !throttled {
+            self.ahead.1 = 0;
         }
         throttled && self.staged.len() == staged_before
     }
@@ -2256,8 +2340,12 @@ impl ServeCore {
                 | Source::Error(id, _)
                 | Source::Data { id, .. } => {
                     let slot = u32::from(id.slot());
-                    self.cursor = slot;
-                    self.open_burst = Some((slot, frame.burst));
+                    if frame.burst == AHEAD {
+                        self.ahead.0 = slot;
+                    } else {
+                        self.cursor = slot;
+                        self.open_burst = Some((slot, frame.burst));
+                    }
                     // The round may have cleared the request's ready bit once it had staged every frame it had; the frame it gets back sets it again.
                     self.mark(id);
                 }
@@ -2568,6 +2656,8 @@ impl Clone for ServeCore {
             digests,
             digest_valid,
             fragments,
+            long,
+            ahead,
         } = self;
         let mut copy = Vec::with_capacity(staged.capacity());
         copy.extend_from_slice(staged);
@@ -2596,6 +2686,8 @@ impl Clone for ServeCore {
             ended: ended.clone(),
             holding: holding.clone(),
             holders: *holders,
+            long: long.clone(),
+            ahead: *ahead,
             staged: copy,
             report: *report,
             commands: *commands,
@@ -2652,6 +2744,8 @@ impl std::fmt::Debug for ServeCore {
             digests,
             digest_valid,
             fragments,
+            long,
+            ahead,
         } = self;
         f.debug_struct("ServeCore")
             .field("config", config)
@@ -2677,6 +2771,8 @@ impl std::fmt::Debug for ServeCore {
             .field("ended", ended)
             .field("holding", holding)
             .field("holders", holders)
+            .field("long", long)
+            .field("ahead", ahead)
             .field("staged", staged)
             .field("batch", &staged.capacity())
             .field("report", report)
@@ -2758,12 +2854,17 @@ impl ServeCore {
                 .and_then(|id| requests.serve(id))
             else {
                 assert!(
-                    !ready && !ended && due == u64::MAX,
+                    !ready && !ended && due == u64::MAX && !bit(&self.long, slot),
                     "free slot {slot} carries an index"
                 );
                 continue;
             };
             gets += 1;
+            assert_eq!(
+                bit(&self.long, slot),
+                serve.manifest.is_some_and(|manifest| manifest.count() > 1),
+                "slot {slot}'s long bit"
+            );
             assert!(
                 ready || next_frame(serve).is_none(),
                 "slot {slot} has a frame but no ready bit"
@@ -2821,6 +2922,10 @@ impl ServeCore {
         assert!(
             self.deferred.iter().all(|&word| word == 0),
             "a poll returns its deferred bits"
+        );
+        assert!(
+            self.ahead.1 <= SHORT_AHEAD,
+            "the short-request pass's count stays within its bound"
         );
         let queued: u32 = self.reply_heads.iter().map(|&(_, len)| len).sum();
         assert_eq!(self.queued, queued, "the queued count matches the rings");
