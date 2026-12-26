@@ -43,10 +43,6 @@ pub(crate) fn run(id: &str, deadline: Duration, body: impl FnOnce()) {
     });
 }
 
-/// Panics unless the calling process has the marker of a case's child. A process it forks, a
-/// thread that unshares its descriptor table and a command it spawns outside [`spawn_quiet`]
-/// each inherit descriptors from the one-case child. A test helper that makes such a start calls
-/// `child_only` first.
 #[track_caller]
 pub(crate) fn child_only() {
     let marked = child::marked();

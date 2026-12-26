@@ -3799,7 +3799,13 @@ source under the measurement cell's test directory
 process start there that their read of the source's syntax credits neither to
 a live spawn guard of its function, nor to the guard parameter of a cell start
 function, nor to the cache crate's spawner written by its whole path. The
-credit is a read of syntax.
+credit is a read of syntax. The cell's case also holds the starts it credits
+to the list `CREDITED` of the cases' `mod.rs`: each entry states a start's
+source, function, token and credit, the list holds the starts of the cell's
+sources alone, and the case compares it with those starts in the order of its
+scan. Where the case reports `credited starts differ from CREDITED`, read the
+start's guard or its call of the spawner first, and then bring the list to
+the starts.
 
 The cell's two binding forms, the directory's `binding.rs` and
 `binding_start.rs`, define the guard type `Quiet`. Its one private field takes
@@ -3974,7 +3980,11 @@ later in the loop's body, or one in a compound assignment's target, reads by
 its place in the text. The
 cases read
 `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
-beside the cell's sources. A
+beside the cell's sources. The spawner's case holds that file's starts, its
+imports of the supervisor and of the guard, and its paths through them to the
+list `expected` of its body, in order, and holds the copy `SPAWNER` of the
+cases' `rows.rs` to the same list, so a change of the spawner that moves one
+of those lines changes the list and the copy with it. A
 child that a case forks outside the guard while a cell case holds a
 ledger open inherits a reference to the ledger's open file description. The
 lock belongs to that description, so the reference keeps the ledger locked
@@ -4021,9 +4031,13 @@ differs from the cell's in five rules:
   of the same function around it. The second is in a closure that is the last
   argument of a call the reading reads as the spawner's `run`. `child_only`
   panics unless the process has the marker that the spawner sets in a case's
-  child, and such a child runs one case, so a process it forks, a thread that
+  child and the process's own arguments are `--exact`, `--test-threads=1` and
+  one test name, with `--nocapture` and `--include-ignored` the only other
+  words, and the spawner's `run` calls it ahead of the closure's body. A
+  process that passes it runs one case, so a process it forks, a thread that
   takes a descriptor table of its own and a command it spawns hold references
-  to that case's descriptors alone. A start among a macro's tokens, one in a
+  to that case's descriptors alone. The check reads the environment and the
+  arguments, which a caller can also set by hand. A start among a macro's tokens, one in a
   named function inside the function that holds the statement, and one ahead
   of the statement take no such credit.
 - It names the literal of an `include!` it reads as an item and of a reported
@@ -4062,7 +4076,9 @@ The library reading has these limits:
 - a `path` attribute inside an inline module is resolved from the directory
   of the source that writes it;
 - the spawner's case holds `child_only` to its call of `marked` and reads no
-  assertion on that call's value.
+  assertion on that call's value, and it reads no call of `child_only` in
+  `run`; two cases of the crate's `exact_child_tests.rs` hold both by what a
+  process with the marker and two cases does.
 
 The scan's cases are cases of
 the `tools` test executable:
@@ -4072,9 +4088,10 @@ workflow is enabled. The pre-push hook runs them for a push that changes a
 path at or under the cell's directory, a file under
 `crates/kestrike-tools/tests/cell_start_scan/` or
 `crates/kestrike/src/exact_child.rs`, as
-[the pre-push checks](#pre-push-checks) list. A change to another source
-under `crates/kestrike/src/` selects no row of the hook, so its writer runs
-the command by hand before the push.
+[the pre-push checks](#pre-push-checks) list. On a ref line with a comparison
+base, a change to another source under `crates/kestrike/src/` does not select
+the scan's row, so its writer runs the command by hand before the push; the
+hook's other rows select by their own paths.
 
 ## Lane admission
 
@@ -5719,7 +5736,8 @@ require:
   to a live spawn guard of its function, nor to the guard parameter of a cell
   start function, nor to the cache crate's spawner, nor
   to a one-case child, and that stands in no row of the cases' list of the
-  starts they leave, a check the crate's own tests leave to these cases;
+  starts they leave, a check the crate's own tests leave to these cases; the
+  cell's case also holds the starts it credits to its list `CREDITED`;
   [the cell start scan](#the-cell-start-scan) states the three readings. A
   change at or under the cases'
   directory `crates/kestrike-tools/tests/cell_start_scan/` runs them at any
@@ -5728,8 +5746,9 @@ require:
   directory, or to `crates/kestrike/src/exact_child.rs`, the cache crate's
   guarded spawner, runs them
   at a tip that holds `crates/kestrike-tools/tests/cell_start_scan/mod.rs`.
-  A change to another source under `crates/kestrike/src/` selects no row, so
-  its writer runs the command by hand before the push.
+  On a ref line with a comparison base, a change to another source under
+  `crates/kestrike/src/` does not select this row, so its writer runs the
+  command by hand before the push.
   The package and its `tools` test executable compile again at each tip, whose
   worktree has a new path and new file times, so the first row of a tip that runs
   that executable builds it into `target/tools` from that worktree, and a later
