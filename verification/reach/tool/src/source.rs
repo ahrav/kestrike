@@ -384,7 +384,11 @@ fn path_attribute(attributes: &[syn::Attribute]) -> Option<String> {
         else {
             return None;
         };
-        pair.path.is_ident("path").then(|| text.value())
+        let named = pair
+            .path
+            .get_ident()
+            .is_some_and(|name| name.unraw() == "path");
+        named.then(|| text.value())
     })
 }
 

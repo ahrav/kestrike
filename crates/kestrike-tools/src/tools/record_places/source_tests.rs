@@ -27,6 +27,12 @@ fn words_stand_on_each_line_that_holds_them_whole() {
     assert_eq!(standing(text, "absent"), []);
     assert_eq!(standing(text, ""), []);
     assert_eq!(standing(b"", "the words"), []);
+    assert_eq!(standing(b"aaa aaa\naa\naaa", "aaa"), [1, 3]);
+    assert_eq!(standing(b"aaaa\n", "aa"), [1]);
+    assert_eq!(standing(b"\n\nwords", "words"), [3]);
+    assert_eq!(standing(b"one\r\ntwo\r\n", "two\r"), [2]);
+    assert_eq!(standing(b"ab", "abc"), []);
+    assert_eq!(standing(b"a\n\nb\n", "\n"), []);
 }
 
 #[cfg(target_os = "linux")]
@@ -126,10 +132,14 @@ fn a_directory_of_the_walk_needs_search_permission_alone() {
     mode(0o100);
     let listed = fs::read_dir(&sealed).map(drop);
     let read = in_tree(top, "src/sealed/a.rs", WHOLE);
+    let below = in_tree(&sealed, "a.rs", WHOLE);
     mode(0o700);
+    let text = Ok(Some(b"text\n".to_vec()));
+    assert_eq!(read.map(|body| body.map(|body| body.to_vec())), text);
     assert_eq!(
-        read.map(|body| body.map(|body| body.to_vec())),
-        Ok(Some(b"text\n".to_vec()))
+        below.map(|body| body.map(|body| body.to_vec())),
+        text,
+        "the search-only directory as the top"
     );
     let file = sealed.join("a.rs");
     let refused = in_tree(&file, "src/a.rs", WHOLE).expect_err("the top is no directory");

@@ -693,7 +693,10 @@ and the library `crates/kestrike-tools/src/verus/` is the one implementation of 
 The Kani judge's script and its self-test left the tree with the change
 that made the tool `judge-kani` the one implementation of the Kani judge.
 
-The `quint` lane runs `bash scripts/tool.sh quint-check`. The Rust runner selects all 46
+The `quint` lane runs `bash scripts/tool.sh quint-check`. Ahead of its first case the runner
+holds the program behind `--quint` and the `java` on `PATH` to the versions that
+`verification/quint/expected.json` declares, as [the Quint guide](../../quint/README.md) states.
+The Rust runner selects all 46
 families through `RUN_TABLE` and preserves the declaration order. The `cases` word prints one
 JSON array in that order with case fields, input texts and the projection module for each join
 projection. `cases --fields` prints every case from its declaration alone, with empty `inputs` and a
@@ -731,10 +734,15 @@ run's last state, an added run of the same recipe carries it:
 `watermark-run-refused-drop-keeps-the-adopted-floor` runs the recipe of
 `watermark-run-drop-refused-behind-another-writers-fifth-version`, and
 `crates/kestrike-tools/src/quint_check/watermark.rs` builds its outcome from the recorded run's
-outcome and the terms on the floor, the log's floor and the observation. A change of what the
+outcome and the terms on the floor, the log's floor, the observation and `obs`. A change of what the
 refused drop leaves behind goes to the added run. The family's test file holds each added
-watermark case to the SHA-256 of the input texts its verdict was read on, and passes over the
-model's digest while the model's blob differs from the recorded one, as `compare` does.
+watermark case to a recorded case of the family, which its row of the test's table names. The
+two share their argv, and the added case's fields are the recorded case's apart from its name,
+its `mutations`, `extra` and `recipe`, its `BOUND` setting, which is the recipe's length, and its
+`trace`, which for a violation is that length plus one. The row holds three SHA-256 digests: of
+the model's text behind the case's mutations, of `case.qnt`, which carries `BOUND`, `extra` and
+the recipe, and of the mutations. The test passes over the model's digest while the model's blob
+differs from the recorded one, as `compare` does.
 
 `control` of `crates/kestrike-tools/src/quint_check/recorded_tests.rs` compares the recordings of the
 families that hold one case row and one input row a case, `coverage_recorded.json` and
@@ -779,7 +787,10 @@ registry leaves that blob as it is.
 A recording whose header holds `again` took the rows it names over a later tree: each path of
 `again.paths` taken from the commit `again.commit`, at the blob that `again.blobs` names, or the
 head's `blobs` where `again` holds none, and each path of `again.changed` written from the
-document that holds its text. The tenure model whose takeover fences every host other than the
+document that holds its text. In `judge_quint/view_recorded.json` and `quint_check/run_recorded.json`
+the header's `again` is a list of such objects, one for each set of rows the recording took over a
+later tree, the set taken first standing first, and each member named here reads for each object
+of the list. The tenure model whose takeover fences every host other than the
 successor and its 21 replay traces were laid this way under the 500 tenure rows of
 `sweep_listing_recorded.json` and of `sweep_recorded.json`, the tenure rows of
 `traces_recorded.json`, `run_recorded.json` and `judge_quint/view_recorded.json` and every row of
@@ -852,7 +863,10 @@ from the tables it is given, and `family_cases` appends the prefix roots' cases.
 check names lies inside the run's recipe; a check on another turn is a `Refusal`. `cases` of
 `crates/kestrike-tools/src/quint_check/tenure/cases.rs` builds the tenure family's cases from the checked
 runs, the runs' model edits and the model mutants it is given, and places the arm root's, the reclaim and
-the handoff cases among them. A row or an action that a case reads by name and its table or recipe lacks
+the handoff cases among them. `family_cases` of that file places the cases that `ready_cases` of
+`crates/kestrike-tools/src/quint_check/tenure/reclaim_cases.rs` builds from the recipes and model edits of
+`crates/kestrike-tools/src/quint_check/tenure/ready.rs` behind the last reclaim case and returns a `Refusal`
+where the listing lacks that case. A row or an action that a case reads by name and its table or recipe lacks
 is a `Refusal` that names the case. In both files a `Refusal` discards all cases accumulated by the
 builder. Where a root's prefix length plus its turns overflows `usize`, `handoff_cases` of
 `crates/kestrike-tools/src/quint_check/tenure/handoff.rs` returns a `Refusal` naming the case; a sum of
@@ -1003,7 +1017,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/test_run/run.rs` | `scripts/rust-lane.sh` | The codegen units of a release run's children: `LIBRARY_TEST_UNITS` in both, 16, which the lane exports for its loom lane and `release_units` sets as `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in the environment a release run is made over. The case `the_release_count_is_the_lane_scripts_count` of `crates/kestrike-tools/src/test_run/run_tests.rs` reads the lane script's one line `LIBRARY_TEST_UNITS=<n>` and fails where the two differ. |
 | `crates/kestrike-tools/src/tools/baseline_executor/kind.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe-io2.md` | The constants of the kind `io2` from which the tool `baseline-executor` builds a baseline's executor, `IO2` of the Rust module, where each stands once for the tool: the start commit; the module's directory and the two names of the cell's form, `cell_form.rs` and `cell_form.start.rs`; the file of test modules with the line `mod gated;` and the line `mod io2;` that the overlay adds behind it; the package; the probe's id; the measure case's id; and the openings of the copy's name and of a staged file's name. The recipe names each of them in prose and gives the tool's one command line; the rule file `verification/measurement/targets/value-rules-io2.md` names the start commit; `crates/kestrike/src/storage/device/spdk/hardware_tests.rs` holds the two lines; and the two ids are the paths and names of `fn measure` in `hardware_tests/io2/measure.rs` and of `fn built_at_the_shipped_tick` in `hardware_tests/cell/measure.rs`. `the_constants_of_io2_are_the_names_the_checkout_and_the_kind_s_recipe_state` of `crates/kestrike-tools/src/tools/baseline_executor/tests.rs` reads those files as text. It holds `mod gated;` to one line of the file of test modules with `mod io2;` once, as the first line behind it that is no attribute line, with one line `#[cfg(test)]` between the two at most, the module's directory to that file's path and the added line's name, both forms to files of the directory, each id to its file's path and to one line that declares the function, the package to the manifest's name, the recipe to each constant and to one command line of the tool, and the rule file to the start commit. The case reads this tree's files: it holds the probe's id to this tree's cell, where the tool runs the probe of the start commit's cell, which no case reads, and it holds the recipe to the names alone, so the recipe's sentences on what the tool does are the editor's to keep. An edit of a constant changes the Rust module, the recipe and each file the case names in one change. The tool's source files are inputs of `verification/measurement/targets/workload-io2.json`, so the same change records their rows again. |
 | `crates/kestrike-tools/src/tools/kind_receipt/mod.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding_tests.rs` | The words of the tool `kind-receipt` that the measurement cell's recipe `start-commit-recipe.md` starts through the launcher: `seed <kind> <commit> <lock digest> <listing digest>`, `check <kind>`, `lock <kind>` and `listing <kind>`, which `run` of the Rust module takes, and which `SEEDING`, `HOLD_IN`, `COPIED_IN`, `COMPARE_IN`, `COMPARE`, `HELD_COPY`, `LOCKSUM`, `LISTSUM` and the reader's pinned line of the case file hold the recipe's lines to. The case file runs those lines over a stand-in launcher that records its arguments and writes the kept file for `lock` and `listing`. `each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_words_it_takes` of `crates/kestrike-tools/tests/kind_receipt.rs` runs each distinct line of the recipe on the built tool: the seeding writes the receipt's three lines, each check and each read of a kept file passes them and each refuses a replaced listing. `an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_publishing_block` of that file runs a publishing block's reads of the kind on the built tool with a file of the kind exchanged around a numbered start of the tool, or written in place behind one. |
-| `crates/kestrike-tools/src/tools/lane_read/command.rs` | `scripts/rust-lane.sh` | The words of the tool `lane-read` that the lane script starts and what it reads of each answer: `loom-modules` (one JSON array, into the job's output and the summary), `build-record FILE` and `check-record FILE` (one path, and a nonzero exit as a failed step with the answer's line as its reason), `qualified LANE HARNESS` (lines: the crate, the target, `--ignored` or an empty line, the harness, then the tests), `isa LANE` (the architecture, then the features, split at spaces), `loom-crate MODULE` (one name), `test-executable FILE` (one path, or an empty line as no unique executable), `miri-controls` (a test, a tab and a diagnostic on each line), `verus FILE` (four words), `tlc-urls FILE` (two words), `tlc-digests FILE` (the lines `sha256sum --check` reads), `tlc-prefix FILE`, `quint-apalache FILE` and `quint-prefix FILE` (one name each), `quint-archives FILE` (a file name, a digest and a URL on each line), `fuzz-seconds LANE` (four numbers), `worker-executables FILE` (paths, of which the lane takes the last), `other-features WHOLE PART` (one line of package lines joined by `; `, where a line that is not empty fails the lane with those packages, and a nonzero exit fails the lane with the answer's line as its reason), `unheld FILE` (nothing, and a nonzero exit fails the lane with the answer's line as its reason, the run's exit status behind it), `unheld-kept FILE SHA256` (nothing, and a nonzero exit fails the lane with the lane's own sentence, behind the tool's line on standard error), `killed NAME FILE` (one line, which stays on the lane's standard output; the Kani batch loop and `kani-compare` start the word behind a wait that returned 137, and a nonzero exit of that start fails the lane through its `ERR` trap) and `artifact-rows ARTIFACT ROWS SHA256` (one line, which the QEMU lane writes into its `pins.txt`, and a nonzero exit fails the lane with the answer's line as its reason). The word `unheld` reads the lane script's own text: the declaration `MOUNT_CASE` as the lines between `MOUNT_CASE=(` and `)`, each two spaces and a case, which `mount_cases` of `crates/kestrike-tools/src/verify_receipts/unheld.rs` parses for the word and for the credit of a workspace receipt alike. The case `tools::lane_read::tests::each_word_the_lane_script_starts_is_one_the_tool_serves` reads the lane script's starts and fails for a word outside the tool's table or a start with another count of operands; no test holds what the lane does with an answer beyond the lane cases that reach the line. |
+| `crates/kestrike-tools/src/tools/lane_read/command.rs` | `scripts/rust-lane.sh` | The words of the tool `lane-read` that the lane script starts and what it reads of each answer: `loom-modules` (one JSON array, into the job's output and the summary), `build-record FILE` and `check-record FILE` (one path, and a nonzero exit as a failed step with the answer's line as its reason), `qualified LANE HARNESS` (lines: the crate, the target, `--ignored` or an empty line, the harness, then the tests), `isa LANE` (the architecture, then the features, split at spaces), `loom-crate MODULE` (one name), `test-executable FILE` (one path, or an empty line as no unique executable), `miri-controls` (a test, a tab and a diagnostic on each line), `verus FILE` (four words), `tlc-urls FILE` (two words), `tlc-digests FILE` (the lines `sha256sum --check` reads), `tlc-prefix FILE`, `quint-apalache FILE` and `quint-prefix FILE` (one name each), `quint-archives FILE` (a file name, a digest and a URL on each line), `fuzz-seconds LANE` (four numbers), `worker-executables FILE` (paths, of which the lane takes the last), `other-features WHOLE PART` (one line of package lines joined by `; `, where a line that is not empty fails the lane with those packages, and a nonzero exit fails the lane with the answer's line as its reason), `unheld FILE` (nothing, and a nonzero exit fails the lane with the answer's line as its reason, the run's exit status behind it), `unheld-kept FILE SHA256` (nothing, and a nonzero exit fails the lane with the lane's own sentence, behind the tool's line on standard error), `killed NAME FILE` (one line, which stays on the lane's standard output; the Kani batch loop and `kani-compare` start the word behind a wait that returned 137, and a nonzero exit of that start fails the lane through its `ERR` trap), `artifact-rows ARTIFACT ROWS SHA256` (one line, which the QEMU lane writes into its `pins.txt`; exit 1 fails the lane with the answer's line as its reason, and every other nonzero exit fails it with a sentence that names the status), `provisioned-apart WHAT FILE ENTRY...` (nothing; exit 1 fails the QEMU lane with the answer's line ahead of its removal of each `ENTRY`, and every other nonzero exit fails it behind that removal with a sentence that names the status) and `measured-rows ROWS SHA256` (one line, which the ASan lane appends to its `pins.txt`; exit 1 fails the lane with the answer's line as its reason, and every other nonzero exit fails it with a sentence that names the status). The word `unheld` reads the lane script's own text: the declaration `MOUNT_CASE` as the lines between `MOUNT_CASE=(` and `)`, each two spaces and a case, which `mount_cases` of `crates/kestrike-tools/src/verify_receipts/unheld.rs` parses for the word and for the credit of a workspace receipt alike. The case `tools::lane_read::tests::each_word_the_lane_script_starts_is_one_the_tool_serves` reads the lane script's starts and fails for a word outside the tool's table or a start with another count of operands; no test holds what the lane does with an answer beyond the lane cases that reach the line. |
 | `crates/kestrike-tools/src/tools/lane_read/unheld.rs` | `crates/kestrike/src/bind/fixture.rs` | The line a case that mounts prints once its body ran, `body ran <case>`: `body_ran` of the binder's fixture writes it, and `gap` of the tool's module requires it once for each listed case and counts each line that starts with `body ran `. No test holds the pair: the cases of `crates/kestrike-tools/src/tools/lane_read/unheld_tests.rs` and of `crates/kestrike-tools/tests/mount_cases/` write the line themselves, and the workspace lane's own run of the listed cases outside its hold is the one place where the fixture's line meets the tool. |
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `scripts/rust-lane.sh` | The run of a lane's command under a limit. `deadline` of the lane script starts `bash "$LAUNCHER" lane-supervise` with its own words, `--drain` first where the caller gave it, then the limit and the command, and returns the tool's exit; the lane reads 124 as a command stopped at its limit (`step` writes it to `exit.txt`, and each lane's own failure sentence names the deadline) and 125 as an exit that was not read or a stop or a drain that did not complete, `TIMED_OUT` and `UNREAD` of the Rust module. The limit's forms: `seconds_of` of the lane script admits one to six digits and at most one of `s`, `m` and `h` for `KANI_TOTAL` in the Kani lane, whose batch loop hands `deadline` the count of seconds that `judge-kani record remaining` prints, and `kani-compare` hands `deadline` its `KANI_TOTAL` as written; `limit` of the Rust module admits each of them. The grace of 30 seconds and the reap of 10 seconds, `GRACE` and `REAP` of the Rust module, which the comments of `deadline` and `on_signal` state as the bound of the shell's two waits for the tool, with the 60 seconds of the launch, `LAUNCH`, the probe's two waits of 10 seconds and the two waits of 10 seconds for the end file's create and for its write and close, `STATED`, in the comment of `deadline`. The line `deadline: <command> passed <limit>; stopping it`, which the cases of `crates/kestrike-tools/tests/rust_lane_deadline.rs` and `crates/kestrike-tools/tests/rust_lane_suite.rs` read from a lane's output. The end file: the Kani batch loop and `kani-compare` give `deadline` the words `--end` and the file, behind `--drain` in the batch loop, as `run` of the Rust module reads them; the tool makes the file ahead of the command's start and writes `exit <code>` or `signal <number>` with one line feed behind its reap (`stated` of the Rust module) and closes the file, the create on one thread and the write with the close, or the close alone of a run with no line, on another, each inside a wait of 10 seconds on the monotonic clock that ends in exit 125, and behind a wait that returns 137 the lane starts `lane-read killed` with the batch's or the arm's name and the file, which reads `signal 9` as the command's end, `exit 137` as the command's own exit, an empty or absent file and another line of `exit` or `signal` with a number of 0 to 255 as the supervisor's end, and every other content and a file it could not read as unknown. `Line` of `crates/kestrike-tools/src/tools/lane_supervise/end.rs` holds the line's form for both: `stated` writes the bytes its `text` gives, and the word reads them through its `read`, which accepts those bytes alone. The Kani lane removes `kani.end` and `kani-*.end` with the batch files at its start, and the opening removal of `kani-compare` names `compare-<arm>.end` of both arms. The cases of `crates/kestrike-tools/tests/lane_supervise.rs` hold the tool's side, those of `crates/kestrike-tools/src/tools/lane_read/killed_tests.rs` each reading of the word, and those of `crates/kestrike-tools/tests/rust_lane_checkers/kani.rs` and `kani/batches.rs` the lane's start of the word for two of them. |
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `verification/reach/measure.sh` | The run of each start of `reach-measure` under a bound. Each of the script's two starts is the command of `reach-measure hold` whose words `"$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds"` name `$bash`, the absolute pathname of the first `bash` on `PATH`, and the launcher of `reach-measure` as the command, and the script ends with the answer that `reach-measure hold` writes on its status end: 124 for a start stopped at its bound, 125 for an exit that was not read or a group that was not emptied, `TIMED_OUT` and `UNREAD` of the Rust module, and 128 plus the number of a SIGHUP, SIGINT or SIGTERM, the codes the script's own traps exit with where the tool gives no answer; behind a signal that one of the script's stop traps names to it, `reach-measure hold` writes 125 where its own reading of the start is 125, as where the supervisor exited with 125, where the tool's SIGKILL ended the supervisor or where the tool read no exit of it, and that signal's code else, and a signal that reaches the script behind an answer other than 0 and the script's close of the stop end leaves that answer. The bound's form: the script admits `TOOL_SECONDS` as digits with no leading zero, each of which `limit` of the Rust module reads as a count of seconds; the tool exits 125 and starts no command for digits past `u64::MAX`, which `limit` refuses, and for a count that the monotonic clock cannot add to its reading with a day to spare. The session of its own that the tool gives its command, which leaves a start with no controlling terminal. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read 124 at the bound, 125 for a bound the tool refuses, the three signal codes and the end of the group's members, and 125 at a signal over a stand-in for the tool and under signals that follow a stand-in's 125; they run in no lane. |
@@ -2463,7 +2477,17 @@ top the tools of [The top a tool reads](#the-top-a-tool-reads) end with exit 2 a
 Each entry lists the index with `git --no-literal-pathspecs ls-files --stage -z --full-name -- :/`,
 which reads the whole index from any directory of the work tree, under a relative `GIT_DIR` or
 `GIT_WORK_TREE`, and expands a sparse index. A listing passes only in Git's order: paths ascend by
-their bytes, a path at stage 0 has one record, and the stages of an unmerged path ascend. A path
+their bytes, a path at stage 0 has one record, and the stages of an unmerged path ascend. A record
+at stage 0 whose path extends by `/` the path of a file, a link or a submodule at stage 0 gives no
+verdict, so a commit's tree that holds a file and a directory of one name has none; an index holds
+such a pair where one of the two paths is unmerged, and that pair passes. A record of a commit
+whose name, relative to the deepest directory listed above it or to the tree's top, holds a `/`
+gives no verdict either: Git lists a record for each directory ahead of that directory's entries,
+so such a record stands for a tree entry whose own name holds a `/`. Behind a real directory of
+that prefix such an entry lists as a path below it, so `record-places pinned` and
+`workload-inputs --commit` ask Git's own lookup of `<commit>:<path>` for each path they take from a
+commit's listing, and give no verdict where it fails or names another object. A listing of more
+than 67,108,864 bytes gives no verdict. A path
 with an empty component, `.` or `..` gives no verdict, and so does a commit's listing whose ids
 have another length than the id the entry named: Git then read the name as a ref or an
 abbreviation. Git sends each regular blob in full. The reader keeps the whole blob for the port
@@ -2993,12 +3017,15 @@ stays blocked in the tool, it returns 128 plus the signal's number; where BINARY
 and the record opened and closed, it writes no row and exits 1 with `binary basename is not UTF-8`; and a
 refusal before the start (a tab or a line feed in the basename, SIGCHLD ignored, a hold the kernel
 refuses, a start that fails) or a failed wait exits 1 with no row. A record it cannot write leaves
-BINARY's end as the tool's. `check` prints the verdict on RECORD's largest peak under NAME, a regular
+BINARY's end as the tool's: `run` opens the record behind BINARY's end, creates it where the name is
+free, and writes to a regular file or to the null device alone, so a symbolic link at the record's last
+name and an entry of another type are records it cannot write. `check` prints the verdict on RECORD's largest peak under NAME, a regular
 expression of the subset `crates/kestrike-tools/src/peak_rss/pattern.rs` compiles, and exits 0 within
 BOUND_MIB, 1 above it or on a record it refuses, 2 for a NAME outside that subset and 120 where it cannot
 write the verdict line. `check` reads rows of three fields alone and refuses a record that holds a row of
 four, so it judges the records of the build steps, whose Cargo leaves no own peak. `own` reads rows of
-either form, refuses a row whose own peak is above its third field or stands beside a signal's end, and
+either form, refuses a row whose own peak is above its third field or stands beside another end than
+`exit N` with N from 0 to 255, and
 judges the rows NAME matches:
 it exits 1 where one of them holds no own peak, and names that row; otherwise it holds the greatest own
 peak to BOUND_MIB and the greatest third field, the tree's largest process, to TREE_BOUND_MIB, prints
@@ -3162,6 +3189,22 @@ optional backslash, 64 lowercase hexadecimal digits, two spaces and a nonempty n
 carriage return, or that names one
 archive in two rows. A refusal is one line on standard output and exit 1. `reference_rows` of
 `crates/kestrike-tools/src/qualified_envelope/writer.rs` holds the comparison.
+The word `provisioned-apart WHAT FILE ENTRY...` reads no file's bytes. It takes the directory entry
+of a path as the path's resolved directory with its last name. It walks from `FILE` through each
+symbolic link to the link's target, at most 40 links, and prints nothing where no name on that
+walk is the directory entry of an `ENTRY`; a hard link to the file under another name is another
+entry. For the first name that is one it prints
+`<WHAT> <FILE> is at <ENTRY>, a file the lane removes at its start; provision it under another name`
+and exits 1, and it exits 3 where a directory does not resolve, a name on the walk cannot be read
+or the walk holds more than 40 links. The QEMU lane starts it ahead of its removal of the thirteen
+files of an earlier attempt, first on the inputs file `KESTRIKE_GUEST_INPUTS` names and then on the
+reference the inputs name, each where it is a regular file.
+The word `measured-rows ROWS SHA256` reads `ROWS`, the `native-archive-rows.txt` the ASan lane
+measured of its install, under the refusals the word `artifact-rows` holds for `ROWS` and `SHA256`,
+and prints `- measured archives_sha256 <digest>: the SHA-256 of the install's archive rows` for the
+SHA-256 of the file. A refusal is one line on standard output and exit 1. `measured_rows` of
+`crates/kestrike-tools/src/qualified_envelope/writer.rs` holds the line, which the receipt verifier
+compares with an ASan envelope's `native.archives_sha256`.
 The word `unheld FILE` reads `FILE`, the workspace lane's `unheld.txt`, and the declaration `MOUNT_CASE` of
 `scripts/rust-lane.sh` in the working directory, and prints nothing where the declaration lists twelve
 tests, each once, and `FILE` holds the lines `test <case> ... ok` and `body ran <case>` once each for
@@ -3221,13 +3264,15 @@ bytes its `text` gives and no others.
 | 1 | `lane-read other-features`: the listing `PART` holds no package line | `the listing names no package` on standard output |
 | 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not twelve`, or `MOUNT_CASE lists 1 case that mounts, not twelve` for one name; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
 | 1 | `lane-read unheld-kept`: the first of these | One line on standard error behind `lane-read: `: `the digest '<operand>' is not 64 lowercase hexadecimal digits`; `<file>: [Errno N] <the system's text>` for a failed open, a link at the last component among them, for a directory and for a failed read; `<file>: it is no regular file`; `<file>: /proc/thread-self/fd does not resolve, which the read needs`, and with the same close `does not open as a directory (<error>)`, `is no directory of a procfs` and `did not give its filesystem's type (<error>)`; `<file>: the entry of its descriptor in /proc/thread-self/fd names another file`; `<file>: it holds more than 1073741824 bytes`; `<file> holds bytes of the SHA-256 <digest>, not <SHA256>`; on a system other than Linux, `the word unheld-kept needs Linux` |
+| 1 | `lane-read provisioned-apart`: an `ENTRY` is the directory entry of `FILE` or of a link on the way to its target | The sentence on standard output |
 | 2 | A command line of another form | The usage on standard error |
+| 3 | `lane-read provisioned-apart`: a directory does not resolve, a name on the walk from `FILE` cannot be read, or the walk holds more than 40 links | One line on standard error behind `lane-read: `: the path, a colon and the system's text |
 | 120 | A write to standard output or standard error fails | What the stream took |
 
 The cases
 `tools::json_field::tests::each_recorded_read_gives_the_program_s_output_and_exit_code` and
 `tools::lane_read::tests::each_recorded_read_gives_the_program_s_output_and_exit_code` compare the
-bytes and exit code of each word but `other-features`, `unheld`, `unheld-kept`, `killed` and `artifact-rows`, which replace no inline program, with the rows of `recorded.json` beside each tool,
+bytes and exit code of each word but `other-features`, `unheld`, `unheld-kept`, `killed`, `artifact-rows`, `provisioned-apart` and `measured-rows`, which replace no inline program, with the rows of `recorded.json` beside each tool,
 which hold what the inline
 program at the recorded commit printed for the same input under Python 3.9.25 in the locale
 `en_US.UTF-8`. Four differences stand beside [What a port keeps](#what-a-port-keeps).
@@ -4002,20 +4047,24 @@ bash scripts/tool.sh record-places moved
 The tool holds the quotations of `docs/durability-guarantees.md` and `docs/storage-assumptions.md` to
 the files they cite. A record names a path in a code span and words of that path in quotation marks,
 and names once the commit its places were read at. `pinned` reads each quotation where the record's
-head says its citation resolves: a quotation of `docs/DECISIONS.md` or of one of the two records in
+head says its citation resolves: a quotation of `docs/DECISIONS.md` or of the other record in
 the working tree, and each other quotation in the tree of the record's commit, from Git's object
-store with replacement objects and lazy fetches off. `moved` reads every quotation in the working tree
+store with replacement objects and lazy fetches off. `pinned` reads commits of the project's
+history: it lists the tree of each commit a record names, holds the listing to the form and the
+order Git writes, and has Git look each cited path up as well, so a path at which the two name
+different objects has no verdict. `moved` reads every quotation in the working tree
 and reports each one that stands on no line of its path there. A quotation behind its own record's
-path is a fault of both readings. `bash scripts/tool.sh record-places -h` states the
+path is a fault of both readings, the cell word `not stated` aside, which is counted as a cell.
+`bash scripts/tool.sh record-places -h` states the
 form of a record, the report's lines, the exit statuses and what a pass leaves unchecked.
 
 The tool holds the two records and one cited file at a time, each of at most 134,217,728 bytes. A
-path of the working tree names no file where a part of it reads `.git`, in either case, once its
-trailing dots and spaces are taken off. A reading holds for a tree that no other process changes
+path of the working tree names no file where a part of it reads `.git` in letters of either case
+once its trailing dots are taken off. A reading holds for a tree that no other process changes
 while it runs.
 
-The case `record_places::the_checkout_s_two_records_pass_pinned` of the test target `tools`, which
-is compiled on Linux alone, starts
+The case `record_places::the_checkout_s_two_records_pass_pinned`, a case of the test target `tools`
+that is itself compiled on Linux alone, starts
 `pinned` on the checkout, so the `workspace` job's suite, whose checkout holds the full history, fails
 a record whose quotation is absent where the record reads it, once that job's workflow is enabled. Until
 then the case runs where an author or a landing check runs that test target. On a host that is not
@@ -4033,6 +4082,40 @@ word the record quotes outside `docs/DECISIONS.md` and the two records, and run 
 the change's own branch is such a commit once it holds the cited files' change, and it stays in
 `main`'s history where the change lands as a merge commit, as the decision under "Landing" in
 `docs/DECISIONS.md` has it.
+
+Where a record's commit moves from one commit to another, read again each row whose cited line, or
+one of the three lines on either side of it, differs between the two commits.
+`git diff -U3 OLD NEW -- PATH` prints those lines for a cited path: a row is read again where a
+line it quotes stands in a hunk, changed or as context. Both readings compare the quoted words alone
+and read no item around a line, so a quoted line that now stands under an item of another name, and
+two quotations side by side whose lines are no longer consecutive, pass `pinned` and `moved`. This
+step is their check.
+
+## The tool workload-inputs
+
+```sh
+bash scripts/tool.sh workload-inputs verification/measurement/targets/workload-KIND.json
+bash scripts/tool.sh workload-inputs --commit COMMIT verification/measurement/targets/workload-KIND.json
+```
+
+The tool checks each row of a workload file's `inputs`: the SHA-256 of the file at the row's `path`
+against the row's `sha256`. The first form reads the working tree of the checkout it is started
+for. The second reads the workload file and each row's file from the tree of the commit `COMMIT`,
+a full object id, through one listing of that tree and one read of each blob, and reads no file
+of the working tree. It prints nothing and exits 0 where every row holds, prints one line for each
+row whose file holds another digest or is absent and exits 1, and exits 2 with one line on
+standard error for a top that is no directory, a workload file or a row it refuses and a file
+whose read fails. The second form also exits 2 for a listed object that Git states as no blob and
+for a path that Git's own lookup in the commit does not give the listed object for. A usage fault
+exits 2 with the whole usage text on standard error, which states
+the form of a row, the two lines and the bounds.
+
+A seal takes its rows at the commit it is made from, so a seal is checked with `--commit` and that
+commit: a pass of the first form holds for the working tree and shows nothing of a commit. Between
+two seals a change to a file that a row names leaves that row off its file until the rows are
+stated again, and no lane and no hook row starts the tool. The cases
+of `tools::workload_inputs::tests` and of `workload_inputs` in the test target `tools` run it over
+trees and repositories they make, and none runs it over the checkout's own workload files.
 
 ## The tool cargo-config
 
@@ -4223,7 +4306,9 @@ The ends:
   that long; the tool itself forks from no other thread while the pipe stands. Where the start has
   not returned at its 10 seconds, the tool attempts SIGKILL for the child's process group through
   the descriptor, which Linux 6.9 and later take, and for the child alone where that attempt fails
-  and no earlier `KILL` went out; a tool that holds no descriptor sends none. The reading and the
+  and no earlier `KILL` went out. A tool that holds no descriptor at that point, or at the reading
+  that finds the starting thread ended, makes one more attempt to open and check one, and a tool
+  that then holds none sends no signal. The reading and the
   `KILL` are two calls, so a child whose `execve` completes between them takes the `KILL` in its
   first instants.
   A pause of the wait of up to 60 seconds for the start's return that fails cuts the launch as
@@ -4243,6 +4328,8 @@ The ends:
   and exits 125, also beside a recorded signal.
   The thread that forked the command lives until the tool has reaped the command or returns, so a
   parent-death signal the command requests is sent at that point and not at the start's return.
+  A thread that starts the command and ends with no answer is the exception: the kernel sends that
+  signal when the thread ends.
 - Exit 125 for a command whose exit the tool did not read: another waiter reaped it, a state reading
   failed, or the reap found it running. The line names the command and its ID. The same exit stands
   for an end that the tool read and could not write to its end file, a write or a close of the file
@@ -4334,7 +4421,10 @@ Behind the `KILL` the wait takes its passes the same way for up to 10 seconds, a
 reaches that bound behind a pass that failed or found a running member, the tool says so and
 exits 125. The 10 seconds count from a clock reading the tool takes directly behind the clearing,
 behind its `KILL` or the attempt that sent none, and ahead of the line it writes about the
-clearing, so the write of that line runs inside them. Every wait reads the
+clearing, so the tool's wait for that line's writer, up to one second, runs inside them. Where the
+clearing sent no `KILL` and the command runs on to that bound, the tool prints
+`deadline: <command> (<ID>) stays unreaped 10 seconds behind the clearing that sent no KILL`.
+Every wait reads the
 monotonic clock. The tool writes each line from a thread of its own and goes on after one second where
 standard error takes no byte. It ignores SIGXFSZ from its start, so a line written to a standard error
 at its file size limit fails with `EFBIG` and the stop goes on; the command starts with SIGXFSZ at its
@@ -4347,7 +4437,12 @@ state reading ahead of the `TERM` fails, no `TERM` goes out and the wait is skip
 `KILL` goes out behind its own reading, the tool prints
 `deadline: the state of <command> (<ID>) was not read ahead of its TERM: <error>; the group got its KILL and no TERM`,
 makes the wait behind the `KILL`, reaps the command and exits 125, at the limit, at a signal and
-behind a drain. A reading ahead of the `KILL` that fails leaves the `KILL` unsent.
+behind a drain. A reading ahead of the `KILL` that fails leaves the `KILL` unsent. A reading inside
+the wait between the `TERM` and the `KILL` that fails ends that wait. Where the `KILL` then goes out behind
+its own reading, the tool prints
+`deadline: the state of <command> (<ID>) was not read inside the grace behind its TERM: <error>; the group got its KILL`
+and makes the wait behind the `KILL` with its passes. It exits 125 behind each of these failed
+readings.
 
 Each wait reads the clock ahead of each reading of its state. A wait that ends because its bound
 expired ends behind a reading that began with the bound spent, so a line that names a bound follows
@@ -4377,8 +4472,10 @@ that code. The handler writes the record ahead of its stop of the tool. Each of 
 the two waits of the probe ahead of the start, 10 seconds each, the 60 seconds of the launch, the
 limit, 30 seconds of grace and 10
 seconds of reap, or 30 seconds of drain and 10 seconds behind the drain's `KILL`, and up to one second
-for each line the tool writes outside those waits; a line written between a `KILL` and the wait
-behind it runs inside that wait's 10 seconds. A stop that arrives inside the launch ends the tool inside two waits
+for each line the tool writes outside those waits; the tool's wait for the writer of a line that it
+writes between a `KILL` and the wait
+behind it runs inside that wait's 10 seconds. A wait that runs to its bound ends behind one reading that began with the
+bound spent. The length of that reading, and of a reading that began ahead of the bound and ends behind it, stands outside the sum. A stop that arrives inside the launch ends the tool inside two waits
 of 10 seconds, or inside the 30 seconds of grace and the 10 seconds of reap where the command's
 program had started, and with `--end FILE` inside a further wait, for the write and the close of the
 file or for its close alone. The
@@ -4403,7 +4500,8 @@ with a member under another user ID. A `/proc` that refuses a member's record to
 pass, the waits run to their bounds, 30 seconds behind the `TERM` (behind the cut for a child that
 a cut launch hands back) and 10 seconds behind the `KILL`, and the tool exits 125: by the kernel's source a mount
 with `hidepid=1` refuses the record of a process the tool
-may not trace. A `/proc` that leaves such a member out of its listing, as `hidepid=2` does, hides it
+may not trace. The wait behind the `TERM` ends ahead of its 30 seconds at a signal recorded inside a
+drain, and a child that took the `KILL` of a cut launch gets no grace. A `/proc` that leaves such a member out of its listing, as `hidepid=2` does, hides it
 from the pass. No case ran under either mount. No case holds a member that outlasts a `KILL` the
 kernel took: the unit case of that end scripts the pass. A command
 that SIGKILL does not end inside 10 seconds stays unreaped, and the tool says so and exits 125. A tool that
@@ -4609,8 +4707,8 @@ directory with `native-install: the scratch directory PATH names no directory: <
 starts the word ahead of the tree of its clone, so a refused `TMPDIR` stops it ahead of the clone;
 `record` starts it ahead of its own scratch directory, and `regenerate.sh` ahead
 of its work directory, which holds the two programs it compiles and runs. `measure` writes its
-two files into the directory its caller names and makes no scratch directory, so it starts no
-`scratch`.
+three files, `native-configure.txt`, `native-archives.txt` and `native-archive-rows.txt`, into the
+directory its caller names and makes no scratch directory, so it starts no `scratch`.
 `native/header-digest.sh` keeps no file and so starts no word: one pipe carries each header's
 name and bytes to `sha256sum`.
 
@@ -4643,6 +4741,7 @@ The refusals read
 `native-install: DIRECTORY lists no install record RECORD, so every output stays`,
 `native-install: DIRECTORY is no directory, so every output stays`,
 `native-install: the entry ENTRY is no output, so every output stays: an output is a directory of the file system of DIRECTORY, named by 16 lowercase hexadecimal digits`,
+`native-install: reading the output ENTRY failed, so every output stays: <error>`,
 `native-install: the output ENTRY holds other entries than the regular files bindings.rs, layout.inc, layout_table.rs, so every output stays` and
 `native-install: the install record ENTRY names the output NAME, which DIRECTORY lacks, so every output stays`.
 The rule reads the tree by its names behind the records' open, so an entry of `outputs`
@@ -4877,7 +4976,9 @@ it starts the word `unnamed-outputs` once, with the lock's descriptor closed for
 holds the answer to lines of 16 lowercase hexadecimal digits and removes the directories of
 `outputs` the answer names, and no other. Where the word refuses, the script stops with
 `regenerate.sh: reading the install records failed, so every output stays` behind the word's
-own line, and every output is in place. The header
+own line, and where the answer has another form, with
+``regenerate.sh: native-install unnamed-outputs answered `<answer>`, which is no list of output names, so every output stays``;
+in both cases every output is in place. The header
 digest script keeps each header the compiler names under
 `includedir` as spelled or under its physical path, by the header's path below `includedir`, and
 stops with a message where the compiler names none or where its `sort` of the names fails. The install is the work of the pinned
@@ -4919,7 +5020,8 @@ each read with `EIO`, at the start of the text and behind a whole register text.
 `prefix_tests.rs` stand on directories of their own as well, and four of them take a path of
 the host as their input: the case of the byte list looks up `/x<byte>y` under `/` for each of
 the 67 listed bytes; the case of the names the kernel resolves per process reads `/proc/self/root`,
-`/proc/<pid>/root`, `/proc/thread-self/root`, `/proc/self/fd/<n>` and `/dev/fd/<n>`; the case
+`/proc/<pid>/root`, `/proc/thread-self/root`, `/proc/self/fd/<n>` and `/dev/fd/<n>`, and returns
+ahead of those lookups, with no line, under a scratch root whose path holds a byte outside the list; the case
 of an entry on procfs reads `/proc`, `/proc/self`, `/proc/self/cwd`, `/proc/self/status/under`
 and `/`; and the case of an absent PREFIX under the root directory looks up a name under `/`
 and lists `/root` where the tool admits that PREFIX. The row of `build` over a register whose read fails behind its open, in
@@ -4981,8 +5083,7 @@ pre-push cases that store a signal in the record the scratch rule reads. The two
 default ACL, one of `select_tests.rs` and one of `rust_lane_native.rs`, set one with `setfacl` and
 are skipped with a line where that gives a new directory no group write access, as on a file
 system without ACLs. The case of `record`'s scratch steps in `rust_lane_native.rs` puts a
-stand-in `mktemp` ahead of the one on `PATH` and is skipped with a line for root, who can write
-the root directory. The cases that expect an admitted `TMPDIR` stand
+stand-in `mktemp` ahead of the one on `PATH`. The cases that expect an admitted `TMPDIR` stand
 under the build directory and the test process's own `TMPDIR`: they fail where a directory on
 the way to `TMPDIR` gives its group or others write access without the sticky bit. Every case of
 `spdk-sys` that takes its directory from `scratch` of `crates/spdk-sys/src/generators_tests.rs`,
@@ -5021,7 +5122,8 @@ One trust model holds for `build`, `record`, `measure` and the words of the tool
   PREFIX that names another directory by the time of the copy.
 - An install that an account that runs jobs must not write is made read-only for that account
   by the operator, by the operator's own means, once `build` has exited 0. That act is the
-  operator's and stands outside `install.sh`, which reads no account and checks no owner. The
+  operator's and stands outside `install.sh`, which reads no account and checks no owner of the
+  finished install. The
   lanes link whatever stands at the path their workflow reads, and the committed records hold
   no archive digest, so the operator's act is what keeps a job's account from rewriting an
   archive. The act covers the path as well as the tree: an account that can rename or replace a

@@ -187,14 +187,26 @@ fn observe(run: &Run, child: &mut Child) -> Result<Stops, Fault> {
     Ok(stops)
 }
 
+/// `text` starts immediately after a strace field's opening quote. `quoted` splits it at the
+/// first `"` that follows an even run of backslashes.
+fn quoted(text: &str) -> Option<(&str, &str)> {
+    let mut escaped = false;
+    for (at, byte) in text.bytes().enumerate() {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'"' => return Some((&text[..at], &text[at + 1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
 fn rooted(line: &str) -> bool {
-    let Some((program, rest)) = line
-        .strip_prefix("execve(\"")
-        .and_then(|rest| rest.split_once("\", [\""))
-    else {
+    let Some((program, rest)) = line.strip_prefix("execve(\"").and_then(quoted) else {
         return false;
     };
-    let argv = format!("{program}\", \"{MEASURE}\"], ");
+    let argv = format!(", [\"{program}\", \"{MEASURE}\"], ");
     rest.starts_with(&argv) && line.ends_with(" = 0")
 }
 
@@ -203,10 +215,8 @@ fn verb(line: &str) -> Option<&'static str> {
         .strip_prefix("execve(\"/proc/self/fd/")?
         .split_once("\", [\"/proc/self/fd/")?;
     fd.parse::<u32>().ok()?;
-    let (_, rest) = argv
-        .strip_prefix(fd)?
-        .strip_prefix("\", \"")?
-        .split_once("\", \"")?;
+    let top = argv.strip_prefix(fd)?.strip_prefix("\", \"")?;
+    let rest = quoted(top)?.1.strip_prefix(", \"")?;
     if !line.ends_with(" = 0 (DELAYED)") {
         return None;
     }
@@ -231,12 +241,17 @@ pub(super) fn judge(out: &Path, stops: &Stops) -> Result<(), Fault> {
         if !trace.ends_with("+++ exited with 0 +++\n") {
             return Err(format!("{path:?}: trace lacks a successful end").into());
         }
+        let mut census_taken = false;
         for line in trace.lines() {
             if line.starts_with("socket(") || line.starts_with("socketpair(") {
                 writeln!(calls, "{pid}: {line}")?;
                 opened = true;
             }
             if let Some(name) = verb(line) {
+                // Tool execs in the same process share one census.
+                if std::mem::replace(&mut census_taken, true) {
+                    return Err(format!("{path:?}: two tool execs share one census").into());
+                }
                 if !tools.insert(name) {
                     return Err(format!("duplicate exec of {name}").into());
                 }

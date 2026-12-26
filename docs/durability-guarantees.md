@@ -8,9 +8,9 @@ the limit of a tenure's captures. A row restates what its cited places say and d
 promise that the places do not make.
 The cited places were read at commit `5750d35ba9d156ae23346943d66796b238e972e6`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
-citation of one of the three resolves in the tree that holds the citing text. Six names of
+citation of one of the three resolves in the tree that holds the citing text. Four names of
 `crates/kestrike/src/failover/reconcile.rs` are later than the commit above and resolve in that tree as well:
-`Reconciler::barred_stands`, HOLD-BARRIER, `ReconcileError::HoldLost`, `reconcile::flip_pends`,
+`ReconcileError::HoldLost`, `reconcile::flip_pends`,
 `Reconciler::end_named` and the write of `Reconciler::retire_spare` that the loss attempt's end rests on. So do
 `admits_transfer` of `crates/kestrike/src/host/lane.rs`, `ZoneLoop::detach_reaches` of
 `crates/kestrike/src/failover/zone_loop/reclaim.rs` and the case that step 2 of
@@ -217,22 +217,24 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   closed, so where that standby is lost and the volume reads lost as well, the shard waits under `Alarm(Fence)` for an
   operator.
   The reclaim's detach, of an ended or a gone entry's instance, stands in the same order against the next attachment
-  of that instance. It starts less than one tick behind a reading of the reconciler's clock that stands ahead of its
-  witness, or is not sent (`ZoneLoop::within_tick`). A host whose earlier entry on the volume closed takes a new entry
+  of that instance. It starts on a clock reading less than one tick past its survey's time, or is not sent
+  (`Budget::in_tick`), and its witness is read behind that time. A host whose earlier entry on the volume closed takes a new entry
   one tick and a settle time behind the start of the survey that follows the one that found the entry gone, by the
   same count, in each reconciler and behind each restart. So a request of any
   reconciler acts ahead of the new attachment under REQUEST-SETTLE. Where the volume's listing shows the instance
   ahead of the reconciler's own attach request, the host takes no role until that count has passed again. Two cases
-  stay outside: an attach request of another reconciler has no bound on its start, and an instance that such a
-  request attaches and a detach takes again between two surveys starts no count.
+  stay outside: an attach request of another reconciler can act up to one tick behind the second of the two listings
+  that a gone entry rests on, and an instance that it attaches and a detach takes again between two surveys starts no
+  count.
   The gate that actuates the loss route stays closed outside tests and the lab. The change that opens it cites the case
   that runs both orders of the third write and the takeover's compare-and-swap
   (`docs/runbooks/failover/RB-activation.md`, step 2).
   An operator's hold on a created replacement counts from the commit of the shard record's write-back that the
   reconciler makes behind the receipt's hold (HOLD-BARRIER, `Reconciler::latch` in the same file). A flip that
   read the receipt ahead of the hold can commit until then. Where it does, the hold is lost: the shard stands on
-  the replacement, the receipt still reads held at the shard record's own generation, and the reconciler reports
-  the loss by name (`ReconcileError::HoldLost`).
+  the replacement, the receipt still reads held at the shard record's own generation, and the reconciler whose
+  write-back finds the flip reports the loss by name (`ReconcileError::HoldLost`). A reconciler that stops between
+  the two writes reports nothing, and a later one reads the receipt as an earlier replacement's.
   At most one of the takeover's fence and the loss flip's fence runs on a shard. While the shard record names
   the spare that the replacement receipt of the next generation records as created, held or not, and the displaced
   volume's record holds no mark of the owner, the takeover's fence neither ends nor marks the attach of any
