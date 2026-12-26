@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
@@ -13,20 +13,26 @@ use super::super::super::super::gated::commands::{
 };
 use super::super::super::super::gated::crash::{self, Signals, kill_by, released_into};
 use super::super::super::super::gated::instants::{Given, line, recorded};
+use super::super::super::super::gated::owner::{
+    RESTART_PLAYED, RESTART_REFUSED, RestartGated, Restarting,
+};
+use super::super::super::cap::Capped;
 use super::super::super::commands::{self, Owner, Var, own_euid};
-use super::super::super::device::no_iommu_allowed;
+use super::super::super::device::{Medium, Spdk, no_iommu_allowed};
 use super::super::super::exercise::{
-    end_status, identity_serial, last_start, opening, record_name,
+    end_status, held, identity_serial, last_start, opening, record_name,
 };
 use super::super::super::inputs::{Base, Reader};
 use super::super::super::measure::{Steps, clock_us, tagged};
-use super::super::super::owner::{FORM, Opened};
+use super::super::super::owner::{FORM, Opened, Refused};
 use super::super::super::state;
 use super::super::super::tools::{Printed, children_awaited, limits_as_errors};
 use super::super::super::units::{Live, Stopped, Systemd, Units, prefix, shown_words};
 use super::super::{Binder, Host};
 use super::{KIND, Local, SERIAL, Stated, VOLUME, labelled, owned, stopping};
 use crate::bind::{DeviceKind, SerialRule};
+use crate::native::ArenaRegistration;
+use crate::storage::device::spdk::disk::SpdkDisk;
 
 pub(super) const OWNER_CASE: &str =
     "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";
@@ -507,7 +513,8 @@ pub(super) fn held_to_cycle(var: Var<'_>, base: &Base, binder: Binder) -> Result
     match recorded {
         Some(_) => Ok(()),
         None => handed_back(local.state_dir(), base),
-    }
+    }?;
+    restart_by_cache(local.state_dir(), base)
 }
 
 fn handed_back(dir: &Path, base: &Base) -> Result<(), String> {
@@ -564,4 +571,50 @@ pub(super) fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
         super::super::super::said::written(&NOTE.replace("<case>", case));
     }
     std::process::exit(status)
+}
+
+impl<'l> RestartGated<'l> for Spdk<'_, 'l> {
+    fn restart_gated(&mut self, held: Restarting<'_>) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        let refusal = Cell::new(None);
+        let started = self.start_by(
+            (self.pair, Medium::Gate),
+            ArenaRegistration::register,
+            |host, lock, registration, config, _, limits| {
+                SpdkDisk::attach_single_restart(
+                    &host.0,
+                    &lock.0,
+                    registration,
+                    config,
+                    held,
+                    limits,
+                )
+                .inspect_err(|error| refusal.set(Some(format!("{error:?}"))))
+            },
+        );
+        started.map_err(|refused| match refusal.take() {
+            Some(why) => Refused {
+                reason: Some(format!("{RESTART_REFUSED}: {why}")),
+                ..refused
+            },
+            None => refused,
+        })
+    }
+}
+
+pub(super) fn restart_by_cache(dir: &Path, base: &Base) -> Result<(), String> {
+    let last =
+        last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
+    let Some(start) = held(dir, "gated", last, base)? else {
+        return Ok(());
+    };
+    let name = record_name("gated", last);
+    let played = start["played"].as_array();
+    let played = played.ok_or_else(|| format!("{name} states no list of its plays"))?;
+    match played.iter().any(|play| play == RESTART_PLAYED) {
+        true => Err(format!(
+            "{name} states {RESTART_PLAYED} among its plays: the rig's own bind gave the restart its driver, \
+             and a restart of these cases attaches through the cache"
+        )),
+        false => Ok(()),
+    }
 }

@@ -1063,12 +1063,20 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let owner = include_str!("owner.rs");
     let device = include_str!("../cell/device.rs");
 
-    let connect = body(owner, "\n    let connect = || {\n", "\n    };\n");
-    let handed = "letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());matchstarted{\
-                  Ok(capped)=>{letcapped=inside.borrow_mut().wrap(capped,pair);\
+    let opens = "\n    let connect = |built: Option<&crate::bind::NvmeBinding>| {\n";
+    let connect = body(owner, opens, "\n    };\n");
+    let handed = "None=>{letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());\
+                  started.map(|disk|(disk,Attacher::Rig))}};matchstarted{\
+                  Ok((capped,_))=>{letcapped=inside.borrow_mut().wrap(capped,pair);\
                   Ok((Relayed::tapped(capped,tap),pair))}";
     assert_eq!(connect.matches(handed).count(), 1, "{connect}");
-    assert_eq!(connect.matches("rig.borrow_mut()").count(), 1, "{connect}");
+    // A restart over a device that one host reaches takes its driver from the adapter's `restart`, with the
+    // record the connect read, the reach the incarnation's read named and the entry the fencer kept.
+    let restarted = "letrestart=held.ok().zip(restarting.get()).zip(built);letstarted=matchrestart{\
+                     Some(((record,reach),entry))=>{letheld=(record,reach,entry);letstarted=\
+                     (inside.borrow_mut()).restart(&mut**rig.borrow_mut(),&gated.local,held);";
+    assert_eq!(connect.matches(restarted).count(), 1, "{connect}");
+    assert_eq!(connect.matches("rig.borrow_mut()").count(), 2, "{connect}");
     assert_eq!(connect.matches("Relayed::tapped(").count(), 1, "{connect}");
     // The tenure's one fencer is the incarnation's: the gated owner hands its connect to the incarnation's device
     // and builds no fencer of its own. The incarnation's file builds a fencer at two places, the sequence's in
@@ -1104,13 +1112,22 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     assert_eq!(read.map(|(_, text)| text.as_str()), Some(owner));
     let forward = "fngated(&mutself,rig:&mutR)->Result<R::Disk,Refused>{self.inner.gated(rig)}";
     let (mut starts, mut forwards) = (0, 0);
+    let (mut restarts, mut inner_restarts) = (0, 0);
     for (path, source) in &tree {
         assert!(!calls(source, "driver"), "{path}");
         assert!(!calls(source, "canary"), "{path}");
         let text = tokens(source).concat();
         starts += text.matches("fngated(").count();
         forwards += text.matches(forward).count();
+        restarts += text.matches("fnrestart(").count();
+        inner_restarts += text.matches("{self.inner.restart(rig,local,held)}").count();
     }
+    assert_eq!(
+        (restarts, inner_restarts),
+        (5, 3),
+        "the restart's start: the trait's, the device adapter's, and the three adapters that hand on their \
+         inner adapter's"
+    );
     assert_eq!(
         (starts, forwards),
         (5, 3),
@@ -1125,6 +1142,19 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let adapted = "fngated(&mutself,rig:&mutSpdk<'a,'l>)->Result<Capped<SpdkDisk<'l>>,Refused>{\
                    rig.start_gated()}";
     assert_eq!(direct.matches(adapted).count(), 1, "{direct}");
+    let restart = "rig.restart_gated(held).map(|disk|(disk,Attacher::Restart))";
+    assert_eq!(direct.matches(restart).count(), 1, "{direct}");
+    let kinds = tokens(include_str!("../cell/binding/kinds/gated.rs")).concat();
+    let attach = "letstarted=self.start_by((self.pair,Medium::Gate),ArenaRegistration::register,\
+                  |host,lock,registration,config,_,limits|{\
+                  SpdkDisk::attach_single_restart(&host.0,&lock.0,registration,config,held,limits,)";
+    assert_eq!(
+        kinds.matches(attach).count(),
+        1,
+        "the device rig's restart attach"
+    );
+    assert_eq!(kinds.matches("attach_single_restart(").count(), 1);
+    assert_eq!(kinds.matches(".start_by(").count(), 1);
 
     let start = body(
         device,

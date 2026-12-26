@@ -1597,18 +1597,35 @@ read renews. Each case holds the kind's label on its thread, so the device's own
 supply rows S1 and S2. The owner opens the disk with the cell's shape: 4 read commands, no read-ahead,
 16,384-byte buffers, a table depth of 8 and one metadata command.
 
-**The connect.** The owner's connector starts the rig's own driver, with the rig's cap and the writes
-record around it, so the cache's own single-reach connect and admission run on no device in this
-exercise. `admit_fresh` and `connect_single_fresh` take the host key and a signed assignment, which a
-cell lacks. `connect_single_restart` takes the local record, the shard record's reach and the mapped
-entry, which a cell has: the rig's driver stands in its place by this harness's choice. A start behind a
-kill therefore skips three things that the cache's restart attach does: the match of the local record
-with the mappings, the comparison of the entry inside the connect, and the authority that the attach
-installs on the driver.
+**The connect.** A start in the role `Fresh` takes its driver from the rig's own bind, with the rig's cap
+and the writes record around it: `admit_fresh` and `connect_single_fresh` take the host key and a signed
+assignment, which a cell lacks. A start in the role `Restart` attaches through the cache: the bind that
+its connector hands the rig's start calls `SpdkDisk::attach_single_restart` with the local record that the
+owner holds, the reach of the shard record as the incarnation read it and the mapped entry, and the
+connector words the comparison with `Compared::assumed()`, since the attach inside that bind made it and
+adds, over the rig's bind, `restart_authority` over the local record, the comparison of the mappings'
+entry with the handed one, the entry's reach against the shard record's, the supply check of the kind,
+and the authority that keeps the medium closed until the sequence's gate pass. A refused attach ends the
+open refused, with the attach's refusal as its reason.
 
-Two switches that only a test build sets stand under these cases. Supply row S4 is assumed for the kind
-(`assume_label`), so a shipped build attaches neither kind. `admit_single_reach_creates` opens the create
-of a single-reach shard record, which a shipped client refuses.
+On both roles the tenure matches the local record with the locked mappings in its preflight, by instance
+and volume, and its connector compares the locked entry with the one the fencer kept. What a start skips
+against the cache is therefore this. A fresh start skips `admit_fresh`'s read of the signed assignment,
+the comparison inside `connect_single_fresh` and the authority that the fresh attach installs. A restart
+skips the two steps that `connect_single_restart` runs around its attach: its hold of the registration
+over a partial attach, and its read of the controller's readiness ahead of the readiness steps. The rig's
+start maps and verifies the registration and enables the reservation commands in their place.
+
+The record of a start, `cell-gated.<ordinal>`, states under `played` what the harness played in the
+cache's place. A restart whose driver came from the rig's own bind adds `restart-attach` there, so a
+record of a restart with `attachment-listing` alone shows a restart that attached through the cache. A
+record written ahead of this word states no attach: its restart took the rig's bind.
+
+One switch that only a test build sets stands under the attach of these cases. Supply row S4 is selected
+for both kinds in every build, and `serves_kind` answers for a single-reach kind only in the crate's
+tests, on a thread that holds the kind's label (`assume_label`): a shipped build attaches neither kind.
+A second one stands under the store: `admit_single_reach_creates` opens the create of a single-reach
+shard record, which a shipped client refuses.
 
 **The process record.** `owner` writes `cell-process.<ordinal>` at its entry, ahead of its tenure: one
 line with the form, the run, the cycle, the ordinal, the boot ID, its process ID and its start time, the
@@ -1656,7 +1673,9 @@ that does not read refuses the command. Where no mappings record stands, the thr
 identity record's serial, and go on where the last start gave the device back: its open record reads
 refused, or its end record stands. The command then judges that start by its own rules, so `check`
 reads `check:open` behind a refused recovery and `reuse` exits 1. A cycle with no mappings record whose
-last start still holds the device, and an open or an end record that does not read, exit 2.
+last start still holds the device, and an open or an end record that does not read, exit 2. The three
+also exit 2 where the record of the last start states `restart-attach` among its plays: a restart of
+these cases attaches through the cache.
 
 A pass shows that a process was killed while the device kept its power. It shows no torn command, no lost
 device cache and no power cut.

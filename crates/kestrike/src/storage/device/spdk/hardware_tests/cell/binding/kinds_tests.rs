@@ -7212,6 +7212,37 @@ fn the_gated_fill_reuse_and_check_hold_the_stated_words_to_the_cycle_s_records()
         }
         own.write(&cycle.held());
         assert_eq!(held(None), Ok(()), "{word}");
+        {
+            use super::super::super::exercise::record_name;
+            use super::super::super::state as files;
+            let var = |name: &str| cycle.vars.get(name).map(std::ffi::OsString::from);
+            let base = Reader(&var).base().unwrap();
+            let name = record_name("gated", 1);
+            let start = |played: Option<&[&str]>| {
+                let mut value = serde_json::json!({
+                    "form": 1, "run": base.run, "cycle": base.cycle, "ordinal": 1,
+                    "owner": "gated", "why": "w", "checkpoint_named": false, "seeded": [],
+                    "first_publish": null, "seed": 1, "keys": 1,
+                });
+                if let Some(played) = played {
+                    value["played"] = played.into();
+                }
+                files::publish(&cycle.held(), &name, format!("{value}\n").as_bytes()).unwrap();
+            };
+            start(Some(&["attachment-listing"]));
+            assert_eq!(held(None), Ok(()), "{word}: a start that played no attach");
+            start(Some(&["attachment-listing", "restart-attach"]));
+            let played = held(None).expect_err("a restart through the rig's bind");
+            let why = format!("{name} states restart-attach among its plays");
+            assert!(played.starts_with(&why), "{word}: {played}");
+            start(None);
+            let unlisted = held(None).expect_err("a start's record with no plays");
+            assert!(
+                unlisted.contains("states no list of its plays"),
+                "{word}: {unlisted}"
+            );
+            std::fs::remove_file(cycle.held().join(&name)).unwrap();
+        }
         for (change, why) in refusals {
             let refused = held(Some(change)).expect_err(why);
             assert!(refused.contains(why), "{word}: {change:?}: {refused}");
