@@ -371,6 +371,34 @@ fn base_invariants(catalog: &Value, fuzz: &[Text]) -> Result<HashMap<Text, Value
     Ok(invariants)
 }
 
+/// `base_named` returns Git's answer for the commit that `base` names, the first read of
+/// [`base_contract`], whose Git child runs as that function's children do, in `environ` without
+/// the variables that set Git's pathspec mode.
+///
+/// # Errors
+///
+/// `base_named` returns a `Crash` when the Git child cannot run and when `base` names no commit.
+pub(super) fn base_named(top: &Path, base: &OsStr, environ: &Environ) -> Result<Vec<u8>, Crash> {
+    let environ = &git::without_pathspec_modes(environ.clone());
+    let shown = || python::repr_3_9(&Value::String(Text::from_os(base)));
+    let mut word = base.to_owned();
+    word.push("^{commit}");
+    let options = ["--verify", "--quiet", "--end-of-options"].map(OsStr::new);
+    let [verify, quiet, end] = options;
+    git_read(
+        top,
+        environ,
+        &[OsStr::new("rev-parse"), verify, quiet, end, &word],
+    )?
+    .ok_or_else(|| {
+        Crash::new(text!(
+            "--base ",
+            shown(),
+            " names no commit of this checkout"
+        ))
+    })
+}
+
 /// `base_contract` reads the contract of the merge base of `base` and `HEAD`. Its Git children
 /// run in `environ` without the variables that set Git's pathspec mode: Git refuses the listing
 /// of a tree by its paths under the glob mode and under the mode that folds case, and each path
@@ -387,24 +415,9 @@ fn base_invariants(catalog: &Value, fuzz: &[Text]) -> Result<HashMap<Text, Value
 /// failed rule. It returns a `UnicodeDecodeError` [`Fault`] when Git prints a commit id
 /// containing invalid UTF-8.
 pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base, Fault> {
+    let named = base_named(top, base, environ)?;
     let environ = &git::without_pathspec_modes(environ.clone());
     let shown = || python::repr_3_9(&Value::String(Text::from_os(base)));
-    let mut word = base.to_owned();
-    word.push("^{commit}");
-    let options = ["--verify", "--quiet", "--end-of-options"].map(OsStr::new);
-    let [verify, quiet, end] = options;
-    let named = git_read(
-        top,
-        environ,
-        &[OsStr::new("rev-parse"), verify, quiet, end, &word],
-    )?
-    .ok_or_else(|| {
-        Crash::new(text!(
-            "--base ",
-            shown(),
-            " names no commit of this checkout"
-        ))
-    })?;
     let named = commit_of(&named)?;
     let fork = git_read(top, environ, &["merge-base", named, "HEAD"].map(OsStr::new))?
         .ok_or_else(|| Crash::new(text!("--base ", shown(), " shares no history with HEAD")))?;

@@ -14,7 +14,7 @@ use regex::Regex;
 use super::catalog::{Catalog, WorkflowJob, workflow_jobs};
 use super::census::census_judgment;
 use super::checker::QUINT_DECLARATION;
-use super::contract::contract_command;
+use super::contract::{base_named, contract_command};
 use super::evidence;
 use super::fault::Fault;
 use super::histories::history_names;
@@ -599,6 +599,11 @@ fn judged(
     environ: &Environ,
     notices: &mut String,
 ) -> Result<Output, Fault> {
+    // A base that names no commit ends the command ahead of every read of the checkout, none of
+    // which the name needs.
+    if let Some(base) = base {
+        base_named(top, base, environ)?;
+    }
     let checkout = Checkout::read(top)?;
     let (mut refusals, reported) = checkout.admission(&std::env::temp_dir())?;
     let mut sources = Sources {
@@ -670,7 +675,8 @@ fn judged(
 /// `admit` is the command `admit [--base REF] [--ledger PATH]...`: the report of
 /// [`Checkout::admission`], the intake register, the control ratchet, the contract against `base`
 /// and the pointer rule over `ledgers` or the listed ledgers, with exit 0 where none of them
-/// refuses and 1 where one does, or the crash report with exit 2 for a fault. The report holds
+/// refuses and 1 where one does, or the crash report with exit 2 for a fault. A `base` that names
+/// no commit is such a fault, reported ahead of every read of the checkout. The report holds
 /// the member `ledgers`, the paths read, where the pointer rule read a ledger.
 pub(super) fn admit(
     top: &Path,

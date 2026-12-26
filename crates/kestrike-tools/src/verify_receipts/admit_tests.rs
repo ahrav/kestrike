@@ -11,19 +11,22 @@
 //! declaration one that holds a workflow and the declaration's directory with no file in it.
 //! The first reads the checkout's workflow first. The case of
 //! the path list as the runner and the upload action read it reads a scratch top that holds a
-//! workflow alone.
+//! workflow alone. The case of a base that names no commit reads a scratch Git repository of one
+//! commit, which holds neither an inventory nor a catalog.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::{
-    Checkout, QUINT_DECLARATION, QuintDeclaration, WORKFLOW, admitted, bounded, limited,
+    Checkout, QUINT_DECLARATION, QuintDeclaration, WORKFLOW, admit, admitted, bounded, limited,
     quint_blocks, quint_shards_uploaded, quint_withheld, read_strict, saved_join_only,
 };
 use crate::heap::{self, refusals};
 use crate::json::{self, Text, Value};
+use crate::measurement_frame::tracked_tree::{commit, environ, repository};
 use crate::paths::tests::Scratch;
 use crate::selector::{READ_BYTES, load_inventory, read_committed};
 use crate::verify_receipts::fault::Fault;
@@ -1238,5 +1241,29 @@ fn the_quint_gates_and_the_withheld_ids_agree_over_the_records_the_shape_rule_ad
     assert_eq!(
         withheld.into_iter().collect::<Vec<_>>(),
         [Text::from("by-control")]
+    );
+}
+
+/// The command names a `--base` that is no commit ahead of its read of the checkout. The scratch
+/// repository holds no inventory, so an admission that read the checkout first would end in that
+/// file's crash under either base, as it does here under a base that names the head.
+#[test]
+fn a_base_that_names_no_commit_is_the_crash_ahead_of_the_checkout_s_reading() {
+    let scratch = repository("verify-receipts-admit-base", &[("held", b"one")]);
+    let top = &scratch.0;
+    commit(top, "head");
+    let under = |base: &str| admit(top, Some(OsStr::new(base)), &[], &environ());
+    let unnamed = under("nowhere");
+    assert_eq!(unnamed.code, 2);
+    assert_eq!(
+        unnamed.stderr,
+        "verify-receipts: crash: --base 'nowhere' names no commit of this checkout\n"
+    );
+    let named = under("HEAD");
+    assert_eq!(named.code, 2);
+    assert!(
+        named.stderr.contains(INVENTORY) && !named.stderr.contains("--base"),
+        "{}",
+        named.stderr
     );
 }
