@@ -1,14 +1,22 @@
 //! The tests compare owner replies with the device available and with device loss latched.
+//!
+//! The cases at the end of the file turn the composed endpoint of `net::composed_tests`, an owner that transmits through the burst logic on a mock port, and hold the one exception to the rule that a frame the transport was offered keeps its send sequence: an offer the transport refused as recovery due, which it did not post.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use super::tests::{install_view, query_body, session_header, token};
 use super::*;
-use crate::net::owner_tests::PRINCIPALS;
+use crate::native::Link;
+use crate::net::composed_tests::{Composed, PAIR, PEER, SECOND, composed_among};
+use crate::net::composed_uncertain_reply_tests::{
+    Offers, arm, open, recovered, second_hello, sent_to, set_aside, watch_offers,
+};
+use crate::net::owner_tests::{PRINCIPALS, key};
 use crate::net::owner_view::tenure_of;
 use crate::net::put_tests::{Scene, scene};
 use crate::storage::gate_fixture::Latching;
+use crate::storage::owner_fixture::storage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Site {
@@ -2298,4 +2306,103 @@ fn a_session_ends_only_at_a_spent_cursor_and_takes_back_only_its_newest_sequence
             "an ended session takes no sequence back and is counted once"
         );
     });
+}
+
+/// The next send sequence of `peer`'s session at the owner, read by a take that goes straight back.
+fn next_send(c: &mut Composed<'_>, peer: PeerId) -> Result<u64, SessionReject> {
+    let next = c.owner.sessions.take_sequence(peer);
+    if let Ok(sequence) = next {
+        c.owner.sessions.give_back(peer, sequence);
+    }
+    next
+}
+
+/// The send sequence of each frame of `kind` toward the client's station among `chains`, in their order.
+fn sequences_toward_the_client(chains: &[Vec<u8>], kind: Kind) -> Vec<u64> {
+    (chains.iter().map(|chain| sent_to(chain)))
+        .filter(|(station, frame)| *station == PEER.ip && frame.kind == kind)
+        .map(|(_, frame)| frame.sequence)
+        .collect()
+}
+
+/// The one exception to the rule that a frame the transport was offered keeps its send sequence: an offer the
+/// transport refused as recovery due, which it did not post. The owner transmits through the burst logic on a
+/// mock port, as in `net::composed_uncertain_reply_tests`. The client's GET of a key the owner does not hold
+/// leaves one ERROR staged while the port takes no chain, and the client's session is then set at its last send
+/// sequence. A second peer's HELLO reaches the owner, and its CHALLENGE, which a turn sends ahead of its data
+/// round, meets the uncertain post. The data round of that turn stages the ERROR under the last sequence, and the
+/// transport refuses it as recovery due: the sequence goes back to the session and no send counts failed. Behind
+/// the recovery the ERROR leaves once, under that last sequence, and the session is still active. The case reads
+/// what left two polls behind the uncertain turn, so it holds whether the poll whose reclaim ran the recovery
+/// sends or the one behind it does. It rejects a round that leaves the refused frame's sequence spent: the next
+/// staging of the ERROR then finds none, the round counts the ERROR consumed unsent and the session ends.
+#[test]
+fn an_error_refused_as_recovery_due_at_the_last_send_sequence_leaves_under_it_behind_the_recovery()
+{
+    let storage = storage(8);
+    let mut c = composed_among(&storage, &[], |_| {}, &PAIR);
+    let peer = PeerId(0);
+    c.port().accept = 0;
+    let offers = watch_offers(&mut c);
+    let asked = (c.client)
+        .get(key(9), 0, 1 << 20, c.turn * 100, 30_000_000)
+        .is_ok();
+    let refusal = |offers: &Offers| {
+        let offers = offers.borrow();
+        let error = |last: &Vec<(Kind, u64, u32)>| last.iter().any(|frame| frame.0 == Kind::Error);
+        offers.last().is_some_and(error)
+    };
+    let staged = asked && c.turns_until(40, |_| refusal(&offers));
+    let second = second_hello();
+    let before = (
+        c.owner.report(),
+        c.owner.sessions.report().exhausted_sessions,
+    );
+    c.owner.sessions.set_send(peer, LAST);
+    c.arrive_from(&SECOND, &second);
+    arm(&mut c);
+    c.turn();
+    let (station, kept) = set_aside(&mut c);
+    let quarantined = c.owner.transport().report().quarantined;
+    let refused = (
+        next_send(&mut c, peer),
+        c.owner.report().failed - before.0.failed,
+    );
+    open(&mut c);
+    c.tap();
+    c.turns(2);
+    let left = sequences_toward_the_client(&c.tapped_chains(), Kind::Error);
+    let after = (
+        c.owner.sessions.active(peer).is_some(),
+        c.owner.sessions.report().exhausted_sessions - before.1,
+        c.owner.report().failed - before.0.failed,
+        recovered(&c),
+    );
+    drop(c);
+    drop(storage);
+
+    assert!(
+        staged,
+        "premise: the owner offered the GET's ERROR while the port took no chain"
+    );
+    assert_eq!(
+        (quarantined, station, kept.kind),
+        (1, SECOND.ip, Kind::Challenge),
+        "premise: the uncertain post set the second peer's CHALLENGE aside"
+    );
+    assert_eq!(
+        refused,
+        (Ok(LAST), 0),
+        "behind the refusal the session's next send sequence is its last one again, and no send counts failed"
+    );
+    assert_eq!(
+        left,
+        [LAST],
+        "behind the recovery the ERROR leaves once, under the last send sequence"
+    );
+    assert_eq!(
+        after,
+        (true, 0, 0, (1, 1, Link::Up)),
+        "the session is active, none ended by exhaustion, no send failed and one recovery left the link up"
+    );
 }

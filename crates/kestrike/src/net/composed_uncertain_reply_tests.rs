@@ -37,14 +37,14 @@ fn header_of(datagram: &[u8]) -> Header {
 
 /// The IPv4 destination of `chain`, which stands behind the Ethernet header's 14 bytes and the IPv4 header's first
 /// 16, and the header of the frame the chain carries.
-fn sent_to(chain: &[u8]) -> ([u8; 4], Header) {
+pub(super) fn sent_to(chain: &[u8]) -> ([u8; 4], Header) {
     let station = [chain[30], chain[31], chain[32], chain[33]];
     (station, header_of(&chain[FRAME_OVERHEAD..]))
 }
 
 /// The HELLO a client of the second principal sends as it opens a session: the one datagram its first poll hands
 /// its link. The client stands on a link of its own, which carries nothing further.
-fn second_hello() -> Vec<u8> {
+pub(super) fn second_hello() -> Vec<u8> {
     let pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let (end, _far, net) = network(8, 8384, 91, [Faults::default(); 2]);
@@ -57,20 +57,20 @@ fn second_hello() -> Vec<u8> {
 
 /// Makes the port's next burst take no chain and report the one it refused as one the device may hold. The port
 /// goes on taking none until [`open`].
-fn arm(c: &mut Composed<'_>) {
+pub(super) fn arm(c: &mut Composed<'_>) {
     let port = c.port();
     port.accept = 0;
     port.uncertain = true;
 }
 
 /// Lets the port take every chain again.
-fn open(c: &mut Composed<'_>) {
+pub(super) fn open(c: &mut Composed<'_>) {
     c.port().accept = usize::MAX;
 }
 
 /// The chain the device kept of the uncertain post, the one chain the mock port holds behind a turn in which it
 /// accepted none: the station it is addressed to and its frame's header.
-fn set_aside(c: &mut Composed<'_>) -> ([u8; 4], Header) {
+pub(super) fn set_aside(c: &mut Composed<'_>) -> ([u8; 4], Header) {
     let held = &c.port().held;
     assert_eq!(held.len(), 1, "premise: the device kept one chain");
     sent_to(&chain_bytes(held[0]))
@@ -83,7 +83,7 @@ fn echo(station: [u8; 4], frame: &Header) -> ([u8; 4], [u8; 16], u64) {
 }
 
 /// The transport's recoveries begun and the ones that left the link up, with the link.
-fn recovered(c: &Composed<'_>) -> (u64, u64, Link) {
+pub(super) fn recovered(c: &Composed<'_>) -> (u64, u64, Link) {
     let report = c.owner.transport().report();
     (report.resets, report.recoveries, c.owner.transport().link())
 }
@@ -166,7 +166,7 @@ fn a_reply_offered_behind_an_uncertain_post_waits_in_its_slot_and_leaves_behind_
 }
 
 /// What the mock port saw offered: for each prepare, the kind, request and fragment index of each chain's frame.
-type Offers = Rc<RefCell<Vec<Vec<(Kind, u64, u32)>>>>;
+pub(super) type Offers = Rc<RefCell<Vec<Vec<(Kind, u64, u32)>>>>;
 
 /// The kind, request and fragment index of the frame `chain` carries.
 fn offered(chain: &[u8]) -> (Kind, u64, u32) {
@@ -175,7 +175,7 @@ fn offered(chain: &[u8]) -> (Kind, u64, u32) {
 }
 
 /// Records every prepare of the port from here on.
-fn watch_offers(c: &mut Composed<'_>) -> Offers {
+pub(super) fn watch_offers(c: &mut Composed<'_>) -> Offers {
     let offers = Offers::default();
     let seen = Rc::clone(&offers);
     c.port().probe = Some(Box::new(move |packets| {
