@@ -14,7 +14,8 @@
 //!   ahead of the write leaves the volume and the state directory's records as they stood.
 //! - PRODUCT-NAMES: the keys a damage record names are the product's own reading: a journal block's are those of
 //!   the records with a part in it, and a checkpoint unit's are the entries that the slot reader held ahead of the
-//!   write and lacks behind it.
+//!   write and lacks behind it. Of a checkpoint unit the record names such a key only where its bytes stood in the
+//!   unit ahead of the write: a key that the reader lost with no row on the unit stays unnamed.
 //! - ACCOUNT-AHEAD-OF-OPEN: the tenure of a start that was given a kind of damage writes its account ahead of the
 //!   start's open record, and serves no turn ahead of it. A refused open is recorded also where that write failed. A
 //!   start that is refused ahead of its tenure, at its binding for one, writes none.
@@ -176,7 +177,7 @@ pub(crate) struct Damage {
     pub(crate) cut: u64,
     /// The shard record's last suffix; null where it holds none.
     pub(crate) suffix: Option<Stated>,
-    /// The pattern's keys that the product's reader names on the unit, in rising order.
+    /// The pattern's keys that the record names on the unit, as PRODUCT-NAMES states them, in rising order.
     pub(crate) keys: Vec<u64>,
     /// The verdict of the product's reader on the unit ahead of the write and behind it: [`WHOLE`], or the row of
     /// the recovery's corruption table.
@@ -637,23 +638,32 @@ fn held(load: &SlotLoad) -> Keys {
 /// The refusal of a unit that `damage` wrote and that its reader still passes.
 const PASSES: &str = "it still passes its reader";
 
-/// `rewritten` writes `kind`'s damage over the unit at byte `offset` and returns what `read` then reads. Every
-/// failure from the write on says that the unit was, or may be, written.
+/// `rewritten` writes `kind`'s damage over the unit at byte `offset` and returns what `read` then reads, which takes
+/// the unit's bytes as they stood ahead of the write. Every failure from the write on says that the unit was, or
+/// may be, written.
 fn rewritten<T>(
     volume: &mut Volume,
     (kind, offset): (Kind, u64),
-    read: impl FnOnce(&mut Volume) -> Result<T, String>,
+    read: impl FnOnce(&mut Volume, &[u8; UNIT_LEN]) -> Result<T, String>,
 ) -> Result<T, String> {
     let unit = volume.unit(offset)?;
     let written = volume.write(offset, &kind.damaged(&unit));
-    let read = written.and_then(|()| read(volume));
+    let read = written.and_then(|()| read(volume, &unit));
     read.map_err(|why| format!("the unit at byte {offset} was written, or may be: {why}"))
 }
 
+/// The keys of `lost` whose bytes stand in `unit`. The atomic encoding holds each row's key whole, and the loss of
+/// a unit costs only the entries with a row on it, so the keys that the damage of `unit` lost stand in its bytes as
+/// they were ahead of the write. A key that the reader lost with no row on `unit` is none of them.
+pub(super) fn lost_on(unit: &[u8; UNIT_LEN], lost: &Keys) -> Keys {
+    let rows = unit.windows(32);
+    rows.filter_map(|bytes| lost.get(bytes)).copied().collect()
+}
+
 /// `unit_damaged` runs the slot reader over the checkpoint `of`, writes `kind`'s damage over its unit at byte
-/// `offset` and runs the reader again. It returns the reader's verdict on the unit behind the write, and the keys of
-/// the entries that it held ahead of the write and lacks behind it. A checkpoint that reads damaged or does not
-/// install is refused ahead of the write.
+/// `offset` and runs the reader again. It returns the reader's verdict on the unit behind the write, and of the keys
+/// of the entries that it held ahead of the write and lacks behind it those that [`lost_on`] finds in the unit. A
+/// checkpoint that reads damaged or does not install is refused ahead of the write.
 fn unit_damaged(
     volume: &mut Volume,
     to: (Kind, u64),
@@ -669,11 +679,11 @@ fn unit_damaged(
         return Err("the named checkpoint and its suffixes do not load".to_owned());
     }
     let ahead = held(&load);
-    rewritten(volume, to, |volume| {
+    rewritten(volume, to, |volume, unit| {
         let load = reads.slot(volume, of)?;
         let damage = load.damage.as_ref().ok_or(PASSES)?;
         let lost = ahead.difference(&held(&load)).copied().collect();
-        Ok((First::from(&damage.first).row, lost))
+        Ok((First::from(&damage.first).row, lost_on(unit, &lost)))
     })
 }
 
@@ -691,7 +701,7 @@ fn block_damaged(
         return Err(format!("block {lsn} reads {row} ahead of the write"));
     }
     let keys = reads.keys_on(volume, (suffix, lsn))?;
-    rewritten(volume, to, |volume| {
+    rewritten(volume, to, |volume, _| {
         match reads.block(volume, (suffix, lsn), block_row)? {
             WHOLE => Err(PASSES.to_owned()),
             row => Ok((row.to_owned(), keys)),

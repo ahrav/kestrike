@@ -28,7 +28,7 @@ use super::crash::{Reused, checking, filled};
 use super::crash_tests::{Cycle, SESSION, Stale, check, fill, rows_of, tagged, tenure};
 use super::damage::{
     Account, Behind, Damage, First, Kind, Place, UNACCOUNTED, Volume, chosen, damage_command,
-    damaging, owing, refused, served,
+    damaging, lost_on, owing, refused, served,
 };
 use super::hold_tests::Scratch;
 use super::instants::{Given, Watch, line, recorded};
@@ -521,6 +521,32 @@ fn damage_is_busy_and_writes_nothing_while_another_command_holds_the_lifecycle_l
     assert!(behind == ahead, "a busy run wrote");
     drop(other);
     assert_eq!(laid.damage(&path, block, &mut idle()).0, 0);
+}
+
+/// The keys that a checkpoint unit's record names stood in the unit's bytes ahead of the write. Of a made loss of
+/// every filled key, those of the intact unit beside the damaged unit's, the record's keys are the damaged unit's
+/// alone: a reader that loses an entry of an intact unit has its key named by no record.
+#[test]
+fn a_checkpoint_unit_s_record_names_no_key_that_its_reader_lost_from_an_intact_unit() {
+    let mut laid = Laid::wide();
+    let plain = Given::default();
+    let exercise = laid.cycle.exercise.clone();
+    assert_eq!(laid.start((1, &plain), |_| fill(&exercise, &plain)).1.0, 0);
+    assert_eq!(laid.start((2, &plain), |_| ()).0.open, Opened::Warm);
+    let path = laid.volume(&marker(MARKER));
+    let ahead = laid.bytes(&path);
+    let chunk = (Kind::UnitChunk, MARKER);
+    assert_eq!(laid.damage(&path, chunk, &mut idle()).0, 0);
+    let at = usize::try_from(laid.record(2).unwrap().offset).unwrap();
+    let unit: &[u8; IO_UNIT] = ahead[at..at + IO_UNIT].try_into().unwrap();
+    let (filled, on) = (laid.filled(), keys_in(unit, exercise.keys));
+    assert!((1..filled.len()).contains(&on.len()), "premise: {on:?}");
+    let lost = filled.iter().map(|key| key_bytes(*key)).collect();
+    let named = lost_on(unit, &lost);
+    let named: BTreeSet<u64> = (0..exercise.keys)
+        .filter(|key| named.contains(&key_bytes(*key)))
+        .collect();
+    assert_eq!(named, on);
 }
 
 /// `ruled` holds the `RESULT` of a `check` that exits 0 to `ok`, the kind of its open and its reason code.
