@@ -368,10 +368,6 @@ pub enum Execution {
     Read(&'static str),
 }
 
-/// `classed` runs `body` as `bash --noprofile --norc -e -c <body>` in a scratch tree with the `jq`
-/// stand-in first on `PATH`. `RUNNER_TEMP`, `EXECUTION_FILE`, `GITHUB_OUTPUT`, and
-/// `GITHUB_STEP_SUMMARY` name paths in the scratch tree. `Execution::Read(line)` sets `JQ_LINE` to
-/// `line`. `classed` returns the run and the text of the output file.
 pub fn classed(body: &str, execution: Execution) -> (Run, String) {
     let scratch = Tree::new();
     let root = scratch.path();
@@ -384,9 +380,12 @@ pub fn classed(body: &str, execution: Execution) -> (Run, String) {
     let (output, summary) = (root.join("output"), root.join("summary"));
     write(&output, "");
     write(&summary, "");
+    let step = root.join("step.sh");
+    write(&step, body);
     let mut command = Command::new("bash");
     command
-        .args(["--noprofile", "--norc", "-e", "-c", body])
+        .arg("-e")
+        .arg(&step)
         .current_dir(root)
         .env_clear()
         .env("PATH", path)

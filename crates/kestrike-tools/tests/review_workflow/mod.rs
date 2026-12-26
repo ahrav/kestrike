@@ -2262,6 +2262,19 @@ fn the_class_step_writes_rate_limited_true_for_a_rate_limit_alone() {
     );
 }
 
+/// GitHub Actions' default Bash invocation on Linux is `bash -e <file>` with the step's body as the
+/// file, so `$0` names the step's script file.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_class_step_s_body_runs_as_a_script_file() {
+    use children::{Execution, classed};
+    let (run, _) = classed("printf '%s\\n' \"${0##*/}\"\n", Execution::Missing);
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (Some(0), "step.sh\n", "")
+    );
+}
+
 /// The action parses `claude_args` as shell words. Inside a double-quoted word its parser gives a
 /// meaning to three code points: `"` closes the word, `\` takes the next code point as written, and `$`
 /// starts a variable's name; GitHub writes an expression that starts with `$` into the word first. A
