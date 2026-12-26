@@ -21,9 +21,9 @@ const GAP: &str =
 
 /// The 4,194,304 KiB own peak and 11,534,336 KiB tree peak exercise the inclusive 4096 MiB and 11264 MiB
 /// bounds, respectively.
-const WITHIN: &str = "kestrike-0a1b\texited\t4194304\t4194304\nnet_unit-1f\texited\t11534336\t1024\n\
-                      failover_unit-2e\texited\t2048\t2048\nstorage_unit-3d\texited\t4096\t4096\n\
-                      cell_unit-4c\texited\t512\t512\n";
+const WITHIN: &str = "kestrike-0a1b\texit 0\t4194304\t4194304\nnet_unit-1f\texit 0\t11534336\t1024\n\
+                      failover_unit-2e\texit 0\t2048\t2048\nstorage_unit-3d\texit 0\t4096\t4096\n\
+                      cell_unit-4c\texit 0\t512\t512\n";
 
 /// `gap` writes `record` as the lane's `peak-rss.txt` and judges it under the digest of `bound`.
 fn gap(name: &str, record: &str, bound: &str) -> Option<String> {
@@ -52,7 +52,7 @@ fn gap_under(name: &str, record: &str, bound: &str, declared: bool) -> Option<St
 fn above(process: &str, own: u64, tree: u64) -> String {
     let relation = |mib: u64, bound: u64| if mib > bound { "above" } else { "within" };
     format!(
-        "{GAP}: the library's test process {process} (exited) peaked at {own} MiB resident, {} its \
+        "{GAP}: the library's test process {process} (exit 0) peaked at {own} MiB resident, {} its \
          bound of 4096 MiB, and the largest process of its tree at {tree} MiB resident, {} that \
          tree's bound of 11264 MiB",
         relation(own, 4096),
@@ -103,9 +103,9 @@ fn a_record_the_receipt_does_not_bind_is_a_gap_whatever_it_holds() {
 /// MiB. The gap carries the line of `net_unit`, the earlier pattern.
 #[test]
 fn the_first_process_past_the_bound_gives_the_gap_its_verdict_s_line() {
-    let record = "kestrike-0a1b\texited\t1\t1\nfailover_unit-2e\texited\t4194305\t4194305\n\
-                  net_unit-1f\texited\t4194305\t4194305\nstorage_unit-3d\texited\t1\t1\n\
-                  cell_unit-4c\texited\t1\t1\n";
+    let record = "kestrike-0a1b\texit 0\t1\t1\nfailover_unit-2e\texit 0\t4194305\t4194305\n\
+                  net_unit-1f\texit 0\t4194305\t4194305\nstorage_unit-3d\texit 0\t1\t1\n\
+                  cell_unit-4c\texit 0\t1\t1\n";
     assert_eq!(
         gap("peak-above", record, record),
         Some(above("net_unit-1f", 4097, 4097))
@@ -114,20 +114,20 @@ fn the_first_process_past_the_bound_gives_the_gap_its_verdict_s_line() {
 
 #[test]
 fn a_tree_is_held_to_its_own_bound_and_a_row_with_no_own_peak_is_a_gap() {
-    let row = "net_unit-1f\texited\t11534336\t1024";
+    let row = "net_unit-1f\texit 0\t11534336\t1024";
     assert_eq!(WITHIN.matches(row).count(), 1);
-    let compiler = WITHIN.replace(row, "net_unit-1f\texited\t4194305\t1024");
+    let compiler = WITHIN.replace(row, "net_unit-1f\texit 0\t4194305\t1024");
     assert_eq!(gap("peak-tree-within", &compiler, &compiler), None);
-    let over = WITHIN.replace(row, "net_unit-1f\texited\t11534337\t1024");
+    let over = WITHIN.replace(row, "net_unit-1f\texit 0\t11534337\t1024");
     assert_eq!(
         gap("peak-tree-above", &over, &over),
         Some(above("net_unit-1f", 1, 11265))
     );
-    let alone = WITHIN.replace(row, "net_unit-1f\texited\t1024");
+    let alone = WITHIN.replace(row, "net_unit-1f\texit 0\t1024");
     assert_eq!(
         gap("peak-no-own", &alone, &alone),
         Some(format!(
-            "{GAP}: the library's test process net_unit-1f (exited) has no own peak in its row \
+            "{GAP}: the library's test process net_unit-1f (exit 0) has no own peak in its row \
              beside the 1 MiB resident of its tree's largest process; the runner records none \
              for a process that a signal ended or that ran no exit handler, or where it made or \
              read no file for the figure"
@@ -137,8 +137,8 @@ fn a_tree_is_held_to_its_own_bound_and_a_row_with_no_own_peak_is_a_gap() {
 
 #[test]
 fn a_process_without_a_row_and_a_row_cut_short_are_gaps() {
-    let absent = "kestrike-0a1b\texited\t1\t1\nnet_unit-1f\texited\t1\t1\n\
-                  storage_unit-3d\texited\t1\t1\ncell_unit-4c\texited\t1\t1\n";
+    let absent = "kestrike-0a1b\texit 0\t1\t1\nnet_unit-1f\texit 0\t1\t1\n\
+                  storage_unit-3d\texit 0\t1\t1\ncell_unit-4c\texit 0\t1\t1\n";
     assert_eq!(
         gap("peak-absent", absent, absent),
         Some(format!(
@@ -160,9 +160,9 @@ fn the_process_of_storage_unit_or_of_cell_unit_past_the_bound_or_without_a_row_i
         ("storage_unit", "storage_unit-3d", "4096\t4096"),
         ("cell_unit", "cell_unit-4c", "512\t512"),
     ] {
-        let row = format!("{process}\texited\t{within}");
+        let row = format!("{process}\texit 0\t{within}");
         assert_eq!(WITHIN.matches(&row).count(), 1, "{row}");
-        let over = WITHIN.replace(&row, &format!("{process}\texited\t4194305\t4194305"));
+        let over = WITHIN.replace(&row, &format!("{process}\texit 0\t4194305\t4194305"));
         assert_eq!(
             gap(&format!("peak-{target}-above"), &over, &over),
             Some(above(process, 4097, 4097))
@@ -205,7 +205,7 @@ fn unrun(name: &str, record: &str, log: &str, bound: bool) -> Option<String> {
 #[test]
 fn the_rows_of_the_listed_processes_are_the_executables_the_bound_run_log_names() {
     assert_eq!(unrun("ran-each", WITHIN, RAN, true), None);
-    let other = format!("{WITHIN}sim_worker-5b\texited\t9\t9\n");
+    let other = format!("{WITHIN}sim_worker-5b\texit 0\t9\t9\n");
     assert_eq!(unrun("ran-unlisted", &other, RAN, true), None);
     assert_eq!(
         unrun("ran-unbound", WITHIN, RAN, false),
@@ -228,7 +228,7 @@ fn the_rows_of_the_listed_processes_are_the_executables_the_bound_run_log_names(
             "{GAP}: peak-rss.txt holds no row of kestrike-77, which a Running line of the run names"
         ))
     );
-    let twice = format!("{WITHIN}net_unit-1f\texited\t9\t9\n");
+    let twice = format!("{WITHIN}net_unit-1f\texit 0\t9\t9\n");
     assert_eq!(
         unrun("ran-two-rows", &twice, RAN, true),
         Some(format!(
