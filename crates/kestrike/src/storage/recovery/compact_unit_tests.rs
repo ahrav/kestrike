@@ -2137,6 +2137,10 @@ impl Listed {
     /// each job completes.
     fn land(&mut self, fed: &mut Fed, (slot, splits): (&Slot, &[bool]), unit: usize, case: &str) {
         fed.land_unapplied(unit, &slot.units[unit..=unit]);
+        // The load reads a window again where its first read failed a unit's check.
+        if fed.decode.take_reread(|_, _| true).is_some() {
+            fed.land_unapplied(unit, &slot.units[unit..=unit]);
+        }
         self.landed.insert(unit);
         self.stitch(splits);
         assert_eq!(
