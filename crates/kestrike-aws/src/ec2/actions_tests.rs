@@ -161,7 +161,7 @@ fn owning() -> ShardRecord {
 
 fn witness() -> Detachable {
     let witness = reconciler(EventKind::Ended)
-        .detachable(&owning(), volume(), host(), &[])
+        .detachable(ZONE, &owning(), volume(), host(), &[])
         .unwrap();
     assert_eq!(
         (witness.volume(), witness.instance()),
@@ -1830,7 +1830,7 @@ fn a_detach_names_the_instance_without_force_and_maps_its_replies() {
 
 fn relisted() -> Relisted {
     let witness = reconciler(EventKind::Gone)
-        .relisted(&owning(), volume(), host(), &[])
+        .relisted(ZONE, &owning(), volume(), host(), &[])
         .unwrap();
     assert_eq!(
         (witness.volume(), witness.instance()),

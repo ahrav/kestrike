@@ -317,6 +317,18 @@ impl Drop for Threaded {
     }
 }
 
+/// `writers_joined` waits until every kept output thread has finished or `patience` has passed, joins the
+/// finished threads, and returns the number of output threads still running.
+#[cfg(test)]
+pub(crate) fn writers_joined(patience: Duration) -> usize {
+    let waiting = Instant::now();
+    while WRITERS.unfinished() > 0 && waiting.elapsed() < patience {
+        std::thread::sleep(PAUSE);
+    }
+    WRITERS.join_finished(kept_threads::forget_payload);
+    WRITERS.unfinished()
+}
+
 impl Sink for Threaded {
     fn print(&mut self, record: String) -> std::io::Result<()> {
         let until = self.begin(record)?;

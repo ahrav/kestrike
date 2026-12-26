@@ -40,9 +40,9 @@ use crate::failover::takeover::tests::{
     fence_owner, rewrite, stored_c, takeover_of,
 };
 use crate::host::renewal::Renewal;
+use crate::storage::checkpoint::tests::open_suffix_under_refused_bounds;
 use crate::storage::checkpoint::{
-    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, certify,
-    open_suffix_under_refused_bounds, reserve_unbound,
+    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, certify, reserve_unbound,
 };
 use crate::storage::device::sim::{Captured, Fault, Media, SimControl};
 use crate::storage::device::{BlockWrite, DeviceStatus, Disk, Operation};
@@ -636,7 +636,6 @@ fn answers<'s, D: Disk>(
         .collect()
 }
 
-/// Maintenance buffers of two units put blocks 0 and 1, and blocks 2 and 3, in one command each.
 const TWO_BLOCKS: u32 = 2 * IO_UNIT as u32;
 
 impl Arm {
@@ -809,7 +808,6 @@ fn another_sessions_suffix_closes_its_predecessors_end() {
             arms.push((behind, at, state, 0));
         }
     }
-    // The command that fails over blocks 2 and 3 leaves no block below the end unread.
     arms.push((Behind::Warm, END + 2, State::Unreadable, TWO_BLOCKS));
     arms.push((Behind::Warm, END, State::Unreadable, TWO_BLOCKS));
     each(&arms, |arm| arm.opens_without_them((1, 1)));

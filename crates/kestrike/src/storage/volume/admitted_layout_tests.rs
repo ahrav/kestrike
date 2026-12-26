@@ -21,10 +21,8 @@ use super::entry_cap::{
     BOUNDS, ENTRIES, First, Published, first_publish, first_tenure, layout, records_naming,
 };
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, UNIT_ENTRIES};
-use crate::storage::checkpoint::{
-    Checkpoint, PossiblyNamed, StagedCheckpoint, WriteRefused, open_suffix,
-    open_suffix_under_refused_bounds,
-};
+use crate::storage::checkpoint::tests::{open_suffix, open_suffix_under_refused_bounds};
+use crate::storage::checkpoint::{Checkpoint, PossiblyNamed, StagedCheckpoint, WriteRefused};
 use crate::storage::device::sim::{Capture, Media, media};
 use crate::storage::device::{BufferArena, Operation};
 use crate::storage::ledger::EngineBudget;
@@ -828,7 +826,8 @@ type StepRow = (&'static str, Option<Layout>, Layout, Option<Layout>);
 fn a_store_step_under_another_layout_than_the_attach_bound_sends_no_request_and_leaves_the_log() {
     use super::{Cause, Own, Record, key, named, restart_tests, take};
     use crate::failover::records::Ancestry;
-    use crate::storage::checkpoint::{SuffixBounds, SuffixDue, suffix_step_under_refused_bounds};
+    use crate::storage::checkpoint::tests::suffix_step_under_refused_bounds;
+    use crate::storage::checkpoint::{SuffixBounds, SuffixDue};
     use crate::storage::device::BlockWrite;
     use crate::storage::recovery::delta::Identity;
     use crate::storage::volume::warm::sim_tests::{SUFFIX_LIMITS, predecessor_session};

@@ -21,9 +21,9 @@ use super::super::io2::tenure::held_form;
 use super::layout::Planned;
 use crate::failover::records::{Layout, ShardRecord};
 use crate::failover::retire::Target;
+use crate::storage::checkpoint::tests::open_suffix_under_refused_bounds;
 use crate::storage::checkpoint::{
-    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, open_suffix_under_refused_bounds,
-    publish,
+    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, publish,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::suffix::SuffixLog;

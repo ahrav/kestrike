@@ -11,7 +11,9 @@ use crate::genmc::refusal::Error;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-use crate::quint_check::{Case, CaseFields, Command, Expected};
+use crate::quint_check::{
+    Case, CaseFields, Command, DISPATCH, Expected, Refused, SessionModel, judge,
+};
 use crate::text::Text;
 
 const RECORDED: &str = include_str!("result_recorded.json");
@@ -358,7 +360,7 @@ impl RunnerView for Recorded<'_> {
         panic!("{}: replay_traces is called", self.label)
     }
 
-    fn replay_actions(&self) -> Vec<String> {
+    fn replay_actions(&self) -> Result<Vec<String>, Error> {
         panic!("{}: replay_actions is called", self.label)
     }
 
@@ -366,7 +368,7 @@ impl RunnerView for Recorded<'_> {
         panic!("{}: samples is called", self.label)
     }
 
-    fn witnesses(&self) -> Vec<String> {
+    fn witnesses(&self) -> Result<Vec<String>, Error> {
         panic!("{}: witnesses is called", self.label)
     }
 }
@@ -703,7 +705,7 @@ impl RunnerView for Bare {
         panic!("replay_traces is called")
     }
 
-    fn replay_actions(&self) -> Vec<String> {
+    fn replay_actions(&self) -> Result<Vec<String>, Error> {
         panic!("replay_actions is called")
     }
 
@@ -711,7 +713,7 @@ impl RunnerView for Bare {
         panic!("samples is called")
     }
 
-    fn witnesses(&self) -> Vec<String> {
+    fn witnesses(&self) -> Result<Vec<String>, Error> {
         panic!("witnesses is called")
     }
 }
@@ -931,16 +933,18 @@ impl RunnerView for Kind<'_> {
         traces.parse().expect("a count of traces")
     }
 
-    fn replay_actions(&self) -> Vec<String> {
-        strings(self.runner("REPLAY_ACTIONS"))
+    fn replay_actions(&self) -> Result<Vec<String>, Error> {
+        self.fault("replay_actions")?;
+        Ok(strings(self.runner("REPLAY_ACTIONS")))
     }
 
     fn samples(&self) -> String {
         string(self.runner("SAMPLES")).to_owned()
     }
 
-    fn witnesses(&self) -> Vec<String> {
-        strings(self.runner("WITNESSES"))
+    fn witnesses(&self) -> Result<Vec<String>, Error> {
+        self.fault("witnesses")?;
+        Ok(strings(self.runner("WITNESSES")))
     }
 }
 
@@ -1083,9 +1087,36 @@ fn a_replay_of_committed_traces_reports_the_results_traces_and_actions() {
     judged_at("traces");
 }
 
+/// The `longest = 0` row supplies the script's facts for the result check.
+/// `judge` returns `Refused::Mismatch` because the log reports 2050 actions across 60 traces with `longest = 0`.
 #[test]
 fn a_connect_replay_short_of_its_traces_its_longest_its_actions_or_an_action_is_a_mismatch() {
     judged_at("replay");
+    let change = "quint.log and the summary with longest 0";
+    let rows: Vec<_> = kind_rows()
+        .filter(|row| string(get(row, "change")) == change)
+        .collect();
+    let [row] = rows[..] else {
+        panic!("one row holds a longest of 0: {}", rows.len())
+    };
+    let zero = Value::Integer(Integer::from(0u64));
+    assert_eq!(object(get(row, "facts")).get("longest"), Some(&zero));
+    let replay = CaseFields {
+        command: Command::Replay,
+        ..CaseFields::new("connect-replay")
+    };
+    let case = Case::try_from(replay).expect("the Connect replay's case");
+    let model = include_str!("../../../../quint/session.qnt");
+    let session = SessionModel::new(model, Path::new("quint/session.qnt"));
+    let session = session.expect("the session model lists its actions");
+    assert_eq!(
+        judge(&DISPATCH, &case, string(get(row, "log")), &zero, &session),
+        Err(Refused::Mismatch(
+            "connect-replay: the replay ran 60 traces of 2050 actions, more than 60 traces of its \
+             longest, 0 actions, hold"
+                .into()
+        ))
+    );
 }
 
 #[test]
@@ -1101,6 +1132,26 @@ fn a_tlc_case_is_held_to_its_pin_then_its_counterexample_then_its_loop() {
 #[test]
 fn a_typecheck_reports_the_opening_bounds_alone() {
     judged_at("typecheck");
+}
+
+#[test]
+fn a_view_error_for_the_replay_actions_or_for_the_witnesses_ends_the_judgment_with_that_error() {
+    for (step, method) in [("replay", "replay_actions"), ("simulate", "witnesses")] {
+        let passing = kind_rows()
+            .find(|row| string(get(row, "step")) == step && string(get(row, "change")) == "none")
+            .unwrap_or_else(|| panic!("{step}: no passing row"));
+        let planted = members(vec![
+            ("class", text_value("OSError")),
+            ("sentence", text_value(format!("{method}: out of memory"))),
+        ]);
+        let mut faults = Object::new();
+        faults.insert(method, planted.clone());
+        let mut row = passing.clone();
+        assert!(row.remove("bounds").is_some(), "{step}: the row passes");
+        row.insert("faults", Value::Object(faults));
+        row.insert("raised", planted);
+        judged(&row);
+    }
 }
 
 const KIND_LINES: [&str; 18] = [
@@ -1177,4 +1228,29 @@ fn each_control_drawn_from_the_self_test_is_refused_with_its_code_and_sentence()
             ),
         ]
     );
+}
+
+fn named_as(found: &[&str], declared: &[&str], limit: usize) -> bool {
+    let found = found.iter().map(|name| Value::String((*name).into()));
+    let witnessed = Value::Array(found.collect());
+    let declared: Vec<String> = declared.iter().map(|name| (*name).to_owned()).collect();
+    let matched = crate::heap::limited(limit, || {
+        super::result::named(&witnessed, move || Ok(declared))
+    });
+    matched.expect("lists of texts compare")
+}
+
+#[test]
+fn the_witness_names_compare_with_no_second_copy_of_the_declared_names() {
+    let long = "w".repeat(1 << 20);
+    let all = usize::MAX;
+    assert!(named_as(&["b", "a", &long], &[&long, "a", "b"], 1 << 16));
+    assert!(named_as(&["b", "a", "b"], &["b", "b", "a"], all));
+    assert!(!named_as(&["a", "a", "b"], &["a", "b", "b"], all));
+    assert!(!named_as(&["a"], &["a", "a"], all));
+    assert!(named_as(
+        &["\u{e9}", "z", "\u{10000}"],
+        &["\u{10000}", "\u{e9}", "z"],
+        all
+    ));
 }

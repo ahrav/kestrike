@@ -927,6 +927,10 @@ impl Fleet<'_> {
         let mut budget = EngineBudget::new(1 << 26);
         let cell = &mut self.cells[at];
         let restores = tenure.warm().map(crate::storage::WarmSource::named);
+        let journal = tenure.named().map(|read| {
+            let record = read.value();
+            (record.cut, record.ancestry)
+        });
         // The owner's boot nonce is the one of the count this tenure takes once it has started.
         let nonce = super::super::boot_nonce(cell.world.served + 1, 1);
         let started = host::serve::start_up_with_nonce(
@@ -955,7 +959,8 @@ impl Fleet<'_> {
             None => cell.world.fence_tenure(tenure),
         }
         let host = self.topology.members[cell.holder].host;
-        self.activations.push((at, tenure, host));
+        self.activations
+            .push((at, tenure, host, super::BringUp::Rising));
         cell.world.served += 1;
         let registry = Rc::clone(&cell.world.reservation);
         let mut serving = Serving::started(
@@ -967,6 +972,7 @@ impl Fleet<'_> {
         );
         serving.rising = Some(target);
         serving.restores = restores;
+        serving.journal = journal.unwrap_or_default();
         live[at] = Some(serving);
         Some(tenure)
     }
@@ -1084,7 +1090,7 @@ impl Fleet<'_> {
                 .filter(|serving| serving.tenure == tenure && !fenced);
             let Some(serving) = held else {
                 if fenced {
-                    self.cells[at].fenced_rising.push(tenure);
+                    self.brought_up(at, tenure, super::BringUp::Fenced);
                 }
                 self.rises.remove(index);
                 self.restart_risen(at, tenure, false);
@@ -1175,7 +1181,9 @@ impl Fleet<'_> {
                     let other = (0..self.topology.members.len())
                         .find(|&other| other != member && other != owner)
                         .expect("a third host");
-                    (self.activations).push((at, tenure, self.topology.members[other].host));
+                    let other = self.topology.members[other].host;
+                    self.activations
+                        .push((at, tenure, other, super::BringUp::Rising));
                     self.log.twin_started += 1;
                     self.planted = true;
                 }

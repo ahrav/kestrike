@@ -1371,6 +1371,7 @@ fn a_reply_ring_smaller_than_the_datagram_drops_the_excess_replies_in_every_part
             replies: 2,
             ..config(8).serve
         },
+        follow: super::parked::FollowConfig::OFF,
         ..config(8)
     };
     let (lone, count) = equal_in_every_partition(ring, &|scene| {

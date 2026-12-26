@@ -700,13 +700,70 @@ fn one_view_period(requests: &[(bool, Key)]) -> Result<(), &'static str> {
 /// A caller whose `park` answers at once that its period passed holds no process parked, and such a `park`
 /// paces no role read of a standby's wait. Where it stores the stop flag at every call, the wait ends
 /// `Exit::Stopped` at its first view period: the store took the role read of `begin` alone, and the end is a
-/// refused open with the transport returned and no stop.
+/// refused open with the transport returned and no stop. The wait did nothing of its own ahead of that end.
+///
+/// Over D, a named standby whose live attach holds no enrolled pair, which a wait that ran its period would
+/// enroll: the store took the role read of `begin` and no other request, so no write, the step that
+/// persists the local record was not asked, the connect was not called, and the volume record holds no
+/// pair of D. Over C, the enrolled standby: the link's cell holds the incarnation's `Starting` status and
+/// no status of the wait, the witness clock was never read, the nomination of the record's target that
+/// stood in the inbox from ahead of the incarnation stands there unread, so no takeover began, and the
+/// connect was never called.
 #[test]
 fn a_park_that_ends_at_once_and_stores_the_stop_ends_a_standby_s_wait_at_its_first_view_period() {
+    let world = World {
+        unenrolled: true,
+        ..World::standby()
+    };
+    fence_page_zero(&world.store);
+    record_d(&world.store);
+    designate(&world.store, Some(d_host()));
+    let asked = Rc::new(Cell::new(0_u32));
+    let asking = Rc::clone(&asked);
+    let connected = Rc::new(Cell::new(false));
+    let connecting = Rc::clone(&connected);
+    let drive = Drive {
+        holder: Holder {
+            host: d_host(),
+            instance: instance_of(d_host()),
+            ..*inputs().holder()
+        },
+        halts_in_park: true,
+        persist: Box::new(move |_| {
+            asking.set(asking.get() + 1);
+            Ok(d_record())
+        }),
+        connecting: Box::new(move || connecting.set(true)),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &Link::default(), drive);
+    let requests = keyed(&ran.recorder);
+    assert_eq!(one_view_period(&requests), Ok(()), "{requests:?}");
+    let writes = requests.iter().filter(|(write, _)| *write).count();
+    let did = (writes, asked.get(), connected.get());
+    assert_eq!(did, (0, 0, false), "no enrollment and no connect");
+    assert_eq!(volume_now(&world.store).enrolled(d_host()), None);
+    let ending = ran.ending.expect("a standby's wait ends");
+    assert_eq!(
+        (ending.exit, ran.events),
+        (Exit::Stopped, vec!["park", "told"])
+    );
+
     let (world, link) = (World::standby(), Link::default());
+    let nominated = Inbound::Nominate(witness_of(&world.store));
+    assert!(link.inbox.deliver(nominated));
+    let readings = Rc::new(Cell::new(0_u32));
+    let read = Rc::clone(&readings);
+    let connected = Rc::new(Cell::new(false));
+    let connecting = Rc::clone(&connected);
     let drive = Drive {
         holder: c_holder(),
         halts_in_park: true,
+        witness_us: Box::new(move || {
+            read.set(read.get() + 1);
+            999
+        }),
+        connecting: Box::new(move || connecting.set(true)),
         ..Drive::plain()
     };
     let ran = incarnation(&world, &link, drive);
@@ -716,6 +773,11 @@ fn a_park_that_ends_at_once_and_stores_the_stop_ends_a_standby_s_wait_at_its_fir
     assert_eq!(ending.exit, Exit::Stopped);
     assert_eq!(ran.events, ["park", "told"]);
     assert_eq!((ending.stopped, ran.custody), (Stopped::Nothing(()), None));
+    let published = standing_on(&link).map(|(phase, _)| phase);
+    assert_eq!(published, Some(Phase::Starting), "no status of the wait");
+    assert_eq!(readings.get(), 0, "no reading of the witness clock");
+    assert_eq!(link.inbox.hold().len(), 1, "the nomination stays unread");
+    assert!(!connected.get(), "the connect is uncalled");
 }
 
 /// The control of [`one_view_period`]. Behind a `park` that answers at once and stores no stop at its first
@@ -852,6 +914,17 @@ fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
         (Some(RecoveryKind::Takeover), Some(1)),
         "{recovery:?}"
     );
+}
+
+#[test]
+fn a_standby_s_bring_up_is_handed_no_exit_label_and_a_restart_s_and_a_fresh_one_s_keep_theirs() {
+    use super::super::handed_label;
+    let target = Target::of(&shard_now(&World::fenced().store));
+    let held = Some(Label::Held);
+    assert_eq!(handed_label(Role::Standby { target }, held), None);
+    assert_eq!(handed_label(Role::Restart, held), held);
+    assert_eq!(handed_label(Role::Fresh, held), held);
+    assert_eq!(handed_label(Role::Restart, None), None);
 }
 
 /// FALLBACK-PAIRED on the standby's arm. Through the driver a standby's takeover over the warm volume whose

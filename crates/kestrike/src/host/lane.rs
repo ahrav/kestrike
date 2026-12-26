@@ -48,8 +48,8 @@ use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord, Volume
 use crate::failover::retire::{Stale, Target};
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::{
-    self, CaptureEpoch, CutIntact, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue,
-    WriteRefused,
+    self, CaptureEpoch, CutIntact, LostTries, PossiblyNamed, StagedCheckpoint, SuffixBounds,
+    SuffixDue, WriteRefused,
 };
 use crate::storage::page_coverage::{PageReply, PageRequest};
 use crate::storage::store::{
@@ -188,10 +188,12 @@ pub enum Done {
     /// `spent` is the opening's decision that the read record leaves no LSN for a suffix of the tenure. The opening
     /// takes it behind its ownership, layout and manifest checks and ahead of its certification write, so it stands
     /// beside a refused or unanswered certification as beside `WriteRefused::Spent`.
+    /// `lost` holds the open's tries of the capture mutex that found it held.
     Open {
         possible: PossiblyNamed,
         opened: Result<(Read<ShardRecord>, bool), WriteRefused>,
         spent: bool,
+        lost: LostTries,
     },
     Listing {
         plane: Plane,
@@ -202,12 +204,14 @@ pub enum Done {
         reply: PageReply,
     },
     /// The step's set, its last committed read or first refusal, and the signals the log raised before its writes.
-    /// `due` is `None` if the step fails to acquire the capture mutex on its single try, the storage or opened log
-    /// belongs to a different pair than the set, or the set does not hold the read under `own`.
+    /// `due` is `None` if the step's sample finds the storage in finalization or fails its one try of the capture
+    /// mutex, the storage or opened log belongs to a different pair than the set, or the set does not hold the read
+    /// under `own`. `lost` holds the step's tries of the capture mutex that found it held.
     Step {
         possible: PossiblyNamed,
         stepped: Result<Read<ShardRecord>, WriteRefused>,
         due: Option<SuffixDue>,
+        lost: LostTries,
     },
     /// The Publish's set and stage, and the committed read or the refusal.
     Publish {
@@ -280,17 +284,20 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             ends,
             bounds,
         } => {
+            let mut lost = LostTries::default();
             let (opened, spent) = checkpoint::open_suffix(
                 client,
                 &mut possible,
                 (read, own),
                 (storage, &ends),
                 bounds,
+                &mut lost,
             );
             Done::Open {
                 possible,
                 opened,
                 spent,
+                lost,
             }
         }
         Job::Listing {
@@ -314,12 +321,20 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             own,
             bounds,
         } => {
-            let (stepped, due) =
-                checkpoint::suffix_step(client, &mut possible, (read, own), storage, bounds);
+            let mut lost = LostTries::default();
+            let (stepped, due) = checkpoint::suffix_step(
+                client,
+                &mut possible,
+                (read, own),
+                storage,
+                bounds,
+                &mut lost,
+            );
             Done::Step {
                 possible,
                 stepped,
                 due,
+                lost,
             }
         }
         Job::Publish(publish) => {

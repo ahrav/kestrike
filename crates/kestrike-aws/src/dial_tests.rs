@@ -17,8 +17,9 @@ use std::time::Duration;
 use ureq::Timeout;
 use ureq::unversioned::transport::{NextTimeout, time};
 
-use super::{KEPT, LOOKUPS, Lookup, RENEW, lock};
+use super::{KEPT, LOOKUPS, Lookup, RENEW, lock, mark, unsent_step};
 use crate::loopback::Hand;
+use crate::wire::Step;
 use kept_threads::Workers;
 use kept_threads::child;
 use kept_threads::detaches::process_detaches;
@@ -499,4 +500,63 @@ fn a_failed_renewal_starts_again_no_sooner_than_5_s_after_its_start() {
     assert_eq!(RAN.load(Ordering::SeqCst), 2);
     assert_eq!(send(started + RENEW), Ok(vec![local()]));
     assert_eq!(RAN.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_handshake_error_names_the_certificate_fault_or_the_alert_rustls_gave_it() {
+    use rustls::pki_types::ServerName;
+    use rustls::{AlertDescription, CertificateError, Error};
+    let certificate = Error::InvalidCertificate;
+    let another = CertificateError::NotValidForNameContext {
+        expected: ServerName::try_from("store.invalid").unwrap(),
+        presented: Vec::new(),
+    };
+    let cases = [
+        (
+            certificate(CertificateError::UnknownIssuer),
+            Step::UnknownIssuer,
+        ),
+        (certificate(CertificateError::Expired), Step::Expired),
+        (
+            certificate(CertificateError::NotValidYet),
+            Step::NotValidYet,
+        ),
+        (
+            certificate(CertificateError::NotValidForName),
+            Step::NotValidForName,
+        ),
+        (certificate(another), Step::NotValidForName),
+        (
+            certificate(CertificateError::BadSignature),
+            Step::BadCertificate,
+        ),
+        (
+            Error::AlertReceived(AlertDescription::HandshakeFailure),
+            Step::Alert(40),
+        ),
+        (
+            Error::AlertReceived(AlertDescription::UnknownCA),
+            Step::Alert(48),
+        ),
+        (Error::NoCertificatesPresented, Step::Handshake),
+    ];
+    let step = |error: ureq::Error| match mark(Step::Handshake, error) {
+        ureq::Error::Io(error) => (unsent_step(&error), error.kind()),
+        other => panic!("a marked error is an I/O error: {other}"),
+    };
+    for (refusal, named) in cases {
+        let text = refusal.to_string();
+        let error = io::Error::new(io::ErrorKind::InvalidData, refusal);
+        let marked = step(ureq::Error::Io(error));
+        assert_eq!(marked, (Some(named), io::ErrorKind::InvalidData), "{text}");
+    }
+    let closed = io::Error::from(io::ErrorKind::UnexpectedEof);
+    assert_eq!(
+        step(ureq::Error::Io(closed)),
+        (Some(Step::Handshake), io::ErrorKind::UnexpectedEof)
+    );
+    assert_eq!(
+        step(ureq::Error::Timeout(Timeout::Connect)),
+        (Some(Step::Handshake), io::ErrorKind::TimedOut)
+    );
 }

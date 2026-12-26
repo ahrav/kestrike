@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use crate::failover::evidence::Pair;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::restart::tests::Stored;
 use crate::failover::restart::{Refused, Restarted};
 use crate::failover::takeover::tests::shard_record;
@@ -22,6 +23,7 @@ use super::takeover_detach::{Table, lists, local_of, plane, restart_of, seeded, 
 use super::takeover_fence::{
     FRESH_US, TICKS, advanced_end, detach_calls, marked, nominated_tick, requested, verdict_of,
 };
+use super::unserved_page::{BOUND_TICKS, SERVED_TICKS, UNSERVED, fires_first_at};
 
 type Transfer = Box<dyn FnOnce() -> Result<(), StoreError>>;
 
@@ -206,7 +208,8 @@ fn fired_rows(parts: &[crate::failover::report::status::ZonePart]) -> Vec<(Strin
 }
 
 #[test]
-fn with_two_hosts_a_fence_end_inside_the_transfer_leaves_the_shard_down_under_tickets() {
+fn with_two_hosts_a_fence_end_inside_the_transfer_leaves_the_shard_down_and_pages_at_the_unserved_bound()
+ {
     use crate::failover::report::{
         Phase, RecordedRole, RecoveryKind, RecoveryRefusal, RecoveryStatus, VolumeEntry,
         held_tenure,
@@ -253,8 +256,10 @@ fn with_two_hosts_a_fence_end_inside_the_transfer_leaves_the_shard_down_under_ti
             "shard-silent"
         };
         let ticket = |id: &str| (id.to_owned(), "ticket".to_owned());
-        let expected = ["no-standby-past-target", "attach-closed", class].map(ticket);
-        assert_eq!(fired_rows(&parts), expected, "no row pages");
+        let tickets = ["no-standby-past-target", "attach-closed", class].map(ticket);
+        let page = (UNSERVED.to_owned(), "page".to_owned());
+        assert_eq!(fired_rows(&parts), [&tickets[..], &[page]].concat());
+        fires_first_at(UNSERVED, &parts, BOUND_TICKS);
         handed.cell.clean();
     }
 }
@@ -333,15 +338,14 @@ fn a_fence_end_inside_the_transfer_is_ended_by_a_third_host_s_takeover_behind_th
     let settled = 2 * settle / handed.cell.bounds.config().tick_us;
     assert_eq!(
         ticks(started, handed.cell.now_us),
-        5 + settled + 2,
+        5 + settled + 3,
         "the mark"
     );
     handed.cell.clean();
 }
 
 #[test]
-fn a_pair_cap_beside_an_owner_that_does_not_serve_ends_nothing_and_leaves_the_shard_under_tickets()
-{
+fn a_pair_cap_beside_an_owner_that_does_not_serve_ends_nothing_and_pages_at_the_unserved_bound() {
     use crate::failover::records::ERA;
     use crate::failover::zone_loop::status::{Blocker, ShardState};
     let run = |serves: bool| {
@@ -378,7 +382,7 @@ fn a_pair_cap_beside_an_owner_that_does_not_serve_ends_nothing_and_leaves_the_sh
         }
         cell.fixture.owners_serve = serves;
         let (mut parts, mut ends, mut states) = (Vec::new(), 0, Vec::new());
-        for _ in 0..100 {
+        for _ in 0..BOUND_TICKS + 10 {
             let tick = super::slot_host::part_tick(&mut cell);
             let outcomes = cell.actuate(&tick.survey);
             cell.after_actuate();
@@ -391,18 +395,57 @@ fn a_pair_cap_beside_an_owner_that_does_not_serve_ends_nothing_and_leaves_the_sh
             parts.push(tick.part);
         }
         cell.clean();
-        (ends, states, fired_rows(&parts))
+        (ends, states, parts)
     };
-    let (ends, states, fired) = run(false);
+    let (ends, states, parts) = run(false);
     let closed = (ShardState::Closed, Some(Blocker::AttachClosed));
     assert_eq!(states.last(), Some(&closed), "{states:?}");
     assert_eq!(ends, 0, "an owner that does not serve drops no pair");
     let ticket = |id: &str| (id.to_owned(), "ticket".to_owned());
-    let expected = ["no-standby-past-target", "attach-closed", "shard-silent"].map(ticket);
-    assert_eq!(
-        fired, expected,
-        "the shard waits under tickets and no row pages"
-    );
+    let tickets = ["no-standby-past-target", "attach-closed", "shard-silent"].map(ticket);
+    let page = (UNSERVED.to_owned(), "page".to_owned());
+    assert_eq!(fired_rows(&parts), [&tickets[..], &[page]].concat());
+    let warmed = parts.iter().position(|part| !part.flags.warm_up).unwrap();
+    fires_first_at(UNSERVED, &parts, warmed + BOUND_TICKS);
     let (ends, ..) = run(true);
     assert_eq!(ends, 2, "the same attaches end once the owner serves");
+}
+
+#[test]
+fn two_planned_handoffs_in_a_row_each_inside_the_bound_never_add_up_to_a_page() {
+    const DOWN: usize = 60;
+    const { assert!(DOWN < BOUND_TICKS && 2 * DOWN > BOUND_TICKS) };
+    let acted = |cell: &mut Cell| {
+        let tick = super::slot_host::part_tick(cell);
+        cell.actuate(&tick.survey);
+        cell.after_actuate();
+        (tick.survey.status().shards[0].unserved, tick.part)
+    };
+    let (mut cell, ..) = seeded();
+    let mut parts = Vec::new();
+    for handoff in ["first", "second"] {
+        let transferred = Handed::transferred(cell, |_, transfer| transfer().unwrap());
+        let mut handed = transferred.owned();
+        for down in 0..DOWN {
+            let (unserved, part) = acted(&mut handed.cell);
+            let counted = unserved.map(|held| held.counted_us);
+            let ticks = down as u64 * handed.cell.bounds.config().tick_us;
+            assert_eq!(counted, Some(ticks), "{handoff}: {down}");
+            parts.push(part);
+        }
+        handed.restart().expect("the target's restart");
+        handed.cell.fixture.owners_serve = true;
+        let named = |cell: &Cell| {
+            let standby = cell.shard(1).standby;
+            standby.is_some_and(|standby| cell.volume(1).enrolled(standby).is_some())
+        };
+        for served in 1..=SERVED_TICKS {
+            let (unserved, part) = acted(&mut handed.cell);
+            assert_eq!(unserved.is_none(), served == SERVED_TICKS, "{handoff}");
+            parts.push(part);
+        }
+        assert!(named(&handed.cell), "{handoff}: a standby for the next");
+        cell = handed.cell;
+    }
+    assert_eq!(fired_on_parts(UNSERVED, &parts), 0);
 }

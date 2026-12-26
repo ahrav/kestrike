@@ -1999,7 +1999,8 @@ fn displaced(store: &Shared, next: Successor) -> [Result<VolumeState, ReconcileE
             true => {
                 let trigger = Trigger::Attachment(Mismatch::Duplicate);
                 let target = Target::of(&named);
-                let request = Retirement::new(next.volume, Role::Spare, target, trigger).unwrap();
+                let request =
+                    Retirement::new(shard(), next.volume, Role::Spare, target, trigger).unwrap();
                 step.retire_spare(shard(), &request)
             }
         };
