@@ -87,7 +87,13 @@ pub(crate) type Clean = BTreeMap<(Shard, VolumeId, u32), Kept>;
 
 pub(crate) type Confirmed = BTreeSet<(Shard, VolumeId, u32)>;
 
-pub(crate) type Retried = BTreeMap<(Shard, VolumeId), u64>;
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Retry {
+    pub(super) failed: u64,
+    pub(super) listed_us: u64,
+}
+
+pub(crate) type Retried = BTreeMap<(Shard, VolumeId), Retry>;
 
 /// A displaced host's entry under one tenure of its shard record: the shard, the target, the volume and the entry's
 /// sequence number.
@@ -832,7 +838,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !budget.shared_calls_left() {
             return (self.fencing(tick, fenced, entry, Reason::Budget), None);
         }
-        match self.confirm_ends(gate, shard, &records.active, seq, budget) {
+        match self.confirm_ends(gate, shard, (&records.active, seq), tick.now_us, budget) {
             Ok(()) => {}
             Err(Verdict::Wait(reason)) => {
                 return (self.fencing(tick, fenced, entry, reason), None);
@@ -941,20 +947,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         gate: &StandbyGate,
         shard: Shard,
-        held: &VolumeRecord,
-        seq: u32,
+        (held, seq): (&VolumeRecord, u32),
+        now_us: u64,
         budget: &mut Budget<'_>,
     ) -> Result<(), Verdict> {
         let volume = held.volume;
         if self.confirmed.contains(&(shard, volume, seq)) {
             return Ok(());
         }
-        if !budget.spend_spare_write() {
+        if !budget.spend_write() {
             return Err(Verdict::Wait(Reason::Budget));
         }
         let written = self.reconciler.confirm_ends(gate, shard, volume);
         if let Err(error) = written {
-            self.retried.insert((shard, volume), self.actuated);
+            let retry = Retry {
+                failed: self.actuated,
+                listed_us: now_us,
+            };
+            self.retried.insert((shard, volume), retry);
             return Err(self.failed(error));
         }
         self.retried.remove(&(shard, volume));

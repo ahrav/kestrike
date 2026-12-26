@@ -374,6 +374,13 @@ thread_local! {
     pub(crate) static LOST_AT_ADMISSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+pub(crate) fn refuse_armed(entry: &str) {
+    assert!(
+        !LOST_AT_ADMISSION.get(),
+        "LOST_AT_ADMISSION is armed, and {entry} stands for a run under no case"
+    );
+}
+
 /// For `target-dies`, [`target_due`] follows [`target_named`] when [`LOST_AT_ADMISSION`] is false and fires at
 /// transfer admission when the flag is true.
 pub(super) fn target_due(fleet: &Fleet<'_>) -> bool {

@@ -657,6 +657,12 @@ fn an_end_whose_clock_passes_the_nomination_s_budget_behind_the_entry_reading_ke
 
 #[test]
 fn an_end_whose_nomination_expires_inside_the_tick_leaves_the_tick_s_write_to_the_next_step() {
+    for at_entry in [false, true] {
+        expired_end_leaves_the_write(at_entry);
+    }
+}
+
+fn expired_end_leaves_the_write(at_entry: bool) {
     let mut config = super::config::config_of(8);
     config.writes_per_tick = 1;
     let bounds = config.validate().unwrap();
@@ -686,14 +692,17 @@ fn an_end_whose_nomination_expires_inside_the_tick_leaves_the_tick_s_write_to_th
     assert!(plans_end(&survey, owner));
     let budget_us = silent_us - held_of(&survey, standby) - age_us;
     assert!(budget_us + 1 < tick_us, "{budget_us}");
-    cell.stall_us = Some(budget_us + 1);
+    match at_entry {
+        true => cell.lag_us = budget_us + 1,
+        false => cell.stall_us = Some(budget_us + 1),
+    }
     let outcomes = cell.actuate(&survey);
     let moved = |outcome: &Outcome| {
         matches!(outcome.step, Step::End { host, .. } if host == owner)
             && outcome.verdict == Verdict::Wait(Reason::Moved)
     };
-    assert!(outcomes.iter().any(moved), "{outcomes:?}");
-    assert_eq!(second(&outcomes), unknown, "{outcomes:?}");
+    assert!(outcomes.iter().any(moved), "{at_entry}: {outcomes:?}");
+    assert_eq!(second(&outcomes), unknown, "{at_entry}: {outcomes:?}");
 }
 
 fn held_of(survey: &Survey, host: Host) -> u64 {

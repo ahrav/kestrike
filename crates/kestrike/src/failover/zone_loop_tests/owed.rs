@@ -1068,6 +1068,42 @@ fn a_failing_owed_write_keeps_yielding_while_its_shard_record_s_spare_slot_alter
     assert!(witnessed(&cell), "{turns:?}");
 }
 
+#[test]
+fn a_failing_owed_write_keeps_yielding_while_its_shard_record_s_attempts_rise() {
+    let (mut cell, before) = two_shards_at_one_write();
+    let layout = cell.bounds.config().replacement;
+    open_with(&mut cell, &before[0], layout, true);
+    cell.fixture.world.volume(before[0].active, error());
+    let replacement = attached(&mut cell);
+    cell.fixture.world.volume(replacement, error());
+    let failing = Key::Replacement(shard(1));
+    cell.faults.borrow_mut().unwritten.push(failing);
+    let witnessed = |cell: &Cell| {
+        let owing = cell.zone.owed.get(&shard(1));
+        owing.is_some_and(|owing| owing.retired.is_some())
+    };
+    let owed = (0..40).any(|_| {
+        cell.tick();
+        witnessed(&cell) && replace_marked(&cell, 1)
+    });
+    assert!(owed, "the abandon keeps its witness and its mark");
+    open_with(&mut cell, &before[1], layout, true);
+    cell.fixture.world.volume(before[1].active, error());
+    let flipped = before[1].generation.get() + 1;
+    let mut turns = Vec::new();
+    for _ in 0..16 + FENCE_TICKS {
+        if cell.shard(2).generation.get() == flipped {
+            break;
+        }
+        plant_shard(&cell, 1, |record| record.attempts += 1);
+        turns.push(turn(&mut cell, replacement));
+    }
+    assert_eq!(starved_and_unmarked(&turns), NO_TICKS, "{turns:?}");
+    assert!(turns.len() >= 4, "{turns:?}");
+    assert_eq!(cell.shard(2).generation.get(), flipped, "{turns:?}");
+    assert!(witnessed(&cell), "{turns:?}");
+}
+
 fn plant_receipt(cell: &Cell, number: u32, change: impl FnOnce(&mut Receipt)) {
     let key = Key::Replacement(shard(number));
     let mut store = cell.store().clone();

@@ -28,8 +28,77 @@ pub(super) fn armed(config: &Config, case: Case) -> Row {
 #[test]
 #[should_panic(expected = "an ended case is armed")]
 fn a_shared_run_refuses_an_armed_ended_case() {
+    let config = Config::reenroll(1);
+    let warmed = run_shared(&config).map(|_| ());
+    assert_eq!(warmed, Ok(()), "the run with no case");
     CASE.with(|armed| *armed.borrow_mut() = Some(case_of(None, None)));
-    let _ = run_shared(&Config::reenroll(1));
+    let _ = run_shared(&config);
+}
+
+fn recording_of(config: &Config) -> Recording {
+    Recording {
+        identity: config.identity(),
+        tape: Vec::new(),
+    }
+}
+
+#[test]
+#[should_panic(expected = "a wait-ahead run is armed")]
+fn a_shared_run_refuses_an_armed_wait_ahead_run() {
+    let config = Config::reenroll(1);
+    let warmed = run_shared(&config).map(|_| ());
+    assert_eq!(warmed, Ok(()), "the run with no case");
+    let _ahead = owners::Ahead::run(0);
+    let _ = run_shared(&config);
+}
+
+#[test]
+#[should_panic(expected = "a wait-ahead run is armed")]
+fn a_replay_refuses_an_armed_wait_ahead_run() {
+    let config = Config::reenroll(1);
+    let _ahead = owners::Ahead::run(0);
+    let _ = replay(&config, &recording_of(&config));
+}
+
+struct LostAtAdmission;
+
+impl LostAtAdmission {
+    fn hold() -> Self {
+        handoff_faults::LOST_AT_ADMISSION.set(true);
+        Self
+    }
+}
+
+impl Drop for LostAtAdmission {
+    fn drop(&mut self) {
+        handoff_faults::LOST_AT_ADMISSION.set(false);
+    }
+}
+
+#[test]
+#[should_panic(expected = "LOST_AT_ADMISSION is armed")]
+fn a_shared_run_refuses_a_target_lost_at_admission() {
+    let config = Config::reenroll(1);
+    let warmed = run_shared(&config).map(|_| ());
+    assert_eq!(warmed, Ok(()), "the run with no case");
+    let _lost = LostAtAdmission::hold();
+    let _ = run_shared(&config);
+}
+
+#[test]
+#[should_panic(expected = "LOST_AT_ADMISSION is armed")]
+fn a_replay_refuses_a_target_lost_at_admission() {
+    let config = Config::reenroll(1);
+    let _lost = LostAtAdmission::hold();
+    let _ = replay(&config, &recording_of(&config));
+}
+
+#[test]
+#[should_panic(expected = "the replacement media are seeded, and a replay")]
+fn a_replay_refuses_seeded_replacement_media() {
+    let config = Config::reenroll(1);
+    let _seeded = volumes::Seeded::hold(1);
+    let _ = replay(&config, &recording_of(&config));
 }
 
 #[test]

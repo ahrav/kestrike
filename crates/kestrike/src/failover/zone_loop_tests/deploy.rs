@@ -3878,6 +3878,10 @@ fn actuate_sends_no_due_copy_on_a_survey_taken_before_the_loop_accepted_a_newer_
 /// color, and host 5 shares host 2's partition, so host 1 is shard 1's one candidate and, once host 5 is lost,
 /// shard 2's.
 fn shared_candidate() -> Actuated {
+    shared_candidate_under(600 * S)
+}
+
+fn shared_candidate_under(progress_us: u64) -> Actuated {
     let mut cell = Actuated::new(6, 2);
     cell.fixture.waiting = true;
     for entry in &mut cell.fixture.listing.as_mut().unwrap().hosts {
@@ -3894,7 +3898,7 @@ fn shared_candidate() -> Actuated {
         (Some(host(1)), Some(host(5)))
     );
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
+    let bounds = Bounds::new(2, 2, 10 * S, progress_us, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = cell.zone.open_served(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
@@ -4124,6 +4128,42 @@ fn a_first_copy_leaves_ahead_of_an_older_action_s_resend() {
     let resent = cell.fixture.world.requests.last().map(|(to, _)| *to);
     assert_eq!(cell.fixture.world.requests.len(), 3);
     assert_eq!(resent, Some(cell.shard(1).owner));
+}
+
+#[test]
+fn a_resend_on_its_last_tick_inside_the_progress_bound_leaves_ahead_of_a_first_copy() {
+    let mut cell = shared_candidate_under(51 * S);
+    let tick_us = cell.bounds.config().tick_us;
+    cell.fixture.world.deliveries.push_back(Delivery::Unknown);
+    cell.zone.command(handoff_of(&cell, 1)).unwrap();
+    turn_over(&mut cell, None);
+    turn_over(&mut cell, None);
+    assert_eq!(cell.fixture.world.requests.len(), 1);
+    turn_over(&mut cell, None);
+    let second = cell.shard(2);
+    let command = Command::Handoff {
+        id: ExitOperation::new([8; 16]).unwrap(),
+        shard: second.shard,
+        generation: second.generation,
+        attempts: second.attempts,
+    };
+    cell.zone.command(command).unwrap();
+    cell.stall_us = Some(tick_us);
+    turn_over(&mut cell, None);
+    let admitted = cell.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(admitted.decisions[..], [Decision::Admitted(_)]),
+        "{admitted:?}"
+    );
+    turn_over(&mut cell, None);
+    assert_eq!(cell.fixture.world.requests.len(), 1);
+    cell.stall_us = Some(0);
+    cell.call_us = tick_us;
+    turn_over(&mut cell, None);
+    let to: Vec<_> = (cell.fixture.world.requests.iter())
+        .map(|(to, _)| *to)
+        .collect();
+    assert_eq!(to, [cell.shard(1).owner, cell.shard(1).owner]);
 }
 
 /// The owner of shard `number` restarts in place: the record's `E` rises by one and its host reports the build `NEW`.
@@ -5139,18 +5179,18 @@ fn an_open_is_refused_unless_a_resend_of_a_copy_sent_one_tick_after_its_admissio
     let progress =
         |progress_us| Bounds::new(1, 1, 10 * S, progress_us, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     // An admission at T sends its first copy at T + 10 s, and the resend interval of this loop is 20 s.
-    let refused = (zone.fixture.zone).open_served(&gate, progress(40 * S), deadline(), 100);
+    let refused = (zone.fixture.zone).open_served(&gate, progress(50 * S), deadline(), 100);
     assert_eq!(
         refused,
         Err(crate::failover::zone_loop::deploy::OpenRefusal::RetryWindow)
     );
-    let opened = (zone.fixture.zone).open_served(&gate, progress(41 * S), deadline(), 100);
+    let opened = (zone.fixture.zone).open_served(&gate, progress(51 * S), deadline(), 100);
     assert_eq!(opened, Ok(()));
     zone.rebuild(Vec::new());
     zone.fixture.world.deliveries.push_back(Delivery::Unknown);
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     let mut ticks = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..7 {
         zone.step();
         let halted = zone.fixture.zone.deployed().unwrap().state == State::Halted;
         ticks.push((zone.requests().len(), halted));
@@ -5161,11 +5201,12 @@ fn an_open_is_refused_unless_a_resend_of_a_copy_sent_one_tick_after_its_admissio
         (1, false),
         (2, false),
         (2, false),
-        (2, true),
+        (3, false),
+        (3, true),
     ];
     assert_eq!(
         ticks, resent,
-        "the resend of a copy that returns at once leaves one tick inside the progress bound"
+        "a copy that returns at once is resent on the third tick and again on the fifth"
     );
 }
 
@@ -5176,19 +5217,21 @@ fn an_open_is_refused_unless_a_resend_of_a_copy_that_returns_at_the_end_of_its_t
     let gate = StandbyGate::qualified();
     let progress =
         |progress_us| Bounds::new(1, 1, 10 * S, progress_us, 300 * S, 30 * S, 0, u64::MAX).unwrap();
-    let refused = (zone.fixture.zone).open_served(&gate, progress(40 * S), deadline(), 100);
+    let refused = (zone.fixture.zone).open_served(&gate, progress(50 * S), deadline(), 100);
     assert_eq!(refused, Err(OpenRefusal::RetryWindow));
-    let opened = (zone.fixture.zone).open_served(&gate, progress(41 * S), deadline(), 100);
+    let opened = (zone.fixture.zone).open_served(&gate, progress(51 * S), deadline(), 100);
     assert_eq!(opened, Ok(()));
     zone.rebuild(Vec::new());
     zone.fixture.world.deliveries.push_back(Delivery::Unknown);
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     let mut ticks = Vec::new();
-    for _ in 0..6 {
+    for tick in 0..7 {
         zone.publish();
         let survey = zone.survey();
-        one_gate_answer(&zone.fixture.zone, &survey, zone.now_us);
-        let clock = Stalled::new(zone.now_us, Some(zone.now_us + 10 * S - 1));
+        let late = zone.now_us + 10 * S - 1;
+        let entry = if tick == 4 { late } else { zone.now_us };
+        one_gate_answer(&zone.fixture.zone, &survey, entry);
+        let clock = Stalled::new(entry, Some(late));
         let world = &mut zone.fixture.world;
         (zone.fixture.zone)
             .actuate(&gate, &survey, clock, world)
@@ -5202,6 +5245,7 @@ fn an_open_is_refused_unless_a_resend_of_a_copy_that_returns_at_the_end_of_its_t
         (1, false),
         (1, false),
         (1, false),
+        (2, false),
         (2, false),
         (2, true),
     ];

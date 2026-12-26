@@ -2611,7 +2611,6 @@ fn a_confirmation_that_fails_on_every_tick_leaves_the_other_detaches_the_tick_s_
     config.writes_per_tick = 1;
     let narrow = config.validate_under_settle_floor(0).unwrap().with_calls(8);
     let mut cell = five_detaches_listed_under(wide.with_calls(8));
-    cell.zone.bounds = narrow.clone();
     cell.bounds = narrow;
     cell.restart();
     (cell.faults.borrow_mut().unwritten).push(Key::Shard(shard(1)));
@@ -2624,4 +2623,126 @@ fn a_confirmation_that_fails_on_every_tick_leaves_the_other_detaches_the_tick_s_
         assert!(detaches.contains(&number), "shard {number}: {detaches:?}");
     }
     assert!(!detaches.contains(&1), "{detaches:?}");
+}
+
+#[test]
+fn a_yielding_step_the_clock_refuses_takes_its_early_turn_within_four_ticks() {
+    let (mut cell, before, _) = two_attaches_in(4, |config| {
+        config.replacements_inflight_max = 2;
+    });
+    let receipt = Key::Replacement(shard(3));
+    cell.faults.borrow_mut().unwritten.push(receipt);
+    for record in &before[2..] {
+        lose_volume(&mut cell, record);
+    }
+    cell.run_until(60, |cell| {
+        replace_marked(cell, 3) && replacement_requests(cell, 4) > 0
+    });
+    (cell.faults.borrow_mut().unwritten).retain(|key| *key != receipt);
+    let mut config = cell.bounds.config().clone();
+    config.writes_per_tick = 1;
+    let narrow = config.validate().unwrap();
+    cell.zone.bounds = narrow.clone();
+    cell.bounds = narrow;
+    cell.call_us = third(&cell);
+    let created = Some(Replaced::Created(Ok(())));
+    let mut turns = Vec::new();
+    for _ in 0..4 {
+        let marked = replace_marked(&cell, 3);
+        let (_, outcomes) = cell.tick();
+        turns.push((marked, replaced(&outcomes, 3), replaced(&outcomes, 4).0));
+    }
+    assert!(turns[0].0, "{turns:?}");
+    let sent = turns.iter().any(|(_, third, _)| third.1 == created);
+    assert!(sent, "{turns:?}");
+}
+
+#[test]
+fn a_write_back_that_failed_once_takes_the_write_that_the_tick_s_steps_leave() {
+    let mut config = config_of(8);
+    config.detach_settle_us = config.tick_us;
+    config.attach_settle_us = config.tick_us;
+    config.enroll_inflight_max = 1;
+    config.calls_per_tick = 2;
+    let wide = config.clone().validate_under_settle_floor(0).unwrap();
+    config.writes_per_tick = 1;
+    let narrow = config.validate_under_settle_floor(0).unwrap().with_calls(8);
+    let mut cell = five_detaches_listed_under(wide.with_calls(8));
+    cell.bounds = narrow;
+    cell.restart();
+    (cell.faults.borrow_mut().unwritten).push(Key::Shard(shard(1)));
+    cell.fixture.world.faults.unlisted.insert(volume(5));
+    let failed = (0..10).any(|_| {
+        cell.tick();
+        !cell.zone.retried.is_empty()
+    });
+    assert!(failed, "shard 1's write-back fails once");
+    cell.faults.borrow_mut().unwritten.clear();
+    let from = cell.fixture.world.events().len();
+    for _ in 0..12 {
+        cell.tick();
+    }
+    let (detaches, _) = calls_since(&cell, from);
+    for number in 1..=4 {
+        assert!(detaches.contains(&number), "shard {number}: {detaches:?}");
+    }
+    assert!(!detaches.contains(&5), "{detaches:?}");
+}
+
+#[test]
+fn two_failing_write_backs_of_shards_the_directory_omits_in_turn_leave_a_third_its_write() {
+    let mut config = config_of(8);
+    config.detach_settle_us = config.tick_us;
+    config.attach_settle_us = config.tick_us;
+    config.enroll_inflight_max = 1;
+    config.calls_per_tick = 2;
+    let wide = config.clone().validate_under_settle_floor(0).unwrap();
+    config.writes_per_tick = 1;
+    let narrow = config.validate_under_settle_floor(0).unwrap().with_calls(8);
+    let mut cell = five_detaches_listed_under(wide.with_calls(8));
+    cell.bounds = narrow;
+    cell.restart();
+    let failing = [1, 2].map(|number| Key::Shard(shard(number)));
+    cell.faults.borrow_mut().unwritten.extend(failing);
+    let listed = cell.fixture.listing.clone().unwrap().shards;
+    let from = cell.fixture.world.events().len();
+    for tick in 0..16 {
+        let omitted = shard(1 + tick % 2);
+        relist(&mut cell, |shards| {
+            *shards = listed.clone();
+            shards.retain(|entry| entry.shard != omitted);
+        });
+        cell.tick();
+    }
+    let (detaches, _) = calls_since(&cell, from);
+    for number in 3..=5 {
+        assert!(detaches.contains(&number), "shard {number}: {detaches:?}");
+    }
+    assert!(
+        !detaches.contains(&1) && !detaches.contains(&2),
+        "{detaches:?}"
+    );
+}
+
+#[test]
+fn two_requests_of_one_actuation_rank_by_plan_order_whichever_returned_first() {
+    let (mut cell, _, _) = two_attaches_in(3, |config| config.attach_settle_us = 1);
+    let both = cell.bounds.clone();
+    let one = both.clone().with_calls(1);
+    let turn = |cell: &mut Cell, bounds: &ZoneBounds| {
+        cell.zone.bounds = bounds.clone();
+        cell.bounds = bounds.clone();
+        let (_, outcomes) = cell.tick();
+        [sent(&outcomes, 1), sent(&outcomes, 2)]
+    };
+    cell.call_us = S;
+    assert_eq!(turn(&mut cell, &both), [1, 1]);
+    assert_eq!(turn(&mut cell, &one), [1, 0]);
+    let from = cell.attach_calls().len();
+    assert_eq!(turn(&mut cell, &both), [1, 1]);
+    let order: Vec<_> = (cell.attach_calls()[from..].iter())
+        .map(|(sent, _)| *sent)
+        .collect();
+    assert_eq!(order, [volume(2), volume(1)]);
+    assert_eq!(turn(&mut cell, &one), [1, 0]);
 }

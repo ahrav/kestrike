@@ -761,6 +761,7 @@ pub(crate) struct Staged {
     recorded: Option<(VolumeState, usize)>,
     hold: bool,
     kept: bool,
+    witnessed: bool,
     landed: Option<bool>,
     health: Option<Health>,
 }
@@ -775,6 +776,7 @@ impl Staged {
         }
         let records = (self.receipt, self.recorded, self.hold, self.kept)
             == (read.receipt, read.recorded, read.hold, read.kept);
+        let records = records && self.witnessed == read.witnessed;
         let landed = self.landed.is_none() || read.landed.is_none() || self.landed == read.landed;
         let health = self.health.is_none() || read.health.is_none() || self.health == read.health;
         records && landed && health
@@ -827,6 +829,7 @@ fn stage(
         recorded: (volume.filter(|_| !witnessed)).map(|volume| (volume.state, volume.events.len())),
         hold,
         kept,
+        witnessed,
         landed: rowed.and_then(|made| landed(view, held, made)),
         health,
     })
@@ -878,7 +881,7 @@ impl Early {
         }
     }
 
-    fn take(&mut self, view: &ZoneView, steps: &[Step], run: &mut Vec<Turn>) -> Option<Shard> {
+    fn take(&mut self, view: &ZoneView, steps: &[Step], turns: &mut Vec<Turn>) -> Option<Shard> {
         let replaces = |step: &Step, shard: Shard| matches!(*step, Step::Replace { shard: of, .. } if of == shard);
         let planned = |shard: Shard| steps.iter().any(|step| replaces(step, shard));
         (self.waiting).retain(|&shard| planned(shard) || unsurveyed(view, shard));
@@ -888,14 +891,14 @@ impl Early {
         let runs = |shard: Shard| {
             let found =
                 |turn: &Turn| matches!(*turn, Turn::Step(at) if replaces(&steps[at], shard));
-            run.iter().position(found)
+            turns.iter().position(found)
         };
         let waiting = self.waiting.iter().enumerate();
         let (slot, at) = waiting
             .clone()
             .find_map(|(slot, &shard)| Some((slot, runs(shard)?)))?;
-        let turn = run.remove(at);
-        run.insert(0, turn);
+        let turn = turns.remove(at);
+        turns.insert(0, turn);
         self.given = true;
         Some(self.waiting.remove(slot))
     }
@@ -919,7 +922,6 @@ pub(super) struct Budget<'a> {
     read_us: u64,
     clock: &'a mut dyn Elapsed,
     late: bool,
-    reserved: u32,
 }
 
 impl Budget<'_> {
@@ -950,16 +952,10 @@ impl Budget<'_> {
         let behind = read.filter(|now_us| *now_us >= ahead_us);
         self.read_us = behind.unwrap_or(self.read_us);
         Sent {
-            at_us: behind.unwrap_or(self.ends_us),
+            at_us: behind.unwrap_or(ahead_us),
             returned_us: None,
             undated: behind.is_none(),
         }
-    }
-
-    pub(super) fn spend_spare_write(&mut self) -> bool {
-        let left = self.writes > self.reserved;
-        self.writes -= u32::from(left);
-        left
     }
 
     pub(super) fn shared_calls_left(&self) -> bool {
@@ -1140,7 +1136,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             read_us: now_us,
             clock: &mut clock,
             late: false,
-            reserved: 0,
         };
         // `stopped` holds each shard's lowest plan index among executed steps that returned a stopping verdict,
         // excluding `Step::Replace`.
@@ -1166,7 +1161,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let hold = due.contains(&shard);
             let read = stage(view, shard, listed, hold);
             let latched = match (&*staged, &read) {
-                (Some(Some(marked)), Some(read)) => marked.hold && read.hold,
+                (Some(Some(marked)), Some(read)) => {
+                    (marked.hold && read.hold) || (marked.witnessed && read.witnessed)
+                }
                 (Some(None), None) => hold,
                 _ => false,
             };
@@ -1189,10 +1186,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         });
         let order = self.order(survey, view, now_us);
         budget.kept = u32::from(steps.iter().any(|step| self.calls(view, step, &*effects)));
-        let (mut turns, yielding) = self.yielding(survey, view, order);
+        let mut turns = self.yielding(survey, view, order);
         let early = self.early.take(view, steps, &mut turns);
-        turns.extend(yielding);
-        for (place, turn) in turns.iter().copied().enumerate() {
+        for turn in turns {
             let at = match turn {
                 Turn::Step(at) => at,
                 Turn::Retire(shard, volume) => {
@@ -1224,12 +1220,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             budget.calls -= withheld;
             let (left, calls) = (budget.writes, budget.calls);
             budget.late = false;
-            budget.reserved = match step {
-                Step::Detach { shard, host } => {
-                    self.writes_ahead(view, steps, &turns[place + 1..], (shard, host))
-                }
-                _ => 0,
-            };
             let holds = matches!(step, Step::Replace { .. })
                 && records(view, shard).is_some_and(|held| self.hold_due(held));
             let behind = |(&(of, host), &first): (&(Shard, Host), &usize)| {
@@ -1284,6 +1274,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if budget.calls < calls {
                     self.called.insert(shard, now_us);
                     budget.kept = 0;
+                    self.early.waiting.retain(|owed| *owed != shard);
                 }
                 if budget.late && budget.calls == calls && !first {
                     self.early.owe(shard);
@@ -1419,34 +1410,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let refused = unissuable(receipt, self.unissued.get(&shard)).is_some();
         let uncreated = receipt.phase.volume().is_none();
         uncreated && !self.hold_due(held) && (receipt.attempt > limit || refused)
-    }
-
-    fn writes_ahead(
-        &self,
-        view: &ZoneView,
-        steps: &[Step],
-        rest: &[Turn],
-        (shard, host): (Shard, Host),
-    ) -> u32 {
-        let failed = |shard: Shard, host: Host| {
-            let held = &records(view, shard)?.active;
-            let (seq, _) = held.latest_entry(host)?;
-            let kept = self.confirmed.contains(&(shard, held.volume, seq));
-            (!kept).then(|| self.retried.get(&(shard, held.volume)).copied())
-        };
-        let Some(Some(own)) = failed(shard, host) else {
-            return 0;
-        };
-        let needs = |turn: &&Turn| match **turn {
-            Turn::Retire(..) => true,
-            Turn::Step(at) => match steps[at] {
-                Step::Detach { shard, host } => {
-                    failed(shard, host).is_some_and(|other| other.is_none_or(|other| other < own))
-                }
-                step => self.charged(view, &step),
-            },
-        };
-        u32::try_from(rest.iter().filter(needs).count()).unwrap_or(u32::MAX)
     }
 
     fn charged(&self, view: &ZoneView, step: &Step) -> bool {
@@ -1593,12 +1556,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// the last charged call of their first tried step, the least recent first. A `Replace` step yields when it is
     /// tried itself, in the order of its own last charged call. A shard that enrolls for a fresh need keeps its
     /// places. The release of a census entry outside `view` is no write step of this count.
-    fn yielding(
-        &self,
-        survey: &Survey,
-        view: &ZoneView,
-        order: Vec<usize>,
-    ) -> (Vec<Turn>, Vec<Turn>) {
+    fn yielding(&self, survey: &Survey, view: &ZoneView, order: Vec<usize>) -> Vec<Turn> {
         let steps = &survey.plan().steps;
         let budget = self.bounds.config().writes_per_tick as usize;
         let counted = |step: &&Step| self.charged(view, step);
@@ -1625,12 +1583,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let mark = self.tried.iter().find(|(tried, ..)| *tried == key);
             mark.map(|&(_, tick, _)| tick)
         };
+        let retried = |shard: Shard| {
+            let volume = records(view, shard)?.active.volume;
+            Some(self.retried.get(&(shard, volume))?.failed)
+        };
         // A yielding `Replace` step takes its place in `last` from its own mark's tick.
         let turn = |at: usize| {
             let first = yields.get(&steps[at].shard());
             let first = first.filter(|_| self.charged(view, &steps[at]));
             match steps[at] {
                 Step::Replace { .. } => first.and(own(at)),
+                Step::Detach { shard, .. } => retried(shard),
                 _ => first
                     .filter(|&&(_, first)| at >= first)
                     .map(|&(tick, _)| tick),
@@ -1654,11 +1617,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         }
         last.sort_by_key(|&(turn, _)| turn);
-        let last = last.into_iter().map(|(_, turn)| turn);
-        (
-            run,
-            last.chain(released.into_iter().map(Turn::Step)).collect(),
-        )
+        run.extend(last.into_iter().map(|(_, turn)| turn));
+        run.extend(released.into_iter().map(Turn::Step));
+        run
     }
 
     /// The order in which `actuate` runs the plan's steps: plan order, with the `Attach` and `Detach` steps permuted
@@ -2059,9 +2020,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Some(held) => held.volume == *volume && held.event(*seq).is_some(),
             None => listed.contains(shard),
         });
-        (self.retried).retain(|(shard, volume), _| match by_shard.get(shard) {
-            Some(held) => held.volume == *volume,
-            None => listed.contains(shard),
+        (self.retried).retain(|(shard, volume), retry| {
+            let (read, omitted) = (by_shard.get(shard), !listed.contains(shard));
+            if omitted {
+                return recent(retry.listed_us);
+            }
+            retry.listed_us = now_us;
+            read.is_none_or(|held| held.volume == *volume)
         });
         self.deposing.retain(
             |(shard, target, volume, seq), _| match records(view, *shard) {

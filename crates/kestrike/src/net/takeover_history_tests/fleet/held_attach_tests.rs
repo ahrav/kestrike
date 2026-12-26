@@ -123,8 +123,11 @@ fn an_attach_stopped_ahead_of_its_spend_ends_no_owner_behind_a_stuck_entry_s_gon
 #[test]
 #[should_panic(expected = "a held attach case is armed")]
 fn a_shared_run_refuses_an_armed_held_attach_case() {
+    let config = Config::reenroll(1);
+    let warmed = run_shared(&config).map(|_| ());
+    assert_eq!(warmed, Ok(()), "the run with no case");
     let _case = Armed::hold(stall_of(0, Form::Stuck, Land::Unset, false));
-    let _ = run_shared(&two_loops(1));
+    let _ = run_shared(&config);
 }
 
 #[test]

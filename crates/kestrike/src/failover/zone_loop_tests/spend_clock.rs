@@ -153,15 +153,18 @@ fn an_attach_request_s_settle_time_counts_from_the_reading_behind_its_return() {
 
 #[test]
 fn an_attach_whose_clock_steps_back_behind_an_accepted_reading_sends_no_request() {
-    let (mut cell, _, _) = two_attaches_requesting();
-    let before = cell.attach_calls().len();
-    let survey = cell.survey();
-    cell.script = vec![Some(5 * S), Some(5 * S), Some(3 * S)];
-    let outcomes = cell.actuate(&survey);
-    assert_eq!(cell.attach_calls().len(), before + 1, "{outcomes:?}");
-    let late = Verdict::Wait(Reason::Overrun);
-    let refused = outcomes.iter().filter(|step| step.verdict == late).count();
-    assert_eq!(refused, 1, "{outcomes:?}");
+    for returned in [Some(5 * S), None] {
+        let (mut cell, _, _) = two_attaches_requesting();
+        let before = cell.attach_calls().len();
+        let survey = cell.survey();
+        cell.script = vec![Some(5 * S), returned, Some(3 * S)];
+        let outcomes = cell.actuate(&survey);
+        let sent = cell.attach_calls().len() - before;
+        assert_eq!(sent, 1, "{returned:?}: {outcomes:?}");
+        let late = Verdict::Wait(Reason::Overrun);
+        let refused = outcomes.iter().filter(|step| step.verdict == late).count();
+        assert_eq!(refused, 1, "{returned:?}: {outcomes:?}");
+    }
 }
 
 #[test]

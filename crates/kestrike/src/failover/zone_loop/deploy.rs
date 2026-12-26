@@ -150,6 +150,7 @@ pub struct Deploy {
     counter: u32,
     deadline_us: NonZeroU32,
     resend_us: u64,
+    progress_us: u64,
     commands: Vec<Command>,
     sent: BTreeMap<[u8; 16], Sent>,
     last: Option<TickOutcome>,
@@ -336,10 +337,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let config = self.bounds.config();
         let period_us = config.report_period_us.saturating_add(config.tick_us);
         let resend_us = u64::from(deadline_us.get()).max(period_us);
-        let two_ticks_us = config.tick_us.saturating_mul(2);
+        let three_ticks_us = config.tick_us.saturating_mul(3);
         let resent = resend_us
             .checked_next_multiple_of(config.tick_us.max(1))
-            .and_then(|interval_us| interval_us.checked_add(two_ticks_us));
+            .and_then(|interval_us| interval_us.checked_add(three_ticks_us));
         if resent.is_none_or(|resent_us| resent_us >= bounds.progress_us()) {
             return Err(OpenRefusal::RetryWindow);
         }
@@ -366,6 +367,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             counter: 0,
             deadline_us,
             resend_us,
+            progress_us: bounds.progress_us(),
             commands,
             sent: BTreeMap::new(),
             last: None,
@@ -509,6 +511,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return;
         }
         let observation = self.gate_view(survey, view, now_us, self.designates(survey));
+        let tick_us = self.bounds.config().tick_us;
         let Some(deploy) = &mut self.deploy else {
             return;
         };
@@ -521,7 +524,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|action| deploy.resend(action, view, now_us) && deliverable(action))
             .copied()
             .collect();
-        waiting.sort_by_key(|action| deploy.sent.contains_key(&action.id.bytes()));
+        let next_us = now_us.saturating_add(tick_us);
+        let last =
+            |action: &Action| next_us.saturating_sub(action.admitted_us) >= deploy.progress_us;
+        waiting.sort_by_key(|action| deploy.sent.contains_key(&action.id.bytes()) && !last(action));
         for action in &waiting {
             let Ok(ahead_us) = budget.in_tick() else {
                 break;
