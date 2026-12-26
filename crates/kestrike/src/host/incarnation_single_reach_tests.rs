@@ -24,12 +24,13 @@ use crate::failover::report::{
 };
 use crate::failover::restart::Local;
 use crate::failover::restart::tests::shard_now;
-use crate::failover::single_reach::SingleReachCheck;
 use crate::failover::single_reach::tests::{
     Locals, execution_bytes, fresh_store, instance, named_checkpoint, single,
 };
+use crate::failover::single_reach::{HoldRecords, HoldSource, SingleReachCheck};
 use crate::host::cause::Cause;
 use crate::host::duties::Periods;
+use crate::host::duties::tests::fill_step;
 use crate::host::fencer::{Admitted, Connect, Connected, Release};
 use crate::host::lane::Lane;
 use crate::host::link::tests::run;
@@ -37,13 +38,14 @@ use crate::host::link::{Link, Status};
 use crate::host::recover::{Role, survey};
 use crate::host::recover_reach_tests::{admitted, compared, mapped_at};
 use crate::host::recover_tests::{inputs, role_pair};
+use crate::host::serve::loop_tests::TestOwner;
 use crate::host::serve::tests::{content, endpoint_on, warm_volume, warm_volume_holding};
 use crate::host::{Duties, Exit, HostGate, Refusal, Rerun};
-use crate::net::link::{Faults, network};
+use crate::net::link::{Faults, LinkEnd, network};
 use crate::net::owner_tests::{Mux, collect, sourced_client};
-use crate::net::{Outcome as Fetched, Owner, Releases, SessionState};
+use crate::net::{Client as Peer, Outcome as Fetched, Releases, RequestId, SessionState};
 use crate::storage::device::connect::ConnectError;
-use crate::storage::device::sim::{Media, SimDisk, media, sim_attached};
+use crate::storage::device::sim::{Media, SimControl, SimDisk, media, sim_attached};
 use crate::storage::gate_fixture::{ZeroClock, arena_with, bounds_with, limits};
 use crate::storage::page_coverage::{FenceRefused, FencingRefusal};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
@@ -53,7 +55,8 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, MEDIA, config_for, facts, root_formats};
 use crate::storage::warm_sim::{SuffixRecord, invalidation_of, object_key, storage};
 use crate::storage::{
-    CaptureEntry, EngineBudget, IO_UNIT, OpenReason, Operation, ServingClock, SpdkAttachError,
+    BufferArena, CaptureConfig, CaptureEntry, Disk, EngineBudget, IO_UNIT, OpenReason, Operation,
+    ServingClock, SpdkAttachError,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,28 +73,28 @@ fn mapped(reach: Reach) -> crate::bind::NvmeBinding {
     }
 }
 
-struct Ran {
-    exit: Exit,
-    left: Option<Exit>,
-    open: Opening,
+pub(crate) struct Ran {
+    pub(crate) exit: Exit,
+    pub(crate) left: Option<Exit>,
+    pub(crate) open: Opening,
     connects: u32,
     admits: u32,
     requests: Vec<Request>,
-    fetched: Vec<(Fetched, Vec<u8>)>,
+    pub(crate) fetched: Vec<(Fetched, Vec<u8>)>,
     writes_at_fetch: usize,
-    custody: Option<&'static str>,
-    took: Vec<Vec<Status>>,
+    /// `at_the_end` captures the device write count and shard record on the turn that stops or drops the tenure.
+    pub(crate) at_the_end: Option<(usize, ShardRecord)>,
+    pub(crate) custody: Option<&'static str>,
+    pub(crate) took: Vec<Vec<Status>>,
     reported: Vec<Vec<VolumeEntry>>,
     fired: BTreeMap<String, (&'static str, u64)>,
-    last: Option<Status>,
+    pub(crate) last: Option<Status>,
 }
 
-type Serving<'s, 'a, 'm> = Owner<'s, 'a, 'm, TestPlatform, SimDisk, Mux<'a>>;
-
-fn as_hook<'s, 'a, 'm, 'l, F>(hook: F) -> F
+fn as_hook<'w, 'l, D: Disk, F>(hook: F) -> F
 where
     F: FnMut(
-        &mut Serving<'s, 'a, 'm>,
+        &mut TestOwner<'w, D>,
         &Duties<'l, Recorder, MemLog, TestPlatform>,
         u64,
     ) -> Option<Exit>,
@@ -104,20 +107,50 @@ const WINDOW_US: u64 = 20_000;
 const PARK_CALLS: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Drive {
+pub(crate) enum Step {
+    Gets(u8),
+    Fills(u8),
+    Invalidates(u8),
+    Names,
+    Drops,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Drive {
     Stops,
     Gets(&'static [u8]),
     Late(&'static [u8]),
+    Serves(&'static [Step]),
     Unwindowed,
     Unvetted,
 }
 
 impl Drive {
+    fn steps(self) -> Vec<Step> {
+        match self {
+            Self::Gets(keys) | Self::Late(keys) => keys.iter().copied().map(Step::Gets).collect(),
+            Self::Serves(steps) => steps.to_vec(),
+            Self::Stops | Self::Unwindowed | Self::Unvetted => Vec::new(),
+        }
+    }
+
+    fn capture(self) -> Option<(CaptureConfig, EngineBudget)> {
+        let names = self.steps().contains(&Step::Names);
+        names.then(|| {
+            let (config, headroom) = super::capturing().capture.expect("a capture policy");
+            let config = CaptureConfig {
+                time_ceiling_ns: 1_000_000,
+                ..config
+            };
+            (config, headroom)
+        })
+    }
+
     fn serving(self) -> (crate::host::Inputs, super::Serving) {
         let fixed = inputs();
         let (window, periods) = match self {
             Self::Unwindowed => super::periods_past_their_sum(),
-            Self::Late(_) => {
+            Self::Late(_) | Self::Serves(_) => {
                 let bounds = bounds_with(limits(), WINDOW_US, 0);
                 let periods = Periods::new(&bounds, 2_500, 125_000, (500, 1_000));
                 (WINDOW_US, periods.expect("periods the window holds"))
@@ -129,6 +162,7 @@ impl Drive {
         let narrow = crate::host::Inputs::new(fixed.shard(), *fixed.holder(), bounds, limits, 4);
         let serving = super::Serving {
             periods,
+            capture: self.capture(),
             ..linked()
         };
         (narrow.expect("the inputs"), serving)
@@ -192,16 +226,10 @@ fn incarnation_over<C: Connect<SimDisk>>(
     drive: Drive,
     connector: impl FnOnce(SimDisk, Pair, Rc<Cell<u32>>) -> C,
 ) -> Ran {
-    let (fixed, serving) = drive.serving();
-    let (gets, late): (&[u8], bool) = match drive {
-        Drive::Gets(keys) => (keys, false),
-        Drive::Late(keys) => (keys, true),
-        Drive::Stops | Drive::Unwindowed | Drive::Unvetted => (&[], false),
-    };
     let surveyed = survey(
         &mut crate::storage::store_tests::client(store),
         shard(),
-        fixed.holder(),
+        inputs().holder(),
     );
     let (role, _, record) = surveyed.expect("the role read");
     let own = role_pair(role, store);
@@ -233,6 +261,83 @@ fn incarnation_over<C: Connect<SimDisk>>(
         _ => None,
     };
     let arena = arena_with(16, 9);
+    let ran = started(store, local, (connect, single, &arena), drive, &control);
+    Ran {
+        connects: connects.get(),
+        admits: admits.get(),
+        ..ran
+    }
+}
+
+pub(crate) trait Rig<D> {
+    fn tick(&self);
+
+    fn writes(&self) -> usize;
+
+    fn stop(&self, disk: D) -> bool;
+}
+
+impl Rig<SimDisk> for SimControl {
+    fn tick(&self) {
+        SimControl::tick(self, 64);
+    }
+
+    fn writes(&self) -> usize {
+        self.accepted(Operation::Write)
+    }
+
+    fn stop(&self, _: SimDisk) -> bool {
+        true
+    }
+}
+
+#[derive(Default)]
+struct Getting {
+    sessioned: bool,
+    asked: Option<RequestId>,
+    bytes: Vec<u8>,
+}
+
+impl Getting {
+    fn turn<'m>(
+        &mut self,
+        peer: &mut Peer<'m, LinkEnd<'m>>,
+        n: u8,
+        now: u64,
+    ) -> Option<(Fetched, Vec<u8>)> {
+        let Some(id) = self.asked else {
+            if !std::mem::replace(&mut self.sessioned, true) {
+                peer.session(now);
+            }
+            if peer.state() == SessionState::Active {
+                let get = peer.get(object_key(n), 1 << 16, 1 << 20, now, 30_000_000);
+                self.asked = Some(get.expect("an admitted GET"));
+            }
+            return None;
+        };
+        collect(peer, id, &mut self.bytes);
+        let outcome = peer.outcome(id)?;
+        let _ = peer.retire(id);
+        self.asked = None;
+        Some((outcome, std::mem::take(&mut self.bytes)))
+    }
+}
+
+pub(crate) fn started<'x, D, C, R>(
+    store: &Shared,
+    local: &mut R,
+    (connect, single, arena): (C, Option<Single<'x>>, &'x BufferArena<TestPlatform>),
+    drive: Drive,
+    rig: &impl Rig<D>,
+) -> Ran
+where
+    D: Disk,
+    C: Connect<D>,
+    R: HoldSource + HoldRecords,
+{
+    let (fixed, serving) = drive.serving();
+    let steps = drive.steps();
+    let late = matches!(drive, Drive::Late(_));
     let recorder = Recorder::new(store);
     let client = Client::open(recorder.clone(), MemLog::default()).expect("a client");
     let (mut plane, mut refusals) = (fresh_tests::plane(), Refusals::default());
@@ -255,7 +360,8 @@ fn incarnation_over<C: Connect<SimDisk>>(
     let unbound = |_| None;
     let (mut lines, mut sink, mut opens) = (Vec::new(), Vec::new(), Vec::new());
     let turn = Rc::new(Cell::new(0_u64));
-    let clock: Box<dyn ServingClock> = match late {
+    let timed = matches!(drive, Drive::Serves(_));
+    let clock: Box<dyn ServingClock> = match late || timed {
         true => Box::new(Turning(Rc::clone(&turn))),
         false => Box::new(ZeroClock),
     };
@@ -276,7 +382,7 @@ fn incarnation_over<C: Connect<SimDisk>>(
         refusals: &mut refusals,
         device: Device {
             connect,
-            arena: &arena,
+            arena,
             clock: &ZeroClock,
             single,
         },
@@ -300,45 +406,60 @@ fn incarnation_over<C: Connect<SimDisk>>(
         assert!(turn.get() < 40_000, "the incarnation never ended");
         net.borrow_mut().advance(turn.get());
         let _ = peer.borrow_mut().poll(at);
-        control.tick(64);
+        rig.tick();
         turn.set(turn.get() + 1);
+        if timed {
+            crate::storage::owner_fixture::set_clock(&volume, &[Some(turn.get() * 100_000)]);
+        }
         at
     };
     let (fetched, writes_at_fetch) = (RefCell::new(Vec::new()), Cell::new(0));
-    let (sessioned, asked, first) = (Cell::new(false), Cell::new(None), Cell::new(None));
-    let mut bytes = Vec::new();
-    let hook = as_hook(|_, _, now| {
+    let first = Cell::new(None);
+    let (mut getting, mut filling, mut at) = (Getting::default(), None, 0);
+    let ends = Cell::new(None);
+    let hook = as_hook::<D, _>(|owner, _, now| {
         let since = first.get().unwrap_or(now);
         first.set(Some(since));
-        let Some(&n) = gets.get(fetched.borrow().len()) else {
-            stop.store(true, Ordering::Release);
-            return None;
-        };
         if late && now < since + 2 * WINDOW_US {
             return None;
         }
-        let mut peer = peer.borrow_mut();
-        let Some(id) = asked.get() else {
-            if !sessioned.replace(true) {
-                peer.session(now);
+        let idle = (volume.with_suffix(|log| log.is_open() && log.idle())).unwrap_or(false);
+        let step = steps.get(at).copied();
+        let done = match step {
+            None => {
+                ends.set(Some((rig.writes(), shard_now(store))));
+                stop.store(true, Ordering::Release);
+                false
             }
-            if peer.state() == SessionState::Active {
-                let get = peer.get(object_key(n), 1 << 16, 1 << 20, now, 30_000_000);
-                asked.set(Some(get.expect("an admitted GET")));
+            Some(Step::Drops) => {
+                ends.set(Some((rig.writes(), shard_now(store))));
+                std::panic::resume_unwind(Box::new("the owner is dropped"))
             }
-            return None;
+            Some(Step::Fills(_) | Step::Invalidates(_)) if !idle => false,
+            Some(Step::Fills(n)) => match fill_step(owner, &volume, &mut filling, n) {
+                Some(filled) => filled.map(|()| true).expect("a FILL publishes"),
+                None => false,
+            },
+            Some(Step::Invalidates(n)) => {
+                let mut work = crate::storage::WorkBudget::new(1 << 20);
+                let removed = owner.invalidate(&object_key(n), 4, &mut work);
+                removed.expect("an open owner removes the key");
+                true
+            }
+            Some(Step::Names) => shard_now(store).checkpoint.is_some(),
+            Some(Step::Gets(n)) => {
+                let got = getting.turn(&mut peer.borrow_mut(), n, now);
+                got.map(|got| {
+                    let mut fetched = fetched.borrow_mut();
+                    if fetched.is_empty() {
+                        writes_at_fetch.set(rig.writes());
+                    }
+                    fetched.push(got);
+                })
+                .is_some()
+            }
         };
-        collect(&mut peer, id, &mut bytes);
-        if let Some(outcome) = peer.outcome(id) {
-            let _ = peer.retire(id);
-            asked.set(None);
-            if fetched.borrow().is_empty() {
-                writes_at_fetch.set(control.accepted(Operation::Write));
-            }
-            fetched
-                .borrow_mut()
-                .push((outcome, std::mem::take(&mut bytes)));
-        }
+        at += usize::from(done);
         None
     });
     let opened = RefCell::new(None);
@@ -347,9 +468,9 @@ fn incarnation_over<C: Connect<SimDisk>>(
         Ok(Lane::inline(client.take().expect("the client"), &volume))
     };
     let custody = Cell::new(None);
-    let stopped = |held: Held<'_, '_, '_, TestPlatform, SimDisk, Mux<'_>>| {
+    let stopped = |held: Held<'_, '_, '_, TestPlatform, D, Mux<'_>>| {
         let (name, proven) = match held {
-            Held::Driver { .. } => ("driver", true),
+            Held::Driver { disk, .. } => ("driver", rig.stop(disk)),
             Held::Transport(_) => ("transport", true),
             Held::Table { .. } => ("table", false),
             Held::Volume { .. } => ("volume", false),
@@ -386,11 +507,12 @@ fn incarnation_over<C: Connect<SimDisk>>(
         exit: ending.exit,
         left: ending.left,
         open: ending.open,
-        connects: connects.get(),
-        admits: admits.get(),
+        connects: 0,
+        admits: 0,
         requests: recorder.take(),
         fetched: fetched.into_inner(),
         writes_at_fetch: writes_at_fetch.get(),
+        at_the_end: ends.get(),
         custody: custody.get(),
         reported: sealed(&turns),
         fired: fired(&turns),

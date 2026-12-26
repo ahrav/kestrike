@@ -2332,4 +2332,4 @@ fn at(point: Point) {
 
 #[cfg(test)]
 #[path = "incarnation_tests.rs"]
-mod tests;
+pub(crate) mod tests;

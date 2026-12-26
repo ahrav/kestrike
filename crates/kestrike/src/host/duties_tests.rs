@@ -30,7 +30,9 @@ use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Wate
 use crate::storage::store_tests::{client as store_client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{object_key, storage as test_storage};
-use crate::storage::{CacheVersion, CpuSet, FillPublishError, Storage, WorkBudget, WritableFill};
+use crate::storage::{
+    CacheVersion, CpuSet, Disk, FillPublishError, Storage, WorkBudget, WritableFill,
+};
 
 const VIEW_US: u64 = TEST_VIEW_US;
 
@@ -228,8 +230,8 @@ impl Gets {
 
 pub(crate) type Filling<'w> = Option<(WritableFill<'w, 'w, TestPlatform>, usize)>;
 
-pub(super) fn fill_step<'w>(
-    owner: &mut TestOwner<'w>,
+pub(crate) fn fill_step<'w, D: Disk>(
+    owner: &mut TestOwner<'w, D>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
     n: u8,
@@ -239,8 +241,8 @@ pub(super) fn fill_step<'w>(
 
 /// One turn of a local FILL of object `n` with `payload`, four metadata bytes and the body after them, as
 /// [`fill_step`] runs it.
-pub(super) fn fill_bytes_until<'w>(
-    owner: &mut TestOwner<'w>,
+pub(super) fn fill_bytes_until<'w, D: Disk>(
+    owner: &mut TestOwner<'w, D>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
     (n, payload): (u8, &[u8]),

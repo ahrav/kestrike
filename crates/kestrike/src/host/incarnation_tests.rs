@@ -92,7 +92,7 @@ mod unheld_park;
 #[path = "incarnation_drop_record_tests.rs"]
 mod drop_record;
 #[path = "incarnation_single_reach_tests.rs"]
-mod single_reach;
+pub(crate) mod single_reach;
 
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.

@@ -1,0 +1,384 @@
+//! These tests exercise [`incarnate`](crate::host::incarnate) with the scripted native driver's `nvme` and `hdd` devices.
+
+use std::cell::{Cell, RefCell};
+
+use super::super::attach_tests::{recorded_owner_attach, stamp_pci};
+use super::super::connect::{admit_fresh, connect_single_fresh, connect_single_restart};
+use super::*;
+use crate::bind::authority_tests::{Placement, hold_files, owner_records};
+use crate::bind::identity_reach;
+use crate::failover::fresh::tests as fresh_tests;
+use crate::failover::records::{LabelState, Reach, VolumeRecord};
+use crate::failover::restart::LocalSource;
+use crate::failover::restart::tests::shard_now;
+use crate::failover::single_reach::tests::{created, single};
+use crate::host::fencer::{Admitted, Kept};
+use crate::host::incarnation::tests::single_reach::{Drive, Ran, Rig, Step, started};
+use crate::host::incarnation::{Opening, Single};
+use crate::host::serve::tests::content;
+use crate::host::{Exit, Rerun};
+use crate::net::Outcome;
+use crate::storage::store::sim::Shared;
+use crate::storage::volume_fixture::{BUFFER, pools_maintained};
+use crate::storage::warm_sim::layout;
+
+struct Native<'a>(RefCell<Option<ArenaRegistration<'a>>>);
+
+impl<'l> Rig<SpdkDisk<'l, Scripted>> for Native<'_> {
+    fn tick(&self) {
+        ready_reads(64);
+    }
+
+    fn writes(&self) -> usize {
+        written()
+    }
+
+    fn stop(&self, disk: SpdkDisk<'l, Scripted>) -> bool {
+        let registration = self.0.borrow_mut().take();
+        finish(disk, registration.expect("one stop"));
+        true
+    }
+}
+
+fn written() -> usize {
+    SCRIPT.with_borrow(|script| script.submits.iter().filter(|sent| sent.write).count())
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Connects {
+    admitted: u32,
+    fresh: u32,
+    restarted: u32,
+}
+
+struct Device {
+    setup: Setup,
+    kind: DeviceKind,
+    reach: Reach,
+    bdf: String,
+    store: Shared,
+}
+
+impl Device {
+    fn blank((row, kind): (usize, DeviceKind), bdf: &str) -> Self {
+        let setup = recorded_owner_attach(row, bdf);
+        SCRIPT.with_borrow_mut(|script| script.medium = true);
+        let entry = setup.lock.mappings().unwrap().nvme.unwrap();
+        assert_eq!(entry.kind, kind, "premise: row {row}");
+        let reach = identity_reach(entry.kind, entry.pci);
+        let record = single(fresh_tests::shard_record(0), reach);
+        let store = created(record, |shared| {
+            let volume = VolumeRecord {
+                layout: layout(),
+                ..fresh_tests::volume_record()
+            };
+            fresh_tests::store(shared, volume)
+        });
+        Self {
+            setup,
+            kind,
+            reach,
+            bdf: bdf.to_owned(),
+            store,
+        }
+    }
+
+    fn start(&self, steps: &'static [Step]) -> (Ran, Connects) {
+        let _assumed = assume_supplies(self.kind);
+        let (setup, reach) = (&self.setup, self.reach);
+        let env = Environment::detached();
+        let heap = crate::storage::test_platform::TestPlatform::heap(4096);
+        let arena = pools_maintained(heap, (16, BUFFER), (9, BUFFER), (1, 16384), 2);
+        let registration = registration_tests::registered(&env, &arena);
+        let native = Native(RefCell::new(Some(registration)));
+        let count = Cell::new(Connects::default());
+        let counted = |add: fn(&mut Connects)| {
+            let mut connects = count.get();
+            add(&mut connects);
+            count.set(connects);
+        };
+        let connect = Admitted(|kept: Kept| {
+            ready_reads(64);
+            let mut registration = native.0.borrow_mut();
+            let registration = registration.as_mut().expect("ahead of the stop");
+            match kept {
+                Kept::Admission(admitted) => {
+                    counted(|connects| connects.fresh += 1);
+                    connect_single_fresh::<Scripted>(
+                        setup.host(),
+                        &setup.lock,
+                        &Placement,
+                        registration,
+                        admitted,
+                        reach,
+                        limits(),
+                    )
+                }
+                Kept::Built(built) => {
+                    counted(|connects| connects.restarted += 1);
+                    let local = setup.lock.local().expect("the fresh start's local record");
+                    connect_single_restart::<Scripted>(
+                        setup.host(),
+                        &setup.lock,
+                        registration,
+                        CONFIG,
+                        (local, reach, &built),
+                        limits(),
+                    )
+                }
+            }
+        });
+        let single = Single {
+            mapped: setup.lock.mappings().unwrap().nvme.unwrap(),
+            admit: Box::new(|reach| {
+                counted(|connects| connects.admitted += 1);
+                admit_fresh(setup.host(), &setup.lock, &Placement, CONFIG, reach)
+            }),
+        };
+        let mut local = owner_records(setup);
+        let device = (connect, Some(single), &arena);
+        let drive = Drive::Serves(steps);
+        let ran = started(&self.store, &mut local, device, drive, &native);
+        (ran, count.get())
+    }
+}
+
+const ADMITTED: Connects = Connects {
+    admitted: 1,
+    fresh: 1,
+    restarted: 0,
+};
+
+const RESTARTED: Connects = Connects {
+    admitted: 0,
+    fresh: 0,
+    restarted: 1,
+};
+
+fn hit(n: u8) -> (Outcome, Vec<u8>) {
+    (Outcome::Complete, content(n, n))
+}
+
+fn wrote_nothing_behind(ran: &Ran, store: &Shared, arm: &str) {
+    let (writes, record) = ran.at_the_end.expect("the tenure served");
+    assert_eq!(written(), writes, "{arm}: device writes");
+    assert_eq!(shard_now(store), record, "{arm}: the shard record");
+}
+
+fn no_reservation(arm: &str) {
+    let commands = [Call::Register, Call::Report, Call::Acquire];
+    let log = calls();
+    assert!(log.contains(&Call::Submit), "premise: {arm}");
+    assert!(!commands.iter().any(|call| log.contains(call)), "{arm}");
+}
+
+fn opens_cold_then_warm_twice(kind: (usize, DeviceKind), bdf: &str, keeps: bool) {
+    let device = Device::blank(kind, bdf);
+    let (arm, store) = (format!("{kind:?}"), &device.store);
+    let root = || {
+        SCRIPT.with_borrow(|script| {
+            let sector = u64::from(script.facts.as_ref().unwrap().sector_size);
+            let root = script.media.range(..ROOT_BYTES / sector);
+            root.map(|(lba, bytes)| (*lba, bytes.clone()))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(root(), [], "{arm}: premise: a blank disk");
+
+    let filled = &[Step::Fills(9), Step::Fills(11), Step::Gets(9), Step::Names];
+    let (cold, connects) = device.start(filled);
+    assert_eq!(cold.exit, Exit::Stopped, "{arm}: {:?}", cold.open);
+    assert!(
+        matches!(&cold.open, Opening::Fresh(_, a) if a.get() == 2),
+        "{arm}: {:?}",
+        cold.open
+    );
+    assert_eq!(connects, ADMITTED, "{arm}: the product's admission ran");
+    assert_eq!(cold.fetched, [hit(9)], "{arm}: the filled key hits");
+    assert_eq!(cold.custody, Some("driver"), "{arm}");
+    wrote_nothing_behind(&cold, store, &format!("{arm}: the stop"));
+    let (formatted, first) = (root(), shard_now(store));
+    assert!(!formatted.is_empty(), "{arm}: the open formats the disk");
+    assert!(first.checkpoint.is_some(), "{arm}: a checkpoint is named");
+    assert!(
+        matches!(first.label, Some(label) if label.state == LabelState::Committed),
+        "{arm}: {:?}",
+        first.label
+    );
+    assert_eq!(hold_files(&device.setup), 0, "{arm}: the hold is released");
+    if !keeps {
+        SCRIPT.with_borrow_mut(|script| script.media.clear());
+    }
+
+    let suffixed = &[
+        Step::Gets(9),
+        Step::Gets(11),
+        Step::Fills(10),
+        Step::Invalidates(11),
+        Step::Drops,
+    ];
+    let (behind_stop, connects) = device.start(suffixed);
+    assert_eq!(
+        behind_stop.fetched,
+        [hit(9), hit(11)],
+        "{arm}: the filled key hits behind the stop"
+    );
+    assert_eq!(
+        behind_stop.exit,
+        Exit::Rerun(Rerun::Unwound),
+        "{arm}: {:?}",
+        behind_stop.open
+    );
+    warm(&behind_stop, 4, &arm);
+    assert_eq!(connects, RESTARTED, "{arm}");
+    wrote_nothing_behind(&behind_stop, store, &format!("{arm}: the drop"));
+    let second = shard_now(store);
+    assert_eq!(
+        second.checkpoint, first.checkpoint,
+        "{arm}: the open suffix"
+    );
+
+    let read = &[Step::Gets(9), Step::Gets(10), Step::Gets(11)];
+    let (behind_drop, connects) = device.start(read);
+    assert_eq!(
+        behind_drop.exit,
+        Exit::Stopped,
+        "{arm}: {:?}",
+        behind_drop.open
+    );
+    warm(&behind_drop, 6, &arm);
+    assert_eq!(connects, RESTARTED, "{arm}");
+    let missing = (Outcome::Missing, Vec::new());
+    assert_eq!(
+        behind_drop.fetched,
+        [hit(9), hit(10), missing],
+        "{arm}: the suffix's insert hits and its invalidated key misses"
+    );
+    assert_eq!(root(), formatted, "{arm}: the warm starts format nothing");
+    let third = shard_now(store);
+    assert_eq!((third.label, third.attempts), (first.label, 3), "{arm}");
+    no_reservation(&arm);
+}
+
+fn warm(ran: &Ran, epoch: u32, arm: &str) {
+    assert!(
+        matches!(&ran.open, Opening::Warm(_, a) if a.get() == epoch),
+        "{arm}: {:?}",
+        ran.open
+    );
+}
+
+#[test]
+fn an_incarnation_opens_a_blank_nvme_or_hdd_cold_and_warm_behind_a_stop_and_a_dropped_owner() {
+    opens_cold_then_warm_twice((1, DeviceKind::Nvme), "0000:6b:00.0", true);
+    opens_cold_then_warm_twice((3, DeviceKind::Hdd), "0000:6b:00.1", true);
+}
+
+#[test]
+#[should_panic(expected = "the filled key hits behind the stop")]
+fn negative_control_a_disk_that_loses_its_bytes_behind_the_stop_gives_no_warm_hit() {
+    opens_cold_then_warm_twice((1, DeviceKind::Nvme), "0000:6b:00.6", false);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wrong {
+    Pair,
+    Serial,
+}
+
+const OTHER_SERIAL: &str = "AWS0000000000000000";
+
+impl Wrong {
+    fn at(self, device: &Device) -> crate::failover::single_reach::SingleReachCheck {
+        use super::super::checks::IdentityPart;
+        use crate::failover::single_reach::SingleReachCheck;
+        let part = match self {
+            Self::Pair => {
+                let other = (0x1d0f, 0xcd00);
+                stamp_pci(device.setup.host(), &device.bdf, other);
+                SCRIPT.with_borrow_mut(|script| script.pci = Some(other));
+                IdentityPart::Pci { read: Some(other) }
+            }
+            Self::Serial => {
+                relabel(OTHER_SERIAL);
+                IdentityPart::Serial {
+                    read: Some(OTHER_SERIAL.to_owned()),
+                }
+            }
+        };
+        SingleReachCheck::Attach(SpdkAttachError::Identity(part))
+    }
+}
+
+fn relabel(serial: &str) {
+    SCRIPT.with_borrow_mut(|script| {
+        let page = script.controller.as_mut().expect("a scripted controller");
+        for (at, byte) in page.sn.iter_mut().enumerate() {
+            *byte = serial.as_bytes().get(at).copied().unwrap_or(b' ') as _;
+        }
+    });
+}
+
+fn refused_twice_then_cold(wrong: Wrong, kind: (usize, DeviceKind), bdf: &str) {
+    use crate::failover::retire::Target;
+    use crate::host::cause::Cause;
+    let device = Device::blank(kind, bdf);
+    let (arm, store) = (format!("{wrong:?}, {kind:?}"), &device.store);
+    let entry = device.setup.lock.mappings().unwrap().nvme.unwrap();
+    let cause = Cause::Open(OpenReason::SingleReach(wrong.at(&device)));
+
+    let (fresh, connects) = device.start(&[]);
+    assert_eq!(fresh.exit, Exit::Rerun(Rerun::Unactivated), "{arm}");
+    assert_eq!(fresh.open, Opening::Refused(cause.clone()), "{arm}");
+    assert_eq!(connects, ADMITTED, "{arm}: refused at the connect");
+    let bumped = shard_now(store);
+    assert_eq!(
+        bumped.attempts, 1,
+        "{arm}: a fresh start bumps ahead of its connect"
+    );
+
+    let (restart, connects) = device.start(&[]);
+    let recovery = Target::of(&bumped);
+    assert_eq!(restart.exit, Exit::Held { recovery }, "{arm}");
+    assert_eq!(restart.open, Opening::Refused(cause), "{arm}");
+    assert_eq!(connects, RESTARTED, "{arm}: refused at the connect");
+    assert_eq!(shard_now(store), bumped, "{arm}: the record stands");
+    assert!(
+        restart.took.is_empty(),
+        "{arm}: a held restart parks nowhere"
+    );
+    let entry_of = restart.last.expect("the Starting status").entry;
+    assert_eq!(entry_of, None, "{arm}: a held restart has no parked entry");
+    assert_eq!(
+        device_commands(&calls()),
+        0,
+        "{arm}: no command reached the disk"
+    );
+
+    stamp_pci(device.setup.host(), &device.bdf, entry.pci);
+    SCRIPT.with_borrow_mut(|script| script.pci = Some(entry.pci));
+    relabel(&entry.serial);
+    let (right, connects) = device.start(&[Step::Fills(9), Step::Gets(9), Step::Names]);
+    assert_eq!(right.exit, Exit::Stopped, "{arm}: {:?}", right.open);
+    assert!(
+        matches!(&right.open, Opening::Cold(_, a) if a.get() == 4),
+        "{arm}: {:?}",
+        right.open
+    );
+    assert_eq!(
+        (connects, right.fetched),
+        (RESTARTED, vec![hit(9)]),
+        "{arm}"
+    );
+    assert_eq!(hold_files(&device.setup), 0, "{arm}: the hold is released");
+    no_reservation(&arm);
+}
+
+#[test]
+fn a_disk_of_another_pci_pair_or_serial_is_refused_at_each_connect_and_the_right_one_opens_cold() {
+    let (nvme, hdd) = ((1, DeviceKind::Nvme), (3, DeviceKind::Hdd));
+    refused_twice_then_cold(Wrong::Pair, nvme, "0000:6b:00.2");
+    refused_twice_then_cold(Wrong::Serial, nvme, "0000:6b:00.3");
+    refused_twice_then_cold(Wrong::Pair, hdd, "0000:6b:00.4");
+    refused_twice_then_cold(Wrong::Serial, hdd, "0000:6b:00.5");
+}
