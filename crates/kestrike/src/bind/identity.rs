@@ -2415,13 +2415,17 @@ impl Host {
     ///
     /// The answer assumes of its caller a base spelled as [`Host::system`]
     /// spells it and an entry that is absolute, names no `..` and passes on
-    /// its lookup no link of `proc` that leads to a held place and not
+    /// its lookup no link whose text leads outside its base, as an absolute
+    /// text does, and no link of `proc` that leads to a held place and not
     /// along a path, as a descriptor link and a process's `cwd`, `root` and
     /// `exe` links do. The rule walks the entry from its base's canonical
-    /// name and a link by its text, where the kernel starts an entry that
+    /// name and a link by its text, and it counts the places where a name
+    /// is looked up below that name alone. The kernel starts an entry that
     /// is not absolute at the working directory, steps up at a `..` into a
-    /// mount on the thread's root directory, and follows such a link to the
-    /// place it holds, not along the path it prints for that place.
+    /// mount on the thread's root directory, looks a name up outside the
+    /// base in the mount that stands there, and follows such a link of
+    /// `proc` to the place it holds, not along the path it prints for that
+    /// place.
     ///
     /// # Errors
     ///
