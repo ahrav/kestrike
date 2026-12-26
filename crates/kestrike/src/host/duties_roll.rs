@@ -4,10 +4,6 @@
 //! Invariants:
 //!
 //! - ROLL-START: a roll starts only for a serving tenure with a capture policy and an idle capture pass, at `Opened`
-//!   with the log reopen settled, when a view that read the volume record and the shard record shows the tenure's own suffix, a named
-//!   standby and room in `E` and `g` for the restart's bump, and the duties' read names that view's checkpoint and
-//!   cut with no Confirm owed to settle the set. Until then the tenure keeps serving hits and its log refuses
-//!   mutations at its bound.
 //! - BOUND-CUT ROLL: a Publish whose cut reaches the end of the tenure's reserved suffix drops that suffix from the
 //!   record, and at the tenure's bound the store step leaves the record as that Publish wrote it. With the handoff
 //!   due, a view that names the read's checkpoint and cut and a duties' read that shows the dropped suffix satisfy
@@ -128,7 +124,7 @@ pub(super) struct Roll {
     /// The cap of a roll at the tenure's bound, for duties built through [`Duties::rolling`]; `None` starts no
     /// bound roll.
     roll_deadline: Option<Deadline>,
-    least_us: u64,
+    pub(super) least_us: u64,
     planned: Option<Planned>,
     pub(super) start_at: u64,
     ask_at: u64,
@@ -601,7 +597,10 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             return false;
         };
         let named = standby_met(record);
-        let aged = (self.open_from).is_some_and(|from| now >= from.saturating_add(roll.least_us));
+        let standby = record.standby.is_some();
+        let aged = standby
+            || (self.open_from).is_some_and(|from| now >= from.saturating_add(roll.least_us));
+        let composed = standby || self.composing.is_some();
         let spared = record.attempts.saturating_add(2) <= ATTEMPTS_MAX;
         let suffixes = || {
             let session = owner.tenure().get();
@@ -609,6 +608,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         };
         named
             && aged
+            && composed
             && roll.volume_read
             && self.reconciled(record)
             && now >= roll.start_at

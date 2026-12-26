@@ -9,16 +9,19 @@ use super::step_tests::{
     Choices, Held, NEVER, Reached, cycle, run_cycle, step_duties, warm_objects,
 };
 use crate::failover::planned::{Deadline, ExitKind};
-use crate::failover::records::{NamedCheckpoint, ShardRecord};
+use crate::failover::records::{NamedCheckpoint, Reach, ShardRecord};
 use crate::failover::report::Resume;
 use crate::failover::serving::{Cause, State};
 use crate::host::Exit;
 use crate::host::serve::loop_tests::staged_over;
 use crate::host::serve::tests::warm_volume_certified;
 use crate::net::PeerId;
+use crate::storage::NextStart;
 use crate::storage::checkpoint::{PlacementRefusal, ReserveRefusal, StageRefusal};
+use crate::storage::next_start_fixture::Composition;
 use crate::storage::owner_fixture::set_clock;
 use crate::storage::store::sim::{Arm, Shared};
+use crate::storage::volume_fixture::{BUFFER, specs_with};
 
 thread_local! {
     static STARTED: Cell<Option<ExitKind>> = const { Cell::new(None) };
@@ -41,6 +44,21 @@ thread_local! {
 
 pub(super) fn least_us() -> u64 {
     LEAST_US.with(Cell::get)
+}
+
+struct Hosted(Composition);
+
+impl super::Composes for Hosted {
+    fn next_start(&mut self) -> NextStart<'_> {
+        self.0.start()
+    }
+}
+
+pub(super) fn hosted() -> Box<dyn super::Composes> {
+    let pools = specs_with((16, BUFFER), (9, BUFFER), 4096, 2);
+    let limits = Some(crate::storage::gate_fixture::limits());
+    let next = Composition::over(pools, 1 << 26).changed(|next| next.limits = limits);
+    Box::new(Hosted(next))
 }
 
 pub(super) fn resumed(reason: Resume) {
@@ -386,7 +404,7 @@ fn unnamed_until_the_bound() -> Vec<String> {
     let standby = shard_record(&volume.0).standby;
     assert!(standby.is_some(), "the fixture names a standby");
     let reach = shard_record(&volume.0).reach;
-    assert_eq!(reach, crate::failover::records::Reach::Shared, "premise");
+    assert_eq!(reach, Reach::Shared, "premise");
     designate(&volume.0, None);
     STARTED.with(|cell| cell.set(None));
     let failures = RefCell::new(Vec::new());
@@ -399,7 +417,9 @@ fn unnamed_until_the_bound() -> Vec<String> {
     staged_over(volume, |mut stage| {
         let store = stage.store.clone();
         let attempts = shard_record(&store).attempts;
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER)))
+            .rolling(deadline(), 0)
+            .composing(hosted());
         let storage = stage.storage;
         let mut churn = Churn::new();
         // The keys the GETs at the bound read: a warm object, then the key of the last refused FILL.
@@ -1707,6 +1727,92 @@ fn a_due_roll_starts_only_while_every_start_condition_holds() {
     assert_eq!(exit, Exit::Rerun(crate::host::Rerun::Withdrawn));
 }
 
+#[test]
+fn a_due_roll_over_a_single_reach_record_waits_for_a_composition_and_for_the_least_period() {
+    use crate::failover::records::Ancestry;
+
+    let (first, checked) = (Cell::new(None::<u64>), Cell::new(false));
+    let exit = staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                first.set(first.get().or(Some(now)));
+                if checked.get() {
+                    return duties.turn(owner, now);
+                }
+                let mut roll = duties.rolling.take().expect("rolling duties");
+                duties.roll_due = true;
+                let viewed = roll.viewed;
+                let Some(viewed) = viewed.filter(|_| duties.roll_starts(&roll, owner, now)) else {
+                    duties.roll_due = false;
+                    duties.rolling = Some(roll);
+                    return duties.turn(owner, now);
+                };
+                checked.set(true);
+                assert!(viewed.standby.is_some() && viewed.reach == Reach::Shared);
+                assert_eq!(duties.open_from, first.get(), "the open began");
+                let age = now - first.get().expect("a first turn");
+
+                roll.least_us = u64::MAX;
+                assert!(
+                    duties.roll_starts(&roll, owner, now),
+                    "a named standby, inside the least period and with no composition"
+                );
+                for reach in [Reach::Instance, Reach::Attached] {
+                    let single = ShardRecord {
+                        reach,
+                        standby: None,
+                        ..viewed
+                    };
+                    let closed = ShardRecord {
+                        ancestry: Ancestry::default(),
+                        ..single
+                    };
+                    let composing = duties.composing.take();
+                    (roll.viewed, roll.least_us) = (Some(single), 0);
+                    assert!(
+                        !duties.roll_starts(&roll, owner, now),
+                        "{reach:?}: no composition of the next start"
+                    );
+                    duties.composing = composing.or_else(|| Some(hosted()));
+                    assert!(duties.roll_starts(&roll, owner, now), "{reach:?}");
+                    roll.least_us = age + 1;
+                    assert!(
+                        !duties.roll_starts(&roll, owner, now),
+                        "{reach:?}: inside the least period"
+                    );
+                    roll.least_us = age;
+                    assert!(
+                        duties.roll_starts(&roll, owner, now),
+                        "{reach:?}: at the least period's end"
+                    );
+
+                    let ends = std::mem::take(&mut duties.ends);
+                    duties.open_again = true;
+                    roll.viewed = Some(closed);
+                    assert!(
+                        duties.roll_starts(&roll, owner, now),
+                        "{reach:?}: a closed log at the least period's end"
+                    );
+                    roll.least_us = age + 1;
+                    assert!(
+                        !duties.roll_starts(&roll, owner, now),
+                        "{reach:?}: a closed log inside the least period"
+                    );
+                    (duties.open_again, duties.ends) = (false, ends);
+                }
+                (roll.viewed, roll.least_us) = (Some(viewed), 0);
+                duties.rolling = Some(roll);
+                duties.turn(owner, now)
+            },
+        );
+        served.exit
+    });
+    assert!(checked.get(), "the tenure reached a due roll's start");
+    assert_eq!(exit, Exit::Rerun(crate::host::Rerun::Planned));
+}
+
 /// A way the duties' read fails to reconcile with the view a due roll would start from.
 #[derive(Debug, Clone, Copy)]
 enum Unreconciled {
@@ -2021,7 +2127,7 @@ fn control_an_open_that_stops_on_a_full_region_stalls_the_next_tenure() {
 /// with no suffix of its own and exits by `trigger` on its confirmed record: the bound roll for
 /// [`Trigger::Closed`], an authenticated restart request for [`Trigger::RequestedClosed`]. The next tenure then
 /// publishes, reopens its log and acknowledges mutations, with every earlier acknowledged object served.
-fn a_closed_log_tenure_out_of_slots(trigger: Trigger, least_us: u64) -> Result<u64, String> {
+fn a_closed_log_tenure_out_of_slots(trigger: Trigger) -> Result<u64, String> {
     use super::capture::STALE_EPOCH;
     crate::host::serve::tests::inline(|| {
         let mut volume = warm_volume_certified(0);
@@ -2035,9 +2141,7 @@ fn a_closed_log_tenure_out_of_slots(trigger: Trigger, least_us: u64) -> Result<u
         let acknowledged = reached.fills + reached.removals;
         reset();
         STALE_EPOCH.with(|stale| stale.set(true));
-        LEAST_US.with(|least| least.set(least_us));
         let rolled = run_cycle(volume, &mut held, &mut choices, &mut reached, Some(trigger));
-        LEAST_US.with(|least| least.set(0));
         STALE_EPOCH.with(|stale| stale.set(false));
         let (volume, _, _) = rolled.map_err(|failure| match resumed_reason() {
             Some(reason) => format!("{failure}; the exit resumed {reason:?}"),
@@ -2074,7 +2178,7 @@ fn a_closed_log_tenure_out_of_slots(trigger: Trigger, least_us: u64) -> Result<u
 
 #[test]
 fn a_closed_log_tenure_out_of_slots_rolls_and_the_next_tenure_reopens() {
-    let mutations = a_closed_log_tenure_out_of_slots(Trigger::Closed, 0)
+    let mutations = a_closed_log_tenure_out_of_slots(Trigger::Closed)
         .unwrap_or_else(|failure| panic!("{failure}"));
     assert!(mutations > 0, "the next tenure acknowledged mutations");
 }
@@ -2084,7 +2188,7 @@ fn a_closed_log_tenure_out_of_slots_rolls_and_the_next_tenure_reopens() {
 /// record and restarts where it would otherwise seal, certify the predecessors' end against the cut and resume `cut`.
 #[test]
 fn a_requested_restart_on_a_closed_log_out_of_slots_confirms_and_restarts() {
-    let mutations = a_closed_log_tenure_out_of_slots(Trigger::RequestedClosed, 0)
+    let mutations = a_closed_log_tenure_out_of_slots(Trigger::RequestedClosed)
         .unwrap_or_else(|failure| panic!("{failure}"));
     assert!(mutations > 0, "the next tenure acknowledged mutations");
 }
@@ -2092,7 +2196,7 @@ fn a_requested_restart_on_a_closed_log_out_of_slots_confirms_and_restarts() {
 #[test]
 fn control_closed_log_evidence_fed_only_at_its_slot_resumes_the_requested_restart_cut() {
     let stalled = with_plant(Plant::UnopenedAtItsSlot, || {
-        a_closed_log_tenure_out_of_slots(Trigger::RequestedClosed, 0)
+        a_closed_log_tenure_out_of_slots(Trigger::RequestedClosed)
     });
     let failure = stalled.expect_err("FP-HAND-09: the planted driver restarted");
     assert!(
@@ -2105,25 +2209,30 @@ fn control_closed_log_evidence_fed_only_at_its_slot_resumes_the_requested_restar
 fn control_a_machine_requiring_an_own_suffix_stalls_the_closed_log_tenure() {
     use crate::failover::planned::machine::tests::{Plant, with_plant};
     let stalled = with_plant(Plant::OwnSuffixRequired, || {
-        a_closed_log_tenure_out_of_slots(Trigger::Closed, 0)
+        a_closed_log_tenure_out_of_slots(Trigger::Closed)
     });
     let failure = stalled.expect_err("FP-HAND-09: the planted machine passed");
     assert!(failure.contains("stalled"), "{failure}");
 }
 
 #[test]
-fn a_closed_log_roll_waits_for_the_least_period_from_the_open() {
-    let held = a_closed_log_tenure_out_of_slots(Trigger::Closed, u64::MAX);
-    let failure = held.expect_err("the closed-log roll started inside its least period");
-    assert!(failure.contains("stalled"), "{failure}");
-    assert_eq!(started_kind(), None, "{failure}");
+fn a_shared_tenure_whose_record_names_a_standby_rolls_at_its_bound_inside_the_least_period() {
+    let before = shard_record(&warm_volume_certified(0).0);
+    assert!(before.standby.is_some(), "premise");
+    assert_eq!(before.reach, Reach::Shared, "premise");
+    LEAST_US.with(|least| least.set(u64::MAX));
+    let rolled = roll_then_restart(Trigger::Handoff, 7);
+    LEAST_US.with(|least| least.set(0));
+    let rolled = rolled.unwrap_or_else(|failure| panic!("{failure}"));
+    assert_eq!(rolled.kind, Some(ExitKind::Roll { publish: true }));
+    assert_eq!(rolled.rolled.standby, before.standby);
+    assert_eq!(rolled.rolled.attempts, before.attempts + 1);
 }
 
 #[test]
 fn a_restart_request_at_the_bound_over_a_shared_record_that_names_no_standby_resumes_standby() {
     use super::step_tests::Churn;
     use crate::failover::planned::Kind;
-    use crate::failover::records::Reach;
     use crate::failover::takeover::tests::designate;
     use crate::storage::warm_sim::region;
 

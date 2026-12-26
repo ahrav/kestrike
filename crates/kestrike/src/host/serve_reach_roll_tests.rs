@@ -29,23 +29,30 @@ use crate::net::owner_tests::{collect, sourced_client};
 use crate::net::{Outcome as Fetched, Releases, RequestId, SessionState};
 use crate::storage::gate_fixture::{OwnerClock, Strategy, arena_with, bounds_with, limits};
 use crate::storage::next_start_fixture::Composition;
-use crate::storage::owner_fixture::{set_clock, try_reserve_at};
+use crate::storage::owner_fixture::{set_clock, try_reserve_version};
+use crate::storage::page_coverage::Interval;
 use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, specs_with};
 use crate::storage::warm_sim::{object_key, storage};
-use crate::storage::{EngineBudget, NextStart, WorkBudget, WritableFill};
+use crate::storage::{CacheVersion, EngineBudget, NextStart, WorkBudget, WritableFill};
 
 const WINDOW: u64 = 10_000;
 const TURN: u64 = 100;
 
-type Model = BTreeMap<u8, bool>;
+/// `live` records the expected GET outcome of each key; `version` tracks the last FILL. A key leaves `live` while
+/// its INVALIDATE is held and returns as `false` once the duties acknowledge the entry.
+struct Model {
+    live: BTreeMap<u8, bool>,
+    version: u64,
+}
 
 fn warm_model() -> Model {
-    (1..=4)
+    let live = (1..=4)
         .map(|n| (n, true))
         .chain((11..=60).map(|n| (n, false)))
-        .collect()
+        .collect();
+    Model { live, version: 0 }
 }
 
 fn payload(n: u8) -> Vec<u8> {
@@ -80,14 +87,63 @@ enum When {
     Bound(u64),
 }
 
-#[derive(Default)]
+/// `Admits(n)` gives the duties a composition of the next start that passes the first `n` admissions and refuses
+/// each later one; `Absent` gives them none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Composed {
+    Absent,
+    Admits(u32),
+}
+
+struct Next {
+    admitting: Composition,
+    refusing: Composition,
+    passes: u32,
+}
+
+impl Composes for Next {
+    fn next_start(&mut self) -> NextStart<'_> {
+        let passes = self.passes;
+        self.passes = passes.saturating_sub(1);
+        match passes {
+            0 => self.refusing.start(),
+            _ => self.admitting.start(),
+        }
+    }
+}
+
+fn next_start(passes: u32) -> Box<dyn Composes> {
+    let admitting = Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
+        .changed(|composition| composition.limits = Some(limits()));
+    let refusing = Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
+        .changed(|composition| composition.storage.volume.read_commands = 8);
+    Box::new(Next {
+        admitting,
+        refusing,
+        passes,
+    })
+}
+
 struct Plan {
     past: u64,
     ask: Option<(Kind, When)>,
     rolls: Option<u64>,
     churn: Option<u64>,
-    composing: Option<Box<dyn Composes>>,
+    composed: Composed,
     unstated: bool,
+}
+
+impl Default for Plan {
+    fn default() -> Self {
+        Self {
+            past: 0,
+            ask: None,
+            rolls: None,
+            churn: None,
+            composed: Composed::Admits(u32::MAX),
+            unstated: false,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -101,6 +157,7 @@ struct Left {
     due: Option<u64>,
     bound: Option<u64>,
     started: Option<(ExitKind, u64)>,
+    rolled: Option<u64>,
     resumed: Option<Resume>,
     refused: u32,
     drained: bool,
@@ -111,7 +168,7 @@ struct Left {
 
 type Fill<'s, 'a> = (WritableFill<'s, 'a, TestPlatform>, usize);
 
-fn incarnation(world: &World, mut plan: Plan, model: &mut Model) -> Left {
+fn incarnation(world: &World, plan: Plan, model: &mut Model) -> Left {
     let before = shard_now(&world.store).1;
     let arena = arena_with(16, 9);
     let media = world.media.as_ref().expect("a warm world");
@@ -228,8 +285,8 @@ fn incarnation(world: &World, mut plan: Plan, model: &mut Model) -> Left {
         if let Some(least_us) = plan.rolls {
             duties = duties.rolling(deadline, least_us);
         }
-        if let Some(next) = plan.composing.take() {
-            duties = duties.composing(next);
+        if let Composed::Admits(passes) = plan.composed {
+            duties = duties.composing(next_start(passes));
         }
         let mut duties = duties.linked(Linked {
             link,
@@ -240,7 +297,7 @@ fn incarnation(world: &World, mut plan: Plan, model: &mut Model) -> Left {
         });
         reset();
         getter.session(world.now());
-        let mut checks: VecDeque<u8> = model.keys().copied().collect();
+        let mut checks: VecDeque<u8> = model.live.keys().copied().collect();
         let mut sent = None::<(RequestId, Vec<u8>, u8)>;
         let mut filling = None::<Fill<'_, '_>>;
         let (mut key_n, mut turn) = (11_u8, 0_u64);
@@ -264,8 +321,16 @@ fn incarnation(world: &World, mut plan: Plan, model: &mut Model) -> Left {
             let _ = link.status.take();
             left.drained |= owner.draining().is_some();
             left.start_refused |= duties.start_refused().is_some();
+            for (key, _) in duties.acknowledged() {
+                let n = (11..=60).find(|n| object_key(*n) == *key);
+                model.live.insert(n.expect("a key the tenure held"), false);
+                left.acknowledged += 1;
+            }
             if left.started.is_none() {
                 left.started = started_kind().map(|kind| (kind, now));
+            }
+            if left.rolled.is_none() && matches!(started_kind(), Some(ExitKind::Roll { .. })) {
+                left.rolled = Some(now);
             }
             if left.due.is_none() && duties.roll_due() {
                 left.due = Some(now);
@@ -294,12 +359,13 @@ fn incarnation(world: &World, mut plan: Plan, model: &mut Model) -> Left {
             if let Some((outcome, bytes, n)) = done {
                 sent = None;
                 let object = if n == 0 { 1 } else { n };
-                let live = model.get(&object).copied().unwrap_or(false);
-                let agrees = match live {
-                    true => outcome == Fetched::Complete && bytes == payload(object),
-                    false => outcome == Fetched::Missing,
+                let agrees = match model.live.get(&object) {
+                    Some(true) => outcome == Fetched::Complete && bytes == payload(object),
+                    Some(false) => outcome == Fetched::Missing,
+                    None => true,
                 };
                 if !agrees {
+                    let live = model.live.get(&object).copied().unwrap_or(false);
                     left.mismatches.push((object, live, format!("{outcome:?}")));
                 }
             }
@@ -314,8 +380,12 @@ fn incarnation(world: &World, mut plan: Plan, model: &mut Model) -> Left {
                 .is_none_or(|(turns, from)| turn < from + turns);
             if opened && (churns || filling.is_some()) {
                 if filling.is_none() {
-                    match try_reserve_at(&storage, &object_key(key_n), 4, 40) {
-                        Some(fill) => filling = Some((fill, 0)),
+                    let version = CacheVersion(model.version + 1);
+                    match try_reserve_version(&storage, &object_key(key_n), version, 4, 40) {
+                        Some(fill) => {
+                            model.version += 1;
+                            filling = Some((fill, 0));
+                        }
                         None => key_n = next(key_n),
                     }
                 }
@@ -333,11 +403,13 @@ fn incarnation(world: &World, mut plan: Plan, model: &mut Model) -> Left {
                     let mut work = WorkBudget::new(1024);
                     match owner.publish_fill(fill, u64::MAX, 2, &mut work) {
                         Ok(_) => {
-                            model.insert(key_n, true);
+                            model.live.insert(key_n, true);
+                            let version = CacheVersion(model.version);
+                            let interval = Interval::new(version, version).unwrap();
+                            let key = object_key(key_n);
                             let mut work = WorkBudget::new(1 << 20);
-                            if owner.invalidate(&object_key(key_n), 4, &mut work).is_ok() {
-                                model.insert(key_n, false);
-                                left.acknowledged += 1;
+                            if (owner.invalidate_interval(&key, interval, 4, &mut work)).is_ok() {
+                                model.live.remove(&key_n);
                             }
                         }
                         Err(_) if bound_turn.is_some() => left.refused += 1,
@@ -596,24 +668,13 @@ fn a_roll_leaves_the_last_attempt_to_a_restart_that_no_planned_exit_started() {
     assert_eq!(crashed.mismatches, [], "{crashed:?}");
 }
 
-struct Refusing(Composition);
-
-impl Composes for Refusing {
-    fn next_start(&mut self) -> NextStart<'_> {
-        self.0.start()
-    }
-}
-
 #[test]
 fn a_refused_start_admission_holds_a_single_reach_roll_and_the_tenure_serves_on() {
     let world = warm_world(Reach::Instance);
     let mut model = warm_model();
-    let pools = specs_with((16, BUFFER), (9, BUFFER), 4096, 2);
-    let next = Composition::over(pools, 1 << 26)
-        .changed(|composition| composition.storage.volume.read_commands = 8);
     let plan = Plan {
         past: 400,
-        composing: Some(Box::new(Refusing(next))),
+        composed: Composed::Admits(0),
         ..rolling(0)
     };
     let left = incarnation(&world, plan, &mut model);
@@ -623,6 +684,78 @@ fn a_refused_start_admission_holds_a_single_reach_roll_and_the_tenure_serves_on(
     assert_eq!(left.started, None, "{left:?}");
     assert_eq!(left.attempts.2, left.attempts.1, "no attempt: {left:?}");
     assert_eq!(left.mismatches, [], "{left:?}");
+}
+
+#[test]
+fn a_single_reach_roll_starts_only_where_the_duties_hold_a_composition_of_the_next_start() {
+    for reach in reaches() {
+        let world = warm_world(reach);
+        let mut model = warm_model();
+        let plan = Plan {
+            past: 400,
+            composed: Composed::Absent,
+            ..rolling(0)
+        };
+        let left = incarnation(&world, plan, &mut model);
+        assert_eq!(left.exit, None, "{reach:?}: {left:?}");
+        assert!(
+            left.due.is_some() && left.refused > 0,
+            "{reach:?}: {left:?}"
+        );
+        assert_eq!(left.started, None, "{reach:?}: {left:?}");
+        assert!(!left.drained && !left.start_refused, "{reach:?}: {left:?}");
+        assert_eq!(left.attempts.2, left.attempts.1, "{reach:?}: {left:?}");
+        assert_eq!(left.mismatches, [], "{reach:?}: the tenure serves hits");
+    }
+}
+
+#[test]
+fn a_start_admission_refused_at_the_withdrawal_resumes_a_single_reach_roll_in_place() {
+    for reach in reaches() {
+        let world = warm_world(reach);
+        let mut model = warm_model();
+        let plan = Plan {
+            past: 400,
+            composed: Composed::Admits(1),
+            ..rolling(0)
+        };
+        let left = incarnation(&world, plan, &mut model);
+        assert_eq!(left.exit, None, "{reach:?}: {left:?}");
+        let rolled = matches!(left.started, Some((ExitKind::Roll { .. }, _)));
+        assert!(rolled && left.drained, "{reach:?}: {left:?}");
+        assert_eq!(left.resumed, Some(Resume::Store), "{reach:?}: {left:?}");
+        assert!(left.start_refused, "{reach:?}: {left:?}");
+        assert_eq!(left.attempts.2, left.attempts.1, "{reach:?}: {left:?}");
+        assert_eq!(left.mismatches, [], "{reach:?}: the tenure serves hits");
+        let next = incarnation(&world, rolling(0), &mut model);
+        assert_eq!(next.attempts.1, left.attempts.1 + 1, "{reach:?}: {next:?}");
+        assert_eq!(next.mismatches, [], "{reach:?}: behind the resumed roll");
+    }
+}
+
+#[test]
+fn a_transfer_that_resumes_inside_the_least_period_leaves_the_roll_waiting_for_its_end() {
+    for reach in reaches() {
+        let world = warm_world(reach);
+        let mut model = warm_model();
+        let target = Host::new(9).unwrap();
+        let plan = Plan {
+            ask: Some((Kind::Transfer { target }, When::Churning(6))),
+            ..rolling(LEAST)
+        };
+        let left = incarnation(&world, plan, &mut model);
+        assert_eq!(left.exit, planned(), "{reach:?}: {left:?}");
+        let moved = matches!(left.started, Some((ExitKind::Transfer { .. }, _)));
+        assert!(moved, "{reach:?}: {left:?}");
+        assert_eq!(left.resumed, Some(Resume::Standby), "{reach:?}: {left:?}");
+        let (opened, due) = (left.opened.unwrap(), left.due.unwrap());
+        assert!(due < opened + LEAST, "{reach:?}: due inside the period");
+        let rolled = left.rolled.expect("the bound roll");
+        assert!(
+            rolled >= opened + LEAST,
+            "{reach:?}: opened at {opened}, due at {due}, rolled at {rolled}"
+        );
+    }
 }
 
 #[test]
