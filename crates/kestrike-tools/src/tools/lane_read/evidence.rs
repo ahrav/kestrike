@@ -7,9 +7,9 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Output, Stdio};
 use std::sync::mpsc;
@@ -287,6 +287,44 @@ fn same_entry(first: &Path, second: &Path) -> bool {
     }
 }
 
+/// `names` accepts a `.git` file of at most 1 MiB.
+const GIT_FILE: u64 = 1 << 20;
+
+/// `names` returns true when `above/.git` is the directory `found`, or is a regular file whose
+/// `gitdir: ` path, resolved against `above`, is `found`. `names` opens the entry once, checks
+/// the opened file's type and reads through the same descriptor.
+fn names(above: &Path, found: &Path) -> bool {
+    let opened = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(above.join(".git"));
+    let Some((mut entry, kind)) = opened
+        .and_then(|entry| entry.metadata().map(|kind| (entry, kind)))
+        .ok()
+    else {
+        return false;
+    };
+    if kind.is_dir() {
+        return fs::metadata(found)
+            .is_ok_and(|found| found.dev() == kind.dev() && found.ino() == kind.ino());
+    }
+    let mut line = Vec::new();
+    let whole = kind.is_file()
+        && entry
+            .by_ref()
+            .take(GIT_FILE + 1)
+            .read_to_end(&mut line)
+            .is_ok_and(|read| u64::try_from(read).is_ok_and(|read| read <= GIT_FILE));
+    let end = line
+        .iter()
+        .rposition(|byte| !matches!(byte, b'\n' | b'\r'))
+        .map_or(0, |last| last + 1);
+    match line[..end].strip_prefix(b"gitdir: ") {
+        Some(named) if whole && !named.is_empty() => same_entry(found, &above.join(path_of(named))),
+        _ => false,
+    }
+}
+
 fn found(
     root: &Path,
     hit: &dyn Fn(&fs::DirEntry) -> io::Result<bool>,
@@ -472,6 +510,14 @@ impl Reader<'_> {
                 if resolved.starts_with(&found) {
                     return Some(format!(
                         "{lead}, and {evidence} stands in the {name} {}",
+                        shown(&found)
+                    ));
+                }
+                if word == "--git-dir" && !names(above, &found) {
+                    return Some(format!(
+                        "{lead}, and at {at} git rev-parse --git-dir names {}, neither the entry \
+                         .git there nor the directory that entry's gitdir line names, so Git \
+                         lists the tracked entries of another repository than the one at {at}",
                         shown(&found)
                     ));
                 }
