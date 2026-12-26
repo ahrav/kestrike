@@ -273,7 +273,7 @@ fn each_added_step_keeps_its_own_evidence_and_budget() {
                 .captures(&lane_script)
                 .unwrap_or_else(|| panic!("job {job}: {LANE_SCRIPT} defines no function {step}"));
             let calls = find_all(
-                &format!(r"(?m)^{SPACE}*(?:step {WORD}+ )?deadline{SPACE}+({NONSPACE}+)"),
+                &format!(r"(?m)^{SPACE}*(?:step {NONSPACE}+ )?deadline{SPACE}+({NONSPACE}+)"),
                 body_of.get(1).expect("group 1 matched").as_str(),
             );
             let minute = compiled(&format!(r#"\A"\$\{{({WORD}+)\}}m"\z"#));
@@ -1406,7 +1406,13 @@ fn the_asan_builds_take_the_job_count_their_measurement_was_taken_at() {
     );
     assert_eq!(
         named,
-        ["build", "build-net", "build-failover", "build-storage"]
+        [
+            "build",
+            "build-net",
+            "build-failover",
+            "build-storage",
+            "build-cell"
+        ]
     );
     let measured = document("verification/asan/measurement.json");
     let count = python::decimal(jobs[0]).unwrap_or_else(|error| panic!("{error}"));
