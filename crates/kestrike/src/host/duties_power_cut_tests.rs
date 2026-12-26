@@ -935,7 +935,7 @@ fn read_keys_then<'w, D: crate::storage::Disk>(
     let owner = stage.owner.as_mut().expect("a Live stage holds its owner");
     let warm = owner.warm_committed();
     if PLANTED.get() == Some(Planted::Unnamed) {
-        drop(crate::host::serve::take_named(owner));
+        let _ = crate::host::serve::take_named(owner);
     }
     let named = match crate::host::serve::named_read(owner) {
         None => Named::Unread,
