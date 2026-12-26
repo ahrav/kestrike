@@ -26,7 +26,7 @@ use super::sim::Sim;
 use super::state;
 use super::tape::{Header, Tape};
 use super::timed::Sample;
-use super::tools::readable;
+use super::tools::{readable, threaded};
 use crate::storage::device::sim::{QuiesceMode, SimControl};
 use crate::storage::os::{LinuxPlatform, Platform};
 use crate::storage::test_platform::TestPlatform;
@@ -3419,10 +3419,6 @@ fn a_run_refused_ahead_of_its_phases_states_a_held_gate_behind_its_refusal_once(
 
 #[test]
 fn a_gate_whose_first_thread_fails_to_start_returns_while_a_peer_holds_go_and_leaves_go_open() {
-    if let Err(premise) = super::tools_tests::filter_premise(HELD) {
-        eprintln!("skipped: {premise}");
-        return;
-    }
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::phases_tests::",
         "a_gate_whose_first_thread_fails_to_start_returns_while_a_peer_holds_go_and_leaves_go_open",
@@ -3433,18 +3429,23 @@ fn a_gate_whose_first_thread_fails_to_start_returns_while_a_peer_holds_go_and_le
         let ends = stepped(go, ready);
         let lock = PipeLock::on_write(release.try_clone().unwrap());
         let made = within(move || {
-            let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EAGAIN).unwrap();
-            let starts = [libc::SYS_clone, libc::SYS_clone3];
-            super::tools_tests::filter_calls(&starts, refused);
-            Step::new(ends).map(drop).map_err(|error| error.kind())
+            let none = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: `none` remains valid for the duration of `setrlimit`.
+            let lowered = unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &raw const none) };
+            assert_eq!(lowered, 0, "{}", std::io::Error::last_os_error());
+            let refused = threaded(Box::new(|| ())).is_err();
+            refused.then(|| Step::new(ends).map(drop).map_err(|error| error.kind()))
         });
         drop(lock);
-        let refused = Err(std::io::ErrorKind::WouldBlock);
-        assert_eq!(
-            made,
-            Some(refused),
-            "the gate's start ahead of the peer's end"
-        );
+        let made = made.expect("the gate's start ahead of the peer's end");
+        let Some(made) = made else {
+            eprintln!("not run: this process starts a thread under a thread limit of 0");
+            return;
+        };
+        assert_eq!(made, Err(std::io::ErrorKind::WouldBlock));
         assert_eq!(held_on(&release).len(), 2, "release and the go left open");
     });
 }
