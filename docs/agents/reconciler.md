@@ -1618,7 +1618,9 @@ outside warm-up on which the shard row shows no other blocker the outcomes
 name it on a `RecordAttach` of the slot's
 host: `Alarm(Binding)` where the listing refuses the record or an entry
 binds the host's instance (`Plan::parked`), and `Alarm(RowMismatch)` where
-a statement refuses it (`Plan::mismatched`). A record step that meets the state over a record that
+a statement refuses it (`Plan::mismatched`). While a planned transfer of the
+shard to another host is in flight, the plan keeps that record back and
+names it in neither list, so those ticks read no alarm on it. A record step that meets the state over a record that
 moved behind its survey waits `RowMismatch` and returns its write. A host
 whose own row a statement contradicts takes no new reservation
 (`Zone::opens`): the plan passes over it for another host, a slot already
@@ -1771,7 +1773,11 @@ accounts for its listed instance from the same row.
 Where the function refuses an end, the plan holds no `End` step for the
 entry and names its host instead: on every tick outside warm-up the outcomes
 read `Alarm(Binding)` on an `End` of that host, with no store write and no
-detach, and the entry stays live and unbound. While the plan refuses the end
+detach, and the entry stays live and unbound. While a planned transfer of
+the shard to another host is in flight, the plan keeps that `End` back and
+names it in neither `Plan::refused` nor `Plan::mismatched`, and it keeps a
+`Detach` that a statement holds out of `Plan::refused` in the same way, so
+those ticks read no alarm on either. While the plan refuses the end
 of a slot's host, the slot holds no in-flight unit and takes no `Attach`
 step. It keeps its census place and asks for a unit again on the first
 survey whose plan refuses the end no longer. A slot whose planned end waits
