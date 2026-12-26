@@ -9,6 +9,7 @@ use super::readmitted::{
 use super::*;
 use crate::failover::records::CoveragePage;
 use crate::storage::ReceiveError;
+use crate::storage::store_tests::plant_page;
 use crate::storage::warm_sim::block_unit;
 
 /// `Later` selects the recovery sequence after D serves.
@@ -40,6 +41,7 @@ struct Plan {
     reread: Reread,
     successor: Successor,
     replaces_fill: bool,
+    invalidates_fill: bool,
 }
 
 const FILLED: u8 = 9;
@@ -56,6 +58,7 @@ const BASE: Plan = Plan {
     reread: Reread::Whole,
     successor: Successor::RecordsSuffix,
     replaces_fill: false,
+    invalidates_fill: false,
 };
 
 #[derive(Debug)]
@@ -76,18 +79,28 @@ fn late_fill(world: &mut World, serving: &mut Serving<'_>, plan: Plan) -> Result
     filled_as(world, serving, plan.invalidated, plan.covered_to, label)
 }
 
+fn clear_page(world: &World, n: u8) {
+    let key = world.page_key(n);
+    let page = store_client(&world.records).read::<CoveragePage>(key);
+    let cleared = CoveragePage {
+        saturated: false,
+        entries: Vec::new(),
+        ..page.expect("premise: the coverage page reads").into_value()
+    };
+    plant_page(&world.records, key, &cleared);
+}
+
 fn run(plan: Plan) -> Shown {
     let mut world = World::new(4, false);
     let (taken, _) = world.takeover(c_host());
     let taken = taken.expect("premise: C's takeover");
     let owner = |world: &mut World, c: &mut Serving<'_>, outcome: MetadataOutcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "premise: C loads warm");
-        let ends = c.owner.certified().unwrap_or_default();
         let bounds = crate::storage::checkpoint::SuffixBounds {
             step: if plan.replaces_fill { 4 } else { 2 },
             ..suffix_bounds()
         };
-        let opened = c.open_suffix_over(&world.records, bounds, &ends);
+        let opened = c.open_suffix_under(&world.records, bounds);
         assert!(opened, "premise: C's suffix opens");
         assert!(c.fill(world, BELOW_THE_END), "premise: C publishes fill 5");
         c.capture_pass();
@@ -137,16 +150,8 @@ fn run(plan: Plan) -> Shown {
     for lsn in failed_lsns.clone() {
         world.flip(block_unit(lsn));
     }
-    if !plan.fenced {
-        let mut client = store_client(&world.records);
-        let page = (client.read::<CoveragePage>(world.page_key(plan.invalidated)))
-            .expect("premise: the coverage page reads");
-        let cleared = CoveragePage {
-            saturated: false,
-            entries: Vec::new(),
-            ..page.value().clone()
-        };
-        (client.replace(&page, cleared)).expect("premise: the cleared page commits");
+    if !plan.fenced && !plan.invalidates_fill {
+        clear_page(&world, plan.invalidated);
     }
 
     world.designate_fresh();
@@ -157,9 +162,20 @@ fn run(plan: Plan) -> Shown {
         let mut tenured = loaded(d, outcome);
         if plan.successor == Successor::RecordsNone {
             read_sweep(world, d, &mut tenured);
+            if plan.invalidates_fill {
+                let held = hold_to(d, FILLED, 0);
+                assert_eq!(
+                    held,
+                    Ok(false),
+                    "premise: D holds an INVALIDATE of C's fill, which D's index does not hold"
+                );
+                let mut client = store_client(&world.records);
+                let acknowledged = publish(world, d, FILLED, &mut client);
+                assert!(acknowledged, "premise: D acknowledges the INVALIDATE");
+            }
             return (tenured, None);
         }
-        let opened = d.open_certifying(&world.records, &tenured.ends);
+        let opened = d.open_suffix(&world.records);
         assert!(opened, "premise: D's suffix opens");
         read_sweep(world, d, &mut tenured);
         let late = Some(late_fill(world, d, plan));
@@ -174,6 +190,9 @@ fn run(plan: Plan) -> Shown {
     let (d, late) = serve(&mut world, taken, Source::Named, successor);
     let behind = restart_tests::shard_now(&world.records).ancestry;
     let unrecorded = ahead == behind;
+    if !plan.fenced && plan.invalidates_fill {
+        clear_page(&world, FILLED);
+    }
     let whole = match plan.reread {
         Reread::Whole => failed_lsns.clone(),
         Reread::Failing => failed_lsns.start..failed_lsns.start,
@@ -216,8 +235,7 @@ fn later_starts(
             let (mut admitted, mut opened) = (None, Ok(false));
             if outcome == MetadataOutcome::Open {
                 read_sweep(world, serving, &mut tenured);
-                let ends = &tenured.ends;
-                opened = serving.open_suffix_refusal(&world.records, suffix_bounds(), ends);
+                opened = serving.open_suffix_refusal(&world.records, suffix_bounds());
                 if opened == Ok(true) {
                     admitted = Some(late_fill(world, serving, plan));
                     read_sweep(world, serving, &mut tenured);
@@ -457,10 +475,88 @@ fn with_no_suffix_of_the_successor_recorded_a_later_start_applies_the_blocks_tha
              omit: {name}"
         );
         assert_eq!(
+            shown.opens,
+            [Ok(true), Ok(true)],
+            "each later tenure certifies the ends of its load and records its suffix: {name}"
+        );
+        assert_eq!(
             shown.judged,
             Err("a recovery restored an entry its cut never captured".to_string()),
             "the history joins C's fill to no captured cut, so its rules read the restore of that fill as one \
              no cut captured: {name}"
+        );
+    }
+}
+
+fn invalidated_with_no_suffix_recorded(later: Later, fenced: bool) -> (String, Shown) {
+    let (name, shown) = seen(Plan {
+        later,
+        fenced,
+        successor: Successor::RecordsNone,
+        invalidates_fill: true,
+        ..BASE
+    });
+    assert!(
+        shown.unrecorded,
+        "premise: D's tenure leaves the stored ancestry as it found it: {name}"
+    );
+    assert_eq!(
+        (&shown.d.sweeps[0].hits, &shown.d.sweeps[0].missed),
+        (
+            &firsts(&[REPLACED, 3, 4, BELOW_THE_END]),
+            &vec![IN_CHECKPOINT, FILLED]
+        ),
+        "premise: D answers C's fill missing, so the failed blocks alone insert it: {name}"
+    );
+    (name, shown)
+}
+
+#[test]
+fn a_later_start_serves_no_version_that_a_successor_with_no_recorded_suffix_invalidated() {
+    for later in LATERS {
+        let (name, shown) = invalidated_with_no_suffix_recorded(later, true);
+        let replacement = relabelled(REPLACED, REPLACEMENT_VERSION).0;
+        let mut served = vec![(REPLACED, replacement)];
+        served.extend(firsts(&[3, 4, BELOW_THE_END]));
+        let lost = vec![IN_CHECKPOINT, FILLED];
+        for tenured in &shown.later {
+            assert_eq!(
+                (tenured.outcome, last_sweep(&name, tenured)),
+                (MetadataOutcome::Open, (&served, &lost)),
+                "each later start applies C's REMOVE and REPLACE and answers C's fill missing: {name}"
+            );
+        }
+        let first = shown.later[0].report.warm;
+        assert_eq!(
+            (first.suffix_closed, first.omitted),
+            (0, 1),
+            "the first later load closes no suffix, reads the block that inserts C's fill, and omits that \
+             entry for the coverage of D's INVALIDATE: {name}"
+        );
+        assert_eq!(
+            shown.opens,
+            [Ok(true), Ok(true)],
+            "each later tenure certifies the ends of its load and records its suffix: {name}"
+        );
+    }
+}
+
+#[test]
+fn control_with_the_coverage_page_cleared_a_later_start_serves_the_fill_an_unrecorded_successor_invalidated()
+ {
+    for later in LATERS {
+        let (name, shown) = invalidated_with_no_suffix_recorded(later, false);
+        for tenured in &shown.later {
+            let (hits, _) = last_sweep(&name, tenured);
+            assert!(
+                hits.contains(&firsts(&[FILLED])[0]),
+                "with the page cleared behind D a later start serves the version D's acknowledged INVALIDATE \
+                 covers: {name}"
+            );
+        }
+        assert_eq!(
+            shown.later[0].report.warm.omitted, 0,
+            "with the page cleared the first later load omits no entry: {name}"
         );
     }
 }

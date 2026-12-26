@@ -875,10 +875,8 @@ fn items_within_the_size_limit_commit_and_larger_ones_are_rejected() {
     };
     let committed = owner.replace(&read, fits).unwrap();
     let sent = fake.requests().len();
-    let over_limit = CoveragePage {
-        entries: vec![7; ITEM_BYTES],
-        ..committed.value().clone()
-    };
+    let mut over_limit = committed.value().clone();
+    over_limit.entries.resize(ITEM_BYTES, 7);
     assert_eq!(
         owner.replace(&committed, over_limit).map(drop),
         Err(StoreError::Refused(Refusal::Rejected))

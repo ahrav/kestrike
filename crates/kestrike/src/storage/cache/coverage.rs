@@ -194,6 +194,66 @@ fn entries_on(bytes: &[u8], page: u16, pages: NonZeroU16) -> bool {
             .all(|chunk| entry_of(chunk).is_some() && page_of(entry_key(chunk), pages) == page)
 }
 
+/// Whether the entry bytes `next` block every version of every key that the entry bytes `prior` block.
+///
+/// `blocks_all` matches retained chunks in order and judges each other interval of `prior` against the union of its
+/// key's intervals in `next`. When `prior` ends in a partial entry, `next` must equal `prior`. `next` must retain each
+/// inverted interval of `prior`.
+pub(crate) fn blocks_all(next: &[u8], prior: &[u8]) -> bool {
+    #[cfg(test)]
+    if SHRINKS.with(std::cell::Cell::get) {
+        return true;
+    }
+    let (held, torn) = prior.as_chunks::<ENTRY_LEN>();
+    if !torn.is_empty() {
+        return next == prior;
+    }
+    let (chunks, _) = next.as_chunks::<ENTRY_LEN>();
+    let (mut added, mut replaced) = (chunks, Vec::new());
+    for chunk in held {
+        match added.split_first() {
+            Some((kept, behind)) if kept == chunk => added = behind,
+            _ => match entry_of(chunk) {
+                Some(entry) => replaced.push(entry),
+                None => return false,
+            },
+        }
+    }
+    if replaced.is_empty() {
+        return true;
+    }
+    replaced.sort_unstable_by(|a, b| key_order(&a.0, &b.0));
+    covered(&replaced, added) || covered(&replaced, chunks)
+}
+
+fn key_order(a: &[u8; 32], b: &[u8; 32]) -> std::cmp::Ordering {
+    key_head(a).cmp(&key_head(b)).then_with(|| a.cmp(b))
+}
+
+/// Whether each interval of `replaced`, sorted by [`key_order`], lies in the union of its key's intervals in `by`.
+fn covered(replaced: &[Entry], by: &[[u8; ENTRY_LEN]]) -> bool {
+    let named = |chunk: &&[u8; ENTRY_LEN]| {
+        let key = entry_key(chunk);
+        (replaced.binary_search_by(|(other, _)| key_order(other, key))).is_ok()
+    };
+    let mut held: Vec<Entry> = by.iter().filter(named).filter_map(entry_of).collect();
+    held.sort_unstable_by(|a, b| key_order(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut runs: Vec<Entry> = Vec::with_capacity(held.len());
+    for (key, interval) in held {
+        match runs.last_mut() {
+            Some((of, run)) if *of == key && interval.low.0 <= run.high.0.saturating_add(1) => {
+                *run = run.hull(interval);
+            }
+            _ => runs.push((key, interval)),
+        }
+    }
+    replaced.iter().all(|(key, interval)| {
+        let upto = |(of, run): &Entry| key_order(of, key).then(run.low.cmp(&interval.low)).is_le();
+        (runs[..runs.partition_point(upto)].last())
+            .is_some_and(|(of, run)| of == key && interval.within(*run))
+    })
+}
+
 /// The bounds a coverage write keeps: past `intervals` intervals of one key on a page, the key's intervals become
 /// their hull; past `page_bytes` encoded bytes, the page is written saturated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,6 +285,7 @@ pub fn merged(page: &CoveragePage, entry: Entry, limits: Limits) -> Option<Cover
 thread_local! {
     /// A planted defect: `merge`, which every coverage write runs, keeps the new entry alone, so a coverage write drops
     /// what the page blocked.
+    /// When `SHRINKS` is true in tests, `blocks_all` accepts any `next`, including one that drops prior coverage.
     pub(crate) static SHRINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 

@@ -12,7 +12,7 @@
 //! checks follows it. That load restores the entry, and a read of the entry's key delivers nothing that is not the
 //! entry's own published bytes, also where a fill of another key took its unit.
 
-use super::super::super::checkpoint::tests::{open_suffix, suffix_step};
+use super::super::super::checkpoint::tests::{open_loaded, open_suffix, suffix_step};
 use super::super::super::checkpoint::{
     LostTries, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits,
 };
@@ -638,9 +638,9 @@ fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_
             );
 
             // The successor certifies the predecessor's suffix, records its own and opens its log.
-            let ends = volume.certified().unwrap_or_default();
+            let ends = (volume.certified()).expect("the load committed");
             assert_eq!(
-                ends,
+                ends.as_slice(),
                 [(session, durable)],
                 "the load read the predecessor's blocks whole to its hole"
             );
@@ -656,7 +656,7 @@ fn a_pass_with_a_recorded_removal_publishes_and_the_takeover_replays_the_suffix_
                 step: 2,
                 margin: 1,
             };
-            let (read, opened) = open_suffix(
+            let (read, opened) = open_loaded(
                 &mut host,
                 &mut possible,
                 (read, own),
@@ -1240,7 +1240,8 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
                 return seen;
             }
             live(storage, volume);
-            seen.raised = volume.certified();
+            let ends = (volume.certified()).map(|ends| ends.as_slice().to_vec());
+            seen.raised = ends.filter(|ends| !ends.is_empty());
             let mut reader = storage.register().unwrap();
             let mut looked = |n: u8| {
                 lookup(&mut reader, &key(n), 4).map(|lease| {
@@ -3943,7 +3944,7 @@ fn open_below_the_cut(
         ShardRecord {
             checkpoint: Some(checkpoint),
             // A stored ancestry's first suffix ends above the record's cut.
-            cut: earlier.map_or(4, |earlier| earlier.start),
+            cut: earlier.map_or(4, |earlier| earlier.end - 1),
             ancestry: Ancestry::new(&chain).unwrap(),
             ..restart_tests::shard_record(4)
         },
@@ -4090,6 +4091,22 @@ fn a_store_step_and_an_opening_over_a_log_with_a_record_and_no_pair_leave_the_lo
         (true, true, true),
     ] {
         let arm = format!("paired {paired}, opening {opening}, certify {certify}");
+        let (earlier, mine) = if certify {
+            let open_end = Suffix {
+                certified: 3,
+                end: 5,
+                ..earlier
+            };
+            let behind = Suffix {
+                start: 5,
+                certified: 5,
+                end: 10,
+                ..mine
+            };
+            (open_end, behind)
+        } else {
+            (earlier, mine)
+        };
         let logged = if paired && certify {
             (shard(), session + 2)
         } else {
@@ -4130,7 +4147,7 @@ fn a_store_step_and_an_opening_over_a_log_with_a_record_and_no_pair_leave_the_lo
         let (before, sent) = (whole(), requests());
         assert!(!inherited(), "{arm}: premise: the seeded flag");
         let (returned, due) = if opening {
-            let ends = [(earlier.session, earlier.end)];
+            let ends = [(earlier.session, earlier.end - 1)];
             let opened = open_suffix(
                 &mut host,
                 &mut possible,
@@ -4159,7 +4176,13 @@ fn a_store_step_and_an_opening_over_a_log_with_a_record_and_no_pair_leave_the_lo
             assert_eq!(Some(returned.version()), read.version().next(), "{arm}");
             assert_eq!(
                 returned.value().ancestry.as_slice(),
-                &[earlier, mine],
+                &[
+                    Suffix {
+                        certified: 4,
+                        ..earlier
+                    },
+                    mine
+                ],
                 "{arm}"
             );
             assert_eq!(

@@ -547,6 +547,7 @@ pub fn seal(crc: Crc32c, block: Block, payload: &[u8]) -> Box<[u8; UNIT_LEN]> {
     unit
 }
 
+/// The cause of a hole in a suffix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockHole {
     /// The record header failed: magic, crc, or an identity of another LSN, session or shard.

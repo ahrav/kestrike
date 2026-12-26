@@ -313,6 +313,10 @@ fn to_the_root_gate(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
 }
 
 /// Ticks `volume` through its warm read and install, at most 128 ticks.
+fn raised(volume: &TestVolume<'_, '_>) -> Option<Vec<(u64, u64)>> {
+    (volume.certified()).map(|ends| ends.as_slice().to_vec())
+}
+
 fn load(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     for _ in 0..128 {
         if !volume.readiness().initializing() {
@@ -397,7 +401,7 @@ fn a_warm_source_reads_the_named_slot_through_the_metadata_cells_and_writes_noth
             );
             let payload = storage.pool().descriptor().geometry.payload_units();
             assert_eq!(recovery.held_units, payload - units(storage).0);
-            assert_eq!(volume.certified(), None, "no predecessor suffix");
+            assert_eq!(raised(volume), Some(vec![]), "no predecessor suffix");
             live(storage, volume);
             for n in 1..=3 {
                 assert_eq!(
@@ -1795,6 +1799,7 @@ fn a_suffix_remove_reaches_the_warm_load_and_the_predecessor_suffix_is_certified
         1,
         source(named, vec![suffix]),
         |storage, volume, control| {
+            assert_eq!(raised(volume), None, "ahead of its commit");
             load(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             let reads = prefix_reads(control);
@@ -1826,11 +1831,15 @@ fn a_suffix_remove_reaches_the_warm_load_and_the_predecessor_suffix_is_certified
                 "the removed entry's units are free"
             );
             assert_eq!(
-                volume.certified(),
+                raised(volume),
                 Some(vec![(session, 1)]),
                 "blocks 1 and 2 are the unflushed tail, so the suffix certifies to the first hole"
             );
-            assert_eq!(volume.certified(), None, "taken once");
+            assert_eq!(
+                raised(volume),
+                Some(vec![(session, 1)]),
+                "a second call returns the load's ends again"
+            );
             let report = volume.recovery_report().warm;
             assert_eq!(
                 (report.suffix_tails, report.suffix_damage, report.installed),
@@ -1864,8 +1873,8 @@ fn a_suffix_remove_reaches_the_warm_load_and_the_predecessor_suffix_is_certified
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             assert_eq!(resident(storage), 2);
             assert_eq!(
-                volume.certified(),
-                None,
+                raised(volume),
+                Some(vec![]),
                 "a suffix already certified to its end raises nothing"
             );
         },
@@ -7615,8 +7624,12 @@ impl Written {
             WarmSource::new(&record, given.layout, session, &fenced(&[]))
         };
         let wide = super::sim_tests::storage(1);
-        let shown =
-            relaunch_sourced_on(wide, &self.store, 1, source, |storage, volume, control| {
+        let shown = relaunch_sourced_on(
+            wide,
+            &self.store,
+            1,
+            source,
+            |storage, volume, control| {
                 let mut fault = given.fault;
                 for _ in 0..128 {
                     if !volume.readiness().initializing() {
@@ -7642,10 +7655,11 @@ impl Written {
                     assert_eq!(readiness, State::Withheld, "a refused attach is withheld");
                 }
                 assert_eq!(writes(control), 0, "the attach issues no device write");
+                let opened = volume.metadata_outcome() == MetadataOutcome::Open;
                 assert_eq!(
-                    volume.certified(),
-                    None,
-                    "the attach raises no certified end"
+                    raised(volume),
+                    opened.then(Vec::new),
+                    "an attach that opens raises no certified end, and one that ended short of it has no value"
                 );
                 let reader = volume.authority.session().get();
                 let load = given.decoded(storage, reader, &before);
@@ -7669,7 +7683,8 @@ impl Written {
                     "the attach's report counts the suffix as the test's reader decodes it"
                 );
                 shown
-            });
+            },
+        );
         assert!(
             *self.store.borrow() == before,
             "the medium's bytes are unchanged"

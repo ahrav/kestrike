@@ -4568,7 +4568,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.storage()
     }
 
-    pub(crate) fn certified(&mut self) -> Option<Vec<(u64, u64)>> {
+    pub(crate) fn certified(&self) -> Option<crate::storage::LoadedEnds> {
         self.volume.certified()
     }
 

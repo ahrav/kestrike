@@ -1079,6 +1079,7 @@ impl SuffixBounds {
 /// `open_suffix` returns, in its result, the first [`WriteRefused`] from [`certify_suffixes`] or [`reserve_suffix`].
 /// Earlier committed writes remain committed.
 /// When `read.value().checkpoint` and `storage.block_write()` are both `Some`, `open_suffix` returns `WriteRefused::Tenure` before any store request if `storage.attached_pair() != Some(possible.tenure)` or `possible.holds(read.value(), own)` is `false`.
+/// `open_suffix` returns `WriteRefused::Tenure` before any store request if `ends` comes from an attach under a tenure other than `possible.tenure` or for a volume other than the active volume in `read`.
 /// It then returns `WriteRefused::Layout` before any store request and any change of the log if `storage.admits_layout(possible.layout())` is `false` or `possible.layout().check_floor()` fails, so the log maps its blocks only by a layout the attached volume admits and that passes its floor.
 /// It then returns `WriteRefused::Manifest` before any store request and any change of the log if the checkpoint `read` names has a slot or a unit count that does not fit `possible.layout()`, so this call reserves and opens a suffix only over a checkpoint whose coordinates fit the layout.
 /// It returns `WriteRefused::Manifest` at the same point if the record's last suffix is of the tenure's session and ends past its start plus the `J` blocks of the layout's delta region: a replay counts such a suffix overlong and a warm load refuses it, so this call reuses a recorded suffix only within the region. A suffix that ends at its start plus `J` is reused.
@@ -1088,7 +1089,7 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
     (read, own): (Read<ShardRecord>, Target),
-    (storage, ends): (&super::Storage<P>, &[(u64, u64)]),
+    (storage, ends): (&super::Storage<P>, &super::LoadedEnds),
     bounds: SuffixBounds,
     lost: &mut LostTries,
 ) -> (Result<(Read<ShardRecord>, bool), WriteRefused>, bool) {
@@ -1098,7 +1099,9 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     if storage.block_write().is_none() {
         return (Ok((read, false)), false);
     }
-    if storage.attached_pair() != Some(possible.tenure) || !possible.holds(read.value(), own) {
+    let own_attach = storage.attached_pair() == Some(possible.tenure)
+        && ends.loaded_by(possible.tenure, read.value());
+    if !own_attach || !possible.holds(read.value(), own) {
         return (Err(WriteRefused::Tenure), false);
     }
     // The log maps each block to a prefix unit by the set's layout, so it opens only over a layout the attached
@@ -1126,11 +1129,12 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     let spent = suffix_spent(read.value(), session);
     #[cfg(test)]
     let spent = spent && !planted(Plant::Unspent);
+    let owed = ends.owed(read.value());
     let opened = open_checked(
         client,
         possible,
         (read, own),
-        (storage, ends),
+        (storage, &owed),
         (bounds, spent),
         lost,
     );
