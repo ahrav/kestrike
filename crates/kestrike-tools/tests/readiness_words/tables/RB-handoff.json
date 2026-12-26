@@ -891,7 +891,7 @@
   {"case": "a_committed_handoff_holds_a_moved_referral_until_the_gate_reads_held_with_moved",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"row": "Revision"}],
-   "equals": "63"},
+   "equals": "64"},
   {"case": "a_committed_handoff_rebuild_holds_the_bound_of_receipts",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "2", "field": "Deviation"}],
@@ -1074,7 +1074,7 @@
   {"case": "a_committed_handoff_reads_the_final_entry_of_a_hold_on_a_collided_or_metadata_failed_load_as_no_entry",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"row": "Revision"}],
-   "equals": "63"},
+   "equals": "64"},
   {"case": "a_committed_handoff_reads_the_final_entry_of_a_hold_on_a_collided_or_metadata_failed_load_as_no_entry",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "4", "field": "Expected invariant"}],
@@ -1087,5 +1087,13 @@
   {"case": "a_committed_handoff_reads_the_final_entry_of_a_hold_on_a_collided_or_metadata_failed_load_as_no_entry",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "4", "field": "Deviation"}],
-   "in": ["the gate grades it `Takeover` and keeps the action's slot, other than on an entry that matches the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1, which gives no takeover grade whatever its recovery kind; escalate."]}
+   "in": ["the gate grades it `Takeover` and keeps the action's slot, other than on an entry that matches the held-load form in the Target proof of [RB-hold-device](RB-hold-device.md) step D1, which gives no takeover grade whatever its recovery kind; escalate."]},
+  {"case": "a_committed_copy_beside_a_standing_move_waits_for_its_host_moved",
+   "document": "docs/runbooks/failover/RB-handoff.md",
+   "region": [{"step": "2", "field": "Retry or reconcile"}],
+   "in": ["A resend, like the first copy, leaves only while the gate reads the action deliverable (`Gate::deliverable`), so a standing move outside the gate can withhold either (step 3's Deviation)."]},
+  {"case": "a_committed_copy_beside_a_standing_move_waits_for_its_host_moved",
+   "document": "docs/runbooks/failover/RB-handoff.md",
+   "region": [{"step": "3", "field": "Deviation"}],
+   "in": ["A standing move outside the gate holds a copy as well, a first one and a resend alike: while the gate's list shows a move and its view holds no verified inventory of the zone's shard records, the gate withholds the copy `store` where every other check admits it ([RB-wave](RB-wave.md) step 4 states that rule, its end at the `HostMoved` of each standing move, and that it stops no progress bound)."]}
 ]}

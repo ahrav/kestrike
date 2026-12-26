@@ -700,6 +700,16 @@ fn with_row(set: FormatSet, family: Family, versions: Versions) -> FormatSet {
     FormatSet::new(rows).unwrap()
 }
 
+fn shard_readers() -> (FormatSet, FormatSet) {
+    let current = FormatSet::current();
+    let reads_to_7 = Versions {
+        reads: (2, 7),
+        writes: (2, 3),
+    };
+    let before = with_row(current, Family::ShardRecord, Versions::both(2, 3));
+    (before, with_row(current, Family::ShardRecord, reads_to_7))
+}
+
 fn product_block(atomic: u32, sealed: u32) -> Versions {
     Versions {
         reads: (atomic, sealed),
@@ -1121,16 +1131,7 @@ fn a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_direction
 #[test]
 fn a_build_that_reads_shard_formats_2_to_3_is_refused_beside_this_build() {
     let current = FormatSet::current();
-    let with_shard = |versions: Versions| {
-        let mut rows = Family::ALL.map(|family| current.versions(family));
-        rows[Family::ShardRecord.position()] = versions;
-        FormatSet::new(rows).unwrap()
-    };
-    let before = with_shard(Versions::both(2, 3));
-    let reader = with_shard(Versions {
-        reads: (2, 7),
-        writes: (2, 3),
-    });
+    let (before, reader) = shard_readers();
     let unread = Family::ShardRecord;
     let cases = [
         (
@@ -1190,20 +1191,12 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_a_build_the_target_s_shard_w
     const UNLISTED: [u8; 32] = [0x5B; 32];
     let current = FormatSet::current();
     assert_eq!(current.versions(Family::ShardRecord).writes, (2, 7));
-    let with_shard = |versions: Versions| {
-        let mut rows = Family::ALL.map(|family| current.versions(family));
-        rows[Family::ShardRecord.position()] = versions;
-        FormatSet::new(rows).unwrap()
-    };
-    let before = with_shard(Versions::both(2, 3));
-    let reader = with_shard(Versions {
-        reads: (2, 7),
-        writes: (2, 3),
-    });
-    let short = with_shard(Versions {
+    let (before, reader) = shard_readers();
+    let reads_to_6 = Versions {
         reads: (2, 6),
         writes: (2, 3),
-    });
+    };
+    let short = with_row(current, Family::ShardRecord, reads_to_6);
     let cases = [
         ("reads formats 2 to 3", BEFORE, Err(Reason::Incompatible)),
         ("reads formats 2 to 6", SHORT, Err(Reason::Incompatible)),
