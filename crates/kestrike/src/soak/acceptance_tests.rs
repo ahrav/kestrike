@@ -3678,6 +3678,37 @@ fn a_state_directory_the_rule_refuses_holds_no_lock_file_afterwards() {
 }
 
 #[test]
+fn a_refused_state_directory_below_an_ancestor_closed_to_reading_is_refused_by_the_rule() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if std::fs::metadata("/proc/self").unwrap().uid() == 0 {
+        eprintln!("not run: root reads a directory of mode 0o300");
+        return;
+    }
+    let base = owner_lock_scratch("unread-ancestor");
+    let state = state_dir(&base, 0o755);
+    let mode = |mode: u32| {
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o300);
+    let listed = std::fs::read_dir(&base)
+        .map(drop)
+        .map_err(|error| error.kind());
+    let refused = super::bound::owner_lock(&state.join("mappings")).map(|_| ());
+    mode(0o700);
+    std::fs::remove_dir_all(&base).unwrap();
+    assert_eq!(
+        (listed, refused),
+        (
+            Err(std::io::ErrorKind::PermissionDenied),
+            Err(format!("{RULE}: StateDirectory"))
+        ),
+        "(a listing of the ancestor, the refusal of a 0755 state directory below it): the refusal's pins of \
+         the ancestors are `O_PATH` opens, which need no read permission; an open for reading of the \
+         ancestor fails, and the refusal then names that error in the rule's place"
+    );
+}
+
+#[test]
 fn the_owner_lock_refuses_a_state_directory_whose_owner_reads_as_the_overflow_user_id() {
     use std::os::unix::fs::MetadataExt;
     let owner = std::fs::metadata("/proc/self").unwrap().uid();

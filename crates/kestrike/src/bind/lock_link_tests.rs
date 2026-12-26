@@ -364,13 +364,6 @@ fn a_lock_file_whose_mode_withholds_reading_is_taken_at_either_lock_path() {
     );
 }
 
-/// The device lock pins a lock entry that stands by the bind module's own bounded open. Beside the opens of
-/// the overflow user ID's read, which the case counts by a read of its own, an acquisition of a standing lock
-/// file makes two of those opens on the calling thread, worked by hand from the two lookups of the entry: its
-/// pin, and the open of the regular file through the pin. A pin made through the standard library's open
-/// leaves one. No FIFO at the name shows that wrong form on a GNU target, where such a pin keeps `O_PATH`
-/// either way: the standard library clears from its custom flags what the C library's access mask holds, and
-/// under a mask that holds `O_PATH` the pin would be an open for reading.
 #[test]
 fn the_device_lock_pins_a_standing_lock_file_by_the_module_s_bounded_open() {
     let fixture = Fixture::new(4096);
@@ -386,8 +379,14 @@ fn the_device_lock_pins_a_standing_lock_file_by_the_module_s_bounded_open() {
     drop(fixture);
     assert_eq!(
         (overflow, taken, acquired.checked_sub(read)),
-        (Ok(()), Ok(()), Some(2)),
-        "(the overflow user ID's read, the device lock taken, the acquisition's opens beyond that read)"
+        (Ok(()), Ok(()), Some(3)),
+        "(the overflow user ID's read, the device lock taken, the acquisition's opens through the bind \
+         module's bounded open beyond that read, worked by hand: the lock directory's open, the entry's pin \
+         and the open of the regular file through the pin). The counter holds that module's opens alone, so \
+         a directory open or a pin made through the standard library's open leaves two. On a GNU target a \
+         FIFO at the name shows neither wrong form, since such a pin keeps `O_PATH` there: the standard \
+         library clears from its custom flags what the C library's access mask holds, and under a mask that \
+         holds `O_PATH` the pin is an open for reading"
     );
 }
 

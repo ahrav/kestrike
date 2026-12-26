@@ -1301,6 +1301,30 @@ impl OpenWatch {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn flags_at(path: &Path) -> Vec<libc::c_int> {
+    let named = match (path.parent(), path.file_name()) {
+        (Some(above), Some(name)) => fs::canonicalize(above).unwrap().join(name),
+        _ => path.to_owned(),
+    };
+    let table = Path::new("/proc/thread-self/fd");
+    let mut flags = Vec::new();
+    for entry in fs::read_dir(table).unwrap() {
+        let number = entry.unwrap().file_name();
+        // Another thread can close a descriptor between `read_dir` and `read_link`, so `flags_at` skips failed
+        // link reads.
+        if !fs::read_link(table.join(&number)).is_ok_and(|link| link == named) {
+            continue;
+        }
+        let info = Path::new("/proc/thread-self/fdinfo").join(&number);
+        let info = fs::read_to_string(info).unwrap();
+        let stated = info.lines().find_map(|line| line.strip_prefix("flags:"));
+        let stated = stated.expect("the entry holds a `flags:` line");
+        flags.push(libc::c_int::from_str_radix(stated.trim(), 8).expect("octal flags"));
+    }
+    flags
+}
+
 /// Replaces the file at `path` with a FIFO. A read of the path then waits
 /// until a test's writer opens the FIFO, so the writer changes the fixture
 /// at that read. A ring reading opens no FIFO as a record, so where the

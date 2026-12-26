@@ -79,7 +79,7 @@ thread_local! {
     /// A simulated attempt returns `EINTR` before the `openat` system call.
     pub(crate) static INTERRUPTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// `CALLS` counts the `openat` system calls that [`HeldDirectory::openat`] makes on the calling thread.
-    pub(super) static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(crate) static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// A case scripts the errno of the calling thread's next [`HeldDirectory::exchange`]: the exchange fails with
     /// it ahead of its `renameat2` call, as on a file system that refuses `RENAME_EXCHANGE`.
     pub(crate) static EXCHANGE_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };

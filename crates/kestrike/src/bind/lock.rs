@@ -156,10 +156,10 @@
 //!   one lock only where they share the device lock directory.
 
 use std::ffi::OsStr;
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
@@ -1088,12 +1088,8 @@ impl std::fmt::Display for Carried {
 impl std::error::Error for Carried {}
 
 /// Opens `dir` as a path descriptor of a directory: a symlink as the final component of `dir` fails with `ENOTDIR`
-/// or `ELOOP`, and
-/// `O_PATH` opens a caller's directory whose mode withholds read permission, such as `0o300`. `read(true)`
-/// meets the access mode `OpenOptions` requires; the kernel ignores the access mode under `O_PATH`.
+/// or `ELOOP`. `O_PATH` requires no read permission on `dir`, so it permits mode `0o300`.
 pub(crate) fn open_directory(dir: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(dir)
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    opened_path(dir, flags, 0)
 }

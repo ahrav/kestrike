@@ -34,7 +34,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use super::changes::{Changes, Pass};
-use super::held_directory::Place;
+use super::held_directory::{Place, opened_path};
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::mappings::canonical_bdf;
@@ -2054,11 +2054,7 @@ impl Host {
         let refused = || IdentityError::Unverifiable("configfs");
         let chosen = self.configfs_chosen(mounts, None)?;
         let (root, _) = self.placed(mounts, &self.sys).ok_or_else(refused)?;
-        let root = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-            .open(root)
-            .map_err(|_| refused())?;
+        let root = opened_path(root, libc::O_PATH | libc::O_DIRECTORY, 0).map_err(|_| refused())?;
         (chosen.into_iter())
             .map(|(at, id)| self.pinned(&root, at, id))
             .collect()
@@ -2152,11 +2148,7 @@ impl Host {
     fn held_sysfs(&self, mounts: &Mounts<'_>, listing: &Path) -> Option<io::Result<Directory>> {
         let id = self.whole(mounts, &self.sys, "sysfs")?;
         let (root, named) = self.placed(mounts, &self.sys)?;
-        let root = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-            .open(root)
-            .ok()?;
+        let root = opened_path(root, libc::O_PATH | libc::O_DIRECTORY, 0).ok()?;
         let held = beneath(&root, &named).ok()?;
         let text = match self.mount_table() {
             Ok(text) => text,

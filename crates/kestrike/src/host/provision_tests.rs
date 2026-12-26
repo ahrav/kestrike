@@ -610,7 +610,23 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
     // paths' numbers. The answer holds the files and not their names: a file that takes the key file's name
     // behind it is another file, and the held one reads as it did.
     let numbers = |path: &Path| identity(path).unwrap();
+    crate::bind::CALLS.set(0);
     let held = provision.kept().unwrap();
+    let opens = crate::bind::CALLS.replace(0);
+    let pins = [&config, &keys].map(|path| {
+        let flags = crate::bind::fixture::flags_at(path);
+        flags
+            .iter()
+            .map(|flags| flags & libc::O_PATH != 0)
+            .collect()
+    });
+    assert_eq!(
+        (opens, pins),
+        (2, [vec![true], vec![true]]),
+        "(the bind module's bounded opens the answer made, whether each descriptor that names [the \
+         configuration, the key file] holds `O_PATH`): an open through the standard library's options counts \
+         nothing there"
+    );
     let named: Vec<_> = (held.iter())
         .map(|(_, numbers, what)| (*numbers, *what))
         .collect();
