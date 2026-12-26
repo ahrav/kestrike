@@ -550,6 +550,8 @@ impl<'a, P: Port> Burst<'a, P> {
     ///
     /// The caller vouches that the pools and `registration` serve the port's
     /// leased device; [`Burst::over`] is the entry point that checks it.
+    /// `new` reads nothing of `watch`: where its worker did not start, the
+    /// burst's first recovery is refused at its arm.
     ///
     /// # Errors
     ///

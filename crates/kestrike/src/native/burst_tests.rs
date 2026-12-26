@@ -299,7 +299,7 @@ fn reclaim(mut port: MockPort, registration: &mut ArenaRegistration<'_>) {
     registration.device_stopped(lease.stopped()).unwrap();
 }
 
-/// A port leased for one device is refused over the pools of another, even when both leases are of the same registration, as is a port holding no lease; each refusal returns the port as it came, having allocated nothing and driven no device.
+/// A port leased for one device is refused over the pools of another, even when both leases are of the same registration, as is a port holding no lease; each refusal returns the port as it came, having allocated nothing and driven no device. A recovery watch whose worker did not start is refused the same way, ahead of the port's lease.
 #[test]
 fn burst_logic_refuses_a_port_leased_for_another_device() {
     let (env, arena) = (Environment::detached(), mock::arena());
@@ -342,11 +342,26 @@ fn burst_logic_refuses_a_port_leased_for_another_device() {
         BurstError::Port,
         "a port with no lease is refused"
     );
+    // The same unleased port with a watch whose worker did not start: the watch is read first, so its cause stands in place of the port's.
+    let refused = refuse_watched(
+        arena,
+        refused.port,
+        pools.each_ref(),
+        &registration,
+        mock::unarmed_watch(),
+        8,
+        &mut EngineBudget::unlimited(),
+    );
+    assert_eq!(
+        refused.error,
+        BurstError::Watch,
+        "a watch whose worker did not start is refused ahead of the port's lease"
+    );
     drop(pools);
     registration.device_stopped(b.stopped()).unwrap();
 }
 
-/// Pools of two devices, pools and a port of another registration's lease, pools of the wrong roles, a zero batch, an empty budget and a recovery watch whose worker did not start are refused through `over`, each returning the port with its lease, having allocated nothing and driven no device.
+/// Pools of two devices, pools and a port of another registration's lease, pools of the wrong roles and a zero batch are refused through `over`, each returning the port with its lease, having allocated nothing and driven no device.
 #[test]
 fn burst_logic_refuses_mixed_pools_another_registration_and_bad_shapes() {
     let env = Environment::detached();
@@ -444,21 +459,6 @@ fn burst_logic_refuses_mixed_pools_another_registration_and_bad_shapes() {
     assert!(
         matches!(refused.error, BurstError::Budget(_)),
         "an empty budget refuses through `over` too"
-    );
-    // The port, pools, registration, batch and budget of this arm pass every other check, so the watch alone refuses it.
-    let refused = refuse_watched(
-        other_arena,
-        refused.port,
-        pools.each_ref(),
-        &other,
-        mock::unarmed_watch(),
-        8,
-        &mut EngineBudget::unlimited(),
-    );
-    assert_eq!(
-        refused.error,
-        BurstError::Watch,
-        "a watch whose worker did not start is refused through `over`"
     );
     reclaim(refused.port, &mut other);
 }
