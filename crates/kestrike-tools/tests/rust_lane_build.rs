@@ -1569,6 +1569,7 @@ fn cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whit
         cleared(&evidence, true);
         let checkout = lane.path(name);
         made(&checkout);
+        tool::evidenced(&checkout);
         let mut command = lane.command("bash");
         command
             .arg(top().join("scripts/rust-lane.sh"))
