@@ -401,12 +401,19 @@ fn a_single_reach_tenure_rolls_at_its_bound_and_the_next_tenure_takes_mutations_
     for reach in reaches() {
         let world = warm_world(reach);
         let mut model = warm_model();
+        let named = |world: &World| {
+            let record = shard_now(&world.store).1;
+            let tenure = (record.generation, record.active, record.owner);
+            (tenure, record.standby, record.reach)
+        };
+        let before = named(&world);
         let first = incarnation(&world, rolling(0), &mut model);
         assert_eq!(first.exit, planned(), "{reach:?}: {first:?}");
         assert!(first.due.is_some(), "{reach:?}: the handoff bound");
         let rolled = matches!(first.started, Some((ExitKind::Roll { .. }, _)));
         assert!(rolled && first.resumed.is_none(), "{reach:?}: {first:?}");
         assert_eq!(first.mismatches, [], "{reach:?}: the first tenure's reads");
+        assert_eq!(named(&world), before, "{reach:?}: the roll moved no owner");
         let second = incarnation(&world, rolling(0), &mut model);
         assert_eq!(second.exit, planned(), "{reach:?}: {second:?}");
         assert_eq!(

@@ -250,7 +250,7 @@
    "region": [{"step": "4"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"},
               {"after": "clear by themselves once their input clears."}, {"before": "`rebuilding` from"}],
    "in": ["The input of `roll` is the report of the owner that the candidate's host stands by for",
-          "whose entry reads `entries.roll_active` or `entries.roll_due` true",
+          "whose entry reads `entries.roll_due` true, or `entries.roll_active` true where no earlier check of the candidate refuses first",
           "`entries.roll_active` reads true while a roll or a requested restart of that owner runs, and clears when the exit restarts the tenure or resumes it in place",
           "`entries.roll_due` clears by itself only where that owner's duties hold a capture policy and a roll cap",
           "the owner starts its bound roll, and the tenure the roll starts reports the flag unavailable or false until it reaches a bound of its own",
