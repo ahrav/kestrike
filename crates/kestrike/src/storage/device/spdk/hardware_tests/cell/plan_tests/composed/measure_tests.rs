@@ -114,7 +114,7 @@ fn the_input_check_refuses_an_input_that_crosses_a_link_at_the_composed_file_s_n
 
 /// `checked` treats a dangling link at `cell-record.tmp` as occupied because publication needs that staging name.
 #[test]
-fn the_input_check_refuses_an_entry_at_the_samples_or_the_record_s_staging_name_and_leaves_it() {
+fn the_input_check_refuses_an_entry_at_each_staging_name_the_run_publishes_under_and_leaves_it() {
     let scratch = Scratch::new();
     let whole = composed_inputs(&scratch);
     let check =
