@@ -62,7 +62,7 @@ fn detach_due() -> (Cell, Host, Survey) {
 
 fn detach_due_with_a_slot_that_keeps() -> (Cell, Host, Survey) {
     let mut config = config_of(6);
-    config.attach_stuck_us = 4 * config.attach_stuck_us;
+    config.attach_stuck_us *= 4;
     detach_due_in(config.validate().unwrap())
 }
 

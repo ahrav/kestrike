@@ -1562,7 +1562,8 @@ fn attaches(cell: &Cell, fresh: Host, admitted: bool, name: &str) {
 fn an_attach_at_the_cap_sheds_the_gone_entry_that_leaves_the_owed_mark_its_row() {
     use crate::failover::records::MAX_EVENTS;
     let far = crate::failover::sim::host(78);
-    let rows: [(&str, &[Option<Host>], Option<&[Host]>); 4] = [
+    type Row<'a> = (&'a str, &'a [Option<Host>], Option<&'a [Host]>);
+    let rows: [Row<'_>; 4] = [
         ("the second entry", &[Some(far), None], Some(&[far])),
         ("the first entry", &[None, Some(far)], Some(&[far])),
         ("both entries", &[None, None], Some(&[])),

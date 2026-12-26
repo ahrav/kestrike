@@ -1611,7 +1611,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// `record_standby` propagates [`ReconcileError::RowUnlisted`] from `standby_successor` before writing
     /// (BIND-LISTED).
     /// `record_standby` returns [`ReconcileError::Conflict`] when the [`Attach::reserving`] result differs from
-    /// [`Attach::Open`], or when `attach_fits` returns false while the owner has no live attach or the surveyed
+    /// [`Attach::Open`], or when `attach_fits` returns false and either the owner has no live attach or the surveyed
     /// receipt pends.
     #[expect(clippy::too_many_arguments)]
     pub fn record_standby(
@@ -4447,7 +4447,7 @@ fn shared(record: &ShardRecord) -> Result<(), ReconcileError> {
 /// - [`bind_listed`] returns `Conflict`;
 /// - `held.next` is `u32::MAX`;
 /// - `held` has `MAX_EVENTS` entries and `binding.listing` is absent or leaves no gone entry to remove;
-/// - `alone` is false and no removal leaves each owed mark its row ([`Shed`]).
+/// - `alone` is false and no removal leaves a row for each owed mark ([`Shed`]).
 ///
 /// `standby_successor` propagates [`ReconcileError::RowUnlisted`] from [`bind_listed`].
 ///
@@ -4491,8 +4491,8 @@ fn successor(
 }
 
 /// `gone` holds the sequence numbers of the gone entries a standby's first record removes.
-/// `roomy` is true when the successor holds a row for each mark the takeover fence owes, with the attaching host
-/// alone exempt ([`mark_room`]), or with it and each other enrolled live host exempt in turn ([`attach_fits`]).
+/// `roomy` is true when the successor holds a row for each mark that the takeover fence owes. [`mark_room`] exempts
+/// the attaching host alone. [`attach_fits`] exempts the attaching host and each other enrolled live host in turn.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Shed {
     pub(crate) gone: Vec<u32>,

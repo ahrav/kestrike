@@ -15883,9 +15883,6 @@ fn a_first_record_reads_an_unread_listing_as_showing_every_instance() {
     assert_eq!(read.map(|shed| shed.gone.len()), Ok(2), "control");
 }
 
-/// A first record under a live owner leaves the takeover's marks their rows with the attaching host exempt. Two gone
-/// entries on the live standby's instance are such rows, since the standby is displaced then. While a loss receipt
-/// pends the standby can be the exempt host, whose entry binds those two, so the write removes both.
 #[test]
 fn a_first_record_beside_a_pending_receipt_leaves_the_marks_their_rows_whichever_live_host_is_exempt()
  {
