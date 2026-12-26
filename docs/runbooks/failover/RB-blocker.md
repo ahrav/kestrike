@@ -1248,7 +1248,8 @@ it loads warm and serves. Where the cause lies in the volume or in its saved sta
 `Live` parks it, at a figure above the count.
 
 The count judges every hold of a warm bring-up at its tenure, so it also parks a hold that is no refusal of the
-load: a root of a version this build refuses, whose entry reads `entries.metadata` `unsupported`, a root slot
+load: on a shard of single reach, a root of a version this build refuses, whose entry reads `entries.metadata`
+`unsupported`; a root slot
 the attach refused or left unread, and an authority that withdrew ahead of `Live`. Through such a park the
 agent keeps the last status the incarnation gave it, as behind one held start of that kind, and no next
 incarnation follows. Step 3 sends the entry by its own label to its section, and step P1 makes no rerun for it.

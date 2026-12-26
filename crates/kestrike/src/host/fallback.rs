@@ -82,7 +82,8 @@ pub enum Verdict {
 /// provider has not yet synchronised, a helper thread the host could not start. The bound rests on no figure
 /// for how long any of them lasts: a cause that outlasts the span
 /// parks the owner, and the park then ends as [`Exit::parks`] states: at the named standby's takeover or, where
-/// the record names no standby, at an operator's stop of the process or at a role read that fails or unwinds.
+/// the record names no standby, at an operator's stop of the process or at a role read that fails on a withdrawn
+/// client or unwinds.
 /// A refusal of the volume's own budget for the load's memory
 /// repeats at every start of one build, configuration and checkpoint, so no span lets it pass.
 pub const HELD_WARM_ENDS: u32 = 5;
