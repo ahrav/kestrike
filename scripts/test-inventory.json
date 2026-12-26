@@ -2370,6 +2370,7 @@
             "failover::zone_loop::tests::replace::barrier::order::closure::withdrawal::a_designation_waits_where_the_receipt_moved_behind_the_survey_that_planned_it",
             "failover::zone_loop::tests::replace::barrier::order::closure::withdrawal::no_attach_entry_goes_out_on_the_survey_that_sees_an_attempt_s_end",
             "failover::zone_loop::tests::replace::barrier::order::closure::withdrawal::an_owner_takes_no_role_on_the_survey_that_sees_an_attempt_s_end",
+            "failover::zone_loop::tests::replace::barrier::order::closure::withdrawal::a_rejection_that_leaves_the_receipt_as_it_was_ends_the_attempt_for_the_next_attach_entry",
             "failover::zone_loop::tests::replace::barrier::order::closure::a_named_host_s_entry_goes_two_settled_listings_behind_the_start_of_every_request",
             "failover::zone_loop::tests::replace::barrier::order::closure::a_shard_enrolls_a_standby_on_its_new_volume_behind_the_flip_of_an_attempt_that_detached",
             "host::lane::tests::a_transfer_reads_the_receipt_of_a_named_spare_and_refuses_the_one_that_awaits_its_flip",

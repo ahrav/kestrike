@@ -1038,3 +1038,32 @@ fn an_owner_takes_no_role_on_the_survey_that_sees_an_attempt_s_end() {
     let named_us = cell.now_us - TICK_US;
     assert!(named_us >= end_us + 2 * TICK_US + SETTLE_US, "{named_us}");
 }
+
+#[test]
+fn a_rejection_that_leaves_the_receipt_as_it_was_ends_the_attempt_for_the_next_attach_entry() {
+    use crate::failover::standbys::Census;
+    use crate::failover::zone_loop::plan::Step;
+    let (mut cell, lost, _) = barrier_due();
+    let third = free_host(&cell, &[]);
+    assert_eq!(turn(&mut cell).detaches.len(), 2);
+    cell.fixture.world.volume(lost.active, in_use());
+    let mut census = reconciler_client(cell.store());
+    let zone = super::super::super::super::super::observe::ZONE;
+    let read = census.read::<Census>(Key::Standbys(zone)).unwrap();
+    let moved = crate::failover::standbys::tests::rehosted(read.value(), shard(1), third);
+    census.replace(&read, moved.unwrap()).unwrap();
+    let left = receipt(&cell, 1);
+    rejects(cell.store().clone())();
+    assert_eq!(receipt(&cell, 1), left);
+    for pending in [true, false] {
+        let survey = cell.survey();
+        let due = survey.plan().steps.iter().any(|step| {
+            matches!(*step, Step::RecordAttach { shard: of, host, .. } if (of, host) == (shard(1), third))
+        });
+        assert!(due, "the entry is planned");
+        cell.actuate(&survey);
+        cell.after_actuate();
+        let written = cell.volume(1).live(third).is_some();
+        assert_eq!(written, !pending, "while the end is pending: {pending}");
+    }
+}

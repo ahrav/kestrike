@@ -29036,7 +29036,8 @@
         "failover::zone_loop::tests::replace::barrier::order::closure::withdrawal::an_owner_whose_instance_an_attempt_detached_takes_no_role_ahead_of_the_settle_behind_it",
         "failover::zone_loop::tests::replace::barrier::order::closure::withdrawal::a_designation_waits_where_the_receipt_moved_behind_the_survey_that_planned_it",
         "failover::zone_loop::tests::replace::barrier::order::closure::withdrawal::no_attach_entry_goes_out_on_the_survey_that_sees_an_attempt_s_end",
-        "failover::zone_loop::tests::replace::barrier::order::closure::withdrawal::an_owner_takes_no_role_on_the_survey_that_sees_an_attempt_s_end"
+        "failover::zone_loop::tests::replace::barrier::order::closure::withdrawal::an_owner_takes_no_role_on_the_survey_that_sees_an_attempt_s_end",
+        "failover::zone_loop::tests::replace::barrier::order::closure::withdrawal::a_rejection_that_leaves_the_receipt_as_it_was_ends_the_attempt_for_the_next_attach_entry"
       ],
       "controls": [
         {
