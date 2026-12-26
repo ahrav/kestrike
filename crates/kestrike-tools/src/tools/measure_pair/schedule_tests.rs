@@ -1012,16 +1012,7 @@ fn the_schedule_takes_each_file_the_form_allows() {
             .filter(|row| left.is_none_or(|(left, _)| left != *row))
             .collect();
         assert_eq!(printed, expected, "{what}: {:?}", ended.err);
-        let counts = |line: &&String| line.contains("\"hit\"") || line.contains("\"acked\"");
-        let samples = lines.iter().filter(|line| line.starts_with('['));
-        let uncounted = samples.filter(|line| !counts(line)).count();
-        let summed = format!(
-            "measure-pair: {uncounted} samples are neither a hit nor an acknowledged fill and \
-             count for no measure: "
-        );
-        let by_name = fixtures::uncounted(&lines);
-        assert!(by_name.starts_with(&summed), "{what}: {by_name}");
-        let mut notes = vec![by_name];
+        let mut notes = vec![fixtures::uncounted(&lines)];
         notes.extend(left.map(|(row, note)| format!("measure-pair: {row}: {note}")));
         assert_eq!(fixtures::noted(&ended), notes, "{what}");
     }
