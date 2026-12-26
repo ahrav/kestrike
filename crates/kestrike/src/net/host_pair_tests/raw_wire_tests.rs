@@ -1052,6 +1052,10 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Counted<D> {
         self.under.reclaim();
     }
 
+    fn paused(&self) -> bool {
+        self.under.paused()
+    }
+
     /// FLOW and PREPARED hold for every datagram an end hands over: the wire slot the transport reads is the
     /// raw header's slot, a header holds its exchange's fields, a place or a count only as a DATA datagram's or
     /// a receipt's, an answer's mark and its counts only as an answer's, and every other byte zero, and a

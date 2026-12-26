@@ -5447,6 +5447,10 @@ impl<'a> Datagrams<'a> for Panicking<'a> {
         self.0.reclaim();
     }
 
+    fn paused(&self) -> bool {
+        self.0.paused()
+    }
+
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         assert!(!self.1.get(), "the transport unwinds");
         self.0.send(batch)
