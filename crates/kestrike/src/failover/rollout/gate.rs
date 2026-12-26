@@ -4479,8 +4479,8 @@ type End = (Option<Host>, Option<[u8; 32]>);
 
 fn ends_read(
     release: Option<&Release>,
-    (host, taking): (Host, Option<[u8; 32]>),
-    (owner, other): End,
+    (taking_host, taking): (Host, Option<[u8; 32]>),
+    (other_host, other): End,
 ) -> Result<(), (Reason, Option<Detail>)> {
     #[cfg(test)]
     if super::tests::planted(super::tests::Plant::EndsUncompared) {
@@ -4496,12 +4496,12 @@ fn ends_read(
         let listed = release.and_then(|release| release.formats(&digest));
         listed.ok_or((Reason::Digest, Some(Detail::Digest { host, digest })))
     };
-    let (present, target) = (set(Some(host), taking)?, set(owner, other)?);
-    compatible(present, target).map_err(|refusal| {
-        let digest = taking;
+    let taking_set = set(Some(taking_host), taking)?;
+    let other_set = set(other_host, other)?;
+    compatible(taking_set, other_set).map_err(|refusal| {
         let detail = Detail::Incompatible {
-            host,
-            digest,
+            host: taking_host,
+            digest: taking,
             refusal,
         };
         (Reason::Incompatible, Some(detail))

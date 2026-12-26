@@ -10,12 +10,8 @@ fn builds() -> Vec<([u8; 32], FormatSet)> {
     let receipt = before.versions(Family::Receipt);
     let raised = receipt.reads.1 + 1;
     let with = |writes: (u32, u32)| {
-        let mut rows = Family::ALL.map(|family| before.versions(family));
-        rows[Family::Receipt.position()] = Versions {
-            reads: (receipt.reads.0, raised),
-            writes,
-        };
-        FormatSet::new(rows).unwrap()
+        let reads = (receipt.reads.0, raised);
+        super::gate::with_row(before, Family::Receipt, Versions { reads, writes })
     };
     let reader = with(receipt.writes);
     let writer = with((receipt.writes.0, raised));
@@ -303,6 +299,13 @@ fn roll_rows() -> Vec<RollRow> {
             restarted(),
         ),
         (
+            "onto the reader, from the build before the reader beside the writer",
+            READER,
+            [BEFORE, WRITER, WRITER],
+            each(held()),
+            held(),
+        ),
+        (
             "onto the writer, from the reader beside the build before the reader",
             WRITER,
             [READER, BEFORE, READER],
@@ -366,7 +369,7 @@ fn control_ends_uncompared_restarts_each_owner_that_the_two_ends_hold() {
             }
         }
     }
-    assert_eq!(expected.len(), 6);
+    assert_eq!(expected.len(), 9);
     assert_eq!(
         failures, expected,
         "a restart was admitted beside a standby whose build does not read what the owner host's build writes"
@@ -409,17 +412,55 @@ fn a_gate_that_holds_no_installed_wave_rolls_no_owner_until_a_start() {
 
 const RESTART_DELIVERY: &str =
     "a delivery of a restart beside a standby on the build before the reader";
+const RESTART_RETRY: &str = "a retry of a restart beside a standby on the build before the reader";
 const HANDOFF_DELIVERY: &str = "a delivery of a handoff onto another build under no release";
 const UNNAMED_DELIVERY: &str = "a delivery of a handoff onto a host that names no build";
 const RETRY: &str = "a retry of a handoff onto another build under no release";
-const UNNAMED: [&str; 4] = [
+const RESTORED: &str =
+    "a delivery of a handoff between two builds on a successor rebuilt from the action log alone";
+const REVERSE: &str =
+    "a handoff from the build before the reader onto the writer under a release onto the reader";
+const UNNAMED: [&str; 6] = [
     "a handoff under a release from a host that names no build",
     "a handoff under a release onto a host that names no build",
+    "a handoff under a release between two hosts that name no build",
     "a handoff under no release from a host that names no build",
     "a handoff under no release onto a host that names no build",
+    "a handoff under no release between two hosts that name no build",
 ];
 
-fn later_failures() -> Vec<&'static str> {
+type Held = (State, Option<Reason>, Vec<(u64, u32)>);
+type Failures = Vec<(&'static str, String)>;
+
+fn held_at(outcome: &TickOutcome) -> Held {
+    (outcome.state, outcome.reason, admitted_pairs(outcome))
+}
+
+fn judge<T: std::fmt::Debug + PartialEq>(
+    failures: &mut Failures,
+    name: &'static str,
+    got: T,
+    expected: T,
+) -> bool {
+    let matched = got == expected;
+    if !matched {
+        failures.push((name, format!("{got:?}")));
+    }
+    matched
+}
+
+fn restored(kind: Kind) -> (World, Gate, Action) {
+    let (mut world, mut gate) = settled(Some(READER));
+    built(&mut world, 3, Some(BEFORE));
+    let command = handoff(&world, 1, 0x74);
+    let outcome = gate.tick(&world.observation(), vec![command]);
+    let action = outcome.admitted[0];
+    let heir = succeeded(&gate, kind, world.now_us);
+    world.later(1);
+    (world, heir, action)
+}
+
+fn later_failures() -> Failures {
     let mut failures = Vec::new();
     let mut world = solo();
     for number in 2..=4 {
@@ -431,13 +472,32 @@ fn later_failures() -> Vec<&'static str> {
     world.later(1);
     assert_eq!(gate.deliverable(canary.id, &world.observation()), Ok(()));
     built(&mut world, 3, Some(BEFORE));
-    match gate.deliverable(canary.id, &world.observation()) {
-        Err(Reason::Incompatible) => {
-            built(&mut world, 3, Some(READER));
-            assert_eq!(gate.deliverable(canary.id, &world.observation()), Ok(()));
-        }
-        _ => failures.push(RESTART_DELIVERY),
+    let withheld = gate.deliverable(canary.id, &world.observation());
+    judge(
+        &mut failures,
+        RESTART_DELIVERY,
+        withheld,
+        Err(Reason::Incompatible),
+    );
+    built(&mut world, 3, Some(READER));
+    assert_eq!(gate.deliverable(canary.id, &world.observation()), Ok(()));
+    world.entry(1).exit = exit(canary.id, resumed());
+    let resumed_in_place = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(resumed_in_place.reason, Some(Reason::Resumed));
+    built(&mut world, 4, Some(BEFORE));
+    world.later(100);
+    let again = tick(&mut gate, &mut world, Vec::new());
+    let waiting = (State::Held, Some(Reason::Incompatible), Vec::new());
+    if judge(&mut failures, RESTART_RETRY, held_at(&again), waiting) {
+        let unreleased: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
+        assert_eq!(unreleased, [canary.id]);
+        built(&mut world, 4, Some(READER));
+        world.later(1);
+        let retried = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(admitted_pairs(&retried), [(1, 1)]);
+        assert_eq!(retried.admitted[0].retry, 1);
     }
+
     let (mut world, mut gate) = settled(None);
     let command = handoff(&world, 1, 0x72);
     let moved = tick(&mut gate, &mut world, vec![command]).admitted[0];
@@ -448,9 +508,8 @@ fn later_failures() -> Vec<&'static str> {
         (UNNAMED_DELIVERY, None, Reason::Stale),
     ] {
         built(&mut world, 3, build);
-        if gate.deliverable(moved.id, &world.observation()) != Err(refusal) {
-            failures.push(name);
-        }
+        let withheld = gate.deliverable(moved.id, &world.observation());
+        judge(&mut failures, name, withheld, Err(refusal));
         built(&mut world, 3, Some(READER));
         assert_eq!(gate.deliverable(moved.id, &world.observation()), Ok(()));
     }
@@ -459,28 +518,50 @@ fn later_failures() -> Vec<&'static str> {
     assert_eq!(resumed_in_place.reason, Some(Reason::Resumed));
     built(&mut world, 3, Some(BEFORE));
     world.later(100);
-    let held = tick(&mut gate, &mut world, Vec::new());
-    match (held.state, held.reason, held.admitted.len()) {
-        (State::Held, Some(Reason::Digest), 0) => {
-            built(&mut world, 3, Some(READER));
-            world.later(1);
-            let retried = tick(&mut gate, &mut world, Vec::new());
-            assert_eq!(admitted_pairs(&retried), [(1, 1)]);
-        }
-        _ => failures.push(RETRY),
+    let again = tick(&mut gate, &mut world, Vec::new());
+    let waiting = (State::Held, Some(Reason::Digest), Vec::new());
+    if judge(&mut failures, RETRY, held_at(&again), waiting) {
+        built(&mut world, 3, Some(READER));
+        world.later(1);
+        let retried = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(admitted_pairs(&retried), [(1, 1)]);
     }
+
+    let (mut world, gate, action) = restored(Kind::Log);
+    let withheld = gate.deliverable(action.id, &world.observation());
+    judge(&mut failures, RESTORED, withheld, Err(Reason::Digest));
+
+    let (mut world, mut gate) = settled(Some(READER));
+    built(&mut world, 1, Some(BEFORE));
+    built(&mut world, 3, Some(WRITER));
+    let command = handoff(&world, 1, 0x75);
+    let outcome = tick(&mut gate, &mut world, vec![command]);
+    let detail = Detail::Incompatible {
+        host: host(3),
+        digest: WRITER,
+        refusal: FormatRefusal::TargetReads(Family::Receipt),
+    };
+    let refused = Verdict::Refused(Reason::Incompatible, Some(detail));
+    judge(&mut failures, REVERSE, verdict(&outcome), refused);
+
     let mut names = UNNAMED.into_iter();
+    let unnamed: [&[u64]; 3] = [&[1], &[3], &[1, 3]];
     for target in [Some(READER), None] {
         let (world, gate) = settled(target);
-        for end in [1, 3] {
+        for ends in unnamed {
             let (mut world, mut gate) = (world.clone(), gate.clone());
-            built(&mut world, end, None);
+            for &end in ends {
+                built(&mut world, end, None);
+            }
             let command = handoff(&world, 1, 0x73);
             let outcome = tick(&mut gate, &mut world, vec![command]);
-            let name = names.next().unwrap();
-            if verdict(&outcome) != Verdict::Refused(Reason::Stale, None) {
-                failures.push(name);
-            }
+            let stale = Verdict::Refused(Reason::Stale, None);
+            judge(
+                &mut failures,
+                names.next().unwrap(),
+                verdict(&outcome),
+                stale,
+            );
         }
     }
     failures
@@ -490,7 +571,7 @@ fn later_failures() -> Vec<&'static str> {
 fn a_delivery_a_retry_and_an_end_that_names_no_build_are_judged_by_the_two_ends() {
     assert_eq!(
         later_failures(),
-        Vec::<&str>::new(),
+        Failures::new(),
         "the delivery check and the retry compare the two ends as the admission does, and an end that names no build reads stale"
     );
 }
@@ -498,19 +579,100 @@ fn a_delivery_a_retry_and_an_end_that_names_no_build_are_judged_by_the_two_ends(
 #[test]
 fn control_ends_uncompared_delivers_retries_and_admits_past_the_two_ends() {
     let failures = with_plant(Plant::EndsUncompared, later_failures);
-    let [from, onto, bare_from, bare_onto] = UNNAMED;
-    let expected = [
-        RESTART_DELIVERY,
-        HANDOFF_DELIVERY,
-        UNNAMED_DELIVERY,
-        RETRY,
-        from,
-        onto,
-        bare_from,
-        bare_onto,
+    let ok = format!("{:?}", Ok::<(), Reason>(()));
+    let retried = format!(
+        "{:?}",
+        (State::Admitting, None::<Reason>, vec![(1u64, 1u32)])
+    );
+    let admitted = format!("{:?}", Verdict::Admitted);
+    let mut expected = vec![
+        (RESTART_DELIVERY, ok.clone()),
+        (RESTART_RETRY, retried.clone()),
+        (HANDOFF_DELIVERY, ok.clone()),
+        (UNNAMED_DELIVERY, ok.clone()),
+        (RETRY, retried),
+        (RESTORED, ok),
+        (REVERSE, admitted.clone()),
     ];
+    expected.extend(UNNAMED.map(|name| (name, admitted.clone())));
     assert_eq!(
         failures, expected,
         "a request was delivered, a retry admitted or a handoff admitted past the comparison of its two ends"
     );
+}
+
+#[test]
+fn a_handoff_admitted_between_two_builds_is_withheld_by_a_successor_rebuilt_from_the_log_alone_and_holds_its_first_start_busy()
+ {
+    let ids = |gate: &Gate| -> Vec<ExitOperation> { gate.unreleased().map(|row| row.id).collect() };
+    for kind in [Kind::Live, Kind::Record] {
+        let (mut world, gate, action) = restored(kind);
+        assert_eq!(
+            gate.deliverable(action.id, &world.observation()),
+            Ok(()),
+            "{kind:?}: the gate holds the release that lists both builds"
+        );
+        assert_eq!(ids(&gate), [action.id], "{kind:?}");
+    }
+    let (mut world, mut gate, action) = restored(Kind::Log);
+    assert_eq!(
+        gate.deliverable(action.id, &world.observation()),
+        Err(Reason::Digest),
+        "a gate rebuilt from the action log alone holds no format set for either build"
+    );
+    let (mut alike, same) = (world.clone(), gate.clone());
+    built(&mut alike, 3, Some(READER));
+    assert_eq!(
+        same.deliverable(action.id, &alike.observation()),
+        Ok(()),
+        "one build at both ends"
+    );
+    let first = tick(&mut gate, &mut world, vec![start(A, onto(READER))]);
+    assert_eq!(
+        first.decisions,
+        [Decision::Refused(Reason::Busy)],
+        "the withheld transfer is unreleased, so the first start of a release that lists both builds reads busy"
+    );
+    assert_eq!(ids(&gate), [action.id]);
+    world.later(1);
+    world.entry(1).exit = exit(action.id, resumed());
+    let resumed_in_place = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(resumed_in_place.reason, Some(Reason::Resumed));
+    world.later(100);
+    let again = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        held_at(&again),
+        (State::Held, Some(Reason::Digest), Vec::new()),
+        "the retry of the resumed transfer is held as its delivery is"
+    );
+    assert_eq!(ids(&gate), [action.id]);
+    world.later(1);
+    let commands = vec![Command::Abandon { id: action.id }, start(A, onto(READER))];
+    let ended = tick(&mut gate, &mut world, commands);
+    assert_eq!(
+        ended.decisions,
+        [Decision::Accepted, Decision::Accepted],
+        "behind the abandon of the withheld transfer the start installs"
+    );
+}
+
+#[test]
+fn a_handoff_refused_for_a_stored_format_carries_no_detail_of_its_two_ends() {
+    use crate::storage::store_tests::ending_at;
+    const NARROW_END: u64 = 0xFFFF_FFFF;
+    let (mut world, gate) = settled(None);
+    built(&mut world, 3, Some(BEFORE));
+    let mut wide = world.clone();
+    let record = wide.records.get_mut(&shard(1)).unwrap();
+    *record = ending_at(*record, NARROW_END + 1);
+    let command = handoff(&wide, 1, 0x76);
+    let outcome = tick(&mut gate.clone(), &mut wide, vec![command]);
+    assert_eq!(
+        verdict(&outcome),
+        Verdict::Refused(Reason::Incompatible, None),
+        "the stored format refuses first, and the two ends would read digest"
+    );
+    let command = handoff(&world, 1, 0x76);
+    let outcome = tick(&mut gate.clone(), &mut world, vec![command]);
+    assert_eq!(verdict(&outcome), unlisted());
 }

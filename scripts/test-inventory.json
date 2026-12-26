@@ -1494,6 +1494,8 @@
             "failover::rollout::tests::ends::a_roll_onto_the_writer_is_held_by_its_standby_s_build_where_the_install_s_format_check_is_unread",
             "failover::rollout::tests::ends::a_gate_that_holds_no_installed_wave_rolls_no_owner_until_a_start",
             "failover::rollout::tests::ends::a_delivery_a_retry_and_an_end_that_names_no_build_are_judged_by_the_two_ends",
+            "failover::rollout::tests::ends::a_handoff_admitted_between_two_builds_is_withheld_by_a_successor_rebuilt_from_the_log_alone_and_holds_its_first_start_busy",
+            "failover::rollout::tests::ends::a_handoff_refused_for_a_stored_format_carries_no_detail_of_its_two_ends",
             "failover::rollout::tests::ends::control_ends_uncompared_admits_each_handoff_that_the_two_ends_refuse",
             "failover::rollout::tests::ends::control_ends_uncompared_restarts_each_owner_that_the_two_ends_hold",
             "failover::rollout::tests::ends::control_ends_uncompared_delivers_retries_and_admits_past_the_two_ends",

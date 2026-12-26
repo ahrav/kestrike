@@ -736,7 +736,7 @@ fn sent(command: Make, sets: [FormatSet; 2], third: Option<FormatSet>, halt: boo
 }
 
 /// `set` with `versions` as the row of `family`.
-fn with_row(set: FormatSet, family: Family, versions: Versions) -> FormatSet {
+pub(super) fn with_row(set: FormatSet, family: Family, versions: Versions) -> FormatSet {
     let mut rows = Family::ALL.map(|at| set.versions(at));
     rows[family.position()] = versions;
     FormatSet::new(rows).unwrap()
@@ -2147,8 +2147,6 @@ fn an_unreadable_listing_of_an_omitted_shard_s_volume_counts_as_the_standby_s_at
     );
 }
 
-/// Host 2's report is stale and still lists shard 6's volume. The wave holds `Stale` on host 2's unknown build,
-/// and the transfer, which reads no build, reaches the listing.
 #[test]
 fn a_stale_report_still_names_an_omitted_shard_s_volume() {
     let stale: Spoil = |world| world.hosts.get_mut(&host(2)).unwrap().fresh = false;

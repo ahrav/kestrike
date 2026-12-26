@@ -421,15 +421,25 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
 - The gate compares the builds at the two ends of a restart (`ends_read` in `failover/rollout/gate.rs`). For
   each shard the restart's host owns, it takes the `build.digest` in the fresh report of the shard's standby and
   compares it with the `build.digest` in the fresh report of the restart's host, and with the restart's target
-  digest. Two equal digests pass. Two digests that differ pass where the installed release's format list holds
-  one set for each and the two sets each read every version the other writes; where the list holds no one set
-  for one of them the candidate reads `digest`, where the two sets fail it reads `incompatible`, and where a
-  compared report names no build it reads `stale`. So under a release onto a build that reads a format and
-  does not write it, the gate restarts no host that still runs a build that writes that format while the standby
-  of one of its shards runs a build that does not read it: the wave reads `Held` with `incompatible` at that
-  host, the host keeps its build and its shards keep serving, until that standby's host reports a build that
-  reads the format. The comparison holds at the admission, at a retry and at the delivery. A `Handoff` compares
-  its own two ends by the same rule, with no release installed as well ([RB-handoff](RB-handoff.md) step 2).
+  digest. Each digest names the build that sealed its report, as for the write range above. Two equal digests
+  pass. Two digests that differ pass where the installed release's format list holds one set for each and the
+  two sets each read every version the other writes. Where the two sets fail, the gate refuses the candidate,
+  the retry or the delivery `incompatible`, and where a compared report names no build, `stale`. A build for
+  which the list holds no one set halts the wave `digest` through the zone's build input first (step 5). So
+  under a release onto a build that reads a format and does not write it, the gate restarts no host that still
+  runs a build that writes that format while the standby of one of its shards runs a build that does not read
+  it, and no host on the build that does not read it while the standby of one of its shards runs the writer. The
+  refused host keeps its build and its shards keep serving. The zone reads `Held` with `incompatible` only where
+  the wave admits no other candidate and this refusal is the first one it read; the pair names no host and no
+  cause, and a withheld delivery can read `Verifying` with no reason until the progress bound. The installed
+  wave restarts no host of a later color, so where the standby's host is of a later color the hold does not
+  clear by waiting. Read the `build.digest` of each host of the color and of each standby of its shards, record
+  them with each shard's stored format, since the write-range causes above read `incompatible` as well, and
+  escalate to `{escalation_owner}`. A release of another id whose color order restarts the standby's color first
+  is a way on only where that color's hosts pass the same comparison: two hosts that stand by for each other,
+  one on the writer and one on the build that does not read its format, are held under every order. A `Handoff`
+  compares its own two ends by the same rule, with no release installed as well
+  ([RB-handoff](RB-handoff.md) step 2).
 - A restart that stays unreleased holds the gate. The gate reads no evidence for a restart whose delivery it
   refuses or whose owner parked, so that restart stays unreleased: the gate refuses the `Start` or `Rollback`
   of every other release `busy` while it stands, and past the progress bound it halts `progress-unverified`.
@@ -1159,7 +1169,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `HostMoved` of each standing move (step 3); where the controller cannot send it, as for a move that a
   successor's rebuild restored, record the hosts under a move and escalate to `{escalation_owner}`. The store's own input holds ahead of that rule, so a failed read, or a record read absent under a census slot, beside a standing move is the first cause and the move a second one: the `HostMoved` then clears nothing until the store's reads answer. The gate publishes that `store` where the first retry or the first candidate it reads is refused `store` or waits, and where it holds an unreleased action whose delivery that rule alone withholds; a first retry or candidate whose own refusal holds the zone keeps its reason in front, `no-standby` for one. Whenever a wave admits nothing, read `Gate::host_moves`, whatever reason stands. The hold stops no progress bound: an unreleased action it withholds halts the gate `progress-unverified` past `{wave_progress_us}` from its admission (step 5), and that halt outlasts the `HostMoved`. A `no-standby` for a
   host that owns a shard of `Instance` or `Attached` reach has no input that clears: step 1's Deviation names
-  the act. `inventory` on a restart or a retry has four causes (`Gate::check`). One: a fresh report of the
+  the act. `incompatible` as a hold is a refused candidate or retry: a shard's stored format against a
+  write range, or the builds at the two ends of a restart or of a resumed handoff's retry (What the code does).
+  `digest` as a hold is a resumed handoff's retry between two hosts on two builds on a gate that holds no release
+  ([RB-handoff](RB-handoff.md) step 3). Neither clears by waiting while those builds stand: record the digests
+  and escalate to `{escalation_owner}`. Step 5's entries for `digest` and `incompatible` are the halt's. `inventory` on a restart or a retry has four causes (`Gate::check`). One: a fresh report of the
   candidate's host, or of a handoff's target, lists a volume of a shard the directory omits whose
   `entries.volume_state` reads neither `retired` nor `deleted`, an unread state included, so the gate cannot read
   whether that shard's owner or standby is in flight. Two: such a volume is named, and the zone's volume listing
