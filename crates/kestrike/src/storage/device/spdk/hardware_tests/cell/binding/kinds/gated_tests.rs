@@ -20,7 +20,7 @@ use super::super::super::owner::FORM;
 use super::super::super::owner_tests::Scratch;
 use super::super::super::state;
 use super::super::super::units::{Live, Stopped, Units, system_tool, unit_name};
-use super::super::{Binder, Host, spawn_quiet, spawned};
+use super::super::{Binder, Host, spawn_quiet};
 use super::gated::{
     ByRecord, Lined, Mained, Noted, OWNER_CASE, PROCESS, Process, by_kill, main_of, prepare_by,
     recording, started_at, wait_status,
@@ -48,7 +48,8 @@ impl Sleeper {
             .stdin(Stdio::null())
             .stdout(Stdio::null());
         let mut quiet = spawn_quiet();
-        let child = spawned(&mut quiet, command.stdout(Stdio::null())).expect("a sleeping child");
+        let child = super::super::spawned(&mut quiet, command.stdout(Stdio::null()));
+        let child = child.expect("a sleeping child");
         Self(child)
     }
 
@@ -271,7 +272,8 @@ fn an_owner_that_ended_by_itself_takes_no_signal_and_no_kill_is_printed() {
     let mut command = system_tool("sh").expect("the shell");
     let command = command.args(["-c", "kill -ABRT $$"]).stdin(Stdio::null());
     let mut quiet = spawn_quiet();
-    let child = spawned(&mut quiet, command.stdout(Stdio::null())).expect("an aborting child");
+    let child = super::super::spawned(&mut quiet, command.stdout(Stdio::null()));
+    let child = child.expect("an aborting child");
     drop(quiet);
     let mut owner = Sleeper(child);
     let pid = owner.0.id();
