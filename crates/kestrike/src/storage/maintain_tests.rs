@@ -3559,3 +3559,43 @@ fn a_two_unit_publication_beside_one_unit_expired_residents_evicts_no_living_one
         drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
     }
 }
+
+#[test]
+fn an_index_ask_ends_at_its_first_removal_and_the_next_refusal_asks_again() {
+    use super::publication_tests::reserved;
+    use super::writable::FillReserveError;
+    const SECOND: u64 = 1_000_000_000;
+    let fills = [2usize];
+    let index = IndexConfig {
+        fills: &fills,
+        ..index_config(&[2], (1, 1), 1)
+    };
+    let mut volume = crate::storage::test_volume(UNITS * crate::storage::IO_UNIT, SLOTS);
+    volume.maintenance = Some(watermarks(2, 1));
+    let config = StorageConfig {
+        lease_limit: 64,
+        volume,
+        ..storage_config(SLOTS)
+    };
+    let validated = config.validate().unwrap();
+    let index = index.validate(&validated).unwrap();
+    let placement = PlacementConfig { control_home: 0 };
+    let storage =
+        Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(PAGE))
+            .unwrap();
+    storage.platform.ticks(&[Some(1)]);
+    for n in [1, 2] {
+        super::lookup_tests::publish(&storage, key(n), 10 * SECOND, &[n; 100]);
+    }
+    storage.platform.ticks(&[Some(10 * SECOND)]);
+    assert_eq!(settle(&storage), (0, 0));
+    for (n, standing) in [(3, 1), (4, 0)] {
+        assert_eq!(
+            reserved(&storage, &key(n), &[n; 20]).err(),
+            Some(FillReserveError::IndexFull)
+        );
+        assert_eq!(settle(&storage), (1, 0), "key {n}");
+        assert_eq!(storage.expired_in_place(), Some(standing), "key {n}");
+        super::lookup_tests::publish(&storage, key(n), u64::MAX, &[n; 100]);
+    }
+}

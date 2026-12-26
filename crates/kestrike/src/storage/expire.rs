@@ -175,6 +175,11 @@ impl<P: Platform> Storage<P> {
             self.prefetch_bucket(fingerprint, true);
         }
         report.commit = framed.commit;
+        // A committed removal returned an index entry and ends the owed
+        // pass. The fill's next `IndexFull` refusal asks for a new one.
+        if owed != 0 && matches!(framed.commit, Some(Commit::Evicted { .. })) {
+            live.pay_sweep(owed, owed);
+        }
         report.stale_marks = framed.stale_marks;
         report.mark_pending = framed.mark_pending;
         Ok(report)
