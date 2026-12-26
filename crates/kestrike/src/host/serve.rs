@@ -16,10 +16,9 @@
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
 //!   withdrew with one or the volume shows another build's format to a tenure of shared reach. When the bootstrap
-//!   or the replay ends short of `Live`, a withdrawal that requested a flip yields [`Exit::Retire`] at its target, a
-//!   volume of another build's format yields the exit STORED-FORMAT-RETIRES gives it, and every other outcome
-//!   yields [`Exit::Held`] at the tenure's `(g, owner, E)`. A refused setup step yields [`Exit::Fault`], and a turn
-//!   that unwinds yields [`Rerun::Unwound`].
+//!   or the replay ends short of `Live`, a withdrawal that requested a flip yields [`Exit::Retire`] at its target,
+//!   and a volume of another build's format yields the exit STORED-FORMAT-RETIRES gives it. A refused setup step
+//!   yields [`Exit::Fault`], and a turn that unwinds yields [`Rerun::Unwound`].
 //! - HELD-LOAD: a bring-up that ends [`Exit::Held`] over a warm load that ended refused returns the owner, which
 //!   holds the refusal, the retention account and the read count. [`bring_up`] reads them
 //!   ([`Unbrought::refused_load`]). For a refused warm load with `Exit::Held`, [`bring_up`] builds the final status
@@ -315,7 +314,6 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 ///   with [`SINGLE_REACH_FOREIGN`];
 /// - `MetadataOutcome::ForeignFormat` under any other standing authority parks as [`Exit::Retire`] at the tenure's
 ///   `(g, owner, E)` (STORED-FORMAT-RETIRES);
-/// - every other end is [`Exit::Held`] at that tenure.
 ///
 /// When `records` is `None` and `owner.window_basis()` is `Some(Basis::Record)`, `turn_up` returns
 /// `Rising::Short(Exit::Fault(NO_STORE_HANDLE.to_owned()))` before calling `owner.poll(now)`.
