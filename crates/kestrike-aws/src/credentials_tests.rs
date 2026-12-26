@@ -283,6 +283,28 @@ fn a_role_inside_the_margin_refreshes_once_per_spacing() {
 }
 
 #[test]
+fn a_call_with_no_time_left_starts_no_spacing_interval() {
+    let server = metadata(Arc::new(Mutex::new(Credentials::Serve {
+        key: "AKIDFRESH",
+        expiry: origin() + 60 * MINUTE,
+    })));
+    let clock = Manual::at(origin());
+    let held = crate::sign::Keys {
+        access_key_id: "AKIDHELD".to_owned(),
+        secret_access_key: "held-secret".to_owned(),
+        session_token: None,
+    };
+    let mut role = Role::holding(held, origin() + 5 * MINUTE, server.address);
+    let (keys, _) = role.keys(&clock, Instant::now()).unwrap();
+    assert_eq!(keys.access_key_id, "AKIDHELD");
+    assert_eq!(server.served.requests(), 0);
+    let later = Instant::now() + Duration::from_secs(5);
+    let (keys, _) = role.keys(&clock, later).unwrap();
+    assert_eq!(server.served.requests(), 3);
+    assert_eq!(keys.access_key_id, "AKIDFRESH");
+}
+
+#[test]
 fn each_call_refreshes_at_most_once() {
     let mut rig = Rig::new("AKIDSHORT", origin() + 12 * MINUTE, Duration::from_secs(1));
     rig.client.send(&call()).unwrap();

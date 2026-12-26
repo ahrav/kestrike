@@ -227,9 +227,11 @@ neither shows that those bytes are the ones the executor met. The recorded
 digests cover the runbook, the parts of this README it links with the sources
 they cite, and each action's source. The other files of the comparison stand
 outside them: a later change of a script, a unit file, a data file or a
-delegated runbook moves no digest and reads no entry `STALE`, so a new
-rehearsal follows such a change by the recorder's word alone. The entry then
-takes these members:
+delegated runbook moves no digest of the entry that delegates to it, and that
+entry reads no `STALE` for the change, so a new rehearsal of it follows such a
+change by the recorder's word alone. A delegated runbook is the file of its own entry, and a
+change of it reads that entry `STALE` where the entry holds a recorded digest.
+The entry of a recorded rehearsal then takes these members:
 
 - `status` reads `VERIFIED`, or `VERIFIED WITH LIMITATIONS` with each limit as
   a text of `limitations`. `VERIFIED` keeps `limitations` empty. A rehearsal
@@ -274,10 +276,13 @@ stands outside the fenced blocks and comments `check`'s scan of the page
 reads. `check` also reads every line of the page as raw text, inside a fence,
 a comment, a quote and a list as well. A line that holds a run of `#` and then
 the word `step` in any case, with no letter and no digit between them, looks
-like a step heading. A run of one or two `#` needs at least one character
-between it and the word, so a link to a `#step-` anchor is no such line. A
-heading whose anchor opens with `step-` looks like a step heading too, so
-markup inside the word does not hide it. Each such line is a step heading the
+like a step heading. A run of one or two `#` needs, directly behind it, a character that is no `#`,
+no letter and no digit, so a link to a `#step-` anchor is no such line. A
+heading whose anchor is `step` or opens with `step-`, its `_` left out, looks like a step heading too, so
+markup inside the word does not hide it. `check` reads such a heading behind quote and list
+markers and on a line that its scan places in a fence or a comment, and it reads so the first line
+of a paragraph directly above a line of `=` or `-`, with each line of that paragraph that opens a
+list item or a deeper quote. It reads each line with its character references decoded as well. Each such line is a step heading the
 rule counts, or `check` refuses the plain `VERIFIED` entry and names the first
 such line by its number and its text. So a step written behind a quote or list
 marker, under emphasis marks, in lower case, with a label of no digit, under
@@ -507,20 +512,47 @@ status and the alarm rows read the same values as kebab-case labels
 (`store-unavailable`, `halted`, `progress-unverified`, `blocked`). A runbook
 names a value in the form of the field it reads.
 
-Read the unit's state and its journal ahead of the reads below, as
+A document counts, and is read, only where the run that is read has
+published. Read the unit's state and its journal ahead of the reads below, as
 [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
-does. Where the unit's last run exited 2, 4 or 126 and no status line of a later
-run stands behind that exit, make no read of `status.json` or of any other
-name in `{state_dir}`, whatever the program's line ahead of that exit reads,
-and go by
+does, and take the proof of a publish from the journal of the invocation
+that is read, the `InvocationID` that `systemctl show` prints for the unit:
+
+```sh
+journalctl -o cat _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep -m 1 '^tick=[0-9][0-9]* zone='
+```
+
+The match takes a status line by its opening words: `tick=`, the tick's
+number, a space and `zone=`. A run prints a status line behind each publish
+and nowhere else
+([the reconciler guide](../../agents/reconciler.md#status-output)), and a
+publish replaces the name `status.json` by the rename of a file the run
+created. A build ahead of this one prints an unknown member's name of a
+refused configuration file as the file spells it, line feeds included, so
+its run that exits 2 can leave a line with those opening words: where the
+invocation that is read ended by exit 2, the match is no proof and no
+document is read. Where the match prints no line, that run has published nothing, and
+the name holds what stood there before the run: an earlier run's document,
+or a file that no run published. Make no read of `status.json` or of any
+other name in `{state_dir}` then, whatever the program's line in the journal
+reads. The one condition covers a run that ended ahead of its first publish
+by exit 1, 2, 4 or 126 or by a signal, a unit whose reply prints no
+`InvocationID`, and a running unit ahead of its first status line, whose
+first document the reading step waits for inside its own timeout. For a run
+that ended, go by
 [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service),
 whose reads of `{state_dir}` for the exit print no content of a file.
-The reads below follow a symbolic link, and a directory file that stands at
-the name `status.json`, or that a link there names, holds the keys of every
-listed host. `init` and `run` refuse such an input by a line of their own
-only where the load passed every earlier check and the state directory
-opened: a start that exits 2 on an earlier check, 4 on the state
-directory, or 126 on the CPU check, finished no comparison and prints no line on it. The comparison
+
+The reads below open the name `status.json` without following a symbolic
+link. At a link there, `dd` prints
+`failed to open '<path>': Too many levels of symbolic links` on standard
+error and exits 1, `jq` prints nothing, and no document was read: escalate
+to `{escalation_owner}` with that line. A directory file that such a link
+names holds the keys of every listed host, and `init` and `run` refuse an
+input that stands in the state directory by a line of their own only where
+the load passed every earlier check and the state directory opened: a start
+that exits 2 on an earlier check, 4 on the state directory, or 126 on the
+CPU check, finished no comparison and prints no line on it. The comparison
 resolves a link at each name the service writes, so a start that made it
 refuses a link at `status.json` that leads to an input. A link placed
 while the unit stands stopped is compared by no start until the next one.
@@ -529,10 +561,10 @@ below choose what a read prints and bound no access: the sudo rule allows
 the file whole.
 
 ```sh
-sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq .
-sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '.shards[] | select(.shard == <shard>)'
-sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '{format, zone, tick, observed_at_us, blocked: [.shards[] | select(.class == "Blocked")]}'
-sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '{format, zone, tick, observed_at_us, part}'
+sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq .
+sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '.shards[] | select(.shard == <shard>)'
+sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, zone, tick, observed_at_us, blocked: [.shards[] | select(.class == "Blocked")]}'
+sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq '{format, zone, tick, observed_at_us, part}'
 journalctl -u kestrike-reconciler --since '{since}'
 ```
 
@@ -551,7 +583,7 @@ the same in every time zone, and records it beside its time in UTC. In a `jq` fi
 `stat -c %Z` or of `systemctl show --timestamp=unix`. This paragraph is the home of that recipe: a step names
 it and gives the reading it applies to.
 
-The read role's one sudo rule allows exactly `/usr/bin/cat -- {state_dir}/status.json`
+The read role's one sudo rule allows exactly `/usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none`
 as `{reconciler_user}`; the directory file, the status key file and `watermark`
 stay unreadable to it. Judge liveness by whether new documents keep arriving:
 `status.json` stays after the service stops, and after a tick whose publish
@@ -936,9 +968,13 @@ the requester, `{runbook_owner}`, the `{escalation_*}` contacts), places
 (`{reconciler_host}`, `{state_dir}`, `{config}`, `{directory_file}`,
 `{region}`, `{zone_name}`, `{store_table}`, `{evidence_store}`), access
 (`{store_read_role}` and `{ec2_read_role}`, used through the AWS CLI profiles
-`{store_read_profile}` and `{ec2_read_profile}`, and `{directory_lock}`, a
+`{store_read_profile}` and `{ec2_read_profile}`, `{directory_lock}`, a
 lock file the operator file names for one zone's directory file, which an
-edit takes with `flock --nonblock`), tools (`{report_viewer}`) and
+edit takes with `flock --nonblock`, and `{hold_file}`, a file the operator
+file names on each reconciler host for the unit `kestrike-reconciler` of
+that host, which is the lock and the record of the unit's holds as
+[RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
+states them), tools (`{report_viewer}`) and
 the waits, wave values and controller commands each runbook names. A read step
 runs under a read-only role. A runbook that needs a value the operator file
 does not hold stops at that step. For each role slot of RB-activation's step
@@ -963,6 +999,29 @@ Three rules hold for every runbook:
   a link in any component, and the deployed unit adds no mount of its own over either path.
   `run.directory` of `status.json` is text: it names
   to the operator the file that the unit rereads only under this rule.
+
+`{hold_file}` stands on a local file system that survives a boot, outside
+every directory that a cleaner empties, in a directory that root alone can
+write, and root alone writes the file. The operator provisions it once on
+each reconciler host, as root, ahead of the unit's first start on that host,
+and on a host that takes a zone over ahead of the takeover's first act on
+the former host:
+`( set -o noclobber && printf '%s\n' 'holds kestrike-reconciler v1' > {hold_file} ) && sync {hold_file} && sync "$(dirname {hold_file})"`.
+The `noclobber` option makes the write fail over a file that exists, and the
+two `sync` commands write out the file and its directory entry, which holds
+across a power cut on a file system that honors them. A new unit starts
+behind those three exits of 0. On a host whose unit ran before the file
+existed, the provisioning carries each hold, of step R1 and of a takeover,
+that the evidence of earlier runs shows standing: the one `printf` of the provisioning command
+takes, behind the first line, one `hold` line for each as a further
+argument, the first with the unit's recorded state ahead of the holds and a
+takeover's under a `<run>` word that opens with `to:<host>:` and names the
+host the zone went to, so
+that the file never stands with its first line alone on such a host.
+Where that evidence does not show which holds stand, and where a provisioned
+file is lost, the file stays absent, which stands as a hold, and the
+escalation contact of the runbook that reads it decides the lines of a new
+file and records them. No runbook step writes the first line.
 
 ## Evidence
 
@@ -992,7 +1051,7 @@ exec 9>>{directory_lock} && flock --nonblock 9 && echo locked
 # 2. The target proof's readings. Go on only where the proof below holds and both zones read the same; for a unit stopped on exit 2 over a directory file that fails a check, run the first command alone, which reads no status.json, and go on where the approver's check of RB-control-plane step 3 stands in the proof's place.
 sudo -u {reconciler_user} jq '(.zone, .version) | if type == "number" then . else "not a number" end' -- {directory_file}
 systemctl show -p ActiveState -p InvocationID kestrike-reconciler &&
-  sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.format, .zone, .tick, (.run | tojson), (.directory_read | tojson), (.observed_at_us / 1000000 | floor, todate)' &&
+  sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -r '.format, .zone, .tick, (.run | tojson), (.directory_read | tojson), (.observed_at_us / 1000000 | floor, todate)' &&
   systemctl show -p ActiveState -p InvocationID kestrike-reconciler
 # 3. The executable's usage, then the candidate, a new name of mode 0600. Go on only where this prints 1 and then "prepared".
 /usr/local/bin/kestrike-reconciler --help | grep -c '^ *kestrike-reconciler install ' &&
@@ -1012,7 +1071,7 @@ echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$
 echo "unknown command lines $(grep -c '^kestrike-reconciler: unknown command ' -- "$refusal") expected lines $(grep -c '^kestrike-reconciler: expected ' -- "$refusal")"
 date -u +%s
 systemctl show -p ActiveState -p InvocationID kestrike-reconciler &&
-  sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.tick, .run.invocation'
+  sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow status=none | jq -r '.tick, .run.invocation'
 # 6. The release, behind the expected result, its timeout or a stop.
 exec 9>&-
 ```

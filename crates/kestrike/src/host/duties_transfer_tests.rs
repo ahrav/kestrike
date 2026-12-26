@@ -3744,7 +3744,7 @@ fn designate_through_the_reconciler(
             crate::storage::store_tests::target_now(store, shard),
             &roomy(host),
             |_| None,
-            |h| h != host,
+            |_, h| h != host,
         )
         .expect("the census reserves the slot");
     let active = record_of(store).active;
@@ -4015,7 +4015,14 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
         let mut reclaim = Reconciler::new(crate::storage::store_tests::client(&store));
         assert_eq!(
             reclaim
-                .detachable(Zone(1), &record_of(&store), volume.volume, c_host(), &[])
+                .detachable(
+                    Zone(1),
+                    &record_of(&store),
+                    volume.volume,
+                    c_host(),
+                    &[],
+                    &[]
+                )
                 .map(drop),
             Err(ReconcileError::Conflict),
             "{label}"

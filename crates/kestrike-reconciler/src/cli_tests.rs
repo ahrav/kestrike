@@ -212,3 +212,41 @@ fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_onc
     }
     assert!(install(&short).is_ok());
 }
+
+#[test]
+fn an_argument_that_holds_a_control_character_is_refused_and_not_printed() {
+    let forged = "/etc/kestrike\ntick=1 zone=1 /config.json";
+    let digest = "ab".repeat(32);
+    let lines = [
+        vec!["run", "--config", forged],
+        vec!["init", "--config", "/etc/kestrike\u{1b}[2K/config.json"],
+        vec!["check", "--config", "/etc/c.json", "--candidate", forged],
+        vec![
+            "check",
+            "--config",
+            "/etc/c.json",
+            "--candidate",
+            "/etc/d.json",
+            "--prior",
+            forged,
+        ],
+        vec![
+            "install",
+            "--config",
+            "/etc/c.json",
+            "--candidate",
+            "/etc/d.json",
+            "--sha256",
+            digest.as_str(),
+            "--lock",
+            forged,
+            "--directory",
+            "/etc/directory.json",
+        ],
+    ];
+    for line in lines {
+        let args: Vec<String> = line.iter().map(|word| (*word).to_owned()).collect();
+        let refused = parse(&args).expect_err("the command line is refused");
+        assert_eq!(refused, "an argument holds a control character", "{line:?}");
+    }
+}
