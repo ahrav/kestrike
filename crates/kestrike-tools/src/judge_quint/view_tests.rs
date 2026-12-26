@@ -106,9 +106,12 @@ fn the_native_view_matches_recorded_commands_inputs_constants_and_verdicts() {
             })
             .collect();
         assert_eq!(Value::Array(inputs), *row.get("inputs").unwrap(), "{name}");
+        let (member, stated) = view.stated(case).unwrap();
+        let recorded = row.get(member);
+        let recorded = recorded.unwrap_or_else(|| panic!("{name}: the row holds no {member}"));
         assert_eq!(
-            json::line_sorted(&Value::Object(view.constants(case).unwrap())),
-            json::line_sorted(row.get("constants").unwrap()),
+            json::line_sorted(&Value::Object(stated)),
+            json::line_sorted(recorded),
             "{name}"
         );
         assert_eq!(

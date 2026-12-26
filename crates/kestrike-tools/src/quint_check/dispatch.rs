@@ -229,9 +229,9 @@ impl Dispatch {
     }
 
     /// The member of a case's result and of its receipt that states what the case ran under, with its name:
-    /// `constants`, the case's [`Dispatch::constants`]. Those of the suffix replay describe its own case text and not
-    /// the thirty traces, so that replay states `trace_bounds`, each trace's own from the declaration that binds the
-    /// fixtures.
+    /// `constants`, the case's [`Dispatch::stated_constants`]. Those of the suffix replay describe its own case text and
+    /// not the thirty traces, so that replay states `trace_bounds`, each trace's own from the declaration that binds
+    /// the fixtures.
     ///
     /// # Errors
     ///
@@ -244,11 +244,21 @@ impl Dispatch {
         {
             return Ok(("trace_bounds", suffix::trace_bounds(&declared, &driven)));
         }
+        Ok(("constants", self.stated_constants(case)?))
+    }
+
+    /// The case's [`Dispatch::constants`] as the object its result and its receipt state: each setting's value as a
+    /// text under the setting's name.
+    ///
+    /// # Errors
+    ///
+    /// `stated_constants` propagates refusals from [`Dispatch::constants`].
+    pub fn stated_constants(&self, case: &Case) -> Result<Object, Refusal> {
         let mut constants = Object::new();
         for (name, value) in self.constants(case)?.entries() {
             constants.insert(name.as_str(), Value::String(value.as_str().into()));
         }
-        Ok(("constants", constants))
+        Ok(constants)
     }
 
     /// Unknown settings take precedence over inapplicable settings, then trace binding, then file reads.
