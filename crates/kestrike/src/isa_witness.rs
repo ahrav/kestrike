@@ -48,10 +48,12 @@ pub(crate) enum Kernel {
     PolyvalPmull,
     /// `EntropySvc` represents one `getrandom` system call issued through the aarch64 `svc` instruction.
     EntropySvc,
+    /// One GET DATA body's pair digest through the aarch64 carry-less multiply.
+    PairPmull,
 }
 
 /// Every kernel, so the count table holds one cell per variant.
-const ALL: [Kernel; 14] = [
+const ALL: [Kernel; 15] = [
     Kernel::Sha2One,
     Kernel::Sha2Two,
     Kernel::Sha2Three,
@@ -66,6 +68,7 @@ const ALL: [Kernel; 14] = [
     Kernel::HmacWide,
     Kernel::PolyvalPmull,
     Kernel::EntropySvc,
+    Kernel::PairPmull,
 ];
 
 const KERNELS: usize = ALL.len();

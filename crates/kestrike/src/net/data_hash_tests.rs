@@ -15,15 +15,15 @@ fn reference(key: [u8; 16], body: &[u8]) -> [u8; 16] {
     hash.finalize().into()
 }
 
-fn bytes<const N: usize>(rng: &mut SplitMix64) -> [u8; N] {
+pub(super) fn bytes<const N: usize>(rng: &mut SplitMix64) -> [u8; N] {
     std::array::from_fn(|_| rng.next_u64() as u8)
 }
 
 /// Guard bytes on each side of a slice in [`apart`]: one 64-byte AVX-512 register.
-const GUARD: usize = 64;
+pub(super) const GUARD: usize = 64;
 
 /// A copy of `body[range]` in its own buffer with [`GUARD`] bytes on each side. Each guard byte differs from the corresponding `body` byte or, beyond `body`, from zero padding. Hashing a guard byte in place of either changes the digest input.
-fn apart(body: &[u8], range: Range<usize>) -> Vec<u8> {
+pub(super) fn apart(body: &[u8], range: Range<usize>) -> Vec<u8> {
     let guard = |at: Option<usize>| at.and_then(|at| body.get(at)).map_or(0xA5, |byte| !byte);
     let before = (0..GUARD).map(|ahead| guard((range.start + ahead).checked_sub(GUARD)));
     let after = (0..GUARD).map(|past| guard(Some(range.end + past)));

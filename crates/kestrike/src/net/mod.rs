@@ -71,6 +71,8 @@ mod frame_tests;
 #[cfg(test)]
 mod host_pair_tests;
 #[cfg(test)]
+mod pair_hash_tests;
+#[cfg(test)]
 mod q1_replay_tests;
 #[cfg(test)]
 mod serve_tests;
@@ -302,6 +304,14 @@ mod packet_tests;
 mod pad_block_tests;
 #[cfg(test)]
 mod paid_resend_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no frame names the pair digest, so the cases of the library alone call it"
+    )
+)]
+mod pair_hash;
 mod parked;
 #[cfg(test)]
 mod parked_joins_off_tests;
