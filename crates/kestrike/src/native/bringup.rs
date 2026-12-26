@@ -253,8 +253,9 @@ pub enum ReleaseStage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartError<E> {
     /// The inventory is another instance's or another boot's, or the
-    /// host's identity is unreadable; no stage ran and this start reserved
-    /// nothing.
+    /// host's identity is unreadable or stands under a mount, or the
+    /// calling thread's mount table cannot be read or checked; no stage ran
+    /// and this start reserved nothing.
     Inventory(DataplaneError),
     /// The caller's stage refused its claim of its device, as where the PCI pair at the recorded address is not
     /// the recorded one; no stage ran, this start reserved nothing and the environment was given no address.

@@ -618,6 +618,25 @@ fn mounted(host: &Host, table: &str) {
     std::fs::write(host.proc.join("thread-self/mountinfo"), records).unwrap();
 }
 
+/// A state of [`UNSHOWN`] by its name, with the step that takes a scratch host there from its plain table.
+type Unshown = (&'static str, fn(&Host));
+
+/// Three states of a scratch host in which its two ID files read as [`host`] wrote them and the bind module's reading shows no instance and boot IDs: a `tmpfs` mount at the board asset tag's file, no mount table, and the plain table ahead of a record that is cut ahead of its ` - ` separator, at a place beside both files, which the table's check rejects.
+pub(super) const UNSHOWN: [Unshown; 3] = [
+    ("a mount at the board asset tag", |host| {
+        let cover = "tmpfs /sys/devices/virtual/dmi/id/board_asset_tag tmpfs rw 0 0\n";
+        mounted(host, &format!("{TABLE}{cover}"));
+    }),
+    ("no mount table", |host| {
+        std::fs::remove_file(host.proc.join("thread-self/mountinfo")).unwrap();
+    }),
+    ("a mount table with a record cut short", |host| {
+        let records = crate::bind::fixture::mountinfo(TABLE, "/");
+        let table = host.proc.join("thread-self/mountinfo");
+        std::fs::write(table, format!("{records}23 20 0:23 / /mnt rw\n")).unwrap();
+    }),
+];
+
 /// Shows the function at `bdf` of the scratch `host` as an ENA device by its PCI id, bound to `driver`, under a mount table that lists a root, a `proc` and a whole `sysfs`: what the bind module's reading of a function's driver link and of its PCI id needs of a host.
 pub(super) fn bound(host: &Host, bdf: &str, driver: &str) {
     let function = host.pci(bdf);
@@ -818,7 +837,7 @@ fn a_claimed_function_is_written_only_where_a_port_holds_it() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// The port attaches only from an inventory of this instance and boot that records an ENI, and the host's identity must be readable.
+/// The port attaches only from an inventory of this instance and boot that records an ENI, and only on a host that shows its instance and boot IDs: each ID's file reads and stands under no mount, by a mount table that reads and passes its check. Under each state of [`UNSHOWN`] the two files read as the inventory records them and the host's check refuses the inventory that attached; under the plain table it attaches again. The states reject a check that judges the boot ID's cover alone, and one that takes the files as they stand where the mount table gives no judgment.
 #[test]
 fn only_a_current_inventory_with_an_eni_attaches() {
     let (host, root) = host();
@@ -850,6 +869,18 @@ fn only_a_current_inventory_with_an_eni_attaches() {
         current_eni(&host, &volume_only).err(),
         Some(DataplaneError::NoEni)
     );
+    let unshown = Some(DataplaneError::Inventory("host"));
+    let recorded = Some((current.instance.clone(), current.boot.clone()));
+    for (state, enter) in UNSHOWN {
+        enter(&host);
+        assert_eq!(host.instance_and_boot(), recorded, "premise: {state}");
+        assert_eq!(current_eni(&host, &current).err(), unshown, "{state}");
+        mounted(&host, TABLE);
+        assert!(
+            current_eni(&host, &current).is_ok(),
+            "{state}: the plain table behind it"
+        );
+    }
     std::fs::remove_dir_all(&root).unwrap();
     assert_eq!(
         current_eni(&host, &current).err(),

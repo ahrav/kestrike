@@ -28,7 +28,7 @@ use super::dataplane::{
     DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, controls, current,
     stations, stop_functions, stop_port,
 };
-use super::dataplane_tests::{bound, host, mappings};
+use super::dataplane_tests::{UNSHOWN, bound, host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError, PortReading, Unclosed};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
@@ -2181,12 +2181,19 @@ fn a_start_that_overlaps_another_is_refused_and_reaches_no_stage() {
     released(later.release);
 }
 
-/// An inventory of another instance or another boot, and a host whose
-/// identity is unreadable, each refuse the start ahead of everything: no
-/// stage is called, so no environment probes a device the inventory names,
-/// nothing is mapped, the release has nothing to run, and the process's one
-/// environment is not reserved, so a start with this boot's inventory runs
-/// behind the refusal.
+/// An inventory of another instance or another boot, and a host that does
+/// not show its instance and boot IDs, each refuse the start ahead of
+/// everything: no stage is called, so no environment probes a device the
+/// inventory names, nothing is mapped, the release has nothing to run, and
+/// the process's one environment is not reserved, so a start with this
+/// boot's inventory runs behind the refusal. A host shows no IDs where the
+/// boot ID's file cannot be read and, with both files reading as the
+/// inventory records them, under each state of [`UNSHOWN`]: a mount at the
+/// board asset tag's file, no mount table, and a table that fails its
+/// check. Those states reject a check that judges the boot ID's cover
+/// alone, and one that takes the files as they stand where the mount table
+/// gives no judgment: under either, the start runs its stages over an
+/// inventory that is not shown to be this boot's.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2227,6 +2234,26 @@ fn a_stale_inventory_refuses_the_start_ahead_of_every_stage() {
     assert_eq!(ended.release, Ok(super::ReleaseReport::default()));
     assert_eq!(log, []);
     assert!(!process.latched(), "the start reserved nothing");
+    for (state, enter) in UNSHOWN {
+        let mut process = Process::new();
+        enter(&process.stages.host.0);
+        let files = process.stages.host.0.instance_and_boot();
+        let recorded = mappings(false);
+        assert_eq!(
+            files,
+            Some((recorded.instance, recorded.boot)),
+            "premise: {state}"
+        );
+        let (ended, log) = process.served(None, None);
+        let unshown = StartError::Inventory(DataplaneError::Inventory("host"));
+        assert_eq!(ended.body, Err(unshown), "{state}");
+        let unreleased = Ok(super::ReleaseReport::default());
+        assert_eq!(ended.release, unreleased, "{state}");
+        assert_eq!(log, [], "{state}: no stage ran");
+        let memory = process.memory.as_ref().expect("the start ran");
+        assert!(memory.all().is_empty(), "{state}: nothing was mapped");
+        assert!(!process.latched(), "{state}: the start reserved nothing");
+    }
 }
 
 /// A caller's stage that claims its controller, as an owner's stage does, over an inventory that records the
