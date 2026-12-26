@@ -3887,3 +3887,78 @@ fn a_volume_record_that_names_another_shard_retires_the_owner_the_fresh_holder_a
         );
     }
 }
+
+#[test]
+fn a_volume_record_that_names_no_shard_is_a_deposition_ahead_of_the_listing_and_the_report() {
+    let (holder, standby) = (owner(), standby());
+    let serving = serving();
+    let (target, at_zero) = (Target::of(&serving), Target::of(&record()));
+    let own = listed(&[holder.instance.as_str()]);
+    let foreign = listed(&[holder.instance.as_str(), FOREIGN]);
+    let foreign_spare = listed(&[standby.instance.as_str(), FOREIGN]);
+    let attachment = || Trigger::Attachment(Mismatch::Foreign(FOREIGN.to_owned()));
+    for named in [None, Some(shard())] {
+        let active = VolumeRecord {
+            shard: named,
+            ..volume(VolumeState::Active, holder.host)
+        };
+        let spare_record = VolumeRecord {
+            shard: named,
+            ..idle()
+        };
+        let listing = Reads {
+            shard: Some(&serving),
+            volume: Some(&active),
+            listed: Some(&foreign),
+            peers: &[],
+        };
+        let unread = Reads {
+            shard: None,
+            ..listing
+        };
+        let reported = Reads {
+            listed: Some(&own),
+            ..listing
+        };
+        let fresh_reads = Reads {
+            shard: Some(&record()),
+            ..listing
+        };
+        let spare_reads = Reads {
+            shard: Some(&record()),
+            volume: Some(&spare_record),
+            listed: Some(&foreign_spare),
+            peers: &[],
+        };
+        let judged = |of: &Holder, role, target, trigger| match named {
+            None => Verdict::Deposed,
+            Some(_) => retired(of, role, target, trigger),
+        };
+        assert_eq!(
+            polled(&holder, target, Ok(()), &listing),
+            judged(&holder, Role::Active, target, attachment()),
+            "the owner's poll over a foreign attachment, naming {named:?}"
+        );
+        assert_eq!(
+            polled(&holder, target, Ok(()), &unread),
+            judged(&holder, Role::Active, target, attachment()),
+            "the owner's poll with no shard read, naming {named:?}"
+        );
+        let foreign_holder = Trigger::Report(NotSole::ForeignHolder);
+        assert_eq!(
+            polled(&holder, target, Err(NotSole::ForeignHolder), &reported),
+            judged(&holder, Role::Active, target, foreign_holder),
+            "the owner's poll over a foreign holder's Report, naming {named:?}"
+        );
+        assert_eq!(
+            fresh(&holder, &fresh_reads),
+            judged(&holder, Role::Active, at_zero, attachment()),
+            "the fresh check over a foreign attachment, naming {named:?}"
+        );
+        assert_eq!(
+            spare(&standby, &spare_reads),
+            judged(&standby, Role::Spare, at_zero, attachment()),
+            "the spare check over a foreign attachment, naming {named:?}"
+        );
+    }
+}
