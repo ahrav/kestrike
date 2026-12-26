@@ -2908,25 +2908,10 @@ fn reached(source: &str, includedir: &str, cflags: &[String]) -> BTreeSet<String
 #[test]
 fn the_guide_names_each_header_the_shim_reaches_outside_the_header_digest() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let modules = std::env::var_os("SPDK_PKG_CONFIG_PATH")
-        .unwrap_or_else(|| OsString::from("/usr/local/lib/pkgconfig"));
-    let asked = |words: &[&str]| {
-        let answered = Command::new("pkg-config")
-            .args(words)
-            .env("PKG_CONFIG_PATH", &modules)
-            .env("PKG_CONFIG_LIBDIR", &modules)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&answered.stderr);
-        assert!(answered.status.success(), "pkg-config {words:?}: {stderr}");
-        String::from_utf8(answered.stdout).unwrap()
-    };
-    let includedir = asked(&["--variable=includedir", "libdpdk"]);
-    let includedir = includedir.trim_end();
-    let cflags: Vec<String> = asked(&["--cflags", "libdpdk", "spdk_nvme", "spdk_env_dpdk"])
-        .split_whitespace()
-        .map(ToString::to_string)
-        .collect();
+    let asked = crate::answer::asked(&install_metadata(), &crate::answer::BUILD);
+    let install =
+        crate::metadata::answers(asked).unwrap_or_else(|refusal| std::panic!("{refusal}"));
+    let (includedir, cflags) = (install.includedir.as_str(), install.cflags);
     let digested = reached("bindings.h", includedir, &cflags);
     assert!(
         digested.contains("spdk/nvme.h"),
@@ -7871,7 +7856,7 @@ fn the_header_digest_finds_its_compiler_through_a_relative_path_entry_of_its_cal
 }
 
 /// The metadata directories of the install the crate was built against, as the build read them.
-fn install_metadata() -> OsString {
+pub(crate) fn install_metadata() -> OsString {
     std::env::var_os("SPDK_PKG_CONFIG_PATH").unwrap_or_else(|| "/usr/local/lib/pkgconfig".into())
 }
 
@@ -7927,11 +7912,11 @@ fn row(name: &str) -> String {
     std::format!("(row {name} of the table of an answer in crates/spdk-sys/native/answer.rs)")
 }
 
-/// Input 2 of the readers' eleven. libdpdk's libraries that join `-lasan` to the word ahead of it
-/// by a no-break space are one answer that two readers took apart in two ways: the selection of
-/// the sanitizer split it at spaces and read an ordinary install, and the link plan split it at
-/// every white space and named the library. The build refuses that answer by its query and the
-/// byte, 0xC2, the first of the no-break space's two, ahead of both.
+/// libdpdk's libraries that join `-lasan` to the word ahead of it by a no-break space are one
+/// answer that a reader of spaces and a reader of every white space take apart in two ways: the
+/// first reads an ordinary install, and the second names the sanitizer's library. The build
+/// refuses that answer by its query and the byte, 0xC2, the first of the no-break space's two,
+/// ahead of the selection of the sanitizer and of the link plan.
 #[test]
 fn libdpdk_s_libraries_that_join_the_sanitizer_s_library_by_a_no_break_space_are_refused_by_their_query()
  {
@@ -7946,11 +7931,11 @@ fn libdpdk_s_libraries_that_join_the_sanitizer_s_library_by_a_no_break_space_are
     );
 }
 
-/// Input 3 of the readers' eleven. A module's search paths that hold one directory whose name
-/// ends in an escaped space and `-L` with libdpdk's library directory gave a reader of white
-/// space a word equal to that directory, so a module that links from elsewhere passed the module
-/// link check. The build refuses the answer by its query and the backslash, which stands at
-/// offset 12, behind `-L/elsewhere`.
+/// A module's search paths that hold one directory whose name ends in an escaped space and `-L`
+/// with libdpdk's library directory give a reader of white space a word equal to that directory,
+/// under which a module that links from elsewhere passes the module link check. The build
+/// refuses the answer by its query and the backslash, which stands at offset 12, behind
+/// `-L/elsewhere`.
 #[test]
 fn a_module_s_search_paths_with_an_escaped_space_are_refused_by_their_query() {
     let tree = Tree::new("answer-escaped-directory");
@@ -7983,12 +7968,11 @@ fn stand_in_metadata(prefix: &Path) -> PathBuf {
     directory
 }
 
-/// Input 4 of the readers' eleven. `pkg-config` prints a variable's value as the metadata file
-/// holds it and writes a backslash ahead of each byte at or above 0x80 in a flags answer, so an
-/// install under a path that is valid UTF-8 and not plain ASCII failed the build at its flags as
-/// bytes that are no UTF-8. The build refuses such an install at its first query, the library
-/// directory, by the query, the byte and the row: 0xC3 opens the `e` with an acute accent at its
-/// offset in the prefix.
+/// `pkg-config` prints a variable's value as the metadata file holds it and writes a backslash
+/// ahead of each byte at or above 0x80 in a flags answer, so the flags of an install under a path
+/// that is valid UTF-8 and not plain ASCII are bytes that are no UTF-8. The build refuses such an
+/// install at its first query, the library directory, by the query, the byte and the row: 0xC3
+/// opens the `e` with an acute accent at its offset in the prefix.
 #[test]
 fn an_install_under_a_path_that_is_not_plain_ascii_is_refused_by_its_first_query_and_the_row() {
     let tree = Tree::new("answer-not-ascii");
@@ -8004,9 +7988,9 @@ fn an_install_under_a_path_that_is_not_plain_ascii_is_refused_by_its_first_query
     );
 }
 
-/// Input 10 of the readers' eleven. A `SPDK_PKG_CONFIG_PATH` whose value is no UTF-8 read as an
-/// unset variable, and the build asked its queries of the default metadata directory. The build
-/// refuses the value by the variable's name and starts no query.
+/// The build refuses a `SPDK_PKG_CONFIG_PATH` whose value is no UTF-8 by the variable's name and
+/// starts no query: read as an unset variable, the value would turn the build's queries to the
+/// default metadata directory.
 #[test]
 fn a_metadata_path_variable_that_is_no_utf8_is_refused_by_its_name_ahead_of_any_query() {
     use std::os::unix::ffi::OsStrExt;
@@ -8018,8 +8002,8 @@ fn a_metadata_path_variable_that_is_no_utf8_is_refused_by_its_name_ahead_of_any_
     );
 }
 
-/// Three further inputs of the readers, with the prefixes that `pkg-config` was measured to
-/// escape, as rows of the table of an answer. Over the crate's own install, a stand-in answers
+/// Rows of the table of an answer through the build, with the prefixes that `pkg-config` escapes.
+/// Over the crate's own install, a stand-in answers
 /// the flags query alone: a space that a flag holds behind a backslash and a NUL byte are each
 /// refused by the query, the byte and its offset; an answer of the bound's 65,536 bytes passes
 /// the reader, so the build refuses its one long word by the include root rule, and an answer of
@@ -8118,10 +8102,9 @@ fn the_table_of_an_answer_refuses_an_escaped_space_a_nul_byte_an_answer_above_it
     );
 }
 
-/// A further input of the readers: a tab in a stored target line. The build's `normalized` parts
-/// a record's target line at single spaces and the install script's `normalize` at every blank,
-/// so a line with a tab between two flags named one include root to the first and another form
-/// to the second. A record is read only where its target line is words of the answers' word
+/// The build's `normalized` parts a record's target line at single spaces and the install
+/// script's `normalize` at every blank, so a line with a tab between two flags names one include
+/// root to the first and another form to the second. A record is read only where its target line is words of the answers' word
 /// bytes parted by single spaces: one with a tab, two spaces together, a space at its end, a byte
 /// above ASCII or a backslash is refused as invalid data by a text that names the target line,
 /// and the same record with single spaces is read.

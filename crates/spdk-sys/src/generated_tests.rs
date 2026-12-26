@@ -610,8 +610,7 @@ fn the_pins_name_each_recorded_digest_under_its_own_label() {
 /// `/usr/local/lib/pkgconfig` where the variable is unset. The reader the build asks through
 /// starts the queries and checks each answer.
 fn install_answers() -> Answers {
-    let directory = std::env::var_os("SPDK_PKG_CONFIG_PATH")
-        .unwrap_or_else(|| "/usr/local/lib/pkgconfig".into());
+    let directory = crate::select_tests::install_metadata();
     answers(asked(&directory, &BUILD)).unwrap()
 }
 

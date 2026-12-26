@@ -13,7 +13,6 @@
 //! answer itself: a word holds no white space, so each line of the word's output is one word.
 
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
 
 use crate::tools::json_field::document::Stop;
 
@@ -26,19 +25,9 @@ mod reader;
 /// # Errors
 ///
 /// `words` refuses a `query` that is none of the reader's, and an answer that the reader's
-/// check refuses, with the reader's line.
+/// check refuses, each with the reader's line.
 pub fn words(metadata: &OsStr, query: &[OsString]) -> Result<String, Stop> {
-    let Some(listed) = reader::listed(query) else {
-        let shown: Vec<String> = query
-            .iter()
-            .map(|word| Path::new(word).display().to_string())
-            .collect();
-        return Err(Stop::refused(format!(
-            "pkg-config {} is no query of the reader (row A1 of {})",
-            shown.join(" "),
-            reader::TABLE
-        )));
-    };
+    let listed = reader::listed(query).map_err(Stop::refused)?;
     let [answer] = reader::asked(metadata, &[*listed]);
     let words = answer.map_err(Stop::refused)?;
     Ok(words.iter().map(|word| format!("{word}\n")).collect())

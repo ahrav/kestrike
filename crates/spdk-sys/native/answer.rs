@@ -28,8 +28,9 @@
 
 use std::ffi::OsStr;
 use std::io::{self, Read as _};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::string::String;
+use std::string::{String, ToString};
 use std::thread;
 use std::vec::Vec;
 
@@ -97,18 +98,30 @@ pub const fn word_byte(byte: u8) -> bool {
     matches!(byte, 0x21..=0x7e) && byte != b'\\'
 }
 
-/// The query of [`BUILD`] and [`LANE`] whose arguments are `words`, or `None` for another (row A1).
-pub fn listed<S: AsRef<OsStr>>(words: &[S]) -> Option<&'static Query> {
+/// The query of [`BUILD`] and [`LANE`] whose arguments are `words`.
+///
+/// # Errors
+///
+/// The refusal of arguments that are no query of the two lists (row A1).
+pub fn listed<S: AsRef<OsStr>>(words: &[S]) -> Result<&'static Query, String> {
     let asked = |query: &&Query| {
         let listed = query.words.iter().map(OsStr::new);
         listed.eq(words.iter().map(AsRef::as_ref))
     };
-    BUILD.iter().chain(&LANE).find(asked)
+    let found = BUILD.iter().chain(&LANE).find(asked);
+    found.ok_or_else(|| refusal(words, "A1", "is no query of the reader"))
 }
 
-/// `pkg-config` and the arguments of `query`, as a refusal names the query.
-fn named(query: &Query) -> String {
-    std::format!("pkg-config {}", query.words.join(" "))
+/// The one line of a refusal: `pkg-config` with the query's arguments `words`, `what` the query or its
+/// answer held, and the row of the module's table that it does not meet.
+fn refusal<S: AsRef<OsStr>>(words: &[S], row: &str, what: &str) -> String {
+    let shown = |word: &S| Path::new(word).display().to_string();
+    let words: Vec<String> = words.iter().map(shown).collect();
+    std::format!(
+        "pkg-config {} {what} (row {row} of the table of an answer in \
+         crates/spdk-sys/native/answer.rs)",
+        words.join(" ")
+    )
 }
 
 /// Starts each of `queries` side by side over the metadata directories `path` names, and gives what
@@ -152,21 +165,18 @@ fn bounded(pipe: impl io::Read) -> io::Result<Vec<u8>> {
 /// other, and what it said on standard error stands in the refusal of its exit status.
 fn answered(query: &Query, child: io::Result<Child>) -> Result<Vec<String>, String> {
     let unread = |error: io::Error| {
-        let name = named(query);
-        std::format!("{name} gave no answer: {error} (row A1 of {TABLE})")
+        let what = std::format!("gave no answer: {error}");
+        refusal(query.words, "A1", &what)
     };
     let mut child = child.map_err(unread)?;
-    let said = child.stderr.take();
-    let said = said.map(|pipe| thread::spawn(move || bounded(pipe)));
+    let reader = child.stderr.take();
+    let reader = reader.map(|pipe| thread::spawn(move || bounded(pipe)));
     let printed = child.stdout.take().map(bounded).transpose();
     let printed = printed.map_err(unread)?.unwrap_or_default();
-    let said = said.and_then(|reader| reader.join().ok()?.ok());
+    let said = reader.and_then(|reader| reader.join().ok()?.ok());
     let status = child.wait().map_err(unread)?;
     checked(query, status.code(), &said.unwrap_or_default(), &printed)
 }
-
-/// Where a refusal says the rows stand.
-pub const TABLE: &str = "the table of an answer in crates/spdk-sys/native/answer.rs";
 
 /// The one check of an answer: the words of `printed`, what the process of `query` wrote to standard
 /// output, where the answer stands inside the table's form, and otherwise a refusal that names the query
@@ -180,35 +190,34 @@ pub fn checked(
     said: &[u8],
     printed: &[u8],
 ) -> Result<Vec<String>, String> {
-    let refused = |row: &str, what: String| {
-        let name = named(query);
-        Err(std::format!("{name} {what} (row {row} of {TABLE})"))
-    };
+    let refused = |row: &str, what: &str| Err(refusal(query.words, row, what));
     if printed.len() > ANSWER_BYTES_MAX {
         let what = std::format!("answered more than {ANSWER_BYTES_MAX} bytes");
-        return refused("A2", what);
+        return refused("A2", &what);
     }
     if code != Some(0) {
         let ended = |code| std::format!("ended with status {code}");
         let what = code.map_or_else(|| "was ended by a signal".into(), ended);
         let said = String::from_utf8_lossy(said);
         let said: Vec<&str> = said.split_whitespace().collect();
-        let said = said.join(" ");
         let told = if said.is_empty() { "" } else { ": " };
-        return refused("A1", what).map_err(|line: String| line + told + &said);
+        return Err(refusal(query.words, "A1", &what) + told + &said.join(" "));
     }
     let line = match (query.holds, printed) {
         (Holds::Status, _) => return Ok(Vec::new()),
         (_, [line @ .., b'\n']) => line,
-        _ => return refused("A3", "answered no line feed as its last byte".into()),
+        _ => return refused("A3", "answered no line feed as its last byte"),
     };
-    let outside = |(_, byte): &(usize, &u8)| **byte != b' ' && !word_byte(**byte);
-    if let Some((at, byte)) = line.iter().enumerate().find(outside) {
+    if let Some(at) = line
+        .iter()
+        .position(|byte| *byte != b' ' && !word_byte(*byte))
+    {
         let what = std::format!(
-            "answered the byte 0x{byte:02x} at offset {at}, which is neither a space nor a byte of a \
-             word, 0x21 to 0x7e without the backslash"
+            "answered the byte 0x{:02x} at offset {at}, which is neither a space nor a byte of a \
+             word, 0x21 to 0x7e without the backslash",
+            line[at]
         );
-        return refused("A4", what);
+        return refused("A4", &what);
     }
     let words: Vec<String> = line
         .split(|byte| *byte == b' ')
@@ -220,7 +229,7 @@ pub fn checked(
             "answered {} words where the query has one value",
             words.len()
         );
-        return refused("A6", what);
+        return refused("A6", &what);
     }
     Ok(words)
 }

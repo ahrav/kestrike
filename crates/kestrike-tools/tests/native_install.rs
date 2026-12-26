@@ -243,18 +243,13 @@ fn digest_prefixes_prints_the_record_s_prefix_or_raw_on_one_line() {
 }
 
 /// What the word `answer` gives for the query `query` over the metadata path `/metadata`, where
-/// `bin`, a directory that holds a stand-in `pkg-config`, leads the tool's `PATH`.
-fn answered(bin: &Path, query: &[&str]) -> (Option<i32>, String, String) {
-    let path = std::env::var_os("PATH").expect("the test process has a PATH");
-    let led = std::env::join_paths(
-        std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path)),
-    )
-    .unwrap_or_else(|error| panic!("{} cannot stand in PATH: {error}", bin.display()));
+/// `path` is the tool's `PATH`.
+fn answered_under(path: &OsStr, query: &[&str]) -> (Option<i32>, String, String) {
     let mut command = Command::new(BINARY);
     command
         .arg(top())
         .args(["native-install", "answer", "/metadata"]);
-    command.args(query).env("PATH", led);
+    command.args(query).env("PATH", path);
     let output = bounded(command, LIMIT);
     (
         output.status.code(),
@@ -263,15 +258,29 @@ fn answered(bin: &Path, query: &[&str]) -> (Option<i32>, String, String) {
     )
 }
 
+/// [`answered_under`] a `PATH` that `bin`, a directory that holds a stand-in `pkg-config`, leads.
+fn answered(bin: &Path, query: &[&str]) -> (Option<i32>, String, String) {
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    let led = std::env::join_paths(
+        std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path)),
+    )
+    .unwrap_or_else(|error| panic!("{} cannot stand in PATH: {error}", bin.display()));
+    answered_under(&led, query)
+}
+
 /// `answer METADATA ARGUMENT...` starts `pkg-config` with the ARGUMENTs and with both of its
 /// search path variables set to METADATA, and prints the words of the answer one a line: the
 /// flags' four, parted in the answer by one space and by two, and the one word of a value. The
 /// `--exists` query answers by its exit status, so the word prints nothing at exit 0 whatever the
-/// stand-in printed. Every other outcome is one line on standard error at exit 1, with nothing on
-/// standard output: a query that printed its line and exited 3, by the query, the status and
-/// what the stand-in wrote to standard error; an answer that holds a tab, by the query, the byte
-/// and its offset; a stand-in that writes without end, by the bound, inside the case's limit;
-/// and a query outside the reader's lists, for which the word starts no `pkg-config`.
+/// stand-in printed. The word reads both streams at once and standard error no further than the
+/// bound: a stand-in that writes to standard error without end ahead of its answer ends at the
+/// closed pipe, and the word prints the answer. Every other outcome is one line on standard
+/// error at exit 1, with nothing on standard output: a query that printed its line and exited
+/// 3, by the query, the status and what the stand-in wrote to standard error; an answer that
+/// holds a tab, by the query, the byte and its offset; a stand-in that writes its answer without
+/// end, by the bound, inside the case's limit; a query outside the reader's lists, for which the
+/// word starts no `pkg-config`; and a `PATH` that holds no `pkg-config`, by the query and the
+/// error of its start.
 #[test]
 fn answer_prints_the_words_of_an_answer_one_a_line_and_one_refusal_line_for_every_other() {
     const TABLE: &str = "of the table of an answer in crates/spdk-sys/native/answer.rs)";
@@ -285,6 +294,7 @@ fn answer_prints_the_words_of_an_answer_one_a_line_and_one_refusal_line_for_ever
             "  '--cflags libdpdk spdk_nvme spdk_env_dpdk')",
             " echo '-I/x/include  -include rte_config.h -mcpu=stub ' ;;\n",
             "  '--variable=prefix libdpdk') echo /x ;;\n",
+            "  '--variable=includedir libdpdk') yes >&2; echo /x/include ;;\n",
             "  '--print-errors --exists libdpdk') echo 25.03.0 ;;\n",
             "  '--static --libs libdpdk') echo '-L/x/lib -lm'; echo gone >&2; exit 3 ;;\n",
             "  '--variable=libdir libdpdk') printf '/x\\tlib\\n' ;;\n",
@@ -304,6 +314,8 @@ fn answer_prints_the_words_of_an_answer_one_a_line_and_one_refusal_line_for_ever
     assert_eq!(answered(&case.0, &exists), printed(""));
     let starts = fs::read_to_string(&started).unwrap();
     assert_eq!(starts, "/metadata /metadata\n".repeat(3));
+    let includedir = ["--variable=includedir", "libdpdk"];
+    assert_eq!(answered(&case.0, &includedir), printed("/x/include\n"));
     let refused = |what: &str| (Some(1), String::new(), format!("native-install: {what}\n"));
     assert_eq!(
         answered(&case.0, &["--static", "--libs", "libdpdk"]),
@@ -335,6 +347,15 @@ fn answer_prints_the_words_of_an_answer_one_a_line_and_one_refusal_line_for_ever
     assert!(
         !started.exists(),
         "the word started pkg-config for a query outside the reader's lists"
+    );
+    let empty = case.0.join("empty");
+    fs::create_dir(&empty).unwrap();
+    let (code, output, said) = answered_under(empty.as_os_str(), &prefix);
+    let unstarted = "native-install: pkg-config --variable=prefix libdpdk gave no answer: ";
+    assert_eq!((code, output.as_str()), (Some(1), ""), "{said}");
+    assert!(
+        said.starts_with(unstarted) && said.ends_with(&format!(" (row A1 {TABLE}\n")),
+        "{said}"
     );
 }
 

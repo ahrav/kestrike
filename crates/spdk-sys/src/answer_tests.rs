@@ -32,7 +32,7 @@ const PREFIX: &Query = &BUILD[2];
 
 /// The lists hold the eight queries of the build in the order `metadata::answers` takes them and
 /// the lane's two, with what each answer holds; [`listed`] finds a query by its whole arguments
-/// and no other.
+/// and refuses every other by the arguments it was given.
 #[test]
 fn the_reader_lists_the_build_s_eight_queries_and_the_lane_s_two() {
     let build: [(&[&str], Holds); 8] = [
@@ -64,16 +64,20 @@ fn the_reader_lists_the_build_s_eight_queries_and_the_lane_s_two() {
     assert_eq!(BUILD.map(|query| (query.words, query.holds)), build);
     assert_eq!(LANE.map(|query| (query.words, query.holds)), lane);
     for query in BUILD.iter().chain(&LANE) {
-        assert_eq!(listed(query.words), Some(query));
+        assert_eq!(listed(query.words), Ok(query));
     }
     for other in [
         &["--cflags", "libdpdk"][..],
         &["--cflags", "libdpdk", "spdk_nvme", "spdk_env_dpdk", "-x"],
         &["--variable=prefix", "spdk_nvme"],
         &["--exists", "libdpdk"],
-        &[],
     ] {
-        assert_eq!(listed(other), None, "{other:?}");
+        let unlisted = std::format!(
+            "pkg-config {} is no query of the reader (row A1 of the table of an answer in \
+             crates/spdk-sys/native/answer.rs)",
+            other.join(" ")
+        );
+        assert_eq!(listed(other), Err(unlisted));
     }
 }
 
@@ -82,7 +86,8 @@ fn the_reader_lists_the_build_s_eight_queries_and_the_lane_s_two() {
 /// value is refused with no word and with two. An answer that ends in no line feed, an empty one
 /// among them, is refused. For every value of a byte between two letters, the answer gives one
 /// word where the byte is 0x21 to 0x7E and no backslash, two words for the space, and for every
-/// other value the refusal that names the byte and its offset: a second line feed among them.
+/// other value the refusal that names the byte and its offset: a second line feed among them,
+/// also where it stands directly ahead of the last.
 /// The first byte outside the form decides, as in the texts that join the sanitizer's library to
 /// a word by a tab, a line feed, a no-break space or a carriage return, in a path with a byte
 /// that is no UTF-8, in a flag with an escaped space and behind a NUL byte.
@@ -132,6 +137,7 @@ fn an_answer_gives_its_words_inside_the_table_s_form_and_is_refused_outside_it_b
     for (printed, byte, at) in [
         (&b"-lm\t-lasan\n"[..], "0x09", 3),
         (b"-lm\n-lasan\n", "0x0a", 3),
+        (b"/opt/spdk\n\n", "0x0a", 9),
         ("-lm\u{a0}-lasan -lc\n".as_bytes(), "0xc2", 3),
         (b"-lasan\r\n", "0x0d", 6),
         (b"\t-lasan\n", "0x09", 0),
@@ -194,8 +200,7 @@ fn a_failed_query_and_an_answer_above_the_bound_are_refused_ahead_of_the_answer_
 /// directory every query of both lists is refused by its own name and its exit status.
 #[test]
 fn the_reader_asks_the_install_s_metadata_and_refuses_each_query_over_an_empty_directory() {
-    let metadata = std::env::var_os("SPDK_PKG_CONFIG_PATH")
-        .unwrap_or_else(|| "/usr/local/lib/pkgconfig".into());
+    let metadata = crate::select_tests::install_metadata();
     let [libdir, includedir, prefix, cflags, ..] = asked(&metadata, &BUILD);
     let paths = [libdir, includedir, prefix].map(Result::unwrap);
     for path in &paths {

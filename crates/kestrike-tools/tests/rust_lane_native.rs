@@ -2355,11 +2355,10 @@ fn record_refuses_a_receipt_whose_source_line_is_other_than_the_pinned_commits()
     ));
 }
 
-/// Input 11 of the readers' eleven, for `record`. A `pkg-config` that prints the install's flags
-/// and then exits 1 gave `record` a first line through a here-string, which keeps no exit status,
-/// and the record took the lineage of an install whose query failed. `record` now exits 1 with
-/// the line of the tool's word `answer`, which names the query and its exit status, and leaves
-/// the record as it stood.
+/// A `pkg-config` that prints an answer and then exits 1 gives a reader of a here-string, which
+/// keeps no exit status, that answer as an install's. `record` asks through the tool's word
+/// `answer` and stops at exit 1 with the word's line, which names the query and its exit status,
+/// for the flags query and for the libraries query alike, and leaves the record as it stood.
 #[test]
 fn record_refuses_a_flags_query_that_printed_its_line_and_then_failed() {
     let recorder = Recorder::new();
@@ -2368,14 +2367,17 @@ fn record_refuses_a_flags_query_that_printed_its_line_and_then_failed() {
     let real = bin.join("pkg-config-of-the-install");
     fs::rename(bin.join("pkg-config"), &real)
         .unwrap_or_else(|error| panic!("{}: {error}", real.display()));
-    let failing = format!(
-        "#!/usr/bin/env bash\n{} \"$@\" || exit\ncase \" $* \" in *' --cflags '*) exit 1 ;; esac\n",
-        shell_word(&real)
-    );
-    executable(&bin.join("pkg-config"), &failing);
-    recorder.refused_keeping(
-        "pkg-config --cflags libdpdk spdk_nvme spdk_env_dpdk ended with status 1 ",
-    );
+    for query in [
+        "--cflags libdpdk spdk_nvme spdk_env_dpdk",
+        "--static --libs libdpdk",
+    ] {
+        let failing = format!(
+            "#!/usr/bin/env bash\n{} \"$@\" || exit\n[ \"$*\" != '{query}' ] || exit 1\n",
+            shell_word(&real)
+        );
+        executable(&bin.join("pkg-config"), &failing);
+        recorder.refused_keeping(&format!("pkg-config {query} ended with status 1 "));
+    }
 }
 
 #[test]

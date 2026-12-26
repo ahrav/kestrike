@@ -82,7 +82,9 @@
 //! `|` and the backquote. A prefix that holds `'` or `"` gives flags of no
 //! word, which the module link check refuses, and one that holds a `#` or a
 //! dollar sign is one the compiler's listing of the headers does not name as
-//! it stands.
+//! it stands. The same form binds the path of the tree the install was
+//! built in, which SPDK's libraries name: `install.sh build` builds in a
+//! directory that `mktemp -d` makes under `TMPDIR`.
 //! `/usr/local` above is the default the build reads and the prefix three of
 //! the six install records were taken at; an install under another prefix is
 //! selected through `SPDK_PKG_CONFIG_PATH`. The installed

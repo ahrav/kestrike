@@ -44,7 +44,12 @@
 # then configures with the options
 # crates/spdk-sys/src/lib.rs names, `--prefix=PREFIX` and each
 # CONFIGURE_OPTION (`--target-arch=x86-64-v2`, `--enable-asan`), builds with
-# the DPDK driver set and installs. It keeps the effective build inputs (the
+# the DPDK driver set and installs. The install's metadata names the tree it
+# was built in, a directory `mktemp -d` makes under TMPDIR, among SPDK's
+# libraries, and the crate's build reads that answer in the form of
+# native/answer.rs: build under a TMPDIR of plain ASCII that holds no space
+# and none of the characters crates/spdk-sys/src/lib.rs lists for a prefix.
+# `build` keeps the effective build inputs (the
 # configure options, make variables, compiler version, compiler environment
 # and, where PREFIX as spelled differs from its resolved path, both paths) as
 # PREFIX/share/spdk-sys/build-inputs.txt, writes
@@ -230,8 +235,8 @@ normalize_include_root() {
 
 # `record` and `build` run in subshells, so each one's EXIT trap removes its own scratch tree on every exit.
 record() (
-  local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots libs sanitizer install line
-  local recorded scratch measured sources source headers patchset status=0 new= text answer configured word
+  local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots sanitizer install line
+  local recorded scratch measured sources source headers patchset status=0 new= text answer configured
   local root resolved snapshot
   local digest=(native/header-digest.sh)
   local build=$prefix/share/spdk-sys/build.txt
@@ -280,14 +285,11 @@ record() (
   # install whose archives `measure` hashes under PREFIX/lib.
   [ "$includedir" -ef "$prefix/include" ] \
     || die "the install's pkg-config names the include root $includedir, which is another directory than $prefix/include"
-  # The install links `-lasan` where that word is one of libdpdk's static libraries, as select.rs (sanitizer)
-  # reads the same words.
+  # The install links `-lasan` where that word is one of libdpdk's static libraries, a whole line of the word's
+  # answer, as select.rs (sanitizer) reads the same words.
   answer=$("${TOOL[@]}" answer "$pc" --static --libs libdpdk) || exit
-  mapfile -t libs <<<"$answer"
   sanitizer=
-  for word in "${libs[@]}"; do
-    [ "$word" != -lasan ] || sanitizer=address
-  done
+  ! grep -qxF -- -lasan <<<"$answer" || sanitizer=address
   install=src/generated/installs/$target-$core${sanitizer:+-asan}
   [ -f "$install" ] || die "no install record $install; run regenerate.sh against this install first"
   [ ! -L "$install" ] || die "the install record $install is a link; record rewrites a regular file of this checkout"
