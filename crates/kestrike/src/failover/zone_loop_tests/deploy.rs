@@ -959,15 +959,15 @@ fn a_report_that_drops_the_owner_s_entry_behind_a_drain_keeps_the_shard_held_unt
     );
 }
 
-/// The final entry of an incarnation that ended held is no entry of the owner's session, so it ends no transfer's
-/// hold. The scene is the one of the case above: an unreleased transfer whose record names another standby than its
-/// target, behind a report that showed the exit draining. Each row's next report holds one entry of the shard,
-/// which `held_shape` reads as the row's shape and which stands on the active volume at the admitted tenure and
-/// names no exit. The rows are the entries the host's builders give a restart held on a bump whose reply is
-/// unknown, on a bump that was not sent, in its lineage arm at a full registrant table and at a failed first
-/// Report, and a bring-up held on a load that ended unloadable, collided or metadata-failed. Under each the shard
-/// stays held, as it does under a report with no entry of the shard, and the owner's own entry with no exit then
-/// ends the hold.
+/// The final entry of an incarnation that ended held shows an owner that is held and serves nothing, so it ends no
+/// transfer's hold. The scene is the one of the case above: an unreleased transfer whose record names another
+/// standby than its target, behind a report that showed the exit draining. Each row's next report holds one entry
+/// of the shard, which `held_shape` reads as the row's shape and which stands on the active volume at the admitted
+/// tenure and names no exit. The rows are the entries the host's builders give a restart held on a bump whose
+/// reply is unknown, on a bump that was not sent, in its lineage arm at a full registrant table and at a failed
+/// first Report, and a bring-up held on a load that ended unloadable, collided or metadata-failed. Under each the
+/// shard stays held, as it does under a report with no entry of the shard, and the serving owner's entry with no
+/// exit then ends the hold.
 #[test]
 fn the_final_entry_of_a_held_incarnation_at_the_admitted_tenure_keeps_the_transfer_s_shard_held() {
     use super::held::{held, held_unsent};
