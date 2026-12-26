@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 36 |
+| Revision | 37 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -270,8 +270,8 @@
   - A retired volume that a shard record names active or spare: stop. Its own retired record is the proof, not a
     stop.
   - A retired volume that a pending receipt still records as created: stop. It is a replacement spare the loop
-    rejected (`reject` in `failover/zone_loop/replace.rs` retires the record, keeps the receipt and leaves the shard
-    waiting for the operator), or a lost replacement that an abandon retired before it moved the receipt (`abandon`
+    rejected (`reject` in `failover/zone_loop/replace.rs` retires the record, keeps the receipt and, over a lost
+    active volume, leaves the shard waiting for the operator), or a lost replacement that an abandon retired before it moved the receipt (`abandon`
     there completes the volume's retirement, the shard's settling write included, and then moves the receipt by a
     separate write). A running loop keeps an entry in memory
     for an abandon it started, from the abandon's write spend (ABANDON-OWED, same file). The entry holds the
@@ -297,11 +297,14 @@
     commits behind a survey the loop discarded, the entry is judged by the surveys the loop actuates, as above:
     it stands on one that reads the record retired and paired under the same receipt, where the shard's
     `Replace` step, behind the receipt's hold and a due latch, resumes the abandon, and it ends at one whose
-    read the write commits behind as well. A loop with no entry, that one or a restarted loop, reads the
-    receipt as a rejection's, and the shard waits for the operator. Such a loop moves the receipt only by the
-    abandon of a volume that reads lost again on a complete view over the loss run, and only where the retired
-    record is paired with the shard: over an unpaired record that abandon raises `Step(ForeignVolume)` with no
-    store write. The records show neither the retirement's writer
+    read the write commits behind as well. A loop with no entry, that one or a restarted loop, moves the
+    receipt of a retired record that names the shard, while the shard record names no spare, on one of three
+    readings, the last over a named spare as well: the active volume read available on each of the last `loss_ticks` ticks past three settle times
+    of the attempt (`withdraws`), a rejected volume's receipt included; the active volume reads lost, the host of the
+    volume's attach event reads lost and the volume's listing shows no foreign attachment (`abandon_cut`); or the
+    created volume reads lost again on a complete view over the loss run. On every other reading it takes the receipt for a
+    rejection's, and the shard waits for the operator. Over a record that names another shard or none each of them
+    raises `Step(ForeignVolume)` with no store write. The records show neither the retirement's writer
     nor an entry in a loop's memory, so this step reads these cases the same way. The volume becomes a candidate
     only once the receipt has
     moved past it, by the loop or by `Reconciler::abandon` for that receipt, for which no production command exists:

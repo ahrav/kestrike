@@ -1275,7 +1275,9 @@ generation, a loss confirmed on an earlier tick reads `ReplacementHeld`
 still counts another impaired volume, and `LossUnconfirmed` on a tick
 that counts none. A retirement request reads `RetirementRequested` first,
 and a receipt of a later generation reads `ReplacementHeld` while it is
-held and `Replacing` while it is not, whatever the tick counts. A read the
+held and `Replacing` while it is not, whatever the tick counts; an unheld one
+over an active volume that reads available, with no named spare that awaits
+its flip, leaves the shard the state its own records give it. A read the
 store did not answer, a withdrawn store client and a census that does not
 decode count as no answer: they hold warm-up until a tick on which the
 store answers, and after such a tick they do not restore the hold.

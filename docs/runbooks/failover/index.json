@@ -85,6 +85,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/loss.rs",
+     "symbol": "pub(crate) fn marks_written",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/reconcile.rs",
      "symbol": "pub struct StandbyGate",
      "sha256": null
@@ -1012,6 +1017,11 @@
    "kind": "procedure",
    "actions": [
     {
+     "path": "crates/kestrike/src/failover/zone_loop/reclaim.rs",
+     "symbol": "pub(super) fn attempt_settled",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/planned/machine.rs",
      "symbol": "pub fn requested",
      "sha256": null
@@ -1938,6 +1948,11 @@
    "file": "docs/runbooks/failover/RB-rollback.md",
    "kind": "procedure",
    "actions": [
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "pub(crate) fn resumes",
+     "sha256": null
+    },
     {
      "path": "crates/kestrike/src/failover/rollout/formats.rs",
      "symbol": "pub fn compatible",

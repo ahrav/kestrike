@@ -1,7 +1,7 @@
 {
   "id": "contract-change-zone-loop-attach-reclaim-attempt-over-dated-by-the-next-survey",
   "kind": "contract-change",
-  "changed": "The count behind a loss attempt starts at the start of the survey that follows the one that saw the attempt's end, where it started at the start of the survey that saw it. A shard whose records a loop first reads behind an attempt takes the same count, and the count lasts while the volume is active, behind a takeover and a transfer as well. No attach entry goes out while the end is pending. An attach entry and a designation refuse where the receipt moved behind the survey that planned them, and a host takes no role ahead of that count on an entry that stood when the end was dated.",
+  "changed": "The count behind a loss attempt starts at the start of the survey that follows the one that saw the attempt's end, where it started at the start of the survey that saw it. A shard whose records a loop first reads behind an attempt takes the same count. No attach entry goes out while the end is pending. An attach entry and a designation refuse where the receipt moved behind the survey that planned them, and a host takes no role ahead of that count on an entry that stood when the end was dated.",
   "property_action": {
     "action": "added",
     "place": "obligation",

@@ -64,9 +64,9 @@ fn a_loop_that_stops_at_any_write_of_a_withdrawal_leaves_an_attempt_that_a_later
     let spare = control.shard(1).spare.unwrap().0;
     let (ticks, sites) = ticks_to_the_next_attempt(&mut control);
     let first = first_of(&sites, (lost.active, spare));
-    for at in first..first + 6 {
+    for (at, site) in sites.iter().enumerate().skip(first).take(6) {
         for (commit, behind) in STOPS {
-            let case = format!("write {at} {:?} commit {commit} {behind:?}", sites[at]);
+            let case = format!("write {at} {site:?} commit {commit} {behind:?}");
             let (mut cell, lost, _) = withdrawing();
             cell.fixture.world.volume(lost.active, in_use());
             for _ in 0..ticks {
@@ -103,9 +103,9 @@ fn a_loop_that_stops_at_any_write_of_an_abandon_under_a_lost_spare_host_leaves_n
     let (mut control, lost, spare) = spare_host_down();
     let (ticks, sites) = ticks_to_the_next_attempt(&mut control);
     let first = first_of(&sites, (lost.active, spare));
-    for at in first..first + 6 {
+    for (at, site) in sites.iter().enumerate().skip(first).take(6) {
         for (commit, behind) in STOPS {
-            let case = format!("write {at} {:?} commit {commit} {behind:?}", sites[at]);
+            let case = format!("write {at} {site:?} commit {commit} {behind:?}");
             let (mut cell, lost, spare) = spare_host_down();
             for _ in 0..ticks {
                 turn(&mut cell);
@@ -956,4 +956,39 @@ fn a_designation_waits_where_the_receipt_moved_behind_the_survey_that_planned_it
     assert_eq!(cell.shard(1).standby, named, "behind the moved receipt");
     cell.after_actuate();
     settles(&mut cell, "behind the moved receipt");
+}
+
+#[test]
+fn no_attach_entry_goes_out_on_the_survey_that_sees_an_attempt_s_end() {
+    use crate::failover::zone_loop::plan::Step;
+    for first_read in [false, true] {
+        let (mut cell, _, _, host) = entry_due();
+        if first_read {
+            let (hosts, shards) = (cell.fixture.hosts, cell.fixture.shards);
+            let whole = super::super::super::super::super::directory::listing(hosts, shards);
+            let kept = cell.fixture.listing.clone().unwrap_or(whole);
+            let mut omits = kept.clone();
+            omits.version += 1;
+            omits.shards.retain(|entry| entry.shard != shard(1));
+            cell.fixture.listing = Some(omits);
+            cell.survey();
+            let mut again = kept;
+            again.version += 2;
+            cell.fixture.listing = Some(again);
+        } else {
+            receipt_moves(cell.store().clone())();
+        }
+        cell.now_us += TICK_US;
+        for pending in [true, false] {
+            let survey = cell.survey();
+            let due = survey.plan().steps.iter().any(|step| {
+                matches!(*step, Step::RecordAttach { shard: of, host: at, .. } if (of, at) == (shard(1), host))
+            });
+            assert!(due, "first read {first_read}: the entry is planned");
+            cell.actuate(&survey);
+            cell.after_actuate();
+            let written = cell.volume(1).live(host).is_some();
+            assert_eq!(written, !pending, "first read {first_read}");
+        }
+    }
 }

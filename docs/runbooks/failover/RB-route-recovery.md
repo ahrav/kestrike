@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 57 |
+| Revision | 58 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -156,7 +156,9 @@ recovers the shard through a fresh attach and takeover; its cost is the whole ho
 fires for its shard, and `need-fresh` fires beside it while `E` is above 0 and the record names no standby, or
 names one whose host reads lost, that holds no live attach of the active volume, or whose live attach of it holds
 no enrolled pair, since `need_of` (`failover/zone_loop/plan.rs`, which wraps `need_of` of `failover/standbys.rs`)
-counts an owner whose attach is not live as lost, and such a standby as lost too. A named standby with a live
+counts an owner whose attach is not live as lost, and such a standby as lost too. `need-fresh` stays quiet beside a
+loss attempt that can have detached the standby: an unheld receipt of a later generation that awaits its flip, or stands at a later attempt than its first, beside a named standby whose latest entry of the active volume reads ended (`attempt_serves` in `failover/zone_loop/plan.rs`).
+A named standby with a live
 attach and an enrolled pair gives no need whatever its host reads, `live`, `unknown` or `conflict` (`need` in
 `failover/standbys.rs`), and of the two rows only `owner-attach-ended` fires. At `E = 0` `need` returns no need
 either: a newly flipped record whose owner's attach ended before its fresh acquisition raised `E` counts in

@@ -8,10 +8,13 @@ the limit of a tenure's captures. A row restates what its cited places say and d
 promise that the places do not make.
 The cited places were read at commit `5750d35ba9d156ae23346943d66796b238e972e6`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
-citation of one of the three resolves in the tree that holds the citing text. Four names of
+citation of one of the three resolves in the tree that holds the citing text. Six names of
 `crates/kestrike/src/failover/reconcile.rs` are later than the commit above and resolve in that tree as well:
-`Reconciler::barred_stands`, HOLD-BARRIER, `ReconcileError::HoldLost` and `reconcile::flip_pends`. Every other place
-resolves at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
+`Reconciler::barred_stands`, HOLD-BARRIER, `ReconcileError::HoldLost`, `reconcile::flip_pends`,
+`Reconciler::end_named` and the write of `Reconciler::retire_spare` that the loss attempt's end rests on. So do
+`admits_transfer` of `crates/kestrike/src/host/lane.rs`, `ZoneLoop::attempt_settled` of
+`crates/kestrike/src/failover/zone_loop/reclaim.rs` and the case that step 2 of
+`docs/runbooks/failover/RB-activation.md` names. Every other place resolves at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
 `docs/storage-assumptions.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
 quotation that stands on no line of its path in the working tree.
 
@@ -103,7 +106,8 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   such a listing omits an instance only once the process that holds the device released it. The row
   DETACHED-STATUS of that record holds a second premise, which bears on the loss rule alone: a volume with no
   attachment may list no status value for the loss rule to read, and the flip behind the fence can then stay
-  unwritten.
+  unwritten. The withdrawal of an attempt and the enrollment beside a pending receipt need a value as well, so
+  behind a detach of every host such a shard has no owner until the volume lists one or a person acts.
   The second flip needs no evidence of a loss. It serves a retirement request that a host raised
   for the active volume, and only under an operator's release; the request alone moves nothing
   (`crates/kestrike/src/failover/reconcile.rs`, the documentation of `StandbyGate`:
@@ -168,7 +172,8 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   (DETACH-ENDS-FIRST). The barrier makes three writes, each at the version the fence's witness read: the shard
   record, the receipt, and the displaced volume's record (`Reconciler::bar` and `Reconciler::end_named` of
   `crates/kestrike/src/failover/reconcile.rs`). The third write ends the live entry of each host but the owner whose
-  instance the step detaches, and it is the commit point. A takeover needs one record with the owner's mark and its
+  instance the step detaches, and it is the commit point. Each batch that detaches makes it, changed or not, so an
+  attach entry parked at the earlier version refuses its condition as well. A takeover needs one record with the owner's mark and its
   own live entry, and the third write needs a record read ahead of that mark, so one of the two commits first and the
   other reads it. Where the mark commits first, the third write refuses and no detach goes out. Where the third write
   commits first, the parked mark refuses its condition, the takeover's fence reads the standby's entry ended in the
@@ -179,23 +184,36 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   effect: a detach that takes effect late finds no successor on the instance it names.
   The next reconciler resolves the attempt from the records. It flips over a volume that still reads lost, or it
   withdraws an attempt whose volume has read available again for the loss rule's own run of ticks, past the loss
-  stage's bound. A withdrawal counts toward the attempts' bound, behind which the shard waits for an operator. A shard
+  stage's bound. A withdrawal that stops at any of its own writes, or loses the reply of one, leaves a receipt that a
+  later survey of any loop moves on by the same two counts: the created volume's record names the shard and the
+  shard record names no spare. A rejected replacement ends in that way too over a volume that reads available, and
+  waits for an operator over a lost one. Each of these ends writes the displaced volume's record back unchanged
+  ahead of its first write of the shard record (`Reconciler::retire_spare`), so a third write still in flight then
+  refuses its condition, and a planned transfer, which refuses beside a spare that awaits its flip, commits behind
+  that write. A withdrawal counts toward the attempts' bound, behind which the shard waits for an operator. A shard
   whose pending receipt has no named spare enrolls a standby over a volume that reads available. A host whose entry an
   attempt ended serves again only under a new attach entry, which a reconciler writes behind two listings without the
-  host's instance. The first of them stands a settle time behind a tick behind that reconciler's first survey that
-  finds the attempt's receipt moved or its spare gone, so it stands behind the request of any reconciler of the zone.
+  host's instance. The first of them stands a settle time and a tick behind the start of the survey that follows the
+  one that found the attempt's receipt moved or its spare gone, or that first read the shard behind the attempt, so
+  it stands behind the request of any reconciler of the zone. No new entry of the shard is written ahead of that
+  start, and one written later refuses where the receipt moved behind the survey that planned it.
   Ahead of each detach the fence reads the receipt, the shard record and last the displaced volume's record again,
   each at the version the barrier wrote (`Reconciler::barred_stands`), and then its own clock: the last reading ahead
   of a request stands less than one tick behind the reading ahead of the barrier, and a step without the first
   reading writes no fence mark, ends no entry and sends nothing. No check holds a thread that stands still between
   that last reading and its request.
-  Four limits stand on this order. That a request acts on no attachment made behind those two listings is the row
+  Six limits stand on this order. That a request acts on no attachment made behind those two listings is the row
   REQUEST-SETTLE of `docs/storage-assumptions.md`, which counts from the request's start, so it holds a request that a
   stopped thread sends late to that later start; what the listings show is the row DETACH-RELEASE of that record. No
   run proves either. The owner's
   own entry stays live through an attempt, so an owner that starts again between the barrier and the detach can lose
-  its device to the detach; it retires on that loss, and the takeover's fence then ends its entry. A detach of an
-  instance that a gone entry alone binds ends no entry. An owner's mark beside a named spare keeps the loss path
+  its device to the detach; it retires on that loss, and the takeover's fence then ends its entry. An owner that hands
+  the shard over behind the attempt is named standby on that entry again only once the settle time above has passed
+  (`ZoneLoop::attempt_settled`), so a transfer back to it stands behind the request under REQUEST-SETTLE. A detach of an
+  instance that a gone entry alone binds ends no entry. A volume whose attachments the attempt took and which then
+  lists no status value is neither flipped nor withdrawn by a reconciler that holds no evidence of its own detach: the
+  shard waits under `Alarm(Fence)`. A loss that comes ahead of a stopped withdrawal's run of healthy ticks leaves the
+  receipt over a retired spare, and the shard waits under `Alarm(Foreign)` for an operator. An owner's mark beside a named spare keeps the loss path
   closed, so where that standby is lost and the volume reads lost as well, the shard waits under `Alarm(Fence)` for an
   operator.
   The gate that actuates the loss route stays closed outside tests and the lab. The change that opens it cites the case

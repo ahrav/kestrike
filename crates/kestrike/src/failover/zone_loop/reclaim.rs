@@ -48,14 +48,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
-use crate::failover::loss::{FenceMark, Phase, Receipt, Request};
+use crate::failover::loss::{FenceMark, Phase, Request};
 use crate::failover::reconcile::{
     Deposition, Displacement, Judged, Leftovers, Listing, ReconcileError, Settle, StandbyGate,
     UNREAD, bound as bound_instance, end_binds, fence_waits, foreign as other_shard,
     mark_successor, shows_marked, unrecorded as foreign,
 };
 use crate::failover::records::{
-    AttachmentEvent, EventKind, Host, Reach, ShardRecord, VolumeId, VolumeRecord,
+    AttachmentEvent, EventKind, Host, ShardRecord, VolumeId, VolumeRecord,
 };
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
@@ -260,13 +260,7 @@ impl Attempted {
 }
 
 fn attempted(held: &ShardRecords) -> bool {
-    let made = |receipt: &Receipt| receipt.phase.volume();
-    let receipt = held.receipt.as_ref();
-    let receipt = receipt.filter(|_| held.record.reach == Reach::Shared);
-    receipt.is_some_and(|receipt| {
-        let detached = receipt.attempt > 1 || made(receipt).is_some();
-        detached && made(receipt) != Some(held.record.active)
-    })
+    pending(held).is_some_and(|receipt| receipt.attempt > 1 || receipt.phase.volume().is_some())
 }
 
 pub(crate) type Attempts = BTreeMap<Shard, Attempted>;
