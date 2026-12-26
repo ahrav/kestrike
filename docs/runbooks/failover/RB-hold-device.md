@@ -117,8 +117,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   every other entry goes on behind that sentence. A check `driver` on a shard whose record states single
   reach (`Reach::Instance` or `Reach::Attached`): the single-reach sequence reports each attach error the driver
   returned as `driver` (`failover/report/recovery.rs`), a held address, lock or binding among them, which the
-  entry does not tell apart. Outside the crate's test build and its `measure` build the build attaches no `nvme` or `hdd` kind: the
-  single-reach fencer's constructor refuses `SingleReachCheck::Unsupplied` before any sequence runs, no host path
+  entry does not tell apart. Outside the crate's test build no serving sequence takes an `nvme` or `hdd` kind (`serves_kind`): the single-reach fencer's constructor refuses `SingleReachCheck::Unsupplied` before any sequence runs, no host path
   publishes an entry for that refusal, so it reaches this step by no route, and the held owner's host formed
   no device acceptance record: no record of the held owner exists to read, and a slot line
   `S4 SupplyRefusal::NoMechanism` is the cause of no `driver` hold. The soak's acceptance mode (`KESTRIKE_DEVICE_ACCEPTANCE=1` of
@@ -228,8 +227,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   output that lacks one of those lines above such a device line is a cut capture and routes nothing in this
   step, and so does an output of either form that holds any other line. In a
   record that mode printed, a line
-  starting `S4 SupplyRefusal::NoMechanism`: the build has no label-at-open mechanism for the kind and PCI pair
-  outside the crate's test build and its `measure` build, so no single-reach sequence connects to the kind, and none holds on a `driver` check for it. A line starting `S3 SupplyRefusal::SharedNamespace`:
+  starting `S4 SupplyRefusal::NoMechanism`: the build has no label-at-open mechanism for the kind and PCI pair, as for `hdd` outside the crate's test build and its `measure` build, so no single-reach sequence connects to the kind, and none holds on a `driver` check for it. A record whose own `verdict=` line reads `accepted` states that the record's four mechanisms judged the device and accepted each supply, as they can for `nvme` in every build. It does not state that a build serves the device: outside the crate's test build no single-reach sequence connects to an accepted `nvme` device either. A line starting `S3 SupplyRefusal::SharedNamespace`:
   the namespace's Identify data sets NMIC bit 0, sharing, which every single-reach
   attach of the namespace refuses once the build attaches the kind. Route by the line's start: it carries
   `shared_namespace=true` where the ownership reading decoded and no such text where the reading is

@@ -685,7 +685,7 @@ fn a_withheld_return_disagrees_with_the_event_ledger() {
 }
 
 /// The domain's hand, read under the gate.
-fn hand(storage: &Storage<TestPlatform>) -> u32 {
+pub(super) fn hand(storage: &Storage<TestPlatform>) -> u32 {
     let live = storage.live_pool().unwrap();
     live.lock().unwrap().tables().domain.hand
 }
