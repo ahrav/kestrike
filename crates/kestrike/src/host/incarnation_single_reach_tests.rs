@@ -941,7 +941,7 @@ fn suffixed(record: ShardRecord) -> ShardRecord {
 }
 
 fn past_the_last_lsn() -> (Shared, Locals) {
-    use crate::storage::store_tests::{ending_at, plant_chain};
+    use crate::storage::store_tests::{NARROW_LIMIT, ending_at, plant_chain};
     let label = Label {
         state: LabelState::Committed,
         id: crate::storage::FormatId([0x5a; 16]),
@@ -950,7 +950,7 @@ fn past_the_last_lsn() -> (Shared, Locals) {
         label: Some(label),
         ..record
     });
-    let past = ending_at(shard_now(&store), crate::storage::LSN_LIMIT + 9);
+    let past = ending_at(shard_now(&store), NARROW_LIMIT + 9);
     plant_chain(&store, &past);
     (store, local)
 }
@@ -967,6 +967,7 @@ fn raced_and_unread(store: &Shared) {
 
 #[test]
 fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_report() {
+    use crate::storage::store_tests::narrow_writer;
     use RecoveryKind::{Fresh, Restart};
     use SingleReachCheck as C;
     let named = |session| NamedCheckpoint {
@@ -1060,6 +1061,7 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
     ];
     for ((store, mut local), meets, (check, attempts), entry) in rows {
         let arm = format!("{check:?} at E = {attempts}");
+        let _narrow = matches!(check, C::PastLimit(_)).then(narrow_writer);
         let (device, behind) = (media(MEDIA), store.clone());
         let connector = |disk: SimDisk, own: Pair, connects: Rc<Cell<u32>>| {
             Admitted(move |_| {

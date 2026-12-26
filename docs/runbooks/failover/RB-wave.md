@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 108 |
+| Revision | 112 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or either of its lists shows a build that declares writes of shard record format 5, 6 or 7 while the target's declared row for the shard record reads below 7, or its list of the builds that attached a device of the zone shows a possible writer of recovery block version `0x8005`, an entry whose kind reads unknown among them, while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in a format that lies outside the target's declared shard record read range, or in a format that lies outside its declared shard record write range while `{approver}` has accepted no park list that holds the record's shard, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where a wave of the release is installed, or a `Start` or a `Rollback` of the release sent earlier has no decision read and can still install one, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
 | Entry conditions | A release with a format set for the target and every reported digest, a matching format comparison record from RB-activation step 11 showing every listed set matched its artifact, an authorization from the controller, the zone's deploy phase open, and no emergency stop of the zone waiting at its accounts ([RB-emergency-stop](RB-emergency-stop.md) step 4). |
 | Global abort | A safety alarm pages in the zone (a page of the ownership, recovery, store or device routes), or a step would start a second wave in the zone. Where the controller's record holds no successful rebuild of the open deploy phase, a phase with no rebuild entry in the record included, or holds behind its last successful rebuild one that the gate refused or whose result the record does not hold, stop and go to the rebuild rule of step 3, but for the reads of step 5, which send nothing, move no host and go on: the controller sends no command and moves no host outside the gate until its record holds a successful rebuild, and it then enters the step it left again and checks that step's preconditions anew. |
-| Required access | `{state_dir}`; `{report_viewer}`; `{ec2_read_role}` and `{store_read_role}` (step 7's proofs); `{directory_file}`, which step 2's target proof and the verification read for each listed host's `color`. The controller's command path and its authentication, and the read of each command's decision, of the gate's unreleased actions with their targets (the controller's action log), of the gate's host moves (`Gate::host_moves`), and of its kept owners and its whole handover (`Gate::kept`, `Gate::handover`), which the lost-reply rule, step 3, step 4, step 5, step 7 and step 8 need: `TBD - BLOCKS EXECUTION` (O-12). The read of the controller's record of the loop's calls, which step 3 reads for each open, rebuild, command, `ZoneLoop::actuate` and outcome, with the entries written ahead of a call and the results behind it, and its access: `TBD - BLOCKS EXECUTION`. The command that prints a release's and a build's declared format set, which step 1 reads, and its access: `TBD - BLOCKS EXECUTION`. The records that hold the list of the builds whose reconciler has run against `{store_table}` and the list of the builds that have attached a device of the zone, each with its kind (a product build, a `measure` build or a test build of the crate, a build from outside this repository with the driver it attaches through, or kind unknown), which step 1 reads, and their access: `TBD - BLOCKS EXECUTION`. The read of a stored shard record's format, which step 1's stop on a retained shard record's format needs, and its access: the item's read under `{store_read_role}` through `{store_read_profile}` and its decode by `kestrike-record 'shard#<shard>'`, whose `format:` line is the record's format ([reading a store record](README.md#reading-a-store-record)). The format comparison record and the deployment evidence from RB-activation step 11, and their access: `TBD - BLOCKS EXECUTION`. The act that suspends an installed wave's admissions and restart deliveries at the gate, with its readback, which the end of step 2 and of step 3 need for a wave they stop, and its access: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{state_dir}`; `{report_viewer}`; `{ec2_read_role}` and `{store_read_role}` (step 7's proofs); `{directory_file}`, which step 2's target proof and the verification read for each listed host's `color`. The controller's command path and its authentication, and the read of each command's decision, of the gate's unreleased actions with their targets (the controller's action log), of the gate's host moves (`Gate::host_moves`), and of its kept owners and its whole handover (`Gate::kept`, `Gate::handover`), which the lost-reply rule, step 3, step 4, step 5, step 7 and step 8 need: `TBD - BLOCKS EXECUTION` (O-12). The read of the controller's record of the loop's calls, which step 3 reads for each open, rebuild, command, `ZoneLoop::actuate` and outcome, with the entries written ahead of a call and the results behind it, and its access: `TBD - BLOCKS EXECUTION`. The command that prints a release's listed format sets, which step 1 reads, and its access: `TBD - BLOCKS EXECUTION`. A build's declared format set, which step 1 reads: `kestrike-inspect format-set`, run from that build (RB-activation step 11); the access to each build's `kestrike-inspect` file, and the read that binds a listed or reported build to the build whose `kestrike-inspect` printed a set: `TBD - BLOCKS EXECUTION`. The records that hold the list of the builds whose reconciler has run against `{store_table}` and the list of the builds that have attached a device of the zone, each with its kind (a product build, a `measure` build or a test build of the crate, a build from outside this repository with the driver it attaches through, or kind unknown), which step 1 reads, and their access: `TBD - BLOCKS EXECUTION`. The read of a stored shard record's format, which step 1's stop on a retained shard record's format needs, and its access: the item's read under `{store_read_role}` through `{store_read_profile}` and its decode by `kestrike-record 'shard#<shard>'`, whose `format:` line is the record's format ([reading a store record](README.md#reading-a-store-record)). The format comparison record and the deployment evidence from RB-activation step 11, and their access: `TBD - BLOCKS EXECUTION`. The act that suspends an installed wave's admissions and restart deliveries at the gate, with its readback, which the end of step 2 and of step 3 need for a wave they stop, and its access: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` starts; `{oncall}` requests and `{approver}` approves a resume, an abandon and the record of a shard's removal. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 7, an abandon, and step 3's rebuild behind a reopen over a latched halt that ends an action its log leaves out); IRREVERSIBLE, TWO-PERSON-REQUIRED (step 8, the record of a shard's removal); the other mutating steps REVERSIBLE, HIGH-BLAST-RADIUS, and TWO-PERSON-REQUIRED for a resume (step 6) |
 | Execution ownership | `{oncall}` executes through the controller; `{approver}` observes a resume, an abandon and the record of a shard's removal. |
@@ -256,9 +256,9 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   (`entries.recovery.store` `refused`, check `bump`, next `hold`; `observe::ShardRecords::unsent`), from the
   entry of that host's last report for the active volume at the record's tenure or one attempt below it,
   whatever the host reads. The record stands one attempt above the entry where an earlier restart's bump of
-  unknown outcome commits behind the hold. The view names the hold while that report holds the entry, and no
-  elapsed time ends it: the first report sealed after the agent takes a later incarnation's status holds the
-  entry no longer. The shard's row prints no blocker for that hold
+  unknown outcome commits behind the hold. The view names the hold while that report holds the entry: the
+  agent seals it until a later incarnation's status ends its latch, or the restart grace behind that
+  incarnation's `Starting` status does. The shard's row prints no blocker for that hold
   ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)), so the gate halts `restart-refused` on it
   while no row reads `RestartHeld`. Basic evidence frees the restart's slot; the halt rule, the canary and the
   color still wait for its full evidence.
@@ -364,22 +364,24 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
 - A `Start` or `Rollback` with no format set or an incompatible one is refused before any restart. The refusal is
   the command's own decision (`Decision::Refused(Reason::Digest | Reason::Incompatible)`); it does not appear in
   the published `gate` (`TBD - BLOCKS EXECUTION`: no production surface prints a command's decision).
-- A build of this revision declares reads of shard formats 2 to 7 and writes of shard formats 2 to 4. Formats 5,
+- A build of this revision declares reads and writes of shard formats 2 to 7. Formats 5,
   6 and 7 are the layouts of formats 2, 3 and 4 in that order for a record whose cut or a suffix end lies past
-  `2^32 - 1`. The gate admits this build beside a build that reads and writes shard formats 2 to 4 and beside a
-  build that reads and writes shard formats 2 to 7, and refuses that writer beside a build whose declared shard
-  record read range ends at 4 or at 5, each in both directions
-  (`failover::rollout::tests::gate::this_build_reads_shard_formats_2_to_7_and_stands_beside_their_writer_and_beside_the_landed_build`).
-  A build of this revision takes no tenure over a stored record of format 5, 6 or 7. An owner that starts under it over
+  `2^32 - 1`, and the build stores one exactly for such a record. The gate admits this build beside a build
+  that reads shard formats 2 to 7 and writes 2 to 4, and refuses it beside a build whose declared shard
+  record read range ends at 4, at 5 or at 6, each in both directions
+  (`failover::rollout::tests::gate::this_build_writes_shard_formats_2_to_7_and_is_refused_beside_a_build_whose_reads_end_below_7`).
+  A build of this revision takes a tenure over a stored record of format 5, 6 or 7 as over one of format 2, 3
+  or 4. A build that writes shard formats 2 to 4, whose journal ends at `2^32 - 2`, takes none. An owner that starts under such a build over
   one refuses it at its first record check, before the bump and before any device command, and sends no write
   (`ShardRecord::within_limit` in `failover/records.rs`; `Check::PastLimit` of the restart,
   `SingleReachCheck::PastLimit` of the single-reach sequences): it
   parks with no tenure and serves no hit, a
   nominated standby's takeover refuses the same way and stays in its wait, and the restart reads no full
   evidence. A process that parks over a record of shared reach keeps the status it published at its start, so
-  no report entry carries the refusal, and one that parks over a record of single reach, format 7, publishes an entry
-  of check `records` with `next` `stop`: the stored record's `format:` line, which reads 5, 6 or 7, identifies the
-  shard on either. This end differs from the end of a record
+  no report entry carries the refusal. One that parks over a record of single reach, format 7, publishes an entry
+  of check `records` with `next` `stop` where its build publishes the parked refusals of single reach, and none
+  under an earlier build: the stored record's `format:` line, which reads 5, 6 or 7, identifies the
+  shard on each. This end differs from the end of a record
   whose chain ends at `2^32 - 1`: that record passes this check, and a restart that passes its remaining checks
   bumps `E`, opens warm and reaches `Live`, where its suffix open stops, hits are served and every
   mutation is refused (`WriteRefused::Spent`; `entries.spent` in the host's report).
@@ -387,7 +389,10 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   starts a parked owner under such an artifact: `TBD - BLOCKS EXECUTION`. The gate refuses the candidate of an
   owner that is not serving (`owner-not-serving`), and for an owner parked over a record of format 5, 6 or 7 that refusal does not clear by itself ([RB-rollback](RB-rollback.md) states both ends).
 - Three checks of this revision keep a build away from a shard whose stored record it cannot rewrite, a record
-  in a format outside the shard record write range the build declares. The reconciler plans no step for such a
+  in a format outside the shard record write range the build declares. A build of this revision writes each
+  shard format it reads, so no record that it decodes meets the reconciler's check or the waiting host's. The gate's
+  check still meets one: it counts a digest with no listed set for formats 2 to 4, whatever that build writes
+  ([RB-handoff](RB-handoff.md) step 2). The rest of this item states the checks for a build that writes shard formats 2 to 4 beside a record of format 5, 6 or 7. The reconciler plans no step for such a
   shard (`Zone::unwritten` of the zone loop's plan): `status.json` prints the shard's row with the `state` and
   `blocker` that the shard's volume, its replacement receipt and its owner's retirement request give a shard
   the build can rewrite: `VolumeImpaired`, `LossUnconfirmed`, `Replacing`, `ReplacementHeld`,
@@ -398,8 +403,8 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   row that reads `Replacing` or `ReplacementHeld` states the shard's condition: the reconciler sends no
   replacement step for it. An unheld issued or created receipt of such a shard still counts one of the zone's
   replacement units (`replacements_inflight_max`), so at a limit of one no other shard's replacement starts
-  until a build that writes the record advances that receipt. `budget-lsn` fires on `zones.budgets.lsn`, whose
-  `used` equals its `limit`. A
+  until a build that writes the record advances that receipt. Under a build whose journal ends at `2^32 - 2`
+  `budget-lsn` fires on `zones.budgets.lsn`, whose `used` equals its `limit` of `2^32 - 1`. A
   waiting host enrolls no pair for such a shard and publishes the role `Unrecorded` for it (`standing` of the
   waiting host's status). The gate counts a named standby ready, at an admission and when it verifies an
   action, only where the shard record write range that the installed release lists for the digest in the
@@ -481,7 +486,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   [RB-rollback](RB-rollback.md#a-possible-writer-of-the-sealed-root) defines one, an entry whose kind reads unknown
   among them, and `0x8005` lies outside the recovery block read
   range the target's set declares, a device the zone retains may hold a `0x8005` root that build wrote, which
-  the target does not decode: the wave ends here the same way. Where a listed build's declared format set cannot
+  the target does not decode: the wave ends here the same way. A build of this revision declares writes of `0x8005` in every build, so each entry of one counts as a possible writer by its declared range, and while a host reports such a build the gate's own comparison refuses a target whose declared read range leaves `0x8005` out. Where a listed build's declared format set cannot
   be read, the wave ends here the same way: a set that was not read shows none of that build's writes. The stop
   on a list that cannot be read holds whatever the target's set declares, also for a target that reads volume
   format 4, shard record formats up to 7 and the sealed root version, which no build of either list could stop:
@@ -490,8 +495,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   read `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)):
   `holds`, `complete`, `client`, `gate`, and the shard rows. In the descriptor checked above, find one distinct
   format set for the target and for each digest a host of the zone may still report, a host whose report is stale among them, as the deployment evidence of RB-activation step 11 names them. The gate's install check reads the digests of the fresh reports alone, and a gate that holds an unfinished wave or an unreleased action halts `digest` or `incompatible` once a report that carries such a build is fresh (the cases of `failover::rollout::tests::ways_on`). The descriptor's format sets
-  and the builds' declarations are read under the marks above and in RB-activation step 11:
-  `TBD - BLOCKS EXECUTION`. Read the shard record of every shard row before the start
+  are read under the marks above and in RB-activation step 11:
+  `TBD - BLOCKS EXECUTION`. A build's declaration is the set that `kestrike-inspect format-set`, run from that build, prints, and `kestrike-inspect format-compare --present FILE --target FILE` compares two printed sets as `rollout::compatible` does; RB-activation step 11 states what each prints, its exit statuses and the reads it leaves marked. Read the shard record of every shard row before the start
   ([reading a store record](README.md#reading-a-store-record)) and note each record's format, reach, attempt
   count and label. Where a record's format, as decoded from its bytes, lies outside the shard record read
   range the target's set declares, as format 4 does for a set that reads shard formats 2 to 3, the wave ends
@@ -509,7 +514,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   nor any report: the build that wrote the record can have left the fresh reports, and a build that reads shard
   formats 2 to 4 and declares writes of 2 to 3, as a build before this revision's format table does, keeps the record in format 4
   at each rewrite, so the two list stops and the gate's comparison of present builds pass a target that reads
-  shard formats 2 to 3 beside such a build. A build of this revision declares writes of shard formats 2 to 4, the format its owner's bump keeps on a stored single-reach record included (`failover::rollout::tests::gate::the_format_table_reads_from_the_codecs_and_admits_itself`), so the gate refuses that target beside it. Where a shard record or its format cannot be read, the wave ends here the same way: a
+  shard formats 2 to 3 beside such a build. A build of this revision declares writes of shard formats 2 to 7, the format its owner's bump keeps on a stored single-reach record included (`failover::rollout::tests::gate::the_format_table_reads_from_the_codecs_and_admits_itself`), so the gate refuses that target beside it. Where a shard record or its format cannot be read, the wave ends here the same way: a
   record that was not read shows no format.
   `kestrike-record 'shard#<shard>'` prints a stored shard record's format in its `format:` line ([reading a store record](README.md#reading-a-store-record)),
   and a record it refuses shows no format.
@@ -525,7 +530,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   range that set declares, as format 6 does for a set that writes shard formats 2 to 5. The target stores no
   record of that format, and an owner's first write over the record keeps its format, so no owner under the
   target takes a tenure over the record: the shard serves no hit behind its owner's restart, and each rerun
-  ends the same way. An owner under a build that holds this revision's limit check parks at its first record
+  ends the same way. An owner under a build that holds this revision's limit check against a last LSN of
+  `2^32 - 2` parks at its first record
   check with no write (What the code does). The gate restarts no host that owns a recorded shard, and no host
   that stands by for one while that host's reported build writes the shard's stored format: the wave reads
   `Held` with `incompatible` at that host, the host keeps its present build and the shard keeps serving. The
@@ -576,7 +582,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   record the zone stores: the gate reads no list of such builds, its format check reads no stored record, and that check passes the shard record
   family for a target that reads shard formats 2 to 3 once every reported build declares writes of 2 to 3, as a
   build before this revision's format table does while it keeps a retained record in format 4. A build of this
-  revision declares writes of shard formats 2 to 4, and the check refuses that target beside it.
+  revision declares writes of shard formats 2 to 7, and the check refuses that target beside it.
   The target's declared row for the shard record reads up to 7 where a build that declares writes of shard
   record format 5, 6 or 7 has run against
   `{store_table}`: the gate reads no list of such builds, and its format check passes the shard record family
@@ -803,8 +809,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   the list ahead of the send. The read of the stored shard records ahead of each later send, renewal, `Resume`
   and move makes the list again, with RB-activation step 11's comparison of each stored format with the
   reconciler's write range, and withholds that act until `{approver}` has accepted a list that holds the shard
-  (step 1). No build of this revision declares a write of shard record format 5, 6 or 7, so no target of this
-  revision meets that condition. A write has ended once the store shows its commit or its
+  (step 1). A build of this revision declares writes of shard record formats 5, 6 and 7, so a target built at
+  this revision meets that condition where a reconciler build of the zone, or a reconciler executable its
+  deployment can start, declares shard record writes that end below 7. A write has ended once the store shows its commit or its
   refusal, or a fence shows that it can no longer commit; a timeout, an unknown outcome, an exited process and
   a read that does not show the write are no such showing. The proof that each such write had ended:
   `TBD - BLOCKS EXECUTION`; without it, do not send. The hold names the target's digest, the build of each
@@ -1142,7 +1149,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   self-suspecting host) and `enrolling`, `rebuilding` from warm-up or a host with no report, `resumed` (an action
   resumed in place waits `{wave_retry_us}` for its one retry), `standby-in-flight` and `owner-in-flight` (the
   candidate's partner host is in flight), and a candidate's refusal (`no-standby`, `stale`, `headroom`,
-  `placement`, `owner-not-serving`, `roll`), clear by themselves once their input clears. `operator-hold` is the operator's zone hold (`holds.operator`), which the gate reads ahead of `hosts`, so the tick that reads one of the two holds clear answers with the other, and the next document publishes it. Under it the gate admits no restart, handoff or host move and sends no copy of an admitted request until [RB-zone-hold](RB-zone-hold.md) step 1 clears the hold. The hold changes no decision of a `Start` or a `Rollback`: the gate installs one that it accepts under the hold, a `Rollback` of another release reads `busy` beside an unreleased action as with no hold, and the tick that reads the hold clear goes on to the installed release's first restart with no further command, where its authorization still stands. The hold stops no progress bound: an action of which no copy left halts the gate `progress-unverified` past `{wave_progress_us}` (step 5), the cleared hold leaves that halt latched, and an `Abandon` of that action, then a `Resume`, end it. Step 7 holds no proof for such an action while its owner's host runs, since the readback of the copies the deploy phase sent is `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}` ahead of any `Abandon`. `store` has a second cause, which the store's reads do not
+  `placement`, `owner-not-serving`, `roll`), clear by themselves once their input clears. On a shard whose record states `Instance` or `Attached` reach `no-standby` does not clear: such a record names no standby (`standby_of` in `failover/rollout/grade.rs`), so no input of the wave ends that refusal and the wave restarts no host that owns such a shard. `operator-hold` is the operator's zone hold (`holds.operator`), which the gate reads ahead of `hosts`, so the tick that reads one of the two holds clear answers with the other, and the next document publishes it. Under it the gate admits no restart, handoff or host move and sends no copy of an admitted request until [RB-zone-hold](RB-zone-hold.md) step 1 clears the hold. The hold changes no decision of a `Start` or a `Rollback`: the gate installs one that it accepts under the hold, a `Rollback` of another release reads `busy` beside an unreleased action as with no hold, and the tick that reads the hold clear goes on to the installed release's first restart with no further command, where its authorization still stands. The hold stops no progress bound: an action of which no copy left halts the gate `progress-unverified` past `{wave_progress_us}` (step 5), the cleared hold leaves that halt latched, and an `Abandon` of that action, then a `Resume`, end it. Step 7 holds no proof for such an action while its owner's host runs, since the readback of the copies the deploy phase sent is `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}` ahead of any `Abandon`. `store` has a second cause, which the store's reads do not
   clear: the gate holds a move outside the gate (`Gate::host_moves` lists one) and its view holds no verified
   inventory of the zone's shard records, as the zone loop's view never does, so the gate refuses `store` each
   restart, retry and delivery that every other check admits (`Gate::check`). That hold ends at the
@@ -1225,7 +1232,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   close while the gate holds the volume's name and no held report lists the volume: the gate keeps a name past
   the entry that gave it, a report can drop the entry of a volume its host still serves, as the report of a
   restarted owner process can, and reports with no entry of the volume show nothing of its role, so the owner
-  may be in flight. The escalation then records read 1 as open, and the detach route stays closed for that
+  may be in flight.
+  Read 1 does not close while the gate holds the volume's name and the only listing of that volume in the held
+  reports is the final entry of a bring-up held on a warm load, with `entries.role` `owner`, `entries.serving`
+  `null` and `entries.metadata` either `collided` or `metadata-failed` (`VolumeEntry::held_unrefused_load`).
+  The escalation then records read 1 as open, and the detach route stays closed for that
   volume. Read 2, the control
   plane: `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`
   returns the volume with a readable `Attachments` list, in which every record carries an
@@ -1283,13 +1294,26 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   recorded owner. A `Start` or `Rollback` of a later color on a tick whose store reads are not whole reads
   `store` (`Gate::start`), the recorded owner stands, and the send goes out again through step 2 once the
   record reads. Either way the tick that reads its record compares it and halts `takeover` on a change. The input of `roll` is
-  the report of the owner that the candidate's host stands by for, whose entry reads `entries.roll_active` or
-  `entries.roll_due` true. `entries.roll_active` reads true while a roll or a requested restart of that owner runs,
+  the report of the owner that the candidate's host stands by for, whose entry reads `entries.roll_due` true, or
+  `entries.roll_active` true where no earlier check of the candidate refuses first. The flight's checks stand
+  ahead of that read (`room` and `owner_ready` in `failover/rollout/gate.rs`): behind a restart of the gate's
+  own on that owner's host the tick reads `host-cap` beside `Verifying` at the host cap, or `owner-in-flight` or
+  `standby-in-flight` for the pair the flight would hold together, and not `roll`.
+  `entries.roll_active` reads true while a roll or a requested restart of that owner runs,
   and clears when the exit restarts the tenure or resumes it in place. `entries.roll_due` clears by itself only
   where that owner's duties hold a capture policy and a roll cap: the owner starts its bound roll, and the tenure
-  the roll starts reports the flag unavailable or false until it reaches a bound of its own. An owner built
+  the roll starts reports the flag unavailable or false until it reaches a bound of its own. That roll starts
+  over a record that names a standby. Over a record that states `Instance` or `Attached` reach it starts where
+  the owner's duties hold a composition of its next start, and no sooner than the least period behind the
+  tenure's open (`roll_starts` in `host/duties_roll.rs`). An owner built
   without `Duties::capturing` or `Duties::rolling` starts no roll, and no turn of its tenure lowers
   `entries.roll_due` (ROLL-START in `host/duties_roll.rs`), so a `roll` on that flag stands until the tenure ends.
+  An owner whose duties also hold the composition of its next start starts its bound roll only once its next
+  composition and the clock pass its start admission, which judges that composition and one reading of a
+  clock reader opened for the next start: while the admission refuses, the owner starts no roll and asks again
+  once per view period, so a `roll` on that flag stands until both pass or the tenure ends. The section of
+  [RB-blocker](RB-blocker.md#a-planned-restart-held-on-the-next-starts-composition) runs the clock probe and
+  judges its lines ahead of any change of the configuration.
   The `handoff-due` row of the deploy guide [RB-route-deploy](RB-route-deploy.md) tells an owner with no capture
   policy by its `entries.captures.refused`, which reads unavailable; no report field shows a missing roll cap.
   [RB-activation](RB-activation.md#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake)
@@ -1422,7 +1446,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
       on a bump that was not sent: the shard's row prints no `RestartHeld` for it, and its procedure is
       [the store hold](RB-blocker.md#a-restart-held-on-a-store-error) in the place of RB-unknown-write.
   - `withdrawal`: an owner withdrew its tenure for a cause other than the planned exit, on the entry of a watched action or on an entry of a fresh host that reports the release's target (`unhealthy` in `failover/rollout/grade.rs`, `Gate::host_halt`). Read `entries.withdrawal`, `entries.flip` and `entries.hold` of that entry ([reading a host report](README.md#reading-a-host-report)) and open the procedure that the ownership guide [RB-route-ownership](RB-route-ownership.md) names for them: [RB-retirement](RB-retirement.md) where `entries.flip` reads true, and otherwise the section of [RB-blocker](RB-blocker.md) for the withdrawal's label. Where no entry shows the withdrawal, or the guide names no procedure for its label, escalate to `{escalation_owner}` with the host and the entry.
-  - `load-damage`: four readings of the entry of a watched action's serving host, a restart's own host or a handoff's target, at the record's tenure give this reason (`unhealthy`). Read `entries.metadata`, `entries.load_refusal`, `entries.retention` and `entries.read_defects` of that one entry: `entries.load_refusal` beside `entries.metadata` `unloadable`, a warm load that ended refused and holds, with its `entries.load_cause`; `entries.retention` with `first_damage` set, `suffix_damage` above 0 or `omitted` above 0, which beside `open` is a warm load that committed and lost or omitted entries, as the load of a host whose recovery clock is refused omits every saved entry while the shard record keeps its checkpoint, and beside another outcome is the account of a load that ended with no commit; `entries.read_defects` above 0, a read of the tenure that failed its header or chunk check or met another key's record at its extent, which is every read of a saved object where the tenure runs under another record chunk length than the one that wrote it; and `entries.metadata` `open` with no `entries.retention`, a cold open under a set checkpoint reading of the action (`Action::saved`), where the saved set is gone. That last entry reads the dropped load's `entries.load_refusal` only where its incarnation was handed the recovery status of the one that cleared the checkpoint ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)). None of the four clears within the tenure, and a `Resume` latches the halt again while a fresh report holds the reading. Open the recovery guide [RB-route-recovery](RB-route-recovery.md) at the row the entry fits, `retention-damage`, `load-refused` or `load-refused-clock`. Where no row fits the entry, as for a read defect and for a cold open, where that row names no procedure, as `retention-damage` names an observation, or where no entry shows the damage any longer, escalate to `{escalation_owner}` with the host, the shard, the entry, the shard record and the action, and record the cause of a cold open as unconfirmed while the controller's action log, which holds the action's reading, is unread.
+  - `load-damage`: four readings of the entry of a watched action's serving host, a restart's own host or a handoff's target, at the record's tenure give this reason (`unhealthy`). Read `entries.metadata`, `entries.load_refusal`, `entries.retention` and `entries.read_defects` of that one entry: `entries.load_refusal` beside `entries.metadata` `unloadable`, a warm load that ended refused and holds, with its `entries.load_cause`; `entries.retention` with `first_damage` set, `suffix_damage` above 0 or `omitted` above 0, which beside `open` is a warm load that committed and lost or omitted entries, as the load of a host whose recovery clock is refused omits every saved entry while the shard record keeps its checkpoint, and beside another outcome is the account of a load that ended with no commit; `entries.read_defects` above 0, a read of the tenure that failed its header or chunk check or met another key's record at its extent, which is every read of a saved object where the tenure runs under another record chunk length than the one that wrote it; and `entries.metadata` `open` with no `entries.retention`, a cold open under a set checkpoint reading of the action (`Action::saved`), where the saved set is gone. That last entry reads the dropped load's `entries.load_refusal` only where its incarnation was handed the recovery status of the one that cleared the checkpoint ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)). None of the four clears within the tenure, and a `Resume` latches the halt again while a fresh report holds the reading. Open the recovery guide [RB-route-recovery](RB-route-recovery.md) at the row the entry fits, `retention-damage`, `load-refused` or `load-refused-clock`. Where no row fits the entry, as for a read defect and for a cold open, where that row names no procedure, as `retention-damage` names an observation, or where no entry shows the damage any longer, escalate to `{escalation_owner}` with the host, the shard, the entry, the shard record and the action, and record the cause of a cold open as unconfirmed while the controller's action log, which holds the action's reading, is unread. `omitted` counts the entries the warm load's conversion skipped, an entry whose deadline had finally passed at the load among them, so one ended member halts as damage does. The report holds both kinds in that one count. The owner's recovery line prints the ended ones apart as `expired`, once, behind the tenure's first complete read; the read of that line is `TBD - BLOCKS EXECUTION`, so where `omitted` alone stands, no row fits the entry: record the kind as unknown beside that escalation. An ended member is no ground for a `Resume` (step 6) or an `Abandon` (step 7).
   - `takeover`: escalate to `{escalation_owner}`. The reason has three cases.
     - A shard record changed owner with no transfer of the gate behind it,
       also on the tick that lists again a shard the directory had omitted, read against the owner of the shard's
@@ -1454,7 +1478,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
     every `progress-unverified` read `Gate::host_moves` as well: a standing move shows that the gate withheld each
     copy it had yet to send while its view held no verified inventory, and shows nothing of a copy sent before the
     move stood; an owner that refuses a copy, `Busy` under a roll, `NotServing` or `LowSequence`, leaves no entry of it in its report, and the deploy phase sends the operation again under a new sequence once the resend interval has passed, while the record stands at the admitted tenure, no entry of the owner's report names the operation and the gate reads the action deliverable and holds no resume of it (`Deploy::resend`), so the halt shows that no verification was read inside the bound and proves the outcome of no copy.
-  - `resumed-twice`: the act is step 6's Deviation: abandon the retry by step 7 under its `resumed-twice` proof.
+  - `resumed-twice`: the act is step 6's Deviation: abandon the retry by step 7 under its `resumed-twice` proof. Ahead of any rollback that Deviation opens [RB-blocker](RB-blocker.md#a-planned-restart-held-on-the-next-starts-composition): an owner whose duties hold the composition of its next start resumes a restart that its start admission refuses, for a line of the next configuration or for the clock that the next start's reader reads, that section's first act tells the two apart, and a refusal for the clock ends with no rollback of the release.
 
   The act for `digest` and for `incompatible`. First read the host whose fresh report carries the build, its `build.digest` ([reading a host report](README.md#reading-a-host-report)), and record the host and the digest. The installed release is not repaired under its id: a `Start` of that id with another list reads `Refused` with `halted`, and behind a `Resume` in its batch it reads `Refused` with `authorization`, since the id is bound to its descriptor. The way on is a release of another id, and the reason says which. For `digest`, its format list holds a verified set for each digest a host of the zone may still report, the offending host's among them (step 1). For `incompatible`, a longer list repairs nothing, since a build has one set: its target is another artifact, whose set and the set of each digest a host may still report each read every version the other writes. As a return to an earlier build that release goes out as a `Rollback` ([RB-rollback](RB-rollback.md)). As a forward wave it goes out as the replacement batch of step 6, the `Resume` and behind it the `Start` of that release id, which that step allows for these two reasons alone. This step sends nothing. Where the offending host leaves that build, a `Resume` alone goes out by step 6 behind a fresh report of that host that names a digest the installed release lists with a set that passes the comparison: a stale report is no repair, since the gate reads the fresh reports alone.
 
@@ -1534,7 +1558,13 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   The gate reads `Halted` again with the same reason: the cause still stands; return to step 5. It
   reads `resumed-twice`: the action's owner resumed in place again on its retry. The retry stays unreleased, so a
   `Resume` latches again (`Gate::tick`) and a `Rollback` of another release id is refused `busy` (`Gate::start`
-  in `failover/rollout/gate.rs`): abandon the retry by step 7 under its `resumed-twice` proof, then roll back.
+  in `failover/rollout/gate.rs`). Open
+  [RB-blocker](RB-blocker.md#a-planned-restart-held-on-the-next-starts-composition) ahead of any rollback and
+  take its first act. Where that act names the clock, abandon the retry by step 7 under its `resumed-twice`
+  proof and roll nothing back: the release is sound, a rollback's restart would be refused on the same clock,
+  and that section states the way on behind the abandon. Where the act leads to the configuration, or the
+  owner's duties hold no composition of its next start, abandon the retry by step 7 under its `resumed-twice`
+  proof, then roll back.
   The gate halts `resumed-twice` for a handoff's retry too (`Gate::action_halt`), and a handoff belongs to no
   release (`Action::release`): there no release is at fault and no rollback follows. Its case ends at the abandon
   of the retry by step 7 and an approved `Resume` after it.

@@ -20,14 +20,15 @@ The comment at the head of each program's source file states what the program
 takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,
 `kestrike-client`, `kestrike-inspect`, `kestrike-record`, `kestrike-soak` and
 `kestrike-measure`, and `crates/kestrike-aws/src/bin/kestrike-owner/main.rs`
-is the file of `kestrike-owner`. Of these programs, `kestrike-bind` and
-`kestrike-record` answer `--help`, with the text of
-`crates/kestrike/help/kestrike-bind.md` and of
-`crates/kestrike/help/kestrike-record.txt`.
-Run with `--help` as its only argument, each of the others prints one line or
-its usage and exits 2; `kestrike-soak` does so while its variables are unset.
-It reads environment variables and no argument, so `--help` does not stop a
-run whose variables are set. The header
+is the file of `kestrike-owner`. Of these programs, `kestrike-bind`,
+`kestrike-record` and `kestrike-soak` answer `--help` and exit 0, with the text
+of `crates/kestrike/help/kestrike-bind.md`, of
+`crates/kestrike/help/kestrike-record.txt` and of
+`crates/kestrike/help/kestrike-soak.txt`. `kestrike-soak` takes a run's inputs
+from environment variables and reads its command line ahead of them, so with
+`--help` as its only argument it starts no run, whichever variables are set.
+Run the same way, `kestrike-client`, `kestrike-inspect`, `kestrike-measure` and
+`kestrike-owner` each print one line or their usage and exit 2. The header
 `crates/kestrike-c/include/kestrike.h` states the C interface's calls, and
 [docs/agents/c-interface.md](docs/agents/c-interface.md) states what else a
 caller relies on.
@@ -44,9 +45,9 @@ A build needs Linux on x86-64 or AArch64 and, on the host:
   reads it at `/usr/local`. For an install at another prefix, set
   `SPDK_PKG_CONFIG_PATH` to its `lib/pkgconfig`. A build without the install
   stops at `spdk-sys` and names the prerequisite.
-- `cc`, `pkg-config`, and `ar` and `nm` of GNU binutils, which the build
-  script of `spdk-sys` starts, along with Bash and the standard utilities of a
-  base system.
+- `cc`, `pkg-config`, and `ar`, `nm` and `objdump` of GNU binutils, which the
+  build script of `spdk-sys` starts, along with Bash and the standard utilities
+  of a base system.
 - The system libraries that the install's pkg-config metadata names, `libnuma`
   and `libuuid` among them, with their development files: the link takes them
   from the host, and a host that built the install holds them.
@@ -78,7 +79,8 @@ Build the C library with its own command, the first above, as
 `crates/kestrike-c/src/lib.rs` says: a build of the whole workspace can give
 another artifact. `kestrike-measure` is built only with the feature `measure`,
 so none of the commands above builds it; the command below does. Run with no
-subcommand, it names its subcommands.
+subcommand, it names its subcommands. They are the device measurement harness:
+run none of them against a volume you keep.
 
 ```sh
 cargo build --locked --release -p kestrike --features measure --bin kestrike-measure  # target/release/kestrike-measure
@@ -86,6 +88,19 @@ cargo build --locked --release -p kestrike --features measure --bin kestrike-mea
 
 This command leaves the five programs of the second command as that command
 built them.
+
+A build runs on a CPU that has the features of the CPU it was made for: the
+install's code is compiled for the build host's core, and the C library and
+every program above but `kestrike-owner` hold it. On AArch64, one of them that
+is loaded or started on a CPU without one of the features its CPU check
+compares, as a Graviton4 build is on Graviton2, writes one line that names the
+missing features on the error stream and ends its process with status 126,
+ahead of any other act; `crates/spdk-sys/src/lib.rs` states the check, the
+features it compares and the line under "CPU check". It then runs on a host
+whose CPU has those features, or from a build made for that host's CPU. An
+x86-64 build makes no such comparison at its start; the
+portable install that the same file states under "Prerequisite install"
+targets x86-64-v2.
 
 ## A first result without a device
 

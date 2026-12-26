@@ -1,15 +1,5 @@
-//! `Bounds::new` refuses a serving window at or below the Report period plus the Report deadline plus the clock error.
+//! `Bounds::new` admits a serving window only where `window > max(period, deadline) + deadline + clock_error` (WINDOW-OUTLIVES-RENEWAL in `failover/bounds.rs`).
 //!
-//! The caller supplies every bound; construction refuses a zero bound and a serving window at or below the
-//! Report period plus the Report deadline plus the clock error, so a belief taken from one Report outlives
-//! the next Report's deadline.
-//!
-//! - `a_window_at_the_report_sum_is_refused_and_one_above_it_is_admitted`: for Report periods, Report deadlines
-//!   and clock errors that are small, unequal, zero (the clock error alone) and at the top of the counter's
-//!   range, `Bounds::new` refuses a window equal to their sum and a window one below it with
-//!   `BoundsError::WindowTooShort` naming the window and the sum, and admits a window one above the sum with
-//!   every bound kept as supplied. An admitted window reaches past the next Report's deadline by more than the
-//!   clock error.
 //! - `a_zero_bound_is_refused_with_its_parameter`: each of the five bounds at zero refuses with
 //!   `BoundsError::Zero` naming it, the first zero in `Parameter`'s order when several are zero, ahead of the
 //!   window check; the same bounds with a zero clock error alone are admitted.
@@ -21,15 +11,31 @@ use super::bounds::{Bounds, BoundsError, Parameter};
 const REGISTRANTS: u32 = 8;
 const RETRIES: u32 = 3;
 
-/// Report period, Report deadline and clock error triples whose sum, and the sum plus one, fit the counter.
-const TIMINGS: [(u64, u64, u64); 7] = [
-    (1, 1, 0),
-    (1, 1, 1),
-    (1_000, 250, 40),
-    (250, 1_000, 40),
-    (5_000_000, 2_000_000, 0),
-    (7, 3, 1_000_000_000),
-    (u64::MAX / 2, u64::MAX / 4, u64::MAX / 8),
+/// `(period, deadline, clock_error, bound)` rows with `bound = max(period, deadline) + deadline + clock_error`.
+/// Each `bound + 1` fits in `u64`.
+const TIMINGS: [(u64, u64, u64, u64); 12] = [
+    (1, 1, 0, 2),
+    (1, 1, 1, 3),
+    (1_000, 250, 40, 1_290),
+    (250, 1_000, 40, 2_040),
+    (1_000, 2_000, 1, 4_001),
+    (1_000_000, 2_000_000, 1_000, 4_001_000),
+    (5_000_000, 2_000_000, 0, 7_000_000),
+    (2_000_000, 5_000_000, 0, 10_000_000),
+    (7, 3, 1_000_000_000, 1_000_000_010),
+    (3, 7, 1_000_000_000, 1_000_000_014),
+    (
+        u64::MAX / 2,
+        u64::MAX / 4,
+        u64::MAX / 8,
+        16_140_901_064_495_857_661,
+    ),
+    (
+        u64::MAX / 8,
+        u64::MAX / 4,
+        u64::MAX / 8,
+        11_529_215_046_068_469_757,
+    ),
 ];
 
 fn bounds(window: u64, timing: (u64, u64, u64)) -> Result<Bounds, BoundsError> {
@@ -38,31 +44,36 @@ fn bounds(window: u64, timing: (u64, u64, u64)) -> Result<Bounds, BoundsError> {
 }
 
 #[test]
-fn a_window_at_the_report_sum_is_refused_and_one_above_it_is_admitted() {
+fn a_window_at_the_bound_is_refused_and_one_above_it_is_admitted() {
     assert!(
         TIMINGS.iter().any(|timing| timing.2 > 0) && TIMINGS.iter().any(|timing| timing.2 == 0),
         "the timings cover a nonzero and a zero clock error"
     );
-    for timing in TIMINGS {
-        let (period, deadline, clock_error) = timing;
-        let sum = period + deadline + clock_error;
+    assert!(
+        TIMINGS.iter().any(|timing| timing.0 > timing.1)
+            && TIMINGS.iter().any(|timing| timing.0 < timing.1)
+            && TIMINGS.iter().any(|timing| timing.0 == timing.1),
+        "the timings cover a period above, below and equal to the deadline"
+    );
+    for (period, deadline, clock_error, bound) in TIMINGS {
+        let timing = (period, deadline, clock_error);
         assert_eq!(
-            bounds(sum, timing),
+            bounds(bound, timing),
             Err(BoundsError::WindowTooShort {
-                window: sum,
-                needed_above: sum,
+                window: bound,
+                needed_above: bound,
             }),
-            "a window equal to the Report period plus the Report deadline plus the clock error is refused, {timing:?}"
+            "a window equal to the bound is refused, {timing:?}"
         );
         assert_eq!(
-            bounds(sum - 1, timing),
+            bounds(bound - 1, timing),
             Err(BoundsError::WindowTooShort {
-                window: sum - 1,
-                needed_above: sum,
+                window: bound - 1,
+                needed_above: bound,
             }),
-            "a window below the sum is refused and the refusal names the window and the sum, {timing:?}"
+            "a window below the bound is refused and the refusal names the window and the bound, {timing:?}"
         );
-        let admitted = bounds(sum + 1, timing).map(|bounds| {
+        let admitted = bounds(bound + 1, timing).map(|bounds| {
             (
                 bounds.window(),
                 bounds.report_deadline(),
@@ -71,14 +82,10 @@ fn a_window_at_the_report_sum_is_refused_and_one_above_it_is_admitted() {
         });
         assert_eq!(
             admitted,
-            Ok((sum + 1, deadline, period)),
-            "a window one above the sum is admitted with the bounds as supplied, {timing:?}"
+            Ok((bound + 1, deadline, period)),
+            "a window one above the bound is admitted with the bounds as supplied, {timing:?}"
         );
-        let kept = bounds(sum + 1, timing).expect("the admitted bounds");
-        assert!(
-            kept.window() - clock_error > kept.report_period() + kept.report_deadline(),
-            "a belief taken from one Report outlives the next Report's deadline, {timing:?}"
-        );
+        let kept = bounds(bound + 1, timing).expect("the admitted bounds");
         assert_eq!(
             (kept.registrant_max(), kept.retry_max()),
             (REGISTRANTS, RETRIES),
@@ -113,8 +120,8 @@ fn a_zero_bound_is_refused_with_its_parameter() {
         (new(8, 3, 0, 30, 40), Parameter::Window),
         (new(8, 3, 100, 0, 40), Parameter::ReportDeadline),
         (new(8, 3, 100, 30, 0), Parameter::ReportPeriod),
-        // A zero bound refuses ahead of a nonzero window of 10, which is short of the sum of the period, the
-        // deadline and the clock error in each row: 90, 90, 60 and 50.
+        // `Bounds::new` reports the zero parameter first even though the window of 10 falls below each row's
+        // bound: 90, 90, 60 and 80.
         (new(0, 3, 10, 30, 40), Parameter::RegistrantMax),
         (new(8, 0, 10, 30, 40), Parameter::RetryMax),
         (new(8, 3, 10, 0, 40), Parameter::ReportDeadline),
@@ -144,7 +151,7 @@ fn a_zero_bound_is_refused_with_its_parameter() {
             window: 70,
             needed_above: 70,
         }),
-        "with a zero clock error the window must still exceed the Report period plus the Report deadline"
+        "with a zero clock error the window must still exceed the bound"
     );
 }
 
@@ -156,6 +163,9 @@ fn a_report_sum_past_the_counter_is_refused_as_overflow() {
         (u64::MAX - 1, 1, 1),
         (u64::MAX / 2 + 1, u64::MAX / 2 + 1, 0),
         (1, 1, u64::MAX - 1),
+        // `max(period, deadline) + deadline + clock_error` passes `u64::MAX` while `period + deadline + clock_error` fits.
+        (1, u64::MAX / 2 + 1, 0),
+        (1, u64::MAX / 2, 2),
     ];
     for timing in wrapped {
         for window in [1, 2, u64::MAX] {
@@ -174,5 +184,13 @@ fn a_report_sum_past_the_counter_is_refused_as_overflow() {
             needed_above: u64::MAX,
         }),
         "a window equal to the largest sum is refused"
+    );
+    assert_eq!(
+        bounds(u64::MAX, (1, u64::MAX / 2, 1)),
+        Err(BoundsError::WindowTooShort {
+            window: u64::MAX,
+            needed_above: u64::MAX,
+        }),
+        "a window equal to the largest sum of a doubled deadline is refused"
     );
 }

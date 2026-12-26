@@ -3578,8 +3578,15 @@ fn a_takeover_that_unwinds_leaves_its_attempt_running() {
 #[test]
 fn a_waiting_host_enrolls_and_publishes_standby_only_under_a_record_version_its_build_writes() {
     use crate::failover::report::RecordedRole::{Standby as Listed, Unrecorded};
-    use crate::storage::store_tests::ending_at;
-    for (named, version) in [(false, 5), (true, 6)] {
+    use crate::storage::store_tests::{ending_at, narrow_writer};
+    let rows = [
+        (false, 5, true),
+        (true, 6, true),
+        (false, 5, false),
+        (true, 6, false),
+    ];
+    for (named, version, planted) in rows {
+        let _narrow = planted.then(narrow_writer);
         let store = store(shard_record(), with_c());
         fence_page_zero(&store);
         record_d(&store);
@@ -3616,6 +3623,20 @@ fn a_waiting_host_enrolls_and_publishes_standby_only_under_a_record_version_its_
         let roles: Vec<_> = (published.iter())
             .map(|status| status.entry.and_then(|entry| entry.role).unwrap())
             .collect();
+        if !planted {
+            assert_eq!(
+                roles,
+                [Unrecorded, Listed, Listed, Listed, Listed, Listed],
+                "format {version}: this build's roles of periods 1 to 6"
+            );
+            assert_eq!(stood.persists.len(), 1, "format {version}");
+            assert!(
+                stood.period(1).contains(&(true, Key::Volume(volume_id()))),
+                "format {version}: the enrollment follows the first role read of the wide record"
+            );
+            assert!(commands(&registry).is_empty(), "format {version}");
+            continue;
+        }
         assert_eq!(
             roles,
             [
@@ -3723,7 +3744,7 @@ fn a_standing_nomination_s_refusal_stays_within_the_silent_window_under_slow_loc
                 ..witness
             })
         };
-        let sealed = |bound: u64| {
+        let published = |bound: u64| {
             held.set(link.status.take().or(held.get()));
             let at = now.get() + bound;
             let age = held.get().and_then(|status: super::Status| {
@@ -3735,7 +3756,7 @@ fn a_standing_nomination_s_refusal_stays_within_the_silent_window_under_slow_loc
         };
         let slow = || {
             for _ in 0..10 * windows {
-                sealed(0);
+                published(0);
                 now.set(now.get() + WINDOW_US / 10);
             }
         };
@@ -3745,7 +3766,7 @@ fn a_standing_nomination_s_refusal_stays_within_the_silent_window_under_slow_loc
                 link: Some(&link),
                 slices: 5,
                 window_us: WINDOW_US,
-                on_wait: Some(&sealed),
+                on_wait: Some(&published),
                 on_local: Some(&slow),
                 sends: Some(&sends),
                 ..standby(c_host(), c_record(), &registry, &now)
@@ -3758,9 +3779,12 @@ fn a_standing_nomination_s_refusal_stays_within_the_silent_window_under_slow_loc
         );
         assert_eq!(stood.exit, Some(Exit::Stopped), "reads of {windows}");
         let ages = ages.into_inner();
-        oldest.push(ages.into_iter().max().expect("a sealed refusal"));
+        oldest.push(ages.into_iter().max().expect("a published refusal"));
     }
     let expected: Vec<u64> = (1..=6).map(|reads| (2 * reads + 1) * WINDOW_US).collect();
-    assert_eq!(oldest, expected, "the oldest age by the length of a read");
+    assert_eq!(
+        oldest, expected,
+        "the oldest age of a published status by the length of a read"
+    );
     assert!(oldest.iter().all(|&age| age < silent_us));
 }

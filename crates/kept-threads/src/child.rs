@@ -274,7 +274,6 @@ fn enters_through(start: Start, id: &str, deadline: Duration) -> bool {
     false
 }
 
-/// Whether the marker names `id`, which holds only in that case's child.
 pub fn is_child(id: &str) -> bool {
     std::env::var_os(MARKER).is_some_and(|marker| marker == id)
 }

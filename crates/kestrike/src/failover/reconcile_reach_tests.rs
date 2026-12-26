@@ -6,7 +6,7 @@
 use super::*;
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{
-    Displacement, Fence, StandbyRefusal, enroll_standby, records_admit_standby,
+    Displacement, Fence, Readiness, StandbyRefusal, enroll_standby, records_admit_standby,
 };
 use crate::failover::records::{CodecError, Enrollment, Execution, Reach};
 use crate::failover::takeover::tests::rewrite;
@@ -201,7 +201,7 @@ fn each_guarded_entry_refuses_a_single_reach_shard_before_any_write() {
             let behind = run(&store, &inputs, "flip", true);
             assert_eq!(behind.answer, Answer::Step(Err(ReconcileError::Stale)));
             let ready = reconciler(&store).standby_ready(sid(), record().active, host(SPARE));
-            assert_eq!(ready, Ok(false), "{reach:?}, E = {attempts}");
+            assert_eq!(ready, Ok(Readiness::Refused), "{reach:?}, E = {attempts}");
         }
     }
 }
@@ -322,6 +322,7 @@ fn each_guarded_entry_over_the_shared_fixture_reaches_past_the_guard() {
 
 #[test]
 fn each_guarded_entry_refuses_a_shared_shard_of_format_5_or_6_before_any_write() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     use crate::storage::store_tests::ending_at;
     const NARROW_END: u64 = 0xFFFF_FFFF;
     let stored_format = |store: &Shared| {
@@ -366,7 +367,7 @@ fn each_guarded_entry_refuses_a_shared_shard_of_format_5_or_6_before_any_write()
             ..ending_at(record, NARROW_END + 1)
         });
         let ready = reconciler(&store).standby_ready(sid(), record().active, host(SPARE));
-        assert_eq!(ready, Ok(false), "format {format}");
+        assert_eq!(ready, Ok(Readiness::Refused), "format {format}");
     }
     for name in ENTRIES {
         let (store, inputs) = fixture(Reach::Shared, 2);
@@ -1074,6 +1075,7 @@ fn a_reach_that_changes_behind_the_standby_write_returns_no_witness_and_no_singl
 
 #[test]
 fn each_retirement_refuses_a_shard_record_of_format_5_or_6_before_its_volume_or_receipt_write() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     use crate::storage::store_tests::ending_at;
     const NARROW_END: u64 = 0xFFFF_FFFF;
     for (end, named, format) in [

@@ -99,6 +99,7 @@ impl fmt::Display for Failure {
                          seconds",
                         REAP_LIMIT.as_secs()
                     ),
+                    Err(error) if error.kind() == io::ErrorKind::TimedOut => write!(f, "; {error}"),
                     Err(error) => write!(f, "; stopping its process group failed: {error}"),
                 }
             }
@@ -174,17 +175,6 @@ pub(super) fn recorded() -> Option<i32> {
 /// searches `PATH` for a bare `program` by the rule of [`run`], and the child starts with
 /// descriptors 0, 1 and 2 alone.
 ///
-/// On Linux, a job with a `limit` leads a process group of its own and passes through three
-/// bounded phases, each of which also ends when [`recorded`] returns a signal:
-///
-/// - The start, on a thread of its own, has `limit` to return. [`launched`] cuts a start that is
-///   still out then: it sends SIGKILL to the child the start forked and returns
-///   [`Failure::Group`] with [`Cause::Start`] or [`Cause::Signal`].
-/// - The run has `limit` from the start's return. [`led`] returns the leader's own status for a
-///   leader that ended with no signal recorded, and stops the job's group otherwise.
-/// - The stop, [`stopped`], sends SIGTERM and then SIGKILL to the group, reaps the leader for up
-///   to [`REAP_LIMIT`] and is the `end` of the [`Failure::Group`] that `run_with_limit` returns.
-///
 /// A job without a `limit` runs in the writer's process group, and `run_with_limit` waits for
 /// its exit.
 ///
@@ -197,18 +187,6 @@ pub(super) fn run_with_limit(
     stdout_factory: impl Fn() -> Stdio + Send + 'static,
     limit: Option<Duration>,
 ) -> Result<(), Failure> {
-    #[cfg(target_os = "linux")]
-    if let Some(limit) = limit {
-        let (args, directory) = (args.to_vec(), directory.to_path_buf());
-        let set = move |command: &mut Command| {
-            command
-                .args(&args)
-                .current_dir(&directory)
-                .stdout(stdout_factory());
-        };
-        let mut job = launched(program, set, limit, &recorded)?;
-        return led(&mut job.child, limit, &recorded, &mut crate::process::pidfd);
-    }
     start(program, args, directory, stdout_factory, limit, true)
 }
 
@@ -283,52 +261,89 @@ fn spawned(
     command.spawn()
 }
 
-/// `reporting` registers on `command` a hook that writes the child's process id to `report`,
-/// the write end of a pipe that the caller holds open through the start. The caller registers
-/// the hook ahead of every hook that can block, so the id is read while the child still searches.
-/// The standard library has put the child in its process group by then.
+/// `reporting` registers on `command` a hook that sends the child's process descriptor over the
+/// socket `report`.
 #[cfg(target_os = "linux")]
 fn reporting(command: &mut Command, report: &std::os::fd::OwnedFd) {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
 
     let report = report.as_raw_fd();
-    // SAFETY: the hook runs in the forked child ahead of `execve` and calls `getpid` and `write`,
-    // both async-signal-safe. It allocates nothing and its error holds a raw code alone. `report`
-    // is the child's copy of a descriptor the caller keeps open through the fork.
+    // SAFETY: the hook calls `process::sent_own` alone, which a forked child can call before
+    // `execve`.
     unsafe {
-        command.pre_exec(move || {
-            let id = libc::getpid().to_ne_bytes();
-            let wrote = libc::write(report, id.as_ptr().cast(), id.len());
-            if usize::try_from(wrote) == Ok(id.len()) {
-                Ok(())
-            } else {
-                Err(io::Error::from_raw_os_error(libc::EIO))
-            }
-        });
+        command.pre_exec(move || crate::process::sent_own(report));
     }
 }
 
-/// `pinned` reads the process id a start reported and opens a process descriptor on it. It
-/// keeps the descriptor where a state read through it answers for a child of this process, so
-/// the descriptor names the start's child whatever process the id names later. `None` covers a
-/// report that has yet to arrive, an id the start has reaped, and a refused open or read.
+/// On success, `make` must transfer ownership of two distinct open descriptors through the
+/// slots.
 #[cfg(target_os = "linux")]
-fn pinned(mut report: &std::fs::File) -> Option<std::os::fd::OwnedFd> {
-    use crate::process::{self, Held};
-    use std::io::Read;
-    use std::os::fd::AsRawFd;
+fn paired(
+    make: impl FnOnce(*mut libc::c_int) -> libc::c_int,
+) -> io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+    use std::os::fd::{FromRawFd, OwnedFd};
 
-    let mut id = [0; size_of::<libc::pid_t>()];
-    if report.read(&mut id).ok()? != id.len() {
-        return None;
+    let mut ends = [-1; 2];
+    if make(ends.as_mut_ptr()) != 0 {
+        return Err(io::Error::last_os_error());
     }
-    let pid = u32::try_from(libc::pid_t::from_ne_bytes(id)).ok()?;
-    let descriptor = process::pidfd(pid).ok()?;
-    let through = libc::id_t::try_from(descriptor.as_raw_fd()).ok()?;
-    match process::answered(libc::P_PIDFD, through, libc::WNOHANG) {
-        Ok(Held::Gone) | Err(_) => None,
-        Ok(_) => Some(descriptor),
+    if ends.iter().any(|end| *end < 0) || ends[0] == ends[1] {
+        return Err(io::Error::from_raw_os_error(libc::EBADF));
+    }
+    // SAFETY: `make` must transfer exclusive ownership of two distinct open descriptors on
+    // success. The checks establish only that the two numbers are nonnegative and differ.
+    Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
+}
+
+/// `above_streams` keeps the descriptor available to child hooks across standard-stream setup.
+#[cfg(target_os = "linux")]
+pub(super) fn above_streams(end: std::os::fd::OwnedFd) -> io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    if end.as_raw_fd() > libc::STDERR_FILENO {
+        return Ok(end);
+    }
+    // SAFETY: `F_DUPFD_CLOEXEC` uses only the open descriptor of `end` and its integer minimum.
+    let copy = unsafe {
+        libc::fcntl(
+            end.as_raw_fd(),
+            libc::F_DUPFD_CLOEXEC,
+            libc::STDERR_FILENO + 1,
+        )
+    };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fcntl` returned a new open descriptor, and `OwnedFd` takes its sole ownership.
+    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
+}
+
+/// `Handed` holds a started leader until [`Handed::taken`] returns it. Dropping a `Handed` that
+/// holds its leader calls [`stopped`] on it.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub(super) struct Handed(Option<std::process::Child>);
+
+#[cfg(target_os = "linux")]
+impl Handed {
+    pub(super) fn new(child: std::process::Child) -> Self {
+        Self(Some(child))
+    }
+
+    fn taken(mut self) -> std::process::Child {
+        self.0
+            .take()
+            .expect("a `Handed` holds its leader until it is taken")
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Handed {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            drop(stopped(&mut child, &mut crate::process::pidfd));
+        }
     }
 }
 
@@ -351,19 +366,18 @@ pub(super) struct Started {
 ///
 /// The wait takes one more read of the start behind `limit`, and a start that has returned by
 /// that read is the result. For a start that is still out, `launched` cuts it: the child
-/// reported its process id ahead of its search, `launched` sends it SIGKILL through a process
-/// descriptor on that id and waits up to [`REAP_LIMIT`] for the start's return. A child the
+/// sent its own process descriptor ahead of its search, `launched` sends it SIGKILL through
+/// that descriptor and waits up to [`REAP_LIMIT`] for the start's return. A child the
 /// start then hands back is stopped as [`stopped`] states.
 ///
 /// # Errors
 ///
-/// [`Failure::Start`] with the start's own error, or with the error of the pipe or the thread.
+/// [`Failure::Start`] with the start, socket, or thread error.
 /// [`Failure::Group`] for a start that was cut, with [`Cause::Signal`] where a signal is
 /// recorded and [`Cause::Start`] otherwise. Its `end` is the result of [`stopped`] on the child
 /// the start handed back, or an error of kind `TimedOut` for a start that stayed out, which
-/// says whether the child was sent SIGKILL. `launched` closes the report's read end at its
-/// return, so a child that such a start forks later ends at its report, ahead of its search.
-/// The start's thread stops and reaps the child its start returns.
+/// says whether the child was sent SIGKILL. `launched` closes its report endpoint when it
+/// returns. Dropping the [`Handed`] of a child that such a start returns calls [`stopped`].
 #[cfg(target_os = "linux")]
 pub(super) fn launched(
     program: &OsStr,
@@ -372,21 +386,15 @@ pub(super) fn launched(
     recorded: Recorded<'_>,
 ) -> Result<Started, Failure> {
     use crate::process::{self, polled};
-    use std::os::fd::{FromRawFd, OwnedFd};
     use std::sync::mpsc;
 
-    let mut ends = [0; 2];
-    // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
-    if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
-        return Err(Failure::Start(io::Error::last_os_error()));
-    }
-    // SAFETY: `pipe2` returned two open descriptors that these two values alone own.
-    let (report, reported) = unsafe {
-        (
-            std::fs::File::from_raw_fd(ends[0]),
-            OwnedFd::from_raw_fd(ends[1]),
-        )
-    };
+    let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+    // SAFETY: `socketpair` writes two descriptors through `ends`, which `paired` keeps alive
+    // through the call.
+    let (report, reported) =
+        paired(|ends| unsafe { libc::socketpair(libc::AF_UNIX, kind, 0, ends) })
+            .and_then(|(report, reported)| Ok((report, above_streams(reported)?)))
+            .map_err(Failure::Start)?;
     let (handed, taken) = mpsc::channel();
     let (held, dropped) = mpsc::channel::<()>();
     let program = program.to_owned();
@@ -396,15 +404,11 @@ pub(super) fn launched(
             reporting(command, &reported);
             set(command);
         };
-        let started = spawned(&program, true, configure);
-        match handed.send(started) {
-            // The thread lives until the job's worker drops its hold.
-            Ok(()) => drop(dropped.recv()),
-            // The job's worker has left, so this thread stops the child its start returned.
-            Err(mpsc::SendError(Ok(mut child))) => {
-                drop(stopped(&mut child, &mut process::pidfd));
-            }
-            Err(mpsc::SendError(Err(_))) => {}
+        let started = spawned(&program, true, configure).map(Handed::new);
+        // After a successful send, `held` keeps the starter thread alive until its owner drops
+        // it. If the send fails, the starter drops `started`, including any `Handed` it contains.
+        if handed.send(started).is_ok() {
+            let _ = dropped.recv();
         }
     };
     thread::Builder::new()
@@ -413,27 +417,34 @@ pub(super) fn launched(
     let returned = || match taken.try_recv() {
         Ok(started) => Some(started),
         Err(mpsc::TryRecvError::Empty) => None,
-        Err(mpsc::TryRecvError::Disconnected) => Some(Err(io::Error::other(
-            "the thread that starts Quint ended with no answer",
-        ))),
+        Err(mpsc::TryRecvError::Disconnected) => {
+            let killed = |child| process::killed_through(&child);
+            let child = match process::received(&report).map(killed) {
+                Some(Ok(())) => "a child that reported itself was sent SIGKILL",
+                Some(Err(_)) => "a child that reported itself could not be sent SIGKILL",
+                None => "no child reported itself",
+            };
+            let text = format!("the thread that starts Quint ended with no answer; {child}");
+            Some(Err(io::Error::other(text)))
+        }
     };
     let signalled = || recorded().is_some();
     let waited = polled(limit, POLL, &signalled, || Ok(returned()));
     if let Some(started) = waited.ok().flatten().or_else(returned) {
-        let child = started.map_err(Failure::Start)?;
+        let child = started.map_err(Failure::Start)?.taken();
         return Ok(Started { child, _held: held });
     }
     let cause = recorded().map_or(Cause::Start(limit), Cause::Signal);
     let (mut pin, mut killed) = (None, false);
     let handed_back = polled(REAP_LIMIT, POLL, &|| false, || {
-        pin = pin.take().or_else(|| pinned(&report));
+        pin = pin.take().or_else(|| process::received(&report));
         if let Some(child) = pin.as_ref().filter(|_| !killed) {
             killed = process::killed_through(child).is_ok();
         }
         Ok(returned())
     });
     let end = match handed_back.ok().flatten().or_else(returned) {
-        Some(Ok(mut child)) => stopped(&mut child, &mut process::pidfd),
+        Some(Ok(handed)) => stopped(&mut handed.taken(), &mut process::pidfd),
         Some(Err(error)) => return Err(Failure::Start(error)),
         None => {
             let child = if killed {
@@ -495,20 +506,44 @@ pub(super) fn led(
     recorded: Recorded<'_>,
     open: &mut dyn FnMut(u32) -> io::Result<std::os::fd::OwnedFd>,
 ) -> Result<(), Failure> {
-    use crate::process::{self, Held};
+    led_by(child, limit, recorded, open, &mut crate::process::held)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn led_by(
+    child: &mut std::process::Child,
+    limit: Duration,
+    recorded: Recorded<'_>,
+    open: &mut dyn FnMut(u32) -> io::Result<std::os::fd::OwnedFd>,
+    held: &mut dyn FnMut(u32) -> io::Result<crate::process::Held>,
+) -> Result<(), Failure> {
+    use crate::process::Held;
     let pid = child.id();
-    let ended = || match process::held(pid)? {
+    let mut gone = false;
+    let ended = || match held(pid)? {
         Held::Running => Ok(false),
         Held::Ended(_) => Ok(true),
-        Held::Gone => Err(io::Error::from_raw_os_error(libc::ECHILD)),
+        Held::Gone => {
+            gone = true;
+            Err(io::Error::from_raw_os_error(libc::ECHILD))
+        }
     };
-    let Some(cause) = watched(limit, recorded, ended).map_err(Failure::Wait)? else {
-        let status = child.wait().map_err(Failure::Wait)?;
-        return if status.success() {
-            Ok(())
-        } else {
-            Err(Failure::Exit(status))
-        };
+    let cause = match watched(limit, recorded, ended) {
+        Ok(Some(cause)) => cause,
+        Ok(None) => {
+            let status = child.wait().map_err(Failure::Wait)?;
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(Failure::Exit(status))
+            };
+        }
+        Err(error) => {
+            if !gone {
+                drop(stopped(child, open));
+            }
+            return Err(Failure::Wait(error));
+        }
     };
     let end = stopped(child, open);
     Err(Failure::Group { cause, end })
@@ -528,10 +563,8 @@ pub(super) fn led(
 /// of an unreaped leader names it and the group it leads. The read depends on what the stop
 /// did:
 ///
-/// - `open` failed with an error other than `EMFILE`, `ENFILE` and `ENOMEM`. The stop then made
-///   no wait and sent no signal, so the leader is as the caller held it, and `stopped` reads it
-///   through `process::held`, which leaves it unreaped: a leader that runs and one that has
-///   ended both have their group ended.
+/// - `process::Unstopped::Refused` preserves the caller's hold on the leader. `process::held`
+///   checks that hold without reaping the leader, and a failed check counts as a held leader.
 /// - Every other failure can stand behind a wait of the stop, so `stopped` reads the handle,
 ///   whose answer is the leader's own: a leader that runs has its group ended.
 ///
@@ -545,43 +578,27 @@ pub(super) fn stopped(
     child: &mut std::process::Child,
     open: &mut dyn FnMut(u32) -> io::Result<std::os::fd::OwnedFd>,
 ) -> io::Result<Option<ExitStatus>> {
-    use crate::process::{self, GroupStopped, Held};
-    let mut untouched = false;
-    let mut opened = |pid: u32| {
-        let opened = open(pid);
-        untouched = opened.as_ref().is_err_and(|error| {
-            !matches!(
-                error.raw_os_error(),
-                Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM)
-            )
-        });
-        opened
-    };
-    match process::stop_opened(child, &job_stop(), &mut opened) {
-        Ok(GroupStopped::Reaped(status)) => Ok(Some(status)),
-        Ok(GroupStopped::Running) => child.try_wait(),
+    use crate::process::{self, GroupStopped, Held, Unstopped};
+    let (error, unreaped) = match process::stop_opened(child, &job_stop(), open) {
+        Ok(GroupStopped::Reaped(status)) => return Ok(Some(status)),
+        Ok(GroupStopped::Running) => return child.try_wait(),
         Ok(GroupStopped::ReapedElsewhere) => {
-            Err(io::Error::other("another waiter reaped the job's leader"))
+            return Err(io::Error::other("another waiter reaped the job's leader"));
         }
-        Err(error) => {
-            let unreaped = if untouched {
-                matches!(
-                    process::held(child.id()),
-                    Ok(Held::Running | Held::Ended(_))
-                )
-            } else {
-                matches!(child.try_wait(), Ok(None))
-            };
-            if unreaped {
-                let group = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
-                // SAFETY: `killpg` takes two integers and touches no memory of the caller.
-                unsafe { libc::killpg(group, libc::SIGKILL) };
-                let _ = child.kill();
-                let _ = observed(REAP_LIMIT, || child.try_wait());
-            }
-            Err(error)
+        Err(Unstopped::Refused(error)) => {
+            let held = process::held(child.id());
+            (error, !matches!(held, Ok(Held::Gone)))
         }
+        Err(Unstopped::Failed(error)) => (error, matches!(child.try_wait(), Ok(None))),
+    };
+    if unreaped {
+        let group = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+        // SAFETY: `killpg` takes two integers and touches no memory of the caller.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+        let _ = child.kill();
+        let _ = observed(REAP_LIMIT, || child.try_wait());
     }
+    Err(error)
 }
 
 #[cfg(target_os = "linux")]
@@ -651,6 +668,23 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn a_pair_whose_call_returns_success_and_writes_no_descriptor_is_refused() {
+        let refused = paired(|_| 0).expect_err("both slots keep -1");
+        assert_eq!(refused.raw_os_error(), Some(libc::EBADF));
+        let same = paired(|ends| {
+            // SAFETY: `ends` points at the two slots that `paired` owns through this call.
+            unsafe {
+                ends.write(7);
+                ends.add(1).write(7);
+            }
+            0
+        })
+        .expect_err("both slots hold one number");
+        assert_eq!(same.raw_os_error(), Some(libc::EBADF));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn the_job_stop_bounds_the_reap_and_signals_the_leader_itself() {
         let stop = job_stop();
         assert_eq!(stop.reap(), Some(REAP_LIMIT));
@@ -678,6 +712,11 @@ mod tests {
                 Err(io::Error::other("refused"))
             ),
             "the writer took signal 1 while Quint ran; stopping its process group failed: refused"
+        );
+        let out = io::Error::new(io::ErrorKind::TimedOut, "the start stayed out");
+        assert_eq!(
+            shown(Cause::Start(Duration::from_secs(2)), Err(out)),
+            "Quint did not start within 2 seconds; the start stayed out"
         );
     }
 
