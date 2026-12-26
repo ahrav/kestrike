@@ -589,7 +589,9 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
     wraps `bump` does not stand once its bump has committed: the restart's entry replaces it. Where that entry reads `local` with no flip request
     (`Local::Absent`), no request is left to serve or to escalate; record the two entries and take the
     host-local refusal through [RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal). Where
-    it reads `local` with `next` `flip`, or a check of the restart's Report #1, step 2 reads it as its own entry.
+    the restart refuses `local` with `next` `flip`, or a check of its Report #1 with a flip request, it parks on a
+    request of its own, which no entry carries: its incarnation hands that request to the caller of the driver,
+    step 1 opens on a kept handover, and the command that reads one is `TBD - BLOCKS EXECUTION`.
 - **Expected invariant:** exactly two exits exist.
 - **Timeout:** none.
 - **Deviation:** neither applies, as for a store cause that no operator act removes and for a registrant cause:
@@ -750,9 +752,10 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   entry, and the host's agent seals that entry while the process stays parked: read the new incarnation's entry on a
   fresh report. The host report carries that entry and not the status's target. If you already have a separate
   capture for this volume and incarnation, take it
-  to step 1. For a known retained refusal, read step 3's rule. `local` with `next` `flip` on restart and `persist`
-  with `next` `flip` on fresh acquisition describe the refusal when the sequence reaches it, not fields supplied by
-  its park. Neither an `unheld` nor an `unobserved` restart refusal renews the earlier process's flip request. A
+  to step 1. For a known retained refusal, read step 3's rule. `local` with `next` `flip` on restart describes the
+  refusal when the sequence reaches it, not a field its park supplies: the restart's handover carries that check.
+  `persist` with `next` `flip` on fresh acquisition reads on the parked entry of that acquisition. Neither an
+  `unheld` nor an `unobserved` restart refusal renews the earlier process's flip request. A
   restart refused `unheld` parks on a status that carries its refusal: its owner entry reads
   `entries.recovery.check` `unheld`, and that entry pages `hold-no-holder`. A restart refused `unobserved` publishes
   no owner entry, and that refusal alone pages neither `hold-no-holder` nor `hold-device`: do not wait for
@@ -775,7 +778,8 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   path's confirming write. On the device: the restart's preempt and, on the lineage arm, its Register; the fresh
   path's host ID, Register, Acquire and activation write. A later restart or a stop returns none of them
   (`Restart::run` in `failover/restart.rs`, `Fresh::run` in `failover/fresh.rs`).
-- **Evidence:** both persons and the restart's report entries.
+- **Evidence:** both persons and the restart's report entries, or its kept handover where the restart parked on a
+  request of its own.
 
 ### Step 6 (exit B): Declare the loss
 
