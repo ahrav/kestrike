@@ -2466,6 +2466,87 @@ fn a_pass_whose_publish_is_lost_leaves_its_change_to_the_next_ceiling_s_pass() {
     });
 }
 
+#[test]
+fn a_start_behind_a_pass_that_began_inside_a_wait_waits_for_a_view_of_its_own() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let store = Unanswered::over(&stage.store, Arm::Timeout { commit: true });
+        let armed = Rc::clone(&store.armed);
+        let policy = Some(policy_every(CEILING_US * 1_000));
+        let mut duties = step_duties_on(&stage, store, policy, STEP_US);
+        let storage = stage.storage;
+        let (mut starts, mut running, mut changed) = (Vec::new(), false, 0_u8);
+        let (mut due_views, mut behind, mut owed) = (None, Vec::new(), false);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let resting = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
+                let due = resting && duties.capture_due(now) == Some(true);
+                if starts.len() == 1 && due_views.is_some() && !owed {
+                    duties.owe_publication();
+                    owed = true;
+                }
+                let exit = duties.turn(owner, now);
+                if duties.open != Open::Opened {
+                    return exit;
+                }
+                tick_fills(storage, now);
+                if due && due_views.is_none() {
+                    due_views = Some(duties.views);
+                }
+                let viewed = duties.views - u64::from(duties.viewing.is_some());
+                let capture = duties.capture.as_ref().unwrap();
+                let idle = matches!(capture.pass, Pass::Idle);
+                if !idle && !running {
+                    starts.push(now);
+                    behind.push((due_views.take(), viewed));
+                }
+                running = !idle;
+                let settled = duties.settling.is_none() && !duties.writing;
+                if idle && settled && capture.published == u64::from(changed) + 1 && changed < 2 {
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let invalidated = owner.invalidate(&object_key(4 - changed), 4, &mut budget);
+                    let removed = invalidated.map(|invalidation| invalidation.removed.is_some());
+                    assert_eq!(removed, Ok(true), "the warm object is resident");
+                    changed += 1;
+                }
+                if starts.len() == 2 && matches!(capture.pass, Pass::Proving { .. }) {
+                    armed.set(true);
+                }
+                let last = starts.last().copied().unwrap_or(now);
+                ended.set(starts.len() == 3 || now >= last + 4 * CEILING_US);
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let capture = duties.capture.as_ref().unwrap();
+        assert_eq!(
+            (owed, starts.len(), capture.published, capture.abandoned),
+            (true, 3, 2, 1),
+            "premise: the second pass starts for the publication owed inside its wait, loses its Publish's \
+             reply behind the commit, and a third starts: {starts:?}"
+        );
+        let waited = |(looked, viewed): (Option<u64>, u64)| {
+            let looked = looked.expect("a due turn ahead of the start");
+            (viewed > looked, looked, viewed)
+        };
+        assert!(
+            !waited(behind[1]).0,
+            "premise: the second pass starts inside the wait that its due turn began: {behind:?}"
+        );
+        let (behind_view, looked, viewed) = waited(behind[2]);
+        assert!(
+            behind_view,
+            "a view submitted behind the third pass's due turn completed ahead of its start: {viewed} views \
+             completed at the start, {looked} submitted at the due turn"
+        );
+    });
+}
+
 /// Adopts an acknowledged Confirm of a tenure whose open runs again after a refused suffix reservation, while a
 /// Publish of that tenure with an unknown outcome is unsettled, its publication due and both bits of the last suffix
 /// step's signal set. With `committed` the read the Confirm wrote names the checkpoint that Publish submitted;

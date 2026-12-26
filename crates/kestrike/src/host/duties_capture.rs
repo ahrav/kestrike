@@ -103,7 +103,7 @@ pub(super) struct Capture {
     pub(super) serving_due: bool,
     /// `looked` records how many views had been submitted when a start held by `StartBehindView` first read the
     /// log. `viewed_behind_look` clears `looked` when it observes that a view submitted after that read has
-    /// completed. Each Publish acknowledgment also clears `looked`.
+    /// completed. Each pass start also clears `looked`.
     looked: Option<u64>,
     /// The last walk's copy, emptied: the next walk fills the chunks it reserved under the budget.
     pub(super) spare: Cut,
@@ -511,6 +511,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         match started {
             Ok(Some(started)) => {
                 capture.serving_due = serving_due;
+                capture.looked = None;
                 let cut = std::mem::take(&mut capture.spare);
                 self.roll_pass(started.counter);
                 Pass::Walking {
@@ -940,7 +941,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let open_again = std::mem::take(&mut self.open_again);
         match published {
             Ok(read) => {
-                self.counts().looked = None;
                 self.publication_settled();
                 self.read = Some(read);
                 self.unsettled = None;
