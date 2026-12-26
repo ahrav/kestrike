@@ -132,7 +132,9 @@ fn judge_prints_the_lines_measure_judge_prints_for_the_run_s_samples_under_the_f
         ran("measure-composed", &files)
     };
     let renamed = notes.replace("measure-judge: ", "measure-composed: ");
-    assert_eq!(judge(&composed), (Some(0), lines, renamed));
+    let not_full = "measure-composed: the run is no run of a full volume and enters no row: load, steady and saturation evicted nothing\n";
+    let noted = format!("{not_full}{renamed}");
+    assert_eq!(judge(&composed), (Some(0), lines, noted));
 
     let other = scratch.0.join("composed.jsonl");
     let sealed = text(&composed);
@@ -154,6 +156,55 @@ fn judge_prints_the_lines_measure_judge_prints_for_the_run_s_samples_under_the_f
     assert!(
         said.starts_with(&format!("measure-composed: {absent:?}: ")),
         "{said}"
+    );
+}
+
+#[test]
+fn both_words_exit_3_with_one_line_where_standard_output_takes_no_byte() {
+    let (workload, samples) = (golden("workload.json"), golden("samples.jsonl"));
+    let composed = golden("composed-sealed.jsonl");
+    let unwritable = |args: &[&str]| {
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("/dev/full opens");
+        let output = Command::new("timeout")
+            .args(["-k", "5", "300", BINARY])
+            .arg(top())
+            .arg("measure-composed")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(full)
+            .output()
+            .expect("the tools binary starts");
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let unwritten = "No space left on device (os error 28)";
+    let tape = unwritable(&["tape", "--workload", named(&workload), "--seed", "34"]);
+    let said = format!("measure-composed: the tape is not written whole: {unwritten}\n");
+    assert_eq!(tape, (Some(3), said));
+    let judge = [
+        "judge",
+        "--workload",
+        named(&workload),
+        "--samples",
+        named(&samples),
+        "--composed",
+        named(&composed),
+    ];
+    let (code, notes) = match ran("measure-composed", &judge) {
+        (code, lines, notes) if !lines.is_empty() => (code, notes),
+        written => panic!("the judgment prints no line: {written:?}"),
+    };
+    assert_eq!(code, Some(0), "{notes}");
+    let said = format!("{notes}measure-composed: the text is not written whole: {unwritten}\n");
+    assert_eq!(
+        unwritable(&judge),
+        (Some(3), said),
+        "the judgment's notes stand ahead of the line on the write"
     );
 }
 
@@ -195,33 +246,4 @@ fn both_words_read_a_workload_file_named_by_a_descriptor_of_the_process_that_sta
     assert_eq!(by_path.0, Some(0), "{}", by_path.2);
     assert_eq!(judge(&by_descriptor), by_path);
     drop(held);
-}
-
-#[test]
-fn both_words_exit_3_where_standard_output_is_open_for_reading_alone_and_keep_its_file() {
-    let (workload, samples) = (golden("workload.json"), golden("samples.jsonl"));
-    let composed = golden("composed-sealed.jsonl");
-    let before = text(&workload);
-    let files = ["--samples", named(&samples), "--composed", named(&composed)];
-    let judge: Vec<&str> = (["judge", "--workload", named(&workload)].into_iter())
-        .chain(files)
-        .collect();
-    let tape = ["tape", "--workload", named(&workload), "--seed", "34"];
-    let unwritten = std::io::Error::from_raw_os_error(libc::EBADF);
-    for words in [&tape[..], &judge[..]] {
-        let output = Command::new("timeout")
-            .args(["-k", "5", "300", BINARY])
-            .arg(top())
-            .arg("measure-composed")
-            .args(words)
-            .stdin(Stdio::null())
-            .stdout(fs::File::open(&workload).expect("the fixture opens"))
-            .output()
-            .expect("the tools binary starts");
-        let said = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(3), "{}: {said}", words[0]);
-        let ending = format!("is not written whole: {unwritten}\n");
-        assert!(said.ends_with(&ending), "{}: {said}", words[0]);
-        assert_eq!(text(&workload), before, "{}", words[0]);
-    }
 }
