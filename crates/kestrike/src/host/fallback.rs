@@ -1,13 +1,32 @@
 //! When a bring-up stops before `Live`, [`decide`] evaluates the load's [`Account`]. On [`Verdict::Drop`],
 //! [`fall_back`] calls [`Client::drop_checkpoint`] at most once, with the refused checkpoint its caller hands it,
 //! and calls no writer for a caller that hands none.
+//!
+//! HELD-WARM-PARK: [`fall_back`] bounds the warm bring-ups that end short of `Live` over one checkpoint. Such an
+//! end, [`Exit::Held`] at the tenure or a turn that unwound, ends its process, and each rerun spends one epoch
+//! and one fence of every coverage page before it loads the same checkpoint. Where the attempt left the
+//! checkpoint named for certain (`Fallback::uncommitted`) and the shard read the tenure named counts
+//! [`HELD_WARM_ENDS`] attempts or more past its manifest ([`ShardRecord::attempts_past_manifest`]), [`fall_back`]
+//! replaces the exit with [`Refusal::WarmLoad`] at the tenure, an exit that parks: the process releases its
+//! custody, issues role reads alone, and leaves at a changed role, at a role read that fails on a withdrawn
+//! client or at a stop request, and the process that follows it runs a whole next start. One count judges every
+//! such end: the decision reads the shard record and no field of the load's account, and it adds no field and
+//! no store write. A drop that committed or whose outcome is unknown leaves the exit as the bring-up returned
+//! it, and so does an end under the count.
+//!
+//! The bound covers none of these: a process that dies inside its load returns no exit to judge, and its next
+//! start counts that bump; an owner that serves and then dies at every start raises the same figure and parks
+//! nowhere, since the count is judged at an end short of `Live` alone; a cold start, whose record names no
+//! checkpoint, holds at every start with no bound; a caller's stop that fails ahead of the park leaves an exit
+//! that parks beside no park; and tenures that served and left no capture and no certified suffix raise the
+//! figure, so the first warm end behind them can park with fewer than [`HELD_WARM_ENDS`] such ends in a row.
 
-use super::exit::Exit;
+use super::exit::{Exit, Refusal, Rerun};
 use super::gate::HostGate;
 use super::serve::{Custody, Unbrought, named_read, take_named};
 use crate::failover::records::{Label, LabelState, NamedCheckpoint, Reach, ShardRecord};
 use crate::failover::report::RecoveryStatus;
-use crate::failover::retire::Stale;
+use crate::failover::retire::{Stale, Target};
 use crate::failover::serving::State;
 use crate::net::{Datagrams, Owner};
 use crate::storage::checkpoint::suffix_spent;
@@ -44,6 +63,22 @@ pub enum Verdict {
     Drop,
     Hold(Held),
 }
+
+/// The bound of HELD-WARM-PARK: a warm bring-up that ended short of `Live` with its checkpoint still named parks
+/// where its shard record counts this many attempts or more past its manifest.
+///
+/// The figure is a ceiling on the held warm ends in a row, and a history with no held end reaches 2, a
+/// transfer's write and the target's bump, so the bound leaves the first four such ends of a plain restart to
+/// the supervisor's reruns. Under the supervisor core's terms, `supervise::BACKOFF_US` doubling to
+/// `supervise::BACKOFF_CAP_US`, those four reruns wait 1, 2, 4 and 8 s: 15 s of backoff beside four whole
+/// starts, with the park behind the backoff's cap. A change of those terms changes the span and leaves the
+/// bound. The span is what a cause that passes has to clear in: a read the device failed, a recovery clock its
+/// provider has not yet synchronised, a helper thread the host could not start. The bound rests on no figure
+/// for how long any of them lasts: a cause that outlasts the span
+/// parks the owner, and the park then ends at the named standby's takeover or, where the record names no
+/// standby, at an operator's stop of the process. A memory refusal repeats at every start of one build,
+/// configuration and checkpoint, so no span lets it pass.
+pub const HELD_WARM_ENDS: u32 = 5;
 
 pub fn decide(account: &Account) -> Verdict {
     let caused = account.cause.is_some_and(LoadCause::droppable);
@@ -147,6 +182,10 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 /// [`Stale::Target`]. Where the stored read names another checkpoint than `refused`, the writer refuses the drop
 /// ahead of its write, with [`Stale::Target`] on a client it admits. Neither refusal makes a store request, and
 /// the record keeps the checkpoint it names.
+///
+/// Behind the attempt, where it left the checkpoint named for certain and the owner's stored read counts the bound
+/// of held warm ends (`counted`), `fall_back` replaces [`Unbrought::exit`] with [`Refusal::WarmLoad`] at the
+/// owner's tenure (HELD-WARM-PARK). Every other call leaves the exit as it stood.
 pub fn fall_back<'a, P, D, T, S, L>(
     gate: &HostGate,
     unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,
@@ -162,17 +201,48 @@ where
     L: WatermarkLog,
 {
     let (decided, withheld) = unbrought.attempt();
-    let fallen = match &mut unbrought.custody {
+    let (fallen, counted) = match &mut unbrought.custody {
         Custody::Owner(owner) => {
+            // The count is read ahead of the attempt, which takes the stored read.
+            let counted = counted(owner, &unbrought.exit);
             let clearing = (client, recovery);
-            fall_back_owner(gate, owner, &unbrought.exit, decided, refused, clearing)
+            let fallen = fall_back_owner(gate, owner, &unbrought.exit, decided, refused, clearing);
+            (fallen, counted)
         }
-        Custody::Driver { .. } | Custody::Volume { .. } => Fallback::Kept,
+        Custody::Driver { .. } | Custody::Volume { .. } => (Fallback::Kept, None),
     };
     if fallen.uncommitted() && withheld.is_some() {
         unbrought.unpublished = withheld;
     }
+    #[cfg(test)]
+    let counted = counted.filter(|_| planted() != Some(Plant::JudgesNoCount));
+    if let Some(target) = counted.filter(|_| fallen.uncommitted()) {
+        unbrought.exit = Exit::Refused(Refusal::WarmLoad(target));
+    }
     fallen
+}
+
+/// The tenure whose warm bring-up HELD-WARM-PARK parks: `Some` exactly when the owner's stored read names a
+/// checkpoint under the owner's shard, active volume and `(g, owner, E)`, `exit` is [`Exit::Held`] at that tenure
+/// or [`Rerun::Unwound`], and the read's record counts [`HELD_WARM_ENDS`] attempts or more past its manifest. The
+/// stored read is the one the tenure's sequence made behind its own bump or takeover write, so the figure is
+/// judged at the tenure and never ahead of its bump.
+fn counted<'a, P, D, T>(owner: &mut Owner<'_, 'a, '_, P, D, T>, exit: &Exit) -> Option<Target>
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
+    let read = named_read(owner)?;
+    let (session, record) = (owner.tenure(), read.value());
+    let target = session.target();
+    let short =
+        matches!(exit, Exit::Rerun(Rerun::Unwound)) || *exit == (Exit::Held { recovery: target });
+    let named = record.checkpoint.is_some() && read.names_tenure(session);
+    let bound = HELD_WARM_ENDS;
+    #[cfg(test)]
+    let bound = bound - u32::from(planted() == Some(Plant::ParksOneEarly));
+    (short && named && record.attempts_past_manifest() >= bound).then_some(target)
 }
 
 /// `verdict` returns `Some(Decided)` exactly when custody holds an owner, the exit is [`Exit::Held`] with `recovery`
@@ -358,6 +428,10 @@ pub(crate) enum Plant {
     FreshRead,
     CauseOfStatus,
     DecidesAgain,
+    /// The fallback judges no count: every warm end short of `Live` ends its process.
+    JudgesNoCount,
+    /// The fallback parks one attempt under the bound.
+    ParksOneEarly,
 }
 
 #[cfg(test)]

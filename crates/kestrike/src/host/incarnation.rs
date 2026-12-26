@@ -64,7 +64,11 @@
 //!   fallback's verdict does not drop, for a setup fault and for a hold over a root of an unsupported version
 //!   (HELD-LOAD and EARLY-END in `serve`), so a status in the cell does not show that the fallback ran. A
 //!   bring-up whose setup unwinds ahead of its first turn ends with nothing returned and reaches no fallback
-//!   (ONE-EXIT).
+//!   (ONE-EXIT). The fallback also decides the park of a warm bring-up at the bound of held warm ends
+//!   (HELD-WARM-PARK in [`fallback`](super::fallback)): the exit [`settle`] returns then parks in the restart
+//!   role, behind the caller's stop, and that park publishes nothing, so the agent keeps the last status the
+//!   incarnation gave it: the held final status where the bring-up handed one over, and `Starting` where it
+//!   handed none, for a load that ended with no refusal to report and for a turn that unwound.
 //! - FOUR-BUILDERS: serving duties come from [`Duties::over`], which [`Duties::new`] wraps, and from the in-place
 //!   form of each of the builders `capturing`, `rolling`, `requesting` and `linked` whose inputs the caller gave
 //!   (`set_capturing`, `set_rolling`, `set_requesting` and `set_linked`, which the by-value builders wrap). A
@@ -844,6 +848,8 @@ pub enum Fell {
 #[must_use = "the custody is the caller's to stop, and the unpublished status the supervisor's to hand over"]
 pub struct Settled<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// The bring-up's exit, or [`Rerun::Unwound`] where the fallback or the custody's release unwound.
+    /// Where the fallback found a warm bring-up at the bound of held warm ends, it is that bring-up's park
+    /// (`Refusal::WarmLoad`, HELD-WARM-PARK in [`fallback`](super::fallback)).
     pub exit: Exit,
     pub cause: Cause,
     pub fallback: Fell,
@@ -869,7 +875,7 @@ pub struct Settled<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// The cause is the one the bring-up returned ([`Unbrought::cause`]), or else the exit of a fault or of a custody
 /// that holds the bare driver, the metadata outcome of a volume in custody, and the open reason of an owner in
 /// custody, each read before the release. A bring-up whose own turn unwound names no open reason: its cause is
-/// its exit, whatever its custody reads.
+/// that unwinding, whatever its custody reads and whatever exit the fallback leaves it.
 pub fn settle<'s, 'a, 'm, P, D, T, S, L>(
     gate: &HostGate,
     mut unbrought: Box<Unbrought<'s, 'a, 'm, P, D, T>>,
@@ -910,7 +916,7 @@ where
     }
     let cause = cause.unwrap_or_else(|| match (&exit, &custody) {
         (Exit::Fault(_), _) | (_, Custody::Driver { .. }) => Cause::Exit(exit.clone()),
-        _ if unwound => Cause::Exit(exit.clone()),
+        _ if unwound => Cause::Exit(Exit::Rerun(Rerun::Unwound)),
         (_, Custody::Volume { volume, .. }) => {
             Cause::Open(OpenReason::Metadata(volume.metadata_outcome()))
         }
@@ -1779,7 +1785,8 @@ where
                     (cell, announce.tries),
                     bounded,
                 );
-                // A bring-up short of `Live` served no tenure: its park publishes for a request to retire alone.
+                // A bring-up short of `Live` served no tenure: its park publishes for a request to retire alone,
+                // so a park at the bound of held warm ends leaves the agent the status the bring-up handed over.
                 let retiring = matches!(settled.exit, Exit::Retire(_));
                 break 'ended Unstopped {
                     exit: settled.exit,

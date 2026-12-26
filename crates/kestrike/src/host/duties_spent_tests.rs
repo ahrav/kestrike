@@ -435,21 +435,30 @@ fn a_spent_open_certifies_the_block_its_load_read_and_a_later_hole_in_it_holds_t
     );
     flip_block(&media, LSN_LIMIT);
     let stopped = shard_record(&store);
+    // The fixtures' record stands three attempts past the tenure of its checkpoint, `E = 4` over a session of
+    // attempt 1, and the spent tenure's bump is the fourth. Each restart's bump brings the figure to five and
+    // above, the bound of held warm ends, so behind the fallback's hold the restart parks at its own tenure.
+    assert_eq!(
+        (before, stopped.checkpoint.map(|named| named.session as u32)),
+        (4, Some(2)),
+        "premise: the record's E and the epoch of the checkpoint's session"
+    );
     for restart in 1..=2 {
         let settled = restart_settled((&store, &own_holds(), &media));
-        assert!(
-            matches!(settled.exit, Exit::Held { .. }),
-            "restart {restart}: {:?}",
-            settled.exit
+        let kept = crate::failover::records::ShardRecord {
+            attempts: stopped.attempts + restart,
+            ..stopped
+        };
+        let tenure = crate::failover::retire::Target::of(&kept);
+        assert_eq!(
+            settled.exit,
+            Exit::Refused(crate::host::Refusal::WarmLoad(tenure)),
+            "restart {restart}"
         );
         assert_eq!(
             settled.cause, "LoadRefusal::StaleWrite cause=Saved",
             "restart {restart}: the warm load refuses the hole"
         );
-        let kept = crate::failover::records::ShardRecord {
-            attempts: stopped.attempts + restart,
-            ..stopped
-        };
         assert_eq!(
             shard_record(&store),
             kept,

@@ -8,18 +8,22 @@ use crate::failover::zone_loop::config::ZoneBounds;
 use crate::host::Inbound;
 use crate::storage::store::sim::AsReconciler;
 
-struct Turned {
-    at: u64,
-    took: Vec<Status>,
+pub(super) struct Turned {
+    pub(super) at: u64,
+    pub(super) took: Vec<Status>,
     report: Vec<u8>,
-    healthy: bool,
+    pub(super) healthy: bool,
 }
 
-type Turns = Rc<RefCell<Vec<Turned>>>;
+pub(super) type Turns = Rc<RefCell<Vec<Turned>>>;
 
 /// Each callback invocation advances the clock by `STATUS_US` and runs `own`'s agent with `link.status.take()`
 /// and the latest shard record from `store`.
-fn watched(own: Host, store: &Shared, link: &'static Link) -> (impl FnMut() + use<>, Turns) {
+pub(super) fn watched(
+    own: Host,
+    store: &Shared,
+    link: &'static Link,
+) -> (impl FnMut() + use<>, Turns) {
     let peer = if own == c_host() {
         inputs().holder().host
     } else {
@@ -59,7 +63,7 @@ fn watched(own: Host, store: &Shared, link: &'static Link) -> (impl FnMut() + us
     (turn, turns)
 }
 
-fn sealed(turns: &Turns) -> Vec<Vec<VolumeEntry>> {
+pub(super) fn sealed(turns: &Turns) -> Vec<Vec<VolumeEntry>> {
     let shard = inputs().shard();
     let mut reader = Reader::default();
     (turns.borrow().iter())

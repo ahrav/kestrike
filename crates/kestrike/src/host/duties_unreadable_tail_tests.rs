@@ -75,12 +75,18 @@ fn started(
 }
 
 fn holds_unreadable(inc: &Inc, what: &str) {
-    assert!(
-        inc.held_on("Unloadable(Unreadable)", ("Hold(Cause)", "Held(Cause)")),
-        "{what}: {:?} {}",
-        inc.end().outcome,
-        inc.end().fell
-    );
+    ends_unreadable(inc, false, what);
+}
+
+/// A start whose warm load ended unreadable with the checkpoint named: held, or, where `parks`, parked at its
+/// own tenure by the bound of held warm ends.
+fn ends_unreadable(inc: &Inc, parks: bool, what: &str) {
+    let unreadable = ("Unloadable(Unreadable)", ("Hold(Cause)", "Held(Cause)"));
+    let ended = match parks {
+        true => inc.parked_on(unreadable.0, unreadable.1),
+        false => inc.held_on(unreadable.0, unreadable.1),
+    };
+    assert!(ended, "{what}: {:?} {}", inc.end().outcome, inc.end().fell);
     let fired = firing(&inc.end().entries);
     assert!(fired.contains(&("load-refused", 1)), "{what}: {fired:?}");
     assert!(inc.before.checkpoint.is_some(), "{what}");
@@ -118,6 +124,9 @@ fn unread_blocks(inc: &Inc) -> u64 {
     warm.warm.suffix_unread
 }
 
+/// The block stays unreadable at every start of both hosts. The owner's three starts stand one, two and three
+/// attempts past the tenure whose suffix the record names and end held; the standby's takeover write is the
+/// fourth attempt, so its two starts stand at the bound of held warm ends and park.
 #[test]
 fn an_unreadable_block_behind_the_first_unwritten_block_of_a_tenure_s_range_holds_on_both_hosts() {
     for seed in SEEDS {
@@ -147,7 +156,7 @@ fn an_unreadable_block_behind_the_first_unwritten_block_of_a_tenure_s_range_hold
         let incs = started(&mut world, defect, (3, 2));
         for (start, inc) in incs.iter().enumerate() {
             let what = format!("seed {seed} start {start}");
-            holds_unreadable(inc, &what);
+            ends_unreadable(inc, start >= 3, &what);
             assert_eq!(
                 (inc.before.ancestry, inc.after.ancestry),
                 (left, left),

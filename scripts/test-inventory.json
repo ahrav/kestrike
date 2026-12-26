@@ -3942,7 +3942,20 @@
             "failover::zone_loop::tests::last_mark::a_last_write_that_the_store_refuses_or_leaves_unknown_on_every_tick_alarms_fence_at_the_bound",
             "failover::zone_loop::tests::takeover_set::an_end_parked_between_its_reads_keeps_the_entry_of_a_host_that_takes_over_meanwhile",
             "failover::zone_loop::tests::takeover_set::an_end_judged_over_an_unpaired_attach_keeps_an_entry_that_enrolls_ahead_of_its_reads",
-            "failover::zone_loop::tests::fence_waits::the_fleet_s_judge_derives_each_overdue_line_that_the_loop_adds_for_each_displaced_host"
+            "failover::zone_loop::tests::fence_waits::the_fleet_s_judge_derives_each_overdue_line_that_the_loop_adds_for_each_displaced_host",
+            "host::incarnation::tests::held_warm::a_warm_load_held_at_every_start_parks_at_the_count_and_spends_nothing_through_the_park",
+            "host::incarnation::tests::held_warm::a_cause_that_clears_under_the_count_loads_the_same_checkpoint_warm_at_the_next_start",
+            "host::incarnation::tests::held_warm::each_end_short_of_live_parks_at_the_count_whatever_the_fallback_s_verdict",
+            "host::incarnation::tests::held_warm::the_start_behind_a_park_loads_warm_once_the_fault_cleared_and_parks_at_once_while_it_lasts",
+            "host::incarnation::tests::held_warm::at_the_count_a_drop_verdict_drops_and_a_drop_of_unknown_outcome_reruns_with_no_park",
+            "host::incarnation::tests::held_warm::a_successor_that_takes_the_shard_over_and_holds_on_the_same_checkpoint_parks_at_its_first_end",
+            "host::incarnation::tests::held_warm::through_the_park_the_agent_reads_a_handed_over_hold_as_held_and_a_silent_end_as_silent",
+            "host::fallback::handover_tests::every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it",
+            "failover::records::tests::the_attempts_past_the_manifest_count_from_its_newest_tenure_of_the_generation",
+            "host::duties::read_fault_tests::a_read_that_fails_at_every_start_holds_the_owner_s_starts_and_parks_the_standby_s_at_the_bound",
+            "host::duties::read_fault_tests::unreadable_tail::an_unreadable_block_behind_the_first_unwritten_block_of_a_tenure_s_range_holds_on_both_hosts",
+            "host::incarnation::tests::held_warm::control_a_fallback_that_judges_no_count_ends_the_process_of_the_start_at_the_count",
+            "host::incarnation::tests::held_warm::control_a_fallback_that_parks_one_attempt_early_parks_a_start_under_the_count"
           ]
         },
         "inspect_cli": {

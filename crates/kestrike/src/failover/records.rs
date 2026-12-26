@@ -1341,6 +1341,29 @@ impl ShardRecord {
                 && named.session <= self.current_session()
         })
     }
+
+    /// The attempts the record counts past its manifest: `E` less the attempt of the newest tenure of the record's
+    /// generation whose session the named checkpoint or a suffix of the ancestry carries. A tenure's session
+    /// `g·2^32 + a` comes from the write that left `E = a / 2`, and every bump or takeover write that committed
+    /// since adds one, whatever came of its attempt: a warm bring-up that ended short of `Live`, a takeover's or
+    /// a transfer's write, a start that died inside its load, and a tenure that served and left no capture and
+    /// no certified suffix. So the figure is a ceiling on the warm bring-ups in a row that ended short of `Live`
+    /// over the manifest as it stands; a history with no such end reaches 2, a transfer's write and the target's
+    /// bump. A manifest that names no activated session of the record's generation counts from the generation's
+    /// start, and one that names a session above `E` reads zero.
+    pub fn attempts_past_manifest(&self) -> u32 {
+        let generation = self.generation.get();
+        let named = self.checkpoint.iter().map(|named| named.session);
+        let suffixes = self.ancestry.as_slice().iter().map(|suffix| suffix.session);
+        let newest = named
+            .chain(suffixes)
+            .filter(|&session| {
+                crate::storage::Session::is_activated(session) && session >> 32 == generation
+            })
+            .map(|session| (session as u32) / 2)
+            .max();
+        self.attempts.saturating_sub(newest.unwrap_or(0))
+    }
 }
 
 impl Record for ShardRecord {
@@ -2718,6 +2741,85 @@ mod tests {
         "000000000000000c",
         "00000008",
     );
+
+    /// `attempts_past_manifest` is `E` less the attempt of the newest tenure of the record's generation that the
+    /// checkpoint or a suffix names. Each row's figure is worked by hand from `E` and the sessions: a session of
+    /// epoch `a` is of attempt `a / 2`, and the fixture's checkpoint and newest suffix are of epoch 10, attempt 5.
+    /// The first six rows are the writes that raise the figure, one bump or takeover write each. A reading of
+    /// the checkpoint alone fails the row of the newer suffix, a reading of the suffixes alone the row of the
+    /// newer checkpoint, and a reading that takes any session fails the rows of another generation and of an
+    /// epoch no attempt activated.
+    #[test]
+    fn the_attempts_past_the_manifest_count_from_its_newest_tenure_of_the_generation() {
+        let at = |attempts: u32| ShardRecord {
+            attempts,
+            ..shard()
+        };
+        let named = |session: u64| {
+            let checkpoint = shard().checkpoint.unwrap();
+            Some(NamedCheckpoint {
+                session,
+                ..checkpoint
+            })
+        };
+        let bare = ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::default(),
+            ..shard()
+        };
+        let rows = [
+            ("the capturing tenure's own record", at(5), 0),
+            (
+                "a bump behind a held warm end or a tenure with no capture",
+                at(6),
+                1,
+            ),
+            ("a transfer's write and the target's bump", at(7), 2),
+            ("a start that died in its load and the next bump", at(7), 2),
+            ("four held warm ends and the fifth start's bump", at(10), 5),
+            ("a takeover's write behind them", at(11), 6),
+            (
+                "a suffix of a newer tenure than the checkpoint's",
+                ShardRecord {
+                    checkpoint: named(session(8)),
+                    ancestry: chain(&[suffix(8, 90, 140, 140), suffix(14, 140, 150, 160)]),
+                    ..at(9)
+                },
+                2,
+            ),
+            (
+                "a checkpoint of a newer tenure than every suffix",
+                ShardRecord {
+                    checkpoint: named(session(12)),
+                    ancestry: chain(&[suffix(8, 90, 140, 140)]),
+                    ..at(9)
+                },
+                3,
+            ),
+            ("a manifest that names a session above E", at(2), 0),
+            ("no checkpoint and no suffix", bare, 5),
+            (
+                "a checkpoint of another generation alone",
+                ShardRecord {
+                    checkpoint: named(session_of(G as u32 - 1, 10)),
+                    ..bare
+                },
+                5,
+            ),
+            (
+                "a checkpoint of an epoch no attempt activated alone",
+                ShardRecord {
+                    checkpoint: named(session(9)),
+                    ..bare
+                },
+                5,
+            ),
+        ];
+        for (row, record, figure) in rows {
+            assert_eq!(record.attempts_past_manifest(), figure, "{row}");
+        }
+    }
 
     /// Each version-2 record kind encodes to its golden bytes and decodes back to its value, with the shard record
     /// at exactly [`SHARD_LEN`] bytes and a record without a spare, checkpoint or ancestry round-tripping too.

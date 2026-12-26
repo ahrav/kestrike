@@ -1,5 +1,5 @@
 use super::tests::{Planted, commits, incarnation, incarnation_clocked, owner};
-use super::{Decided, Fallback, Held, Plant, Verdict, fall_back, verdict};
+use super::{Decided, Fallback, HELD_WARM_ENDS, Held, Plant, Verdict, fall_back, verdict};
 use crate::failover::records::{ShardRecord, VolumeRecord};
 use crate::failover::report::alarm_tests::{fired_on_entries, signal_on_entry};
 use crate::failover::report::{FellBack, Observed, RecoveryKind, RecoveryStatus, RefusedLoad};
@@ -769,4 +769,67 @@ fn a_second_call_behind_a_log_write_that_unwound_releases_no_status_for_the_clea
         "neither the result nor the cell holds a status"
     );
     assert!(!ended.named, "the clear committed");
+}
+
+/// HELD-WARM-PARK reads the shard record and nothing of the load's account. One held load, refused for the
+/// recovery clock, is settled under each hold the fallback can store, over a record one attempt under the count
+/// and over a record at it. The fixtures' record stands three attempts past the tenure of its checkpoint and
+/// the restart's bump adds the fourth; a record raised by one beforehand stands at five. The fallback returns the
+/// stored hold in every row, and the exit parks exactly at the count, at the tenure of the bring-up. A decision
+/// that parked for some holds alone, or that chose its count by the verdict, fails a row.
+#[test]
+fn every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it() {
+    use crate::failover::retire::Target;
+    use crate::failover::takeover::tests::rewrite;
+    use crate::host::{Exit, Refusal};
+    assert_eq!(HELD_WARM_ENDS, 5, "the count the rows are worked for");
+    let gate = HostGate::qualified();
+    let holds = [
+        Held::Outcome,
+        Held::Cause,
+        Held::Unread,
+        Held::Authority,
+        Held::Identity,
+        Held::Coverage,
+        Held::Root,
+        Held::Spent,
+    ];
+    for held in holds {
+        for past in [4, 5] {
+            let (store, media) = warm_volume();
+            let registry = own_holds();
+            rewrite(&store, |record| ShardRecord {
+                attempts: record.attempts + past - 4,
+                ..record
+            });
+            let world = (&store, &registry, &media);
+            let untrusted = ScriptedClock::untrusted();
+            let settled = incarnation_clocked(world, None, untrusted, |brought, read, _, given| {
+                let Err(unbrought) = brought else {
+                    panic!("the load reached Live under an untrusted clock");
+                };
+                let decided = unbrought.decided().expect("the bring-up's verdict");
+                unbrought.decide(Decided {
+                    verdict: Verdict::Hold(held),
+                    ..decided
+                });
+                let fallen = fall_back(
+                    &gate,
+                    unbrought,
+                    &mut client(&store),
+                    given,
+                    &mut no_attempt(),
+                );
+                let named = read.expect("the tenure's read").value();
+                (fallen, unbrought.exit.clone(), Target::of(named))
+            });
+            let (fallen, exit, target) = settled;
+            let row = format!("{held:?}, {past} attempts past the manifest");
+            assert_eq!(fallen, Fallback::Held(held), "{row}");
+            let parks = Exit::Refused(Refusal::WarmLoad(target));
+            let reruns = Exit::Held { recovery: target };
+            assert_eq!(exit, if past == 5 { parks } else { reruns }, "{row}");
+            assert_eq!(shard_now(&store).attempts_past_manifest(), past, "{row}");
+        }
+    }
 }

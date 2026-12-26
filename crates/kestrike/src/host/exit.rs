@@ -23,7 +23,9 @@ pub enum Exit {
     /// `(g, owner, E)`. The holds are DEVICE-FAILURE-HOLD and RECORDED-HOLDER-HOLD. The process ends, and the next
     /// incarnation's sequence judges the records again. [`bring_up`](super::serve::bring_up) holds at the tenure's
     /// own `(g, owner, E)` when its bootstrap or replay ended short of `Live` with no flip request, a deposing status
-    /// included. For `MetadataOutcome::ForeignFormat` with `authority.state` outside `{State::Withdrawn,
+    /// included. Where that bring-up loaded warm and its shard record counts the bound of held warm ends, the
+    /// cold fallback turns the hold into a park ([`Refusal::WarmLoad`]). For `MetadataOutcome::ForeignFormat` with
+    /// `authority.state` outside `{State::Withdrawn,
     /// State::Closed}`, `serve::short_of_live` returns [`Exit::Retire`] at the tenure's target, and [`Exit::Fault`]
     /// where the authority's basis is `Basis::Record`.
     Held {
@@ -51,6 +53,8 @@ pub enum Exit {
     /// host-local record parks the same way, except an unreadable record, which reruns as [`Rerun::Records`], and a
     /// retained refusal, which requests the flip and parks as [`Exit::Retire`].
     /// `recover::single_exit` parks a single-reach sequence as `Refused(Refusal::SingleReach(check))`.
+    /// A warm bring-up that ended short of `Live` at the bound of held warm ends parks as
+    /// `Refused(Refusal::WarmLoad(target))` (`fallback::fall_back`).
     Refused(Refusal),
     /// The role read found the volume retired ([`Role::Retired`](super::Role::Retired)). The process parks.
     Retired,
@@ -171,4 +175,9 @@ pub enum Refusal {
     /// `incarnation::begin` builds it with `SingleReachCheck::Reach` where it refuses a record of another reach
     /// than its reserving fencer serves, ahead of every sequence.
     SingleReach(single_reach::SingleReachCheck),
+    /// A warm bring-up ended short of `Live` at the tenure `(g, owner, E)` this names, held or unwound, with the
+    /// shard record still naming the checkpoint, and that record counts `fallback::HELD_WARM_ENDS` attempts or
+    /// more past its manifest (`fallback::fall_back`, HELD-WARM-PARK). The park spends no further epoch and no
+    /// further fence of a coverage page on a load that ends the same way at every start.
+    WarmLoad(Target),
 }

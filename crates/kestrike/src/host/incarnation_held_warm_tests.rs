@@ -3,8 +3,13 @@
 //! reservation table and one medium. Each start runs its own Report, bump, Preempt-and-Abort, second Report and
 //! page fences ahead of its load, and the cases count them from the store's history and the table's log.
 
+use super::standby::{nominated, witness_of};
+use super::unheld_park::{sealed, watched};
 use super::*;
-use crate::host::fallback::Held as Hold;
+use crate::failover::report::Metadata;
+use crate::failover::takeover::tests::fence_owner;
+use crate::host::Inbound;
+use crate::host::fallback::{HELD_WARM_ENDS, Held as Hold, PLANT, Plant};
 use crate::storage::DeviceStatus;
 use crate::storage::RECOVERY_PANIC;
 use crate::storage::device::sim::{Fault, Stage};
@@ -161,8 +166,9 @@ fn short_of_live(ends: Ends, record: &ShardRecord) -> (Exit, &'static str) {
 
 /// `starts` starts of the owner over `world` whose warm load ends as `ends` states, each held to what a start
 /// under the count leaves: the bring-up's own exit and no park, the record changed by the start's bump alone,
-/// and one more of each thing a start spends.
-fn held_starts(world: &World, link: &Link, ends: Ends, starts: u32) {
+/// and one more of each thing a start spends. A start that ends otherwise than its bring-up did refuses the
+/// history with its number.
+fn try_held_starts(world: &World, link: &Link, ends: Ends, starts: u32) -> Result<(), String> {
     for start in 1..=starts {
         let (read, before) = (shard_now(&world.store), spent(world));
         let (drive, _plant) = drive_of(world, Some(ends), Drive::plain());
@@ -175,22 +181,35 @@ fn held_starts(world: &World, link: &Link, ends: Ends, starts: u32) {
         };
         assert_eq!(record, bumped, "{ends:?}: start {start}");
         let (exit, code) = short_of_live(ends, &record);
-        assert_eq!(
-            (ending.exit, ending.left, &first_word(&ending.open)[..]),
-            (exit, None, code),
-            "{ends:?}: start {start} is under the count and ends its process"
-        );
+        if (&ending.exit, &ending.left) != (&exit, &None) {
+            let (ended, left) = (&ending.exit, &ending.left);
+            return Err(format!(
+                "{ends:?}: start {start} is under the count and ended {ended:?}, its park {left:?}"
+            ));
+        }
+        assert_eq!(first_word(&ending.open), code, "{ends:?}: start {start}");
         assert_eq!(spent(world), one_more(&before), "{ends:?}: start {start}");
     }
+    Ok(())
+}
+
+fn held_starts(world: &World, link: &Link, ends: Ends, starts: u32) {
+    try_held_starts(world, link, ends, starts).unwrap_or_else(|refused| panic!("{refused}"));
 }
 
 /// The start at the count: one more start of the owner over `world` whose warm load ends as `ends` states, behind
-/// `COUNT - 1` such starts or more. It is held to the park: the exit parks, the refused open keeps the code of
-/// the load's end,
+/// `COUNT - 1` such starts or more. It is held to the park: the exit parks, at the tenure of the start's own
+/// bump, the refused open keeps the code of the load's end,
 /// the caller's stop takes the driver ahead of the wait, the park ends at the caller's stop request behind
 /// [`PERIODS`] view periods whose store requests are role reads alone, and behind the park the record, the
-/// coverage pages and the reservation table stand as the start's own sequence left them.
-fn parked_start(world: &World, link: &Link, ends: Ends, drive: Drive<'_>) -> Ran {
+/// coverage pages and the reservation table stand as the start's own sequence left them. A start whose exit
+/// ends its process refuses the history.
+fn try_parked_start(
+    world: &World,
+    link: &Link,
+    ends: Ends,
+    drive: Drive<'_>,
+) -> Result<Ran, String> {
     let (read, before) = (shard_now(&world.store), spent(world));
     let (drive, _plant) = drive_of(world, Some(ends), drive);
     let ran = incarnation(world, link, drive);
@@ -199,10 +218,16 @@ fn parked_start(world: &World, link: &Link, ends: Ends, drive: Drive<'_>) -> Ran
         .as_ref()
         .expect("a restart role runs its sequence");
     let record = shard_now(&world.store);
-    assert!(
-        ending.exit.parks(),
-        "{ends:?}: the start at the count ended {:?}, which ends its process",
-        ending.exit
+    if !ending.exit.parks() {
+        let ended = &ending.exit;
+        return Err(format!(
+            "{ends:?}: the start at the count ended {ended:?}, which ends its process"
+        ));
+    }
+    assert_eq!(
+        ending.exit,
+        Exit::Refused(Refusal::WarmLoad(Target::of(&record))),
+        "{ends:?}: the park names the tenure of the start's own bump"
     );
     let code = short_of_live(ends, &record).1;
     assert_eq!(
@@ -217,7 +242,58 @@ fn parked_start(world: &World, link: &Link, ends: Ends, drive: Drive<'_>) -> Ran
     };
     assert_eq!(record, bumped, "{ends:?}: the record names the checkpoint");
     assert_eq!(spent(world), one_more(&before), "{ends:?}");
-    ran
+    Ok(ran)
+}
+
+fn parked_start(world: &World, link: &Link, ends: Ends, drive: Drive<'_>) -> Ran {
+    try_parked_start(world, link, ends, drive).unwrap_or_else(|refused| panic!("{refused}"))
+}
+
+/// Sets a plant of the fallback for the thread and clears it on return and on unwind.
+struct Planted;
+
+impl Planted {
+    fn new(plant: Plant) -> Self {
+        PLANT.with(|cell| cell.set(Some(plant)));
+        Self
+    }
+}
+
+impl Drop for Planted {
+    fn drop(&mut self) {
+        PLANT.with(|cell| cell.set(None));
+    }
+}
+
+/// Control of the failing history. Under a fallback that judges no count, the fifth start ends held as every
+/// held warm end did before the bound, and the history is refused by the rule of the park.
+#[test]
+fn control_a_fallback_that_judges_no_count_ends_the_process_of_the_start_at_the_count() {
+    let _planted = Planted::new(Plant::JudgesNoCount);
+    let (world, link) = (captured(false), Link::default());
+    held_starts(&world, &link, Ends::SlotJob, COUNT - 1);
+    let parked = try_parked_start(&world, &link, Ends::SlotJob, Drive::plain());
+    let refused = parked
+        .err()
+        .expect("the plant reruns the start at the count");
+    assert!(
+        refused.starts_with("SlotJob: the start at the count ended Held {"),
+        "{refused}"
+    );
+}
+
+/// Control of the histories under the count. Under a fallback that parks one attempt under the bound, the fourth
+/// held end parks, so no fifth start follows four held ends by itself, and the history is refused at that start.
+#[test]
+fn control_a_fallback_that_parks_one_attempt_early_parks_a_start_under_the_count() {
+    let _planted = Planted::new(Plant::ParksOneEarly);
+    let (world, link) = (captured(false), Link::default());
+    let refused = try_held_starts(&world, &link, Ends::SlotJob, COUNT - 1)
+        .expect_err("the plant parks the fourth start");
+    assert!(
+        refused.starts_with("SlotJob: start 4 is under the count and ended Refused(WarmLoad("),
+        "{refused}"
+    );
 }
 
 /// The failing history of HELD-WARM-PARK. A planted slot-job panic ends the owner's warm load short of `Live` at
@@ -231,6 +307,11 @@ fn parked_start(world: &World, link: &Link, ends: Ends, drive: Drive<'_>) -> Ran
 fn a_warm_load_held_at_every_start_parks_at_the_count_and_spends_nothing_through_the_park() {
     let (world, link) = (captured(false), Link::default());
     let seed = shard_now(&world.store);
+    assert_eq!(
+        (seed.attempts_past_manifest(), HELD_WARM_ENDS),
+        (0, COUNT),
+        "premise: the record counts nothing past its manifest, and the fallback judges by the count stated here"
+    );
     held_starts(&world, &link, Ends::SlotJob, COUNT - 1);
     let at_stop = Rc::new(RefCell::new(None));
     let (seen, store) = (Rc::clone(&at_stop), world.store.clone());
@@ -321,5 +402,264 @@ fn a_cause_that_clears_under_the_count_loads_the_same_checkpoint_warm_at_the_nex
             expected,
             "{ends:?}: {held} held ends and one start"
         );
+    }
+}
+
+/// One count judges every end of a warm bring-up short of `Live`. A device that fails a slot unit's read, a
+/// recovery clock that reads untrusted and a turn that unwinds each end four starts with their process's end
+/// and park the fifth, whatever the fallback came to ahead of the count: a hold on the load's cause, or nothing
+/// for a turn that unwound, which takes no verdict. A decision that counted held exits alone would rerun the
+/// unwound turn for ever.
+#[test]
+fn each_end_short_of_live_parks_at_the_count_whatever_the_fallback_s_verdict() {
+    for (ends, fallen) in [
+        (Ends::Read, Fallback::Held(Hold::Cause)),
+        (Ends::Clock, Fallback::Held(Hold::Cause)),
+        (Ends::Unwinds, Fallback::Kept),
+    ] {
+        let (world, link) = (captured(false), Link::default());
+        held_starts(&world, &link, ends, COUNT - 1);
+        let ran = parked_start(&world, &link, ends, Drive::plain());
+        assert_eq!(ran.recorder.take(), role_reads(PERIODS), "{ends:?}");
+        let ending = ran.ending.expect("the parked start's end");
+        assert_eq!(ending.fallback, Some(Fell::Back(fallen)), "{ends:?}");
+    }
+}
+
+/// A read fault that outlasts the count parks the owner with the checkpoint named, and the park ends at the
+/// caller's stop, the operator's act on a record that names no standby. The process that follows runs a whole
+/// next start, with its own bump, Preempt-and-Abort and page fences. Where the device reads whole by then, that
+/// start loads the same checkpoint warm to `Live` and serves, at a figure above the count. Where the fault
+/// lasts, the start's first held warm end parks at once: the figure stands above the count, so no further
+/// rerun follows without the operator.
+#[test]
+fn the_start_behind_a_park_loads_warm_once_the_fault_cleared_and_parks_at_once_while_it_lasts() {
+    for cleared in [true, false] {
+        let (world, link) = (captured(false), Link::default());
+        let seed = shard_now(&world.store);
+        held_starts(&world, &link, Ends::Read, COUNT - 1);
+        let parked = parked_start(&world, &link, Ends::Read, Drive::plain());
+        assert!(
+            parked
+                .ending
+                .is_some_and(|ending| ending.left == Some(Exit::Stopped))
+        );
+        let next = ShardRecord {
+            attempts: seed.attempts + COUNT + 1,
+            ..seed
+        };
+        if !cleared {
+            let again = parked_start(&world, &link, Ends::Read, Drive::plain());
+            assert_eq!(again.recorder.take(), role_reads(PERIODS));
+            assert_eq!(shard_now(&world.store), next, "the checkpoint stays named");
+            continue;
+        }
+        let before = spent(&world);
+        let (drive, _plant) = drive_of(&world, None, Drive::plain());
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert!(
+            matches!(ending.open, Opening::Warm(..)),
+            "the open behind the park ended {:?}",
+            ending.open
+        );
+        assert_eq!((ending.exit, ending.left), (Exit::Stopped, None));
+        assert_eq!(shard_now(&world.store), next, "the same checkpoint");
+        assert_eq!(spent(&world), one_more(&before), "a whole next start");
+    }
+}
+
+/// The fallback's verdict and its one drop stand ahead of the count. Over the warm volume whose suffix block
+/// fails its check, four starts end held on the slot-job plant, and the fifth, with the plant off, refuses the
+/// load for its saved state, a verdict of a drop. A drop that commits clears the checkpoint and the start ends
+/// held, so the next start opens cold. A drop whose reply is lost, committed or not, is of unknown outcome: the
+/// start ends held and is rerun, since the record may no longer name the checkpoint. No such start parks.
+#[test]
+fn at_the_count_a_drop_verdict_drops_and_a_drop_of_unknown_outcome_reruns_with_no_park() {
+    for lost in [None, Some(false), Some(true)] {
+        let (world, link) = (captured(true), Link::default());
+        held_starts(&world, &link, Ends::SlotJob, COUNT - 1);
+        let store = world.store.clone();
+        let short: Box<dyn FnMut()> = Box::new(move || {
+            if let Some(commit) = lost {
+                store.schedule(Arm::Timeout { commit });
+            }
+        });
+        let drive = Drive {
+            short,
+            ..Drive::plain()
+        };
+        let (drive, _plant) = drive_of(&world, None, drive);
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        let record = shard_now(&world.store);
+        let held = Exit::Held {
+            recovery: Target::of(&record),
+        };
+        assert_eq!(
+            (ending.exit, ending.left),
+            (held, None),
+            "{lost:?}: no park"
+        );
+        assert_eq!(
+            record.checkpoint.is_none(),
+            lost != Some(false),
+            "{lost:?}: the checkpoint is cleared exactly where the drop committed"
+        );
+        match (lost, ending.fallback) {
+            (None, Some(Fell::Back(Fallback::Dropped(_)))) => {}
+            (Some(_), Some(Fell::Back(Fallback::Refused(error)))) => {
+                assert!(error.may_commit(), "{lost:?}: {error:?}");
+            }
+            (_, fallen) => panic!("{lost:?}: the fallback came to {fallen:?}"),
+        }
+    }
+}
+
+/// A successor that takes the shard over holds on the same checkpoint and parks at its first held warm end. The
+/// owner's fifth held end parks it; the named standby then takes the shard over through its own incarnation,
+/// whose takeover write adds one to the record's figure, and its warm load of the checkpoint ends on the same
+/// slot-job plant. The figure the successor's tenure reads stands above the count, so its first end short of
+/// `Live` parks it, behind its one takeover write and its page fences, and the record names the successor owner
+/// with the checkpoint still named. A count kept by each host for itself would rerun the successor four times.
+#[test]
+fn a_successor_that_takes_the_shard_over_and_holds_on_the_same_checkpoint_parks_at_its_first_end() {
+    let (world, link) = (captured(false), Link::default());
+    let seed = shard_now(&world.store);
+    assert_eq!(seed.standby, Some(c_host()), "premise: a standby is named");
+    held_starts(&world, &link, Ends::SlotJob, COUNT - 1);
+    let _ = parked_start(&world, &link, Ends::SlotJob, Drive::plain());
+    let successor = World {
+        standby: true,
+        ..world
+    };
+    fence_owner(&successor.store);
+    let (witness, link) = (witness_of(&successor.store), Link::default());
+    let mut deliver = || {
+        let _ = link.inbox.deliver(Inbound::Nominate(witness));
+    };
+    let before = spent(&successor);
+    let (drive, _plant) = drive_of(&successor, Some(Ends::SlotJob), nominated(&mut deliver));
+    let ran = incarnation(&successor, &link, drive);
+    let ending = ran.ending.expect("a takeover's tenure ends");
+    let record = shard_now(&successor.store);
+    let taken = ShardRecord {
+        owner: c_host(),
+        standby: None,
+        attempts: seed.attempts + COUNT + 1,
+        ..seed
+    };
+    assert_eq!(
+        record, taken,
+        "the takeover's write, with the checkpoint named"
+    );
+    assert_eq!(
+        (ending.exit, ending.left),
+        (
+            Exit::Refused(Refusal::WarmLoad(Target::of(&record))),
+            Some(Exit::Stopped)
+        ),
+        "the successor's first held warm end parks"
+    );
+    assert_eq!(first_word(&ending.open), "MetadataOutcome::MetadataFailed");
+    let after = spent(&successor);
+    assert_eq!(
+        (after.attempts, after.fences),
+        (before.attempts + 1, one_more(&before).fences),
+        "one takeover write and one fence of every page, and none through the park"
+    );
+}
+
+/// What the host's agent reads through the park, for each class of end, with a standby named on another host
+/// and with none. The agent turns once a status period inside the park, over the status the link's cell holds
+/// and the shard record. Behind an end that handed a held final status over, a recovery clock that reads
+/// untrusted, the agent takes that status at its first turn and nothing after it: the health bit reads false
+/// from that turn to the last where the record names a standby, since a held status holds at any age, and true
+/// where it names none; every report of the host carries the held entry, metadata `unloadable` with the load's
+/// refusal, since the agent's latch of a final held status stands outside its freshness rule. Behind an end
+/// that handed nothing
+/// over, a slot job that panicked, the agent takes the `Starting` status and nothing after it: the bit reads
+/// true inside the restart grace and, where a standby is named, false once the silence passes it, and no report
+/// carries an entry of the shard. The park publishes nothing in either class.
+#[test]
+fn through_the_park_the_agent_reads_a_handed_over_hold_as_held_and_a_silent_end_as_silent() {
+    const CALLS: u32 = 23;
+    let turns_run = (CALLS * PERIODS) as usize;
+    assert!(turns_run as u64 * STATUS_US > RESTART_GRACE_US.max(STALE_US));
+    for (ends, standby) in [
+        (Ends::Clock, true),
+        (Ends::Clock, false),
+        (Ends::SlotJob, true),
+        (Ends::SlotJob, false),
+    ] {
+        let row = format!("{ends:?}, a standby named {standby}");
+        let world = captured(false);
+        let link: &'static Link = Box::leak(Box::default());
+        rewrite(&world.store, |record| ShardRecord {
+            standby: standby.then(c_host),
+            ..record
+        });
+        held_starts(&world, link, ends, COUNT - 1);
+        let holder = *inputs().holder();
+        let (mut turn, turns) = watched(holder.host, &world.store, link);
+        let drive = Drive {
+            park: &mut turn,
+            park_calls: CALLS,
+            ..Drive::plain()
+        };
+        let ran = parked_start(&world, link, ends, drive);
+        assert!(
+            ran.ending
+                .is_some_and(|ending| ending.unpublished.is_none())
+        );
+        let target = Target::of(&shard_now(&world.store));
+        let handed = ends == Ends::Clock;
+        let reports = sealed(&turns);
+        let turns = turns.borrow();
+        assert_eq!(turns.len(), turns_run, "{row}");
+        let first = &turns[0].took[..];
+        let [took] = first else {
+            panic!("{row}: the agent's first turn took {first:?}");
+        };
+        let label = handed.then_some(Label::Held);
+        let phase = if handed { Phase::Held } else { Phase::Starting };
+        assert_eq!(
+            (took.phase, took.ended, took.run()),
+            (phase, label, run(2)),
+            "{row}"
+        );
+        assert_eq!(took.target, handed.then_some(target), "{row}");
+        let held = took
+            .entry
+            .map(|entry| (entry.metadata, entry.load_refusal, entry.load_cause));
+        let unloadable = (
+            Some(Metadata::Unloadable),
+            Some(LoadRefusal::Unrestorable),
+            Some(LoadCause::Clock),
+        );
+        assert_eq!(held, handed.then_some(unloadable), "{row}");
+        for (at, (turn, entries)) in turns.iter().zip(&reports).enumerate() {
+            let age = at as u64 * STATUS_US;
+            assert!(
+                at == 0 || turn.took.is_empty(),
+                "{row}: turn {at} took a status"
+            );
+            let silent = !handed && age > RESTART_GRACE_US;
+            assert_eq!(
+                turn.healthy,
+                !(standby && (handed || silent)),
+                "{row}: turn {at}"
+            );
+            let read: Vec<_> = (entries.iter())
+                .map(|entry| (entry.phase, entry.ended, entry.metadata, entry.load_refusal))
+                .collect();
+            let entry = (
+                Some(Phase::Held),
+                Some(Label::Held),
+                unloadable.0,
+                unloadable.1,
+            );
+            assert_eq!(read, [entry][..usize::from(handed)], "{row}: report {at}");
+        }
     }
 }

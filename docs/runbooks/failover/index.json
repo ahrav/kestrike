@@ -692,6 +692,11 @@
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(crate) fn single_exit",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/fallback.rs",
+     "symbol": "pub const HELD_WARM_ENDS",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1403,6 +1408,11 @@
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(crate) fn single_exit",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/fallback.rs",
+     "symbol": "pub const HELD_WARM_ENDS",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1619,6 +1629,11 @@
     {
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(crate) fn single_exit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/fallback.rs",
+     "symbol": "pub const HELD_WARM_ENDS",
      "sha256": null
     }
    ],
@@ -3014,6 +3029,11 @@
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(crate) fn single_exit",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/fallback.rs",
+     "symbol": "pub const HELD_WARM_ENDS",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -3231,6 +3251,11 @@
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(crate) fn single_exit",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/fallback.rs",
+     "symbol": "pub const HELD_WARM_ENDS",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -3447,6 +3472,11 @@
     {
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(crate) fn single_exit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/fallback.rs",
+     "symbol": "pub const HELD_WARM_ENDS",
      "sha256": null
     }
    ],
