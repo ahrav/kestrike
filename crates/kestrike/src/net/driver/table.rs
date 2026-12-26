@@ -273,9 +273,26 @@ pub struct Table {
     in_use: u32,
     busy: u64,
     late_results: u64,
-    /// A negative control's planted defect: a ticket reaches its entry's request whatever generation it names.
+    /// A negative control's planted defect.
     #[cfg(any(test, kani))]
-    forgetful: bool,
+    plant: Option<Plant>,
+}
+
+/// A deliberate defect a negative control plants in a table, one at a time, in test and checker builds alone.
+#[cfg(any(test, kani))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Plant {
+    /// A ticket reaches its entry's request whatever generation it names.
+    Forgetful,
+    /// A start that returns behind its request's end leaves its entry in use.
+    #[cfg(test)]
+    ReturnKept,
+    /// A loan that comes back is not held to the place its buffer left from.
+    #[cfg(test)]
+    LoanUnplaced,
+    /// An admission reads as applied and is stamped only while its request is driven, so a start whose admission was reported behind a cancel, a take at the deadline or the stop goes back.
+    #[cfg(test)]
+    StampDrivenAlone,
 }
 
 impl Entry {
@@ -337,7 +354,7 @@ impl Table {
             busy: 0,
             late_results: 0,
             #[cfg(any(test, kani))]
-            forgetful: false,
+            plant: None,
         };
         for at in 0..entries {
             table.free.push(&mut table.entries, at);
@@ -601,9 +618,15 @@ impl Table {
 
     /// Records `admitted_us`, the time of the turn whose engine call admitted the request the polling side holds under `started`, while the entry owes that request's terminal: a terminal written here behind the report carries it, and the start is the driver's and goes back through [`unstarted`](Self::unstarted) no more. A take at the deadline, a cancel or the stop can come ahead of the report, which is recorded behind each of them as well; a terminal the table wrote ahead of the report stays as written. Returns whether it applied: false, with no stamp written, for a key that names no start its entry holds and for an entry that owes no terminal.
     pub fn admitted(&mut self, started: Started, admitted_us: u64) -> bool {
+        #[cfg(test)]
+        let driven_alone = self.plant == Some(Plant::StampDrivenAlone);
         let Some(entry) = self.started(started, Owed::Terminal) else {
             return false;
         };
+        #[cfg(test)]
+        if driven_alone && entry.phase != Phase::Driven {
+            return true;
+        }
         entry.admitted_us = Some(admitted_us);
         true
     }
@@ -702,6 +725,10 @@ impl Table {
         if replace(&mut entry.cancelled, false) {
             self.cancels.unlink(&mut self.entries, at);
         }
+        #[cfg(test)]
+        if self.plant == Some(Plant::ReturnKept) {
+            return Ok(());
+        }
         self.settle(at);
         Ok(())
     }
@@ -750,8 +777,14 @@ impl Table {
     ///
     /// `lent` itself, whole, with nothing changed.
     fn home(&mut self, lent: Lent) -> Result<(u32, u64), Lent> {
-        let paired = (self.entries.get_mut(lent.entry as usize))
-            .filter(|entry| entry.hold == Hold::Lent && entry.out == place_of(&lent.buffer));
+        #[cfg(test)]
+        let unplaced = self.plant == Some(Plant::LoanUnplaced);
+        let paired = (self.entries.get_mut(lent.entry as usize)).filter(|entry| {
+            let placed = entry.out == place_of(&lent.buffer);
+            #[cfg(test)]
+            let placed = placed || unplaced;
+            entry.hold == Hold::Lent && placed
+        });
         let Some(entry) = paired else {
             return Err(lent);
         };
@@ -769,7 +802,7 @@ impl Table {
     /// The entry `ticket` names, while it holds that ticket's request with its terminal unread.
     fn named(&mut self, ticket: Ticket) -> Option<&mut Entry> {
         #[cfg(any(test, kani))]
-        let forgetful = self.forgetful;
+        let forgetful = self.plant == Some(Plant::Forgetful);
         let entry = self.entries.get_mut(ticket.entry as usize)?;
         let own = entry.generation == ticket.generation;
         #[cfg(any(test, kani))]
@@ -777,11 +810,23 @@ impl Table {
         (own && entry.phase != Phase::Idle).then_some(entry)
     }
 
+    /// This table with `plant`, the planted defect of a negative control.
+    #[cfg(any(test, kani))]
+    pub(super) fn planted(mut self, plant: Plant) -> Self {
+        self.plant = Some(plant);
+        self
+    }
+
     /// This table with the planted defect of a negative control: its takes and cancels ignore the generation a ticket names.
     #[cfg(any(test, kani))]
-    pub(super) fn forgetting_generations(mut self) -> Self {
-        self.forgetful = true;
-        self
+    pub(super) fn forgetting_generations(self) -> Self {
+        self.planted(Plant::Forgetful)
+    }
+
+    /// The place of entry `at`'s buffer while it stands in the entry itself, at home or with a queued request; `None` while it is out of the entry.
+    #[cfg(test)]
+    pub(super) fn kept(&self, at: u32) -> Option<(usize, usize)> {
+        self.entries[at as usize].buffer.as_deref().map(place_of)
     }
 
     /// Writes `outcome` at `now_us` as the terminal of the request entry `at` holds queued or driven, with no result. A queued request leaves the inbox with its buffer where it stands, in the entry; a driven one's buffer stays with the polling side, which still owes its answer.
