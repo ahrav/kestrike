@@ -32,9 +32,11 @@ struct Keeping {
     reads: Cell<usize>,
 }
 
-/// The driver's calls a client of these cases takes: some ten times those of the three runs of
-/// the case. A driver that does not end its run fails the case at this count in place of hanging
-/// it.
+/// The offers, turns and clock reads of the driver that a client of these cases takes. The run
+/// that closes spends 16,075 of them, 6,056 offers and turns among them, and the two runs on the
+/// client that keeps a decision spend 208, so the bound is some twelve times the most a client
+/// of the case spends. A driver that does not end its run, also one that waits on the clock and
+/// takes no turn, fails the case at this count in place of hanging it.
 const CALLS: usize = 200_000;
 
 impl Keeping {

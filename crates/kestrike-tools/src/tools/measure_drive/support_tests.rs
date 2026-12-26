@@ -312,8 +312,9 @@ struct Named {
     place: usize,
 }
 
-/// The offers, turns and clock reads a rig takes from one driver, some ten times those of the
-/// longest case. A driver that never ends its run, also one that waits on the clock and takes no
+/// The offers, turns and clock reads a rig takes from one driver. The longest run of the cases
+/// spends 20,746 of them, 8,198 offers and turns among them, so the bound is some five times
+/// that. A driver that never ends its run, also one that waits on the clock and takes no
 /// turn, fails its case at this count in place of hanging it.
 pub(super) const CALLS: usize = 100_000;
 
