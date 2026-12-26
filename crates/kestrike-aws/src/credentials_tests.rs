@@ -1226,11 +1226,6 @@ fn a_role_dropped_during_its_refresh_leaves_the_helper_to_end_inside_three_waits
     assert_eq!(detaches() - before, 0);
 }
 
-/// Both helpers of a role are inside jobs, as they are while two earlier
-/// refreshes' requests still run. A call that holds no credentials is
-/// refused with `WouldBlock` and makes no metadata request; a call that
-/// holds unexpired credentials short of the margin signs with them. With
-/// a helper free again the refresh reads the service.
 #[test]
 fn a_refresh_that_finds_both_helpers_busy_is_refused() {
     let expiry = origin() + 5 * MINUTE;

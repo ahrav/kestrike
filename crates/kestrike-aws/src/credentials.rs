@@ -18,12 +18,6 @@
 //! A refresh that fails names what its metadata request met by its error
 //! kind (`kind`): the service's refusals read by their status, and every
 //! other failure keeps the kind of its own error.
-//!
-//! The refresh runs on one of the role's helper threads, of which a role
-//! keeps at most `REFRESHERS`. A refresh that finds each of them still
-//! inside a request of an earlier refresh is refused with `WouldBlock`,
-//! and so is one that needs a new helper while the process's orphans are
-//! at their bound (`kept_threads::LIVE_ORPHANS`).
 
 use std::io;
 use std::net::SocketAddr;
