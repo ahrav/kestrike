@@ -3983,8 +3983,11 @@ pub(super) fn inherits(report: &super::Report, of: &super::restarting::Incarnati
 /// (`RecoveryCheck::Records`) and not the read: a restart's `admit` and a takeover's rereads after its
 /// compare-and-swap refuse with the same check when their read fails. Each of those reads stands behind a Report
 /// that returned, which the volume's table logged, and step 1 stands ahead of the first Report, so the refusal was
-/// step 1's when the incarnation logged no reservation command. One refused at that check that logged a command is
-/// bounded as a whole arm ([`restart_intended`]).
+/// step 1's or step 2's when the incarnation logged no reservation command. Step 2's one read of the store, of the
+/// coverage page at the index of the shard record's page count, stands ahead of the first Report as well and refuses
+/// with the same check when it fails, so such an incarnation is bounded at one read of that page beside its reads
+/// of the two records. One refused at that check that logged a command is bounded as a whole arm
+/// ([`restart_intended`]).
 pub(super) fn restart_over(
     report: &super::Report,
     incarnation: &super::restarting::Incarnation,
@@ -4022,11 +4025,18 @@ pub(super) fn restart_over(
         _ => None,
     };
     let waited = matches!(incarnation.ending, Ending::Waits | Ending::Unnamed);
+    let refused = matches!(incarnation.ending, Ending::Refused { .. });
     if let Some((volume, shard)) = record_reads {
         let over = by_key.iter().find(|(key, sent)| {
             let reads = match key {
                 Key::Volume(of) if *of == incarnation.volume => volume,
                 Key::Shard(of) if of.get() == incarnation.shard => shard,
+                // Step 2's read of the page at the record's count, which a refused recovery alone can have sent.
+                Key::Page(of, page)
+                    if refused && of.get() == incarnation.shard && *page == incarnation.pages =>
+                {
+                    1
+                }
                 _ => 0,
             };
             sent.reads > reads || sent.writes > 0 || (waited && sent.stopped > 0)

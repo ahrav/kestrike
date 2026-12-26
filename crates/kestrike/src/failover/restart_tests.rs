@@ -3802,6 +3802,33 @@ fn control_a_restart_over_a_lowered_page_count_whose_next_page_is_unwritten_comp
     );
 }
 
+/// A restart whose read of the coverage page at the record's page count returns no value refuses as a failed
+/// record read, `Records` with no flip and no hint, with no device command and no bump: the check passes nothing
+/// it could not read. A check that took a failed read for an absent page would bump.
+#[test]
+fn a_restart_whose_read_of_the_page_at_the_count_fails_refuses_before_its_bump() {
+    let store = store(shard_record(4), volume_record());
+    // The volume read and the shard read pass, and the read of the page at the count takes the arm.
+    for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
+        store.schedule(arm);
+    }
+    let before = writes(&store);
+    let mut card = Card::new();
+    let result = restart().run(&mut client(&store), &sample(), &mut card);
+    let refused = refused_at(0, result);
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (Check::Records(StoreError::Unavailable), None, None)
+    );
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(writes(&store), before, "no bump is sent");
+    assert_eq!(
+        shard_now(&store),
+        shard_record(4),
+        "the record is unchanged"
+    );
+}
+
 /// A restart whose host-local record retains a refusal reissues that refusal's flip over a shard record that one of
 /// the two completion checks refuses, a named checkpoint at the layout's slot count or a page cap below the empty
 /// page: step 2 reads the marker ahead of the two checks, so the restart refuses `Local::Retained` with the flip of

@@ -4403,9 +4403,11 @@ fn a_return_between_a_failed_record_read_and_the_next_incarnation_fails_the_reru
 
 /// The bound of an incarnation refused at its step-1 record read holds for a takeover as for a restart: two reads
 /// of the shard record, where a takeover's arm run whole reads it four times. The takeover whose compare-and-swap
-/// committed with an unknown reply, logged as refused at its step-1 record read with that write and its read of the
-/// coverage page at the record's page count out of its log and of the whole-run counts, passes the cell's judgment
-/// with its two reads of each record and fails the request bound with a third read of the shard record.
+/// committed with an unknown reply, logged as refused at its step-1 record read with that write out of its log and
+/// of the whole-run counts, passes the cell's judgment with its two reads of each record and fails the request
+/// bound with a third read of the shard record. Its one read of the coverage page at the record's page count, which
+/// step 2 sends ahead of the compare-and-swap and whose failure refuses with the same check, stands inside that
+/// bound, and a second read of that page fails it.
 #[test]
 fn a_takeover_refused_at_its_step_one_record_read_is_bounded_at_two_reads_of_its_shard_record() {
     use super::restarting::Takeover;
@@ -4425,12 +4427,20 @@ fn a_takeover_refused_at_its_step_one_record_read_is_bounded_at_two_reads_of_its
         held: None,
     };
     count_more(&mut refused, at, record, &|sent| sent.writes -= 1);
-    count_more(&mut refused, at, page, &|sent| sent.reads -= 1);
     assert_eq!(
         records_sent(&refused, &incarnations(&refused)[at]),
         [(2, 0), (2, 0)]
     );
+    let paged = incarnations(&refused)[at].sent.iter();
+    let paged: Vec<_> = paged.filter(|(key, _)| *key == page).collect();
+    assert!(
+        matches!(paged[..], [(_, sent)] if (sent.reads, sent.writes) == (1, 0)),
+        "the takeover read the page at the record's count once: {paged:?}"
+    );
     assert_eq!(judged(&refused), None);
+    let mut repaged = refused.clone();
+    send_more(&mut repaged, at, page, (1, 0));
+    assert_eq!(judged(&repaged), Some(oracles::TAKEOVER_BOUND));
     send_more(&mut refused, at, record, (1, 0));
     assert_eq!(judged(&refused), Some(oracles::TAKEOVER_BOUND));
 }

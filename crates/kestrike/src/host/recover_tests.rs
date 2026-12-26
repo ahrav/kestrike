@@ -1765,6 +1765,8 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         Check::Coverage(FenceRefused::Fence(exhausted)),
         Check::Coverage(FenceRefused::Fence(absent)),
         Check::Coverage(FenceRefused::Fencing(page_cap)),
+        // COUNT-STANDS: a page count lowered below a written page is the record's state, as the page cap is.
+        Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCount)),
         Check::Named,
         Check::PastLimit(crate::failover::restart::tests::past_limit(4)),
     ];

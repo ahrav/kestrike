@@ -4957,6 +4957,41 @@ fn control_a_takeover_over_a_lowered_page_count_whose_next_page_is_unwritten_com
     );
 }
 
+/// A takeover whose read of the coverage page at the record's page count returns no value refuses as a failed
+/// record read, `Records` with no recovery tenure, behind its read of the host-local record and with no
+/// compare-and-swap and no device command: the check passes nothing it could not read. A check that took a failed
+/// read for an absent page would send its compare-and-swap.
+#[test]
+fn a_takeover_whose_read_of_the_page_at_the_count_fails_refuses_before_its_compare_and_swap() {
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let path = takeover_of(&store, c_host());
+    // The shard read and the volume read pass, and the read of the page at the count takes the arm.
+    for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
+        store.schedule(arm);
+    }
+    let before = (stored(&store), restart_tests::writes(&store));
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let (local, reads) = counting(stored_c());
+    let result = path.run(&mut client(&store), &local, &mut card);
+    let refused = restart_tests::refused_at(0, result);
+    assert_eq!(
+        (refused.check, refused.recovery),
+        (Check::Records(StoreError::Unavailable), None)
+    );
+    assert_eq!(
+        reads.get(),
+        1,
+        "the page at the count is read behind step 2's read"
+    );
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(
+        (stored(&store), restart_tests::writes(&store)),
+        before,
+        "no compare-and-swap is sent"
+    );
+}
+
 /// C's live entry in `volume` set to `kind`.
 fn c_entry_as(volume: &mut VolumeRecord, kind: EventKind) {
     let at = volume.live(c_host()).unwrap();
