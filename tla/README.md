@@ -883,13 +883,13 @@ still commit. A root slot changes only by an enrollment's RESET root: a slot
 that turns invalid or unreadable beside a valid one and an operator who clears
 the root slots have no step, so a device enrolls at most once. A process that
 resumes with no open is left out: every tenure starts at `Attach`. The
-step's write-back behind a successor write whose reply is unknown
-(`settle_successor` in `failover/reconcile.rs`) has no step: it writes the
-read record back at the read's version, which raises the store's version
-and changes no field, and each step of the model that raises the version
-(`Draw`, `Commit` and `Succeed`) also changes the label or the generation, so
-the model check covers no interleaving of that write with a decider, an
-owner's label write or a parked successor write.
+write-back of the shard record ahead of a retirement (`retire_single` in
+`failover/reconcile.rs`) has no step: it raises the store's version and
+changes no field, and each step of the model that raises the version
+(`Draw`, `Commit` and `Succeed`) also changes the label or the generation.
+The model check therefore covers no interleaving of that write with a
+decider, an owner's label write or a parked successor write; `A1` of
+`quint/succession.qnt` is that write.
 
 The invariants are over served state, apart from `EnrollsOneDevice` and
 `RecordNotBelowEnrolled`, which read the record and `home` and can fail

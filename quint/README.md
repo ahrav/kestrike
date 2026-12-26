@@ -252,7 +252,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,810 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,906 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -8110,6 +8110,386 @@ reject each: `a_flip_refuses_a_spare_whose_record_names_another_shard_before_any
 and `a_flip_refuses_a_spare_whose_record_names_no_shard_before_any_write`
 among them. The Kani proof of the two judgments rejects the three changes
 to `belongs` and `nameable` at its comparison with the rule.
+
+## Unfenced generation model
+
+[unfenced.qnt](unfenced.qnt) models one more step of a reconciler over the
+[loss model](#volume-loss-model): the replacement of a generation that no
+session fenced, behind a lost owner. A flip names one host the owner of the
+new generation at `E = 0` with no standby, and only that host may take the
+first acquisition. Where it is lost ahead of its fence of coverage page 0,
+the step reads the shard record and page 0, writes page 0 by its exact
+version with a fence of the next generation and no epoch (the seal), asks
+for the detach of the generation's volume, takes two clean listings, reads
+the shard record again and flips it by its exact version. No code makes
+this step: the model and its cases decide whether the order it needs
+exists.
+
+Page 0 is another record than the shard record, so the flip's write reads
+no fence that lands on page 0 behind the step's read of it. The seal is the
+write that orders that read: it commits only where page 0 stands at the
+version the step read, and behind it every session `g * 2^32 + 2E` of the
+generation reads a fence above its own, at its first read of the page and
+at the read behind a refused fence write.
+
+The module imports the loss model whole and adds one state variable. Its
+actions leave the loss model's state as it is but for shard 1's record: a
+bump, a Confirm and a checkpoint's naming raise its version, and the step's
+flip writes the next generation onto a volume the provider made for the
+shard, whose receipt steps are the loss model's own. The model holds:
+
+- Coverage page 0 of shard 1: its fence, the INVALIDATEs its entries hold
+  and its version. A session is `8g + 2E` and the seal over generation `g`
+  is `8(g + 1)`, so sessions order by generation first and the seal stands
+  above every session of `g` and below every session of `g + 1`.
+- One owner for each of the generations 1 to 3, the host its generation's
+  flip names. Its acquisition makes the requests of `Fresh::run` in their
+  order, each as one action: the record read, the bump of `E`, the device
+  commands up to the fresh Report, the activation write, the Confirm, and
+  the read and the exact-version write of the fence. An acknowledged fence
+  adopts the page's entries as the coverage and starts the service. A
+  serving owner acknowledges one INVALIDATE by an exact-version write of
+  the page and names a checkpoint by an exact-version write of the shard
+  record. A write can commit with its reply lost, and a process can end
+  before its pending request. An owner whose attempt ended starts again at
+  the `E` the record holds, twice at most: its return.
+- Two reconcilers, each running the step. A step that reads a fence of the
+  record's generation ends with nothing written, and so does a step that
+  started beside a living owner. A step that reads the seal goes on to the
+  detach whatever it read of the owner, so a flip that failed behind the
+  seal is retried until it stands.
+- The provider's attachment of each generation's volume. A detach takes
+  effect in a step of its own, and a listing is clean behind it.
+
+Abstractions:
+
+- One page stands for the shard's `B` pages. `Fencing::coverage` answers
+  once every page is fenced, page 0 among them, so a session that page 0
+  refuses holds no coverage.
+- Every attempt bumps `E` ahead of its device commands. An attempt at
+  `E > 0` takes the restart sequence in the code, whose device commands
+  come ahead of its bump, so behind a detach the model makes one shard
+  write more than the code.
+- The second replacement's receipt, create, spare naming and loss fence
+  are the loss model's steps for the first and have no action here: the
+  step's flip names a volume the provider made. The settle period between
+  the detach and the listings, a relisting and an attach in flight are the
+  scope of `tla/LossFence.tla`.
+- The host loss is the loss model's `hostLoss`, read at the step's start.
+  The model's owner keeps running behind it, so each of its requests can
+  land behind every step of the reconciler.
+- One step replaces one generation: the instance ends at generation 3.
+
+`safety` conjoins the loss model's `safety` with four statements. Each
+refuses one wrong order:
+
+| Statement | Guarantee | The order it refuses | Reached by | Broken by |
+|---|---|---|---|---|
+| `AckedKept` (`ackedOnPage`, `ackedCovered`) | No INVALIDATE that an owner acknowledged is lost: each stands in page 0's entries and in the coverage of the owner whose session is the page's fence. | A seal that lands over a cover it did not read. | `witnessSealed`, `witnessSuccessorServes` | `seal-ignores-version`, `seal-drops-entries` |
+| `ServesOwnVolume` | No owner serves from a volume that is detached or displaced. | A fence of page 0 that lands behind the step's read of the page and ahead of the detach or the flip. | `witnessFenceBehindSeal`, `witnessSealWithdraws`, `witnessReturnBehindDetach` | `step-skips-seal`, `seal-below-next-generation` |
+| `HostLossCreatesNothing` (`exitNeedsLoss`, `exitNeedsUnfenced`, and the loss model's statement) | A host loss creates nothing for a shard whose first volume was never reported lost, a step flips only beside a lost owner, and no step replaces a generation a session of which fenced page 0. | A flip behind a fence of the generation it replaces. | `witnessExit`, `witnessFencedRetained`, `witnessSealBehindFence`, `witnessLivingRetained`, `witnessNewShardWaits` | `step-ignores-fence`, `step-skips-seal-replaces-fenced`, `step-ignores-living-owner`, `step-admits-first-generation` |
+| `exitReplacesRead` | Every committed flip of the step replaced a record of the generation its shard read showed. | A flip behind another flip of the same read. | `witnessFlipBehindBump`, `witnessBumpBehindFlip`, `witnessSealFound` | `flip-ignores-version` |
+
+`witnessExitOverActivation` reaches a flip over a volume that holds the
+first owner's activation record: the record stands behind the Report and
+ahead of the fence, under a generation that no session fenced, so the
+volume the step displaces holds no acknowledged INVALIDATE and no fill.
+
+### Cases
+
+[The loss family](../crates/kestrike-tools/src/quint_check/loss_unfenced.rs)
+lists the module's 37 cases behind the loss model's own. The module
+declares no constant, so a case's frame imports it whole and its `rooted`
+wrapper bounds the free turns. Nine roots search `safety`, each a fixed
+prefix and every free action behind it, with the root's stand checked at
+the prefix's last turn:
+
+| Root | The prefix ends with | Prefix | Free | Distinct states |
+|---|---|---|---|---|
+| `fresh` | shard 1 at its first generation, unfenced, its host lost | 1 | 12 | 3,234 |
+| `living` | generation 2 behind a completed replacement, its owner alive | 33 | 12 | 48,834 |
+| `replaced` | the same with the owner lost | 34 | 20 | 4,647,281 |
+| `fencing` | the first owner at its fence write, no step begun | 41 | 14 | 829,518 |
+| `raced` | the first owner at its fence write and a step at its seal, both on one read of the page | 44 | 14 | 951,367 |
+| `served` | the first owner serving | 42 | 12 | 81,871 |
+| `sealed` | the seal committed, the step at its detach | 38 | 16 | 426,814 |
+| `exited` | the flip committed | 44 | 14 | 24,439 |
+| `dueling` | both reconcilers at their flip writes | 50 | 12 | 62,817 |
+
+Fourteen witnesses are reached, each as the inverted invariant under the
+root the family names for it. Two directed runs are checked with their
+reach twins: `loss-unfenced-run-whole`, in which generation 1's owner
+acknowledges an INVALIDATE, the step seals, detaches and flips, and
+generation 3's owner fences over the seal, holds that INVALIDATE in its
+coverage and acknowledges one of its own; and
+`loss-unfenced-run-refused-flip-retried`, in which the first owner's bump
+lands between the step's second shard read and its flip, the flip is
+refused, and a second step finds the seal and flips.
+
+Nine mutations each break the statement the table names. Eight are found
+by the search of their root, from a state that meets the root's stand.
+`step-skips-seal` is the step without the seal: it goes from its read of
+page 0 to the detach. From the `fencing` root the first owner's fence then
+commits behind that read and the detach takes effect under a serving owner.
+`step-skips-seal-replaces-fenced` runs the same mutation along one recipe
+to the flip: the fence and an INVALIDATE that the owner acknowledges land
+between the step's read of page 0 and its flip, the two listings are
+clean, and the flip commits over a generation a session fenced.
+`seal-below-next-generation` writes a seal at the generation's own value:
+the first owner's fence write is refused on its version, its next read
+shows a fence below its session, and its second write commits.
+`step-ignores-fence` is the control of `HostLossCreatesNothing` for a host
+loss behind a fenced generation: from the `served` root the step seals and
+flips over a serving owner.
+
+The 37 cases took 423 case-seconds, the sum of the cases' own times, in
+one run at eight workers, one case at a time, on a 32-vCPU Graviton4
+(Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with that host's
+aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1;
+`loss-unfenced-safety-replaced` took 72 seconds of them. The string Quint
+hands Apalache holds 19.1 million characters for the case with the longest
+prefix, against the bound of 20,000,000 the loss model's section states,
+since each case carries both modules. These are finite checks at the
+stated bounds. They check the order of the step's requests against the
+owner's; the store's contract, the listing's settle period and the code of
+a step that does not exist are outside them. The cases of
+`crates/kestrike/src/failover/unfenced_exit_tests.rs` run the same orders
+over the simulated store with `Fresh::run`, the restart sequence and the
+coverage fence.
+
+## Succession model
+
+[succession.qnt](succession.qnt) models the claim of the next generation of
+a shard whose device one host reaches, and the change to it. Such a shard
+has one copy. When its tenure is lost, a zone's reconciler loop moves the
+shard to the next generation on an empty listed disk. The steps stand in
+`crates/kestrike/src/failover/reconcile.rs` and no shipped program calls them.
+`claim` makes W0, W1 and W1b, `create_replacement` W2 to W4,
+`record_attach_bound` W5 and `supersede` W6 and W7. `retire` makes W8,
+`retire_created` A1 and A2, and `abandon` A3.
+
+Three store records carry the change:
+
+- S, the shard record: the generation, the active volume, the attempt `E`
+  and whether the label reads committed.
+- R, the shard's replacement receipt: the generation it is for, the create
+  attempt, the phase (`open`, `issued` or `created` with its volume) and
+  the mark, which holds the `E` and the label of the tenure that was judged
+  lost.
+- V, one record for each volume: its state (absent, provisioning, fresh or
+  retired), the shard it names and whether it holds an attach event.
+
+Each write names the version of its record that the writer read, or the
+absence of the record, and commits only where that still stands. The model
+holds no version numbers. A loop holds the set of records whose last read
+or write of its own still stands, and a commit to a record takes that
+record out of every other loop's set.
+
+A loop holds nothing across a stop. It reads S, then R, then what the row
+asks for, and takes the first row that fits. "Marked" means that S, as the
+loop read it, is at the generation ahead of R's and at the attempt and the
+label of R's mark.
+
+| Row | Taken where | Write, and the version it names |
+|---|---|---|
+| W0 | R names S's active volume, evidence of this tick | S back unchanged, at the version read |
+| W1 | R is absent or for a generation at or below S's own, evidence of this tick | R opened for the next generation at attempt 1 with S's attempt and label as its mark (R absent, or as read) |
+| W1b | R is for the next generation, S is past the mark, evidence of this tick | R with S's attempt and label as its mark (R) |
+| W2 | marked, `open` | R `issued` (R) |
+| W3 | marked, `issued`, and the pick took a disk with no record | V provisioning, naming the shard (V absent) |
+| W4 | behind the pick | R `created` with the disk (R) |
+| W5 | marked, `created`, V provisioning, V's host live | V fresh, with the attach event (V) |
+| W6 | marked, `created`, V fresh, V's host live, S read and compared ahead of this write | V back unchanged (V) |
+| W7 | behind W6 | S at the next generation on V with `E = 0`, at the version read ahead of W6 |
+| W8 | behind W7, or by the sweep | the displaced volume retired, by A1 and A2 |
+| A1 | marked, `created`, V's host lost, V read ahead of S | S back unchanged, at the version read |
+| A2 | behind A1 | V retired, at the version read ahead of A1 |
+| A3 | `created`, and V reads retired | R open at the next attempt with the same mark (R) |
+
+The pick takes an adoptable disk first: one whose record names the shard,
+reads provisioning and holds no attach event. The sweep runs on a loop's
+first survey. It reads V, then S, then R, leaves V alone where S names V,
+where R is for S's next generation and records V, and where that receipt is
+open or issued and V is adoptable, and writes A1 and A2 for V otherwise.
+
+Beside the loops, the owner of S's generation parks, which loses its
+tenure, or returns and raises `E`, which starts a tenure that is not lost.
+The host of any disk can be lost for good. Evidence is true for a lost
+tenure alone and can be out of reach at any tick. A write can leave with no
+reply, and it lands behind any steps of any process, or never. A label
+write of the owner can do the same behind the end of its tenure.
+
+### Statements
+
+`safety` conjoins eight statements:
+
+| Statement | Guarantee | Broken by |
+|---|---|---|
+| `activeNotRetired` | No shard record names a retired volume. | `retire-reads-volume-behind-fence`, `move-reads-shard-behind-fence`, `claim-retires-unfenced`, `move-skips-volume-fence`, `sweep-retires-unfenced` |
+| `moveNeedsLoss` | Each committed W7 replaced a tenure that was lost when the write landed. | `finish-ignores-mark` |
+| `moveReadsMark` | Each committed W7 replaced S at the attempt and the label of the mark, where R is still for the generation W7 writes. | `finish-ignores-label` |
+| `markStays` | A mark of the tenure that S holds never goes away while that tenure stands. | `claim-overwrites-later-receipt` |
+| `namesOwnUsed` | The volume a shard names holds an attach event, and its record names that shard. | `refused-claim-takes-foreign-disk` |
+| `diskServesOnce` | No disk is active in two generations or for two shards. | `pick-takes-used-disk`, `refused-claim-shares-disk` |
+| `sweepSparesAdoptable` | The sweep retires a volume only where the receipt it read neither records it nor could adopt it. | `sweep-takes-adoptable` |
+| `finishOwed` | Where the tenure is lost, R marks it, an attempt is left and a disk that a loop lists is adoptable, free or recorded on a live host, that loop has a write to make with empty memory and no evidence. | `next-attempt-needs-memory` |
+
+Each mutation is one edit of the module:
+
+- `retire-reads-volume-behind-fence`: A2 names the version V has when the
+  write lands, as a read of V behind A1 gives it.
+- `move-reads-shard-behind-fence`: the loop reads S again behind W6 in
+  place of ahead of it.
+- `claim-retires-unfenced` and `sweep-retires-unfenced`: A2 with no A1, in
+  a claim and in the sweep.
+- `move-skips-volume-fence`: W7 with no W6.
+- `sweep-takes-adoptable`: the sweep retires a disk that an issued receipt
+  can adopt. No other statement sees it: it costs a disk and an attempt.
+- `finish-ignores-mark` and `finish-ignores-label`: the finish compares the
+  generation alone, and the generation and the attempt alone.
+- `claim-overwrites-later-receipt`: W1 wherever R is not for the next
+  generation. A loop whose read of S is a generation old then writes over
+  the receipt for a later one. The mark of the tenure S holds is gone, and
+  with the evidence out of reach no loop has a write to make.
+- `pick-takes-used-disk`: the pick takes a disk that holds an attach event.
+- `refused-claim-takes-foreign-disk` and `refused-claim-shares-disk`: one
+  edit, checked against two statements. A refused W3 goes on to W4 with the
+  record that names the other shard.
+- `next-attempt-needs-memory`: A3 runs only in the tick that wrote A2.
+
+### Cases
+
+[The loss family](../crates/kestrike-tools/src/quint_check/loss_succession.rs)
+lists the module's 59 cases behind those of `unfenced.qnt`. The module
+imports nothing, so a case carries its text and a frame. The frame's import
+binds the instance: the shards that move, the last generation, the disks
+each loop lists and the writes that can be in flight at once, whichever
+loop sent them. Disks 1 to 3 are listed. The wide lists are `{1, 2}` for
+loop 0 and `{2, 3}` for loop 1, and the narrow ones `{1, 2}` and `{2}`.
+
+Twelve roots search `safety`, each a fixed prefix and every free action
+behind it, with the root's stand checked at the prefix's last turn. A root
+with `all` free turns runs until it finds no new state:
+
+| Root | The prefix ends with | Shards | Last generation | Lists | In flight | Prefix | Free | Distinct states |
+|---|---|---|---|---|---|---|---|---|
+| `generations` | generation 1, nothing lost | 1 | 3 | narrow | 0 | 0 | all | 12,506,119 |
+| `flights` | the same | 1 | 2 | narrow | 2 | 0 | all | 29,502,120 |
+| `labeled` | generation 1 lost behind its owner's return, a label write in flight | 1 | 2 | wide | 0 | 3 | all | 6,760,586 |
+| `second` | generation 2 on disk 1 lost, its owner returned in each generation | 1 | 3 | wide | 2 | 19 | all | 2,676,871 |
+| `stale` | the same, and loop 1 holds a read of S at generation 1 | 1 | 3 | wide | 2 | 20 | all | 4,218,761 |
+| `stray` | the sweep of a disk the claim can still adopt | 1 | 2 | wide | 2 | 21 | all | 2,494,316 |
+| `shards` | both shards lost with the hosts of their first disks | 2 | 2 | narrow | 0 | 2 | all | 6,112,609 |
+| `whole` | generation 1, nothing lost | 2 | 3 | wide | 2 | 0 | 12 | 2,371,941 |
+| `moved` | the stand of `second` | 2 | 3 | wide | 2 | 19 | 14 | 1,332,906 |
+| `contended` | each loop at its W3 for disk 2, for another shard | 2 | 3 | wide | 2 | 12 | 14 | 905,092 |
+| `crossed` | a W7 of loop 0 and an A1 of loop 1 in flight for one volume | 2 | 3 | wide | 2 | 18 | 14 | 2,882,282 |
+| `claimed` | R records disk 2, still provisioning, both loops idle | 1 | 3 | narrow | 2 | 9 | 18 | 2,258,168 |
+
+In `stray`, R records disk 3, disk 2 reads provisioning for the same shard,
+and loop 0's sweep of disk 2 stands at its A2.
+
+Twenty-seven witnesses are reached, each as the inverted invariant under
+the root the family names for it: one for each row, with W8 behind W7 and
+by the sweep; the pick of an adoptable disk; the refusals of W3, W5, W6, W7
+and A2; a late W7 that lands and one that is refused; two writes in flight
+at once; a finish by a loop whose tick found no evidence; the label write
+of a lost tenure that lands behind the mark, with the W1b that judges it;
+and a cost that no statement refuses. In `witnessSweepCostsDisk`, R comes
+to record a disk behind the sweep's read of it, and the sweep's A2 retires
+that disk. The claim goes on at its next attempt. That attempt lists again
+and takes a disk that is blank or its own, so a swept disk costs a pick and
+no data.
+
+Three directed runs are checked with their reach twins.
+`loss-succession-run-late-label-is-judged-anew`: the label write of a lost
+tenure lands behind W1, W7 is refused, a tick with no evidence finds no
+row, and a tick with evidence raises the mark and moves the shard.
+`loss-succession-run-owner-returns-in-each-generation`: the owner returns
+once at generation 1 and once at generation 2, and the shard moves to
+generation 3. `loss-succession-run-two-late-writes-of-one-loop`: a loop
+leaves its W7 in flight, starts again and leaves an A1 in flight as well;
+A1 lands first and W7 is refused.
+
+A committed label that lands behind the mark leaves the claim waiting for
+evidence. It is one of the ways into a known gap: the row left the listing
+before a loop acted.
+
+### Bounds
+
+The instance bounds seven counts: two loops, three listed disks, two
+shards, three generations, two attempts of a receipt, one return of the
+owner in each generation, and two writes in flight. Two shards that move
+together with three disks and two writes in flight are searched to the
+free turns above and not to the end. What follows is an argument from the
+version each write names, not a proof, for why a larger count adds no new
+kind of step:
+
+- Writes in flight, and loops. Of the writes that name one version of a
+  record, one commits at most, and it refuses every other, whoever sent
+  them. Take a W7 onto V and an A2 of V that both commit. W7 names the
+  version of S read ahead of its W6. A2 names the version of V read ahead
+  of its A1. If W6 commits behind that read of V, then W6 refuses A2, or A2
+  came first and refuses W6. If it commits ahead of it, A1 commits behind
+  W7's read of S, so W7 commits ahead of A1. A1 then names a version of S
+  that W7 wrote or a later one, whose read showed S on V or past it, and the
+  loop leaves V alone unless S has moved on. The argument counts neither
+  loops nor writes in flight.
+- Returns of the owner. Each return raises `E`, and `E` falls only where
+  the generation rises. A mark that S has left never fits it again, and W7
+  behind a return names a version that is gone.
+- Attempts and generations. A volume record stays for good. A disk is
+  picked where it has no record, or where its record names the shard and
+  holds no attach event, and W5 writes that event ahead of W7. So a disk
+  that served or was retired is never picked again.
+- Shards. Two shards meet at the volume records alone, and W3 names the
+  absence of the record. The second W3 is refused.
+
+### Abstractions
+
+- The evidence of a tick is read with S. Evidence that arrives between the
+  loop's reads of S and R gives the row that a later read of S gives.
+- A loop's survey of its disks for the pick is one step, since W3 and W4
+  name one disk and are refused where its record or R moved.
+- A loop can see a lost host live for as long as it likes. It sees a live
+  host lost at no time.
+- A loop goes on behind a write with the reads it holds, or stops and reads
+  again, and it may read S once more directly ahead of W6.
+- A label is written at `E > 0` alone, as the shard record requires, first
+  pending and then committed. The mark holds whether it reads committed, so
+  a pending label moves S's version and leaves the mark's comparison.
+- A receipt that records another disk does not count as one that could
+  adopt the swept disk, though its next attempt could.
+
+The model leaves out the layout of a disk, which the code compares ahead of
+an adoption; the units of the zone's loop; and the wait of the new owner
+for the former one's end, which no model here holds. The label stands in
+the mark, where the model compares it.
+
+### Checks
+
+The 59 cases took 1,181 case-seconds, the sum of the cases' own times, in
+one run at eight workers, one case at a time, on a 32-vCPU Graviton4
+(Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with that host's
+aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1;
+`loss-succession-safety-flights` took 350 seconds of them.
+
+No statement needs W0 on the instances tried. With that write taken out of
+the module, the instance of `generations` ends with no violation at
+12,071,174 distinct states.
+
+A second implementation of the table, a search written apart from the
+model, is a check of it and no evidence of a lane. Once the prefix's own
+states are counted, it finds the same distinct states on every root. These
+larger instances end in it with no violation, and so does the first of them
+without W0:
+
+| Shards | Generations | Lists | In flight | Distinct states |
+|---|---|---|---|---|
+| 1 | 3 | narrow | 2 | 133,890,537 |
+| 1 | 2 | wide | 2 | 520,410,252 |
+| 1 | 3 | wide | 1 | 1,349,166,564 |
+| 2 | 2 | `{2}` and `{2}` | 2 | 407,926,706 |
 
 ## Lookup model
 

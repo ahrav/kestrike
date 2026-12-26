@@ -631,6 +631,244 @@ fn a_held_mark_writer_refuses_every_first_mark_and_keeps_a_stored_one() {
     assert_eq!(again, Ok(()), "a write-back over a stored mark keeps it");
 }
 
+fn one_mark_each() -> [crate::failover::loss::Receipt; 3] {
+    use crate::failover::loss::tests::{judged, receipt};
+    use crate::failover::loss::{FenceMark, Phase, Receipt};
+    let unmarked = Receipt {
+        phase: Phase::Created(VolumeId::new("vol-0c").unwrap()),
+        ..receipt()
+    };
+    let fenced = Receipt {
+        fence: Some(FenceMark {
+            volume: VolumeId::new("vol-a1").unwrap(),
+            streak: 3,
+            origin_us: 1,
+        }),
+        ..unmarked.clone()
+    };
+    let judged = Receipt {
+        judged: Some(judged(11, 4, true)),
+        ..unmarked.clone()
+    };
+    [unmarked, fenced, judged]
+}
+
+#[test]
+fn each_mark_s_writer_is_held_by_its_own_ceiling_alone() {
+    use crate::failover::loss::WriterHeld;
+    use crate::failover::records::{CodecError, SuccessorRule};
+    use crate::storage::store::Tracked;
+    let [unmarked, fenced, judged] = one_mark_each();
+    let key = Key::Replacement(unmarked.request.shard);
+    let writes =
+        || [&fenced, &judged].map(|next| (next.admits(&unmarked), next.creation(&key).map(drop)));
+    let (open, held) = (
+        (Ok(()), Ok(())),
+        (Err(SuccessorRule::State), Err(CodecError::Version)),
+    );
+    assert_eq!(writes(), [open, open]);
+    let fence_held = WriterHeld::set();
+    assert_eq!(writes(), [held, open]);
+    let both_held = WriterHeld::judged();
+    assert_eq!(writes(), [held, held]);
+    drop(fence_held);
+    assert_eq!(writes(), [open, held]);
+    drop(both_held);
+}
+
+#[test]
+fn a_held_judged_writer_refuses_each_write_that_introduces_a_tenure_ahead_of_any_request() {
+    use crate::failover::loss::tests::judged;
+    use crate::failover::loss::{JudgedTenure, Receipt, Request, WriterHeld};
+    use crate::failover::records::{CodecError, SuccessorRule};
+    use crate::net::ownership::ShardGeneration;
+    let (mut cell, lost) = lost_zone();
+    named(&mut cell);
+    let key = Key::Replacement(shard(1));
+    let mut client = reconciler_client(cell.store());
+    let read = client.read::<Receipt>(key).unwrap();
+    let tenure = judged(lost.owner.get(), lost.attempts, false);
+    let with = |tenure| Receipt {
+        judged: Some(tenure),
+        ..read.value().clone()
+    };
+    let empty = Shared::new();
+    let asked = || [&empty, cell.store()].map(|store| store.0.borrow().asked());
+    let before = asked();
+    let refused = Err(StoreError::Successor(SuccessorRule::State));
+
+    let writer_held = WriterHeld::judged();
+    let created = reconciler_client(&empty).create(key, with(tenure));
+    assert_eq!(
+        created.map(drop),
+        Err(StoreError::Codec(CodecError::Version))
+    );
+    assert_eq!(client.replace(&read, with(tenure)).map(drop), refused);
+    let batched = client.replace_all([(&read, with(tenure))]);
+    assert!(
+        matches!(
+            batched[..],
+            [Err(StoreError::Successor(SuccessorRule::State))]
+        ),
+        "{batched:?}"
+    );
+    assert_eq!(asked(), before);
+    drop(writer_held);
+
+    let kept = client.replace(&read, with(tenure)).unwrap();
+    let before = asked();
+    let writer_held = WriterHeld::judged();
+    let request = kept.value().request;
+    let generation = ShardGeneration::new(request.generation.get() + 1).unwrap();
+    let changes = [
+        with(JudgedTenure {
+            attempts: tenure.attempts + 1,
+            ..tenure
+        }),
+        with(JudgedTenure {
+            committed: true,
+            ..tenure
+        }),
+        Receipt {
+            request: Request {
+                generation,
+                ..request
+            },
+            ..with(tenure)
+        },
+    ];
+    for next in changes {
+        let changed = client.replace(&kept, next.clone()).map(drop);
+        assert_eq!(changed, refused, "{next:?}");
+    }
+    assert_eq!(asked(), before);
+    let latched = Receipt {
+        held: true,
+        ..with(tenure)
+    };
+    let again = client.replace(&kept, latched.clone()).map(drop);
+    assert_eq!(again, Ok(()), "a rewrite that keeps the stored tenure");
+    drop(writer_held);
+    assert_eq!(stored::<Receipt>(cell.store(), key), latched);
+}
+
+#[test]
+fn a_create_of_a_receipt_with_both_marks_is_refused_with_no_request() {
+    use crate::failover::loss::Receipt;
+    use crate::failover::records::CodecError;
+    let [_, fenced, judged] = one_mark_each();
+    let key = Key::Replacement(fenced.request.shard);
+    let both = Receipt {
+        judged: judged.judged,
+        ..fenced.clone()
+    };
+    let empty = Shared::new();
+    let mut client = reconciler_client(&empty);
+    assert_eq!(
+        client.create(key, both).map(drop),
+        Err(StoreError::Codec(CodecError::Length))
+    );
+    assert_eq!(empty.0.borrow().asked(), 0);
+    assert!(client.create(key, fenced).is_ok(), "control: one mark");
+}
+
+fn receipt_formats(cell: &Cell) -> Vec<(u16, usize)> {
+    let store = cell.store().0.borrow();
+    let items = store.versions(&Key::Replacement(shard(1)));
+    let format = |item: &Item| u16::from_be_bytes([item.value[4], item.value[5]]);
+    items
+        .iter()
+        .map(|item| (format(item), item.value.len()))
+        .collect()
+}
+
+fn abandoned(cell: &Cell, spare: VolumeId) -> crate::failover::loss::Receipt {
+    let mut peer = super::peer(cell);
+    let observed = stored(cell.store(), Key::Replacement(shard(1)));
+    let request = super::super::owed::rejection(cell, spare);
+    let retired = peer.retire_spare(shard(1), &request).unwrap();
+    let gate = StandbyGate::qualified();
+    let raised = peer.abandon(&gate, shard(1), &observed, &retired, 0);
+    raised.unwrap().value().clone()
+}
+
+#[test]
+fn a_loop_whose_judged_writer_is_held_keeps_a_stored_tenure_in_format_three_through_each_phase_and_a_raise()
+ {
+    use crate::failover::loss::tests::judged;
+    use crate::failover::loss::{Phase, Receipt, WriterHeld};
+    use crate::failover::records::Record;
+    let (mut cell, lost) = lost_zone();
+    let layout = cell.bounds.config().replacement;
+    let open = super::open_with(&mut cell, &lost, layout, false);
+    let tenure = judged(lost.owner.get(), lost.attempts, true);
+    let judged = Receipt {
+        judged: Some(tenure),
+        ..open
+    };
+    let key = Key::Replacement(shard(1));
+    let mut client = reconciler_client(cell.store());
+    let read = client.read::<Receipt>(key).unwrap();
+    client.replace(&read, judged.clone()).unwrap();
+    let writer_held = WriterHeld::judged();
+    let spare = named(&mut cell);
+    let made = Receipt {
+        phase: Phase::Created(spare),
+        ..judged.clone()
+    };
+    assert_eq!(stored::<Receipt>(cell.store(), key), made);
+    let raised = Receipt {
+        attempt: 2,
+        ..judged
+    };
+    assert_eq!(abandoned(&cell, spare), raised);
+    drop(writer_held);
+    assert_eq!(stored::<Receipt>(cell.store(), key), raised);
+    let formats = receipt_formats(&cell);
+    let (first, rewrites) = formats.split_first().unwrap();
+    assert_eq!(*first, (1, 79), "the receipt ahead of the tenure");
+    assert!(
+        rewrites.iter().all(|&format| format == (3, 92)),
+        "{formats:?}"
+    );
+    let store = cell.store().0.borrow();
+    let written = store.versions(&key)[1..].iter();
+    let mut phases: Vec<Phase> = written
+        .map(|item| Receipt::decode(&item.value).unwrap().phase)
+        .collect();
+    phases.dedup();
+    let created = Phase::Created(spare);
+    assert_eq!(phases, [Phase::Open, Phase::Issued, created, Phase::Open]);
+}
+
+#[test]
+fn a_raise_of_the_attempt_writes_a_fence_marked_receipt_in_format_one() {
+    use crate::failover::loss::{FenceMark, Phase, Receipt};
+    let (mut cell, lost) = lost_zone();
+    let spare = named(&mut cell);
+    let key = Key::Replacement(shard(1));
+    let mut client = reconciler_client(cell.store());
+    let read = client.read::<Receipt>(key).unwrap();
+    let fenced = Receipt {
+        fence: Some(FenceMark {
+            volume: lost.active,
+            streak: 3,
+            origin_us: 1,
+        }),
+        ..read.value().clone()
+    };
+    client.replace(&read, fenced.clone()).unwrap();
+    assert_eq!(receipt_formats(&cell).last(), Some(&(2, 113)));
+    let raised = Receipt {
+        attempt: 2,
+        phase: Phase::Open,
+        fence: None,
+        ..fenced
+    };
+    assert_eq!(abandoned(&cell, spare), raised);
+    assert_eq!(receipt_formats(&cell).last(), Some(&(1, 79)));
+}
+
 #[test]
 fn flip_to_refuses_a_receipt_version_that_moved_behind_its_first_receipt_read() {
     let (cell, lost) = flip_tick();

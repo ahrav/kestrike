@@ -2952,6 +2952,39 @@ fn a_publish_conditions_on_a_newer_view_of_the_tenure() {
     });
 }
 
+#[test]
+fn a_publish_that_loses_its_condition_to_a_write_back_is_followed_by_one_that_commits() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = capture_duties(&stage);
+        let store = stage.store.clone();
+        let mut written = false;
+        let mut refused = None;
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let capture = duties.capture.as_ref().unwrap();
+                if !written && matches!(capture.pass, Pass::Proving { .. }) {
+                    replaced_record(&store, |_| {});
+                    written = true;
+                }
+                refused = refused.or(capture.refusal);
+                ended.set(capture.published == 1 && matches!(capture.pass, Pass::Idle));
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let condition = StoreError::Refused(Refusal::Condition);
+        assert_eq!(refused, Some(WriteRefused::Store(condition)));
+        assert_eq!(duties.open, Open::Opened, "the owner serves on");
+    });
+}
+
 /// A pass whose views fail to read the shard record waits in `Proving` with its stage and sends no Publish; once a
 /// view reads the tenure again, the same pass publishes. The helpers hold the encode's terminal until a failed view
 /// has landed, so the pass reaches `Proving` while the views fail.

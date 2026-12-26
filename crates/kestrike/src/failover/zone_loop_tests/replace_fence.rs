@@ -1951,6 +1951,7 @@ fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_
                 held: false,
                 released: true,
                 fence: None,
+                judged: None,
             };
             let key = Key::Replacement(shard(1));
             let stored = reconciler_client(cell.store()).create(key, receipt);

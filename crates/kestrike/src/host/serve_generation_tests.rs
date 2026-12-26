@@ -2,13 +2,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::super::Tenure;
-use super::{enrolled, held_short, live_from, live_then};
+use super::{enrolled, held_short, live_from, live_moving, live_then};
 use crate::failover::admission::AdmissionError;
 use crate::failover::fresh::LocalRecords;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::loss::Evidence;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::{Reconciler, Successor, Supersession};
+use crate::failover::reconcile::Reconciler;
 use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::records::{LabelState, Reach, ShardRecord, VolumeId};
 use crate::failover::restart::tests::shard_now;
@@ -16,12 +16,11 @@ use crate::failover::restart::{Local, LocalSource};
 use crate::failover::retire::Target;
 use crate::failover::single_reach::tests::{fenced_under, fresh_store, single};
 use crate::failover::single_reach::{HoldRecords, HoldSource};
-use crate::failover::supersede_tests::assert_started;
+use crate::failover::supersede_tests::{Disk, replace};
 use crate::host::recover::{Role, survey};
 use crate::host::recover_reach_tests::{recovered, recovered_as, tenure};
 use crate::host::serve::Rising;
 use crate::host::{Exit, Inputs};
-use crate::net::ownership::ShardGeneration;
 use crate::storage::device::sim::{Media, SimControl, SimDisk, media};
 use crate::storage::gate_fixture::{arena_with, bounds_of, limits};
 use crate::storage::page_coverage::{Interval, Progress};
@@ -110,14 +109,13 @@ pub(crate) fn successor_inputs() -> Inputs {
     Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap()
 }
 
-pub(crate) fn successor(held: &ShardRecord) -> Successor {
-    let attached = fresh_tests::volume_record();
-    Successor {
-        generation: ShardGeneration::new(held.generation.get() + 1).unwrap(),
+pub(crate) fn successor() -> Disk {
+    let holder = *crate::host::recover_tests::inputs().holder();
+    Disk {
         volume: successor_volume(),
-        host: crate::host::recover_tests::inputs().holder().host,
-        layout: attached.layout,
-        era: attached.events[0].era,
+        host: holder.host,
+        era: fresh_tests::volume_record().events[0].era,
+        instance: holder.instance,
     }
 }
 
@@ -197,8 +195,10 @@ fn superseded_record(lost: &Lost, evidence: Evidence) -> ShardRecord {
     let before = commits(&lost.store);
     let superseded = Key::Volume(lost.held.active);
     let left = lost.store.0.borrow().commit_count(&superseded);
-    let started = reconciler(&lost.store).supersede(shard(), evidence, successor(&lost.held));
-    assert_started(&started, successor(&lost.held));
+    assert!(matches!(
+        replace(&lost.store, &evidence, successor()),
+        Ok(Some(_))
+    ));
     assert_eq!(commits(&lost.store), before + 1, "one write starts g + 1");
     assert_eq!(
         lost.store.0.borrow().commit_count(&superseded),
@@ -293,11 +293,11 @@ fn an_open_outcome_names_the_attempt_that_read_it_and_retains_a_later_attempt_of
             ..held
         });
         let before = commits(&lost.store);
-        let retained = reconciler(&lost.store).supersede(shard(), evidence, successor(&lost.held));
+        let retained = replace(&lost.store, &evidence, successor());
         assert_eq!(commits(&lost.store), before);
         retained
     });
-    assert_eq!(retained, Ok(Supersession::Retained));
+    assert_eq!(retained, Ok(None));
     let now = shard_now(&lost.store);
     assert_eq!(
         (now.generation, now.attempts, now.label),
@@ -328,9 +328,8 @@ fn old_owner_behind_a_successor(renewal_read: bool) {
             "premise: the old owner renewed its window on the record of Attached reach"
         );
         let held = shard_now(&world.store);
-        let started =
-            reconciler(&world.store).supersede(shard(), lost_alone(&held), successor(&held));
-        assert_started(&started, successor(&held));
+        let started = replace(&world.store, &lost_alone(&held), successor());
+        assert!(matches!(started, Ok(Some(_))), "{started:?}");
         rewrite(&world.store, |next| ShardRecord {
             attempts: 1,
             ..next
@@ -513,33 +512,29 @@ fn negative_control_a_successor_record_that_names_the_label_of_g() {
 #[test]
 fn a_successor_write_that_keeps_the_label_is_refused_before_any_write_request() {
     use crate::failover::loss::tests::{Plant, with_plant};
-    use crate::failover::reconcile::ReconcileError;
     use crate::failover::records::CodecError;
     use crate::storage::store::StoreError;
     use crate::storage::store::sim::{Recorder, Request};
     for reach in [Reach::Instance, Reach::Attached] {
         let arena = arena_with(16, 9);
-        lost_then(reach, &arena, |lost, evidence| {
+        lost_then(reach, &arena, |lost, _| {
             let before = commits(&lost.store);
             let recorder = Recorder::new(&lost.store);
             let recorded = Client::open(AsReconciler(recorder.clone()), MemLog::default());
-            let mut step = Reconciler::new(recorded.unwrap());
-            let started = with_plant(Plant::KeepsLabel, || {
-                step.supersede(shard(), evidence, successor(&lost.held))
-            });
+            let mut writer = recorded.unwrap();
+            let read = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            let Disk { volume, host, .. } = successor();
+            let written = with_plant(Plant::KeepsLabel, || writer.supersede(&read, volume, host));
             assert_eq!(
-                started,
-                Err(ReconcileError::Store(StoreError::Codec(CodecError::Field))),
+                written,
+                Err(StoreError::Codec(CodecError::Field)),
                 "{reach:?}: the record codec refuses a label at E = 0"
             );
             let sent = recorder.take();
             assert_eq!(
                 sent,
-                [
-                    Request::Read(Key::Shard(shard())),
-                    Request::Read(Key::Volume(successor(&lost.held).volume))
-                ],
-                "{reach:?}: the step reads the shard record and the successor volume's key and sends no write request"
+                [Request::Read(Key::Shard(shard()))],
+                "{reach:?}: the client sends the read of the shard record and no write request"
             );
             assert_eq!(commits(&lost.store), before, "{reach:?}: no write commits");
             assert_eq!(shard_now(&lost.store), lost.held, "{reach:?}");
@@ -555,9 +550,8 @@ fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_labe
             let next = superseded(lost, evidence);
             let again = Evidence::opened(lost.outcome, lost.held.label, Target::of(&lost.held));
             let written = commits(&lost.store);
-            let rerun =
-                reconciler(&lost.store).supersede(shard(), again.unwrap(), successor(&lost.held));
-            assert_started(&rerun, successor(&lost.held));
+            let rerun = replace(&lost.store, &again.unwrap(), successor());
+            assert_eq!(rerun, Ok(None));
             assert_eq!(commits(&lost.store), written, "and writes no shard record");
             next
         });
@@ -592,10 +586,38 @@ fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_labe
         let superseded = Target::of(&lost.held);
         let stale = Evidence::opened(lost.outcome, lost.held.label, superseded).unwrap();
         assert_eq!(
-            reconciler(&lost.store).supersede(shard(), stale, successor(&lost.held)),
-            Ok(Supersession::Retained),
+            replace(&lost.store, &stale, successor()),
+            Ok(None),
             "a made value that repeats the superseded tenure's refusal retains the successor"
         );
         assert_eq!(shard_now(&lost.store), now);
+    }
+}
+
+#[test]
+fn a_write_back_ahead_of_each_label_write_ends_that_start_and_the_next_one_serves_at_the_same_generation()
+ {
+    for committing in [false, true] {
+        let arena = arena_with(16, 9);
+        let record = single(fresh_tests::shard_record(0), Reach::Instance);
+        let store = fresh_store(record);
+        let device = media(MEDIA);
+        let (recovery, control) = recovered(&store, (&device, true), &arena);
+        let started = tenure(recovery);
+        if !committing {
+            crate::failover::takeover::tests::rewrite(&store, |held| held);
+        }
+        let (run, ()) = live_moving(started, &control, &store, committing, |_| ());
+        assert!(held_short(&run), "committing {committing}: {run:?}");
+        let state = shard_now(&store).label.map(|label| label.state);
+        assert_eq!(state, committing.then_some(LabelState::Pending));
+        let (recovery, control) = recovered(&store, (&device, true), &arena);
+        enrolled(&live_from(tenure(recovery), &control, &store));
+        let now = shard_now(&store);
+        assert_eq!(
+            (now.generation, now.active),
+            (record.generation, record.active),
+            "committing {committing}"
+        );
     }
 }

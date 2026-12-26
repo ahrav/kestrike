@@ -47,7 +47,7 @@ use crate::failover::flip::{
     FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
     label_pending, superseded, taken_over, transferred,
 };
-use crate::failover::loss::Receipt;
+use crate::failover::loss::{self, Receipt};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
     CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, Record, ShardRecord, SuccessorRule,
@@ -387,6 +387,13 @@ pub struct Flipped {
 }
 
 impl Flipped {
+    fn of(written: &ShardRecord) -> Self {
+        Self {
+            shard: written.shard,
+            generation: written.generation,
+        }
+    }
+
     pub fn shard(&self) -> Shard {
         self.shard
     }
@@ -742,7 +749,9 @@ impl Tracked for Receipt {
     }
 
     fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
-        if self.fence.is_some() && !crate::failover::loss::marks_written() {
+        let fence = self.fence.is_some() && !loss::marks_written();
+        let judged = self.judged.is_some() && !loss::judged_written();
+        if fence || judged {
             return Err(CodecError::Version);
         }
         self.encoded(key)
@@ -750,8 +759,10 @@ impl Tracked for Receipt {
 
     fn admits(&self, prior: &Self) -> Result<(), SuccessorRule> {
         let attempt = |receipt: &Self| (receipt.request, receipt.attempt, receipt.fence);
-        let introduced = self.fence.is_some() && attempt(prior) != attempt(self);
-        match introduced && !crate::failover::loss::marks_written() {
+        let tenure = |receipt: &Self| (receipt.request, receipt.judged);
+        let fence = self.fence.is_some() && attempt(prior) != attempt(self);
+        let judged = self.judged.is_some() && tenure(prior) != tenure(self);
+        match (fence && !loss::marks_written()) || (judged && !loss::judged_written()) {
             true => Err(SuccessorRule::State),
             false => Ok(()),
         }
@@ -1226,10 +1237,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.admit()?;
         let next = flipped(&read.value).map_err(StoreError::Flip)?;
         self.shard_write(read, &next)?;
-        Ok(Flipped {
-            shard: next.shard,
-            generation: next.generation,
-        })
+        Ok(Flipped::of(&next))
     }
 
     /// If [`superseded`] returns a record for `read`'s value, the client writes it with a compare-and-swap on
@@ -1243,7 +1251,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         read: &Read<ShardRecord>,
         volume: VolumeId,
         host: Host,
-    ) -> Result<Read<ShardRecord>, StoreError> {
+    ) -> Result<Flipped, StoreError> {
         self.admit()?;
         let next = superseded(&read.value, volume, host).map_err(StoreError::Flip)?;
         let written = self.shard_write(read, &next);
@@ -1252,9 +1260,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             && written == Err(StoreError::Refused(Refusal::Condition))
         {
             let current = self.read::<ShardRecord>(read.key)?;
-            return self.shard_write(&current, &next);
+            self.shard_write(&current, &next)?;
+            return Ok(Flipped::of(&next));
         }
-        written
+        written.map(|_| Flipped::of(&next))
     }
 
     /// If [`Retirement::admit`] approves removing the spare from `read`'s value, the client writes the updated value
