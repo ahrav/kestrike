@@ -17145,7 +17145,8 @@
         "net::attribution_tests::a_poisoned_pool_gate_accumulates_in_the_owner_reports_contended_count",
         "net::attribution_tests::a_refused_maintenance_call_counts_its_cause_and_leaves_the_stage_unrested",
         "net::attribution_tests::a_clock_outage_during_expiry_shows_in_the_owner_report_and_expiry_resumes_when_the_clock_returns",
-        "net::owner_tests::the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done"
+        "net::owner_tests::the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done",
+        "net::owner_maintain_rest_tests::the_wake_that_takes_an_ended_fills_last_follower_ends_the_maintenance_rest"
       ],
       "controls": [],
       "reference": "the owner report and rest deadline read each turn"

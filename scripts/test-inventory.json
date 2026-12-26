@@ -4455,6 +4455,7 @@
             "net::owner_entry_tests::the_client_alarm_reads_the_watermark_beside_the_machine_withdrawal",
             "net::owner_entry_tests::the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable",
             "net::owner_entry_tests::the_roll_flags_come_from_the_driver_alone",
+            "net::owner_maintain_rest_tests::the_wake_that_takes_an_ended_fills_last_follower_ends_the_maintenance_rest",
             "net::owner_tests::a_closed_owner_drains_once_the_device_returns_its_references",
             "net::owner_tests::a_draining_request_waits_for_its_error_its_read_and_its_device_returns",
             "net::owner_tests::a_later_links_call_error_keeps_the_earlier_links_datagrams",

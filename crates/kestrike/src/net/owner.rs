@@ -17,7 +17,7 @@
 //! - Lookup errors, read refusals and read statuses map to one fixed wire status each; a refusal that a correct owner never sees counts as a defect and answers `OwnerUnavailable`, and a lost volume closes admission for later GETs and PUT BEGINs; a turn that unwound refuses later GETs and PUT BEGINs `OwnerUnavailable` while every read keeps its custody, and the next turn, re-key or close first returns the receive leases it left unhandled and empties the lookahead.
 //! - After device loss, a CONFIRM leaves session state unchanged, the owner drops its READY, bootstrap and ownership replies, and a send round sends only ERROR and PUT ERROR frames.
 //! - An observed change of the serving authority's state or token retires every peer's buffered work, and one reply outlasts one such change: on the step from `Recovering` to `Serving` under one token, equal in every field, a waiting CHALLENGE that names its peer's pending handshake's epoch, nonces and caps stays in the peer's reply slot with its echo, and the waiting count equals the occupied slots behind the step. The reply round treats it as any waiting reply. It sends it only at a visit that a control credit pays for, behind its admission under that serving token. A spent control budget, a closed window, and a send of which the transport takes no frame each leave it in its slot for a later poll. A send that the transport ends with an error counts as a failed send and frees the slot unsent, and an admitted visit that finds the device lost drops it unsent. Under a closed window the round visits no slot, so the reply stays there unsent, behind a lost device too, until a retirement frees it or an admitted visit reaches it.
-//! - A turn runs in order: the PUT core's per-turn command and copy budgets; the transport's device returns, closed or not; receive, authenticate and control; GET then PUT deadlines; cancels of ended requests' reads; the wake and detach pass over parked GETs; device-returned chunks; read grants; one storage tick; its verified events; PUT progress, then the flush of the payload runs that wait, then PUT ACKs; replies, then a data round across requests that stages each visited request's frames in a bounded burst, and behind that send the offer of each kept INVALIDATED to its asker's reply ring, or the volume's close once the owner closed; drains; the egress control step when due; a released PUT or a PUT admitted as a run waiter under the cap ending the maintenance rest and a lost volume seen by the PUT core closing admission; then maintenance. Taking the returns first lets this turn's ACKs, reap, drains and grants see every return this turn's reclaim collected.
+//! - A turn runs in order: the PUT core's per-turn command and copy budgets; the transport's device returns, closed or not; receive, authenticate and control; GET then PUT deadlines; cancels of ended requests' reads; the wake and detach pass over parked GETs, whose visit that observes a fill as ended and takes the last follower the owner parked on it out of the parked table ends the maintenance rest; device-returned chunks; read grants; one storage tick; its verified events; PUT progress, then the flush of the payload runs that wait, then PUT ACKs; replies, then a data round across requests that stages each visited request's frames in a bounded burst, and behind that send the offer of each kept INVALIDATED to its asker's reply ring, or the volume's close once the owner closed; drains; the egress control step when due; a released PUT or a PUT admitted as a run waiter under the cap ending the maintenance rest and a lost volume seen by the PUT core closing admission; then maintenance. Taking the returns first lets this turn's ACKs, reap, drains and grants see every return this turn's reclaim collected.
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
 //! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry. An INVALIDATED the owner keeps for a full reply ring is one that call offered.
 
@@ -479,7 +479,7 @@ pub struct RetainedCensus {
 
 /// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest plus the calls its stage needs to reach it. Lookups refuse an object from its deadline on, so an expired object keeps only its units until then.
 ///
-/// A PUT release (`take_released`), a PUT placement admitted as a run waiter under the cap (`take_run_waiter`), a successful owner-forwarded publish or invalidation, and a `begin_replay` or `complete_replay` reaching `Live` clear the rest deadline. The run-waiter wake clears the rest on a waiter's first registration, so the headroom stage reads the volume within the calls its stage needs to reach it.
+/// A PUT release (`take_released`), a PUT placement admitted as a run waiter under the cap (`take_run_waiter`), a wake visit that observes a fill as ended and takes the last follower the owner parked on it out of the parked table, a successful owner-forwarded publish or invalidation, and a `begin_replay` or `complete_replay` reaching `Live` clear the rest deadline. The run-waiter wake clears the rest on a waiter's first registration, so the headroom stage reads the volume within the calls its stage needs to reach it. The follower's wake clears it because the maintenance call of the fill's last turn keeps the departed fill record while the parked GET observes it. Where a rest stands at the wake, the wake ends it, and the stage calls again from the wake's own turn in a new run over every fill table, which frees the record. Under a standing rest the record would stay until the rest ran out, and behind a fill that ended without publishing a BEGIN of its key would be refused `InProgress` meanwhile. Two leaves still wait out a rest. A run of calls that counted the record's fill table ahead of the wake can finish without visiting that table again, and then rests. And a visit that takes a follower out without observing its fill, because the follower's request ended or the read admission or its deadline ends it, clears nothing.
 pub(super) const MAINTAIN_REST_US: u64 = 1_000;
 
 /// The gate tries and work the planted aborting detach's invalidation takes.
@@ -3823,7 +3823,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.by_op[op.slot as usize] = Some(id.slot());
     }
 
-    /// The turn's wake and detach pass: at most `follow.wake` visits to a check's fills or to owed entries from the persistent cursor. The pass runs only while a GET is parked and a PUT fill departed, an entry is owed a visit, a check is under way or due, or the read admission changed. Each visit detaches an ended request's follower; ends a request the owner no longer admits reads for, or whose deadline passed, with that cause; or acquires the version the producer published under the read credit and starts the read under the request's deadline. The read checks the manifest against the GET's caps at its first chunk. The producer's terminal, or the observation's, acquisition's or read's refusal, ends the request with that cause. Pending, contended and budget-short followers stay parked; contended and budget-short ones are owed another visit.
+    /// The turn's wake and detach pass: at most `follow.wake` visits to a check's fills or to owed entries from the persistent cursor. The pass runs only while a GET is parked and a PUT fill departed, an entry is owed a visit, a check is under way or due, or the read admission changed. Each visit detaches an ended request's follower; ends a request the owner no longer admits reads for, or whose deadline passed, with that cause; or acquires the version the producer published under the read credit and starts the read under the request's deadline. The read checks the manifest against the GET's caps at its first chunk. The producer's terminal, or the observation's, acquisition's or read's refusal, ends the request with that cause. Pending, contended and budget-short followers stay parked; contended and budget-short ones are owed another visit. A visit that observes its fill as ended and takes its entry out for good, by acquiring the read or by ending the request with the producer's terminal or with the acquisition's or the read's refusal, ends the maintenance rest where the parked table counted the entry as its fill's last follower, so the turn's maintenance call can free the fill's departed record. Every other visit leaves the rest as it is: one that detaches an ended request's follower, or ends a request by the read admission or its deadline, does not observe the fill.
     fn wake(&mut self, now_us: u64) {
         // Departures while no GET is parked owe no visit.
         let departed = self.put.take_departed();
@@ -3874,7 +3874,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 if super::parked::planted(super::parked::Plant::ReleaseParked) {
                     continue;
                 }
-                let follower = self.parked.take(slot).follower;
+                let follower = self.parked.take(slot).0.follower;
                 #[cfg(test)]
                 if super::parked::planted(super::parked::Plant::DetachAborts) {
                     let key = *follower.key();
@@ -3919,22 +3919,20 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     status
                 }
                 Ok(()) => {
-                    let Entry {
-                        request: id,
-                        peer,
-                        follower,
-                    } = self.parked.take(slot);
-                    match self
+                    let (
+                        Entry {
+                            request: id,
+                            peer,
+                            follower,
+                        },
+                        last,
+                    ) = self.parked.take(slot);
+                    let joined = self
                         .volume
-                        .read_joined(follower, retries, &mut work, deadline_us)
-                    {
-                        Ok(op) => {
-                            self.parked.woke(id);
-                            self.serve.restart_progress(&mut self.requests, id, now_us);
-                            self.bind(id, op);
-                            continue;
-                        }
-                        Err(JoinedRefusal::Read(refusal)) => self.read_refusal(refusal),
+                        .read_joined(follower, retries, &mut work, deadline_us);
+                    let read = match joined {
+                        Ok(op) => Ok(op),
+                        Err(JoinedRefusal::Read(refusal)) => Err(self.read_refusal(refusal)),
                         Err(JoinedRefusal::Follower(follower, error)) => match joined_status(error)
                         {
                             None => {
@@ -3950,9 +3948,22 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             }
                             Some((status, defect)) => {
                                 self.report.defects += u64::from(defect);
-                                status
+                                Err(status)
                             }
                         },
+                    };
+                    // The observation found the fill ended, and the entry left the table for good: the read is acquired, or the request ends with the producer's terminal or with the acquisition's or the read's refusal. Where the table counted the entry as its fill's last follower, the maintenance rest ends: a standing rest would keep the departed fill record, which the call of the fill's last turn kept for the follower, until it ran out. Where a rest stood, the stage calls from this turn on in a new run over every fill table, and frees the record. A call that still finds an observer keeps the record, and the stage rests again when its run finishes.
+                    if last {
+                        self.maintain_rest_until_us = None;
+                    }
+                    match read {
+                        Ok(op) => {
+                            self.parked.woke(id);
+                            self.serve.restart_progress(&mut self.requests, id, now_us);
+                            self.bind(id, op);
+                            continue;
+                        }
+                        Err(status) => status,
                     }
                 }
             };

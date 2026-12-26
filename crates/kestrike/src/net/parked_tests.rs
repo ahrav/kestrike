@@ -1147,7 +1147,10 @@ fn a_local_fill_published_through_the_owner_wakes_its_follower_at_once() {
 /// any departure owe every entry a visit; once every entry's fill is
 /// tracked, a departure owes its own fill's follower alone. The due set and
 /// the tracking stay consistent with the entries through every park, visit
-/// and take.
+/// and take. Each take reports whether the table counted its entry as the
+/// last follower of its fill: an untracked entry and a fill's only follower
+/// read as the last, and the first of a tracked fill's two followers to
+/// leave does not.
 #[test]
 fn the_parked_table_owes_every_entry_for_a_fill_it_does_not_track() {
     use super::parked::{CHECK_US, Entry, Parked};
@@ -1218,7 +1221,10 @@ fn the_parked_table_owes_every_entry_for_a_fill_it_does_not_track() {
         ids,
         "a tracked fill owes every entry while one is untracked"
     );
-    drop(parked.take(ids[4]));
+    assert!(
+        parked.take(ids[4]).1,
+        "no fill's count holds an untracked entry, so it reads as the last"
+    );
     parked.check_tracking().unwrap();
     parked.departed(fills_of[1]);
     assert_eq!(
@@ -1226,8 +1232,23 @@ fn the_parked_table_owes_every_entry_for_a_fill_it_does_not_track() {
         ids[1..2],
         "with every fill tracked a fill owes its follower alone"
     );
+    let follower = storage
+        .join_fill(&key(10), 8, 4, &mut WorkBudget::new(1 << 12))
+        .expect("a second follower of the first fill");
+    let second = RequestId::from_wire(request(u16::from(FILLS), 1));
+    let entry = Entry {
+        request: second,
+        peer: PeerId(0),
+        follower,
+    };
+    parked.park(entry, |_| false);
+    assert!(
+        !parked.take(usize::from(second.slot())).1,
+        "the first fill keeps a follower the table counts"
+    );
+    parked.check_tracking().unwrap();
     for &slot in ids[..4].iter().rev() {
-        drop(parked.take(slot));
+        assert!(parked.take(slot).1, "each fill's last follower leaves");
         parked.check_tracking().unwrap();
     }
     assert!(parked.is_empty());

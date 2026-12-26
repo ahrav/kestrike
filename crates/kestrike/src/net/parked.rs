@@ -540,8 +540,11 @@ impl<'s, P: Platform> Parked<'s, P> {
 
     /// Removes the entry parked in `slot`, which [`visit`](Self::visit)
     /// returned, uncounts it and settles any visit it was owed; its fill's
-    /// last follower frees the fill's tracking place.
-    pub(super) fn take(&mut self, slot: usize) -> Entry<'s, P> {
+    /// last follower frees the fill's tracking place. Returns the entry and
+    /// whether the table counted it as the last follower of its fill: `true`
+    /// for the last follower of a tracked fill, and for an untracked entry,
+    /// which no fill's count holds.
+    pub(super) fn take(&mut self, slot: usize) -> (Entry<'s, P>, bool) {
         let (word, bit) = bit(slot);
         self.bits[word] &= !bit;
         if self.due[word] & bit != 0 {
@@ -553,7 +556,7 @@ impl<'s, P: Platform> Parked<'s, P> {
             .expect("a visited slot holds a parked entry");
         self.count -= 1;
         self.by_peer[usize::from(entry.peer.0)] -= 1;
-        match self.follows(slot) {
+        let last = match self.follows(slot) {
             Some(k) => {
                 members_of_mut(&mut self.members, self.bits.len(), k)[word] &= !bit;
                 if let Some(tracked) = &mut self.fills[k] {
@@ -564,13 +567,15 @@ impl<'s, P: Platform> Parked<'s, P> {
                         self.checking &= !(1 << k);
                     }
                 }
+                self.fills[k].is_none()
             }
             None => {
                 self.untracked -= 1;
                 self.watched -= 1;
+                true
             }
-        }
-        entry
+        };
+        (entry, last)
     }
 
     /// The tracking place of `fill`, a shard and a serial.
