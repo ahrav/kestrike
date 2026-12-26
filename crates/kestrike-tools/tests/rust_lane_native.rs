@@ -2452,6 +2452,33 @@ fn record_gives_the_record_it_writes_the_mode_of_the_record_it_replaces() {
 }
 
 #[test]
+fn record_refuses_a_lineage_that_takes_a_record_of_one_mebibyte_past_the_readers_bound() {
+    let recorder = Recorder::new();
+    recorder.receipt();
+    let line = "Note: n\n";
+    let room = (1 << 20) - recorder.head.len();
+    let notes = format!(
+        "{}{}",
+        "N".repeat(room % line.len()),
+        line.repeat(room / line.len())
+    );
+    let record = format!("{}{notes}", recorder.head);
+    assert_eq!(record.len(), 1 << 20, "the record holds one mebibyte");
+    written(&recorder.record, record);
+    recorder.refused_keeping("it holds more than 1048576 bytes");
+    let shorter = format!("{}{}", recorder.head, &notes[line.len() * 64..]);
+    written(&recorder.record, &shorter);
+    let step = recorder.run(None);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let kept = read(&recorder.record);
+    let lineage = kept.strip_prefix(shorter.as_str());
+    assert!(
+        lineage.is_some_and(|lineage| lineage.starts_with(&recorder.source())),
+        "a record with room for its lineage did not take it"
+    );
+}
+
+#[test]
 fn a_second_record_of_the_same_lineage_leaves_the_record_unwritten() {
     let recorder = Recorder::new();
     recorder.receipt();
