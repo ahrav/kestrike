@@ -188,11 +188,7 @@ impl Pattern {
         self.used += take;
         debug_assert!(rest.is_empty() || self.used == self.word.len());
         let (words, tail) = rest.as_chunks::<8>();
-        let mut different = 0;
-        for word in words {
-            different |= u64::from_le_bytes(*word) ^ self.stream.next_u64();
-        }
-        equal &= different == 0;
+        equal &= self.stream.differing(words) == 0;
         if !tail.is_empty() {
             self.word = self.stream.next_u64().to_le_bytes();
             self.used = tail.len();

@@ -1341,7 +1341,7 @@ fn the_pattern_changes_with_each_of_seed_key_and_version() {
     assert!(content(6, 3, 1, 0).is_empty());
 }
 
-/// `Pattern::matches` compares each piece with the corresponding bytes from `content` and advances by the full piece length on either result. Swapping distinct words yields two identical nonzero differences whose XOR is zero. Read as little-endian `u64` values, the first two word differences in `opposed` are 1 and `u64::MAX`, whose wrapping sum is zero. In both cases, `Pattern::matches` must reject a piece containing both words.
+/// `Pattern::matches` compares each piece with the corresponding bytes from `content` and advances by the full piece length on either result. Swapping distinct words yields two identical nonzero differences whose XOR is zero. Read as little-endian `u64` values, the first two word differences in `opposed` are 1 and `u64::MAX`, whose wrapping sum is zero. In both cases, `Pattern::matches` must reject a piece containing both words. The long object's pieces hold 255 whole steps of a compare that takes eight words a step, with more words and five bytes behind them: a flipped bit at any byte fails the piece that holds it alone, so the piece behind a differing one starts at the right output, and the two cases above fail the long piece for each pair of words that such a compare folds together, in one lane of two steps, in the two lanes of a register, in two registers, on the integer registers and across the halves of a step.
 #[test]
 fn the_pattern_matches_its_bytes_in_pieces_of_any_size() {
     let longer = content(6, 3, 1, 72);
@@ -1387,13 +1387,34 @@ fn the_pattern_matches_its_bytes_in_pieces_of_any_size() {
         }
     }
     let mut long = content(6, 3, 1, BUFFER_BYTES as usize + 5);
+    let cut = long.len() - 16;
     for at in 0..long.len() {
         long[at] ^= 0x01;
         let mut pattern = Pattern::new(6, 3, 1);
         let (head, rest) = long.split_at(3);
-        let matched = (pattern.matches(head), pattern.matches(rest));
-        assert_eq!(matched, (at >= 3, at < 3), "byte {at}");
+        let (middle, last) = rest.split_at(cut - 3);
+        let matched = [head, middle, last].map(|piece| pattern.matches(piece));
+        let equal = [at >= 3, !(3..cut).contains(&at), at < cut];
+        assert_eq!(matched, equal, "byte {at}");
         long[at] ^= 0x01;
+    }
+    // The long piece's first whole word starts at byte 8 of the object.
+    let word = |at: usize| 8 + 8 * at..16 + 8 * at;
+    for (first, second) in [(0, 8), (0, 1), (0, 2), (4, 5), (4, 12), (0, 4)] {
+        assert_ne!(long[word(first)], long[word(second)]);
+        let mut swapped = long.clone();
+        swapped.copy_within(word(second), word(first).start);
+        swapped[word(second)].copy_from_slice(&long[word(first)]);
+        let mut opposed = long.clone();
+        opposed[word(first).start] ^= 0x01;
+        opposed[word(second)]
+            .iter_mut()
+            .for_each(|byte| *byte ^= 0xff);
+        for object in [swapped, opposed] {
+            let mut pattern = Pattern::new(6, 3, 1);
+            let matched = (pattern.matches(&object[..3]), pattern.matches(&object[3..]));
+            assert_eq!(matched, (true, false), "words {first} and {second}");
+        }
     }
     assert!(!Pattern::new(6, 3, 2).matches(bytes));
 }
