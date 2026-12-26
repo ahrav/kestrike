@@ -1810,21 +1810,25 @@ guest_inputs() {
 # console is the run output the qemu cfg judges, and the harness's
 # guest.json joins the receipt.
 qemu() {
-  local code=0 record install executable overlay initrd envelope size bound reference refused earlier apart=0
+  local code=0 record install executable overlay initrd envelope size bound reference refused earlier apart=0 at
+  local what=("the guest inputs file" "the artifact reference") provisioned
   earlier=("$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
     "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt,envelope.txt})
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   guest_inputs
-  # The lane checks the artifact reference before removing the files in `earlier`. When the inputs file names a
-  # reference at one of those files, the lane fails before the removal and the reference stays in place. When
-  # `guest_inputs` refuses the inputs file or `artifact-apart` exits with a status other than 0 or 1, the lane
-  # removes the files and then fails.
-  if [ -z "$GUEST_REFUSED" ] && [ -f "$GUEST_ARTIFACT" ]; then
-    refused=$(bash scripts/tool.sh lane-read artifact-apart "$GUEST_ARTIFACT" "${earlier[@]}") || apart=$?
+  # The lane checks existing `provisioned` files against `earlier` until `provisioned-apart` returns a nonzero
+  # status. On exit 1 the lane fails before the removal, and the provisioned file stays in place. On every other
+  # nonzero status the lane removes the files in `earlier` and then fails. When all `provisioned-apart` checks
+  # succeed or are skipped and `guest_inputs` refuses the inputs file, the lane fails after the removal.
+  provisioned=("${KESTRIKE_GUEST_INPUTS:-}" "$GUEST_ARTIFACT")
+  for at in 0 1; do
+    [ "$apart" -eq 0 ] && [ -f "${provisioned[at]}" ] || continue
+    refused=$(bash scripts/tool.sh lane-read provisioned-apart "${what[at]}" "${provisioned[at]}" "${earlier[@]}") \
+      || apart=$?
     [ "$apart" -ne 1 ] || fail "$refused"
-  fi
+  done
   rm -f -- "${earlier[@]}"
-  [ "$apart" -eq 0 ] || fail "lane-read artifact-apart ended with status $apart and judged no name of the artifact reference"
+  [ "$apart" -eq 0 ] || fail "lane-read provisioned-apart ended with status $apart and judged no name of the lane's inputs"
   [ -z "$GUEST_REFUSED" ] || fail "$GUEST_REFUSED"
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
   unset -v QEMU_REFERENCE

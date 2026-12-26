@@ -639,6 +639,65 @@ fn the_verifier_refuses_asan_rows_and_an_envelope_replaced_together_behind_the_l
     refusal_codes(&credit, &[], "evidence written before the line");
 }
 
+/// The lane ends ahead of its envelope where `measured-rows` refuses the rows file and where its
+/// start fails. A lane that goes on behind either writes no line, and its receipt reads as one
+/// written before the line.
+#[test]
+fn the_asan_lane_ends_where_measured_rows_refuses_the_rows_or_its_start_fails() {
+    let fx = Fixture::new();
+    let env = setup(&fx, Case::Pass);
+    let other = format!("{}Archive: {}  libother.a\n", fx.rows(), "0".repeat(64));
+    fx.replace_rows_before("lane-read measured-rows", &other);
+    let (lane, _) = attempt(&fx, &env, false);
+    assert_eq!(lane.code, Some(1), "{lane:?}");
+    assert_eq!(
+        fx.lane.read("evidence/failure.txt"),
+        format!(
+            "the install's archive rows were refused: the archive rows in {} have the SHA-256 {}, and the run measured {}\n",
+            fx.lane.path("evidence/native-archive-rows.txt").display(),
+            hexdigest(other.as_bytes()),
+            fx.rows_digest()
+        )
+    );
+    let unwritten = |fx: &Fixture, case: &str| {
+        let pins = fx.lane.read("evidence/pins.txt");
+        assert!(
+            !pins.contains("- measured archives_sha256 "),
+            "{case}: {pins}"
+        );
+        assert!(
+            !fx.lane
+                .path("evidence/qualified.json")
+                .try_exists()
+                .unwrap(),
+            "{case}: the lane wrote an envelope"
+        );
+    };
+    unwritten(&fx, "refused rows");
+    for code in [126, 127] {
+        let fx = Fixture::new();
+        let env = setup(&fx, Case::Pass);
+        let launcher = fx.root.join("scripts/tool.sh");
+        let refusal = format!(
+            "[ \"$1 ${{2-}}\" != 'lane-read measured-rows' ] || {{ echo 'tool.sh: refused' >&2; exit {code}; }}\nexec "
+        );
+        replaced(
+            &launcher,
+            file(&launcher).replacen("exec ", &refusal, 1).as_bytes(),
+        );
+        let (lane, _) = attempt(&fx, &env, false);
+        assert_eq!(lane.code, Some(1), "{code}: {lane:?}");
+        assert_eq!(
+            fx.lane.read("evidence/failure.txt"),
+            format!(
+                "lane-read measured-rows ended with status {code} and judged no archive rows of the install\n"
+            ),
+            "{code}"
+        );
+        unwritten(&fx, "a failed start");
+    }
+}
+
 #[test]
 fn an_asan_attempt_carries_no_file_of_the_attempt_before_it() {
     let fx = Fixture::new();

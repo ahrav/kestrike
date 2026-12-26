@@ -1005,12 +1005,44 @@ fn a_reference_at_a_file_the_lane_removes_is_refused_and_stays_in_place() {
     assert_eq!(
         fx.lane.read("evidence/failure.txt"),
         format!(
-            "the artifact reference {0} is at {0}, a file the lane removes at its start; provision the reference under another name\n",
+            "the artifact reference {0} is at {0}, a file the lane removes at its start; provision it under another name\n",
             provisioned.display()
         )
     );
     assert_eq!(fx.lane.read("evidence/pins.txt"), reference);
     assert_eq!(private_copies(&fx), [] as [&str; 0]);
+}
+
+/// `KESTRIKE_GUEST_INPUTS` names the inputs file at `evidence/pins.txt`, which the lane removes at
+/// its start and writes again ahead of its envelope. A lane that reads the inputs and then
+/// removes them goes on, and its envelope binds the digest of the lane's own `pins.txt` as the
+/// inputs.
+#[test]
+fn an_inputs_file_at_a_file_the_lane_removes_is_refused_and_stays_in_place() {
+    let fx = Fixture::new();
+    let (mut env, _, _) = setup(&fx, Case::Pass);
+    let inputs = fx.lane.read(INPUTS);
+    fx.write("evidence/pins.txt", &inputs);
+    let provisioned = fx.lane.path("evidence/pins.txt");
+    let named = env
+        .iter_mut()
+        .find(|(name, _)| *name == "KESTRIKE_GUEST_INPUTS")
+        .expect("the fixture names the inputs file");
+    named.1 = provisioned.clone().into();
+    let (lane, _) = attempt(&fx, &env, 1);
+    assert_eq!(lane.code, Some(1), "{lane:?}");
+    assert_eq!(
+        fx.lane.read("evidence/failure.txt"),
+        format!(
+            "the guest inputs file {0} is at {0}, a file the lane removes at its start; provision it under another name\n",
+            provisioned.display()
+        )
+    );
+    assert_eq!(fx.lane.read("evidence/pins.txt"), inputs);
+    assert!(
+        !fx.lane.path("evidence/list.txt").try_exists().unwrap(),
+        "the refusal came before any build"
+    );
 }
 
 /// Each file in `EARLIER` holds an earlier attempt's text when the lane starts on an inputs file
@@ -1048,8 +1080,8 @@ fn a_launcher_that_fails_for_a_word_of_lane_read_is_reported_by_its_status() {
     let launcher = fx.root.join("scripts/tool.sh");
     let passing = file(&launcher);
     for (word, judged) in [
-        ("artifact-rows", "archives_sha256"),
-        ("artifact-apart", "name"),
+        ("artifact-rows", "archives_sha256 of the artifact reference"),
+        ("provisioned-apart", "name of the lane's inputs"),
     ] {
         for code in [126, 127] {
             let refusal = format!(
@@ -1061,9 +1093,7 @@ fn a_launcher_that_fails_for_a_word_of_lane_read_is_reported_by_its_status() {
             assert_eq!(lane.code, Some(1), "{word} {code}: {lane:?}");
             assert_eq!(
                 fx.lane.read("evidence/failure.txt"),
-                format!(
-                    "lane-read {word} ended with status {code} and judged no {judged} of the artifact reference\n"
-                ),
+                format!("lane-read {word} ended with status {code} and judged no {judged}\n"),
                 "{word} {code}"
             );
             assert!(

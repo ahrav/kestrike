@@ -41,7 +41,6 @@ fn each_word_the_lane_script_starts_is_one_the_tool_serves() {
     }
     words.sort();
     let served = [
-        "artifact-apart",
         "artifact-rows",
         "build-record",
         "check-record",
@@ -54,6 +53,7 @@ fn each_word_the_lane_script_starts_is_one_the_tool_serves() {
         "measured-rows",
         "miri-controls",
         "other-features",
+        "provisioned-apart",
         "qualified",
         "quint-apalache",
         "quint-archives",
@@ -101,8 +101,13 @@ fn a_word_the_tool_does_not_serve_or_one_with_other_operands_is_refused_with_the
             "digest",
             "more",
         ],
-        &["artifact-apart"],
-        &["artifact-apart", "artifact.json"],
+        &["provisioned-apart"],
+        &["provisioned-apart", "the artifact reference"],
+        &[
+            "provisioned-apart",
+            "the artifact reference",
+            "artifact.json",
+        ],
         &["measured-rows"],
         &["measured-rows", "rows.txt"],
         &["measured-rows", "rows.txt", "digest", "more"],
