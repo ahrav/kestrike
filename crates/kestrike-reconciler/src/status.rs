@@ -22,11 +22,10 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
+use kestrike::bind::HeldDirectory;
 use kestrike::failover::loss::Phase;
 use kestrike::failover::records::Host;
 use kestrike::failover::report::status::{Class, SCHEMA, StoreAlarm, ZonePart};
@@ -44,7 +43,6 @@ use crate::check;
 use crate::directory::DirectoryError;
 use crate::file::FileError;
 use crate::part;
-use crate::state::within;
 
 pub const FORMAT: u32 = 9;
 pub const JSON: &str = "status.json";
@@ -520,18 +518,14 @@ pub(crate) fn staged(name: &str) -> String {
 
 /// `stage` writes and syncs `bytes` only to an inode it creates at the staged name of `name`, so an existing link
 /// at the staged path cannot redirect the write.
-fn stage(directory: &File, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-    let staged = within(directory, &staged(name));
-    match fs::remove_file(&staged) {
+fn stage(directory: &HeldDirectory, name: &str, bytes: &[u8]) -> io::Result<String> {
+    let staged = staged(name);
+    match directory.unlink(OsStr::new(&staged)) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&staged)?;
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let mut file = directory.entry(OsStr::new(&staged), flags, 0o600)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(staged)
@@ -549,7 +543,11 @@ fn named(name: &str) -> impl Fn(io::Error) -> io::Error + '_ {
 ///
 /// `publish` prefixes staging, rename, removal and directory sync errors with the affected status file's name.
 /// Staging errors preserve the previously published files.
-pub fn publish(directory: &File, document: &Value, sealed: Option<&[u8]>) -> io::Result<()> {
+pub fn publish(
+    directory: &HeldDirectory,
+    document: &Value,
+    sealed: Option<&[u8]>,
+) -> io::Result<()> {
     let mut text = serde_json::to_vec_pretty(document).map_err(io::Error::other)?;
     text.push(b'\n');
     let json = stage(directory, JSON, &text).map_err(named(JSON))?;
@@ -557,17 +555,21 @@ pub fn publish(directory: &File, document: &Value, sealed: Option<&[u8]>) -> io:
         .map(|bytes| stage(directory, SEALED, bytes).map_err(named(SEALED)))
         .transpose()?;
     match seal {
-        Some(staged) => fs::rename(&staged, within(directory, SEALED)).map_err(named(SEALED))?,
-        None => match fs::remove_file(within(directory, SEALED)) {
+        Some(staged) => directory
+            .rename(OsStr::new(&staged), OsStr::new(SEALED))
+            .map_err(named(SEALED))?,
+        None => match directory.unlink(OsStr::new(SEALED)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return Err(named(SEALED)(error));
             }
             _ => {}
         },
     }
-    directory.sync_all().map_err(named(SEALED))?;
-    fs::rename(&json, within(directory, JSON)).map_err(named(JSON))?;
-    directory.sync_all().map_err(named(JSON))
+    directory.sync().map_err(named(SEALED))?;
+    directory
+        .rename(OsStr::new(&json), OsStr::new(JSON))
+        .map_err(named(JSON))?;
+    directory.sync().map_err(named(JSON))
 }
 
 #[cfg(test)]

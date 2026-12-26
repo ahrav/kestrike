@@ -128,6 +128,7 @@ pub(crate) fn unobserved(build: BuildIdentity, headroom: Headroom) -> HostState 
         producer_missing: Members::Unavailable,
         recovery_io: Gauge::Unavailable,
         instance: None,
+        entries_refused: None,
     }
 }
 
@@ -151,10 +152,12 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
             peers: Members::Known { used: 1, limit: 12 },
             self_suspect_us: Some(0),
             nominations: Some(2),
+            clock: Some(ClockTrust::Untrusted),
         },
         producer_missing: Members::Known { used: 0, limit: 1 },
         recovery_io: known(1 << 20, 128 << 20),
         instance: InstanceId::new(STATED),
+        entries_refused: Some(1),
     };
     let entry = VolumeEntry {
         tenure: Some((
@@ -375,11 +378,22 @@ fn boots(reader: &Reader, host: Host) -> &[KeptBoot] {
     reader.seen.get(&host).map_or(&[], Vec::as_slice)
 }
 
-fn retagged(mut bytes: Vec<u8>) -> Vec<u8> {
+fn retagged(bytes: Vec<u8>) -> Vec<u8> {
+    tagged(bytes, &KEY)
+}
+
+fn tagged(mut bytes: Vec<u8>, host_key: &[u8; 32]) -> Vec<u8> {
     let body = bytes.len() - TAG_LEN;
-    let tag = hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, &bytes[..body]]);
+    let tag = hmac(&ReportKey::derive(host_key).0, &[DOMAIN, &bytes[..body]]);
     bytes[body..].copy_from_slice(&tag);
     bytes
+}
+
+/// The sealed report `bytes` with its clock label one code above [`CLOCK_TRUST`], tagged under `host_key`: the
+/// report of a build whose table of that label is one entry longer than the reader's.
+pub(crate) fn mislabelled(mut bytes: Vec<u8>, host_key: &[u8; 32]) -> Vec<u8> {
+    bytes[CLOCK_AT] = u8::try_from(CLOCK_TRUST.len()).unwrap() + 1;
+    tagged(bytes, host_key)
 }
 
 /// The body `writer` encodes for `host` and `entries` at its next sequence, sealed at `sealed_at_us`.
@@ -662,10 +676,12 @@ pub(crate) fn view(report: &HostReport) -> Value {
         "health": report.host.health.map(kebab),
         "detector": {
             "peers": members(d.peers), "self_suspect_us": d.self_suspect_us, "nominations": d.nominations,
+            "clock": d.clock.map(kebab),
         },
         "producer": { "missing": members(report.host.producer_missing) },
         "recovery_io": gauge(report.host.recovery_io),
         "instance": report.host.instance.map(|id| id.as_str().to_owned()),
+        "entries_refused": report.host.entries_refused,
         "entries": report.entries.iter().map(entry_view).collect::<Vec<_>>(),
     })
 }
@@ -715,8 +731,9 @@ fn contract() -> Value {
 
 /// Each label field of the contract with the offset of its byte in a report of one entry: the host part's health
 /// label, then the labels of the entry.
-const LABEL_BYTES: [(&str, usize); 24] = [
+const LABEL_BYTES: [(&str, usize); 25] = [
     ("health", HEALTH_AT),
+    ("clock", CLOCK_AT),
     ("role", ENTRY + 26),
     ("volume_state", ENTRY + 35),
     ("serving", ENTRY + 36),
@@ -754,6 +771,7 @@ fn label_of(report: &HostReport, field: &str) -> Option<String> {
     let r = e.recovery;
     match field {
         "health" => report.host.health.map(kebab),
+        "clock" => report.host.detector.clock.map(kebab),
         "role" => e.role.map(role_label).map(str::to_owned),
         "volume_state" => e.volume_state.map(volume_state_label).map(str::to_owned),
         "serving" => e.serving.map(serving_label).map(str::to_owned),
@@ -2202,11 +2220,8 @@ mod field_by_field {
             recovery: gauge()?,
         };
         let health = optional(&mut r, HEALTH)?;
-        let detector = Detector {
-            peers: take_members(&mut r)?,
-            self_suspect_us: take_u64(&mut r)?,
-            nominations: take_u64(&mut r)?,
-        };
+        let (peers, self_suspect_us, nominations) =
+            (take_members(&mut r)?, take_u64(&mut r)?, take_u64(&mut r)?);
         let (producer_missing, recovery_io) = (take_members(&mut r)?, take_gauge(&mut r)?);
         let stated = r.take::<20>()?;
         let len = usize::from(stated[0]);
@@ -2218,6 +2233,13 @@ mod field_by_field {
             }
             _ => return Err(ReportError::Field),
         };
+        let detector = Detector {
+            peers,
+            self_suspect_us,
+            nominations,
+            clock: optional(&mut r, CLOCK_TRUST)?,
+        };
+        let entries_refused = take_u64(&mut r)?;
         let mut entries: Vec<VolumeEntry> = Vec::with_capacity(count);
         for _ in 0..count {
             let entry = take_entry(&mut r)?;
@@ -2238,6 +2260,7 @@ mod field_by_field {
                 producer_missing,
                 recovery_io,
                 instance,
+                entries_refused,
             },
             entries,
         })
@@ -2504,9 +2527,10 @@ mod field_by_field {
 const ENTRY: usize = HEADER_LEN + HOST_LEN;
 /// The offset of the host part's health label.
 const HEALTH_AT: usize = 204;
+const CLOCK_AT: usize = 294;
 /// The flag and zero bytes of the header and host part: the zero byte, the digest flag and the gauge flags.
-const HOST: [usize; 15] = [
-    47, 52, 85, 102, 119, 136, 153, 170, 187, 204, 205, 222, 231, 240, 257,
+const HOST: [usize; 17] = [
+    47, 52, 85, 102, 119, 136, 153, 170, 187, 204, 205, 222, 231, 240, 257, 294, 295,
 ];
 /// The label and flag bytes of an entry, from its start: role, the seven label bytes, the flags of the Report age,
 /// own-record count, checkpoint, checkpoint age and capture counts, the exit code and the four gauge flags; then the
@@ -2700,7 +2724,7 @@ fn mac_and_bounds() {
         move |b: &mut [u8]| b[at..at + 8].copy_from_slice(&value.to_be_bytes())
     };
     let (full, bare) = (&full[..], &bare[..]);
-    let rules: [(&[u8], Edit, ReportError); 44] = [
+    let rules: [(&[u8], Edit, ReportError); 47] = [
         (full, Box::new(|b| b[HEADER_LEN - 1] = 1), ReportError::Flag),
         (full, Box::new(u64_at(30, 0)), ReportError::Field),
         (full, Box::new(|b| b[52] = 2), ReportError::Flag),
@@ -2748,6 +2772,9 @@ fn mac_and_bounds() {
         ),
         (full, Box::new(|b| b[ENTRY + 121] = 2), ReportError::Flag),
         (full, Box::new(|b| b[HEALTH_AT] = 3), ReportError::Flag),
+        (full, Box::new(|b| b[CLOCK_AT] = 3), ReportError::Flag),
+        (full, Box::new(|b| b[CLOCK_AT + 1] = 2), ReportError::Flag),
+        (bare, Box::new(|b| b[CLOCK_AT + 9] = 1), ReportError::Flag),
         (bare, Box::new(|b| b[223] = 1), ReportError::Flag),
         (full, Box::new(u64_at(241, 2)), ReportError::Field),
         (full, Box::new(u64_at(258, u64::MAX)), ReportError::Field),
@@ -3398,6 +3425,35 @@ fn a_sealed_schema_4_report_refuses_by_schema() {
 }
 
 #[test]
+fn a_sealed_schema_8_report_refuses_by_schema() {
+    let contract = contract();
+    let refusal = &contract["refusals"]["schema-8"];
+    assert_eq!(refusal["error"], "schema 8");
+    let bytes = unhex(refusal["bytes"].as_str().unwrap());
+    assert_eq!(
+        (&bytes[..6], bytes.len()),
+        (&b"HRPT\0\x08"[..], 48 + 246 + 518 + 32)
+    );
+    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
+    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
+    let (state, entries) = owner_serving();
+    let mut reader = Reader::default();
+    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
+    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
+    let calls = Cell::new(0);
+    let refused = reader.accept(&bytes, |host| {
+        calls.set(calls.get() + 1);
+        key_of(host)
+    });
+    assert_eq!(
+        (refused, calls.get()),
+        (Err(ReportError::Schema { found: 8 }), 0)
+    );
+    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
+    assert_eq!(reader.seen.len(), 1);
+}
+
+#[test]
 fn a_sealed_schema_6_report_refuses_by_schema() {
     let contract = contract();
     let refusal = &contract["refusals"]["schema-6"];
@@ -3429,7 +3485,7 @@ fn a_sealed_schema_6_report_refuses_by_schema() {
 #[test]
 fn the_stated_instance_round_trips_and_a_field_that_is_no_instance_id_refuses() {
     let (state, entries) = owner_serving();
-    let at = HEADER_LEN + HOST_LEN - 20;
+    let at = HEADER_LEN + HOST_LEN - 30;
     assert_eq!(at, 48 + 226);
     for stated in [Some(STATED), Some("i-01234567"), None] {
         let host = HostState {
@@ -3977,6 +4033,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
             },
             self_suspect_us: Some(u64::MAX),
             nominations: Some(u64::MAX),
+            clock: CLOCK_TRUST.last().copied(),
         },
         producer_missing: Members::Known {
             used: u64::MAX,
@@ -3984,6 +4041,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         },
         recovery_io: top,
         instance: InstanceId::new(STATED),
+        entries_refused: Some(u64::MAX),
     };
     let entries: Vec<VolumeEntry> = (0..MAX_ENTRIES).map(largest).collect();
     let flipped = largest(0);

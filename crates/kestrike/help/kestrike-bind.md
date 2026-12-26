@@ -43,6 +43,9 @@ the text, the tool exits 1, and writes `kestrike-bind: the help text:
 
 `--version` or `-V`, at any place on the command line, a value's place
 included, answers ahead of `--help` and of every other argument and check.
+One command line takes neither answer: where the first word is
+`--earlier-boot`, each of `--help`, `-h`, `--version` and `-V`, at any
+place, exits 2 with the usage line and no answer.
 It prints `kestrike-bind <revision>` on standard output, then one line for
 each format this build of the tool reads or writes,
 `family=<name> reads=<low>-<high> writes=<low>-<high>`, and exits 0. Every
@@ -400,8 +403,9 @@ which the host has started no process or thread. A reading waits for
 such a window through 300 windows, so it can wait 30 seconds, with the
 time of its 300 passes on top, and the three readings together three
 times that: a bind of a volume on a host that keeps starting tasks can
-run more than 90 seconds before it answers, and it holds its owner
-lock, its device locks and its record that long. A check also reads
+run more than 90 seconds before it answers. It holds its owner lock
+through both checks and their waits, and its device locks and its
+record through the second check alone. A check also reads
 the host's count of device events ahead of its three readings and
 behind them. The tool makes the whole check again from its first
 reading where no reading found the volume in use and one of three
@@ -412,10 +416,13 @@ process (the two `listing` labels below). A check is made four times in
 all at the most, whatever mix of the three causes ended its tries, and
 the bind is then refused under the cause of the fourth. Ahead of a
 check made again behind a listing the tool waits 10 seconds, and behind
-a moved count it waits none. A check that waits longer leaves such an
+a moved count it waits none. It reads its clock behind that wait, and
+where the wait ended ahead of its 10 seconds the bind is refused under
+the listing's label with no further check. A check that waits longer leaves such an
 event more time to fall inside it, and a bind whose checks are made
-again holds its locks and its record for each of them and for each
-wait. Behind the bind, ahead of a refusal's line and beside a `bound`
+again holds its owner lock for each of them and for each wait, and its
+device locks and its record for those of its second check. Behind the
+bind, ahead of a refusal's line and beside a `bound`
 line, the tool prints `identity: asked again what=<cause> count=<n>` on
 standard error, once for each check it made again, with the cause that
 ended the check before it, where `<n>` counts them through the run;
@@ -429,6 +436,9 @@ label of the reading's cause. The list of labels is closed, and of a
 check's three readings the first that has no answer names the label,
 but for a listing: a check whose reading ended on one makes its other
 readings, and a use they find or another label of theirs is its answer.
+A match of the volume that the reading itself made, in a round it
+finished ahead of the listing, is a use as well, and the check ends as
+`in-use` with no check made again.
 Ahead of the first
 reading each check tests the tool's capability and user namespace,
 and a tool without them prints the capability's label, whatever a
@@ -484,7 +494,34 @@ afresh during the bind's last calls is not counted, nor is an open file
 beside which another process sets the device's block size between the
 bind's two claims, and the count reads neither of the namespace's two
 character devices. So nothing may start on the volume, or set its
-block size, while a bind of it runs.
+block size, while a bind of it runs. Where the count reads another
+logical block size or another size of the namespace than the second
+check resolved, the bind refuses with `Changed` before any driver
+write. That comparison stands behind a count that ended: a count that
+refuses answers its own refusal. A size that grows behind the count's
+read is recorded as the count read it, and an attach under that record
+refuses it.
+
+From ahead of the second check's last resolution a bind holds the
+directory of the controller's PCI function open, and from ahead of the
+ENI's second check the directory of the ENI's function. It writes each
+function's driver override through its directory, so the write
+reaches the function that was resolved or fails with
+`override failed`. Behind a device's `bind` step, and once more ahead
+of its return, the bind refuses with `Changed` unless the device's
+address still names that directory. The rollback of a bind writes to a
+device only while its address names that directory. Where the address
+names another function or none, the rollback writes nothing there, the
+bind answers `Unrestored` with `Changed` as its second code, and the
+record stays for a release. One limit stands. A driver's `unbind` and
+`bind` files take an address, so a function that takes a device's
+address between the bind's write of the override and its write of the
+unbind, two calls that follow each other, and that the device's kernel
+driver holds by then, loses that driver to the bind's unbind. The bind
+then fails at its `bind` step, or answers `Changed` where that
+function's own override names `vfio-pci`. Its rollback writes nothing
+to that function, which stays off its kernel driver until it is bound
+again.
 
 A bind of an ENI takes the host's route-step lock, the entry
 `route-step.lock` of the device lock directory `/run/kestrike-bind`,
@@ -803,7 +840,10 @@ another user than root or writable by others; `Wc(Kernel)`,
 than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
 no directory (`Mappings(Format("state directory"))`); a record of another
-format than this build writes (`Mappings(Version)`), at a release, at a
+format than this build writes (`Mappings(Version)`, and
+`Mappings(OtherVersion { record: <n>, build: <m> })` where the record's
+one `format` line names the format `<n>` and this build reads and writes
+the format `<m>`), at a release, at a
 bind with `--earlier-boot` and, for the record of an `--other-state-dir`,
 at every bind; a record of
 another instance or of another boot at a release and at a bind with
@@ -925,12 +965,16 @@ these codes:
   names. A kernel count of an open file prints
   `Identity(OpenFile("<namespace>"))` with its words.
 - `Eni(<code>)`. `Management` is stated above. `NotFound`: the instance
-  metadata lists no interface of that ID, or no network device of this
-  host carries its MAC. `Primary`: the ENI is the instance's primary
+  metadata lists no interface of that ID, no network device of this
+  host carries its MAC, or the ENI's PCI function is gone from its
+  address ahead of the ENI's second check. `Primary`: the ENI is the instance's primary
   interface. `NextHop(<ip>)`: that next hop toward a peer stayed
   unresolved through the bind's rounds of solicitation.
   `Metadata("<path>")`: the instance metadata service
-  gave no answer for that path. `Duplicate`: more than one interface of
+  gave no answer for that path. `api/token` stands for a new session:
+  ahead of its first driver write a bind of an ENI asks the service for
+  one where its session would end within 300 seconds, and a request
+  that fails refuses the bind with no device moved. `Duplicate`: more than one interface of
   the metadata, or more than one network device, matches the ENI.
   `Attribute("<name>")`: the metadata's `mac`, `device-number`,
   `network-card`, `local-ipv4s` or `subnet-ipv4-cidr-block`, or the
@@ -947,22 +991,44 @@ these codes:
   the bind refuses and leaves in place. `Limit("<what>")`: the metadata
   lists more interfaces than the bind reads (`listing`), or its requests
   ended past their bound (`deadline`).
-- `Changed`: at a bind, the request named another controller once a
+- `Changed`: at a bind, as the second code of `Unrestored`, a
+  device's address names another function than the one the bind
+  held, or none, and the rollback wrote nothing there. At a bind, the
+  request named another controller, or the same controller with another
+  block size or size of its namespace, once a
   check of the volume's use had passed, in either of the bind's two
   checks; the device is off its kernel driver; the controller, its
-  driver or its override differs between the two checks; or the ENI,
-  its driver or its network configuration differs from its first check.
+  driver or its override differs between the two checks; the count
+  behind the second check read another logical block size or another
+  size of the namespace than that check resolved; a device's
+  address named another function behind the bind's driver writes, or
+  ahead of the bind's return, than the one its second check resolved;
+  or the ENI,
+  its driver, its driver override or its network configuration differs
+  from its first check.
   At a release, the device sits on a driver that a release does not
-  unbind, or its driver could not be read.
+  unbind, its driver could not be read, or another hand bound it again
+  behind the release's unbind, to `vfio-pci` or to any driver but its
+  recorded one.
 - `Posture` and `Group`: stated above.
 - `Host`: the host's instance ID or boot ID could not be read.
 - `Mappings(<code>)`. `Io(<error>)`: the record, or another owner's state
   directory or record, could not be read. `Format("<field>")`: a field of
   a record is missing, repeated, unknown or malformed, or a record names
-  no device. `Version` and `Instance`: a record of another format or
-  instance. `Boot`, at a release and at a bind with `--earlier-boot`: a
-  record of an earlier boot of this instance that the command kept, as
-  stated below.
+  no device. `Instance`: a record of another instance. `Version`: a
+  record that holds no `format` line of this build's format and names no
+  one other format; its remedy names no release.
+  `OtherVersion { record: <n>, build: <m> }`: a record that holds no
+  `format` line of this build's format and one `format` line whose value
+  is the number `<n>`, from 1 to 4294967295 in digits alone with a nonzero
+  first digit, where this build reads and writes the format `<m>`; its
+  cause names both formats, and its remedy clears no release and no bind
+  and names step 9 of RB-wave, in which the build that wrote the record
+  releases it; at a bind with no `--earlier-boot`, where the record is
+  another owner's, the remedy withholds the host and escalates, since
+  that step crosses one state directory. `Boot`, at a release and at a
+  bind with `--earlier-boot`: a record of an earlier boot of this
+  instance that the command kept, as stated below.
 - `NotRecorded(<device>)`: at a release, the device at a recorded address
   has other PCI IDs than the record's, or sits on a driver other than
   `vfio-pci` and the recorded one.
@@ -1038,7 +1104,12 @@ ID other than this boot's, and the devices of the command, which are the
 volume under its `--kind`, with the serial the bind looks up, which is
 the `--serial` or, where the command gives none, the volume ID's `vol`
 form, and the ENI, each by its ID, with no volume and no ENI on one side
-alone. Ahead of every lock of a device and with the record kept, it
+alone. The recorded controller takes its serial from the command's
+source as well: a record of a controller whose serial is stated admits a
+command with `--serial` alone, and a record of one that reports the
+volume ID a command with none, so a directly attached `hdd` disk and an
+`hdd` EBS volume of one serial text do not stand for each other. Ahead of
+every lock of a device and with the record kept, it
 refuses with `Mappings(Io(..))` of kind `NotFound` where the directory
 holds no record, as ahead of a first bind and behind a release, with
 `EarlierRecord(ThisBoot)` where the record holds this boot's ID, and
@@ -1077,10 +1148,13 @@ its own record, as `Unrestored` does at every bind. Where the write of
 the earlier boot's record fails, the tool prints
 `mappings failed: <error>; device now <device>`, with that write's error
 and the bind's refusal in `<error>` and the device at the address this
-run resolved. Where that write failed ahead of its rename, the bind's
-own record stands, of this boot and over devices on their kernel
-drivers, and each later run of this boot with the option refuses with
-`EarlierRecord(ThisBoot)`. A run that a kill ends leaves the record of
+run resolved. Where that write failed ahead of its rename, the record
+that stood at the record's name ahead of it stands. That is the bind's
+own record, of this boot and over devices on their kernel drivers, where
+the `mappings` step had put it there, and each later run of this boot
+with the option refuses with `EarlierRecord(ThisBoot)`. It is the record
+of the earlier boot where the `mappings` step had failed ahead of its own
+rename, and the next run with the option binds over it. A run that a kill ends leaves the record of
 the earlier boot or the record of its own bind, which the next boot
 reads as one of an earlier boot. The same holds behind a power cut on
 XFS and on ext4 with its journal and its write barriers, where a rename
@@ -1129,8 +1203,9 @@ reaches this far for each kind a bind takes:
   extended host identifiers or without room for its reservation share,
   and prints no S3 line beside that refusal.
 - `nvme`, and `hdd` on an `st1` volume (PCI pair `1d0f:8061`): it
-  judges S1, S2 and, of S3, `shared_namespace=`, and S4 reads the
-  label at open in every build. A verdict of `accepted` states that
+  judges S1, S2 and, of S3, `shared_namespace=`, and its S4 line names
+  the label that an owner reads at its open, in every build: the mode
+  reads no label. A verdict of `accepted` states that
   the four supplies judged the device. It does not state that a build
   serves it: the soak run opens kind `nvme` alone, and no other
   shipped program serves either.
@@ -1152,6 +1227,8 @@ that clears the record of an earlier boot writes no driver file and runs
 none of those checks, so it clears under another kernel or other VFIO
 modules than the record's manifest names.
 The tool refuses a mappings file whose `format` differs from the one
-this build writes. It can also refuse a file of its own `format` whose
+this build writes. Where the file's one `format` line names another
+format, the refusal names both formats, and within step 9 of RB-wave the
+build that wrote the file releases its binding. It can also refuse a file of its own `format` whose
 values break a rule its read holds, though an earlier build of that
 format admitted the file; the refusal names the field.
