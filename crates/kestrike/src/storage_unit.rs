@@ -31,7 +31,7 @@ macro_rules! failover_unit_test {
 pub(crate) use failover_unit_test;
 
 macro_rules! storage_unit_test {
-    ($(#[$($attribute:tt)*])* $visibility:vis mod $name:ident;) => { $(#[$($attribute)*])* $visibility mod $name; };
+    ($visibility:vis mod $name:ident;) => { $visibility mod $name; };
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
 }
 pub(crate) use storage_unit_test;

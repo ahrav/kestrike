@@ -69,7 +69,7 @@ macro_rules! command_unit_test {
 pub(crate) use command_unit_test;
 
 macro_rules! worker_unit_test {
-    ($(#[$($attribute:tt)*])* $visibility:vis mod $name:ident;) => { $(#[$($attribute)*])* $visibility mod $name; };
+    ($visibility:vis mod $name:ident;) => { $visibility mod $name; };
 }
 pub(crate) use worker_unit_test;
 
