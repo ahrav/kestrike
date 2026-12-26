@@ -3875,11 +3875,12 @@ fn a_forwarding_plant_replaces_the_first_verdict_of_a_slot_and_the_gate_decides_
         BootstrapPlant::InvalidAsUnread,
         BootstrapPlant::InvalidAsOtherLayout,
     );
-    assert_eq!(attach(), (MetadataOutcome::Open, blocks(8)));
+    let twice = super::super::sealed_sim_tests::read_twice(&blocks(8), &blocks(2));
+    assert_eq!(attach(), (MetadataOutcome::Open, twice.clone()));
     for plant in [unread, other_layout] {
         assert_eq!(
             planted(plant, attach),
-            (MetadataOutcome::Open, blocks(8)),
+            (MetadataOutcome::Open, twice.clone()),
             "{plant:?}: the candidates of the medium's own roots"
         );
     }
@@ -4389,6 +4390,9 @@ fn a_warm_attach_stores_the_cold_answer_for_a_slot_a_whose_one_block_checksum_al
         (8192, 4096),
         (12_288, 4096),
         (16_384, 4096),
+        (8192, 4096),
+        (12_288, 4096),
+        (16_384, 4096),
         (0, 4096),
     ];
     for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
@@ -4706,7 +4710,11 @@ fn cold_root_read_ticks(ignore_share: bool) -> Result<Vec<u64>, String> {
 fn behind_a_refusal_each_cold_root_read_waits_for_its_charge_of_the_recovery_io_share() {
     const DRAIN: u64 = 5;
     let ticks = cold_root_read_ticks(false).expect("the refused load ends with its cold answer");
-    assert_eq!(ticks.len(), 8, "the gate's two root reads and six behind");
+    assert_eq!(
+        ticks.len(),
+        11,
+        "the gate's two root reads, the cold decision's five, a second read of each candidate and the confirming read"
+    );
     let spaced = |ticks: &[u64]| ticks.windows(2).all(|pair| pair[1] - pair[0] >= DRAIN);
     assert!(
         spaced(&ticks[2..]),
@@ -4717,7 +4725,7 @@ fn behind_a_refusal_each_cold_root_read_waits_for_its_charge_of_the_recovery_io_
         "the first cold root read is charged behind the load's reads: {ticks:?}"
     );
     let ignored = cold_root_read_ticks(true).expect("the same load with the share ignored");
-    assert_eq!(ignored.len(), 8);
+    assert_eq!(ignored.len(), 11);
     assert!(
         !spaced(&ignored[2..]),
         "with the share ignored the cold root reads follow each other at once: {ignored:?}"
@@ -4853,11 +4861,11 @@ fn a_stop_or_a_device_loss_with_a_cold_root_read_in_flight_ends_the_refused_load
     use crate::failover::serving::State as Serving;
     use crate::host::fallback::{Account, Held, Verdict, decide};
     let rows = [
-        (Cut::Close, false, &[1, 2, 5][..]),
-        (Cut::Gone, false, &[1, 2, 4, 5][..]),
-        (Cut::Withdraw, false, &[1, 2, 4, 5][..]),
-        (Cut::Health, false, &[1, 2, 4, 5][..]),
-        (Cut::Health, true, &[1, 3, 5][..]),
+        (Cut::Close, false, &[1, 2, 5, 7][..]),
+        (Cut::Gone, false, &[1, 2, 4, 5, 7][..]),
+        (Cut::Withdraw, false, &[1, 2, 4, 5, 7][..]),
+        (Cut::Health, false, &[1, 2, 4, 5, 7][..]),
+        (Cut::Health, true, &[1, 3, 5, 7][..]),
     ];
     let mut answered = Vec::new();
     for (cut, failing, in_flight) in rows {
@@ -4915,10 +4923,10 @@ fn confirming_read_ends(ending: Confirmed) -> (MetadataOutcome, bool, bool, Stat
     relaunch_sourced(&store, 1, source, |_, volume, control| {
         for _ in 0..512 {
             let reads = root_reads(control).len();
-            if reads == 8 {
+            if reads == 11 {
                 break;
             }
-            if reads == 7 && ending == Confirmed::Latched {
+            if reads == 10 && ending == Confirmed::Latched {
                 control.latch_gone_at_accept();
             }
             super::tests::tick(volume, control);
@@ -4927,7 +4935,7 @@ fn confirming_read_ends(ending: Confirmed) -> (MetadataOutcome, bool, bool, Stat
         let &(token, start) = reads.last().expect("a read");
         assert_eq!(
             (root_reads(control).len(), start, control.pending()),
-            (8, 0, 1),
+            (11, 0, 1),
             "premise: {ending:?}: the device holds the confirming read of slot A's first block"
         );
         let halted = volume.readiness();
@@ -4974,7 +4982,7 @@ fn confirming_read_ends(ending: Confirmed) -> (MetadataOutcome, bool, bool, Stat
         }
         assert_eq!(
             (root_reads(control).len(), writes(control)),
-            (8, 0),
+            (11, 0),
             "{ending:?}: the confirming read is the last root command and nothing is written"
         );
         if let Confirmed::Clocked(at) = ending {
@@ -5098,7 +5106,7 @@ fn a_device_loss_seen_behind_a_stored_cold_answer_clears_the_answer() {
                 volume.recovery_report().warm.cold_root,
                 "premise: the answer"
             );
-            assert_eq!(root_reads(control).len(), 8, "premise");
+            assert_eq!(root_reads(control).len(), 11, "premise");
             if at_submit {
                 control.refuse_next(SubmitRefusal {
                     reason: RefusalReason::DeviceGone,
@@ -6156,13 +6164,15 @@ fn an_atomic_warm_attach_under_a_committed_label_charges_each_later_root_block_o
     );
     let (outcome, charged, peak) =
         charged_root_reads(&store, Labeled::Committed(own), (named, layout), None);
+    let again = (2..8u64).map(|block| ((block * 4096, 4096), (block + 5) * 4096));
     let blocks: ChargedReads = (0..8u64)
         .map(|block| ((block * 4096, 4096), block.saturating_sub(1) * 4096))
+        .chain(again)
         .collect();
     assert_eq!(
         (outcome, charged),
         (MetadataOutcome::Open, blocks),
-        "the gate's two probes run outside the share, each of the root area's six later blocks charges its 4096 bytes, and the attach whose own roots pass the gate goes on to open"
+        "the gate's two probes run outside the share, each of the root area's six later blocks charges its 4096 bytes at each of its two reads, and the attach whose own roots pass the gate goes on to open"
     );
     assert!(
         peak > 6 * 4096,
@@ -6276,7 +6286,10 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
     let blocks = |count: u64| -> Vec<(u64, u32)> { (0..count).map(|n| (n * 4096, 4096)).collect() };
     assert_eq!(
         labeled_attach(&store, label, (named, layout), None),
-        (MetadataOutcome::Open, blocks(8))
+        (
+            MetadataOutcome::Open,
+            super::super::sealed_sim_tests::read_twice(&blocks(8), &blocks(2))
+        )
     );
     let clean = store.borrow().clone();
     for (at, read) in [(12_288, 4), (20_480, 6)] {
@@ -6495,9 +6508,11 @@ fn an_atomic_warm_attach_under_a_committed_label_refuses_its_root_pair_before_an
             bytes[at..at + IO_UNIT].copy_from_slice(&block);
             *store.borrow_mut() = bytes;
             let before = store.borrow().clone();
+            let rooted = blocks(2)[1 - slot.block() as usize];
+            let twice = super::super::sealed_sim_tests::read_twice(&blocks(8), &[rooted]);
             let opened = match damage {
                 "none" => (ended, blocks(2)),
-                _ => (MetadataOutcome::Open, blocks(8)),
+                _ => (MetadataOutcome::Open, twice),
             };
             assert_eq!(
                 labeled_attach(&store, label, (named, layout), None),
@@ -7230,8 +7245,17 @@ fn a_warm_bootstrap_at_a_12288_byte_unit_reads_the_activation_unit_in_block_2_al
             "{case}: the activation unit's bytes are unchanged"
         );
         assert!(*store.borrow() == before, "{case}: the medium is unchanged");
-        let (probes, slots) = reads.split_at(rooting.min(reads.len()));
-        assert_eq!(probes, &roots[..rooting], "{case}: the root area's reads");
+        let again = if loads {
+            &roots[2..rooting]
+        } else {
+            &roots[..0]
+        };
+        let rooted = [&roots[..rooting], again].concat();
+        let (probes, slots) = reads.split_at(rooted.len().min(reads.len()));
+        assert_eq!(
+            probes, rooted,
+            "{case}: the root area's reads, and on a load a second read of block 2"
+        );
         let named: &[(u64, u32)] = if loads {
             &[(activation.end as u64, 2 * IO_UNIT as u32)]
         } else {
@@ -7248,7 +7272,7 @@ fn a_warm_bootstrap_at_a_12288_byte_unit_reads_the_activation_unit_in_block_2_al
             .collect();
         assert_eq!(
             over,
-            &roots[2..rooting],
+            [&roots[2..rooting], again].concat(),
             "{case}: the commands that overlap the activation unit"
         );
     }
@@ -8819,3 +8843,5 @@ fn control_a_report_read_without_its_first_damage_or_hole_fails_the_attach_table
 
 #[path = "warm_lost_unit_tests.rs"]
 mod lost_unit_tests;
+#[path = "warm_wrong_read_tests.rs"]
+mod wrong_reads;

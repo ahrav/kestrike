@@ -2169,8 +2169,8 @@ While the remedy is open, the operator does not:
   metadata outcome reads `TBD - BLOCKS EXECUTION`. Hold it with the request standing and the volume retained, and
   escalate to `{escalation_owner}` with the `build.digest` of both builds. A `slot-unreadable`
   entry: read the next incarnation's entry, whose attach probes both slots again, and route it through step 3 by its
-  own labels. Where it reads `slot-unreadable` again, a root slot's read keeps failing or, ahead of a first format
-  on a shard of single reach, keeps returning other bytes than the read before it
+  own labels. Where it reads `slot-unreadable` again, a read of the root area keeps failing or a block of it
+  keeps returning other bytes than the read before it
   ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)): escalate to
   `{escalation_owner}` with the entries of both incarnations and say that the slot and the device's error are
   unread, since the report carries neither and the command that shows an incarnation's metadata outcome reads
@@ -2691,7 +2691,9 @@ request; the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME):
   cold open under no label or any label, and a warm open under a committed label over two invalid nominal slots
   or over a valid nominal root of the label's ID,
   where a root at another layout's position verifies with another format ID than the label's: the device was
-  enrolled under another unit or layout. On a cold open the nominal slots are then either both invalid, so the
+  enrolled under another unit or layout. An open rules a position out only on two readings of each block that
+  showed it no root there, as the last paragraph of this section states, so one read that returns other bytes
+  with success ends the open `slot-unreadable` and the next start reads the root again. On a cold open the nominal slots are then either both invalid, so the
   pair alone looks blank, or hold the label's own valid roots, which the open would otherwise reset.
   Neither `other-device` nor `blank-device` shows which device stands behind
   the name, and a root of another format ID can be another shard's enrollment: on a cold open and on a warm one,
@@ -2748,15 +2750,21 @@ held behind both persisted RESET roots, with no further device write, replay or 
 `entries.metadata` `open`. In both, `entries.phase` reads held and the next incarnation decides again from the
 record and the roots with no operator act.
 
-A first format rests on two readings of each root slot. A cold open under no label or a pending one whose two
-slots both read invalid reads each slot's block a second time, slot A and then slot B, before it ends unformatted
-(`read_again` in `storage/volume/metadata.rs`). Where a second read fails, or returns bytes whose crc32c differs
-from the first read's, the open ends `MetadataOutcome::SlotUnreadable { slot }` at that slot with no write to the
-device and no write of the record's label: the entry reads `entries.metadata` `slot-unreadable` and
-`entries.phase` held, and the next incarnation reads both slots anew with no operator act. Two readings that
-return the same wrong bytes pass this check. A record whose pending label already names another ID than its
+An open that goes on behind its look at the other root positions rests on two readings of each block that
+showed it no root. A cold open that would format or reset, a warm open on an atomic area whose nominal pair the
+label admits, and the cold answer behind a refused load on a sealed area each read such a block a second time:
+a nominal slot's block that decoded no valid root, and each block read at another position (`again` and
+`read_again` in `storage/volume/metadata.rs`). A block that two reads of the same open already returned with the
+same bytes is read no further time, and a nominal block that holds a valid root is read once. Where a second
+read fails, or returns bytes whose crc32c differs from an earlier read's of the same block, the open ends
+`MetadataOutcome::SlotUnreadable { slot }`, at slot A for a block of slot A and at slot B for every other block,
+with no write to the device and no write of the record's label: the entry reads `entries.metadata`
+`slot-unreadable` and `entries.phase` held, and the next incarnation reads the blocks anew with no operator act.
+Behind a refused load the differing read stores no cold answer, so the record keeps its checkpoint. Two readings
+that return the same wrong bytes pass this check. A record whose pending label already names another ID than its
 device's roots carry reads `other-device` or `format-mismatch` as the items above state, and this runbook holds
-no step that repairs it. A committed label and a shard of shared reach read each slot once.
+no step that repairs it. An open that ends with a refusal reads each block once, and so does an open under a
+record of shared reach on an atomic area, which looks at no other position.
 
 ## A record read failed or a host-local refusal
 

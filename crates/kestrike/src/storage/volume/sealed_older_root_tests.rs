@@ -8,7 +8,7 @@ use super::super::volume_fixture::OneBlock;
 use super::bootstrap_tests::{over, over_capacity};
 use super::sealed_sim_tests::{
     CANDIDATES, FAILS, cold, cold_faulting, cold_on, cold_then_format, constructed, planted,
-    refusals, wide_root,
+    read_twice, refusals, wide_root,
 };
 use super::volume_tests::{storage as plain, storage_of};
 
@@ -82,9 +82,12 @@ fn the_older_root_with_one_byte_changed_is_torn_and_the_cold_decision_goes_on() 
                     (
                         MetadataOutcome::Unformatted,
                         0,
-                        [&decided_on(&pieces(unit, 0))[..], &[u64::from(unit)]].concat()
+                        read_twice(
+                            &[&decided_on(&pieces(unit, 0))[..], &[u64::from(unit)]].concat(),
+                            &[]
+                        )
                     ),
-                    "{case}: torn, with no root in any other slot or at byte {unit}"
+                    "{case}: torn, with no root in any other slot or at byte {unit}, and each block read once is read again"
                 );
                 let (outcome, requested, writes, _) = cold_then_format(&planted(0, &root));
                 assert_eq!(
@@ -148,7 +151,11 @@ fn a_recorded_unit_off_the_area_unit_or_above_the_wider_read_is_judged_on_the_by
             let (outcome, writes, reads) = cold_faulting(&planted(0, &root), None);
             assert_eq!(
                 (outcome, writes, reads),
-                (MetadataOutcome::Unformatted, 0, decided_on(&[0])),
+                (
+                    MetadataOutcome::Unformatted,
+                    0,
+                    read_twice(&decided_on(&[0]), &[])
+                ),
                 "{case}: slot A is one sealed block whose crc32c fails over the bytes held"
             );
             let (outcome, requested, writes, _) = cold_then_format(&planted(0, &root));

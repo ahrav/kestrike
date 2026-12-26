@@ -185,9 +185,14 @@ fn every_block(unit: u32) -> Vec<u64> {
         .collect()
 }
 
-fn both_slots_twice(unit: u32) -> Vec<u64> {
-    let again = [0, u64::from(unit)];
-    every_block(unit).into_iter().chain(again).collect()
+fn every_block_twice(unit: u32) -> Vec<u64> {
+    let once = every_block(unit);
+    once.iter().chain(&once).copied().collect()
+}
+
+fn scan_twice(unit: u32) -> Vec<u64> {
+    let once = every_block(unit);
+    once.iter().chain(once.iter().skip(2)).copied().collect()
 }
 
 #[test]
@@ -506,7 +511,7 @@ fn a_position_without_its_magic_or_with_a_failed_checksum_is_no_root_and_the_dev
             let store = planted(4096, &block);
             assert_eq!(
                 unchanged(&store, || open(&store, 8192, label, None)),
-                refused(MetadataOutcome::Unformatted, &both_slots_twice(8192)),
+                refused(MetadataOutcome::Unformatted, &every_block_twice(8192)),
                 "{label:?}"
             );
         }
@@ -557,7 +562,7 @@ fn the_device_s_own_roots_under_an_unchanged_layout_reset_and_a_blank_device_for
                 open(&own_roots(unit), unit, label, None),
                 Opened {
                     outcome: MetadataOutcome::Open,
-                    reads: every_block(unit),
+                    reads: scan_twice(unit),
                     writes: vec![0, block],
                 },
                 "unit {unit}, {label:?}: the own roots reset"
@@ -568,7 +573,7 @@ fn the_device_s_own_roots_under_an_unchanged_layout_reset_and_a_blank_device_for
                 formatted(&media(MEDIA), unit, label),
                 Opened {
                     outcome: MetadataOutcome::Open,
-                    reads: both_slots_twice(unit),
+                    reads: every_block_twice(unit),
                     writes: vec![0, block],
                 },
                 "unit {unit}, {label:?}: a blank device formats"
@@ -659,7 +664,7 @@ fn a_root_payload_the_decoder_refuses_at_another_position_leaves_the_open_to_the
             open(&store, 4096, label, None),
             Opened {
                 outcome: MetadataOutcome::Open,
-                reads: every_block(4096),
+                reads: scan_twice(4096),
                 writes: vec![0, 4096],
             },
             "{label:?}: the own roots reset"
@@ -669,12 +674,12 @@ fn a_root_payload_the_decoder_refuses_at_another_position_leaves_the_open_to_the
         (
             Labeled::Unlabeled,
             MetadataOutcome::Unformatted,
-            both_slots_twice(4096),
+            every_block_twice(4096),
         ),
         (
             Labeled::Pending(FORMAT),
             MetadataOutcome::Unformatted,
-            both_slots_twice(4096),
+            every_block_twice(4096),
         ),
         (
             Labeled::Committed(FORMAT),

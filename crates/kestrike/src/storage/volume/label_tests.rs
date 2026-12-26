@@ -219,26 +219,34 @@ fn a_blank_device_is_unformatted_under_no_label_or_a_pending_one_behind_a_second
             true => &super::sealed_sim_tests::CANDIDATES,
             false => &ATOMIC_SCAN,
         };
-        let once = [0, 4096].into_iter().chain(scan.iter().copied());
-        let twice: Vec<_> = once.chain([0, 4096]).map(|start| (READ, start)).collect();
+        let once: Vec<_> = [0, 4096].into_iter().chain(scan.iter().copied()).collect();
+        let twice: Vec<_> = (once.iter().chain(&once))
+            .map(|&start| (READ, start))
+            .collect();
         for label in [Labeled::Unlabeled, Labeled::Pending(FORMAT)] {
             assert_eq!(
                 attached(&media(MEDIA), label, None),
                 (MetadataOutcome::Unformatted, twice.clone()),
-                "{label:?}, sealed {sealed}: each nominal slot is read a second time behind the scan"
+                "{label:?}, sealed {sealed}: each nominal slot and each scanned block is read a second time behind the scan"
             );
         }
-        for (label, ended) in [
-            (Labeled::Shared, MetadataOutcome::Unformatted),
-            (Labeled::Committed(FORMAT), MetadataOutcome::BlankDevice),
-        ] {
-            let (outcome, commands) = attached(&media(MEDIA), label, None);
-            assert_eq!(
-                (outcome, reads_at(&commands, 0), reads_at(&commands, 4096)),
-                (ended, 1, 1),
-                "{label:?}, sealed {sealed}: one reading of each nominal slot decides"
-            );
-        }
+        let (outcome, commands) = attached(&media(MEDIA), Labeled::Shared, None);
+        let shared = match sealed {
+            true => twice.clone(),
+            false => vec![(READ, 0), (READ, 4096)],
+        };
+        assert_eq!(
+            (outcome, commands),
+            (MetadataOutcome::Unformatted, shared),
+            "the shared label, sealed {sealed}: a sealed area's scan is read twice, and an atomic area has no scan"
+        );
+        let (outcome, commands) = attached(&media(MEDIA), Labeled::Committed(FORMAT), None);
+        let once: Vec<_> = once.iter().map(|&start| (READ, start)).collect();
+        assert_eq!(
+            (outcome, commands),
+            (MetadataOutcome::BlankDevice, once),
+            "a committed label, sealed {sealed}: the refusal follows one reading of each block"
+        );
     }
 }
 
@@ -394,12 +402,13 @@ fn a_sealed_cold_attach_under_a_label_decides_its_label_once_the_scan_finds_no_w
         let scanned = [0, 4096]
             .into_iter()
             .chain(super::sealed_sim_tests::CANDIDATES)
+            .chain(super::sealed_sim_tests::CANDIDATES)
             .map(|start| (super::super::device::Operation::Read, start));
         let reset = [0, 4096].map(|start| (super::super::device::Operation::Write, start));
         assert_eq!(
             (outcome, commands),
             (MetadataOutcome::Open, scanned.chain(reset).collect()),
-            "{label:?}: the own roots reset behind the read of each slot B candidate"
+            "{label:?}: the own roots reset behind two reads of each slot B candidate"
         );
         let session = crate::storage::session_at(1, 7).get();
         let reset = Root {
