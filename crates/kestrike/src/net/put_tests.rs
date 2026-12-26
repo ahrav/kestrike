@@ -744,7 +744,7 @@ fn view(arena: &BufferArena<TestPlatform>) -> PacketPool<'_> {
 }
 
 /// The receive-write buffers a volume's attach requires over `storage`: one more than its fill records.
-fn attach_floor(storage: &Storage<TestPlatform>) -> u32 {
+pub(super) fn attach_floor(storage: &Storage<TestPlatform>) -> u32 {
     let records: usize = storage
         .index_geometry()
         .map_or(0, |index| index.fills().iter().sum());
@@ -1749,12 +1749,14 @@ fn a_multi_extent_prepare_places_over_turns_within_the_reservation_work() {
 /// placing, and the progress turn in the same poll then refuses the PUT with
 /// `Contended`; that refusal counts in `reserve_refused` and in no part. The
 /// PUT ERROR is the one frame that poll sends, and the later polls send the
-/// peer nothing and refuse nothing more.
+/// peer nothing and refuse nothing more. The owner runs with joins off,
+/// under which start admits a reservation work this low.
 #[test]
 fn a_progress_turn_short_of_a_placement_step_counts_in_the_total_alone() {
     let (storage, steps, _) = three_extent_storage();
     let config = OwnerConfig {
         lookup_work: steps - 1,
+        follow: super::parked::FollowConfig::OFF,
         ..OWNER
     };
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
@@ -1798,12 +1800,14 @@ fn a_progress_turn_short_of_a_placement_step_counts_in_the_total_alone() {
 
 /// With exactly one placement's steps of reservation work, one step above
 /// the refusal, the same BEGIN and PREPARE place over the progress turns and
-/// reach READY, and no poll refuses the PUT.
+/// reach READY, and no poll refuses the PUT. The owner runs with joins off,
+/// as the refused one does.
 #[test]
 fn a_progress_turn_funded_for_one_placement_places_the_put_to_ready() {
     let (storage, steps, _) = three_extent_storage();
     let config = OwnerConfig {
         lookup_work: steps,
+        follow: super::parked::FollowConfig::OFF,
         ..OWNER
     };
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
@@ -11758,13 +11762,11 @@ fn a_kept_invalidated_outlives_each_drop_of_the_held_entries_and_leaves_with_its
         assert_eq!((covered, acknowledged), (Ok(()), vec![]));
     };
     let withdrawn_coverage: Apply = |scene, (store, client)| {
-        let mut other = crate::storage::store_tests::client(store);
-        let read = other.read::<CoveragePage>(Key::Page(shard(), 0)).unwrap();
         let undecodable = CoveragePage {
             entries: vec![0; 3],
-            ..read.value().clone()
+            ..crate::storage::store_tests::page(store, 0)
         };
-        other.replace(&read, undecodable).unwrap();
+        crate::storage::store_tests::plant_page(store, Key::Page(shard(), 0), &undecodable);
         let covered = scene.owner.cover_pending(client, &mut Vec::new(), 0);
         assert_eq!(covered, Err(Withdraw::Malformed { page: 0 }));
         assert_eq!(scene.owner.authority_report().withdrawal, None);

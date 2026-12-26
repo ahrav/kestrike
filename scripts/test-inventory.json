@@ -281,11 +281,15 @@
     "crate": "kestrike",
     "target": "kestrike",
     "tests": [
+      "native::hosted::boundary::calls_tests::a_row_s_record_holds_each_value_in_the_member_of_its_name",
       "native::hosted::boundary::calls_tests::a_runtime_stopped_with_no_handle_given_keeps_nothing_behind_its_stop",
       "native::hosted::boundary::calls_tests::a_start_at_another_size_or_version_reads_the_head_words_alone_and_writes_nothing",
       "native::hosted::boundary::calls_tests::a_stop_spends_its_runtime_once_and_the_handle_s_calls_stay_behind_it",
       "native::hosted::boundary::calls_tests::every_refused_argument_of_a_start_calls_no_start_and_writes_nothing",
+      "native::hosted::boundary::calls_tests::every_refused_argument_of_the_rows_call_writes_no_row_and_no_count",
       "native::hosted::boundary::calls_tests::the_counters_call_at_another_size_writes_nothing_and_the_own_size_then_reads",
+      "native::hosted::boundary::calls_tests::the_rows_are_written_in_order_where_the_room_holds_them_all_and_none_where_it_does_not",
+      "native::hosted::boundary::calls_tests::the_rows_call_writes_the_count_and_the_row_or_the_count_alone",
       "native::hosted::boundary::configuration_tests::a_null_pointer_beside_no_count_is_the_empty_list_or_path",
       "native::hosted::boundary::requests_tests::a_completion_s_record_holds_each_value_in_the_member_of_its_name",
       "native::hosted::boundary::requests_tests::a_loan_is_written_put_once_and_released_once_and_its_spent_token_names_nothing",
@@ -1142,6 +1146,7 @@
             "failover::report::tests::a_sealed_schema_5_report_refuses_by_schema",
             "failover::report::tests::a_sealed_schema_6_report_refuses_by_schema",
             "failover::report::tests::accept_boot_names_the_slot_the_reader_keeps_the_boot_in",
+            "failover::report::tests::an_entry_serves_from_its_serving_state_under_no_phase_and_under_each_phase_but_held_and_parked",
             "failover::report::tests::an_evicted_boot_s_earlier_reports_drop_after_a_wall_clock_step",
             "failover::report::tests::an_observation_moves_an_exit_by_its_authority_and_record",
             "failover::report::tests::exit_status_and_build_identity",
@@ -1398,6 +1403,10 @@
             "failover::rollout::tests::rules::a_rebuild_adds_no_handoff_receipt_past_the_bound",
             "failover::rollout::tests::rules::a_handoff_that_the_gate_holds_by_its_retry_alone_counts_as_one_receipt",
             "failover::rollout::tests::baseline::a_kept_baseline_s_shard_that_reads_another_owner_for_one_tick_under_a_halt_halts_behind_the_resume",
+            "failover::rollout::tests::parked::a_completed_restart_whose_entry_is_parked_or_held_holds_no_basic_evidence",
+            "failover::rollout::tests::parked::a_target_that_served_at_the_tenure_the_transfer_wrote_and_then_parked_halts_as_a_takeover_and_refuses_a_first_move",
+            "failover::rollout::tests::parked::a_transfer_s_target_parked_or_held_at_the_tenure_the_transfer_wrote_is_a_takeover_by_its_serving_state_or_its_kind",
+            "failover::rollout::tests::parked::an_owner_entry_with_no_phase_or_the_serving_phase_reads_as_its_serving_state_does",
             "failover::rollout::tests::refused::a_refused_tick_under_another_halt_notes_a_takeover_that_a_restart_s_report_alone_shows",
             "failover::rollout::tests::reopen::a_sent_handoff_that_a_reopen_s_log_leaves_out_explains_its_target_s_ownership_on_the_next_tick",
             "failover::rollout::tests::reopen::a_refused_tick_behind_a_reopen_s_rebuild_keeps_what_it_reads_against_the_handoff_the_rebuild_ended",
@@ -3038,6 +3047,7 @@
             "host::agent::tests::a_latched_held_unsent_entry_counts_its_owned_role_missing",
             "host::agent::tests::a_moved_probers_alive_reply_still_vetoes",
             "host::agent::tests::a_nomination_of_a_new_observation_generation_replaces_the_kept_one",
+            "host::agent::tests::a_parked_owners_kept_serving_entry_refuses_a_move_of_its_standby_s_host",
             "host::agent::tests::a_parked_owners_report_keeps_its_last_entry_with_the_flip_flag_and_exit_label",
             "host::agent::tests::a_predecessors_late_closing_status_leaves_the_held_row_and_latch_of_its_successor",
             "host::agent::tests::a_predecessors_late_final_status_leaves_the_serving_row_of_a_successor_with_its_pid",
@@ -3494,7 +3504,9 @@
             "host::incarnation::tests::a_bring_up_held_on_a_refused_warm_load_is_followed_by_exactly_one_fall_back",
             "host::incarnation::tests::a_bring_up_short_of_live_that_asks_to_retire_parks_in_the_restart_role_on_a_status_with_no_entry",
             "host::incarnation::tests::a_builder_of_the_duties_that_unwinds_leaves_its_started_lane_to_end_behind_the_stop",
+            "host::incarnation::tests::a_called_vetting_step_that_unwinds_ends_the_incarnation_unwound_with_no_write_and_no_device_command",
             "host::incarnation::tests::a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends_unwound",
+            "host::incarnation::tests::a_closure_a_role_that_waits_leaves_unused_ends_the_incarnation_unwound_where_its_drop_unwinds",
             "host::incarnation::tests::a_failed_role_read_ends_the_incarnation_with_a_rerun_and_no_device_command",
             "host::incarnation::tests::a_fall_back_that_unwinds_ends_unwound_through_the_teardown_with_the_driver_returned",
             "host::incarnation::tests::a_fall_back_whose_clear_is_refused_returns_the_unpublished_final_status_to_the_caller",
@@ -3621,6 +3633,7 @@
             "host::incarnation::tests::early_end::the_final_status_of_a_fresh_refusal_is_built_for_its_two_reruns_alone",
             "host::incarnation::tests::envelope::a_capturing_tenure_s_stop_under_a_coverage_past_the_room_is_followed_by_one_clear_and_a_cold_tenure_that_serves",
             "host::incarnation::tests::envelope::a_restart_whose_warm_plan_passes_the_budget_clears_once_and_the_next_restart_opens_cold",
+            "host::incarnation::tests::every_closure_unwinding_as_it_drops_beside_such_a_vetting_step_ends_the_incarnation_unwound_in_a_process_of_its_own",
             "host::incarnation::tests::records_the_vetting_step_refuses_are_a_refused_open_and_a_role_with_no_sequence_is_not_vetted",
             "host::incarnation::tests::serving_inputs_refused_from_the_inputs_alone_start_no_incarnation_of_a_restart_role",
             "host::incarnation::tests::serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnation",
@@ -4803,6 +4816,9 @@
             "net::takeover_history_tests::closed_end::a_later_start_serves_nothing_at_or_above_the_end_another_session_closed",
             "net::takeover_history_tests::closed_end::a_start_holds_on_an_unreadable_block_at_an_end_no_other_session_closed",
             "net::takeover_history_tests::closed_end::a_start_over_the_last_suffix_takes_an_unwritten_block_for_the_tail_and_holds_on_a_disputed_one",
+            "net::takeover_history_tests::closed_end::a_successor_that_opens_with_its_predecessors_ends_is_refused_and_opens_with_its_own",
+            "net::takeover_history_tests::closed_end::an_invalidate_recorded_above_a_closed_end_misses_across_a_restart_and_a_takeover",
+            "net::takeover_history_tests::closed_end::control_with_the_page_cleared_in_the_store_a_start_serves_the_object_an_invalidate_covered",
             "net::takeover_history_tests::control_a_chain_rewrite_that_drops_its_oldest_suffix_is_refused_and_a_dropped_ancestor_loses_an_entry",
             "net::takeover_history_tests::control_a_client_that_checks_no_route_accepts_a_deposed_tenures_reply_and_fails",
             "net::takeover_history_tests::control_a_cold_start_after_host_loss_fails_though_every_lookup_misses",
@@ -4870,8 +4886,10 @@
             "net::takeover_history_tests::deposed_commands::control_a_takeover_record_that_drops_the_deposed_suffix_fails_the_reading_of_that_record",
             "net::takeover_history_tests::each_strategy_reads_as_declared",
             "net::takeover_history_tests::failed_tail::a_later_start_applies_no_block_of_a_closed_suffix_whose_first_blocks_read_whole_again",
+            "net::takeover_history_tests::failed_tail::a_later_start_serves_no_version_that_a_successor_with_no_recorded_suffix_invalidated",
             "net::takeover_history_tests::failed_tail::control_with_the_closed_suffix_read_a_later_start_applies_the_failed_blocks_that_read_whole_again",
             "net::takeover_history_tests::failed_tail::control_with_the_closed_suffix_read_on_a_later_start_serves_a_fill_its_writer_replaced",
+            "net::takeover_history_tests::failed_tail::control_with_the_coverage_page_cleared_a_later_start_serves_the_fill_an_unrecorded_successor_invalidated",
             "net::takeover_history_tests::failed_tail::control_with_the_coverage_page_cleared_the_successor_serves_the_covered_version",
             "net::takeover_history_tests::failed_tail::no_tenure_behind_a_failed_last_block_serves_a_version_its_acknowledged_invalidate_covers",
             "net::takeover_history_tests::failed_tail::with_no_suffix_of_the_successor_recorded_a_later_start_applies_the_blocks_that_read_whole",
@@ -5851,7 +5869,10 @@
             "storage::cache::coverage::index_tests::an_index_one_write_stale_under_the_current_version_fails_the_property",
             "storage::cache::coverage::index_tests::an_index_one_write_stale_under_the_current_version_loses_no_acknowledged_entry",
             "storage::cache::coverage::index_tests::page_writes_and_acknowledgments_with_the_index_equal_those_without_it",
+            "storage::cache::coverage::tests::a_page_succeeds_another_exactly_when_it_blocks_every_version_the_other_blocked",
             "storage::cache::coverage::tests::a_page_write_merges_its_entries_in_order",
+            "storage::cache::coverage::tests::a_page_write_that_unblocks_a_version_reaches_no_request_and_one_that_blocks_them_all_commits",
+            "storage::cache::coverage::tests::a_partial_or_inverted_entry_leaves_a_page_only_as_the_page_saturates",
             "storage::cache::coverage::tests::stale_checkpoint_attempt_after_ack_loses_its_units_and_resurrects_nothing",
             "storage::cache::tests::a_close_racing_issuance_refuses_and_keeps_the_bit",
             "storage::cache::tests::issuance_is_one_shot_and_allocation_free",
@@ -5910,6 +5931,7 @@
             "storage::checkpoint::tests::an_opening_under_the_attached_pair_over_a_read_its_set_does_not_hold_is_refused_unplaced",
             "storage::checkpoint::tests::an_opening_under_the_attached_pair_over_its_own_suffix_under_another_owners_target_is_refused_unchanged",
             "storage::checkpoint::tests::an_opening_with_a_set_and_a_record_of_another_shard_is_refused",
+            "storage::checkpoint::tests::an_opening_with_the_ends_of_another_attach_is_refused_with_the_record_and_the_log_unchanged",
             "storage::checkpoint::tests::an_own_suffix_that_ends_at_the_last_lsn_opens_past_the_spent_check",
             "storage::checkpoint::tests::an_unread_suffix_block_leaves_the_load_uninstallable",
             "storage::checkpoint::tests::an_unreadable_named_slot_keeps_the_record_and_a_later_read_loads_it",
@@ -7804,8 +7826,10 @@
             "storage::volume::warm::suffix_sim_tests::entry_cap::a_replacement_pass_refuses_fills_until_the_suffix_opens_and_publishes",
             "storage::volume::warm::suffix_sim_tests::entry_cap::a_successor_that_misreads_a_suffix_block_and_fills_nothing_is_served_after_host_loss",
             "storage::volume::warm::suffix_sim_tests::entry_cap::a_suffix_insert_of_the_incarnation_0_in_a_sound_entry_s_slot_refuses_the_load_as_a_stale_write",
+            "storage::volume::warm::suffix_sim_tests::entry_cap::an_evicted_entry_whose_removal_stands_in_a_closed_block_is_restored_under_a_wider_reading_and_refuses_units",
             "storage::volume::warm::suffix_sim_tests::entry_cap::an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_behind_the_closed_end",
             "storage::volume::warm::suffix_sim_tests::entry_cap::control_with_the_closed_suffix_read_the_eviction_and_the_fill_behind_it_apply",
+            "storage::volume::warm::suffix_sim_tests::entry_cap::control_with_the_closed_suffix_read_the_eviction_applies_and_the_load_under_the_wider_reading_opens",
             "storage::volume::warm::suffix_sim_tests::entry_cap::control_with_the_closed_suffix_read_the_removal_applies_and_the_next_load_opens_at_the_unit_capacity",
             "storage::volume::warm::suffix_sim_tests::entry_cap::control_with_the_closed_suffix_read_the_third_load_refuses_the_entries_the_misread_block_adds",
             "storage::volume::warm::suffix_sim_tests::entry_cap::control_with_the_closed_suffix_read_the_third_load_refuses_the_units_the_misread_block_adds",
@@ -8083,7 +8107,8 @@
         "doc:kestrike_aws",
         "kestrike_aws",
         "kestrike_owner",
-        "owner_cli"
+        "owner_cli",
+        "owner_service"
       ],
       "required": {
         "kestrike_aws": {
@@ -8123,6 +8148,15 @@
           ],
           "tests": [
             "refusal::a_default_build_asked_to_serve_exits_2_with_the_refusal_and_leaves_an_empty_state_directory_empty"
+          ]
+        },
+        "owner_service": {
+          "modules": [
+            "unit"
+          ],
+          "tests": [
+            "unit::the_unit_file_holds_the_supervisor_s_settings_and_no_limit_on_its_starts",
+            "unit::control_a_unit_with_a_start_limit_fails_the_supervisor_s_settings"
           ]
         }
       }
@@ -8191,7 +8225,7 @@
             "library"
           ],
           "tests": [
-            "library::the_shipped_library_loads_both_ways_answers_version_1_and_holds_every_constructor",
+            "library::the_shipped_library_loads_both_ways_answers_its_version_and_holds_every_constructor",
             "library::control_each_check_fails_on_its_planted_defect"
           ]
         }
@@ -11949,7 +11983,8 @@
       "kestrike",
       "net_unit",
       "failover_unit",
-      "storage_unit"
+      "storage_unit",
+      "cell_unit"
     ],
     "required": {
       "spdk_sys": {
@@ -11984,13 +12019,22 @@
       },
       "failover_unit": {
         "modules": [
-          "failover"
+          "failover",
+          "host"
         ],
         "tests": []
       },
       "storage_unit": {
         "modules": [
           "storage"
+        ],
+        "tests": []
+      },
+      "cell_unit": {
+        "modules": [
+          "storage::device::spdk::hardware_tests::batch",
+          "storage::device::spdk::hardware_tests::cell",
+          "storage::device::spdk::hardware_tests::gated"
         ],
         "tests": []
       }

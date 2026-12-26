@@ -6,19 +6,24 @@ standby takes, what a client reaches and what a zone cannot do. Each figure
 is the start plan's (`crates/kestrike/src/host/plan.rs`) or a constant that
 the text names. The case
 `host::plan::sizing::tests::the_sizing_page_states_the_plan_s_figures` of the
-test target `failover_unit` reads this page and fails where a figure differs
-from the code.
+test target `failover_unit` reads this page. It fails for a figure of three
+digits or more that the case did not compute, and for a sentence that the
+case builds from the code and the page does not hold.
 
-**What exists today: no default build starts an owner.** `kestrike-owner`
-refuses every invocation with exit status 2 unless it is built under the cfg
-`kestrike_lab`, which no manifest, Cargo configuration, workflow or unit file
-sets (`crates/kestrike-aws/src/bin/kestrike-owner/main.rs`). The takeover and
-the volume replacement that this page describes run in test builds and lab
+**What exists today: no program of this tree serves a volume, in a default
+build or in a lab build.** `kestrike-owner` refuses every invocation with
+exit status 2 unless it is built under the cfg `kestrike_lab`, which no
+manifest, Cargo configuration, workflow or unit file sets
+(`crates/kestrike-aws/src/bin/kestrike-owner/main.rs`). Under that cfg its
+word `run` ends ahead of the dataplane on every host, where the claim of its
+mapped device is refused
+(`crates/kestrike-aws/src/bin/kestrike-owner/run/mod.rs`). The takeover and
+the volume replacement that this page describes run in the crate's test
 builds alone, and the reconciler service observes and plans with no store
 write and no mutating provider call
 ([the reconciler guide](agents/reconciler.md)).
 [What production use still needs](agents/hosted-client.md#what-production-use-still-needs)
-lists the gates. So this page sizes a zone that no shipped program starts.
+lists the gates. So this page sizes a zone that no program starts.
 No run on a device stands behind a figure here: each is what the plan
 computes. The page states no throughput and no latency.
 
@@ -39,13 +44,21 @@ line `rest` gives the most objects that rest, its line `engine` the engine
 charge beside its budget, and its line `layout` the `units`, `slots`,
 `slot_units` and `entries` of the volume record's layout with its delta
 blocks. For a sizing that the plan refuses it prints the plan's refusal and
-exits 1.
+exits 1. It holds every other key of an owner's configuration at the values
+of an owner of one client, so its exit status 0 judges the three values
+alone.
 
 The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
-`object_bytes`. One key more is refused at the engine budget. Each count of
-objects is the rule's upper bound, which a fresh volume reaches: free space
-in separate runs holds fewer, and no volume was filled for this page.
+`object_bytes`. One key more is refused at the engine budget.
+
+`object_bytes` is the largest body an owner takes, and no mean of the
+bodies. Each count of objects is for objects that are all of that size. An
+object of that size takes 2, 5, 17 and 63 units of 4,096 bytes in the four
+columns. A smaller object takes fewer units, so more of them rest, up to
+`keys_max`. Each count is the rule's upper bound, which a fresh
+volume reaches: free space in separate runs holds fewer, and no volume was
+filled for this page.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
@@ -92,47 +105,102 @@ each takes:
   hosts attach;
 - memory: an engine charge inside the engine budget; a start budget of
   1,073,741,824 bytes, which bounds what the start's stages, the volume's
-  attach and the endpoint charge; and hugepages for an arena of 39,845,888
-  bytes, 19 pages of 2 MiB at a `registrant_max` of 8.
+  attach and the endpoint charge; for each tenure a second budget of the
+  same size, the capture's headroom, which bounds a checkpoint pass's copy
+  of its cut and its stage's units apart from the start budget; and
+  hugepages for an arena of 39,845,888 bytes, 19 pages of 2 MiB at a
+  `registrant_max` of 8. The engine budget and the two budgets of that size
+  bound a role's charges at 2,415,919,104 bytes together, and the hugepages
+  stand beside that sum.
 
-No build runs a standby's wait today: a lab build of `kestrike-owner` whose
-records name its host standby ends with exit status 7
-(`crates/kestrike-aws/src/bin/kestrike-owner/run/exits.rs`). The list is what
-the host composition gives a waiting standby
-(`crates/kestrike/src/host/mod.rs`).
+The 19 pages are the arena's alone. The native environment takes hugepages
+beyond them, and no document states their count for an owner's host;
+[Hugepages](client-host.md#hugepages) says the same of a client's host.
+
+No program runs a standby's wait today. A lab build of `kestrike-owner`
+whose records name its host standby, or name it in no role, ends with exit
+status 7 (`crates/kestrike-aws/src/bin/kestrike-owner/run/exits.rs`). The
+list is what the host composition gives a waiting standby
+(`crates/kestrike/src/host/mod.rs`), whose wait runs in the crate's test
+builds.
 
 A directory's `host_roles_max` bounds the roles of one host, its owned shards
 and its standby entries together. `HOST_ROLES_MAX` gives it as 10, and
 `standbys_per_host_max` bounds the standby entries at 6 by default
 (`crates/kestrike/src/failover/zone_loop/config.rs`). The zone loop counts
-roles. It reads no interface count and no CPU count of a host, so set
-`host_roles_max` no higher than the network interfaces of the instance type
-less the one the host keeps for itself, and no higher than the CPUs the host
-can give one each.
+roles and reads nothing of what a role takes. So set `host_roles_max` no
+higher than each of the four allows on the host:
+
+- the network interfaces of the instance type, less the one the host keeps
+  for itself;
+- its CPUs, less one: each role polls on a CPU of its own, and its helpers
+  run on a permitted CPU apart from that one (`recovery_cpus` in
+  `crates/kestrike/src/host/plan.rs`), so a host with a role on every CPU
+  runs the helpers on polled CPUs;
+- the volume attachments of the instance type;
+- its memory, at what the list above gives one role.
+
+This page sizes a host's network interfaces and no bandwidth: no document
+states a figure for the network traffic of a role.
 
 ## What a client reaches
 
 A client process reaches one owner
 ([One owner a process](agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)),
-and an owner's plan admits 2 clients
-(`host::plan::tests::a_client_count_the_endpoint_refuses_is_refused_with_the_clients_key`),
-so at most 2 client processes read one owner. A service that reads N owners
-runs N client processes on its host, each with a network interface, an arena
-and a polling CPU of its own. Which owner holds a key is the service's to
-decide: the shard number a client declares places no key. So no service
-reads a zone as one cache through one client.
+and an owner's plan admits 2 clients, so at most 2 client processes read one
+owner. Two is a value of this plan and no limit of the product: the plan
+gives an owner a table of 8 request slots and each client a share of 4, and
+no key of an owner's configuration sets either. The owner file's loader takes
+862 `client.<n>` lines, and the plan refuses the third client ahead of the
+owner's start:
 
-## A tenure without a standby
+```text
+the values of client are refused: endpoint config: PeerRequests: 3 clients at a share of 4 request slots each pass the owner's table of 8, which admits 2 clients; the table and the share are values of this plan, and no key of the configuration sets them
+```
 
-A tenure records its changes in the layout's delta blocks: 1,027 for a sizing
-of 256 keys or more, and 259 for one of 64 keys. A PUT's publication, an
-invalidation, an eviction and an expiry are each a change, and one client's
-changes, a round trip apart, take a block each. With a standby named in the
-shard record the owner rolls, a planned restart, ahead of the last block.
-With none it does not roll: at the last block each PUT ends failed, and each
-removal that needs a record is refused, until the process stops. The next
-incarnation holds the delta blocks again
+So a service whose hosts each read every key does not fit. The service
+routes each key to a process of that key's owner: which owner holds a key is
+the service's to decide, and the shard number a client declares places no
+key. A zone of N owners is read by at most 2 client processes for each
+owner, each on one owner's share of the keys. A host that reads N owners
+runs N client processes, each with a network interface, an arena and a
+polling CPU of its own, and no more than 2 hosts read a whole zone that way.
+
+## How a tenure ends
+
+A roll is a planned restart of the owner, which ends its tenure. Two things
+make a roll due:
+
+- **The checkpoint slots.** The layout holds 4 checkpoint slots, and a
+  tenure publishes each checkpoint into a slot it has not named before. A
+  checkpoint pass is due every 60 seconds on an owner whose objects change,
+  and a start that finds no free slot makes the roll due. By the plan's
+  text a change inside a fresh tenure's first pass ends that pass
+  unpublished, so under a steady load the passes at the second ceiling to
+  the fifth spend the 4 slots and the start at the sixth finds none: the
+  roll is due about 6 minutes into the tenure, however few changes it
+  takes. An owner with no change behind its last checkpoint starts no pass.
+  No case runs a tenure of that length for this page.
+- **The delta blocks.** A tenure records its changes in the layout's delta
+  blocks: 1,027 for a sizing of 256 keys or more, and 259 for one of 64
+  keys. A PUT's publication, an invalidation, an eviction and an expiry are
+  each a change, and behind the log's opening one client's changes, a round
+  trip apart, take a block each. The roll is due 32 blocks ahead of the
+  last.
+
+A due roll starts only where the shard record names a standby, or on a
+shard of single reach (`Instance` or `Attached`), which takes no standby:
+there it starts 50 seconds or more behind the tenure's open. A shard of
+shared reach with no standby does not roll: at the last block each PUT ends
+failed, and each removal that needs a record is refused, until the process
+stops.
+The next incarnation holds the delta blocks again
 (`host::plan::tests::a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects`).
+
+So an owner that rolls under a steady load restarts about every 6 minutes.
+No document gives the time an owner is dark across a restart:
+[Silence does not name a successor](agents/hosted-client.md#silence-does-not-name-a-successor)
+promises a client no time to service.
 
 ## Invalidated keys
 
@@ -149,7 +217,10 @@ Two bounds hold the distinct keys that a shard invalidates over its whole
 life, and the lower one binds:
 
 - **The pages.** They hold at most `B x C_page / 48` such keys before they
-  saturate, fewer where a key holds several intervals.
+  saturate, fewer where a key holds several intervals. The creation of a
+  shard record refuses a `B` above 2,400, the most pages whose fence pass
+  the rule holds inside 30 s (`fence_fits` in
+  `crates/kestrike/src/storage/cache/coverage.rs`).
 - **The start budget.** A warm start charges a copy of the coverage's table
   to the start budget, beside its other charges (`Planned::of` in
   `crates/kestrike/src/storage/volume/warm.rs`). The plan holds no page
@@ -159,6 +230,10 @@ life, and the lower one binds:
   load ends unfit (`Volume::refuse_unfit`). This page gives no count for
   this bound: the room shrinks as the sizing's entries and the journal's
   blocks grow, and no case holds a figure for it.
+
+So large values of `B` and `C_page` are no safe choice: coverage never
+shrinks, and a shard whose coverage has outgrown the start budget is refused
+at each warm start from then on.
 
 No document names the rate at which a service invalidates distinct keys:
 whoever creates a shard needs that figure first.
@@ -185,20 +260,37 @@ steps for both.
 
 - Serve a service as one cache: a client process reaches one owner, and the
   service places each key.
+- Serve more than 2 client processes from one owner under this plan, so no
+  more than 2 hosts read a whole zone.
 - Hold an object above 253,952 bytes with its metadata, whatever the count
   of owners.
 - Rest more objects on a larger volume once the keys bind.
 - Record more than 1,027 delta blocks of changes in one tenure, which ends
-  by a roll only where the shard record names a standby.
+  by a roll only where the shard record names a standby or the shard is of
+  single reach.
 - Release an invalidated key's entry: coverage never shrinks, and a
   saturated page refuses its keys for the shard's life.
-- Move a shard to a standby or replace a volume in a default build.
+- Move a shard to a standby or replace a volume in a program of this tree:
+  both run in the crate's test builds alone.
 
 ## A worked example
 
 For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,817,674
 of them, so the workload takes 111 owners with every slot full and no room
-for skew. That is 111 volumes of 64 GiB, 222 processes with a standby for
-each shard, and 111 client processes on each host of a service that reads
-them all. 4 volumes of 1 TiB rest 6,135,680 objects, under 4 percent of the
-workload.
+for skew. That is 111 volumes of 64 GiB and 222 processes with a standby for
+each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
+1 TiB rest 6,135,680 objects, under 4 percent of the workload.
+
+- **Clients.** At most 222 client processes read the zone, 2 for each
+  owner. A host that reads every owner runs 111 client processes, with 111
+  network interfaces and 111 polling CPUs, and no more than 2 hosts do. A
+  service of more hosts routes each key to a process of its owner.
+- **First protection.** The loop admits 16 new attach starts in 600 s, so
+  the first standbys of 111 shards take 7 such windows.
+- **Filling.** Filled by one client behind the log's opening, an owner of
+  1,817,674 objects takes 1,770 tenures, and 1,827 where each rolls 32
+  blocks ahead of the last. On a full owner each PUT also brings an
+  eviction: 2 changes an object, so 513 PUTs fill a tenure's blocks.
+- **The store table.** [Store reads](agents/reconciler.md#store-reads)
+  gives the reads that each shard adds to a tick of the reconciler. No
+  document states a figure for the table's writes.

@@ -65,6 +65,39 @@ fn a_held_base_that_is_not_the_selected_mount_s_root_certifies_no_miss() {
     );
 }
 
+#[test]
+fn the_resolved_root_is_held_with_search_permission_alone_by_the_configfs_check_and_a_missed_lookup()
+ {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if fs::metadata("/proc/self").unwrap().uid() == 0 {
+        eprintln!("not run: root reads a directory of mode 0o300");
+        return;
+    }
+    let fixture = Fixture::new(4096);
+    let mode = |mode: u32| {
+        fs::set_permissions(&fixture.root, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o300);
+    let listed = fs::read_dir(&fixture.root)
+        .map(drop)
+        .map_err(|error| error.kind());
+    let unused = fixture.host.check_unused("nvme1n1").map(drop);
+    fixture.mounts(TABLE);
+    let lookup = missed(&fixture);
+    mode(0o700);
+    assert_eq!(
+        (listed, unused, lookup),
+        (
+            Err(std::io::ErrorKind::PermissionDenied),
+            Ok(()),
+            Err(IdentityError::NotFound)
+        ),
+        "(a listing of the fixture's root at mode 0o300, the unused check of an idle host, a missed lookup): \
+         each holds the resolved root by an `O_PATH` open, which needs search permission alone; an open of \
+         the root for reading fails, the check then refuses as configfs and the lookup as controllers"
+    );
+}
+
 fn missed_after(fixture: &Fixture, change: impl FnOnce() + Send) -> Result<(), IdentityError> {
     let planted = fixture.host.sys.join(".mount-id");
     let id = fs::read(&planted).unwrap();

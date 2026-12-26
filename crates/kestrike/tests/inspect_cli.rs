@@ -2710,6 +2710,7 @@ mod plan_word {
     const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n>
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max and object_bytes
   builds the start plan of the three values with no device, store or port, and prints a first line, sizing, with the values
+  every other key of an owner's configuration is held at the values of an owner of one client, so exit 0 judges the three values alone
   for a sizing the plan admits, three lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   exit 0: the plan's figures are printed
@@ -2771,6 +2772,16 @@ mod plan_word {
             units_bind.lines().last(),
             Some("rest objects=4126 placed_bytes=253952")
         );
+        let (ended, bodiless, _) = plan("1073741824", "1024", "0");
+        let lines: Vec<&str> = bodiless.lines().collect();
+        assert_eq!(
+            (ended, lines[1], lines[3]),
+            (
+                Some(0),
+                "layout units=1240 slots=4 slot_units=51 entries=2048 delta_blocks=1027",
+                "rest objects=1022 placed_bytes=64"
+            )
+        );
     }
 
     #[test]
@@ -2795,6 +2806,18 @@ mod plan_word {
             plan("1073741824", "1024", "18446744073709551615"),
             (Some(1), typed.to_owned(), String::new())
         );
+        let unheld = "sizing volume_bytes=0 keys_max=1024 object_bytes=4096\n\
+            the values of volume_bytes, keys_max, object_bytes are refused: layout: TooWide { units: 1240, max: 0 }\n";
+        assert_eq!(
+            plan("0", "1024", "4096"),
+            (Some(1), unheld.to_owned(), String::new())
+        );
+        let (ended, widest, said) = plan("18446744073709547520", "1024", "4096");
+        assert_eq!((ended, said.as_str()), (Some(1), ""));
+        let guard = "the values of volume_bytes, keys_max, object_bytes are refused: the warm load's guard for \
+            2048 object slots and 4503599627369255 payload units passes its limit of 67108864 bytes";
+        let refusal = widest.lines().nth(1).expect("the refusal's line");
+        assert!(refusal.starts_with(guard), "{refusal}");
     }
 
     #[test]

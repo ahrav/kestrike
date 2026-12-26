@@ -181,7 +181,9 @@ use crate::failover::planned::Deadline;
 use crate::failover::records::{Layout, MAX_ROOT_UNIT, VolumeRecord, prefix_floor, slot_units};
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
-use crate::net::{Caps, EndpointConfig, FollowConfig, OwnerConfig, PutConfig, ServeConfig};
+use crate::net::{
+    Caps, EndpointConfig, EndpointConfigError, FollowConfig, OwnerConfig, PutConfig, ServeConfig,
+};
 
 use crate::storage::checkpoint::{READ_LEN, SuffixBounds, SuffixLimits, WINDOWS};
 use crate::storage::device::MAX_COMMAND;
@@ -776,7 +778,18 @@ impl Plan {
             batch: self.owner.batch,
         };
         let judged = shape.validate::<()>(arena);
-        (judged.map(drop)).map_err(|error| format!("endpoint config: {error:?}"))
+        (judged.map(drop)).map_err(|error| match error {
+            EndpointConfigError::PeerRequests => format!(
+                "endpoint config: PeerRequests: {} clients at a share of {} request slots each pass the owner's \
+                 table of {}, which admits {} clients; the table and the share are values of this plan, and no \
+                 key of the configuration sets them",
+                shape.peers,
+                shape.peer_requests,
+                shape.request_slots,
+                (shape.request_slots).checked_div(shape.peer_requests).unwrap_or(0)
+            ),
+            other => format!("endpoint config: {other:?}"),
+        })
     }
 
     /// The arena's configuration: the plan's pools on 2 MiB pages of the node the storage's volume is placed on.

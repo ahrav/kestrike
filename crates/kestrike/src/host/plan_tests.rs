@@ -321,8 +321,10 @@ fn a_client_count_the_endpoint_refuses_is_refused_with_the_clients_key() {
         principal: 13,
         address: "10.0.0.13:4102".parse().unwrap(),
     });
-    let words = "endpoint config: PeerRequests".to_owned();
-    assert_eq!(refusal(&crowded), (vec!["client"], words));
+    let words = "endpoint config: PeerRequests: 3 clients at a share of 4 request slots each pass the owner's table \
+        of 8, which admits 2 clients; the table and the share are values of this plan, and no key of the \
+        configuration sets them";
+    assert_eq!(refusal(&crowded), (vec!["client"], words.to_owned()));
 }
 
 /// The dataplane's DMA policy admits a host without an IOMMU exactly where the configuration lists its host:
@@ -463,8 +465,10 @@ fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
         read, 1 metadata and 6 reservation commands: each client's PUT needs a write command; the reservation \
         commands' count is the command reserve, which no key of the configuration sets";
     assert_eq!(refusal(&sized(6, 2)), (vec!["client"], words.to_owned()));
-    let words = "endpoint config: PeerRequests".to_owned();
-    assert_eq!(refusal(&sized(6, 3)), (vec!["client"], words));
+    let words = "endpoint config: PeerRequests: 3 clients at a share of 4 request slots each pass the owner's table \
+        of 8, which admits 2 clients; the table and the share are values of this plan, and no key of the \
+        configuration sets them";
+    assert_eq!(refusal(&sized(6, 3)), (vec!["client"], words.to_owned()));
 }
 
 /// A sizing value its constructor refuses is refused with the three sizing keys and that constructor's

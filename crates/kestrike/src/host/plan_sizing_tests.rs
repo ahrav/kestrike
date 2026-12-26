@@ -1,16 +1,19 @@
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::num::NonZeroU16;
 use std::path::Path;
 
-use super::super::{BUDGET, GUARD_LIMIT, Plan};
+use super::super::{BUDGET, GUARD_LIMIT, Plan, ROLL_LEAST_US, SUFFIX};
 use super::{Sizing, configured, rest};
+use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::records::Layout;
 use crate::failover::zone_loop::config::{
     ATTACH_STARTS_PER_WINDOW, ATTACH_WINDOW_US, HOST_ROLES_MAX, REPLACEMENTS_INFLIGHT_MAX,
     STANDBY_TARGET_US, STANDBYS_PER_HOST_MAX,
 };
-use crate::host::config::{Client, Config, RESERVATION_COMMANDS};
-use crate::storage::page_coverage::ENTRY_LEN;
+use crate::host::config::{CLIENTS_MAX, Client, Config, RESERVATION_COMMANDS};
+use crate::host::lane::Plane;
+use crate::storage::page_coverage::{ENTRY_LEN, FENCE_SPAN_US, fence_fits};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{CpuSet, EXTENT_PAYLOAD, IO_UNIT, ReservationLimits, StorageCharges};
 
@@ -268,12 +271,25 @@ fn the_sizing_page_states_the_plan_s_figures() {
         64 * GIB,
         most_keys(64 * GIB, 20_000)
     ));
+    let unit = IO_UNIT as u64;
+    let taken = objects.iter().map(|object| {
+        let plan = planned(&configured(GIB, 1024, *object).unwrap());
+        plan.storage.largest_geometry().units(0)
+    });
+    let taken: Vec<u64> = taken.collect();
+    page.states(&format!(
+        "An object of that size takes {}, {}, {} and {} units of {} bytes in the four columns.",
+        taken[0],
+        taken[1],
+        taken[2],
+        taken[3],
+        grouped(unit)
+    ));
     page.states(&format!(
         "an engine budget of {} bytes, which no key sets",
         grouped(example.engine_budget as u64)
     ));
 
-    let unit = IO_UNIT as u64;
     assert_eq!(
         GUARD_LIMIT as u64 * 8 * unit,
         2 << 40,
@@ -327,9 +343,31 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "a start budget of {} bytes",
         grouped(BUDGET as u64)
     ));
+    let alone = configured(GIB, 1024, 253_888).unwrap();
+    assert_eq!(alone.clients.len(), 1);
+    page.states(
+        "It holds every other key of an owner's configuration at the values of an owner of one client, \
+         so its exit status 0 judges the three values alone.",
+    );
+    let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), alone.periods);
+    let headroom = serving.capture.map(|(_, headroom)| headroom.limit());
+    assert_eq!(
+        headroom,
+        Some(BUDGET),
+        "a second budget of the start's size"
+    );
+    page.states("for each tenure a second budget of the same size, the capture's headroom");
+    page.states(&format!(
+        "bound a role's charges at {} bytes together",
+        grouped((example.engine_budget + 2 * BUDGET) as u64)
+    ));
     page.states(&format!(
         "an arena of {} bytes, {} pages of 2 MiB at a `registrant_max` of {registrants}",
         grouped(backing),
+        backing / huge
+    ));
+    page.states(&format!(
+        "The {} pages are the arena's alone.",
         backing / huge
     ));
     page.states(&format!(
@@ -346,9 +384,31 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let admitted = admitted.count();
     let third = Plan::of(&crowd(3), CpuSet::empty()).unwrap_err();
     assert_eq!(third.keys, ["client"]);
-    page.states(&format!("an owner's plan admits {admitted} clients"));
+    assert!(
+        Sizing::of(GIB, 1024, 253_888).is_ok(),
+        "the three values plan"
+    );
     page.states(&format!(
-        "so at most {admitted} client processes read one owner"
+        "an owner's plan admits {admitted} clients, so at most {admitted} client processes read one owner"
+    ));
+    page.states(&format!(
+        "the plan gives an owner a table of {} request slots and each client a share of {}, and no key",
+        plan.owner.request_slots, plan.owner.peer_requests
+    ));
+    page.states(&format!(
+        "The owner file's loader takes {CLIENTS_MAX} `client.<n>` lines"
+    ));
+    let refusal = third.to_string();
+    assert!(
+        page.raw.lines().any(|line| line == refusal),
+        "the page quotes on one line: {refusal}"
+    );
+    page.states(&format!(
+        "and no more than {admitted} hosts read a whole zone that way"
+    ));
+    page.states(&format!(
+        "Serve more than {admitted} client processes from one owner under this plan, so no more than \
+         {admitted} hosts read a whole zone."
     ));
 
     let few = sized(GIB, 64, 4096).delta_blocks;
@@ -357,9 +417,40 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "{} for a sizing of 256 keys or more, and {few} for one of 64 keys",
         grouped(delta)
     ));
+    let (slots, ceiling) = (
+        u64::from(example.layout.slots),
+        plan.capture.time_ceiling_ns / 1_000_000_000,
+    );
+    page.states(&format!("The layout holds {slots} checkpoint slots"));
+    page.states(&format!(
+        "A checkpoint pass is due every {ceiling} seconds on an owner whose objects change"
+    ));
+    let minutes = (slots + 2) * ceiling / 60;
+    page.states(&format!(
+        "the passes at the second ceiling to the fifth spend the {slots} slots and the start at the sixth \
+         finds none: the roll is due about {minutes} minutes into the tenure"
+    ));
+    page.states(&format!(
+        "So an owner that rolls under a steady load restarts about every {minutes} minutes."
+    ));
+    let margin = SUFFIX.margin;
+    page.states(&format!(
+        "The roll is due {margin} blocks ahead of the last."
+    ));
+    page.states(&format!(
+        "there it starts {} seconds or more behind the tenure's open",
+        ROLL_LEAST_US / 1_000_000
+    ));
 
     page.states(&format!("an entry of {ENTRY_LEN} bytes (`ENTRY_LEN`"));
     page.states(&format!("`B x C_page / {ENTRY_LEN}`"));
+    let pages = (1..=u16::MAX).filter_map(NonZeroU16::new);
+    let pages = pages.take_while(|pages| fence_fits(*pages)).count();
+    page.states(&format!(
+        "refuses a `B` above {}, the most pages whose fence pass the rule holds inside {} s",
+        grouped(pages as u64),
+        FENCE_SPAN_US / 1_000_000
+    ));
 
     page.states(&format!(
         "The loop admits {ATTACH_STARTS_PER_WINDOW} new attach starts in {} s, and a shard that has no \
@@ -385,10 +476,32 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(wanted),
         grouped(example.rest)
     ));
+    let roles = 2 * owners;
+    let hosts = roles.div_ceil(u64::from(HOST_ROLES_MAX));
     page.states(&format!(
-        "That is {owners} volumes of 64 GiB, {} processes with a standby for each shard, and {owners} \
-         client processes",
-        2 * owners
+        "That is {owners} volumes of 64 GiB and {roles} processes with a standby for each shard, on \
+         {hosts} hosts or more at a `host_roles_max` of {HOST_ROLES_MAX}."
+    ));
+    page.states(&format!(
+        "At most {} client processes read the zone, {admitted} for each owner. A host that reads every \
+         owner runs {owners} client processes, with {owners} network interfaces and {owners} polling \
+         CPUs, and no more than {admitted} hosts do.",
+        admitted as u64 * owners
+    ));
+    page.states(&format!(
+        "so the first standbys of {owners} shards take {} such windows",
+        owners.div_ceil(u64::from(ATTACH_STARTS_PER_WINDOW))
+    ));
+    page.states(&format!(
+        "an owner of {} objects takes {} tenures, and {} where each rolls {margin} blocks ahead of the \
+         last",
+        grouped(example.rest),
+        example.rest.div_ceil(delta),
+        example.rest.div_ceil(delta - margin)
+    ));
+    page.states(&format!(
+        "2 changes an object, so {} PUTs fill a tenure's blocks",
+        delta / 2
     ));
     let four = 4 * sized(1024 * GIB, most_keys(1024 * GIB, 20_000), 20_000).rest;
     page.states(&format!(
