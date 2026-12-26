@@ -296,12 +296,12 @@ fn a_healthy_store_opens_behind_a_first_run_cut_short_and_behind_a_gate_refusal(
 
 fn cut_at(
     reached: &[(RecordStep, Option<Scripted>)],
+    back: usize,
     step: RecordStep,
 ) -> Vec<(RecordStep, Scripted)> {
-    let write = reached
-        .iter()
-        .rposition(|(at, _)| *at == RecordStep::Create);
-    let write = write.expect("premise: the run wrote a label record");
+    let starts = (0..reached.len()).filter(|&at| reached[at].0 == RecordStep::Create);
+    let write = starts.rev().nth(back);
+    let write = write.expect("premise: the run wrote that label record");
     let passes = reached[..write]
         .iter()
         .filter(|(at, _)| *at == step)
@@ -309,6 +309,63 @@ fn cut_at(
     let mut outcomes = vec![(step, Scripted::Pass); passes];
     outcomes.push((step, Scripted::Errno(libc::EIO)));
     outcomes
+}
+
+const WRITE_STEPS: [RecordStep; 5] = [
+    RecordStep::Create,
+    RecordStep::FileSync,
+    RecordStep::Link,
+    RecordStep::Rename,
+    RecordStep::DirectorySync,
+];
+
+/// The `pending` label write starts at the last `RecordStep::Create` that observes `none`.
+#[test]
+fn a_pending_write_cut_at_each_of_its_steps_ends_label_with_no_device_write_and_the_next_run_formats()
+ {
+    let first_run = |name: &str, outcomes: &[(RecordStep, Scripted)]| {
+        let (device, table) = (media(MEDIA), registry());
+        let (state, mut lock) = scratch(name);
+        let (seen, label) = (Rc::new(Cell::new((0, 0))), label_path(&state));
+        let starts = Rc::clone(&seen);
+        let observe = move |step| {
+            if step == RecordStep::Create {
+                let none = std::fs::read_to_string(&label).is_ok_and(|text| text.contains("none"));
+                let (all, last) = starts.get();
+                starts.set((all + 1, if none { all } else { last }));
+            }
+        };
+        let (cut, reached) = scripted_run(outcomes, observe, || run(&mut lock, &device, &table));
+        (cut, (reached, seen.get()), (device, table, state, lock))
+    };
+    let (whole, (reached, (all, pending)), (_, _, state, lock)) = first_run("shared-pending", &[]);
+    assert!(whole.code("opened fresh"), "{whole:?}");
+    assert_eq!(whole.label, label_text("committed", whole.format));
+    let back = all - 1 - pending;
+    assert!(back > 0, "premise: the committed write follows the pending one");
+    drop(lock);
+    remove(&state);
+    for step in WRITE_STEPS {
+        let name = format!("shared-pending-cut-{step:?}");
+        let (cut, _, (device, table, state, mut lock)) =
+            first_run(&name, &cut_at(&reached, back, step));
+        assert_eq!(cut.failure, Some(SoakFailure::Label), "{step:?}: {cut:?}");
+        assert_eq!(cut.writes, 0, "{step:?}: {cut:?}");
+        assert!(device.borrow().iter().all(|&byte| byte == 0), "{step:?}");
+        let renamed = matches!(step, RecordStep::DirectorySync);
+        let word = if renamed { "pending " } else { "none " };
+        let held = cut.label.strip_prefix("kestrike-soak-label 1\n");
+        assert!(
+            held.is_some_and(|held| held.starts_with(word)),
+            "{step:?}: {cut:?}"
+        );
+        let next = run(&mut lock, &device, &table);
+        assert_eq!(next.failure, None, "{step:?}: {next:?}");
+        assert!(next.code("opened fresh"), "{step:?}: {next:?}");
+        assert_eq!(next.label, label_text("committed", next.format), "{step:?}");
+        drop(lock);
+        remove(&state);
+    }
 }
 
 #[test]
@@ -320,13 +377,7 @@ fn an_earlier_form_store_adopts_the_volume_it_formatted_behind_a_cut_at_each_ste
         ", \"adopted_from_earlier_form\": \"{}\"",
         &committed[32..64]
     );
-    for step in [
-        RecordStep::Create,
-        RecordStep::FileSync,
-        RecordStep::Link,
-        RecordStep::Rename,
-        RecordStep::DirectorySync,
-    ] {
+    for step in WRITE_STEPS {
         std::fs::remove_file(label_path(&state)).unwrap();
         let (whole, reached) = scripted_run(&[], |_| {}, || run(&mut lock, &device, &table));
         assert_eq!(whole.failure, None, "{step:?}: {whole:?}");
@@ -335,7 +386,7 @@ fn an_earlier_form_store_adopts_the_volume_it_formatted_behind_a_cut_at_each_ste
         assert_eq!(whole.label, committed, "{step:?}");
         std::fs::remove_file(label_path(&state)).unwrap();
         let before = device.borrow().clone();
-        let outcomes = cut_at(&reached, step);
+        let outcomes = cut_at(&reached, 0, step);
         let (cut, _) = scripted_run(&outcomes, |_| {}, || run(&mut lock, &device, &table));
         assert_eq!(cut.failure, Some(SoakFailure::Label), "{step:?}: {cut:?}");
         assert_eq!(cut.writes, 0, "{step:?}: {cut:?}");
