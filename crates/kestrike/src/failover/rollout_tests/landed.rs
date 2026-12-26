@@ -18,11 +18,11 @@ use super::*;
 type Row = (&'static str, (u32, u32), (u32, u32));
 
 const LANDED: &[Row] = &[
-    ("ShardRecord", (2, 4), (2, 4)),
+    ("ShardRecord", (2, 7), (2, 4)),
     ("VolumeRecord", (2, 4), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
-    ("Receipt", (1, 1), (1, 1)),
+    ("Receipt", (1, 2), (1, 1)),
     ("HostRecord", (2, 2), (2, 2)),
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
