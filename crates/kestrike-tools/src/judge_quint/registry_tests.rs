@@ -1,7 +1,7 @@
 //! The cases hold the registry rules to a small registry and its edits, and the committed registry to
 //! the controls the obligation catalog cites.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -337,6 +337,17 @@ fn a_cases_map_off_the_runner_s_names_outcomes_or_counts_is_a_tool_failure() {
         ),
         (
             typecheck,
+            r#""typecheck": {"outcome": "ok"}, "extra": {"outcome": "ok"}"#,
+            "the registry's cases omit [] and add ['extra']",
+        ),
+        (
+            typecheck,
+            r#""typecheck": {"outcome": "ok", "note": 1}"#,
+            "typecheck: the registry entry {'outcome': 'ok', 'note': 1} holds fields other than its \
+             outcome and count",
+        ),
+        (
+            typecheck,
             r#""typecheck": ["ok"]"#,
             "typecheck: the registry entry ['ok'] is not a mapping",
         ),
@@ -565,6 +576,41 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
         .filter(|case| case.fields().name != cited)
         .collect();
     assert_eq!(disagreeing(&obligations, pins, &others), [cited]);
+}
+
+#[test]
+fn each_violation_or_edited_model_of_a_cited_family_stands_in_a_record_save_the_counted_ones() {
+    let obligations = tree_json("verification/obligations.json");
+    let records = array(get(&obligations, "records")).iter();
+    let named: BTreeSet<&str> = records
+        .filter(|record| text(get(record, "job")) == "quint")
+        .flat_map(|record| {
+            let controls = array(get(record, "controls")).iter();
+            let controls = controls.map(|control| text(get(control, "test")));
+            array(get(record, "tests")).iter().map(text).chain(controls)
+        })
+        .collect();
+    let runner = crate::quint_check::DISPATCH.cases(&top().join("quint"));
+    let runner = runner.expect("the runner lists its cases");
+    let (cited, others): (Vec<_>, Vec<_>) = runner
+        .iter()
+        .map(Case::fields)
+        .partition(|f| named.contains(f.name.as_str()));
+    let cited: BTreeSet<&str> = cited.iter().map(|f| f.family.as_str()).collect();
+    let mut unnamed = BTreeMap::new();
+    for f in others {
+        let broken = f.expected == Expected::Violation || !f.mutations.is_empty();
+        if broken && cited.contains(f.family.as_str()) {
+            *unnamed.entry(f.family.as_str()).or_insert(0) += 1;
+        }
+    }
+    let counted = [
+        ("session", 3),
+        ("suffix", 5),
+        ("tenure", 34),
+        ("watermark", 93),
+    ];
+    assert_eq!(unnamed, BTreeMap::from(counted));
 }
 
 /// The controls that name a case of `added_cases.json` or of a family that

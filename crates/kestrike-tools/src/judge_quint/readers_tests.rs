@@ -452,6 +452,14 @@ fn the_bound_reads_a_file_of_its_size_and_refuses_one_byte_more() {
         "{found:?}"
     );
     assert_eq!(READ_LIMIT, 1 << 30);
+    crate::fixtures::fits(1_073_741_825).expect("the soft RLIMIT_FSIZE admits the file");
+    let sparse = File::create_new(scratch.0.join("sparse")).expect("the file is made");
+    sparse.set_len(1_073_741_825).expect("the length is set");
+    let found = crate::heap::limited(1 << 16, || read_below(&scratch.0, Path::new("sparse")));
+    assert!(
+        refused_with(&found, "sparse is larger than 1073741824 bytes"),
+        "{found:?}"
+    );
 }
 
 #[test]

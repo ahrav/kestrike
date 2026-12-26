@@ -351,15 +351,18 @@ fn a_passing_result_gives_its_kind_s_bounds_and_the_digest_of_the_log_the_runner
             assert_eq!(judged.as_deref(), Ok(bounds), "{kind}");
         }
     }
-    let made = made("violation");
-    fs::write(&made.view.log, "one\r\ntwo\rthree\n").expect("the log is written");
-    let credited = made.result().expect("the evidence passes");
-    let log = "one\ntwo\nthree\n";
-    assert_eq!(credited.digest(), hexdigest(log.as_bytes()));
-    assert_eq!(
-        *made.view.judged.borrow(),
-        [(log.to_owned(), "12".to_owned())]
-    );
+    for exit in ["12", "-1", "137"] {
+        let mut made = made("violation");
+        made.set(&[("returncode", exit)]);
+        fs::write(&made.view.log, "one\r\ntwo\rthree\n").expect("the log is written");
+        let credited = made.result().expect("the evidence passes");
+        let log = "one\ntwo\nthree\n";
+        assert_eq!(credited.digest(), hexdigest(log.as_bytes()));
+        assert_eq!(
+            *made.view.judged.borrow(),
+            [(log.to_owned(), exit.to_owned())]
+        );
+    }
     for seconds in ["0", "1.7976931348623157e308"] {
         assert_eq!(
             edited("typecheck", &[("seconds", seconds)]),
@@ -632,13 +635,35 @@ fn a_summary_off_the_log_s_facts_is_a_mismatch_ahead_of_its_seconds() {
             "{edits:?}: {judged:?}"
         );
     }
+    for (kind, fact, value) in [
+        ("passing", "other", "1"),
+        ("committed", "traces", "3"),
+        ("committed", "actions", "37"),
+        ("replay", "traces", "4"),
+        ("replay", "actions", "5"),
+        ("replay", "longest", "3"),
+        ("replay", "per_action", r#"{"init": 3, "step": 2}"#),
+        ("simulation", "traces", "401"),
+        ("simulation", "lengths", r#"{"max": 9, "average": 4.0}"#),
+        ("simulation", "witnessed", r#"{"w1": 2, "w2": 0}"#),
+        ("violation", "trace", "5"),
+        ("loop", "lasso", "[2, 4]"),
+    ] {
+        let judged = changed(kind, |made| {
+            made.view.facts.insert(fact, parsed(value));
+        });
+        let differs = format!("mismatch: {kind}: summary differs from raw evidence");
+        assert_eq!(judged, Err(differs), "{fact}");
+    }
 }
 
 #[test]
 fn seconds_other_than_a_finite_count_are_a_tool_failure_ahead_of_the_view_s_constants() {
+    let above = format!("1{}", "0".repeat(400));
     for (seconds, written) in [
         ("Infinity", "inf"),
         ("NaN", "nan"),
+        (&above, &above),
         ("-1.0", "-1.0"),
         (r#""1.0""#, "'1.0'"),
         ("true", "True"),
@@ -814,9 +839,11 @@ fn a_simulation_off_its_samples_or_its_witnesses_is_a_mismatch() {
 #[test]
 fn a_simulation_s_average_is_a_finite_number_at_or_above_zero() {
     let lengths = |average: &str| format!(r#"{{"max": 9, "average": {average}}}"#);
+    let above = format!("1{}", "0".repeat(400));
     for (average, written) in [
         ("Infinity", "inf"),
         ("NaN", "nan"),
+        (&above, &above),
         ("-1.0", "-1.0"),
         ("true", "True"),
         (r#""4.5""#, "'4.5'"),

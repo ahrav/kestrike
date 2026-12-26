@@ -1,7 +1,7 @@
 //! The readers of a checkout's sources that the cases of this library share, and the Git blobs that the
 //! family recordings' heads name for the models and the check programs they were taken from.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, OsStr};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -81,8 +81,9 @@ fn blobs_of(holder: &Value) -> BTreeMap<String, String> {
 }
 
 /// For a path in `over.changed`, the document holds the blob ID of that path's changed text. For the other
-/// paths in `over.paths` it holds the blob ID from `OVER_COMMIT`, and for every other path the blob ID from
-/// `FROZEN_COMMIT`.
+/// paths in `over.paths` it holds the blob ID from `OVER_COMMIT`. For `quint/loss.qnt` and
+/// `quint/watchdog.qnt` it holds the blob ID that `loss_recorded.json` and `watchdog_recorded.json` name,
+/// and for every other path the blob ID from `FROZEN_COMMIT`.
 pub(super) fn frozen_blob(path: &str) -> &'static str {
     OVER.get(path).unwrap_or_else(|| &BLOBS[path])
 }
@@ -650,6 +651,25 @@ fn a_refused_source_leaves_the_earlier_copy_as_it_stood() {
         Err(format!("{}: {directory}", copy.display()))
     );
     assert_eq!(names(&into), ["model.qnt", "target.qnt"]);
+}
+
+#[test]
+fn each_frozen_blob_is_one_that_the_head_of_a_recording_names() {
+    let mut named = BTreeSet::new();
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/quint_check");
+    for entry in fs::read_dir(own).unwrap() {
+        let path = entry.unwrap().path();
+        if path.to_str().unwrap().ends_with("_recorded.json") {
+            let document = json::parse_unique(&fs::read_to_string(path).unwrap()).unwrap();
+            let head = get(&document, "recorded");
+            if object(head).get("blobs").is_some() {
+                named.extend(blobs_of(head));
+            }
+        }
+    }
+    for (path, id) in &*BLOBS {
+        assert!(named.contains(&(path.clone(), id.clone())), "{path}: {id}");
+    }
 }
 
 #[test]

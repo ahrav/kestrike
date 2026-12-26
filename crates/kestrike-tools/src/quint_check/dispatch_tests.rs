@@ -366,8 +366,6 @@ fn the_inputs_refuse_an_unknown_setting_ahead_of_a_setting_the_command_does_not_
     }
 }
 
-/// The words behind `quint verify` name the step the case declares, or `recipe` for a case with a
-/// recipe, once.
 #[test]
 fn a_command_that_drops_the_step_or_the_recipe_of_its_case_is_refused() {
     let mut stepped = fields("allowance");

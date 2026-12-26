@@ -38,6 +38,9 @@ fn read_rows_with_count(document: &str, expected: usize) -> Result<Vec<Value>, S
         if label.is_empty() || !labels.insert(label) {
             return Err(format!("empty or duplicate row label: {label}"));
         }
+        if !text(row.get("fault").unwrap()).is_empty() {
+            return Err(format!("{label}: the row records a fault"));
+        }
         if row.len() != FIELDS.len() || object(row.get("case").unwrap()).len() != 16 {
             return Err(format!("{label}: unexpected row or case fields"));
         }
@@ -120,7 +123,7 @@ fn compare_end(row: &Object, end: End, status: &Value) -> Result<(), String> {
                 return Err("exit status differs".into());
             }
             let (kind, expected) = refusal(row);
-            if kind == "Incomplete" || actual != expected {
+            if matches!(kind, "Incomplete" | "SystemExit") || actual != expected {
                 return Err("failure refusal differs".into());
             }
         }
