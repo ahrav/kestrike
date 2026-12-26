@@ -325,8 +325,9 @@ fn the_review_form_of_a_sealed_abort_comes_from_the_one_open_of_its_load() {
     let output = case.output();
     assert!(output[seen..].contains(&asked_for(&sealed)), "{output}");
     assert_eq!(case.log().len(), calls, "{output}");
-    if let Some(opens) = opens.as_mut() {
-        assert_eq!(opens.taken(), 2, "{output}");
+    match opens.as_mut() {
+        Some(opens) => assert_eq!(opens.taken(), 2, "{output}"),
+        None => println!("not run: the count of the abort mark's opens needs an inotify watch"),
     }
 }
 
