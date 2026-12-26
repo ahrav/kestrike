@@ -3,8 +3,8 @@
 //!
 //! An incarnation offers its open line, its recovery line and its clock line to writers its caller passes, on
 //! the owner's thread, and asks of each that it never blocks and takes a line whole or takes nothing. A port
-//! offers the lines of its driver's reset log the same way, on the thread that polls it, to the writer its
-//! start lent it. A
+//! offers the lines of its driver's reset log the same way, on the thread that polls it, to the writer lent to
+//! it by the bring-up that attached it. A
 //! descriptor of the process is no such writer: a full pipe holds a blocking write, and a write at the file
 //! size limit, to a closed pipe or, under the terminal's `TOSTOP`, to the terminal from a background job is
 //! answered with a signal whose default action ends or stops the process with its custody held. [`Handoff`] is

@@ -56,12 +56,13 @@
 //!   reconfigures and starts the driver; it requires function-level reset
 //!   and the port's lease. Every stop clears bus mastering before it reports
 //!   proof, so a failed restart is followed by a fresh proof.
-//! - The log a re-initialization wrote leaves the polling thread by the
-//!   port's start. Where the start lent the port a writer, each line goes to
-//!   that writer, which takes a line whole or refuses it without a wait, so
-//!   the thread writes no descriptor. Where the start lent none, as a hosted
-//!   client's start does, the log is echoed to the environment's stream, and
-//!   the thread waits there on that stream's reader.
+//! - Where the log of a re-initialization goes is the choice of the
+//!   bring-up that attached the port. Where it lent the port a writer, each
+//!   line is offered to that writer, which takes a line whole or refuses it
+//!   without a wait, so the polling thread writes no descriptor. Where it
+//!   lent none, as a hosted client's bring-up does, the log is echoed to the
+//!   environment's stream, and the thread waits there on that stream's
+//!   reader.
 //! - At most one live port holds each PCI address: [`EnaPort::attach`] takes
 //!   the address's [`PortClaim`] before its port lookup and refuses an
 //!   address with a live claim. The claim lasts for the port's lifetime, so
@@ -354,7 +355,8 @@ pub struct EnaPort<'e> {
     lease: Option<DeviceLease>,
     supervisor: Arc<dyn Supervisor>,
     driver: Driver,
-    /// The writer the port's start lent it for the driver's reset log; `None` where the start lent none.
+    /// The writer lent to the port for the driver's reset log by the bring-up that attached it
+    /// ([`replay_to`](Self::replay_to)); `None` where that bring-up lent none.
     lines: Option<&'e Handoff>,
     _env: PhantomData<&'e Environment>,
 }
@@ -856,7 +858,8 @@ impl<'e> EnaPort<'e> {
     /// Makes `lines` the writer of the driver's reset log: from here each re-initialization's log goes to it
     /// and none of it to the environment's stream ([`replay`](Self::replay)). `lines` takes a line whole or
     /// refuses it without a wait, so a recovery that the polling thread runs waits on no reader of the log.
-    /// The bring-up calls this behind the attach, for a start whose caller lent it a writer.
+    /// The bring-up calls this behind the attach and ahead of the port's start, where its caller lent it a
+    /// writer.
     pub(crate) fn replay_to(&mut self, lines: &'e Handoff) {
         self.lines = Some(lines);
     }
@@ -1219,13 +1222,14 @@ impl EnaPort<'_> {
         self.run()
     }
 
-    /// Replays `log`, the log the driver's re-initialization wrote, by the port's start. Where the start lent
-    /// the port a writer ([`replay_to`](Self::replay_to)), each line goes to that writer in the log's order,
-    /// one `write` a line, and a last line that ends without a line feed goes with one added, so the
-    /// writer's next line is not joined to it. The writer takes a line whole or refuses it without a wait
-    /// and counts a refusal, so this thread writes to no descriptor and waits on no reader; each answer is
-    /// dropped here, as the step acts on the reset's own result. Where the start lent none, the log goes to
-    /// the environment's stream through [`echo`], whose write waits on that stream's reader.
+    /// Replays `log`, the log the driver's re-initialization wrote, whatever the reset returned. Where the
+    /// bring-up that attached the port lent it a writer ([`replay_to`](Self::replay_to)), each line is
+    /// offered to that writer in the log's order, one `write` a line, and a last line that ends without a
+    /// line feed goes with one added, so the writer's next line is not joined to it. The writer takes a line
+    /// whole or refuses it without a wait and counts a refusal, so this thread writes to no descriptor and
+    /// waits on no reader; each answer is dropped here, as the step acts on the reset's own result. Where
+    /// the bring-up lent none, the log goes to the environment's stream through [`echo`], whose write waits
+    /// on that stream's reader.
     fn replay(&self, log: &str) {
         let Some(mut lines) = self.lines else {
             return echo(log);

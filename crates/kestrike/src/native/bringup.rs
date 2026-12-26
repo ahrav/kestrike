@@ -1528,7 +1528,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
                 return (Err(StartError::PortAttach(error)), release.map(Some));
             }
         };
-        // The port gets the start's writer ahead of its own start, so each recovery it runs replays to that writer.
+        // The port gets this bring-up's writer behind its attach and ahead of the port's own start, so each recovery it runs replays to that writer.
         if let Some(lines) = self.lines {
             port.replay_to(lines);
         }
