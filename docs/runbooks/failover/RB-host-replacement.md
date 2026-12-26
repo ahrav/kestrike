@@ -29,9 +29,9 @@
   zones that it lists count among them. Each replacement adds one host number, and a version that leaves a listed
   host out is refused by succession (`Departed`), so the count only grows while the loop runs. A file at the bound
   takes no further host: one host more fails the file's check (`refused: TooMany`) wherever the file is read, at a
-  start, at a tick and in `check`. This runbook holds no step that takes a host out of the directory. The line
-  that `check` prints for an admitted successor ends with the count, as `131 of at most 4096 hosts listed`, and so
-  does the run's `admitted:` line for it.
+  start, at a tick and in `check`. This runbook holds no step that takes a host out of the directory. The first
+  line that `check` prints for an admitted successor ends with the count, as `131 of at most 4096 hosts listed`,
+  and so does the run's `admitted:` line for it.
 - A `draining` host keeps its roles, and a survey that reads it `draining` starts no standby enrollment on it. A
   designation the loop planned on the survey before the drain edit can still name it standby in the tick that
   spans the edit; that role is recorded and escalated, and it keeps the drain open
@@ -68,8 +68,8 @@
   added host number, and escalate to `{escalation_owner}` as that precondition states.
 - **Target proof:** the host's number and instance in `{directory_file}`.
 - **Action:** follow [RB-handoff](RB-handoff.md) step 5: set the host `draining`. In a replacement, read the count
-  that ends the `check` line of this edit ahead of its rename: at 4,096 step 3 can add no host, so stop here and
-  escalate to `{escalation_owner}` with the line.
+  that ends the first `check` line of this edit ahead of its rename: at 4,096 step 3 can add no host, so stop here
+  and escalate to `{escalation_owner}` with the line.
 - **Expected invariant:** the host takes no new role, with two exceptions. A designation planned before the edit
   can give it a standby role in the tick that spans the edit; that step records and escalates the role, and the
   drain stays open while the record names the host standby. A later tick gives it none (DRAIN-YIELDS in
@@ -146,7 +146,7 @@
   [editing the directory file](README.md#editing-the-directory-file) asks.
 - **Action:** add the host with its `instance`, `zone`, `partition`, `color` and `state` `active`, its report key
   and its request key, as [editing the directory file](README.md#editing-the-directory-file) states. Ahead of the
-  rename, read the last phrase of part 4's `check` line, the count of the hosts that the candidate lists, as
+  rename, read the last phrase of part 4's first `check` line, the count of the hosts that the candidate lists, as
   `2561 of at most 4096 hosts listed`. Where the count reads 2,560 or more, go on with the edit and open an
   escalation to `{escalation_owner}` with the line, or add the line to the one that stands for this directory:
   the directory's host numbers run out, and this runbook holds no step that frees one. The count 2,560 is
