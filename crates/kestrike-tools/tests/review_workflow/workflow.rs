@@ -45,13 +45,14 @@ pub const FLAGS: [&str; 8] = [
 ];
 
 const PLAIN: &str = "[A-Za-z0-9._-]+";
+const FALLBACK_MODEL: &str = "--model claude-opus-5-5";
 
 /// The frame of the committed workflow: every line ahead of `jobs:` that is neither blank nor a
 /// comment, then `jobs:` itself and the lines beneath it that [`Workflow::frame`] selects: the job's
 /// key lines, each step's first line and key lines, and the entries of each step's `env` and `with`.
 /// The six-space lines outside the frame are the text of the job's condition and the entries of its
 /// `permissions` and `env`, which [`Workflow::condition`] and [`Workflow::job_mapping`] read.
-pub const FRAME: [&str; 65] = [
+pub const FRAME: [&str; 80] = [
     "name: claude-code-review",
     "on:",
     "  pull_request_target:",
@@ -98,6 +99,7 @@ pub const FRAME: [&str; 65] = [
     "          GITHUB_SHA_HEAD: ${{ github.event.pull_request.head.sha }}",
     "      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10",
     "        id: review",
+    "        continue-on-error: true",
     "        with:",
     "          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
     "          github_token: ${{ secrets.GITHUB_TOKEN }}",
@@ -106,15 +108,29 @@ pub const FRAME: [&str; 65] = [
     "          prompt: |",
     "          claude_args: |",
     "      - name: Class of a failed model call",
-    "        if: failure() && steps.review.outcome == 'failure'",
+    "        id: class",
+    "        if: steps.review.outcome == 'failure'",
     "        continue-on-error: true",
     "        env:",
     "          EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}",
     "        run: |",
+    "      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10",
+    "        id: fallback",
+    "        if: steps.class.outputs.rate_limited == 'true'",
+    "        with:",
+    "          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
+    "          github_token: ${{ secrets.GITHUB_TOKEN }}",
+    "          allowed_bots: kestrike-swarm",
+    "          classify_inline_comments: \"false\"",
+    "          prompt: |",
+    "          claude_args: |",
+    "      - name: Failed review without a second run",
+    "        if: steps.review.outcome == 'failure' && steps.fallback.outcome == 'skipped'",
+    "        run: |",
     "      - name: Post review summary",
     "        env:",
     "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
-    "          STRUCTURED_OUTPUT: ${{ steps.review.outputs.structured_output }}",
+    "          STRUCTURED_OUTPUT: ${{ steps.review.outcome == 'success' && steps.review.outputs.structured_output || steps.fallback.outputs.structured_output }}",
     "          PR_NUMBER: ${{ github.event.pull_request.number }}",
     "        run: |",
 ];
@@ -312,15 +328,20 @@ impl Workflow {
         }
     }
 
-    /// `prompt_block` returns the indices of the lines under the one line `          prompt: |`: the
-    /// lines of that line's [`scalar`].
+    /// `prompt_blocks` returns the scalar line ranges for the review and fallback prompts, in that
+    /// order.
     ///
     /// # Panics
     ///
     /// The count of lines that are `          prompt: |`, trailing white space ignored, differs
-    /// from one.
-    pub fn prompt_block(&self) -> std::ops::Range<usize> {
-        scalar(&self.lines, only(&self.lines, "          prompt: |"))
+    /// from two.
+    pub fn prompt_blocks(&self) -> [std::ops::Range<usize>; 2] {
+        let header = |at: &usize| rstrip(&self.lines[*at]) == "          prompt: |";
+        let headers: Vec<usize> = (0..self.lines.len()).filter(header).collect();
+        let [review, fallback] = headers[..] else {
+            panic!("{} lines are `          prompt: |`", headers.len());
+        };
+        [scalar(&self.lines, review), scalar(&self.lines, fallback)]
     }
 
     /// `frame` skips blank lines and comments and trims trailing spaces. It returns every other line
@@ -436,7 +457,19 @@ impl Workflow {
     /// The count of steps whose first line starts with `      - uses: <uses_prefix>` differs from one.
     pub fn step(&self, uses_prefix: &str) -> String {
         let first = format!("      - uses: {uses_prefix}");
-        self.one_step(&first, |line| line.starts_with(&first))
+        let [step] = self.counted(&first, |line| line.starts_with(&first));
+        step
+    }
+
+    /// `actions` returns the two steps that use the review action, in the job's order.
+    ///
+    /// # Panics
+    ///
+    /// `actions` panics unless exactly two steps have a first line starting with
+    /// `      - uses: <ACTION>`.
+    pub fn actions(&self) -> [String; 2] {
+        let first = format!("      - uses: {ACTION}");
+        self.counted(&first, |line| line.starts_with(&first))
     }
 
     /// # Panics
@@ -445,37 +478,33 @@ impl Workflow {
     /// `rstrip`.
     pub fn step_named(&self, name: &str) -> String {
         let first = format!("      - name: {name}");
-        self.one_step(&first, |line| rstrip(line) == first)
+        let [step] = self.counted(&first, |line| rstrip(line) == first);
+        step
     }
 
-    fn one_step(&self, first: &str, is: impl Fn(&str) -> bool) -> String {
-        let steps = self.steps();
-        let found: Vec<&&[String]> = steps.iter().filter(|step| is(&step[0])).collect();
-        assert_eq!(
-            found.len(),
-            1,
-            "{} steps of the job start with {first:?}",
-            found.len()
-        );
-        found[0].join("\n")
-    }
-
-    /// `action_with` returns the lines of the `with:` mapping of the review action's step: those behind
-    /// the step's line `        with:` up to the end of that mapping. [`Self::frame`] holds each line
-    /// of it that is neither blank nor a comment and stands outside the scalars under `prompt: |` and
-    /// `claude_args: |`.
+    /// `counted` returns the `N` steps whose first line `is` selects, in the job's order.
     ///
     /// # Panics
     ///
-    /// `action_with` panics if the `uses: <ACTION>` substring occurs zero or multiple times, or the
-    /// search for the exact line `        with:` reaches the end of the step.
-    fn action_with(&self) -> Vec<String> {
+    /// `counted` panics unless `is` selects exactly `N` steps.
+    fn counted<const N: usize>(&self, first: &str, is: impl Fn(&str) -> bool) -> [String; N] {
+        let steps = self.steps();
+        let found = steps.iter().filter(|step| is(&step[0]));
+        let found: Vec<String> = found.map(|step| step.join("\n")).collect();
+        found.try_into().unwrap_or_else(|found: Vec<String>| {
+            panic!("{} steps of the job start with {first:?}", found.len())
+        })
+    }
+
+    fn action_with(&self) -> [Vec<String>; 2] {
         let action = format!("uses: {ACTION}");
-        assert_eq!(self.text.matches(&action).count(), 1, "{action}");
-        let step = lines(&self.step(ACTION));
-        let start = step.iter().position(|line| line == "        with:");
-        let start = start.expect("the action's step holds `        with:`") + 1;
-        step[start..mapping_end(&step, start, 8)].to_vec()
+        assert_eq!(self.text.matches(&action).count(), 2, "{action}");
+        self.actions().map(|step| {
+            let step = lines(&step);
+            let start = step.iter().position(|line| line == "        with:");
+            let start = start.expect("the action's step holds `        with:`") + 1;
+            step[start..mapping_end(&step, start, 8)].to_vec()
+        })
     }
 
     /// `action_inputs` returns the key lines in the `with:` mapping for the review action: the lines
@@ -483,16 +512,19 @@ impl Workflow {
     ///
     /// # Panics
     ///
-    /// `action_inputs` panics unless the workflow contains exactly one `uses: <ACTION>` substring,
-    /// exactly one job step starts with `      - uses: <ACTION>`, and that step contains the exact
-    /// line `        with:`.
+    /// `action_inputs` panics when the two action steps' key lines differ in content or order.
     pub fn action_inputs(&self) -> Vec<String> {
         let key = compiled(&format!(r"\A {{10}}[^#{SPACE}]"));
-        let inputs = self.action_with();
-        inputs
-            .into_iter()
-            .filter(|line| key.is_match(line))
-            .collect()
+        let keys = |inputs: Vec<String>| -> Vec<String> {
+            let inputs = inputs.into_iter();
+            inputs.filter(|line| key.is_match(line)).collect()
+        };
+        let [review, fallback] = self.action_with().map(keys);
+        assert_eq!(
+            fallback, review,
+            "the second action step's inputs hold the key lines of the first's"
+        );
+        review
     }
 
     /// `input_keys` returns the key of each line of [`Self::action_inputs`] in lower case, with a pair
@@ -524,22 +556,24 @@ impl Workflow {
     ///
     /// # Panics
     ///
-    /// The workflow holds the text `claude_args` other than once, the mapping holds no such line or
-    /// several, [`Argument::of`] panics on a line, or the flags read differ from [`FLAGS`].
+    /// `arguments` requires exactly two occurrences of `claude_args` in the workflow text and exactly
+    /// one `          claude_args: |` header in each action step's `with:` mapping. It also panics
+    /// when [`Argument::of`] panics on a review line or the parsed flags differ from [`FLAGS`].
+    /// `arguments` panics when the fallback step's lines differ from the review step's lines with
+    /// `--fallback-model` removed and [`FALLBACK_MODEL`] as the model line.
     pub fn arguments(&self) -> Arguments {
         let named = self.text.matches("claude_args").count();
         assert_eq!(
-            named, 1,
+            named, 2,
             "the workflow holds the text `claude_args` {named} times"
         );
-        let inputs = self.action_with();
-        let header = only(&inputs, "          claude_args: |");
-        let arguments: Vec<Argument> = inputs[scalar(&inputs, header)]
-            .iter()
-            .map(|line| lstrip(line))
-            .filter(|line| !line.is_empty())
-            .map(Argument::of)
-            .collect();
+        let [review, fallback] = self.action_with().map(|inputs| {
+            let header = only(&inputs, "          claude_args: |");
+            let block = inputs[scalar(&inputs, header)].iter();
+            let block = block.map(|line| lstrip(line).to_owned());
+            block.filter(|line| !line.is_empty()).collect::<Vec<_>>()
+        });
+        let arguments: Vec<Argument> = review.iter().map(|line| Argument::of(line)).collect();
         let flags: Vec<&str> = arguments
             .iter()
             .map(|argument| argument.flag.as_str())
@@ -547,6 +581,21 @@ impl Workflow {
         assert_eq!(
             flags, FLAGS,
             "the arguments pass each flag the cases hold once, in the order of the committed block"
+        );
+        let repeated = review.iter().map(String::as_str);
+        let repeated = repeated.filter(|line| !line.starts_with("--fallback-model "));
+        let repeated = repeated.map(|line| {
+            if line.starts_with("--model ") {
+                FALLBACK_MODEL
+            } else {
+                line
+            }
+        });
+        assert_eq!(
+            fallback,
+            repeated.collect::<Vec<_>>(),
+            "the second action step passes the first's arguments, less `--fallback-model` and with \
+             `{FALLBACK_MODEL}`"
         );
         Arguments(arguments)
     }
