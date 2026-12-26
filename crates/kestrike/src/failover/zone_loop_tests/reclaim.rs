@@ -1195,7 +1195,7 @@ fn a_repeat_detach_follows_the_return_of_the_last_request_by_the_settle_time() {
 }
 
 #[test]
-fn a_release_s_second_listing_follows_its_first_listing_s_actuation_by_the_settle_time() {
+fn a_release_s_second_listing_follows_the_survey_behind_its_first_listing_by_the_settle_time() {
     let mut cell = Cell::new(6, 1);
     cell.run_until(40, |cell| cell.shard(1).standby.is_some());
     let lost = cell.shard(1).standby.unwrap();
@@ -1203,13 +1203,28 @@ fn a_release_s_second_listing_follows_its_first_listing_s_actuation_by_the_settl
     let config = cell.bounds.config();
     let (settle, tick) = (config.detach_settle_us, config.tick_us);
     cell.lag_us = tick / 2;
-    let seen = run(&mut cell, 200, |cell| gone(cell, 1, lost));
+    let mut seen = Vec::new();
+    let mut dated = None;
+    for _ in 0..200 {
+        let at = cell.now_us;
+        let (_, outcomes) = cell.tick();
+        seen.extend(outcomes.into_iter().map(|outcome| (at, outcome)));
+        if dated.is_none() && !cell.zone.clean.is_empty() {
+            cell.now_us += 2 * tick;
+            dated = Some((at, cell.now_us));
+        }
+        if gone(&cell, 1, lost) {
+            break;
+        }
+    }
     let reclaims = reclaims_of(&seen, lost);
     let expected = [Reclaim::Ended, Reclaim::DetachRequested, Reclaim::Gone];
     assert_eq!(kinds(&reclaims), expected);
     let (detached, released) = (reclaims[1].0, reclaims[2].0);
-    let first = detached + tick + settle;
-    assert!(released >= first + cell.lag_us + settle, "{reclaims:?}");
+    let (first, next) = dated.unwrap();
+    assert_eq!(first, detached + tick + settle, "{reclaims:?}");
+    assert_eq!(next, first + 3 * tick);
+    assert_eq!(released, next + settle, "{reclaims:?}");
     cell.clean();
 }
 
