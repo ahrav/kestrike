@@ -97,12 +97,11 @@ use sha2::{Digest, Sha256};
 use crate::bind::record_step::{RecordStep, step};
 #[cfg(any(test, kestrike_lab))]
 use crate::bind::{
-    AUTHORITY_NAME, DISPLACED_SUFFIX, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
-    staged_record,
+    AUTHORITY_NAME, DISPLACED_SUFFIX, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, staged_record,
 };
 use crate::bind::{
-    Family, KEPT_ACT, KeptStaging, Mappings, Misplaced, NvmeBinding, OwnerLock, Place, Unconfirmed,
-    Unlooked, Unsynced, canonical_number, sweep_at,
+    Family, KEPT_ACT, KeptStaging, Mappings, Misplaced, NvmeBinding, OwnerLock, Place,
+    STAGING_SUFFIX, Unconfirmed, Unlooked, Unsynced, canonical_number, sweep_at,
 };
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::failover::single_reach::SingleReachCheck;
@@ -535,6 +534,7 @@ impl LocalStore {
     /// the store value's own create, so the device holds the entry of a record above [`Version::FIRST`].
     fn renewed(&mut self, key: &Key, file: &File, item: &Item) -> io::Result<File> {
         let name = record_name(key);
+        self.cleared(&name, item);
         let renewed = Mappings::renewed_in(&self.held, &name, &slot(0, item), file);
         if renewed.as_ref().is_err_and(unconfirmed) {
             self.unsynced.insert(*key);
@@ -544,6 +544,21 @@ impl LocalStore {
         self.admits(&name, &renewed)?;
         self.entered.insert(*key);
         Ok(renewed)
+    }
+
+    /// A renewal that stops between its exchange and its unlink leaves the replaced file at the staging name, where
+    /// it blocks the next renewal. `cleared` removes a staging entry only as a second copy of `item`, the item that
+    /// the record's own file holds.
+    fn cleared(&self, name: &OsStr, item: &Item) {
+        let mut staging = name.to_owned();
+        staging.push(STAGING_SUFFIX);
+        let same = (self.held.regular_placed(&staging, false)).and_then(|file| {
+            self.admits(&staging, &file)?;
+            Ok(current(&file)?.1 == *item)
+        });
+        if same.is_ok_and(|same| same) {
+            let _ = step(RecordStep::Unlink, || self.held.unlink(&staging));
+        }
     }
 
     fn unshared(&self, name: &OsStr, file: &File) -> io::Result<bool> {

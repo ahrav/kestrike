@@ -3906,6 +3906,96 @@ fn a_store_whose_staging_name_another_file_takes_at_the_renewal_s_exchange_keeps
 }
 
 #[test]
+fn a_replaced_file_that_a_stopped_renewal_left_at_the_staging_name_blocks_no_later_renewal() {
+    let key = Key::Shard(Shard::new(1).unwrap());
+    let mut seen = Vec::new();
+    for (what, left) in [
+        ("stopped", None),
+        ("failed", None),
+        ("other", Some(b"theirs")),
+    ] {
+        let state = state(&format!("renewal-left-{what}"));
+        let open = || LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+        let made = open().write(&key, &Write::Create(b"ours".to_vec()));
+        assert_eq!(made, Outcome::Committed(Version::FIRST), "premise");
+        let (record, staging) = (state.join("shard-1"), state.join("shard-1.tmp"));
+        let torn = |path: &Path| {
+            let file = OpenOptions::new().write(true).open(path).unwrap();
+            file.write_all_at(&[0x5a; 64], SECOND).unwrap();
+        };
+        torn(&record);
+        let fault = [(RecordStep::Unlink, Scripted::Errno(libc::EIO))];
+        match left {
+            Some(value) => {
+                let item = Item {
+                    version: Version::FIRST,
+                    value: value.to_vec(),
+                };
+                staged(&staging, &slot(0, &item));
+                torn(&staging);
+            }
+            None if what == "failed" => {
+                let mut store = open();
+                let (read, _) = scripted_run(&fault, |_| {}, || store.read(&key).map(drop));
+                assert_eq!(
+                    read,
+                    Err(Unavailable),
+                    "premise: the renewal's unlink failed"
+                );
+            }
+            None => {
+                let stop = |step| {
+                    if step == RecordStep::Unlink {
+                        std::panic::panic_any("the renewal stops ahead of its unlink");
+                    }
+                };
+                let run = || scripted_run(&[], stop, || open().read(&key).map(drop));
+                let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+                assert!(stopped.is_err(), "premise: the renewal stopped");
+                drop(crate::bind::record_step::SCRIPT.take());
+            }
+        }
+        let stood = fs::metadata(&staging).unwrap().ino();
+        let mut store = open();
+        let kept = store.swept().len();
+        let read = store.read(&key).map(|item| item.map(|item| item.value));
+        let exact = Write::Exact {
+            expect: Version::FIRST,
+            value: b"next".to_vec(),
+        };
+        let written = store.write(&key, &exact);
+        drop(store);
+        let stands = fs::metadata(&staging).ok().map(|meta| meta.ino()) == Some(stood);
+        let held = open().load(&key).unwrap().map(|item| item.value);
+        remove(&state);
+        seen.push((what, kept, read, written, stands, held));
+    }
+    let second = Outcome::Committed(Version::FIRST.next().unwrap());
+    let cleared = |what| {
+        let (ours, next) = (Some(b"ours".to_vec()), Some(b"next".to_vec()));
+        (what, 1, Ok(ours), second, false, next)
+    };
+    assert_eq!(
+        seen,
+        [
+            cleared("stopped"),
+            cleared("failed"),
+            (
+                "other",
+                1,
+                Err(Unavailable),
+                Outcome::NotCommitted(Refusal::Unsent),
+                true,
+                Some(b"ours".to_vec())
+            ),
+        ],
+        "a staging entry that a stop ahead of the unlink left, that a failed unlink left, and that holds \
+         another value: (the entries the open's sweep keeps; a later store value's read and exact write; \
+         whether the staging entry stands; the record behind them)"
+    );
+}
+
+#[test]
 fn a_run_over_the_empty_store_directory_of_a_failed_state_sync_syncs_a_new_entry_of_it() {
     let state = state("sync-store-directory");
     let store = state.join(STORE_DIR);
