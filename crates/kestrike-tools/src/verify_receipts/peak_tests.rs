@@ -203,6 +203,21 @@ fn unrun(name: &str, record: &str, log: &str, bound: bool) -> Option<String> {
 }
 
 #[test]
+fn a_listed_process_that_did_not_exit_0_is_a_gap_beside_a_log_that_names_it() {
+    let failed = WITHIN.replace("net_unit-1f\texit 0\t", "net_unit-1f\texit 101\t");
+    assert_ne!(failed, WITHIN);
+    assert_eq!(gap("peak-failed", &failed, &failed), None);
+    assert_eq!(
+        unrun("ran-failed", &failed, RAN, true),
+        Some(format!(
+            "{GAP}: peak-rss.txt holds a row of net_unit-1f (exit 101), which did not exit 0"
+        ))
+    );
+    let other = format!("{WITHIN}sim_worker-5b\texit 101\t9\t9\n");
+    assert_eq!(unrun("ran-failed-unlisted", &other, RAN, true), None);
+}
+
+#[test]
 fn the_rows_of_the_listed_processes_are_the_executables_the_bound_run_log_names() {
     assert_eq!(unrun("ran-each", WITHIN, RAN, true), None);
     let other = format!("{WITHIN}sim_worker-5b\texit 0\t9\t9\n");

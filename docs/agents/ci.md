@@ -64,8 +64,9 @@ Pull requests and pushes to `main` run, in dependency order:
    is a gap of a completed workspace receipt. Credit also holds the
    rows of the five patterns to the run by file name: a row whose
    executable no `Running` line of the bound `run.txt` names, an
-   executable of those lines that one of the patterns matches and no
-   row names, a name whose rows and `Running` lines differ in number,
+   executable of those lines that one of the patterns matches and
+   no row names, a name whose rows and `Running` lines differ in number,
+   a row whose process did not end at exit 0,
    and a receipt that binds no `run.txt` are each such a gap. A record
    of another run that holds the same names in the same numbers passes
    this rule. An empty `UNIT_TEST_PROCESSES` fails the lane and is a

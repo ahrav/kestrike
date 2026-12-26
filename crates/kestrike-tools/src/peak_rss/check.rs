@@ -227,19 +227,34 @@ pub fn own_verdict(
 }
 
 pub fn unrun(data: &[u8], record: &OsStr, name: &OsStr, ran: &[&str]) -> Option<Text> {
-    let mut rows = Vec::new();
+    let (mut rows, mut failed) = (Vec::new(), None);
     let scanned = matching(
         data,
         record,
         name,
         (both, TWO_PEAKS),
         |row| row.2,
-        |row| rows.push(row.2),
+        |row| {
+            rows.push(row.2);
+            if row.3 != "exit 0" {
+                failed.get_or_insert((row.2, row.3));
+            }
+        },
     );
     let pattern = match scanned {
         Ok(pattern) => pattern,
         Err((_, refusal)) => return Some(refusal),
     };
+    if let Some((binary, end)) = failed {
+        return Some(text!(
+            record,
+            " holds a row of ",
+            binary,
+            " (",
+            end,
+            "), which did not exit 0"
+        ));
+    }
     if let Some(row) = rows.iter().find(|row| !ran.contains(row)) {
         return Some(text!(
             record,
