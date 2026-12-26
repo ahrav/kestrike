@@ -28064,6 +28064,32 @@
       "reference": "the fresh path's scripted card, store and host-local records"
     },
     {
+      "id": "units-charged-apart-from-the-retired-allowance-return-only-at-zero-rights-behind-a-durable-removal",
+      "property": "i1-i2-a-retired-unit-charged-apart-from-the-allowance-returns-only-at-zero-rights-behind-its-durable-removal; EXCLUSION-BEFORE-REUSE; HOLD-UNTIL-DURABLE",
+      "transition": "the expiry sweep's retirement of a resident under watermarks whose apart_units bounds the charge apart; slot service's visit of a retired slot that rights alone hold behind its durable removal; a fill's claim beside either; each return of such a slot's extents; and a holder's read start on an object whose rights pass object_rights less spare_rights",
+      "invariant": "I1: a retired unit joins the free set only once no right remains on its object, whichever of the two charges holds it; I2: on a journaled tenure it joins only once its removal's block lies inside the durable prefix. The units the expiry sweep retires count in apart_units and no claim refuses RetiredPressure for them: a wave at an allowance of one unit refuses no fill, and its units stay unreturned until their blocks persist. The sweep selects no victim while apart_units plus the largest charge passes the bound, a lookup refuses each expired resident meanwhile, and a claim that finds the claimable units short refuses CleanReserve and succeeds once the removals return. A retired object that rights alone hold moves its units once from retired_units to apart_units, every extent of a sequence included, and each extent's return debits apart_units. Uploads beside an open GET of an invalidated or replaced object are published while the GET stays open, also where the owner's request slots pass its backed reads and the live GET count equals the table's GET records. One peer's reads of one object stop at the cap with ObjectPressure and the volume's own count, and another peer's read of that object completes",
+      "job": "workspace",
+      "tests": [
+        "storage::volume::warm::apart_sim_tests::an_expiry_wave_at_the_least_allowance_refuses_no_fill_while_the_pool_stands_free",
+        "storage::volume::warm::apart_sim_tests::an_expiry_removal_keeps_its_unit_until_its_block_is_durable_and_refuses_no_fill_meanwhile",
+        "storage::volume::warm::apart_sim_tests::at_its_bound_the_sweep_rests_and_a_lookup_refuses_each_expired_resident",
+        "storage::volume::warm::apart_sim_tests::a_claim_at_the_bound_refuses_clean_reserve_and_succeeds_once_the_removals_return",
+        "storage::volume::warm::apart_sim_tests::a_right_held_invalidated_object_leaves_the_allowance_once_its_block_is_durable",
+        "storage::volume::warm::apart_sim_tests::a_right_held_object_of_several_extents_moves_its_units_once_and_returns_them_extent_by_extent",
+        "net::overload_allowance_tests::one_open_get_of_an_invalidated_object_keeps_no_upload_refused_at_the_allowance",
+        "net::overload_allowance_tests::an_owner_with_fewer_backed_reads_than_request_slots_refuses_no_upload_for_a_get_held_object",
+        "net::overload_allowance_tests::a_reader_of_gets_and_acks_alone_keeps_no_upload_refused_across_the_refreshes_of_one_key",
+        "net::overload_allowance_tests::one_peers_open_gets_past_the_cap_refuse_that_peer_and_no_other_get_of_the_key"
+      ],
+      "controls": [
+        {
+          "test": "storage::volume::warm::apart_sim_tests::negative_control_a_right_held_unit_returned_early_is_caught",
+          "violation": "a unit returned under a right"
+        }
+      ],
+      "reference": "the free units each case reads under the pool gate beside the two charges: a retired unit that a right or an unwritten removal holds leaves the free units as they stood, and the planted return in slot service raises them under the lease"
+    },
+    {
       "id": "unknown-extents-stay-ineligible",
       "property": "P-N-17",
       "transition": "extent reuse beside late old-process work in the recovery model",
