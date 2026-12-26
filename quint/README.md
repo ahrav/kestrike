@@ -3550,7 +3550,7 @@ These preservation runs have no witness:
 | `invisibleAttempt`, `bothCopiesHit` | Each rests on attempts the in-tenure barrier ended, END-self, which the run checks mid-run after payload or slot reuse behind that barrier, and ends on a recovery; no tenure on this base releases a quarantined unit. |
 | `takeoverBeforePreempt`, `chainABCevict` | Each ends on an attempt a successor's fence ended, END-foreign, after reuse of the deposed tenure's unit. |
 | `replaceRefused`, `releaseReuse`, `journalWrap`, `slotsExhausted`, `logFull`, `payloadFull`, `exhaustedTakeover` | Each needs the owner's suffix and capture writer, which HOST-GATE confines to test builds and lab builds, as stated below; no witness of these runs is read from a tenure that runs it, and the saturation tests check slot and log limits at the library seams. `releaseReuse` and `journalWrap` also need the in-tenure barrier, which is absent on this base. The refusal of `replaceRefused`, a refill under a pending tombstone of its key, has no Rust counterpart. |
-| `damageRepairedByCapture` | Needs the successor's capture writer and the in-tenure barrier. |
+| `damageRepairedByCapture` | Needs the successor's capture writer. |
 | `damageRepairedByFill` | Tried: the allocator placed the refill on another free unit, and no seam directs it to the damaged one. |
 | `storeRollback`, `rollbackPastReuse` | Need the store restoration gate. |
 
